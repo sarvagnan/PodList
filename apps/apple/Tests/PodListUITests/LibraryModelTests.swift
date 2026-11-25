@@ -121,6 +121,39 @@ func fixtureModel() async throws -> LibraryModel {
     #expect(next.subscriptionGroups().last?.subscriptions.map(\.id) == ["s"])
 }
 
+@MainActor @Test func podcastProjectionReusesTheMergeAndInvalidatesForPublisherCatalogueSearchAndSort() throws {
+    let parsed = try FeedParser.parse("""
+        <rss version="2.0"><channel><title>Publisher</title><description><![CDATA[<p>Show &amp; tell</p>]]></description>
+        <item><guid>guid-a</guid><title>Publisher title</title><enclosure url="https://example.com/a.mp3" type="audio/mpeg"/></item>
+        <item><guid>only-remote</guid><title>Remote</title><description>Extra facts</description><enclosure url="https://example.com/r.mp3" type="audio/mpeg"/></item>
+        </channel></rss>
+        """)
+    let publisher = PodcastPublisherFeed(parsed)
+    let library = LibraryModel(snapshot: .init(state: fixtureState(), subscriptions: [subscription()],
+                                               episodes: [episode()]), deviceID: "this")
+    let url = subscription().feedUrl
+    let model = PodcastPageModel()
+    let page = model.page(library: library, feedURL: url, publisher: publisher)
+    #expect(page === model.page(library: library, feedURL: url, publisher: publisher))
+    #expect(page.title == "Science")
+    let unfiltered = page.rows(search: "", sort: [])
+    #expect(unfiltered === page.rows(search: "", sort: []))
+    #expect(unfiltered.ids == ["a", "only-remote"])
+    #expect(unfiltered.selectedEpisodes(["only-remote", "a"]).map(\.title) == ["Alpha", "Remote"])
+    #expect(unfiltered.previews["only-remote"]?.podcast == "Science")
+    let filtered = page.rows(search: "réMote facts", sort: [])
+    #expect(filtered.ids == ["only-remote"])
+    #expect(filtered.physicalIDsWithHeader == [nil, "only-remote"])
+    #expect(page.rows(search: "", sort: [.init(column: .title, reversed: true)]).ids == ["only-remote", "a"])
+    let updated = LibraryModel(snapshot: .init(state: fixtureState(), subscriptions: [subscription(removed: true)],
+                                               episodes: [episode()]), deviceID: "this")
+    let removed = model.page(library: updated, feedURL: url, publisher: publisher)
+    #expect(removed !== page)
+    #expect(removed.description == "Show & tell")
+    #expect(removed.rows(search: "", sort: []).episodes.first?.title == "Publisher title")
+    #expect(model.page(library: updated, feedURL: url, publisher: nil) !== removed)
+}
+
 @Test func trashedPlaylistPreviewUsesStoredEntriesWithoutAddingALiveDestination() throws {
     var state = fixtureState()
     var playlist = try #require(state.trash?.first?.playlist)
