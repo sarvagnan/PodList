@@ -11,7 +11,7 @@ public actor LocalDatabase {
         let storage = try SQLite(path: path)
         try storage.execute("PRAGMA foreign_keys = ON")
         try storage.execute("CREATE TABLE IF NOT EXISTS apple_migration (scope TEXT NOT NULL, id INTEGER NOT NULL, name TEXT NOT NULL, PRIMARY KEY (scope, id))")
-        for (scope, migrations) in [("shared", SharedSchema.migrations), ("client", SharedSchema.clientMigrations), ("device", SharedSchema.deviceMigrations), ("apple", SharedSchema.platformMigrations)] {
+        for (scope, migrations) in [("shared", SharedSchema.migrations), ("client", SharedSchema.clientMigrations), ("device", SharedSchema.deviceMigrations), ("apple", SharedSchema.appleMigrations)] {
             for migration in migrations {
                 try storage.transaction {
                     if try storage.query("SELECT id FROM apple_migration WHERE scope = ? AND id = ?", [.text(scope), .integer(Int64(migration.id))]).isEmpty {
@@ -87,10 +87,46 @@ public actor LocalDatabase {
         }
     }
     public func saveState(_ state: State) throws { try storage.transaction { try replaceState(state) } }
-    public func loadState() throws -> State {
+    private func readStateRows() throws -> StateRows {
         var rows: StateRows = [:]
         for table in StateIndex.tables { rows[table] = try storage.query("SELECT * FROM \(table) ORDER BY rowid") }
-        return try StateIndex.rowsToState(rows)
+        return rows
+    }
+    public func loadState() throws -> State { try StateIndex.rowsToState(readStateRows()) }
+
+    /// The caller holds the transaction that read these rows and updates the operation log.
+    private func writeStateChanges(_ state: State, from before: StateRows) throws {
+        try ProtocolValidation.validateDownloadRules(state)
+        let after = try StateIndex.stateToRows(state)
+        for (table, columns) in StateIndex.tableKeys {
+            func key(_ row: Row) throws -> [Data] {
+                // SQLite's TEXT keys compare bytes, including for canonically equivalent strings.
+                try columns.map { column in
+                    guard let value = row[column]?.string else { throw DatabaseFailure(description: "Missing State key \(table).\(column)") }
+                    return Data(value.utf8)
+                }
+            }
+            let predicate = columns.map { "\($0) = ?" }.joined(separator: " AND ")
+            var remaining = try Dictionary(uniqueKeysWithValues: (before[table] ?? []).map { (try key($0), $0) })
+            for row in after[table] ?? [] {
+                guard let previous = remaining.removeValue(forKey: try key(row)) else {
+                    try storage.insert(table, row)
+                    continue
+                }
+                let changed = row.keys.filter { column in
+                    guard !columns.contains(column) else { return false }
+                    let old = previous[column], new = row[column]
+                    if case let (.text(old)?, .text(new)?) = (old, new) { return !old.utf8.elementsEqual(new.utf8) }
+                    return old != new
+                }.sorted()
+                guard !changed.isEmpty else { continue }
+                let assignments = changed.map { "\($0) = ?" }.joined(separator: ", ")
+                try storage.execute("UPDATE \(table) SET \(assignments) WHERE \(predicate)", changed.map { row[$0]! } + columns.map { row[$0]! })
+            }
+            for row in remaining.values {
+                try storage.execute("DELETE FROM \(table) WHERE \(predicate)", columns.map { row[$0]! })
+            }
+        }
     }
     @discardableResult
     public func ensureState(settings: PlaybackSettings = State.initial().playbackSettings) throws -> State {
@@ -145,9 +181,12 @@ public actor LocalDatabase {
     }
     public func installation() throws -> Device {
         try storage.transaction {
-            let id = try getMeta("deviceId") ?? UUID().uuidString
-            let at = try getMeta("registeredAt").flatMap(Int64.init) ?? Int64(Date().timeIntervalSince1970 * 1000)
-            try setMeta("deviceId", id); try setMeta("registeredAt", String(at))
+            let storedID = try getMeta("deviceId")
+            let storedDate = try getMeta("registeredAt")
+            let id = storedID ?? UUID().uuidString
+            let at = storedDate.flatMap(Int64.init) ?? Int64(Date().timeIntervalSince1970 * 1000)
+            if storedID == nil { try setMeta("deviceId", id) }
+            if storedDate != String(at) { try setMeta("registeredAt", String(at)) }
             // The shared contract currently has no separate Apple kind.
             return Device(id: id, name: "PodList Apple", kind: .desktop, registeredAt: at)
         }
@@ -163,7 +202,8 @@ public actor LocalDatabase {
         return try storage.transaction {
             let device = try installation()
             var sequence = try getMeta("sequence").flatMap(Int64.init) ?? 0
-            var state = try loadState()
+            let before = try readStateRows()
+            var state = try StateIndex.rowsToState(before)
             var operations: [Operation] = []
             for (change, id) in zip(changes, ids) {
                 try requireServerSupport(change)
@@ -190,7 +230,8 @@ public actor LocalDatabase {
                 state = StateRules.apply(state, change: change, at: at)
                 operations.append(operation)
             }
-            try setMeta("sequence", String(sequence)); try replaceState(state)
+            try setMeta("sequence", String(sequence))
+            try writeStateChanges(state, from: before)
             return operations
         }
     }
@@ -319,7 +360,7 @@ public actor LocalDatabase {
             try setMeta("confirmedState", ProtocolJSON.encode(replayed.state))
             try setMeta("seenOperations", ProtocolJSON.encode(replayed.applied.sorted()))
             try setMeta("userCursor", String(page.cursor))
-            try replaceState(StateRules.replay(replayed.state, operations: outbox()).state)
+            try writeStateChanges(StateRules.replay(replayed.state, operations: outbox()).state, from: readStateRows())
         }
     }
 }

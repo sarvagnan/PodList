@@ -2,7 +2,15 @@ import PodListDomain
 
 /// Mirrors Sql.ts: Playlist documents preserve playback records; only live Entries enter the index.
 public enum StateIndex {
-    public static let tables = ["playlist", "view", "episode_state", "entry_index", "download_rule", "setting"]
+    static let tableKeys: [(name: String, columns: [String])] = [
+        ("playlist", ["id"]),
+        ("view", ["id"]),
+        ("episode_state", ["episode_id"]),
+        ("entry_index", ["playlist_id", "episode_id"]),
+        ("download_rule", ["subscription_id", "device_id"]),
+        ("setting", ["key"]),
+    ]
+    public static let tables = tableKeys.map(\.name)
 
     public static func stateToRows(_ state: State) throws -> StateRows {
         var settings: [Row] = [
@@ -29,9 +37,10 @@ public enum StateIndex {
             "entry_index": state.playlists.flatMap { p in p.entries.enumerated().map { i, e in
                 ["playlist_id": .text(p.id), "episode_id": .text(e.episodeId), "ordinal": .integer(Int64(i)), "position": .real(e.position)]
             } },
-            "download_rule": state.downloadRules.map { r in
+            "download_rule": state.downloadRules.enumerated().map { i, r in
                 ["subscription_id": .text(r.subscriptionId), "device_id": .text(r.deviceId), "mode": .text(r.mode.rawValue),
-                 "keep_at_most": .optional(r.keepAtMost), "since": .optional(r.mode == .allNew ? r.since : nil)]
+                 "keep_at_most": .optional(r.keepAtMost), "since": .optional(r.mode == .allNew ? r.since : nil),
+                 "ordinal": .integer(Int64(i))]
             },
             "setting": settings
         ]
@@ -45,8 +54,11 @@ public enum StateIndex {
         guard let active: String = try setting("activePlaylistId"), let playback: PlaybackSettings = try setting("playbackSettings") else {
             throw DatabaseFailure(description: "State has not been initialized")
         }
+        func ordered(_ table: String) -> [Row] {
+            (rows[table] ?? []).sorted { ($0["ordinal"]?.int ?? 0) < ($1["ordinal"]?.int ?? 0) }
+        }
         func documents<T: Decodable>(_ table: String, as: T.Type) throws -> [T] {
-            try (rows[table] ?? []).sorted { ($0["ordinal"]?.int ?? 0) < ($1["ordinal"]?.int ?? 0) }.map {
+            try ordered(table).map {
                 try ProtocolJSON.decode(T.self, from: text($0, "doc"))
             }
         }
@@ -55,7 +67,7 @@ public enum StateIndex {
             let played = try row["played_source"]?.string.map { try ProtocolJSON.decode(Played.self, from: $0) }
             return (id, EpisodeState(episodeId: id, played: played, starred: row["starred"]?.int == 1))
         }
-        let rules: [DownloadRule] = try (rows["download_rule"] ?? []).map { row in
+        let rules: [DownloadRule] = try ordered("download_rule").map { row in
             guard let mode = DownloadMode(rawValue: try text(row, "mode")) else { throw DatabaseFailure(description: "Unknown Download Rule mode") }
             return DownloadRule(subscriptionId: try text(row, "subscription_id"), deviceId: try text(row, "device_id"),
                                 mode: mode, keepAtMost: row["keep_at_most"]?.int, since: row["since"]?.int)
