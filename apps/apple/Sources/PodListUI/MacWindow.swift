@@ -743,6 +743,8 @@ public struct PodListWindow: SwiftUI.View {
         let activate: (Set<String>) -> Void = { selected in
             EpisodeRowActivation(orderedIDs: ids, selection: selected)?.start(using: app.editing, origin: editOrigin(in: library))
         }
+        let contextMenu = EpisodeTableContextMenu(ids: ids, library: library, app: app,
+                                                  presentation: playlistPresentation, activate: activate)
         return VStack(alignment: .leading, spacing: 0) {
             if case let .view(id) = window.destination, let view = library.state.views.first(where: { $0.id == id }) {
                 Text(ViewDescription.text(view, library: library)).macContentFont(.subheadline).foregroundStyle(MacReadableSecondaryStyle())
@@ -770,7 +772,7 @@ public struct PodListWindow: SwiftUI.View {
                                 ForEach(rows) { row in
                                     EpisodeSelectionCell(window: window, id: row.id) { selected in
                                         MacReadingRow(isSelected: selected) {
-                                            episodeTitle(row, rows: rows, library: library, isSelected: selected)
+                                            episodeTitle(row, library: library, isSelected: selected)
                                         } metadata: {
                                             "Published \(row.episode == nil ? "—" : row.publishedDate.formatted(date: .abbreviated, time: .omitted)) · Length \(row.durationText) · \(row.stateText)"
                                         }
@@ -778,13 +780,14 @@ public struct PodListWindow: SwiftUI.View {
                                 }
                             } header: { MacReadingSortControl(sort: Binding(get: { window.sortOrder.compactMap(WindowSort.init) }, set: { window.sortOrder = $0.map(\.comparator) })) }
                         }
+                        .modifier(contextMenu)
                         .playbackBarScrollClearance()
                     } else {
                         EpisodeTableViewport { layout in
                             Table(of: EpisodeRow.self, selection: selection, sortOrder: window.listBinding(\.sortOrder)) {
                                 TableColumn("Episode", value: \.title) { row in
                                     EpisodeSelectionCell(window: window, id: row.id) { selected in
-                                        episodeTitle(row, rows: rows, library: library, isSelected: selected,
+                                        episodeTitle(row, library: library, isSelected: selected,
                                                      state: layout.playbackMark(for: row.stateText))
                                     }.episodeDragSource(row.id)
                                 }.width(layout.libraryTitle)
@@ -803,13 +806,14 @@ public struct PodListWindow: SwiftUI.View {
                                 }
                                 if layout.showsState {
                                     TableColumn("State", value: \.stateText) { row in
-                                        Text(row.stateText).fixedSize(horizontal: false, vertical: true).episodeDragSource(row.id)
+                                        Text(row.stateText).lineLimit(1).episodeDragSource(row.id)
                                     }.width(layout.libraryState)
                                 }
                             } rows: {
                                 ForEach(rows) { TableRow($0) }
                             }
                             .tableStyle(.inset)
+                            .modifier(contextMenu)
                             .scrollEdgeEffectHidden(for: .top)
                             // The native Table ignores scroll-content margins when computing its scroll range.
                             .playbackBarScrollClearance(usesNativeInsets: true)
@@ -825,12 +829,6 @@ public struct PodListWindow: SwiftUI.View {
                     selection: selection, anchor: window.listBinding(\.scrollAnchor),
                     reselect: { selection.wrappedValue = [$0] }, activate: activate)
                 .alternatingRowBackgrounds(.disabled)
-                .contextMenu(forSelectionType: String.self) { selection in
-                    if let editing = app.editing {
-                        EpisodeActionItems(ids: rows.map(\.id).filter { selection.contains($0) }, library: library, editing: editing, presentation: playlistPresentation, app: app)
-                            .disabled(selection.isEmpty || editing.busy)
-                    }
-                } primaryAction: { activate($0) }
                 .modifier(EpisodeTableSelectionActions(window: window, ids: ids, library: library))
                 .accessibilityLabel(textScale > 1 ? "Episodes, use Sort By and Descending to change order" : "Episodes, sortable columns")
                 #if DEBUG || PODLIST_UI_TOUR
@@ -854,7 +852,7 @@ public struct PodListWindow: SwiftUI.View {
     }
     #endif
 
-    private func episodeTitle(_ row: EpisodeRow, rows: [EpisodeRow], library: LibraryModel,
+    private func episodeTitle(_ row: EpisodeRow, library: LibraryModel,
                               isSelected: Bool, state: EpisodePlaybackMark? = nil) -> some SwiftUI.View {
         HStack(spacing: 8) {
             if let ordinal = row.ordinal { Text(ordinal, format: .number).foregroundStyle(MacReadableSecondaryStyle(isSelected: isSelected)).monospacedDigit() }
@@ -880,16 +878,6 @@ public struct PodListWindow: SwiftUI.View {
         }
         .macRowActions(isSelected: isSelected)
         .accessibilityElement(children: .contain)
-        .contextMenu {
-            if let editing = app.editing {
-                let selection = window.selection
-                let ids = selection.contains(row.id) ? rows.lazy.filter { selection.contains($0.id) }.map(\.id) : [row.id]
-                EpisodeActionItems(ids: ids,
-                    library: library, editing: editing, presentation: playlistPresentation, app: app)
-                    .disabled(editing.busy)
-            }
-
-        }
     }
 
     private func reconcileSelection(_ library: LibraryModel) {
@@ -1248,6 +1236,24 @@ private struct EpisodeSelectionCell<Cell: SwiftUI.View>: SwiftUI.View {
 
     var body: some SwiftUI.View {
         cell(window.selection.contains(id))
+    }
+}
+
+private struct EpisodeTableContextMenu: ViewModifier {
+    let ids: [String]
+    let library: LibraryModel
+    let app: ApplicationModel
+    let presentation: PlaylistPresentation
+    let activate: (Set<String>) -> Void
+
+    func body(content: Content) -> some SwiftUI.View {
+        content.contextMenu(forSelectionType: String.self) { targets in
+            if let editing = app.editing {
+                EpisodeActionItems(ids: ids.filter { targets.contains($0) }, library: library,
+                                   editing: editing, presentation: presentation, app: app)
+                    .disabled(targets.isEmpty || editing.busy)
+            }
+        } primaryAction: { activate($0) }
     }
 }
 
