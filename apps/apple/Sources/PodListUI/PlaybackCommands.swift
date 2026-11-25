@@ -54,7 +54,7 @@ public struct PlaybackCommands: Commands {
             Button("Open Active Playlist") { openPlaylist?() }.disabled(openPlaylist == nil)
             MenuActionItems(menu: .controls, app: app)
             Menu("Go to Chapter") {
-                ForEach(Array((app.playback?.display?.chapters ?? []).enumerated()), id: \.offset) { index, chapter in
+                ForEach((app.playback?.display?.chapters ?? []).enumerated(), id: \.offset) { index, chapter in
                     Button(chapter.title.isEmpty ? "Chapter \(index + 1)" : chapter.title) { app.playback?.seek(chapter.start) }
                 }
             }.disabled(app.playback?.display?.chapters.isEmpty != false)

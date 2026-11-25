@@ -54,7 +54,10 @@ enum MenuAction: String, CaseIterable {
 
 enum MenuActionMenu: CaseIterable {
     case file, editHistory, edit, podcast, views, episode, connection, controls, automation
-    var items: [MenuAction] { MenuAction.allCases.filter { $0.menu == self } }
+    private static let itemsByMenu = Dictionary(uniqueKeysWithValues: allCases.map { menu in
+        (menu, MenuAction.allCases.filter { $0.menu == menu })
+    })
+    var items: [MenuAction] { Self.itemsByMenu[self] ?? [] }
 }
 struct MenuActionContext: Equatable {
     final class Source {
@@ -147,11 +150,19 @@ struct MenuActionItems: SwiftUI.View {
     @FocusedValue(\.podListRecoveryActions) private var recovery
     @FocusedValue(\.podListSelectedDropRetry) private var selectedDropRetry
     var body: some SwiftUI.View {
-        ForEach(menu.items, id: \.self) { item in
+        let items = menu.items
+        let persistent = items.contains(where: PersistentMenuActions.owns) ? app.map(PersistentMenuActions.context) : nil
+        ForEach(items, id: \.self) { item in
             Button(item == .retry ? retryTitle : item.rawValue) { action(item)?() }
                 .keyboardShortcut(item.shortcut)
-                .disabled(action(item) == nil)
+                .disabled(!isEnabled(item, persistent: persistent))
         }
+    }
+    private func isEnabled(_ item: MenuAction, persistent: MenuActionContext?) -> Bool {
+        if item == .retrySelectedEpisodeDrop { return selectedDropRetry != nil }
+        if let persistent, PersistentMenuActions.owns(item) { return persistent.enabledActions.contains(item) }
+        return [recovery, discovery, searchView, imports, settings, player, window]
+            .contains { $0?.enabledActions.contains(item) == true }
     }
     private var retryTitle: String {
         [recovery, discovery, searchView, imports, settings, player, window]
