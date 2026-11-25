@@ -13,6 +13,7 @@ import { buildPlaybackVectors } from "./playback-vectors.ts"
 import { buildVectors, operationJsonSchema } from "./protocol.ts"
 import { buildServerVectors } from "./server-vectors.ts"
 import { sharedRuleCoverage } from "./shared-rules.ts"
+import { buildStatsVectors } from "./stats-vectors.ts"
 import {
   compatibilityVectors,
   dutiesVersion,
@@ -41,6 +42,7 @@ for (const [file, value] of Object.entries({
   "downloads.json": buildDownloadVectors(),
   "playback-sessions.json": buildPlaybackVectors(),
   "migrations.json": buildMigrationVectors(),
+  "listening-stats.json": buildStatsVectors(),
   "devices.json": buildDeviceVectors(),
   "openapi.json": openApiDocument(),
   "views.json": buildViewVectors(),

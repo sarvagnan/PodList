@@ -8,6 +8,9 @@ data class ListeningTotal(val seconds: Double, val finished: Int)
 data class ListeningDay(val day: LocalDate, val seconds: Double)
 data class ListeningStats(val totals: List<ListeningTotal>, val days: List<ListeningDay>, val streak: Int, val podcasts: List<Pair<String, Double>>) {
     companion object {
+        fun playedForStoredEpisodes(facts: Map<String, EpisodeState>, ids: Set<String>): List<Played> =
+            facts.values.filter { it.episodeId in ids }.mapNotNull { it.played }
+
         /** Logged days keep their original Device calendar; Played timestamps use this Device's zone. */
         fun calculate(log: ListeningLog, played: List<Played>, now: Instant, zone: ZoneId): ListeningStats {
             val today = now.atZone(zone).toLocalDate()

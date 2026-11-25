@@ -15,7 +15,7 @@ Web/Electron includes Electron-only offline rules. Standalone Electron feed, pol
 | Download planning | Web/Electron, Swift, Kotlin | [downloads.json](../../packages/domain/protocol/downloads.json) | DownloadPlannerTests | DownloadPlannerTest |
 | Playback sessions | Web/Electron, Swift, Kotlin | [playback-sessions.json](../../packages/domain/protocol/playback-sessions.json) | PlaybackPolicyTests | PlaybackPolicyTest |
 | Migration backfills | Server, Web/Electron, Swift, Kotlin | [migrations.json](../../packages/domain/protocol/migrations.json) | DatabaseTests, SyncTests | DatabaseTest, SyncTest |
-| Listening stats | Web/Electron, Swift, Kotlin | pod-9w8.6 | — | — |
+| Listening stats | Web/Electron, Swift, Kotlin | [listening-stats.json](../../packages/domain/protocol/listening-stats.json) | ListeningStatsTests | ListeningStatsVectorTest |
 | Episode identity and Bring Over | Server, Web/Electron, Swift, Kotlin | pod-9w8.7 | — | — |
 | Feed polling | Server, Web/Electron, Swift, Kotlin | pod-9w8.8 | — | — |
 | ID3 chapters | Server, Web/Electron, Swift, Kotlin | pod-9w8.9 | — | — |

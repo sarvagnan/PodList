@@ -8,6 +8,7 @@ import { buildMigrationVectors } from "../scripts/migration-vectors.ts"
 import { buildPlaybackVectors } from "../scripts/playback-vectors.ts"
 import { buildVectors, operationJsonSchema } from "../scripts/protocol.ts"
 import { sharedRuleCoverage } from "../scripts/shared-rules.ts"
+import { buildStatsVectors } from "../scripts/stats-vectors.ts"
 import {
   compatibilityVectors,
   dutiesVersion,
@@ -125,4 +126,8 @@ it("playback-sessions.json matches the reference", () => {
 
 it("migrations.json matches the reference", () => {
   expect(read("migrations.json")).toEqual(JSON.parse(JSON.stringify(buildMigrationVectors())))
+})
+
+it("listening-stats.json matches the reference", () => {
+  expect(read("listening-stats.json")).toEqual(JSON.parse(JSON.stringify(buildStatsVectors())))
 })

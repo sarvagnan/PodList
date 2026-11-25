@@ -342,7 +342,7 @@ public struct ListeningStatsScreen: SwiftUI.View {
         Group {
             if let library = app.library {
                 let ids = Set(library.snapshot.episodes.map(\.id))
-                let facts = library.state.episodeStates.values.filter { ids.contains($0.episodeId) }.compactMap(\.played)
+                let facts = ListeningStats.playedForStoredEpisodes(library.state.episodeStates, ids: ids)
                 let stats = ListeningStats(log: library.state.listeningLog ?? [:], played: facts)
                 if stats.isEmpty {
                     PodListEmptyState("No Listening Time Yet", systemImage: "chart.bar",

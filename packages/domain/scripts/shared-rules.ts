@@ -84,7 +84,13 @@ export const sharedRules: Rule[] = [
     swift: "DatabaseTests, SyncTests",
     kotlin: "DatabaseTest, SyncTest"
   },
-  { name: "Listening stats", clients: devices, pending: "pod-9w8.6" },
+  {
+    name: "Listening stats",
+    clients: devices,
+    fixtures: ["listening-stats.json"],
+    swift: "ListeningStatsTests",
+    kotlin: "ListeningStatsVectorTest"
+  },
   { name: "Episode identity and Bring Over", clients: all, pending: "pod-9w8.7" },
   { name: "Feed polling", clients: all, pending: "pod-9w8.8" },
   { name: "ID3 chapters", clients: all, pending: "pod-9w8.9" },

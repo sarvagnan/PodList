@@ -7,6 +7,9 @@ public struct ListeningStats: Sendable {
     public let days: [Day]
     public let streak: Int
     public let podcasts: [(id: String, seconds: Double)]
+    public static func playedForStoredEpisodes(_ facts: [String: EpisodeState], ids: Set<String>) -> [Played] {
+        facts.values.filter { ids.contains($0.episodeId) }.compactMap(\.played)
+    }
     public var isEmpty: Bool { totals.allSatisfy { $0.seconds == 0 && $0.finished == 0 } }
     public init(log: ListeningLog, played: [Played], now: Date = Date(), timeZone: TimeZone = .current) {
         var calendar = Calendar(identifier: .gregorian); calendar.timeZone = timeZone; calendar.firstWeekday = 2

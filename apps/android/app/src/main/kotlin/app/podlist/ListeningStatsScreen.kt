@@ -56,7 +56,7 @@ private fun chartDate(day: java.time.LocalDate): String = shortDate(day.atStartO
 
 @Composable
 internal fun ListeningStatsScreen(data: ScreenData, session: Session, findEpisodes: () -> Unit) {
-    val stats = remember(data) { ListeningStats.calculate(data.state.listeningLog.orEmpty(), data.state.episodeStates.filterKeys { id -> data.episodes.any { it["id"] == id } }.values.mapNotNull { it.played }, Instant.now(), ZoneId.systemDefault()) }
+    val stats = remember(data) { ListeningStats.calculate(data.state.listeningLog.orEmpty(), ListeningStats.playedForStoredEpisodes(data.state.episodeStates, data.episodes.mapNotNull { it["id"] as? String }.toSet()), Instant.now(), ZoneId.systemDefault()) }
     val browsing = LocalBrowsingState.current
     var table by rememberSaveable { mutableStateOf(browsing?.context?.statsTable ?: false) }
     LaunchedEffect(table) { if (browsing != null) browsing.context = browsing.context.copy(statsTable = table) }

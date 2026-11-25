@@ -50,8 +50,9 @@ function ListeningStats() {
       </>
     )
   }
-  const played = Object.values(state.episodeStates).flatMap((e) =>
-    catalogue.value.episodes.has(e.episodeId) && e.played !== null ? [e.played] : []
+  const played = Listening.playedForStoredEpisodes(
+    Object.values(state.episodeStates),
+    catalogue.value.episodes
   )
   const stats = Listening.stats(state.listeningLog ?? {}, played, now)
   const empty = stats.totals.every((p) => p.seconds === 0 && p.finished === 0)
