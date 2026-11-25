@@ -1,7 +1,7 @@
 import { readFileSync } from "node:fs"
 import { assert, describe, it } from "@effect/vitest"
 import { Subscriptions as Api, PodListApi } from "@podlist/api"
-import { Operation } from "@podlist/domain"
+import { Operation, Opml } from "@podlist/domain"
 import { Effect, Exit, Layer, Schema } from "effect"
 import { HttpClient, HttpClientResponse, HttpServer } from "effect/http"
 import { HttpApiTest } from "effect/http-api"
@@ -11,7 +11,7 @@ import * as Database from "../src/Database.ts"
 import { SubscriptionsHandlers } from "../src/Http.ts"
 import { Library } from "../src/Library.ts"
 import { Poller } from "../src/Poller.ts"
-import { feedUrlsFromOpml, Subscriptions } from "../src/Subscriptions.ts"
+import { Subscriptions } from "../src/Subscriptions.ts"
 import { SyncStore } from "../src/SyncStore.ts"
 
 const xml = readFileSync(new URL("fixtures/night-shift.xml", import.meta.url), "utf8")
@@ -311,9 +311,10 @@ describe("Subscriptions", () => {
         summary.failed.map((f) => f.feedUrl),
         ["https://example.test/broken.xml"]
       )
-      const exported = yield* subs.exportOpml
+      const exported = Opml.read(yield* subs.exportOpml)
+      if ("error" in exported) throw new Error(exported.error)
       assert.sameMembers(
-        [...feedUrlsFromOpml(exported)],
+        exported.podcasts.map((p) => p.feedUrl),
         ["https://example.test/a.xml", "https://example.test/b.xml"]
       )
     }).pipe(Effect.provide(services))

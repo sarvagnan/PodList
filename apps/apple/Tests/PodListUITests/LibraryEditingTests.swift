@@ -453,7 +453,7 @@ private actor SubscriptionTransport: SyncTransport {
     await actions.importSelected()
     #expect(actions.importTotal == 0 && actions.importCompleted == 0)
     await actions.selectOPML("<broken>", name: "Broken.opml")
-    #expect(!actions.importReady && actions.error != nil)
+    #expect(!actions.importReady && actions.error == "This file is not valid OPML. Check the XML near line 1.")
     await actions.selectOPML(xml, name: "Known.opml")
     await actions.importSelected()
     #expect(actions.importResults[feed] == "Already in the Library")

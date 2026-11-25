@@ -52,7 +52,11 @@ export class LibraryClient extends Context.Service<
           importOpml: (opml) =>
             client.subscriptions
               .importOpml({ payload: new Subscriptions.ImportRequest({ opml }) })
-              .pipe(Effect.mapError(fail(offline)))
+              .pipe(
+                Effect.mapError((e) =>
+                  e._tag === "InvalidOpml" ? new LibraryError(e.message) : fail(offline)(e)
+                )
+              )
         })
       })
     ).pipe(Layer.provide(FetchHttpClient.layer))

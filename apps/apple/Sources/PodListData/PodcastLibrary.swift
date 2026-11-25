@@ -334,6 +334,22 @@ extension LocalDatabase {
     }
 }
 
+public enum OPMLFailure: Error, Equatable {
+    case tooLarge, declarations, wrongDocument, missingBody, invalidEncoding
+    case syntax(line: Int)
+
+    public var message: String {
+        switch self {
+        case .tooLarge: "Choose an OPML file under 8 MiB."
+        case .declarations: "This OPML file contains a DTD or entity declaration. Export it without these declarations."
+        case .wrongDocument: "This is not an OPML file. Export an OPML file from your other podcast app."
+        case .missingBody: "This OPML file is missing its body. Export it again from your other podcast app."
+        case .invalidEncoding: "Save the OPML file as UTF-8 and try again."
+        case let .syntax(line): "This file is not valid OPML. Check the XML near line \(line)."
+        }
+    }
+}
+
 public enum OPML {
     public static func generate(_ subscriptions: [Subscription]) -> String {
         func escape(_ value: String) -> String {
@@ -342,19 +358,46 @@ public enum OPML {
         return "<?xml version=\"1.0\" encoding=\"UTF-8\"?><opml version=\"2.0\"><head><title>PodList subscriptions</title></head><body>" + subscriptions.filter { $0.unsubscribedAt == nil }.map { "<outline type=\"rss\" text=\"\(escape($0.title))\" xmlUrl=\"\(escape($0.feedUrl))\"/>" }.joined() + "</body></opml>"
     }
     public static func parse(_ xml: String) throws -> [String] {
-        guard xml.utf8.count <= 8 * 1024 * 1024, !xml.uppercased().contains("<!DOCTYPE"), !xml.uppercased().contains("<!ENTITY") else { throw SyncResponseFailure("Unsafe or oversized OPML") }
-        let delegate = OPMLReader(), parser = XMLParser(data: Data(xml.utf8))
-        parser.shouldResolveExternalEntities = false; parser.delegate = delegate
-        guard parser.parse(), delegate.root == "opml", delegate.hasBody else { throw SyncResponseFailure("Choose a valid OPML document") }
-        return delegate.feeds
+        guard xml.utf8.count <= 8 * 1024 * 1024 else { throw OPMLFailure.tooLarge }
+        guard !xml.uppercased().contains("<!DOCTYPE"), !xml.uppercased().contains("<!ENTITY") else {
+            throw OPMLFailure.declarations
+        }
+        let reader = OPMLReader(), parser = XMLParser(data: Data(xml.utf8))
+        parser.shouldResolveExternalEntities = false
+        parser.delegate = reader
+        let finished = parser.parse()
+        guard finished, reader.errorLine == nil else {
+            throw OPMLFailure.syntax(line: reader.errorLine ?? max(1, parser.lineNumber))
+        }
+        guard reader.root == "opml" else { throw OPMLFailure.wrongDocument }
+        guard reader.hasBody else { throw OPMLFailure.missingBody }
+        return reader.feeds
     }
 }
+
 private final class OPMLReader: NSObject, XMLParserDelegate {
-    var root: String?; var hasBody = false; var feeds: [String] = []; var bodyDepth = 0
-    func parser(_ parser: XMLParser, didStartElement name: String, namespaceURI: String?, qualifiedName: String?, attributes: [String: String]) {
-        if root == nil { root = name }
-        if name == "body" { hasBody = true; bodyDepth += 1 }
-        if bodyDepth > 0, name == "outline", let feed = attributes["xmlUrl"], !feed.isEmpty, !feeds.contains(feed) { feeds.append(feed) }
+    var root: String?
+    var hasBody = false
+    var feeds: [String] = []
+    var errorLine: Int?
+    private var seen = Set<String>()
+    private var depth = 0
+    private var inBody = false
+
+    func parser(_ parser: XMLParser, parseErrorOccurred error: any Error) {
+        if errorLine == nil { errorLine = max(1, parser.lineNumber) }
     }
-    func parser(_ parser: XMLParser, didEndElement name: String, namespaceURI: String?, qualifiedName: String?) { if name == "body" { bodyDepth -= 1 } }
+
+    func parser(_ parser: XMLParser, didStartElement name: String, namespaceURI: String?, qualifiedName: String?, attributes: [String: String]) {
+        depth += 1
+        if depth == 1 { root = name }
+        if depth == 2, name == "body" { inBody = true; hasBody = true }
+        if inBody, name == "outline", let url = attributes["xmlUrl"]?.trimmingCharacters(in: .whitespacesAndNewlines),
+           !url.isEmpty, seen.insert(url).inserted { feeds.append(url) }
+    }
+
+    func parser(_ parser: XMLParser, didEndElement name: String, namespaceURI: String?, qualifiedName: String?) {
+        if depth == 2 { inBody = false }
+        depth -= 1
+    }
 }

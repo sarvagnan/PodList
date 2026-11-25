@@ -17,10 +17,10 @@ private val forbiddenDeclaration = Regex("<!\\s*(DOCTYPE|ENTITY)", RegexOption.I
 
 /** For small documents such as OPML. No DTD, entity declarations, external resources or unbounded XML. */
 internal fun safeXml(xml: String): Element {
-    require(xml.toByteArray(Charsets.UTF_8).size <= DocumentSizeLimit) { "XML is too large" }
-    require(!forbiddenDeclaration.containsMatchIn(xml)) { "DTD and entities are forbidden" }
+    if (xml.toByteArray(Charsets.UTF_8).size > DocumentSizeLimit) throw InvalidOpml(OpmlProblem.TooLarge)
+    if (forbiddenDeclaration.containsMatchIn(xml)) throw InvalidOpml(OpmlProblem.Declarations)
     val factory = DocumentBuilderFactory.newInstance()
-    factory.isNamespaceAware = false
+    factory.isNamespaceAware = true
     factory.isExpandEntityReferences = false
     // Android and the JVM expose different JAXP features. The declaration guard and resolver
     // remain mandatory on both; disable external loading wherever the provider supports it.

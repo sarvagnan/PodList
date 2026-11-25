@@ -1,9 +1,8 @@
 import { randomUUID } from "node:crypto"
 import { Subscriptions as Api } from "@podlist/api"
-import { Library as Domain, Mentions } from "@podlist/domain"
+import { Library as Domain, Mentions, Opml } from "@podlist/domain"
 import { Context, Data, Effect, Layer, Schema } from "effect"
 import { SqlClient } from "effect/sql"
-import { XMLParser } from "fast-xml-parser"
 import { FeedError, Library } from "./Library.ts"
 
 // Following and unfollowing podcasts, and moving subscriptions in and out as OPML.
@@ -47,26 +46,6 @@ export const toSubscription = (row: SubscriptionRow) =>
     playbackSettings: JSON.parse(row.playback_settings)
   })
 
-const opmlParser = new XMLParser({ ignoreAttributes: false, attributeNamePrefix: "@_" })
-
-/** Every feed URL in an OPML document, however deeply its outlines are nested. */
-export const feedUrlsFromOpml = (opml: string): ReadonlyArray<string> => {
-  const urls: Array<string> = []
-  const walk = (node: unknown): void => {
-    if (Array.isArray(node)) {
-      for (const child of node) walk(child)
-      return
-    }
-    if (typeof node !== "object" || node === null) return
-    const record = node as Record<string, unknown>
-    const url = record["@_xmlUrl"]
-    if (typeof url === "string" && url.length > 0) urls.push(url)
-    walk(record.outline)
-  }
-  walk((opmlParser.parse(opml) as { opml?: { body?: unknown } }).opml?.body)
-  return [...new Set(urls)]
-}
-
 const escapeXml = (s: string) =>
   s.replace(
     /[<>&"']/g,
@@ -89,7 +68,7 @@ export class Subscriptions extends Context.Service<
     readonly bringOver: (
       metadata: Api.BringOverRequest
     ) => Effect.Effect<void, Api.MissingSubscription>
-    readonly importOpml: (opml: string) => Effect.Effect<ImportSummary>
+    readonly importOpml: (opml: string) => Effect.Effect<ImportSummary, Api.InvalidOpml>
     readonly exportOpml: Effect.Effect<string>
   }
 >()("@podlist/server/Subscriptions") {
@@ -279,9 +258,9 @@ export class Subscriptions extends Context.Service<
 
       const importOpml = (opml: string) =>
         Effect.gen(function* () {
-          const urls = yield* Effect.try(() => feedUrlsFromOpml(opml)).pipe(
-            Effect.orElseSucceed(() => [])
-          )
+          const document = Opml.read(opml)
+          if ("error" in document) return yield* new Api.InvalidOpml({ message: document.error })
+          const urls = document.podcasts.map((p) => p.feedUrl)
           const known = new Set(
             (yield* sql<{ feed_url: string }>`
               SELECT feed_url FROM subscription WHERE unsubscribed_at IS NULL`.pipe(

@@ -7,6 +7,8 @@ import app.podlist.data.ImportSelection
 import androidx.lifecycle.viewModelScope
 import app.podlist.data.ImportSummary
 import app.podlist.data.Opml
+import app.podlist.data.InvalidOpml
+import app.podlist.data.OpmlProblem
 import app.podlist.data.ImportProgress
 import app.podlist.data.importSubscriptions
 import java.util.concurrent.atomic.AtomicBoolean
@@ -20,7 +22,7 @@ import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 
-internal data class OpmlUi(val busy: Boolean = false, val error: Int? = null, val summary: ImportSummary? = null, val progress: ImportProgress? = null, val stopping: Boolean = false, val selection: ImportSelection? = null, val name: String = "")
+internal data class OpmlUi(val busy: Boolean = false, val error: AppMessage? = null, val summary: ImportSummary? = null, val progress: ImportProgress? = null, val stopping: Boolean = false, val selection: ImportSelection? = null, val name: String = "")
 
 /** Activity rotation must not abandon an import or lose its partial result and retry. */
 internal class OpmlActions(private val model: AppModel, private val session: Session, private val resolver: ContentResolver) {
@@ -97,11 +99,12 @@ internal class OpmlActions(private val model: AppModel, private val session: Ses
                         is Request.Read -> {
                             val xml = resolver.openInputStream(request.uri)!!.use { input ->
                                 val bytes = input.readNBytes(8 * 1024 * 1024 + 1)
-                                if (bytes.size > 8 * 1024 * 1024) {
-                                    failureResource = R.string.opml_size_error
-                                    error("OPML too large")
+                                if (bytes.size > 8 * 1024 * 1024) throw InvalidOpml(OpmlProblem.TooLarge)
+                                try { bytes.decodeToString(throwOnInvalidSequence = true) }
+                                catch (e: java.nio.charset.CharacterCodingException) {
+                                    failureResource = R.string.opml_encoding_error
+                                    throw e
                                 }
-                                bytes.toString(Charsets.UTF_8)
                             }
                             val name = resolver.query(request.uri, arrayOf(OpenableColumns.DISPLAY_NAME), null, null, null)?.use { cursor ->
                                 if (cursor.moveToFirst()) cursor.getString(0) else null
@@ -132,7 +135,17 @@ internal class OpmlActions(private val model: AppModel, private val session: Ses
                 if (summary != null) { mutable.update { it.copy(summary = summary) }; model.requestSync() }
                 else if (request is Request.Export) model.messages.send(AppMessage(R.plurals.podcasts_exported, formatArgs = listOf(exportedCount), quantity = exportedCount))
             } catch (error: CancellationException) { throw error }
-            catch (_: Exception) { mutable.update { it.copy(error = failureResource) } }
+            catch (error: InvalidOpml) {
+                val message = when (error.problem) {
+                    OpmlProblem.Syntax -> AppMessage(R.string.opml_syntax_error, formatArgs = listOf(error.line))
+                    OpmlProblem.WrongDocument -> AppMessage(R.string.opml_wrong_document)
+                    OpmlProblem.MissingBody -> AppMessage(R.string.opml_missing_body)
+                    OpmlProblem.Declarations -> AppMessage(R.string.opml_declarations_error)
+                    OpmlProblem.TooLarge -> AppMessage(R.string.opml_size_error)
+                }
+                mutable.update { it.copy(error = message) }
+            }
+            catch (_: Exception) { mutable.update { it.copy(error = AppMessage(failureResource)) } }
             finally { mutable.update { it.copy(busy = false) } }
         }
     }

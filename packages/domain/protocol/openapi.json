@@ -647,7 +647,14 @@
             }
           },
           "400": {
-            "description": "Malformed request (HttpApiSchemaError); empty response body."
+            "description": "Declared error as JSON, or Malformed request (HttpApiSchemaError); empty response body.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/InvalidOpmlEncoded"
+                }
+              }
+            }
           }
         },
         "requestBody": {
@@ -2544,6 +2551,20 @@
           }
         },
         "required": ["title", "author", "feedUrl", "artworkUrl", "source"],
+        "additionalProperties": false
+      },
+      "InvalidOpmlEncoded": {
+        "type": "object",
+        "properties": {
+          "_tag": {
+            "type": "string",
+            "enum": ["InvalidOpml"]
+          },
+          "message": {
+            "type": "string"
+          }
+        },
+        "required": ["_tag", "message"],
         "additionalProperties": false
       },
       "_podlist_api_ImportSummaryEncoded": {

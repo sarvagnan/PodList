@@ -1,3 +1,5 @@
+import { Opml } from "@podlist/domain"
+
 export interface ImportPodcast {
   readonly feedUrl: string
   readonly title: string
@@ -12,30 +14,9 @@ export interface ImportState {
 }
 
 export function readOpml(xml: string): ReadonlyArray<ImportPodcast> {
-  if (new TextEncoder().encode(xml).length > 8 * 1024 * 1024)
-    throw new Error("Choose an OPML file under 8 MiB.")
-  if (/<!DOCTYPE|<!ENTITY/i.test(xml))
-    throw new Error("OPML files cannot contain DTDs or entities.")
-  const doc = new DOMParser().parseFromString(xml, "application/xml")
-  if (
-    doc.querySelector("parsererror") ||
-    doc.documentElement.tagName !== "opml" ||
-    !doc.querySelector("opml > body")
-  )
-    throw new Error("This file is not valid OPML. Export an OPML file from your other podcast app.")
-  const seen = new Set<string>()
-  return [...doc.querySelectorAll("body outline[xmlUrl]")].flatMap((outline) => {
-    const feedUrl = outline.getAttribute("xmlUrl")?.trim()
-    if (!feedUrl || seen.has(feedUrl)) return []
-    seen.add(feedUrl)
-    return [
-      {
-        feedUrl,
-        title: outline.getAttribute("text") || outline.getAttribute("title") || feedUrl,
-        result: "pending" as const
-      }
-    ]
-  })
+  const result = Opml.read(xml)
+  if ("error" in result) throw new Error(result.error)
+  return result.podcasts.map((podcast) => ({ ...podcast, result: "pending" }))
 }
 
 const reason = (error: unknown) =>
@@ -66,15 +47,22 @@ export class OpmlImport {
     }
   }
   async select(
-    file: Pick<File, "name" | "size" | "text">,
+    file: Pick<File, "name" | "size" | "arrayBuffer">,
     known: () => Promise<ReadonlySet<string>>
   ) {
     if (this.state.phase === "running") return
     const generation = ++this.generation
     this.update({ name: file.name, podcasts: [], phase: "reading" })
     try {
-      if (file.size > 8 * 1024 * 1024) throw new Error("Choose an OPML file under 8 MiB.")
-      const podcasts = readOpml(await file.text())
+      if (file.size > Opml.sizeLimit) throw new Error(Opml.sizeMessage)
+      const bytes = await file.arrayBuffer()
+      let xml: string
+      try {
+        xml = new TextDecoder("utf-8", { fatal: true }).decode(bytes)
+      } catch {
+        throw new Error("Save the OPML file as UTF-8 and try again.")
+      }
+      const podcasts = readOpml(xml)
       const existing = await known()
       if (generation !== this.generation) return
       this.update({

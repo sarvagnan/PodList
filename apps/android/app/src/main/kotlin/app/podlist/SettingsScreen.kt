@@ -83,7 +83,7 @@ internal fun SettingsScreen(data: ScreenData, session: Session, open: (String) -
         if (!busy && opml.progress?.remaining?.isNotEmpty() == true) item {
             Column(Modifier.padding(horizontal = 16.dp)) { Text(stringResource(R.string.import_stopped)); ContentTextButton(onClick = actions::resume) { Text(stringResource(R.string.import_resume)) } }
         }
-        if (error != null) item { Column(Modifier.padding(16.dp)) { InlineError(stringResource(error), modifier = Modifier); ContentTextButton(onClick = actions::retry, enabled = !busy) { Text(stringResource(R.string.retry_action)) } } }
+        if (error != null) item { Column(Modifier.padding(16.dp)) { InlineError(appMessageText(error), modifier = Modifier); ContentTextButton(onClick = actions::retry, enabled = !busy) { Text(stringResource(R.string.retry_action)) } } }
         opml.progress?.results?.let { results -> item {
             Column(Modifier.padding(horizontal = 16.dp)) {
                 results.forEach { result ->

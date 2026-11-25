@@ -48,6 +48,12 @@ export class ImportRequest extends Schema.Class<ImportRequest>("@podlist/api/Imp
   opml: Schema.String
 }) {}
 
+export class InvalidOpml extends Schema.TaggedError<InvalidOpml>()(
+  "InvalidOpml",
+  { message: Schema.String },
+  { httpApiStatus: 400 }
+) {}
+
 export class ImportSummary extends Schema.Class<ImportSummary>("@podlist/api/ImportSummary")({
   added: Schema.Int,
   alreadySubscribed: Schema.Int,
@@ -141,7 +147,8 @@ export class SubscriptionsApi extends HttpApiGroup.make("subscriptions")
   .add(
     HttpApiEndpoint.post("importOpml", "/subscriptions/import", {
       payload: ImportRequest,
-      success: ImportSummary
+      success: ImportSummary,
+      error: InvalidOpml
     })
   )
   .add(

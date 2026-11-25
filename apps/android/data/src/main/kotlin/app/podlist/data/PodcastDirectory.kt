@@ -30,16 +30,25 @@ class PodcastDirectory(private val http: PublisherTransport = PublisherHttp()) {
 
 @Serializable data class ImportFailure(val feedUrl: String, val message: String? = null, val error: LookupError = LookupError.Response)
 @Serializable data class ImportSummary(val added: Int, val alreadySubscribed: Int, val failed: List<ImportFailure>)
+enum class OpmlProblem { Syntax, WrongDocument, MissingBody, Declarations, TooLarge }
+class InvalidOpml(val problem: OpmlProblem, val line: Int = 1) : Exception()
+
 object Opml {
     fun parse(xml: String): List<String> {
-        val root = safeXml(xml)
-        require(root.tagName == "opml" && root.children("body").isNotEmpty()) { "Not OPML" }
-        val urls = linkedSetOf<String>()
-        fun walk(element: org.w3c.dom.Element) {
-            element.getAttribute("xmlUrl").takeIf { it.isNotEmpty() }?.let(urls::add)
-            element.children("outline").forEach(::walk)
+        val root = try { safeXml(xml) } catch (e: org.xml.sax.SAXParseException) {
+            throw InvalidOpml(OpmlProblem.Syntax, e.lineNumber.coerceAtLeast(1))
         }
-        root.children("body").forEach(::walk)
+        if (root.tagName != "opml") throw InvalidOpml(OpmlProblem.WrongDocument)
+        val bodies = root.children("body")
+        if (bodies.isEmpty()) throw InvalidOpml(OpmlProblem.MissingBody)
+        val urls = linkedSetOf<String>()
+        for (body in bodies) {
+            val outlines = body.getElementsByTagName("outline")
+            for (index in 0 until outlines.length) {
+                val outline = outlines.item(index) as org.w3c.dom.Element
+                outline.getAttribute("xmlUrl").trim().takeIf { it.isNotEmpty() }?.let(urls::add)
+            }
+        }
         return urls.toList()
     }
     private fun escape(value: String) = value.replace("&", "&amp;").replace("<", "&lt;").replace(">", "&gt;").replace("\"", "&quot;").replace("'", "&apos;")
