@@ -8,6 +8,7 @@ import { buildDeviceVectors } from "./device-vectors.ts"
 import { buildDownloadVectors } from "./download-vectors.ts"
 import { buildFeedVectors } from "./feed-vectors.ts"
 import { buildListeningVectors } from "./listening-vectors.ts"
+import { buildPlaybackVectors } from "./playback-vectors.ts"
 import { buildVectors, operationJsonSchema } from "./protocol.ts"
 import { buildServerVectors } from "./server-vectors.ts"
 import { sharedRuleCoverage } from "./shared-rules.ts"
@@ -37,6 +38,7 @@ for (const [file, value] of Object.entries({
   "sync-compatibility.json": compatibilityVectors(),
   "sync-engine.json": buildSyncEngineVectors(),
   "downloads.json": buildDownloadVectors(),
+  "playback-sessions.json": buildPlaybackVectors(),
   "devices.json": buildDeviceVectors(),
   "openapi.json": openApiDocument(),
   "views.json": buildViewVectors(),

@@ -1,5 +1,8 @@
 package app.podlist.domain
 
+import java.nio.file.Files
+import java.nio.file.Path
+import kotlinx.serialization.json.*
 import kotlin.test.*
 import org.junit.jupiter.api.Test
 
@@ -53,5 +56,49 @@ class PlaybackPolicyTest {
         assertEquals("episode", PlaybackPolicy.artwork(chapters, 5.0, "episode", "podcast"))
         assertEquals(SleepTimer.ChapterEnd(60.0), PlaybackPolicy.chapterSleep(chapters, 5.0))
         assertEquals(SleepTimer.EpisodeEnd, PlaybackPolicy.chapterSleep(chapters, 70.0))
+    }
+
+    @Test fun sharedPlaybackSessions() {
+        val fixture = ProtocolJson.parseToJsonElement(Files.readString(Path.of(System.getProperty("podlist.protocol"), "playback-sessions.json"))).jsonObject
+        val initial = fixture.getValue("initial").jsonObject
+        val duration = initial.getValue("duration").jsonPrimitive.double
+        for (vector in fixture.getValue("sessions").jsonArray) {
+            val session = ListeningSession("default", "e2", "s", initial.getValue("position").jsonPrimitive.double, initial.getValue("speed").jsonPrimitive.double, duration)
+            var sleep: SleepTimer? = null
+            var playing = false
+            for (element in vector.jsonObject.getValue("steps").jsonArray) {
+                val step = element.jsonObject
+                val action = step.getValue("action").jsonPrimitive.content
+                fun seconds() = step.getValue("position").jsonPrimitive.double
+                val event = when (action) {
+                    "play" -> { playing = true; ListeningSession.Event.Play }
+                    "pause" -> { playing = false; ListeningSession.Event.Pause }
+                    "position" -> ListeningSession.Event.Position(seconds(), duration)
+                    "seek" -> ListeningSession.Event.Seek(seconds())
+                    "speed" -> ListeningSession.Event.Speed(seconds())
+                    "hidden", "changeEntry" -> ListeningSession.Event.Flush
+                    "sleep" -> { sleep = SleepTimer.EpisodeEnd; continue }
+                    "cursor" -> { assertTrue(PlaybackPolicy.holdLoaded(playing, session.finished, false)); continue }
+                    "ended" -> {
+                        assertEquals(if (vector.jsonObject.getValue("endAction").jsonPrimitive.content == "advance") PlaybackBoundary.Advance else PlaybackBoundary.Sleep,
+                            PlaybackPolicy.boundary(duration, duration, 0.0, true, sleep, 0))
+                        ListeningSession.Event.Ended
+                    }
+                    else -> error(action)
+                }
+                val changes = session.accept(event, step.getValue("at").jsonPrimitive.long, 0)
+                assertEquals(step.getValue("reports").jsonArray.map { it.jsonPrimitive.content },
+                    changes.map { ProtocolJson.encodeToJsonElement(Change.serializer(), it).jsonObject.getValue("_tag").jsonPrimitive.content }, action)
+                if (session.finished && action == "position") {
+                    assertTrue(PlaybackPolicy.holdLoaded(playing, true, false))
+                    assertEquals(PlaybackBoundary.Continue, PlaybackPolicy.boundary(seconds(), duration, 0.0, false, sleep, 0))
+                }
+            }
+        }
+        for (element in fixture.getValue("sources").jsonArray) {
+            val s = element.jsonObject
+            fun url(key: String) = s.getValue(key).jsonPrimitive.contentOrNull
+            assertEquals(s.getValue("expected").jsonArray.map { it.jsonPrimitive.content }, PlaybackPolicy.sources(url("stored"), url("host"), url("proxy")))
+        }
     }
 }

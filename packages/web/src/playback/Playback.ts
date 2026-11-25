@@ -1,6 +1,7 @@
 import {
   Listening,
   Operation,
+  PlaybackSession,
   type PlaybackSettings,
   PlayedRules,
   type State,
@@ -60,7 +61,7 @@ export type SleepRequest =
   | { readonly _tag: "EndOfChapter" }
 
 /** How often a Position is reported while playing. */
-export const reportEveryMillis = 15_000
+export const reportEveryMillis = PlaybackSession.reportEveryMillis
 export const backSeconds = 15
 export const forwardSeconds = 30
 
@@ -233,8 +234,16 @@ export class Playback extends Context.Service<
           Effect.gen(function* () {
             const current = yield* SubscriptionRef.get(now)
             // A finished Entry has been reset or removed; later Positions would undo that.
-            if (current === null || (loaded.finished && pending.length === 0)) return
-            if (Math.abs(position - lastReport.position) < 1 && pending.length === 0) return
+            if (
+              current === null ||
+              !PlaybackSession.shouldReport(
+                position,
+                lastReport.position,
+                loaded.finished,
+                pending.length > 0
+              )
+            )
+              return
             const at = yield* Clock.currentTimeMillis
             lastReport = { at, position }
             const listening = pending
@@ -276,7 +285,7 @@ export class Playback extends Context.Service<
 
         /** Finished but not at the end yet: stay on it rather than jumping to the next Entry. */
         const holding = (n: NowPlaying | null) =>
-          n !== null && (n.playing || (loaded.finished && !loaded.ended))
+          n !== null && PlaybackSession.holdLoaded(n.playing, loaded.finished, loaded.ended)
 
         const start = player.play.pipe(
           Effect.catch((e) => update((n) => ({ ...n, playing: false, error: e.message })))
@@ -349,8 +358,12 @@ export class Playback extends Context.Service<
           yield* update((n) => ({ ...n, playing: false }))
           yield* follow(yield* SubscriptionRef.get(engine.state))
           const next = yield* SubscriptionRef.get(now)
-          if (ended?.sleep?._tag === "EndOfEpisode") return yield* clearSleep
-          if (next !== null && next.episodeId !== ended?.episodeId) yield* start
+          const action = PlaybackSession.atAudioEnd(
+            ended?.sleep?._tag === "EndOfEpisode",
+            next !== null && next.episodeId !== ended?.episodeId
+          )
+          if (action === "sleep") return yield* clearSleep
+          if (action === "advance") yield* start
         })
 
         // Player events drive the status and periodic Position reports.

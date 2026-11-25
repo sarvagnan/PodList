@@ -70,7 +70,13 @@ export const sharedRules: Rule[] = [
     swift: "DownloadPlannerTests",
     kotlin: "DownloadPlannerTest"
   },
-  { name: "Playback sessions", clients: devices, pending: "pod-9w8.3" },
+  {
+    name: "Playback sessions",
+    clients: devices,
+    fixtures: ["playback-sessions.json"],
+    swift: "PlaybackPolicyTests",
+    kotlin: "PlaybackPolicyTest"
+  },
   { name: "Migration backfills", clients: all, pending: "pod-9w8.5" },
   { name: "Listening stats", clients: devices, pending: "pod-9w8.6" },
   { name: "Episode identity and Bring Over", clients: all, pending: "pod-9w8.7" },

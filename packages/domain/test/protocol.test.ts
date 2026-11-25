@@ -4,6 +4,7 @@ import { Schema } from "effect"
 import { operationCoverage } from "../scripts/coverage.ts"
 import { buildDeviceVectors } from "../scripts/device-vectors.ts"
 import { buildDownloadVectors } from "../scripts/download-vectors.ts"
+import { buildPlaybackVectors } from "../scripts/playback-vectors.ts"
 import { buildVectors, operationJsonSchema } from "../scripts/protocol.ts"
 import { sharedRuleCoverage } from "../scripts/shared-rules.ts"
 import {
@@ -115,4 +116,8 @@ it("sync-engine.json matches the reference", () => {
 
 it("downloads.json matches the reference", () => {
   expect(read("downloads.json")).toEqual(JSON.parse(JSON.stringify(buildDownloadVectors())))
+})
+
+it("playback-sessions.json matches the reference", () => {
+  expect(read("playback-sessions.json")).toEqual(JSON.parse(JSON.stringify(buildPlaybackVectors())))
 })
