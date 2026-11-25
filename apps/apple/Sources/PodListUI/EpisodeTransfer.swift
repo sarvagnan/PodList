@@ -228,8 +228,20 @@ struct PendingEpisodeDrop: Identifiable {
     let selected: @MainActor ([String]) -> Void
 }
 
-/// One projection drives both the native table and the large-text list. A failed
-/// slot stays before its next successful sibling, even after partial completion.
+final class PlaylistDropRows {
+    let rows: [PlaylistDropRow]
+    let physicalIDs: [String?]
+    let failedIDs: [String]
+
+    init(_ entries: [EpisodeRow], batches: [PendingEpisodeDrop], playlistID: String) {
+        let matching = batches.filter { $0.playlistID == playlistID }
+        rows = PlaylistDropRow.rows(entries, batches: matching, playlistID: playlistID)
+        physicalIDs = rows.map { $0.entry?.id }
+        failedIDs = matching.flatMap(\.slots).filter { $0.failure != nil && !$0.committed }.map(\.id)
+    }
+}
+
+/// A failed slot stays before its next successful sibling after partial completion.
 struct PlaylistDropRow: Identifiable {
     let id: String
     let entry: EpisodeRow?

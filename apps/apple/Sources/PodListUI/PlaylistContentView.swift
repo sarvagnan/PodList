@@ -44,16 +44,16 @@ struct PlaylistContentView: SwiftUI.View {
             }
         }
     }
-    private var displayedRows: [PlaylistDropRow] {
-        PlaylistDropRow.rows(rows, batches: app.libraryEditing?.pendingEpisodeDrops ?? [], playlistID: playlist.id)
+    private var displayedRows: PlaylistDropRows {
+        app.libraryEditing?.playlistDropRows(list, playlistID: playlist.id) ?? PlaylistDropRows(rows, batches: [], playlistID: playlist.id)
     }
     private var entrySelection: Binding<Set<String>> {
         window.episodeSelection(allowed: list.idSet.union(failedDropIDs))
     }
     private var entries: some SwiftUI.View {
-        let rows = displayedRows
+        let displayed = displayedRows
         return Group {
-            if rows.isEmpty {
+            if displayed.rows.isEmpty {
                 // Removing the last Entry can also remove the player inset. Let the
                 // empty state own the viewport while the native outline is removed.
                 PodListEmptyState("No Entries", systemImage: "music.note.list",
@@ -62,17 +62,18 @@ struct PlaylistContentView: SwiftUI.View {
                 }
                 .frame(maxWidth: .infinity, maxHeight: .infinity)
             } else {
-                entryTable(rows)
+                entryTable(displayed)
             }
         }
-        .onChange(of: failedDropIDs) { previous, current in
+        .onChange(of: displayed.failedIDs) { previous, current in
             window.selection.subtract(Set(previous).subtracting(current))
         }
         .modifier(PlaylistEpisodeDropTarget(destination: .playlist(playlist.id), app: app, window: window, allowsReorder: true))
         .focusedSceneValue(\.podListRemovePlaylistSelection, removeSelection)
     }
 
-    private func entryTable(_ displayedRows: [PlaylistDropRow]) -> some SwiftUI.View {
+    private func entryTable(_ projection: PlaylistDropRows) -> some SwiftUI.View {
+        let displayedRows = projection.rows
         let selection = entrySelection
         let activate: (Set<String>) -> Void = { selected in
             EpisodeRowActivation(orderedIDs: list.ids, selection: selected, entriesPlaylistID: playlist.id)?.start(using: editing, origin: origin)
@@ -136,7 +137,7 @@ struct PlaylistContentView: SwiftUI.View {
                 ordered(Set(ids)).map { EpisodeTransfer.local($0, sourcePlaylistID: playlist.id, library: library) }
             }
             .dragContainerSelection(ordered(selection.wrappedValue))
-            .typeSelectingRows(list.keyboardRows, physicalIDs: displayedRows.map { $0.entry?.id },
+            .typeSelectingRows(list.keyboardRows, physicalIDs: projection.physicalIDs,
                 selection: selection, anchor: window.listBinding(\.scrollAnchor),
                 reselect: { selection.wrappedValue = [$0] }, activate: activate)
             .dragConfiguration(DragConfiguration(allowMove: true))
@@ -167,7 +168,7 @@ struct PlaylistContentView: SwiftUI.View {
         }
     }
     private var failedDropIDs: [String] {
-        app.libraryEditing.map { EpisodeDrop.failedIDs(editor: $0, playlistID: playlist.id) } ?? []
+        displayedRows.failedIDs
     }
     private var retrySelection: (() -> Void)? {
         guard !isTrashed, let editor = app.libraryEditing,
@@ -235,7 +236,9 @@ struct PlaylistContentView: SwiftUI.View {
     }
     private func ordered(_ selection: Set<String>) -> [String] { list.selectedRows(selection).map(\.id) }
     private func drop(_ values: [EpisodeTransfer], at index: Int) -> Bool {
-        drop(values, before: displayedRows.dropFirst(min(max(0, index), displayedRows.count)).compactMap { $0.entry?.id }.first)
+        let rows = displayedRows.rows
+        let boundary = rows.dropFirst(min(max(0, index), rows.count)).lazy.compactMap { $0.entry?.id }.first
+        return drop(values, before: boundary)
     }
     private func drop(_ values: [EpisodeTransfer], before id: String?) -> Bool {
         guard !editing.busy, app.libraryEditing?.busy != true, app.libraryEditing?.episodeDrop == nil else { return false }
