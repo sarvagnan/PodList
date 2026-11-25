@@ -43,6 +43,7 @@ struct EpisodeActionItems: SwiftUI.View {
             }
             .keyboardShortcut(shortcut(.playNow))
             if keyboardShortcuts || overrides == nil {
+                let activeName = library.flatMap { $0.playlist($0.state.activePlaylistId)?.name } ?? "Active Playlist"
                 Group {
                     Button("Play Next in \(activeName)") { EditOrigin.start(origin) { await editing?.add(ids, placement: .next) } }
                         .keyboardShortcut(shortcut(.playNext))
@@ -68,6 +69,10 @@ struct EpisodeActionItems: SwiftUI.View {
             }
                 .keyboardShortcut(shortcut(.addToPlaylist))
             if keyboardShortcuts || overrides == nil {
+                let memberships = memberships
+                let chapters = chapters
+                let shareURL = shareURL
+                let labels = actionLabels
                 Group {
                     if keyboardShortcuts || !memberships.isEmpty {
                         Menu("Resume in Playlist") {
@@ -98,9 +103,9 @@ struct EpisodeActionItems: SwiftUI.View {
                     Button("Copy PodList Link") {
                         if let id = ids.first { ShareLinks.copy(PodListLink.episode(id).url) }
                     }.disabled(ids.count != 1)
-                    Button(actionLabels.star) { EditOrigin.start(origin) { await editing?.setStar(ids, starred: !allStarred) } }
+                    Button(labels.star) { EditOrigin.start(origin) { await editing?.setStar(ids, starred: !allStarred) } }
                         .keyboardShortcut(shortcut(.star))
-                    Button(actionLabels.played) { EditOrigin.start(origin) { await editing?.markPlayed(ids, played: !allPlayed) } }
+                    Button(labels.played) { EditOrigin.start(origin) { await editing?.markPlayed(ids, played: !allPlayed) } }
                         .keyboardShortcut(shortcut(.played))
                 }.disabled(ids.isEmpty || overrides != nil)
             }
@@ -108,7 +113,7 @@ struct EpisodeActionItems: SwiftUI.View {
     }
     private var chapters: [Chapter] {
         guard ids.count == 1, let id = ids.first else { return [] }
-        return library?.snapshot.episodes.first { $0.id == id }?.chapters ?? []
+        return library?.episode(id)?.chapters ?? []
     }
     private var memberships: [(id: String, name: String, position: Double)] {
         guard ids.count == 1, let id = ids.first else { return [] }
@@ -117,7 +122,6 @@ struct EpisodeActionItems: SwiftUI.View {
     private func shortcut(_ action: PodListShortcut) -> KeyboardShortcut? { keyboardShortcuts ? action.shortcut : nil }
     private var shareURL: URL? { ids.count == 1 ? ids.first.flatMap { library?.episodeShareURL($0) } : nil }
     private var actionLabels: EpisodeActionLabels { .init(allStarred: allStarred, allPlayed: allPlayed) }
-    private var activeName: String { library?.state.playlists.first { $0.id == library?.state.activePlaylistId }?.name ?? "Active Playlist" }
     private var allStarred: Bool { !ids.isEmpty && ids.allSatisfy { library?.state.episodeStates[$0]?.starred == true } }
     private var allPlayed: Bool { !ids.isEmpty && ids.allSatisfy { library?.state.episodeStates[$0]?.played != nil } }
 }
@@ -145,16 +149,12 @@ struct EpisodeActionButtons: ToolbarContent {
     var playlist: Playlist? = nil
     var editView: (() -> Void)? = nil
     private var playsPlaylist: Bool { ids.isEmpty && playlist != nil }
-    private var labels: EpisodeActionLabels {
-        EpisodeActionLabels(allStarred: !ids.isEmpty && ids.allSatisfy { library.state.episodeStates[$0]?.starred == true },
-                            allPlayed: !ids.isEmpty && ids.allSatisfy { library.state.episodeStates[$0]?.played != nil })
-    }
     private var disabled: Bool { ids.isEmpty || editing.busy }
     var body: some ToolbarContent {
         // Give each action its own native toolbar item so its name and help
         // stay attached to that control while the glass background is shared.
         ToolbarItemGroup(placement: .primaryAction) {
-            let playTitle = playsPlaylist ? "Play This Playlist" : labels.play
+            let playTitle = playsPlaylist ? "Play This Playlist" : "Play Now"
             Button(playTitle, systemImage: "play.fill") {
                 EditOrigin.start(origin) {
                     if playsPlaylist, let playlist {
@@ -166,7 +166,7 @@ struct EpisodeActionButtons: ToolbarContent {
             .accessibilityIdentifier("toolbar.play")
             .help(playsPlaylist ? "Play this playlist" : "Play selected episodes now (\(PodListShortcut.playNow.notation))")
             .disabled(editing.busy || (playsPlaylist ? playlist?.entries.isEmpty != false : ids.isEmpty))
-            Button(labels.add, systemImage: "text.line.last.and.arrowtriangle.forward") {
+            Button("Add to a Playlist", systemImage: "text.line.last.and.arrowtriangle.forward") {
                 presentation.present(.add(ids, false), from: origin)
             }
             .labelStyle(.iconOnly)
@@ -182,11 +182,11 @@ struct EpisodeActionButtons: ToolbarContent {
                 Menu {
                     EpisodeActionItems(ids: ids, library: library, editing: editing, presentation: presentation, app: app, commandOrigin: origin)
                 } label: {
-                    Label(labels.more, systemImage: "ellipsis.circle")
+                    Label("More Episode Actions", systemImage: "ellipsis.circle")
                         .labelStyle(.iconOnly)
                 }
                 .menuStyle(.button).buttonStyle(.borderless).menuIndicator(.hidden)
-                .accessibilityLabel(labels.more)
+                .accessibilityLabel("More Episode Actions")
                 .accessibilityIdentifier("toolbar.more")
                 .help("Show more episode actions")
                 .disabled(disabled)
@@ -495,9 +495,9 @@ public struct PlaylistEditingCommands: Commands {
         return playlistContext?.playlist.id
     }
     private func canMoveEntries(down: Bool) -> Bool {
-        guard entriesPlaylistID != nil, let playlist = playlistContext?.playlist, let ids = context?.ids,
+        guard entriesPlaylistID != nil, let entries = playlistContext?.entries, let ids = context?.ids,
               nowPlayingEpisode == nil, app.editing?.busy == false else { return false }
-        return EpisodeActions.canMove(Set(ids), in: playlist, down: down)
+        return entries.canMove(Set(ids), down: down)
     }
     private func move(down: Bool) {
         guard let id = entriesPlaylistID, canMoveEntries(down: down) else { return }

@@ -95,7 +95,7 @@ struct PodcastPageScreen: SwiftUI.View {
     @Binding var search: String
     @Binding var savedSort: [WindowSort]
     @Binding var scrollAnchor: RowAnchor?
-    let displayed: ([String], [String: PodcastEpisodePreview]) -> Void
+    let displayed: (PodcastPageRows) -> Void
     private var sortOrder: [KeyPathComparator<PodcastPageEpisode>] {
         get { savedSort.map(\.podcastComparator) }
         nonmutating set { savedSort = newValue.compactMap { comparator in
@@ -295,9 +295,9 @@ struct PodcastPageScreen: SwiftUI.View {
                 selection.wrappedValue.formIntersection(visibleIDs)
                 scrollAnchor = scrollAnchor?.reconciled(with: ids)
             }
-            displayed(ids, previews)
+            displayed(list)
         }
-        .onChange(of: previews) { _, previews in displayed(ids, previews) }
+        .onChange(of: previews) { _, _ in displayed(list) }
         .onChange(of: loading) { _, loading in
             if !loading {
                 selection.wrappedValue.formIntersection(visibleIDs)

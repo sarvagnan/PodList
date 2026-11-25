@@ -142,7 +142,7 @@ public struct PodListWindow: SwiftUI.View {
         let origin = editOrigin(in: library)
         let playbackInset = app.playback?.hasDisplay == true ? playbackBarHeight : 0
         let deletedPlaylist = deletedPlaylistBehindSettings(in: library)
-        let list = window.episodeList(in: library, trashedPlaylist: deletedPlaylist)
+        let list = window.isPodcastPage ? EpisodeListProjection.empty : window.episodeList(in: library, trashedPlaylist: deletedPlaylist)
         let episodeSelection = LibraryEpisodeSelection(window: window, library: library, list: list,
                                                        deletedPlaylist: deletedPlaylist, podcastEpisodes: podcastEpisodes)
         let inspectorState = EpisodeInspectorState(width: windowWidth, enabled: inspectorEnabled,
@@ -571,10 +571,9 @@ public struct PodListWindow: SwiftUI.View {
         return PodcastPageScreen(feedURL: feed, app: app, editor: editor, library: library,
             selection: window.listBinding(\.selection), search: window.listBinding(\.search),
             savedSort: window.listBinding(\.podcastSort), scrollAnchor: window.listBinding(\.scrollAnchor),
-            displayed: { ids, previews in
-                guard window.listID == list else { return }
-                podcastEpisodes.ids = ids
-                podcastEpisodes.previews = previews
+            displayed: { episodes in
+                guard window.listID == list, podcastEpisodes.list !== episodes else { return }
+                podcastEpisodes.list = episodes
             }).id(feed)
     }
 
@@ -996,9 +995,13 @@ public struct PodListWindow: SwiftUI.View {
         case .trash: CountText.format(library.trash.count, .playlist)
         case let .playlist(id):
             CountText.format(rowCount, .entry) + (id == library.state.activePlaylistId ? " · Active Playlist" : "") +
-                (library.playlist(id).map { !$0.entries.isEmpty && PlaylistRules.hasNoCurrentEntry($0) } == true ? " · No current Entry; past end" : "")
+                (pastPlaylistEnd(id, library: library) ? " · No current Entry; past end" : "")
         default: CountText.format(rowCount, .episode) + (window.selection.isEmpty ? "" : " · \(window.selection.count) selected")
         }
+    }
+    private func pastPlaylistEnd(_ id: String, library: LibraryModel) -> Bool {
+        guard let entries = library.playlistEntries(id), !entries.playlist.entries.isEmpty else { return false }
+        return entries.playlist.cursor.flatMap(entries.index(of:)) == nil
     }
     private func symbol(_ destination: Destination) -> String {
         switch destination {
@@ -1037,8 +1040,7 @@ private struct LibrarySearchShortcut: SwiftUI.View {
 
 @MainActor @Observable
 private final class PodcastEpisodeSelectionSource {
-    var ids: [String] = []
-    var previews: [String: PodcastEpisodePreview] = [:]
+    var list: PodcastPageRows?
 }
 
 @MainActor
@@ -1065,7 +1067,7 @@ private struct LibraryEpisodeSelection {
     func resolve() -> Selected {
         let ids = window.selection
         let rows = ids.isEmpty ? [] : matchingRows(ids)
-        let previews = window.isPodcastPage && !ids.isEmpty ? podcastEpisodes.previews : [:]
+        let previews = window.isPodcastPage && !ids.isEmpty ? podcastEpisodes.list?.previews ?? [:] : [:]
         return Selected(ids: ids, rows: rows, commandIDs: deletedPlaylist == nil ? rows.map(\.id) : [],
                         hasInspectorSelection: !rows.isEmpty || ids.contains { previews[$0] != nil },
                         preview: ids.count == 1 ? ids.first.flatMap { previews[$0] } : nil)
@@ -1073,7 +1075,10 @@ private struct LibraryEpisodeSelection {
 
     private func matchingRows(_ selection: Set<String>) -> [EpisodeRow] {
         if window.isPodcastPage {
-            return podcastEpisodes.ids.filter { selection.contains($0) }.map { library.row($0) }.filter { $0.episode != nil }
+            return podcastEpisodes.list?.selectedEpisodes(selection).compactMap {
+                let row = library.row($0.id)
+                return row.episode == nil ? nil : row
+            } ?? []
         }
         if case let .playlist(id) = window.destination, window.playlistTab == .history {
             return library.playlistHistory(id, isTrashed: deletedPlaylist != nil).episodes.selectedRows(selection)

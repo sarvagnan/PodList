@@ -35,7 +35,8 @@ struct PlaylistContentView: SwiftUI.View {
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)
         .disabled(isTrashed)
-        .focusedSceneValue(\.podListPlaylist, isTrashed ? nil : PlaylistCommandContext(playlist: playlist, presentation: presentation, window: window))
+        .focusedSceneValue(\.podListPlaylist, isTrashed ? nil : PlaylistCommandContext(
+            playlist: playlist, entries: library.playlistEntries(playlist.id), presentation: presentation, window: window))
         .focusedSceneValue(\.podListRewind, rewindAction(activity))
         .sheet(item: $rewindTarget) { event in
             RewindSheet(playlistID: playlist.id, target: event.moment, library: library, editing: editing) {
@@ -220,13 +221,15 @@ struct PlaylistContentView: SwiftUI.View {
     }
     @ViewBuilder private func entryActions(_ ids: [String]) -> some SwiftUI.View {
         if !ids.isEmpty {
+            let selected = Set(ids)
+            let entries = library.playlistEntries(playlist.id)
             EpisodeActionItems(ids: ids, library: library, editing: editing, presentation: presentation, app: app)
             Divider()
             Button("Play from Here") { EditOrigin.start(origin) { await editing.playFromHere(playlistID: playlist.id, episodeID: ids.first) } }
-            Button("Move Up") { EditOrigin.start(origin) { await editing.move(Set(ids), playlistID: playlist.id, down: false) } }
-                .disabled(editing.busy || !EpisodeActions.canMove(Set(ids), in: playlist, down: false))
-            Button("Move Down") { EditOrigin.start(origin) { await editing.move(Set(ids), playlistID: playlist.id, down: true) } }
-                .disabled(editing.busy || !EpisodeActions.canMove(Set(ids), in: playlist, down: true))
+            Button("Move Up") { EditOrigin.start(origin) { await editing.move(selected, playlistID: playlist.id, down: false) } }
+                .disabled(editing.busy || entries?.canMove(selected, down: false) != true)
+            Button("Move Down") { EditOrigin.start(origin) { await editing.move(selected, playlistID: playlist.id, down: true) } }
+                .disabled(editing.busy || entries?.canMove(selected, down: true) != true)
             Button("Remove from Playlist") { EditOrigin.start(origin) { await editing.remove(ids, playlistID: playlist.id) } }
         }
     }

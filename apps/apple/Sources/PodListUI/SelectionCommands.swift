@@ -33,6 +33,7 @@ private struct RemoteEpisodeKey: FocusedValueKey { typealias Value = EpisodeMenu
 private struct NowPlayingEpisodeKey: FocusedValueKey { typealias Value = NowPlayingEpisodeContext }
 struct PlaylistCommandContext {
     let playlist: Playlist
+    let entries: PlaylistEntryLookup?
     let presentation: PlaylistPresentation
     let window: WindowModel
 }

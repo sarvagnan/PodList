@@ -207,6 +207,28 @@ func fixtureModel() async throws -> LibraryModel {
     #expect(library.rewindPreview(playlistID: "default", target: 100)?.cursor == "a")
 }
 
+@Test func playlistEntryIndexRetainsOrderAndFollowsTheSnapshotCursor() throws {
+    var state = fixtureState()
+    let library = LibraryModel(snapshot: .init(state: state, subscriptions: [subscription()],
+                                               episodes: [episode(), episode("b")]), deviceID: "this")
+    let entries = try #require(library.playlistEntries("default"))
+    #expect(entries === library.playlistEntries("default"))
+    for ids: Set<String> in [[], ["a"], ["b", "a"], ["pending"], ["b", "pending"], ["missing"]] {
+        for down in [false, true] {
+            #expect(entries.canMove(ids, down: down) == EpisodeActions.canMove(ids, in: state.playlists[0], down: down))
+        }
+    }
+    #expect(library.memberships("a").first?.position == 65)
+    #expect(library.player?.entriesAfter == 1)
+    state.playlists[0].cursor = "b"
+    state.playlists[0].entries[1].position = 10
+    let next = LibraryModel(snapshot: .init(state: state, subscriptions: [subscription()],
+                                           episodes: [episode(), episode("b")]), deviceID: "this")
+    #expect(next.playlistEntries("default") !== entries)
+    #expect(next.memberships("a").first?.position == 10)
+    #expect(next.player?.entriesAfter == 2)
+}
+
 @MainActor @Test func viewRowsFilteringSortingAndWindowIsolation() async throws {
     let library = try await fixtureModel()
     let first = WindowModel(), second = WindowModel()

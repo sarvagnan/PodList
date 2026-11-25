@@ -41,6 +41,7 @@ public struct EpisodeRow: Identifiable, Sendable {
 
 /// The displayed order and its lookup index are shared by selection, drag and keyboard navigation.
 final class EpisodeListProjection: Sendable {
+    static let empty = EpisodeListProjection([])
     let rows: [EpisodeRow]
     let ids: [String]
     let idSet: Set<String>
@@ -80,17 +81,52 @@ struct EpisodeSelectionSummary {
     init(ids: [String], library: LibraryModel) {
         var seen = Set<String>()
         self.ids = ids.filter { seen.insert($0).inserted }
-        let episodes = self.ids.map { library.row($0).episode }
-        let lengths = episodes.compactMap { $0?.duration }.filter { $0.isFinite && $0 >= 0 }
-        knownLength = lengths.reduce(0, +)
-        unknownLengths = self.ids.count - lengths.count
-        allAvailable = episodes.allSatisfy { $0 != nil }
+        var length = 0.0
+        var known = 0
+        var available = 0
+        for id in self.ids {
+            guard let episode = library.episode(id) else { continue }
+            available += 1
+            if let duration = episode.duration, duration.isFinite, duration >= 0 {
+                length += duration
+                known += 1
+            }
+        }
+        knownLength = length
+        unknownLengths = self.ids.count - known
+        allAvailable = available == self.ids.count
     }
     var title: String { "\(CountText.format(ids.count, .episode)) selected" }
     var lengthText: String {
         if unknownLengths == ids.count { return "Unavailable" }
         let time = Presentation.time(knownLength)
         return unknownLengths == 0 ? time : "\(time) known · \(unknownLengths) unavailable"
+    }
+}
+
+final class PlaylistEntryLookup: Sendable {
+    let playlist: Playlist
+    private let indices: [String: Int]
+
+    init(_ playlist: Playlist) {
+        self.playlist = playlist
+        indices = Dictionary(playlist.entries.enumerated().map { ($0.element.episodeId, $0.offset) },
+                             uniquingKeysWith: { first, _ in first })
+    }
+
+    func index(of id: String) -> Int? { indices[id] }
+
+    func canMove(_ ids: Set<String>, down: Bool) -> Bool {
+        guard !ids.isEmpty else { return false }
+        let entries = playlist.entries
+        if ids.count > 32 || indices.count != entries.count {
+            return EpisodeActions.canMove(ids, in: playlist, down: down)
+        }
+        return ids.contains { id in
+            guard let index = indices[id] else { return false }
+            let adjacent = down ? index + 1 : index - 1
+            return entries.indices.contains(adjacent) && !ids.contains(entries[adjacent].episodeId)
+        }
     }
 }
 
@@ -208,6 +244,7 @@ public struct LibraryModel: Sendable {
         let history = Mutex<[PlaylistActivityKey: PlaylistHistoryProjection]>([:])
         let timeline = Mutex<[PlaylistActivityKey: PlaylistTimelineProjection]>([:])
         let rewind = Mutex<(playlistID: String, target: Int64, preview: RewindPreview?)?>(nil)
+        let entries = Mutex<[String: PlaylistEntryLookup]>([:])
     }
 
     private struct PlaylistActivityKey: Hashable {
@@ -241,8 +278,18 @@ public struct LibraryModel: Sendable {
     var snapshotIdentity: ObjectIdentifier { ObjectIdentifier(cache) }
     public var state: State { snapshot.state }
     func subscription(_ id: String) -> Subscription? { subscriptionsByID[id] }
+    func episode(_ id: String) -> Episode? { episodesByID[id] }
     func savedView(_ id: String) -> PodListDomain.View? { viewsByID[id] }
     func playlist(_ id: String) -> Playlist? { playlistsByID[id] }
+    func playlistEntries(_ id: String) -> PlaylistEntryLookup? {
+        guard let playlist = playlist(id) else { return nil }
+        return cache.entries.withLock { cached in
+            if let entries = cached[id] { return entries }
+            let entries = PlaylistEntryLookup(playlist)
+            cached[id] = entries
+            return entries
+        }
+    }
     func downloadRule(_ subscriptionID: String) -> DownloadRule? { downloadRulesBySubscriptionID[subscriptionID] }
     func trash(search: String) -> [TrashedPlaylist] {
         search.isEmpty ? trash : trash.filter { $0.playlist.name.localizedStandardContains(search) }
@@ -459,8 +506,9 @@ public struct LibraryModel: Sendable {
         ShareLinks.episode(page: snapshot.episodeLinks[id], enclosure: episodesByID[id]?.audioUrl)
     }
     public var player: PlayerPresentation? {
-        guard let playlist = playlist(state.activePlaylistId),
-              let index = playlist.entries.firstIndex(where: { $0.episodeId == playlist.cursor }) else { return nil }
+        guard let lookup = playlistEntries(state.activePlaylistId),
+              let cursor = lookup.playlist.cursor, let index = lookup.index(of: cursor) else { return nil }
+        let playlist = lookup.playlist
         let entry = playlist.entries[index]
         let row = row(entry.episodeId, entry: entry, cursor: playlist.cursor)
         let subscription = row.episode.flatMap { subscriptionsByID[$0.subscriptionId] }
@@ -469,8 +517,13 @@ public struct LibraryModel: Sendable {
             playlistID: playlist.id, playlistName: playlist.name, entriesAfter: playlist.entries.count - index - 1, speed: speed)
     }
     public func memberships(_ id: String) -> [(id: String, name: String, position: Double)] {
-        state.playlists.compactMap { playlist in
-            playlist.entries.first { $0.episodeId == id }.map { (playlist.id, playlist.name, $0.position) }
+        if playlistsByID.count != state.playlists.count {
+            return state.playlists.compactMap { playlist in
+                playlist.entries.first { $0.episodeId == id }.map { (playlist.id, playlist.name, $0.position) }
+            }
+        }
+        return state.playlists.compactMap { playlist in
+            playlistEntries(playlist.id)?.index(of: id).map { (playlist.id, playlist.name, playlist.entries[$0].position) }
         }
     }
 }
@@ -626,9 +679,8 @@ public final class WindowModel {
 
     private func entryRevealTarget(_ results: [RestoredEntries], in library: LibraryModel) -> RestoredEntries? {
         let available = results.compactMap { result -> RestoredEntries? in
-            guard let playlist = library.state.playlists.first(where: { $0.id == result.playlistID }) else { return nil }
-            let ids = Set(playlist.entries.map(\.episodeId))
-            let remaining = result.episodeIDs.filter { ids.contains($0) }
+            guard let entries = library.playlistEntries(result.playlistID) else { return nil }
+            let remaining = result.episodeIDs.filter { entries.index(of: $0) != nil }
             return remaining.isEmpty ? nil : RestoredEntries(playlistID: result.playlistID, episodeIDs: remaining)
         }
         return available.first { destination == .playlist($0.playlistID) } ?? available.first

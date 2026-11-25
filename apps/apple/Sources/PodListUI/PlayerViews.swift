@@ -55,12 +55,13 @@ struct PlayerBar: SwiftUI.View {
     @Environment(\.macTextScale) private var textScale
     var body: some SwiftUI.View {
         if let value = controller.metadata {
+            let queue = library.player
             VStack(spacing: 0) {
                 ViewThatFits(in: .horizontal) {
-                    HStack(spacing: 18) { transport(value); middle(value).frame(minWidth: 220 * textScale, maxWidth: .infinity); extras }
+                    HStack(spacing: 18) { transport(value); middle(value).frame(minWidth: 220 * textScale, maxWidth: .infinity); extras(queue) }
                     VStack(spacing: 10) {
                         HStack(spacing: 14) { transport(value); middle(value) }
-                        extras.frame(maxWidth: .infinity, alignment: .trailing)
+                        extras(queue).frame(maxWidth: .infinity, alignment: .trailing)
                     }
                 }.padding(.horizontal, 18).padding(.vertical, 14).frame(minHeight: 92)
                 if let error = controller.error {
@@ -89,13 +90,13 @@ struct PlayerBar: SwiftUI.View {
             PlayerSeek(controller: controller)
         }.multilineTextAlignment(.center)
     }
-    private var extras: some SwiftUI.View {
+    private func extras(_ queue: PlayerPresentation?) -> some SwiftUI.View {
         HStack(spacing: 16) {
             VStack(alignment: .leading, spacing: 4) { SpeedMenu(controller: controller); SleepMenu(controller: controller) }.macContentFont(.caption)
             Button(action: openPlaylist) {
                 VStack(alignment: .leading, spacing: 4) {
-                    Label(library.player?.playlistName ?? "Active Playlist", systemImage: "music.note.list").lineLimit(1)
-                    Text("\(library.player?.entriesAfter ?? 0) after current").macContentFont(.caption).foregroundStyle(.primary)
+                    Label(queue?.playlistName ?? "Active Playlist", systemImage: "music.note.list").lineLimit(1)
+                    Text("\(queue?.entriesAfter ?? 0) after current").macContentFont(.caption).foregroundStyle(.primary)
                 }.frame(maxWidth: 170 * textScale, alignment: .leading)
             }.buttonStyle(.plain).modifier(MacButtonShape(cornerRadius: 6, outset: 5))
                 .accessibilityLabel("Open Active Playlist").help("Open the active playlist")
