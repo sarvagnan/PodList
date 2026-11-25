@@ -26,8 +26,6 @@ public struct PodListWindow: SwiftUI.View {
     @AppStorage("PodList.inspectorVisible") private var defaultInspectorVisible = true
     @Environment(\.macTextScale) private var textScale
     @Environment(\.locale) private var locale
-    @Environment(\.scenePhase) private var scenePhase
-    @Environment(\.appearsActive) private var appearsActive
     @Environment(\.openWindow) private var openWindow
     private let initialDestination: Destination?
 
@@ -55,7 +53,7 @@ public struct PodListWindow: SwiftUI.View {
             Button("OK", role: .cancel) { linkError = nil }
         } message: { Text(linkError ?? "") }
         .task { await app.start() }
-        .onChange(of: scenePhase) { _, phase in if phase == .active { app.requestSync() } else { app.playback?.flush() } }
+        .modifier(LibrarySceneActivity(app: app))
         .onChange(of: app.library?.snapshot, initial: true) { _, _ in
             if !contextLoaded, let library = app.library { restoreContext(in: library) }
         }
@@ -170,13 +168,7 @@ public struct PodListWindow: SwiftUI.View {
             }
         }
         .environment(\.libraryPlaybackBarInset, playbackInset)
-        .background {
-            // Window shortcuts are resolved ahead of the app-wide Find menu.
-            Button(PodListShortcut.searchLibrary.title, action: window.openLibrarySearch)
-                .keyboardShortcut(PodListShortcut.searchLibrary.shortcut).focusable(false)
-                .frame(width: 0, height: 0).opacity(0).accessibilityHidden(true)
-                .disabled(!appearsActive)
-        }
+        .background(LibrarySearchShortcut(window: window))
         .onDrop(of: LibraryWindowDropTarget.types, delegate: LibraryWindowDropTarget(available: app.libraryEditing != nil && app.libraryEditing?.busy == false) { batch in
             await app.libraryEditing?.selectLibraryDrops(batch)
         })
@@ -1019,6 +1011,30 @@ public struct PodListWindow: SwiftUI.View {
         case .search: "magnifyingglass"
         case .trash: "trash"
         }
+    }
+}
+
+private struct LibrarySceneActivity: ViewModifier {
+    @Environment(\.scenePhase) private var scenePhase
+    let app: ApplicationModel
+
+    func body(content: Content) -> some SwiftUI.View {
+        content.onChange(of: scenePhase) { _, phase in
+            if phase == .active { app.requestSync() } else { app.playback?.flush() }
+        }
+    }
+}
+
+private struct LibrarySearchShortcut: SwiftUI.View {
+    @Environment(\.appearsActive) private var appearsActive
+    let window: WindowModel
+
+    var body: some SwiftUI.View {
+        // Window shortcuts are resolved ahead of the app-wide Find menu.
+        Button(PodListShortcut.searchLibrary.title, action: window.openLibrarySearch)
+            .keyboardShortcut(PodListShortcut.searchLibrary.shortcut).focusable(false)
+            .frame(width: 0, height: 0).opacity(0).accessibilityHidden(true)
+            .disabled(!appearsActive)
     }
 }
 
