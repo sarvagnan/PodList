@@ -486,12 +486,16 @@ struct SubscriptionSettingsScreen: SwiftUI.View {
     @Bindable var app: ApplicationModel
     @Bindable var editor: LibraryEditingModel
     @Environment(\.dismiss) private var dismiss
-    @State private var draft: SubscriptionSettingsDraft
+    @StateObject private var state: SheetState<SubscriptionSettingsDraft>
+    private var draft: SubscriptionSettingsDraft {
+        get { state.value }
+        nonmutating set { state.value = newValue }
+    }
     @State private var saving = false
     init(subscription: Subscription, library: LibraryModel, app: ApplicationModel, editor: LibraryEditingModel) {
         self.subscription = subscription; self.library = library; self.app = app; self.editor = editor
-        let rule = library.downloadRule(subscription.id)
-        _draft = State(initialValue: editor.edits.drafts.subscriptionSettings(subscription, rule: rule, deviceID: library.deviceID))
+        _state = StateObject(wrappedValue: SheetState(editor.edits.drafts.subscriptionSettings(
+            subscription, rule: library.downloadRule(subscription.id), deviceID: library.deviceID)))
     }
     var body: some SwiftUI.View {
         PodListSheet(title: "\(subscription.title) Settings", width: 600, actionTitle: "Save",

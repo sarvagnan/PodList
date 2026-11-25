@@ -177,13 +177,17 @@ struct BulkDownloadRuleSheet: SwiftUI.View {
 private struct BulkDownloadRuleEditor: SwiftUI.View {
     @Environment(\.libraryEditOrigin) private var origin
     let editing: PlaylistEditingModel
-    @State private var draft: BulkDownloadRulesDraft
+    @StateObject private var state: SheetState<BulkDownloadRulesDraft>
+    private var draft: BulkDownloadRulesDraft {
+        get { state.value }
+        nonmutating set { state.value = newValue }
+    }
     @State private var saving = false
     @Environment(\.dismiss) private var dismiss
     init(ids: [String], library: LibraryModel, editing: PlaylistEditingModel) {
         self.editing = editing
-        _draft = State(initialValue: editing.drafts.bulkDownloadRules(ids: ids, deviceID: library.deviceID,
-                                                                    rules: library.state.downloadRules))
+        _state = StateObject(wrappedValue: SheetState(editing.drafts.bulkDownloadRules(
+            ids: ids, deviceID: library.deviceID, rules: library.state.downloadRules)))
     }
     var body: some SwiftUI.View {
         PodListSheet(title: "Download Rules for \(CountText.format(draft.subscriptionIDs.count, .subscription))", width: 520,

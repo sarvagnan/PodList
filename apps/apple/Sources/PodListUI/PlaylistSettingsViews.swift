@@ -12,6 +12,7 @@ struct NewPlaylistSheet: SwiftUI.View {
     @State private var nameValidation = FormValidationVisibility()
     private var name: Binding<String> { Binding(get: { editing.drafts["new/name"] }, set: { nameValidation.edited(from: editing.drafts["new/name"], to: $0); editing.drafts["new/name"] = $0 }) }
     var body: some SwiftUI.View {
+        let problem = problem
         PodListSheet(title: "New Playlist", width: 420, actionTitle: "Create Playlist",
                      actionEnabled: problem == nil && !editing.busy, cancelEnabled: !editing.busy,
                      cancel: { dismiss() }, action: submit) {
@@ -53,14 +54,22 @@ struct AddPlaylistSheet: SwiftUI.View {
     @State private var attemptedPlacement: Placement = .last
     @State private var nameValidation = FormValidationVisibility()
     @Environment(\.dismiss) private var dismiss
-    private var prefix: String { "add/" + ((try? JSONEncoder().encode(ids))?.base64EncodedString() ?? "") }
+    @StateObject private var draftPrefix: SheetState<String>
+    private var prefix: String { draftPrefix.value }
+    init(ids: [String], preferNew: Bool, app: ApplicationModel, editing: PlaylistEditingModel,
+         origin: EditOrigin?, cancelled: (() -> Void)? = nil, done: @escaping () -> Void) {
+        self.ids = ids; self.preferNew = preferNew; self.app = app; self.editing = editing
+        self.origin = origin; self.cancelled = cancelled; self.done = done
+        _draftPrefix = StateObject(wrappedValue: SheetState("add/" + ((try? JSONEncoder().encode(ids))?.base64EncodedString() ?? "")))
+    }
     private var name: Binding<String> { Binding(get: { editing.drafts[prefix + "/name"] }, set: { nameValidation.edited(from: editing.drafts[prefix + "/name"], to: $0); editing.drafts[prefix + "/name"] = $0; editing.drafts[prefix + "/open"] = "true" }) }
     private var playlists: [Playlist] { app.library?.state.playlists ?? [] }
     private var problem: String? {
         target == "new" ? PlaylistNames.problem(name.wrappedValue, playlists: playlists) : playlists.contains(where: { $0.id == target }) ? nil : "Choose a Playlist."
     }
     var body: some SwiftUI.View {
-        fields
+        let problem = problem
+        fields(problem: problem)
         .interactiveDismissDisabled(editing.busy)
         .focusedSceneValue(\.podListPanelActions, MenuActionContext(actions: [
             .cancel: editing.busy ? nil : { if let cancelled { cancelled() } else { dismiss() } },
@@ -73,7 +82,7 @@ struct AddPlaylistSheet: SwiftUI.View {
             target = editing.drafts.addTarget(prefix: prefix, active: app.library?.state.activePlaylistId ?? "", playlists: playlists, preferNew: preferNew)
         }
     }
-    private var fields: some SwiftUI.View {
+    private func fields(problem: String?) -> some SwiftUI.View {
         PodListSheet(title: "Add \(CountText.format(ids.count, .episode)) to a Playlist", width: 540,
                      actionTitle: "Add", actionEnabled: problem == nil && !editing.busy,
                      cancelEnabled: !editing.busy, cancel: { if let cancelled { cancelled() } else { dismiss() } },

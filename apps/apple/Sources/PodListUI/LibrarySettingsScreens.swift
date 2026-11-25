@@ -182,10 +182,12 @@ private struct GeneralLibrarySettingsFields: SwiftUI.View {
     let library: LibraryModel
     @Bindable var editor: LibraryEditingModel
     let editing: PlaylistEditingModel
-    @State private var draft: GeneralSettingsEdits
+    @StateObject private var state: SheetState<GeneralSettingsEdits>
+    private var draft: GeneralSettingsEdits { state.value }
     init(library: LibraryModel, editor: LibraryEditingModel, editing: PlaylistEditingModel) {
         self.library = library; self.editor = editor; self.editing = editing
-        _draft = State(initialValue: GeneralSettingsEdits(playback: library.state.playbackSettings, trashDays: library.state.trashDays ?? 30, drafts: editing.drafts))
+        _state = StateObject(wrappedValue: SheetState(GeneralSettingsEdits(
+            playback: library.state.playbackSettings, trashDays: library.state.trashDays ?? 30, drafts: editing.drafts)))
     }
     var body: some SwiftUI.View {
         Group {
@@ -249,9 +251,13 @@ private struct PersistentNumberField: SwiftUI.View {
     @Bindable var editor: LibraryEditingModel
     let changed: (Double) -> Void
     @Environment(\.locale) private var locale
-    @State private var text: String?
+    @StateObject private var text: SheetState<String?>
     @FocusState private var focused: Bool
-    private var stagedText: String? { text ?? editor.storedDraft(field) }
+    init(label: String, field: String, value: Double, editor: LibraryEditingModel, changed: @escaping (Double) -> Void) {
+        self.label = label; self.field = field; self.value = value; self.editor = editor; self.changed = changed
+        _text = StateObject(wrappedValue: SheetState(editor.storedDraft(field)))
+    }
+    private var stagedText: String? { text.value }
     private var raw: String { stagedText ?? FormNumbers.string(value, locale: locale) }
     private var valid: Bool {
         guard let stagedText else { return value.isFinite && value >= 0 }
@@ -262,7 +268,7 @@ private struct PersistentNumberField: SwiftUI.View {
             VStack(alignment: .leading, spacing: 4) {
                 HStack {
                     TextField(label, text: Binding(get: { raw }, set: { raw in
-                        text = raw; editor.setDraft(raw, field: field)
+                        text.value = raw; editor.setDraft(raw, field: field)
                         if let number = FormNumbers.nonnegative(raw, locale: locale), number != value { changed(number) }
                     }))
                     .labelsHidden()
@@ -272,8 +278,8 @@ private struct PersistentNumberField: SwiftUI.View {
                 if !valid { Text("\(label) must be a nonnegative number of seconds.").macContentFont(.caption).foregroundStyle(Color.podListError).fixedSize(horizontal: false, vertical: true) }
             }
         }
-        .onChange(of: value) { _, _ in if !focused && valid { text = nil; editor.clearDraft(field) } }
-        .onChange(of: focused) { _, active in if !active && valid { text = nil; editor.clearDraft(field) } }
+        .onChange(of: value) { _, _ in if !focused && valid { text.value = nil; editor.clearDraft(field) } }
+        .onChange(of: focused) { _, active in if !active && valid { text.value = nil; editor.clearDraft(field) } }
     }
 }
 
