@@ -1,0 +1,69 @@
+{
+  "protocolVersion": 7,
+  "cases": [
+    {
+      "name": "exported subscriptions",
+      "xml": "<?xml version=\"1.0\"?>\n<opml version=\"2.0\"><head><title>Subscriptions</title></head><body>\n<outline text=\"A\" xmlUrl=\"https://example.test/a?one=1&amp;two=2\"/>\n<outline title=\"B\" xmlUrl=\"https://example.test/b\"/>\n</body></opml>",
+      "feedUrls": ["https://example.test/a?one=1&two=2", "https://example.test/b"]
+    },
+    {
+      "name": "nested folders in document order",
+      "xml": "<opml><body>\n<outline xmlUrl=\"https://example.test/first\"><outline><outline xmlUrl=\"https://example.test/second\"/></outline></outline>\n<outline xmlUrl=\"https://example.test/third\"/></body></opml>",
+      "feedUrls": [
+        "https://example.test/first",
+        "https://example.test/second",
+        "https://example.test/third"
+      ]
+    },
+    {
+      "name": "trim before deduplication",
+      "xml": "<opml><body><outline xmlUrl=\"  https://example.test/a  \"/>\n<outline xmlUrl=\"https://example.test/b\"/><outline xmlUrl=\"https://example.test/a\"/>\n<outline xmlUrl=\"&#9;https://example.test/b&#10;\"/><outline xmlUrl=\"   \"/><outline/></body></opml>",
+      "feedUrls": ["https://example.test/a", "https://example.test/b"]
+    },
+    {
+      "name": "only body outlines supply feeds",
+      "xml": "<opml><head><outline xmlUrl=\"https://example.test/head\"/></head><body xmlUrl=\"https://example.test/body\"><outline xmlUrl=\"https://example.test/feed\"/></body></opml>",
+      "feedUrls": ["https://example.test/feed"]
+    },
+    {
+      "name": "empty body",
+      "xml": "<opml><body/></opml>",
+      "feedUrls": []
+    },
+    {
+      "name": "mismatched close after a valid outline",
+      "xml": "<opml>\n<body>\n<outline xmlUrl=\"https://example.test/early\"/>\n</opml>",
+      "rejection": "This file is not valid OPML. Check the XML near line 4."
+    },
+    {
+      "name": "truncated after a valid outline",
+      "xml": "<opml><body><outline xmlUrl=\"https://example.test/early\"/>",
+      "rejection": "This file is not valid OPML. Check the XML near line 1."
+    },
+    {
+      "name": "second root after a complete document",
+      "xml": "<opml><body><outline xmlUrl=\"https://example.test/early\"/></body></opml><extra/>",
+      "rejection": "This file is not valid OPML. Check the XML near line 1."
+    },
+    {
+      "name": "undeclared entity in a feed address",
+      "xml": "<opml><body><outline xmlUrl=\"https://example.test/?v=&missing;\"/></body></opml>",
+      "rejection": "This file is not valid OPML. Check the XML near line 1."
+    },
+    {
+      "name": "wrong kind of file",
+      "xml": "<rss><channel/></rss>",
+      "rejection": "This is not an OPML file. Export an OPML file from your other podcast app."
+    },
+    {
+      "name": "body missing from root",
+      "xml": "<opml><head><body/></head></opml>",
+      "rejection": "This OPML file is missing its body. Export it again from your other podcast app."
+    },
+    {
+      "name": "forbidden declarations",
+      "xml": "<!DOCTYPE opml><opml><body/></opml>",
+      "rejection": "This OPML file contains a DTD or entity declaration. Export it without these declarations."
+    }
+  ]
+}

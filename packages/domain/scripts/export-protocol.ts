@@ -10,6 +10,7 @@ import { buildDownloadVectors } from "./download-vectors.ts"
 import { buildFeedVectors } from "./feed-vectors.ts"
 import { buildListeningVectors } from "./listening-vectors.ts"
 import { buildMigrationVectors } from "./migration-vectors.ts"
+import { buildOpmlVectors } from "./opml-vectors.ts"
 import { buildPlaybackVectors } from "./playback-vectors.ts"
 import { buildVectors, operationJsonSchema } from "./protocol.ts"
 import { buildServerVectors } from "./server-vectors.ts"
@@ -44,6 +45,7 @@ for (const [file, value] of Object.entries({
   "playback-sessions.json": buildPlaybackVectors(),
   "migrations.json": buildMigrationVectors(),
   "listening-stats.json": buildStatsVectors(),
+  "opml.json": buildOpmlVectors(),
   "artwork.json": buildArtworkVectors(),
   "devices.json": buildDeviceVectors(),
   "openapi.json": openApiDocument(),

@@ -1,4 +1,5 @@
 import { describe, expect, it, vi } from "vitest"
+import vectors from "../../../domain/protocol/opml.json" with { type: "json" }
 import { OpmlImport, readOpml } from "./OpmlImport.ts"
 
 const xml =
@@ -91,24 +92,34 @@ describe("confirmed OPML import", () => {
     window.dispatchEvent(finished)
     expect(finished.defaultPrevented).toBe(false)
   })
-  it("rejects unreadable or unsafe files before Import", async () => {
-    for (const text of [
-      "not XML",
-      "<opml/>",
-      "<opml><body></opml>",
-      "<!DOCTYPE opml><opml><body/></opml>"
-    ]) {
-      const job = new OpmlImport()
-      await job.select(file(text), known)
+  it.each(vectors.cases)("reads the shared OPML case $name", async (vector) => {
+    const job = new OpmlImport()
+    await job.select(file(vector.xml), known)
+    const state = job.getSnapshot()
+    if ("rejection" in vector) {
+      expect(state.phase).toBe("error")
+      expect(state.error).toBe(vector.rejection)
+      expect(state.podcasts).toEqual([])
       const subscribe = vi.fn()
       await job.run(known, subscribe)
-      expect(job.getSnapshot().phase).toBe("error")
-      expect(job.getSnapshot().error).toBeTruthy()
       expect(subscribe).not.toHaveBeenCalled()
+    } else {
+      expect(state.phase).toBe("ready")
+      expect(state.podcasts.map((p) => p.feedUrl)).toEqual(vector.feedUrls)
     }
-    expect(
-      readOpml('<opml><body><outline text="Folder"><outline xmlUrl="x"/></outline></body></opml>')
-    ).toHaveLength(1)
+  })
+  it("rejects invalid UTF-8 before opening the preview", async () => {
+    const job = new OpmlImport()
+    const invalid = new File(
+      ['<opml><body><outline xmlUrl="', new Uint8Array([255]), '"/></body></opml>'],
+      "invalid.opml"
+    )
+    await job.select(invalid, known)
+    expect(job.getSnapshot().error).toBe("Save the OPML file as UTF-8 and try again.")
+    expect(job.getSnapshot().podcasts).toEqual([])
+  })
+  it("keeps the first outline title for the preview", () => {
+    expect(readOpml(xml).map((p) => p.title)).toEqual(["Known", "Good", "bad"])
   })
   it("does not restore a cancelled or replaced slow selection", async () => {
     const job = new OpmlImport()

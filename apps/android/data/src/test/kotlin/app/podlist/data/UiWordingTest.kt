@@ -1,5 +1,7 @@
 package app.podlist.data
 
+import app.podlist.domain.ProtocolJson
+import kotlinx.serialization.json.*
 import org.junit.jupiter.api.Test
 import org.w3c.dom.Element
 import java.nio.file.Path
@@ -209,6 +211,30 @@ class UiWordingTest {
         assertTrue(text("opml_invalid_error").contains("isn’t valid OPML"))
         assertTrue(text("opml_export_error").contains("connection"))
         assertTrue(text("opml_write_error").contains("another location"))
+    }
+
+    @Test fun `OPML selections match the shared feeds or rejection message`() {
+        val file = Path.of(System.getProperty("podlist.protocol"), "opml.json").toFile()
+        for (entry in ProtocolJson.parseToJsonElement(file.readText()).jsonObject.getValue("cases").jsonArray) {
+            val vector = entry.jsonObject
+            val name = vector.getValue("name").jsonPrimitive.content
+            val xml = vector.getValue("xml").jsonPrimitive.content
+            val expected = vector["rejection"]?.jsonPrimitive?.content
+            if (expected == null) {
+                assertEquals(vector.getValue("feedUrls").jsonArray.map { it.jsonPrimitive.content },
+                    ImportSelection.read(name, xml, emptySet()).urls, name)
+            } else {
+                val failure = assertFailsWith<InvalidOpml>(name) { ImportSelection.read(name, xml, emptySet()) }
+                val reason = when (failure.problem) {
+                    OpmlProblem.Syntax -> text("opml_syntax_error").format(failure.line)
+                    OpmlProblem.WrongDocument -> text("opml_wrong_document")
+                    OpmlProblem.MissingBody -> text("opml_missing_body")
+                    OpmlProblem.Declarations -> text("opml_declarations_error")
+                    OpmlProblem.TooLarge -> text("opml_size_error")
+                }
+                assertEquals(expected, reason, name)
+            }
+        }
     }
 
     @Test fun `bulk and import messages name counts objects and scope`() {

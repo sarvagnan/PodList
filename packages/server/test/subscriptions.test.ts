@@ -6,6 +6,7 @@ import { Effect, Exit, Layer, Schema } from "effect"
 import { HttpClient, HttpClientResponse, HttpServer } from "effect/http"
 import { HttpApiTest } from "effect/http-api"
 import { SqlClient } from "effect/sql"
+import vectors from "../../domain/protocol/opml.json" with { type: "json" }
 import { Catalogue } from "../src/Catalogue.ts"
 import * as Database from "../src/Database.ts"
 import { SubscriptionsHandlers } from "../src/Http.ts"
@@ -292,6 +293,37 @@ describe("Subscriptions", () => {
         assert.deepStrictEqual((yield* store.pull(0)).snapshot, before.snapshot)
       }).pipe(Effect.provide(services))
   )
+
+  for (const vector of vectors.cases) {
+    it.effect(`imports shared OPML case: ${vector.name}`, () =>
+      Effect.gen(function* () {
+        const client = yield* HttpApiTest.groups(PodListApi, ["subscriptions"])
+        const subscriptions = client.subscriptions
+        const run = subscriptions.importOpml({
+          payload: new Api.ImportRequest({ opml: vector.xml })
+        })
+        if (vector.rejection !== undefined) {
+          const failure = yield* run.pipe(Effect.flip)
+          assert.include(failure, { _tag: "InvalidOpml", message: vector.rejection })
+          assert.deepStrictEqual(yield* subscriptions.list({ headers: {} }), [])
+        } else {
+          const result = yield* run
+          assert.strictEqual(result.added, vector.feedUrls.length)
+          assert.isEmpty(result.failed)
+          assert.sameMembers(
+            (yield* subscriptions.list({ headers: {} })).map((p) => p.feedUrl),
+            vector.feedUrls
+          )
+        }
+      }).pipe(
+        Effect.provide(
+          Layer.mergeAll(SubscriptionsHandlers, HttpServer.layerServices).pipe(
+            Layer.provideMerge(services)
+          )
+        )
+      )
+    )
+  }
 
   it.effect("imports OPML, reporting duplicates and failures, and exports it back", () =>
     Effect.gen(function* () {

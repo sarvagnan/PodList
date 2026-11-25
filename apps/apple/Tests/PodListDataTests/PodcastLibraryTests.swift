@@ -1,5 +1,6 @@
 import Foundation
 import Testing
+import ProtocolTestSupport
 import PodListDomain
 @testable import PodListData
 
@@ -30,12 +31,25 @@ private struct FeedHTTP: PublisherReader {
     #expect(try await db.readLibrary().subscriptions.first?.id == sub.id)
     #expect(try await db.outbox().isEmpty)
 }
-@Test func opmlRoundTripNestedOutlinesDeduplicatesAndEscapes() throws {
+@Test func opmlExportEscapesAndOmitsRemovedSubscriptions() throws {
     let sub = Subscription(id: "s", feedUrl: "https://example.com/feed?a=1&b=2", title: "A < B & ‘C’ \"D\"", author: nil, description: nil, artwork: nil, subscribedAt: 0, unsubscribedAt: nil, playedThreshold: nil, playbackSettings: .init())
     var removed = sub; removed.id = "r"; removed.feedUrl = "https://removed"; removed.unsubscribedAt = 2
     #expect(try OPML.parse(OPML.generate([sub, removed])) == [sub.feedUrl])
-    #expect(try OPML.parse("<opml><body><outline text='Folder'><outline xmlUrl='https://a'/><outline xmlUrl='https://a'/></outline></body></opml>") == ["https://a"])
-    for xml in ["<rss/>", "<opml>", "<!DOCTYPE opml [<!ENTITY x SYSTEM 'file:///etc/passwd'>]><opml><body/></opml>"] { #expect(throws: (any Error).self) { try OPML.parse(xml) } }
+}
+
+@Test(arguments: try Fixtures.document("opml.json")["cases"].array)
+func opmlImportVector(_ vector: JSON) throws {
+    let xml = vector["xml"].string
+    if let reason = vector.object["rejection"] {
+        do {
+            _ = try OPML.parse(xml)
+            Issue.record("Accepted malformed OPML: \(vector["name"].string)")
+        } catch let failure as OPMLFailure {
+            #expect(failure.message == reason.string)
+        }
+    } else {
+        #expect(try OPML.parse(xml) == vector["feedUrls"].array.map(\.string))
+    }
 }
 
 private actor LibraryHTTPFixture: SyncTransport {

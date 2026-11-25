@@ -94,7 +94,13 @@ export const sharedRules: Rule[] = [
   { name: "Episode identity and Bring Over", clients: all, pending: "pod-9w8.7" },
   { name: "Feed polling", clients: all, pending: "pod-9w8.8" },
   { name: "ID3 chapters", clients: all, pending: "pod-9w8.9" },
-  { name: "OPML import", clients: all, pending: "pod-9w8.10" },
+  {
+    name: "OPML import",
+    clients: all,
+    fixtures: ["opml.json"],
+    swift: "PodcastLibraryTests",
+    kotlin: "UiWordingTest"
+  },
   { name: "Directory search", clients: all, pending: "pod-9w8.11" },
   {
     name: "Artwork resolution",

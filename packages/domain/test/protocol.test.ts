@@ -6,6 +6,7 @@ import { operationCoverage } from "../scripts/coverage.ts"
 import { buildDeviceVectors } from "../scripts/device-vectors.ts"
 import { buildDownloadVectors } from "../scripts/download-vectors.ts"
 import { buildMigrationVectors } from "../scripts/migration-vectors.ts"
+import { buildOpmlVectors } from "../scripts/opml-vectors.ts"
 import { buildPlaybackVectors } from "../scripts/playback-vectors.ts"
 import { buildVectors, operationJsonSchema } from "../scripts/protocol.ts"
 import { sharedRuleCoverage } from "../scripts/shared-rules.ts"
@@ -135,4 +136,8 @@ it("listening-stats.json matches the reference", () => {
 
 it("artwork.json matches the reference", () => {
   expect(read("artwork.json")).toEqual(JSON.parse(JSON.stringify(buildArtworkVectors())))
+})
+
+it("opml.json matches the reference", () => {
+  expect(read("opml.json")).toEqual(buildOpmlVectors())
 })
