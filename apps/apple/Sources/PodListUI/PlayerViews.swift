@@ -267,18 +267,19 @@ struct NowPlayingView: SwiftUI.View {
         }.padding(28)
     }
     private func chapters(_ value: PlaybackDisplay) -> some SwiftUI.View {
-        VStack {
+        let current = app.library ?? library
+        let episode = current.episode(value.episodeID)
+        let podcast = episode.flatMap { current.subscription($0.subscriptionId) }
+        let currentChapter = value.chapterIndex
+        return VStack {
             Divider()
             ForEach(value.chapters.enumerated(), id: \.element.start) { index, chapter in
                 let title = chapter.title.isEmpty ? "Chapter \(index + 1)" : chapter.title
                 let time = Presentation.time(chapter.start)
                 Button { controller.seek(chapter.start) } label: {
                     HStack {
-                        let current = app.library ?? library
-                        let episode = current.row(value.episodeID).episode
-                        let podcast = current.snapshot.subscriptions.first { $0.id == episode?.subscriptionId }
                         ArtworkView(url: PlaybackPolicy.artwork(value.chapters, position: chapter.start, episode: episode?.artwork, podcast: podcast?.artwork).flatMap { URL(string: $0.url) }, title: value.podcast, size: 36)
-                        if value.chapterIndex == index { Image(systemName: "speaker.wave.2.fill") }
+                        if currentChapter == index { Image(systemName: "speaker.wave.2.fill") }
                         Text(title)
                         Spacer(); Text(time).monospacedDigit()
                     }.frame(maxWidth: .infinity).contentShape(Rectangle())
