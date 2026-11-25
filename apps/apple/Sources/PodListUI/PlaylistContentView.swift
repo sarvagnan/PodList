@@ -6,7 +6,8 @@ import PodListDomain
 struct PlaylistContentView: SwiftUI.View {
     let playlist: Playlist
     let library: LibraryModel
-    let rows: [EpisodeRow]
+    let list: EpisodeListProjection
+    private var rows: [EpisodeRow] { list.rows }
     let isTrashed: Bool
     @Bindable var window: WindowModel
     let app: ApplicationModel
@@ -45,7 +46,7 @@ struct PlaylistContentView: SwiftUI.View {
         PlaylistDropRow.rows(rows, batches: app.libraryEditing?.pendingEpisodeDrops ?? [], playlistID: playlist.id)
     }
     private var entrySelection: Binding<Set<String>> {
-        window.episodeSelection(episodeIDs: rows.map(\.id), otherIDs: failedDropIDs)
+        window.episodeSelection(allowed: list.idSet.union(failedDropIDs))
     }
     private var entries: some SwiftUI.View {
         let rows = displayedRows
@@ -72,7 +73,7 @@ struct PlaylistContentView: SwiftUI.View {
     private func entryTable(_ displayedRows: [PlaylistDropRow]) -> some SwiftUI.View {
         let selection = entrySelection
         let activate: (Set<String>) -> Void = { selected in
-            EpisodeRowActivation(orderedIDs: rows.map(\.id), selection: selected, entriesPlaylistID: playlist.id)?.start(using: editing, origin: origin)
+            EpisodeRowActivation(orderedIDs: list.ids, selection: selected, entriesPlaylistID: playlist.id)?.start(using: editing, origin: origin)
         }
         return VStack(spacing: 0) {
             Group {
@@ -133,7 +134,7 @@ struct PlaylistContentView: SwiftUI.View {
                 ordered(Set(ids)).map { EpisodeTransfer.local($0, sourcePlaylistID: playlist.id, library: library) }
             }
             .dragContainerSelection(ordered(selection.wrappedValue))
-            .typeSelectingRows(rows.map { TypeSelectionRow(id: $0.id, title: $0.title) }, physicalIDs: displayedRows.map { $0.entry?.id },
+            .typeSelectingRows(list.keyboardRows, physicalIDs: displayedRows.map { $0.entry?.id },
                 selection: selection, anchor: window.listBinding(\.scrollAnchor),
                 reselect: { selection.wrappedValue = [$0] }, activate: activate)
             .dragConfiguration(DragConfiguration(allowMove: true))
@@ -228,7 +229,7 @@ struct PlaylistContentView: SwiftUI.View {
             Button("Remove from Playlist") { EditOrigin.start(origin) { await editing.remove(ids, playlistID: playlist.id) } }
         }
     }
-    private func ordered(_ selection: Set<String>) -> [String] { rows.map(\.id).filter { selection.contains($0) } }
+    private func ordered(_ selection: Set<String>) -> [String] { list.selectedRows(selection).map(\.id) }
     private func drop(_ values: [EpisodeTransfer], at index: Int) -> Bool {
         drop(values, before: displayedRows.dropFirst(min(max(0, index), displayedRows.count)).compactMap { $0.entry?.id }.first)
     }

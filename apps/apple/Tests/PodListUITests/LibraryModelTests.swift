@@ -149,6 +149,36 @@ func fixtureModel() async throws -> LibraryModel {
     #expect(first.destination == .views)
 }
 
+@MainActor @Test func episodeListReusesRowsAndKeyboardMetadataUntilItsInputsChange() async throws {
+    let library = try await fixtureModel()
+    let window = WindowModel()
+    window.navigate(to: .view("all"))
+
+    let original = window.episodeList(in: library)
+    window.selection = ["a", "b", "missing"]
+    #expect(window.episodeList(in: library) === original)
+    #expect(original.selectedRows(window.selection).map(\.id) == ["b", "a"])
+    #expect(original.keyboardRows.map(\.id) == original.ids)
+    #expect(original.physicalIDsWithHeader == [nil, "b", "a", "t1"])
+
+    window.sortOrder = [KeyPathComparator(\.published)]
+    let sorted = window.episodeList(in: library)
+    #expect(sorted !== original)
+    #expect(sorted.selectedRows(window.selection).map(\.id) == ["a", "b"])
+    window.search = "beta"
+    let filtered = window.episodeList(in: library)
+    #expect(filtered.ids == ["b"])
+    #expect(window.episodeList(in: library) === filtered)
+
+    let replacement = LibraryModel(snapshot: library.snapshot, deviceID: library.deviceID, now: library.now)
+    #expect(window.episodeList(in: replacement) !== filtered)
+    window.navigate(to: .playlist("default"))
+    let entries = window.episodeList(in: replacement)
+    window.sortOrder = [KeyPathComparator(\.title)]
+    #expect(window.episodeList(in: replacement) === entries)
+    #expect(entries.ids == ["b", "a", "pending"])
+}
+
 @MainActor @Test func playlistKeepsOrderCursorAndPerEntryPosition() async throws {
     let model = try await fixtureModel()
     let window = WindowModel()

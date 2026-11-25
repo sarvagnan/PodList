@@ -39,6 +39,37 @@ public struct EpisodeRow: Identifiable, Sendable {
     public var publishedDate: Date { Date(timeIntervalSince1970: Double(published) / 1000) }
 }
 
+/// The displayed order and its lookup index are shared by selection, drag and keyboard navigation.
+final class EpisodeListProjection {
+    let rows: [EpisodeRow]
+    let ids: [String]
+    let idSet: Set<String>
+    let keyboardRows: [TypeSelectionRow]
+    let physicalIDs: [String?]
+    let physicalIDsWithHeader: [String?]
+    private let index: [String: Int]
+
+    init(_ rows: [EpisodeRow]) {
+        self.rows = rows
+        ids = rows.map(\.id)
+        idSet = Set(ids)
+        keyboardRows = rows.map { TypeSelectionRow(id: $0.id, title: $0.title) }
+        physicalIDs = ids.map(Optional.some)
+        physicalIDsWithHeader = [nil] + physicalIDs
+        index = Dictionary(ids.enumerated().map { ($0.element, $0.offset) }, uniquingKeysWith: { first, _ in first })
+    }
+
+    func selectedRows(_ selection: Set<String>) -> [EpisodeRow] {
+        guard !selection.isEmpty else { return [] }
+        // A typical selection only needs a few lookups. Keep the linear pass for
+        // Select All and for any catalogue containing duplicate row IDs.
+        if selection.count > 32 || index.count != rows.count {
+            return rows.filter { selection.contains($0.id) }
+        }
+        return selection.compactMap { index[$0] }.sorted().map { rows[$0] }
+    }
+}
+
 /// Missing publisher lengths must not make an incomplete sum look like a total.
 struct EpisodeSelectionSummary {
     let ids: [String]
@@ -363,6 +394,13 @@ public final class WindowModel {
     nonisolated private static let defaultPodcastSort: [WindowSort] = [.init(column: .published, reversed: true)]
     private var listPositions: [ListID: ListPosition] = [:]
     private var playlistTabs: [String: PlaylistTab] = [:]
+    private struct EpisodeListKey: Equatable {
+        let destination: Destination?
+        let trashedPlaylistID: String?
+        let search: String
+        let sort: [KeyPathComparator<EpisodeRow>]
+    }
+    @ObservationIgnored private var episodeListCache: (library: LibraryModel, key: EpisodeListKey, list: EpisodeListProjection)?
 
     public var destination: Destination? = .subscriptions
     public var search = "" {
@@ -520,6 +558,7 @@ public final class WindowModel {
         timelineSelection = position.timelineSelection; scrollAnchor = position.scrollAnchor
     }
     func clearListMemory() {
+        episodeListCache = nil
         listPositions.removeAll()
         playlistTabs.removeAll()
         pendingRestoredEntries = []
@@ -588,9 +627,21 @@ public final class WindowModel {
         }
     }
     public func rows(in library: LibraryModel) -> [EpisodeRow] {
-        let rows = library.rows(for: destination, search: search)
-        if case .playlist = destination { return rows }
-        return sortOrder.isEmpty ? rows : rows.sorted(using: sortOrder)
+        episodeList(in: library).rows
+    }
+
+    func episodeList(in library: LibraryModel, trashedPlaylist: Playlist? = nil) -> EpisodeListProjection {
+        let sort: [KeyPathComparator<EpisodeRow>]
+        if case .playlist = destination { sort = [] } else { sort = sortOrder }
+        let key = EpisodeListKey(destination: destination, trashedPlaylistID: trashedPlaylist?.id, search: search, sort: sort)
+        if let cached = episodeListCache, cached.library.snapshotIdentity == library.snapshotIdentity, cached.key == key {
+            return cached.list
+        }
+        let rows = trashedPlaylist.map { library.rows(forTrashedPlaylist: $0, search: key.search) }
+            ?? library.rows(for: key.destination, search: key.search)
+        let list = EpisodeListProjection(sort.isEmpty ? rows : rows.sorted(using: sort))
+        episodeListCache = (library, key, list)
+        return list
     }
     public func reconcile(in library: LibraryModel) {
         if case let .view(id) = destination, !library.state.views.contains(where: { $0.id == id }) { navigate(to: .views) }
