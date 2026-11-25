@@ -104,6 +104,23 @@ func fixtureModel() async throws -> LibraryModel {
     #expect(model.subscriptionGroups(search: "uNivérse").map(\.mode) == [.allNew])
 }
 
+@Test func subscriptionListReusesGroupingAndKeyboardRowsForTheSameSearch() async throws {
+    let library = try await fixtureModel()
+    let all = library.subscriptionList(search: "")
+    let filtered = library.subscriptionList(search: "uNivérse")
+    #expect(filtered === library.subscriptionList(search: "uNivérse"))
+    #expect(filtered.ids == ["u"])
+    #expect(filtered.keyboardRows == [TypeSelectionRow(id: "u", title: "Universe")])
+    #expect(filtered.physicalIDs == [nil, "u"])
+    #expect(library.subscriptionList(search: "  ") === all)
+    #expect(all.physicalIDs == [nil, "s", nil, "t", nil, "u"])
+    #expect(library.downloadRule("s") == nil)
+    #expect(library.downloadRule("t")?.mode == .onEntry)
+    let next = LibraryModel(snapshot: library.snapshot, deviceID: "other", now: library.now)
+    #expect(next.subscriptionList(search: "") !== all)
+    #expect(next.subscriptionGroups().last?.subscriptions.map(\.id) == ["s"])
+}
+
 @Test func trashedPlaylistPreviewUsesStoredEntriesWithoutAddingALiveDestination() throws {
     var state = fixtureState()
     var playlist = try #require(state.trash?.first?.playlist)

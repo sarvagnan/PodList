@@ -107,6 +107,20 @@ public struct SubscriptionGroup: Identifiable, Sendable {
     }
 }
 
+final class SubscriptionListProjection: Sendable {
+    let groups: [SubscriptionGroup]
+    let keyboardRows: [TypeSelectionRow]
+    let physicalIDs: [String?]
+    let ids: Set<String>
+
+    init(_ groups: [SubscriptionGroup]) {
+        self.groups = groups
+        keyboardRows = groups.flatMap { $0.subscriptions.map { TypeSelectionRow(id: $0.id, title: $0.title) } }
+        physicalIDs = groups.flatMap { [nil] + $0.subscriptions.map { Optional($0.id) } }
+        ids = Set(keyboardRows.map(\.id))
+    }
+}
+
 public struct PlayerPresentation: Sendable {
     public let row: EpisodeRow
     public let artworkURL: URL?
@@ -190,6 +204,7 @@ public struct LibraryModel: Sendable {
         let positions = Mutex<[String: Double]?>(nil)
         let unfilteredRows = Mutex<[Destination: [EpisodeRow]]>([:])
         let searchFields = Mutex<[String: [String]]>([:])
+        let subscriptionLists = Mutex<(locale: Locale, all: SubscriptionListProjection, filtered: (String, SubscriptionListProjection)?)?>(nil)
     }
 
     public let snapshot: LibrarySnapshot
@@ -198,6 +213,10 @@ public struct LibraryModel: Sendable {
     private let episodesByID: [String: Episode]
     private let subscriptionsByID: [String: Subscription]
     private let viewsByID: [String: PodListDomain.View]
+    private let playlistsByID: [String: Playlist]
+    private let downloadRulesBySubscriptionID: [String: DownloadRule]
+    public let subscriptions: [Subscription]
+    public let trash: [TrashedPlaylist]
     private let cache = SnapshotCache()
 
     public init(snapshot: LibrarySnapshot, deviceID: String, now: Int64 = Int64(Date().timeIntervalSince1970 * 1000)) {
@@ -205,11 +224,21 @@ public struct LibraryModel: Sendable {
         episodesByID = Dictionary(uniqueKeysWithValues: snapshot.episodes.map { ($0.id, $0) })
         subscriptionsByID = Dictionary(uniqueKeysWithValues: snapshot.subscriptions.map { ($0.id, $0) })
         viewsByID = Dictionary(snapshot.state.views.map { ($0.id, $0) }, uniquingKeysWith: { first, _ in first })
+        playlistsByID = Dictionary(snapshot.state.playlists.map { ($0.id, $0) }, uniquingKeysWith: { first, _ in first })
+        downloadRulesBySubscriptionID = Dictionary(snapshot.state.downloadRules.lazy.filter { $0.deviceId == deviceID }
+            .map { ($0.subscriptionId, $0) }, uniquingKeysWith: { first, _ in first })
+        subscriptions = snapshot.subscriptions.filter { $0.unsubscribedAt == nil }
+        trash = PlaylistRules.availableTrash(snapshot.state, at: now)
     }
     var snapshotIdentity: ObjectIdentifier { ObjectIdentifier(cache) }
     public var state: State { snapshot.state }
-    public var subscriptions: [Subscription] { snapshot.subscriptions.filter { $0.unsubscribedAt == nil } }
-    public var trash: [TrashedPlaylist] { PlaylistRules.availableTrash(state, at: now) }
+    func subscription(_ id: String) -> Subscription? { subscriptionsByID[id] }
+    func savedView(_ id: String) -> PodListDomain.View? { viewsByID[id] }
+    func playlist(_ id: String) -> Playlist? { playlistsByID[id] }
+    func downloadRule(_ subscriptionID: String) -> DownloadRule? { downloadRulesBySubscriptionID[subscriptionID] }
+    func trash(search: String) -> [TrashedPlaylist] {
+        search.isEmpty ? trash : trash.filter { $0.playlist.name.localizedStandardContains(search) }
+    }
     public var sidebar: [SidebarSection] {
         cache.sidebar.withLock { cached in
             if let cached { return cached }
@@ -229,7 +258,7 @@ public struct LibraryModel: Sendable {
     public func title(_ destination: Destination?) -> String {
         switch destination {
         case let .view(id): viewsByID[id]?.name ?? "View unavailable"
-        case let .playlist(id): state.playlists.first { $0.id == id }?.name ?? "Playlist unavailable"
+        case let .playlist(id): playlist(id)?.name ?? "Playlist unavailable"
         case let .subscription(id): subscriptionsByID[id]?.title ?? "Subscription unavailable"
         case .views: "Views"
         case .subscriptions: "Subscriptions"
@@ -302,7 +331,7 @@ public struct LibraryModel: Sendable {
         case let .view(id):
             return viewsByID[id].map { viewEpisodes($0).map { row($0.id) } }
         case let .playlist(id):
-            return state.playlists.first { $0.id == id }.map(makePlaylistRows)
+            return playlist(id).map(makePlaylistRows)
         case let .subscription(id):
             guard subscriptionsByID[id] != nil else { return nil }
             return libraryEpisodes.filter { $0.subscriptionId == id }.map { row($0.id) }
@@ -323,12 +352,41 @@ public struct LibraryModel: Sendable {
         return subscriptions.isEmpty ? .noSubscriptions : .noMatches
     }
     public func subscriptionGroups(search: String = "") -> [SubscriptionGroup] {
-        DownloadMode.allCases.compactMap { mode in
-            let subscriptions = subscriptions.filter { subscription in
-                let rule = state.downloadRules.first { $0.subscriptionId == subscription.id && $0.deviceId == deviceID }
-                return (rule?.mode ?? .never) == mode && Mentions.words(search).allSatisfy { Mentions.fold(subscription.title).contains($0) }
-            }.sorted { $0.title.localizedStandardCompare($1.title) == .orderedAscending }
-            return subscriptions.isEmpty ? nil : SubscriptionGroup(mode: mode, subscriptions: subscriptions)
+        subscriptionList(search: search).groups
+    }
+    func subscriptionList(search: String) -> SubscriptionListProjection {
+        let locale = Locale.current
+        return cache.subscriptionLists.withLock { cached in
+            var lists: (locale: Locale, all: SubscriptionListProjection, filtered: (String, SubscriptionListProjection)?)
+            if let cached, cached.locale == locale {
+                lists = cached
+            } else {
+                let grouped = Dictionary(grouping: subscriptions) { downloadRule($0.id)?.mode ?? .never }
+                let groups = DownloadMode.allCases.compactMap { mode in
+                    grouped[mode].map { subscriptions in
+                        SubscriptionGroup(mode: mode, subscriptions: subscriptions.sorted {
+                            $0.title.localizedStandardCompare($1.title) == .orderedAscending
+                        })
+                    }
+                }
+                lists = (locale, SubscriptionListProjection(groups), nil)
+                cached = lists
+            }
+            if search.isEmpty { return lists.all }
+            if let (query, projection) = lists.filtered, query == search { return projection }
+            let words = Mentions.words(search)
+            if words.isEmpty { return lists.all }
+            let groups = lists.all.groups.compactMap { group -> SubscriptionGroup? in
+                let matching = group.subscriptions.filter { subscription in
+                    let title = Mentions.fold(subscription.title)
+                    return words.allSatisfy { title.contains($0) }
+                }
+                return matching.isEmpty ? nil : SubscriptionGroup(mode: group.mode, subscriptions: matching)
+            }
+            let filtered = SubscriptionListProjection(groups)
+            lists.filtered = (search, filtered)
+            cached = lists
+            return filtered
         }
     }
     public func row(_ id: String, entry: Entry? = nil, cursor: String? = nil, ordinal: Int? = nil) -> EpisodeRow {
@@ -361,7 +419,7 @@ public struct LibraryModel: Sendable {
         ShareLinks.episode(page: snapshot.episodeLinks[id], enclosure: episodesByID[id]?.audioUrl)
     }
     public var player: PlayerPresentation? {
-        guard let playlist = state.playlists.first(where: { $0.id == state.activePlaylistId }),
+        guard let playlist = playlist(state.activePlaylistId),
               let index = playlist.entries.firstIndex(where: { $0.episodeId == playlist.cursor }) else { return nil }
         let entry = playlist.entries[index]
         let row = row(entry.episodeId, entry: entry, cursor: playlist.cursor)

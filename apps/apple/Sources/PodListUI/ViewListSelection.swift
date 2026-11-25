@@ -9,12 +9,12 @@ enum ViewSelectionAction {
         case .views: id = selection.count == 1 ? selection.first : nil
         default: id = nil
         }
-        return library.state.views.first { $0.id == id }
+        return id.flatMap(library.savedView)
     }
 }
 
 /// Titles and IDs in display order, independent of the domain represented by a row.
-struct TypeSelectionRow: Equatable {
+struct TypeSelectionRow: Equatable, Sendable {
     let id: String
     let title: String
 }

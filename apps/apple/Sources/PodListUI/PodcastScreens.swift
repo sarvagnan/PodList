@@ -534,7 +534,7 @@ struct SubscriptionSettingsScreen: SwiftUI.View {
     @State private var saving = false
     init(subscription: Subscription, library: LibraryModel, app: ApplicationModel, editor: LibraryEditingModel) {
         self.subscription = subscription; self.library = library; self.app = app; self.editor = editor
-        let rule = library.state.downloadRules.first { $0.subscriptionId == subscription.id && $0.deviceId == library.deviceID }
+        let rule = library.downloadRule(subscription.id)
         _draft = State(initialValue: editor.edits.drafts.subscriptionSettings(subscription, rule: rule, deviceID: library.deviceID))
     }
     var body: some SwiftUI.View {

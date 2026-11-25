@@ -124,7 +124,7 @@ struct PlaylistSettingsSheet: SwiftUI.View {
     @FocusState private var focused: Bool
     @State private var draft: PlaylistSettingsDraft?
     @State private var retrySave = false
-    private var playlist: Playlist? { app.library?.state.playlists.first { $0.id == id } }
+    private var playlist: Playlist? { app.library?.playlist(id) }
     private var trashedPlaylist: Playlist? { app.library?.trash.first { $0.playlist.id == id }?.playlist }
     private var isDeleted: Bool { trashedPlaylist != nil }
     private var name: Binding<String> { Binding(get: { draft?.name ?? playlist?.name ?? "" }, set: { value in
@@ -260,6 +260,7 @@ struct PlaylistTrashView: SwiftUI.View {
         Binding(get: { selection }, set: { selectedIDs = $0.map { [$0] } ?? [] })
     }
     var body: some SwiftUI.View {
+        let items = library.trash(search: search)
         VStack(alignment: .leading) {
             if library.trash.isEmpty {
                 PodListEmptyState("Trash Is Empty", systemImage: "trash", description: "Deleted Playlists are kept for \(CountText.format(library.state.trashDays ?? 30, .day)), together with their History and Listening Timeline.")
@@ -267,7 +268,7 @@ struct PlaylistTrashView: SwiftUI.View {
             } else {
                 Text("Deleted Playlists are kept for \(CountText.format(library.state.trashDays ?? 30, .day)), together with their History and Listening Timeline.")
                     .macContentFont(.subheadline).foregroundStyle(MacReadableSecondaryStyle()).padding(.vertical, 12).padding(.horizontal, 14)
-                List(library.trash.filter { search.isEmpty || $0.playlist.name.localizedStandardContains(search) }, id: \.playlist.id, selection: selectionBinding) { item in
+                List(items, id: \.playlist.id, selection: selectionBinding) { item in
                     HStack {
                         VStack(alignment: .leading, spacing: 4) {
                             Text(item.playlist.name).macContentFont(.headline)
@@ -283,7 +284,7 @@ struct PlaylistTrashView: SwiftUI.View {
                     }
                 }
                 .playbackBarScrollClearance()
-                .typeSelectingRows(library.trash.filter { search.isEmpty || $0.playlist.name.localizedStandardContains(search) }
+                .typeSelectingRows(items
                     .map { TypeSelectionRow(id: $0.playlist.id, title: $0.playlist.name) }, selection: selectionBinding, anchor: $scrollAnchor)
             }
         }

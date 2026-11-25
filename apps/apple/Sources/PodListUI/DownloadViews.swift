@@ -116,7 +116,7 @@ struct DownloadRuleEditor: SwiftUI.View {
     @Bindable var app: ApplicationModel
     var compact = false
     private var rule: DownloadRule? {
-        library.state.downloadRules.first { $0.subscriptionId == subscriptionID && $0.deviceId == library.deviceID }
+        library.downloadRule(subscriptionID)
     }
     var body: some SwiftUI.View {
         DownloadRuleFields(mode: Binding(get: { rule?.mode ?? .never }, set: {

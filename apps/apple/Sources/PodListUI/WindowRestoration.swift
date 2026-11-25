@@ -125,9 +125,7 @@ struct WindowContext: Codable, Equatable {
             ids = Set(library.savedViews(search: result.search).map(\.id))
             result.timelineSelection = nil
         } else if result.destination == .trash {
-            ids = Set(library.trash.filter {
-                result.search.isEmpty || $0.playlist.name.localizedStandardContains(result.search)
-            }.map(\.playlist.id))
+            ids = Set(library.trash(search: result.search).map(\.playlist.id))
             result.timelineSelection = nil
         } else {
             episodeRows = library.rows(for: result.destination, search: result.search)
@@ -138,7 +136,7 @@ struct WindowContext: Codable, Equatable {
         switch result.destination {
         case .subscriptions: scrollIDs = library.subscriptionGroups(search: result.search).flatMap { $0.subscriptions.map(\.id) }
         case .views: scrollIDs = library.savedViews(search: result.search).map(\.id)
-        case .trash: scrollIDs = library.trash.filter { result.search.isEmpty || $0.playlist.name.localizedStandardContains(result.search) }.map { $0.playlist.id }
+        case .trash: scrollIDs = library.trash(search: result.search).map { $0.playlist.id }
         case let .playlist(id) where result.playlistTab == .timeline:
             scrollIDs = library.state.playlists.first { $0.id == id }.map { TimelinePresentation.events($0, now: library.now).map(\.id) } ?? []
         case let .playlist(id) where result.playlistTab == .history:

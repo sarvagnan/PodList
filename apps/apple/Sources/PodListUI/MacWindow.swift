@@ -544,12 +544,12 @@ public struct PodListWindow: SwiftUI.View {
                                   selectedIDs: window.listBinding(\.selection), scrollAnchor: window.listBinding(\.scrollAnchor))
             }
         case let .playlist(id):
-            if let playlist = deletedPlaylist ?? library.state.playlists.first(where: { $0.id == id }), let editing = app.editing {
+            if let playlist = deletedPlaylist ?? library.playlist(id), let editing = app.editing {
                 PlaylistContentView(playlist: playlist, library: library, list: list, isTrashed: deletedPlaylist != nil,
                                     window: window, app: app, editing: editing, presentation: playlistPresentation)
             }
         case let .subscription(id):
-            if let sub = library.snapshot.subscriptions.first(where: { $0.id == id }), let editor = app.libraryEditing {
+            if let sub = library.subscription(id), let editor = app.libraryEditing {
                 podcastPage(feed: sub.feedUrl, editor: editor, library: library)
             }
         case .view:
@@ -579,9 +579,10 @@ public struct PodListWindow: SwiftUI.View {
     }
 
     private func subscriptions(_ library: LibraryModel) -> some SwiftUI.View {
-        let groups = library.subscriptionGroups(search: window.search)
+        let list = library.subscriptionList(search: window.search)
+        let groups = list.groups
         let selection = window.listBinding(\.subscriptionSelection)
-        let selected = selection.wrappedValue.intersection(Set(groups.flatMap { $0.subscriptions.map(\.id) }))
+        let selected = selection.wrappedValue.intersection(list.ids)
         return Group {
             if groups.isEmpty {
                 PodListEmptyState(window.search.isEmpty ? "No Subscriptions" : "No Matching Subscriptions", systemImage: "rectangle.stack",
@@ -616,8 +617,7 @@ public struct PodListWindow: SwiftUI.View {
                         }
                     }.listStyle(.inset)
                     .playbackBarScrollClearance()
-                    .typeSelectingRows(groups.flatMap { $0.subscriptions.map { TypeSelectionRow(id: $0.id, title: $0.title) } },
-                        physicalIDs: groups.flatMap { [nil] + $0.subscriptions.map { Optional($0.id) } },
+                    .typeSelectingRows(list.keyboardRows, physicalIDs: list.physicalIDs,
                         selection: selection, anchor: window.listBinding(\.scrollAnchor))
                     .accessibilityIdentifier("subscriptions.list")
                     .contextMenu(forSelectionType: String.self) { ids in
@@ -654,7 +654,7 @@ public struct PodListWindow: SwiftUI.View {
         case let .playlist(id):
             Button("Copy PodList Link") { ShareLinks.copy(PodListLink.playlist(id).url) }
             Button("Open in New Window") { openDestinationInNewWindow(destination) }
-            if let playlist = library.state.playlists.first(where: { $0.id == id }), let editing = app.editing {
+            if let playlist = library.playlist(id), let editing = app.editing {
                 Button("Play") {
                     EditOrigin.start(origin) { await editing.playFromHere(playlistID: id, episodeID: playlist.cursor ?? playlist.entries.first?.episodeId) }
                 }
@@ -679,7 +679,7 @@ public struct PodListWindow: SwiftUI.View {
         case let .view(id):
             Button("Copy PodList Link") { ShareLinks.copy(PodListLink.view(id).url) }
             Button("Open in New Window") { openDestinationInNewWindow(destination) }
-            if let view = library.state.views.first(where: { $0.id == id }), let editor = app.libraryEditing {
+            if let view = library.savedView(id), let editor = app.libraryEditing {
                 Button("Edit View…") { editView(view) }.disabled(editor.busy || app.editing?.busy == true)
                 Button("Rename…") {
                     renameView(view)
@@ -711,16 +711,16 @@ public struct PodListWindow: SwiftUI.View {
         if let url = commands.shareURL { ShareLink(item: url) { Text("Share Podcast…") } }
     }
 
-    private func selectedSubscription(_ library: LibraryModel, selection: Set<String>? = nil) -> Subscription? {
-        let visible = Set(library.subscriptionGroups(search: window.search).flatMap { $0.subscriptions.map(\.id) })
-        let ids = (selection ?? window.subscriptionSelection).intersection(visible)
+    private func selectedSubscription(_ library: LibraryModel) -> Subscription? {
+        let visible = library.subscriptionList(search: window.search).ids
+        let ids = window.subscriptionSelection.intersection(visible)
         guard ids.count == 1 else { return nil }
-        return library.subscriptions.first { ids.contains($0.id) }
+        return ids.first.flatMap(library.subscription)
     }
     private func subscriptionCommands(_ library: LibraryModel, selection: Set<String>? = nil) -> PodcastCommandContext {
-        let subscription = selectedSubscription(library, selection: selection)
-        let visible = Set(library.subscriptionGroups(search: window.search).flatMap { $0.subscriptions.map(\.id) })
+        let visible = library.subscriptionList(search: window.search).ids
         let ids = (selection ?? window.subscriptionSelection).intersection(visible)
+        let subscription = ids.count == 1 ? ids.first.flatMap(library.subscription) : nil
         let hasSelection = !ids.isEmpty
         let available = app.libraryEditing != nil && app.libraryEditing?.busy == false && app.editing?.busy == false
         let origin = editOrigin(in: library)
@@ -749,7 +749,7 @@ public struct PodListWindow: SwiftUI.View {
         let contextMenu = EpisodeTableContextMenu(ids: ids, library: library, app: app,
                                                   presentation: playlistPresentation, activate: activate)
         return VStack(alignment: .leading, spacing: 0) {
-            if case let .view(id) = window.destination, let view = library.state.views.first(where: { $0.id == id }) {
+            if case let .view(id) = window.destination, let view = library.savedView(id) {
                 Text(ViewDescription.text(view, library: library)).macContentFont(.subheadline).foregroundStyle(MacReadableSecondaryStyle())
                     .padding(.horizontal, 16).padding(.vertical, 10)
             }
@@ -975,11 +975,11 @@ public struct PodListWindow: SwiftUI.View {
     }
     private func toolbarPlaylist(_ library: LibraryModel) -> Playlist? {
         guard !isPodcastPage, case let .playlist(id) = window.destination else { return nil }
-        return library.state.playlists.first { $0.id == id }
+        return library.playlist(id)
     }
     private func toolbarView(_ library: LibraryModel) -> PodListDomain.View? {
         guard !isPodcastPage, case let .view(id) = window.destination else { return nil }
-        return library.state.views.first { $0.id == id }
+        return library.savedView(id)
     }
     private func openDestinationInNewWindow(_ destination: Destination) {
         openWindow(id: "library", value: LibraryWindowTarget(destination: destination))
@@ -996,7 +996,7 @@ public struct PodListWindow: SwiftUI.View {
         case .trash: CountText.format(library.trash.count, .playlist)
         case let .playlist(id):
             CountText.format(rowCount, .entry) + (id == library.state.activePlaylistId ? " · Active Playlist" : "") +
-                (library.state.playlists.first { $0.id == id }.map { !$0.entries.isEmpty && PlaylistRules.hasNoCurrentEntry($0) } == true ? " · No current Entry; past end" : "")
+                (library.playlist(id).map { !$0.entries.isEmpty && PlaylistRules.hasNoCurrentEntry($0) } == true ? " · No current Entry; past end" : "")
         default: CountText.format(rowCount, .episode) + (window.selection.isEmpty ? "" : " · \(window.selection.count) selected")
         }
     }
@@ -1077,7 +1077,7 @@ private struct LibraryEpisodeSelection {
         }
         if case let .playlist(id) = window.destination, window.playlistTab == .history {
             var seen = Set<String>()
-            let playlist = deletedPlaylist ?? library.state.playlists.first { $0.id == id }
+            let playlist = deletedPlaylist ?? library.playlist(id)
             return (playlist?.history.reversed().map(\.episodeId) ?? [])
                 .filter { selection.contains($0) && seen.insert($0).inserted }.map { library.row($0) }
         }
