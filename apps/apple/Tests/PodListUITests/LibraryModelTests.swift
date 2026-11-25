@@ -275,6 +275,23 @@ func fixtureModel() async throws -> LibraryModel {
     #expect(updated.viewDraftCount(draft) == 0)
 }
 
+@Test func chapterRowsKeepDistinctIdentitiesForRepeatedStartTimes() {
+    var changed = episode()
+    changed.chapters = [
+        .init(start: 10, title: "Opening", artwork: nil, url: nil),
+        .init(start: 10, title: "Alternate marker", artwork: nil, url: nil),
+        .init(start: 30, title: "Later", artwork: nil, url: nil)
+    ]
+    let library = LibraryModel(snapshot: .init(state: fixtureState(), subscriptions: [subscription()], episodes: [changed]), deviceID: "this")
+    let rows = library.chapterRows(for: changed.id)
+    #expect(Set(rows.map(\.id)).count == 3)
+    #expect(rows.map(\.index) == [0, 1, 2])
+    #expect(library.chapterRows(for: changed.id).map(\.id) == rows.map(\.id))
+    changed.chapters.insert(.init(start: 0, title: "New introduction", artwork: nil, url: nil), at: 0)
+    let next = LibraryModel(snapshot: .init(state: fixtureState(), subscriptions: [subscription()], episodes: [changed]), deviceID: "this")
+    #expect(next.chapterRows(for: changed.id).dropFirst().map(\.id) == rows.map(\.id))
+}
+
 @MainActor @Test func viewRowsFilteringSortingAndWindowIsolation() async throws {
     let library = try await fixtureModel()
     let first = WindowModel(), second = WindowModel()

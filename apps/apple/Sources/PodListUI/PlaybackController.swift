@@ -27,12 +27,16 @@ public final class PlaybackController {
         didSet {
             hasDisplay = display != nil
             metadata = display?.metadata
+            if oldValue?.chapters != display?.chapters {
+                chapterRows = ChapterRow.rows(display?.chapters ?? [])
+            }
         }
     }
     // Stored projections keep presence and metadata readers independent of position ticks.
     public private(set) var sleepMinutes: Double?
     public private(set) var hasDisplay = false
     public private(set) var metadata: PlaybackDisplay.Metadata?
+    private(set) var chapterRows: [ChapterRow] = []
     public private(set) var error: String? { didSet { announcements.error(error) } }
     @ObservationIgnored let announcements = FeedbackAnnouncements()
     public private(set) var wantsPlayback = false

@@ -86,7 +86,9 @@ struct EpisodeActionItems: SwiftUI.View {
                     }
                     if keyboardShortcuts || !chapters.isEmpty {
                         Menu("Play Chapter") {
-                            ForEach(chapters.enumerated(), id: \.element.start) { index, chapter in
+                            ForEach(chapters) { row in
+                                let chapter = row.chapter
+                                let index = row.index
                                 Button(chapter.title.isEmpty ? "Chapter \(index + 1)" : chapter.title) {
                                     guard let id = ids.first else { return }
                                     EditOrigin.start(origin) { await EpisodePlaybackAction.chapter(chapter.start, episodeID: id, app: app) }
@@ -111,9 +113,9 @@ struct EpisodeActionItems: SwiftUI.View {
             }
         }
     }
-    private var chapters: [Chapter] {
+    private var chapters: [ChapterRow] {
         guard ids.count == 1, let id = ids.first else { return [] }
-        return library?.episode(id)?.chapters ?? []
+        return library?.chapterRows(for: id) ?? []
     }
     private var memberships: [(id: String, name: String, position: Double)] {
         guard ids.count == 1, let id = ids.first else { return [] }

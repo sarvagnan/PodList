@@ -52,6 +52,26 @@ public struct EpisodeRow: Identifiable, Sendable {
     public var publishedDate: Date { Date(timeIntervalSince1970: Double(published) / 1000) }
 }
 
+struct ChapterRow: Identifiable, Sendable {
+    struct ID: Hashable, Sendable {
+        let start: Double
+        let occurrence: Int
+    }
+
+    let id: ID
+    let index: Int
+    let chapter: Chapter
+
+    static func rows(_ chapters: [Chapter]) -> [Self] {
+        var occurrences: [Double: Int] = [:]
+        return chapters.enumerated().map { index, chapter in
+            let occurrence = occurrences[chapter.start, default: 0]
+            occurrences[chapter.start] = occurrence + 1
+            return Self(id: ID(start: chapter.start, occurrence: occurrence), index: index, chapter: chapter)
+        }
+    }
+}
+
 /// The displayed order and its lookup index are shared by selection, drag and keyboard navigation.
 final class EpisodeListProjection: Sendable {
     static let empty = EpisodeListProjection([])
@@ -260,6 +280,7 @@ public struct LibraryModel: Sendable {
         let rewind = Mutex<(playlistID: String, target: Int64, preview: RewindPreview?)?>(nil)
         let entries = Mutex<[String: PlaylistEntryLookup]>([:])
         let statistics = Mutex<ListeningStatsProjection?>(nil)
+        let chapters = Mutex<[String: [ChapterRow]]>([:])
     }
 
     private struct PlaylistActivityKey: Hashable {
@@ -300,6 +321,15 @@ public struct LibraryModel: Sendable {
     func subscriptionForFeed(_ feedURL: String) -> Subscription? { subscriptionsByFeed[feedURL] }
     func isSubscribed(to feedURL: String) -> Bool { subscribedFeeds.contains(feedURL) }
     func episode(_ id: String) -> Episode? { episodesByID[id] }
+    func chapterRows(for episodeID: String) -> [ChapterRow] {
+        guard let episode = episode(episodeID), !episode.chapters.isEmpty else { return [] }
+        return cache.chapters.withLock { cached in
+            if let rows = cached[episodeID] { return rows }
+            let rows = ChapterRow.rows(episode.chapters)
+            cached[episodeID] = rows
+            return rows
+        }
+    }
     func savedView(_ id: String) -> PodListDomain.View? { viewsByID[id] }
     func playlist(_ id: String) -> Playlist? { playlistsByID[id] }
     func playlistEntries(_ id: String) -> PlaylistEntryLookup? {

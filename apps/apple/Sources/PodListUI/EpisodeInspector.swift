@@ -256,7 +256,9 @@ private struct InspectorEpisodeDetail: SwiftUI.View {
             Divider()
             if !episode.chapters.isEmpty {
                 Text("Chapters").macContentFont(.headline)
-                ForEach(episode.chapters.enumerated(), id: \.element.start) { index, chapter in
+                ForEach(library.chapterRows(for: row.id)) { chapterRow in
+                    let index = chapterRow.index
+                    let chapter = chapterRow.chapter
                     HStack {
                         ArtworkView(url: chapter.artwork.flatMap { URL(string: $0.url) } ?? row.artworkURL,
                                     title: row.podcast, size: 40)

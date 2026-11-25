@@ -135,7 +135,8 @@ struct PlayerSeek: SwiftUI.View {
                     }.controlSize(.mini).disabled(value.duration == nil)
                     .accessibilityLabel("Position").accessibilityValue(Presentation.time(value.position))
                     GeometryReader { geometry in
-                        ForEach(value.chapters, id: \.start) { chapter in
+                        ForEach(controller.chapterRows) { row in
+                            let chapter = row.chapter
                             Rectangle().fill(.secondary).frame(width: 1, height: 4)
                                 .offset(x: min(geometry.size.width, max(0, geometry.size.width * chapter.start / duration)))
                                 .help(Presentation.tooltip(chapter.title))
@@ -273,7 +274,9 @@ struct NowPlayingView: SwiftUI.View {
         let currentChapter = value.chapterIndex
         return VStack {
             Divider()
-            ForEach(value.chapters.enumerated(), id: \.element.start) { index, chapter in
+            ForEach(controller.chapterRows) { row in
+                let index = row.index
+                let chapter = row.chapter
                 let title = chapter.title.isEmpty ? "Chapter \(index + 1)" : chapter.title
                 let time = Presentation.time(chapter.start)
                 Button { controller.seek(chapter.start) } label: {
