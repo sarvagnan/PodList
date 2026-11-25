@@ -78,10 +78,10 @@ public struct PodListWindow: SwiftUI.View {
     private var inspectorEnabled: Bool { sceneInspectorEnabled ?? defaultInspectorVisible }
     private var sidebarVisible: Bool { columns != .detailOnly }
 
-    private var sidebarContext: LibrarySidebarContext {
-        LibrarySidebarContext(visible: sidebarVisible) {
-            sidebarPresentation.wrappedValue = sidebarVisible ? .detailOnly : .all
-        }
+    private var sidebarTitle: String { sidebarVisible ? "Hide Sidebar" : "Show Sidebar" }
+
+    private func toggleSidebar() {
+        sidebarPresentation.wrappedValue = sidebarVisible ? .detailOnly : .all
     }
 
     private var sidebarPresentation: Binding<NavigationSplitViewVisibility> {
@@ -154,7 +154,6 @@ public struct PodListWindow: SwiftUI.View {
             libraryDetail(library, rows: rows, deletedPlaylist: deletedPlaylist, origin: origin,
                           episodeSelection: episodeSelection, inspectorState: inspectorState, followUp: followUp)
         }
-        .focusedSceneValue(\.podListSidebar, sidebarContext)
         .modifier(PlaybackSeekHost(app: app))
         .overlay(alignment: .bottom) {
             if let playback = app.playback, playback.hasDisplay {
@@ -173,14 +172,16 @@ public struct PodListWindow: SwiftUI.View {
             await app.libraryEditing?.selectLibraryDrops(batch)
         })
         .modifier(PlaylistSheetHost(presentation: playlistPresentation, app: app, created: { window.navigate(to: .playlist($0)) }))
-        .focusedSceneValue(\.podListWindowActions, windowMenuActions(origin: origin, followUp: followUp))
-        .modifier(LibraryEpisodeFocus(selection: episodeSelection, inspector: inspectorState,
-                                      presentation: playlistPresentation, origin: origin))
-        .focusedSceneValue(\.podListLibraryActions, LibraryWindowActions(
-            add: { openWindow(id: "add-podcasts") }, newView: { newView() },
-            search: window.openLibrarySearch, editView: { editCurrentView(library) },
-            openInNewWindow: newWindowAction, renameView: renameViewAction(library),
-            selectedViewID: selectedView(library)?.id, deleteView: deleteViewAction(library)))
+        .modifier(LibraryCommandFocus(app: app, selection: episodeSelection, inspector: inspectorState,
+            presentation: playlistPresentation, origin: origin, sidebarVisible: sidebarVisible, locale: locale,
+            availableMenuActions: { windowMenuAvailability(followUp: followUp) },
+            callbacks: .init(add: { openWindow(id: "add-podcasts") }, newView: { newView() },
+                editView: { if let library = app.library { editCurrentView(library) } },
+                openInNewWindow: { if let destination = window.openableInNewWindow { openDestinationInNewWindow(destination) } },
+                renameView: { if let library = app.library { renameViewAction(library)?() } },
+                deleteView: { if let library = app.library { deleteViewAction(library)?() } },
+                toggleSidebar: toggleSidebar, showInspector: { setInspectorVisible(true) },
+                performMenuAction: performWindowMenuAction)))
         .sheet(isPresented: Binding(get: { app.libraryEditing?.importPresented == true }, set: { app.libraryEditing?.importPresented = $0 })) {
             if let editor = app.libraryEditing {
                 PodListSheet(title: editor.groupsDroppedImport ? "Import Podcasts" : "Import OPML", width: 600, actionTitle: editor.importReady ? "Import" : "Close",
@@ -369,10 +370,10 @@ public struct PodListWindow: SwiftUI.View {
         }))
         .toolbar {
             ToolbarItem(placement: .navigation) {
-                Button(sidebarContext.title, systemImage: "sidebar.left", action: sidebarContext.toggle)
+                Button(sidebarTitle, systemImage: "sidebar.left", action: toggleSidebar)
                     .labelStyle(.iconOnly)
-                    .help(sidebarContext.title)
-                    .accessibilityLabel(sidebarContext.title)
+                    .help(sidebarTitle)
+                    .accessibilityLabel(sidebarTitle)
                     .accessibilityIdentifier("library.sidebar")
             }
             ToolbarItem(placement: .navigation) {
@@ -459,15 +460,29 @@ public struct PodListWindow: SwiftUI.View {
         }
     }
 
-    private func windowMenuActions(origin: EditOrigin, followUp: MenuActionContext) -> MenuActionContext {
-        var actions = app.editing?.busy == false ? followUp.actions : [:]
-        if !window.search.isEmpty { actions[.clearSearch] = { window.search = "" } }
-        if isPodcastPage { actions[.backToLibrary] = { backToLibrary() } }
+    private func windowMenuAvailability(followUp: MenuActionContext) -> Set<MenuAction> {
+        var actions = app.editing?.busy == false ? followUp.enabledActions : []
+        if !window.search.isEmpty { actions.insert(.clearSearch) }
+        if isPodcastPage { actions.insert(.backToLibrary) }
         if let editor = app.libraryEditing {
-            if editor.busy || !editor.importFeeds.isEmpty || editor.importReady { actions[.showImport] = { editor.importPresented = true } }
-            if !editor.busy && !editor.importFailed.isEmpty { actions[.retryImport] = { EditOrigin.start(origin) { await editor.retryImport() } } }
+            if editor.busy || !editor.importFeeds.isEmpty || editor.importReady { actions.insert(.showImport) }
+            if !editor.busy && !editor.importFailed.isEmpty { actions.insert(.retryImport) }
         }
-        return MenuActionContext(actions: actions)
+        return actions
+    }
+
+    private func performWindowMenuAction(_ action: MenuAction) {
+        guard let library = app.library else { return }
+        let followUp = window.followUpActions(in: library) { app.library }
+        guard windowMenuAvailability(followUp: followUp).contains(action) else { return }
+        switch action {
+        case .clearSearch: window.search = ""
+        case .backToLibrary: backToLibrary()
+        case .showImport: app.libraryEditing?.importPresented = true
+        case .retryImport:
+            if let editor = app.libraryEditing { EditOrigin.start(editOrigin(in: library)) { await editor.retryImport() } }
+        default: followUp[action]?()
+        }
     }
 
     @ViewBuilder private func content(_ library: LibraryModel, rows: [EpisodeRow], deletedPlaylist: Playlist?) -> some SwiftUI.View {
@@ -977,13 +992,6 @@ public struct PodListWindow: SwiftUI.View {
         guard !isPodcastPage, case let .view(id) = window.destination else { return nil }
         return library.state.views.first { $0.id == id }
     }
-    private var newWindowAction: (() -> Void)? {
-        guard !isPodcastPage, let destination = window.destination else { return nil }
-        switch destination {
-        case .playlist, .view: return { openDestinationInNewWindow(destination) }
-        default: return nil
-        }
-    }
     private func openDestinationInNewWindow(_ destination: Destination) {
         openWindow(id: "library", value: LibraryWindowTarget(destination: destination))
     }
@@ -1105,10 +1113,52 @@ private struct EpisodeInspectorState {
     }
 }
 
+private struct LibraryCommandFocus: ViewModifier {
+    @State private var target = LibraryCommandTarget()
+    let app: ApplicationModel
+    let selection: LibraryEpisodeSelection
+    let inspector: EpisodeInspectorState
+    let presentation: PlaylistPresentation
+    let origin: EditOrigin
+    let sidebarVisible: Bool
+    let locale: Locale
+    let availableMenuActions: () -> Set<MenuAction>
+    let callbacks: LibraryCommandTarget.Callbacks
+
+    private struct CallbackContext: Equatable {
+        let app: ObjectIdentifier
+        let window: ObjectIdentifier
+        let locale: Locale
+    }
+
+    func body(content: Content) -> some SwiftUI.View {
+        let window = selection.window
+        let library = selection.library
+        let destination = window.destination
+        let view = window.isPodcastPage ? nil : ViewSelectionAction.view(in: library, destination: destination,
+            selection: destination == .views ? window.selection : [])
+        let actions = LibraryWindowActions(target: target, window: window, library: library, presentation: presentation,
+            origin: origin, openDestination: window.openableInNewWindow, selectedViewID: view?.id,
+            libraryBusy: app.libraryEditing?.busy, playlistBusy: app.editing?.busy)
+        return content
+            .focusedSceneValue(\.podListSidebar, LibrarySidebarContext(visible: sidebarVisible, target: target))
+            .focusedSceneValue(\.podListWindowActions,
+                MenuActionContext(enabledActions: availableMenuActions(), source: target.menuActions))
+            .focusedSceneValue(\.podListLibraryActions, actions)
+            .modifier(LibraryEpisodeFocus(selection: selection, inspector: inspector,
+                                          presentation: presentation, target: target, origin: origin))
+            .onChange(of: CallbackContext(app: ObjectIdentifier(app), window: ObjectIdentifier(window), locale: locale),
+                      initial: true) { _, _ in
+                target.callbacks = callbacks
+            }
+    }
+}
+
 private struct LibraryEpisodeFocus: ViewModifier {
     let selection: LibraryEpisodeSelection
     let inspector: EpisodeInspectorState
     let presentation: PlaylistPresentation
+    let target: LibraryCommandTarget
     let origin: EditOrigin
 
     func body(content: Content) -> some SwiftUI.View {
@@ -1118,7 +1168,7 @@ private struct LibraryEpisodeFocus: ViewModifier {
             ? inspector.toggle(hasSelection: resolved.hasInspectorSelection) : nil
         return content
             .focusedSceneValue(\.podListEpisodes, EpisodeCommandContext(ids: resolved.commandIDs, library: selection.library,
-                window: window, presentation: presentation, showDetails: { inspector.setVisible(true) }, editOrigin: origin))
+                window: window, presentation: presentation, target: target, editOrigin: origin))
             .focusedSceneValue(\.podListInspector, toggle)
     }
 }
@@ -1296,6 +1346,14 @@ struct LibraryToolbarSearch: SwiftUI.View {
 }
 
 extension WindowModel {
+    var openableInNewWindow: Destination? {
+        guard !isPodcastPage else { return nil }
+        switch destination {
+        case .playlist, .view: return destination
+        default: return nil
+        }
+    }
+
     var supportsEpisodeInspector: Bool {
         if isPodcastPage { return true }
         switch destination {

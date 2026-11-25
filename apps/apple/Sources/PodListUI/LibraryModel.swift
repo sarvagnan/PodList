@@ -175,6 +175,7 @@ public struct LibraryModel: Sendable {
         subscriptionsByID = Dictionary(uniqueKeysWithValues: snapshot.subscriptions.map { ($0.id, $0) })
         viewsByID = Dictionary(snapshot.state.views.map { ($0.id, $0) }, uniquingKeysWith: { first, _ in first })
     }
+    var snapshotIdentity: ObjectIdentifier { ObjectIdentifier(cache) }
     public var state: State { snapshot.state }
     public var subscriptions: [Subscription] { snapshot.subscriptions.filter { $0.unsubscribedAt == nil } }
     public var trash: [TrashedPlaylist] { PlaylistRules.availableTrash(state, at: now) }

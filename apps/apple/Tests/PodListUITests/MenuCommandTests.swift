@@ -179,6 +179,73 @@ import UniformTypeIdentifiers
     #expect(ViewSelectionAction.view(in: library, destination: .subscriptions, selection: [id]) == nil)
 }
 
+@MainActor @Test func focusedLibraryActionsTrackSelectionEditorAvailabilityAndWindow() async throws {
+    let library = try await fixtureModel()
+    let id = try #require(library.state.views.first?.id)
+    let window = WindowModel()
+    let target = LibraryCommandTarget()
+    let presentation = PlaylistPresentation()
+
+    func actions(viewID: String?, libraryBusy: Bool? = false, playlistBusy: Bool? = false,
+                 target: LibraryCommandTarget) -> LibraryWindowActions {
+        LibraryWindowActions(target: target, window: window, library: library, presentation: presentation,
+            origin: .library(.views), openDestination: nil, selectedViewID: viewID,
+            libraryBusy: libraryBusy, playlistBusy: playlistBusy)
+    }
+
+    let available = actions(viewID: id, target: target)
+    #expect(available == actions(viewID: id, target: target))
+    #expect(available != actions(viewID: id, target: LibraryCommandTarget()))
+    #expect(available.renameView != nil && available.deleteView != nil)
+    for unavailable in [
+        actions(viewID: nil, target: target),
+        actions(viewID: id, libraryBusy: true, target: target),
+        actions(viewID: id, playlistBusy: true, target: target),
+        actions(viewID: id, libraryBusy: nil, target: target)
+    ] {
+        #expect(unavailable != available)
+        #expect(unavailable.renameView == nil && unavailable.deleteView == nil)
+    }
+    let sidebar = LibrarySidebarContext(visible: true, target: target)
+    #expect(sidebar == LibrarySidebarContext(visible: true, target: target))
+    #expect(sidebar != LibrarySidebarContext(visible: false, target: target))
+}
+
+@MainActor @Test func focusedEpisodeContextTracksOrderedSelectionAndLibraryRevision() async throws {
+    let library = try await fixtureModel()
+    let refreshed = LibraryModel(snapshot: library.snapshot, deviceID: library.deviceID)
+    let window = WindowModel()
+    let target = LibraryCommandTarget()
+    let presentation = PlaylistPresentation()
+
+    func context(ids: [String], library: LibraryModel) -> EpisodeCommandContext {
+        EpisodeCommandContext(ids: ids, library: library, window: window, presentation: presentation,
+                              target: target, editOrigin: .library(.search))
+    }
+
+    let selection = context(ids: ["a", "b"], library: library)
+    #expect(selection == context(ids: ["a", "b"], library: library))
+    #expect(selection != context(ids: ["b", "a"], library: library))
+    #expect(selection != context(ids: [], library: library))
+    #expect(selection != context(ids: ["a", "b"], library: refreshed))
+}
+
+@MainActor @Test func focusedMenuActionEqualityPreservesAvailabilityTitleAndReceiver() throws {
+    var invoked: [MenuAction] = []
+    let source = MenuActionContext.Source { invoked.append($0) }
+    let ready = MenuActionContext(enabledActions: [.retry], source: source)
+    let disabled = MenuActionContext(enabledActions: [], source: source)
+    #expect(ready == MenuActionContext(enabledActions: [.retry], source: source))
+    #expect(ready != disabled)
+    #expect(disabled[.retry] == nil)
+    #expect(ready[.clearSearch] == nil)
+    #expect(ready != MenuActionContext(enabledActions: [.retry], source: source, retryTitle: "Retry Connection"))
+    #expect(ready != MenuActionContext(actions: [.retry: {}]))
+    let action = try #require(ready[.retry])
+    action()
+    #expect(invoked == [.retry])
+}
+
 @Test func rowTypeSelectionMatchesPrefixesCyclesAndExpires() {
     let rows = [TypeSelectionRow(id: "0", title: "Café"),
                 TypeSelectionRow(id: "1", title: "Commute"),

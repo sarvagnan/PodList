@@ -1,5 +1,6 @@
 #if os(macOS)
 import SwiftUI
+import PodListDomain
 
 /// Navigation commands name their destination and never imply an object edit.
 enum LibraryNavigationCommand: CaseIterable {
@@ -21,15 +22,67 @@ enum LibraryNavigationCommand: CaseIterable {
 }
 
 private struct LibraryActionKey: FocusedValueKey { typealias Value = LibraryWindowActions }
-public struct LibraryWindowActions {
-    public var add: () -> Void
-    public var newView: () -> Void
-    public var search: () -> Void
-    public var editView: () -> Void
-    public var openInNewWindow: (() -> Void)?
-    public var renameView: (() -> Void)? = nil
-    public var selectedViewID: String? = nil
-    public var deleteView: (() -> Void)? = nil
+/// One command receiver per connected Library window. The focused values only
+/// publish action availability and data, and dispatch through this receiver.
+@MainActor
+final class LibraryCommandTarget {
+    struct Callbacks {
+        let add: () -> Void
+        let newView: () -> Void
+        let editView: () -> Void
+        let openInNewWindow: () -> Void
+        let renameView: () -> Void
+        let deleteView: () -> Void
+        let toggleSidebar: () -> Void
+        let showInspector: () -> Void
+        let performMenuAction: (MenuAction) -> Void
+    }
+
+    var callbacks: Callbacks?
+    lazy var menuActions = MenuActionContext.Source { [weak self] action in
+        self?.callbacks?.performMenuAction(action)
+    }
+}
+
+@MainActor
+public struct LibraryWindowActions: Equatable {
+    let target: LibraryCommandTarget
+    let window: WindowModel
+    let library: LibraryModel
+    let presentation: PlaylistPresentation
+    let origin: EditOrigin
+    let openDestination: Destination?
+    public let selectedViewID: String?
+    private let canModifyView: Bool
+
+    init(target: LibraryCommandTarget, window: WindowModel, library: LibraryModel, presentation: PlaylistPresentation,
+         origin: EditOrigin, openDestination: Destination?, selectedViewID: String?, libraryBusy: Bool?, playlistBusy: Bool?) {
+        self.target = target
+        self.window = window
+        self.library = library
+        self.presentation = presentation
+        self.origin = origin
+        self.openDestination = openDestination
+        self.selectedViewID = selectedViewID
+        canModifyView = selectedViewID != nil && libraryBusy == false && playlistBusy == false
+    }
+
+    public var add: () -> Void { { target.callbacks?.add() } }
+    public var newView: () -> Void { { target.callbacks?.newView() } }
+    public var search: () -> Void { window.openLibrarySearch }
+    public var editView: () -> Void { { target.callbacks?.editView() } }
+    public var openInNewWindow: (() -> Void)? {
+        openDestination.map { _ in { target.callbacks?.openInNewWindow() } }
+    }
+    public var renameView: (() -> Void)? { canModifyView ? { target.callbacks?.renameView() } : nil }
+    public var deleteView: (() -> Void)? { canModifyView ? { target.callbacks?.deleteView() } : nil }
+
+    nonisolated public static func == (lhs: Self, rhs: Self) -> Bool {
+        lhs.target === rhs.target && lhs.window === rhs.window && lhs.presentation === rhs.presentation
+            && lhs.library.snapshotIdentity == rhs.library.snapshotIdentity && lhs.origin == rhs.origin
+            && lhs.openDestination == rhs.openDestination && lhs.selectedViewID == rhs.selectedViewID
+            && lhs.canModifyView == rhs.canModifyView
+    }
 }
 public extension FocusedValues {
     var podListLibraryActions: LibraryWindowActions? {
@@ -37,10 +90,16 @@ public extension FocusedValues {
         set { self[LibraryActionKey.self] = newValue }
     }
 }
-struct LibrarySidebarContext {
+@MainActor
+struct LibrarySidebarContext: Equatable {
     let visible: Bool
-    let toggle: () -> Void
+    let target: LibraryCommandTarget
     var title: String { visible ? "Hide Sidebar" : "Show Sidebar" }
+    func toggle() { target.callbacks?.toggleSidebar() }
+
+    nonisolated static func == (lhs: Self, rhs: Self) -> Bool {
+        lhs.visible == rhs.visible && lhs.target === rhs.target
+    }
 }
 private struct LibrarySidebarKey: FocusedValueKey { typealias Value = LibrarySidebarContext }
 extension FocusedValues {
@@ -66,7 +125,6 @@ public struct LibrarySidebarCommands: Commands {
 public struct LibraryCommands: Commands {
     @Bindable var app: ApplicationModel
     @FocusedValue(\.podListLibraryActions) private var actions
-    @FocusedValue(\.podListEpisodes) private var context
     @FocusedValue(\.podListPodcast) private var podcast
     @FocusedValue(\.podListViewEditorActions) private var viewEditor
     @Environment(\.openWindow) private var openWindow
@@ -75,8 +133,8 @@ public struct LibraryCommands: Commands {
         CommandGroup(replacing: .newItem) {
             Button("New Window") { openWindow(id: "library") }.keyboardShortcut("n", modifiers: [.command, .option, .shift])
             Button("New View…", action: { actions?.newView() }).keyboardShortcut("n").disabled(actions == nil)
-            Button("New Playlist…") { context?.presentation.present(.newPlaylist, from: context?.editOrigin) }
-                .keyboardShortcut("n", modifiers: [.command, .shift]).disabled(context == nil || app.editing == nil)
+            Button("New Playlist…") { actions?.presentation.present(.newPlaylist, from: actions?.origin) }
+                .keyboardShortcut("n", modifiers: [.command, .shift]).disabled(actions == nil || app.editing == nil)
             Button("Open in New Window") { actions?.openInNewWindow?() }.disabled(actions?.openInNewWindow == nil)
             Divider()
             Button("Add Podcasts…") { openWindow(id: "add-podcasts") }.keyboardShortcut("a", modifiers: [.command, .shift]).disabled(app.libraryEditing == nil)
@@ -86,7 +144,7 @@ public struct LibraryCommands: Commands {
             MenuActionItems(menu: .file, app: app)
         }
         CommandMenu("Podcast") {
-            Button(LibraryNavigationCommand.subscriptions.title) { context?.window.navigate(to: LibraryNavigationCommand.subscriptions.destination) }.disabled(context == nil)
+            Button(LibraryNavigationCommand.subscriptions.title) { actions?.window.navigate(to: LibraryNavigationCommand.subscriptions.destination) }.disabled(actions == nil)
             MenuActionItems(menu: .podcast, app: app)
             if let progress = app.feedRefreshProgress {
                 Button(progress) {}.disabled(true)
@@ -109,12 +167,12 @@ public struct LibraryCommands: Commands {
         }
         CommandMenu("Saved Views") {
             Menu("Open View") {
-                ForEach(context?.library.state.views ?? [], id: \.id) { view in
-                    Button(view.name) { context?.window.navigate(to: .view(view.id)) }
+                ForEach(actions?.library.state.views ?? [], id: \.id) { view in
+                    Button(view.name) { actions?.window.navigate(to: .view(view.id)) }
                 }
-            }.disabled(context?.library.state.views.isEmpty != false)
+            }.disabled(actions?.library.state.views.isEmpty != false)
             MenuActionItems(menu: .views)
-            Button(LibraryNavigationCommand.views.title) { context?.window.navigate(to: LibraryNavigationCommand.views.destination) }.disabled(context == nil)
+            Button(LibraryNavigationCommand.views.title) { actions?.window.navigate(to: LibraryNavigationCommand.views.destination) }.disabled(actions == nil)
             Button("Edit View…") { actions?.editView() }.keyboardShortcut(PodListShortcut.editView.shortcut)
                 .disabled(selectedViewID == nil || app.libraryEditing?.busy != false || app.editing?.busy != false)
             Button("Rename View…") {

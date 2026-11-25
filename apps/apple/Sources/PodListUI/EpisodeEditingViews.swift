@@ -353,13 +353,22 @@ struct PlaylistSheetHost: ViewModifier {
     }
 }
 
-struct EpisodeCommandContext {
+@MainActor
+struct EpisodeCommandContext: Equatable {
     let ids: [String]
     let library: LibraryModel
     let window: WindowModel
     let presentation: PlaylistPresentation
-    let showDetails: () -> Void
+    let target: LibraryCommandTarget
     let editOrigin: EditOrigin
+
+    func showDetails() { target.callbacks?.showInspector() }
+
+    nonisolated static func == (lhs: Self, rhs: Self) -> Bool {
+        lhs.ids == rhs.ids && lhs.library.snapshotIdentity == rhs.library.snapshotIdentity
+            && lhs.window === rhs.window && lhs.presentation === rhs.presentation
+            && lhs.target === rhs.target && lhs.editOrigin == rhs.editOrigin
+    }
 }
 private struct RemovePlaylistSelectionKey: FocusedValueKey { typealias Value = () -> Void }
 private struct EpisodeContextKey: FocusedValueKey { typealias Value = EpisodeCommandContext }
