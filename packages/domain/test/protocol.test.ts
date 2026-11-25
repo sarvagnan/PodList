@@ -3,6 +3,7 @@ import { describe, expect, it } from "@effect/vitest"
 import { Schema } from "effect"
 import { operationCoverage } from "../scripts/coverage.ts"
 import { buildDeviceVectors } from "../scripts/device-vectors.ts"
+import { buildDownloadVectors } from "../scripts/download-vectors.ts"
 import { buildVectors, operationJsonSchema } from "../scripts/protocol.ts"
 import { sharedRuleCoverage } from "../scripts/shared-rules.ts"
 import {
@@ -110,4 +111,8 @@ it("audits shared rule fixtures and their coverage table", () => {
 
 it("sync-engine.json matches the reference", () => {
   expect(read("sync-engine.json")).toEqual(JSON.parse(JSON.stringify(buildSyncEngineVectors())))
+})
+
+it("downloads.json matches the reference", () => {
+  expect(read("downloads.json")).toEqual(JSON.parse(JSON.stringify(buildDownloadVectors())))
 })

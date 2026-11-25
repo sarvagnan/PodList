@@ -25,7 +25,7 @@ fun ServerAddress.audio(episodeId: String) = origin + episodePath(episodeId) + "
 
 fun LocalDatabase.downloadPlan(deviceId: String, now: Long): DownloadPlan = transaction {
     val state = loadState()
-    val entries = state.playlists.flatMap { it.entries }.map { it.episodeId }.toSet()
+    val entries = DownloadPlanner.activeEntries(state)
     val episodes = query("SELECT id, subscription_id, published FROM episode").map {
         val id = it["id"] as String
         DownloadEpisode(id, it["subscription_id"] as String, (it["published"] as Number).toLong(), id in entries, state.episodeStates[id]?.played != null, state.episodeStates[id]?.starred == true)

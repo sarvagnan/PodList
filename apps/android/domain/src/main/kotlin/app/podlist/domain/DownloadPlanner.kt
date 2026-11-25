@@ -6,6 +6,7 @@ data class DownloadPlan(val fetch: List<String>, val discard: List<String>, val 
 
 /** Rules consume State and Library facts, including orphaned stored Episodes. No platform or clock. */
 object DownloadPlanner {
+    fun activeEntries(state: State) = state.playlists.flatMap { it.entries }.map { it.episodeId }.toSet()
     fun plan(deviceId: String, rules: List<DownloadRule>, episodes: List<DownloadEpisode>, stored: List<StoredDownload>, legacySince: Map<String, Long>, now: Long): DownloadPlan {
         val mine = rules.filter { it.deviceId == deviceId }
         val legacy = mine.filter { it.mode == DownloadMode.AllNew && it.since == null }

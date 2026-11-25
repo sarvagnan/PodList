@@ -5,6 +5,7 @@ import { readFileSync, writeFileSync } from "node:fs"
 import { openApiDocument } from "../../api/src/OpenApi.ts"
 import { operationCoverage } from "./coverage.ts"
 import { buildDeviceVectors } from "./device-vectors.ts"
+import { buildDownloadVectors } from "./download-vectors.ts"
 import { buildFeedVectors } from "./feed-vectors.ts"
 import { buildListeningVectors } from "./listening-vectors.ts"
 import { buildVectors, operationJsonSchema } from "./protocol.ts"
@@ -35,6 +36,7 @@ for (const vector of buildVectors()) {
 for (const [file, value] of Object.entries({
   "sync-compatibility.json": compatibilityVectors(),
   "sync-engine.json": buildSyncEngineVectors(),
+  "downloads.json": buildDownloadVectors(),
   "devices.json": buildDeviceVectors(),
   "openapi.json": openApiDocument(),
   "views.json": buildViewVectors(),

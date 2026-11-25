@@ -2,6 +2,7 @@
 // no DOM, browser storage, fetch or Node APIs (ADR 0007). Vocabulary: CONTEXT.md.
 export * as ArtworkRules from "./ArtworkRules.ts"
 export * as Device from "./Device.ts"
+export * as DownloadPlanner from "./DownloadPlanner.ts"
 export * as Ids from "./Ids.ts"
 export * as Library from "./Library.ts"
 export * as Listening from "./Listening.ts"

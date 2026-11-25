@@ -99,7 +99,7 @@ public actor DownloadStore {
         await transport.shutdown()
     }
     public func apply(snapshot: LibrarySnapshot, deviceID: String, origin: URL?, now: Int64) throws {
-        let entries = Set(snapshot.state.playlists.flatMap(\.entries).map(\.episodeId))
+        let entries = DownloadPlanner.activeEntries(snapshot.state)
         let facts = snapshot.episodes.map { episode in
             DownloadEpisode(id: episode.id, subscriptionId: episode.subscriptionId, published: episode.published,
                 entry: entries.contains(episode.id), played: snapshot.state.episodeStates[episode.id]?.played != nil,
