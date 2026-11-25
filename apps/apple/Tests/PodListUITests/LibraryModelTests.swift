@@ -175,6 +175,38 @@ func fixtureModel() async throws -> LibraryModel {
     #expect(WindowContext(destination: .playlist(playlist.id)).reconciled(in: model).destination == .subscriptions)
 }
 
+@Test func playlistActivityReusesSnapshotRowsAndExpiresAtTheRetentionBoundary() throws {
+    var state = fixtureState()
+    let now = TimelineRules.retentionMillis + 100
+    let finish = HistoryItem(episodeId: "a", finishedAt: 101)
+    state.playlists[0].history = [finish, finish, HistoryItem(episodeId: "b", finishedAt: 103)]
+    state.playlists[0].timeline = [
+        TimelinePoint(at: 100, episodeId: "a", position: 10),
+        TimelinePoint(at: 102, episodeId: "b", position: 20)
+    ]
+    let library = LibraryModel(snapshot: .init(state: state, subscriptions: [subscription()],
+                                               episodes: [episode(), episode("b")]), deviceID: "this", now: now)
+    let history = library.playlistHistory("default", isTrashed: false)
+    #expect(history === library.playlistHistory("default", isTrashed: false))
+    #expect(history.rows.map(\.episode.id) == ["b", "a", "a"])
+    #expect(Set(history.rows.map(\.id)).count == 3)
+    #expect(history.episodes.selectedRows(["a", "b"]).map(\.id) == ["b", "a"])
+
+    let timeline = library.playlistTimeline("default", isTrashed: false, at: now)
+    #expect(timeline === library.playlistTimeline("default", isTrashed: false, at: now))
+    #expect(timeline.rows.map(\.event) == TimelinePresentation.events(state.playlists[0], now: now))
+    #expect(Set(timeline.rows.map(\.id)).count == timeline.rows.count)
+    #expect(timeline.rows.allSatisfy { $0.canRewind == (TimelineRules.pointAt(state.playlists[0], to: $0.event.moment) != nil) })
+    let next = library.playlistTimeline("default", isTrashed: false, at: now + 1)
+    #expect(next !== timeline)
+    #expect(next.rows.map(\.event) == TimelinePresentation.events(state.playlists[0], now: now + 1))
+    #expect(next.rows.first(where: { $0.tag == "finished/a/101" })?.id == timeline.byTag["finished/a/101"]?.id)
+    #expect(library.rewindPreview(playlistID: "default", target: 100)
+            == TimelinePresentation.preview(state, playlistID: "default", to: 100, at: now + 60))
+    #expect(library.rewindPreview(playlistID: "default", target: 99) == nil)
+    #expect(library.rewindPreview(playlistID: "default", target: 100)?.cursor == "a")
+}
+
 @MainActor @Test func viewRowsFilteringSortingAndWindowIsolation() async throws {
     let library = try await fixtureModel()
     let first = WindowModel(), second = WindowModel()

@@ -40,7 +40,7 @@ public struct EpisodeRow: Identifiable, Sendable {
 }
 
 /// The displayed order and its lookup index are shared by selection, drag and keyboard navigation.
-final class EpisodeListProjection {
+final class EpisodeListProjection: Sendable {
     let rows: [EpisodeRow]
     let ids: [String]
     let idSet: Set<String>
@@ -205,6 +205,14 @@ public struct LibraryModel: Sendable {
         let unfilteredRows = Mutex<[Destination: [EpisodeRow]]>([:])
         let searchFields = Mutex<[String: [String]]>([:])
         let subscriptionLists = Mutex<(locale: Locale, all: SubscriptionListProjection, filtered: (String, SubscriptionListProjection)?)?>(nil)
+        let history = Mutex<[PlaylistActivityKey: PlaylistHistoryProjection]>([:])
+        let timeline = Mutex<[PlaylistActivityKey: PlaylistTimelineProjection]>([:])
+        let rewind = Mutex<(playlistID: String, target: Int64, preview: RewindPreview?)?>(nil)
+    }
+
+    private struct PlaylistActivityKey: Hashable {
+        let id: String
+        let isTrashed: Bool
     }
 
     public let snapshot: LibrarySnapshot
@@ -238,6 +246,35 @@ public struct LibraryModel: Sendable {
     func downloadRule(_ subscriptionID: String) -> DownloadRule? { downloadRulesBySubscriptionID[subscriptionID] }
     func trash(search: String) -> [TrashedPlaylist] {
         search.isEmpty ? trash : trash.filter { $0.playlist.name.localizedStandardContains(search) }
+    }
+    func playlistHistory(_ id: String, isTrashed: Bool) -> PlaylistHistoryProjection {
+        let key = PlaylistActivityKey(id: id, isTrashed: isTrashed)
+        return cache.history.withLock { cached in
+            if let history = cached[key] { return history }
+            let playlist = isTrashed ? trash.first { $0.playlist.id == id }?.playlist : playlist(id)
+            let history = PlaylistHistoryProjection(playlist?.history ?? [], library: self)
+            cached[key] = history
+            return history
+        }
+    }
+    func playlistTimeline(_ id: String, isTrashed: Bool, at time: Int64 = Int64(Date().timeIntervalSince1970 * 1000)) -> PlaylistTimelineProjection {
+        let key = PlaylistActivityKey(id: id, isTrashed: isTrashed)
+        return cache.timeline.withLock { cached in
+            if let timeline = cached[key], timeline.isCurrent(at: time) { return timeline }
+            let playlist = isTrashed ? trash.first { $0.playlist.id == id }?.playlist : playlist(id)
+            let timeline = PlaylistTimelineProjection(playlist, library: self, at: time)
+            cached[key] = timeline
+            return timeline
+        }
+    }
+    func rewindPreview(playlistID: String, target: Int64) -> RewindPreview? {
+        cache.rewind.withLock { cached in
+            if let cached, cached.playlistID == playlistID, cached.target == target { return cached.preview }
+            // The simulation's timestamp is stored in the simulated Entries only.
+            let preview = TimelinePresentation.preview(state, playlistID: playlistID, to: target, at: now)
+            cached = (playlistID, target, preview)
+            return preview
+        }
     }
     public var sidebar: [SidebarSection] {
         cache.sidebar.withLock { cached in
@@ -400,6 +437,9 @@ public struct LibraryModel: Sendable {
             artworkURL: (episode?.artwork ?? subscription?.artwork).flatMap { URL(string: $0.url) },
             published: episode?.published ?? 0, length: episode?.duration ?? .infinity,
             stateText: labels.joined(separator: " · "), position: position, isCursor: cursor == id, ordinal: ordinal)
+    }
+    func episodeTitle(_ id: String) -> String {
+        episodesByID[id]?.title ?? "Episode details pending sync"
     }
     private var positionsByEpisodeID: [String: Double] {
         cache.positions.withLock { cached in

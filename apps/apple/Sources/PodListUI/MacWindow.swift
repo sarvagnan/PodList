@@ -1076,10 +1076,7 @@ private struct LibraryEpisodeSelection {
             return podcastEpisodes.ids.filter { selection.contains($0) }.map { library.row($0) }.filter { $0.episode != nil }
         }
         if case let .playlist(id) = window.destination, window.playlistTab == .history {
-            var seen = Set<String>()
-            let playlist = deletedPlaylist ?? library.playlist(id)
-            return (playlist?.history.reversed().map(\.episodeId) ?? [])
-                .filter { selection.contains($0) && seen.insert($0).inserted }.map { library.row($0) }
+            return library.playlistHistory(id, isTrashed: deletedPlaylist != nil).episodes.selectedRows(selection)
         }
         return list.selectedRows(selection)
     }
