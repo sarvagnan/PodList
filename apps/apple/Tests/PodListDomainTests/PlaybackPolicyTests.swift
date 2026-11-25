@@ -96,3 +96,13 @@ func sharedSourceOrder(_ vector: JSON) throws {
     func url(_ key: String) -> URL? { vector[key].nullableString.flatMap(URL.init(string:)) }
     #expect(try PlaybackPolicy.sources(stored: url("stored"), host: url("host"), proxy: url("proxy")).map(\.absoluteString) == vector["expected"].decode([String].self))
 }
+
+@Test(arguments: try Fixtures.document("artwork.json")["cases"].array)
+func sharedArtworkResolution(_ vector: JSON) throws {
+    let chapters = try Fixtures.document("artwork.json")["chapters"].decode([Chapter].self)
+    let position = vector["position"].nullableDouble
+    let resolved = PlaybackPolicy.artwork(position == nil ? [] : chapters, position: position ?? 0,
+        episode: vector["episode"].nullableString.map(Artwork.init(url:)),
+        podcast: vector["podcast"].nullableString.map(Artwork.init(url:)))
+    #expect(resolved?.url == vector["expected"].nullableString)
+}

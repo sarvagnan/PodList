@@ -96,7 +96,13 @@ export const sharedRules: Rule[] = [
   { name: "ID3 chapters", clients: all, pending: "pod-9w8.9" },
   { name: "OPML import", clients: all, pending: "pod-9w8.10" },
   { name: "Directory search", clients: all, pending: "pod-9w8.11" },
-  { name: "Artwork resolution", clients: devices, pending: "pod-9w8.12" }
+  {
+    name: "Artwork resolution",
+    clients: all,
+    fixtures: ["artwork.json"],
+    swift: "PlaybackPolicyTests",
+    kotlin: "PlaybackPolicyTest"
+  }
 ]
 
 export function sharedRuleCoverage() {

@@ -3,6 +3,7 @@
 
 import { readFileSync, writeFileSync } from "node:fs"
 import { openApiDocument } from "../../api/src/OpenApi.ts"
+import { buildArtworkVectors } from "./artwork-vectors.ts"
 import { operationCoverage } from "./coverage.ts"
 import { buildDeviceVectors } from "./device-vectors.ts"
 import { buildDownloadVectors } from "./download-vectors.ts"
@@ -43,6 +44,7 @@ for (const [file, value] of Object.entries({
   "playback-sessions.json": buildPlaybackVectors(),
   "migrations.json": buildMigrationVectors(),
   "listening-stats.json": buildStatsVectors(),
+  "artwork.json": buildArtworkVectors(),
   "devices.json": buildDeviceVectors(),
   "openapi.json": openApiDocument(),
   "views.json": buildViewVectors(),

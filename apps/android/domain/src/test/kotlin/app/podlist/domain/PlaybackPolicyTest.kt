@@ -101,4 +101,15 @@ class PlaybackPolicyTest {
             assertEquals(s.getValue("expected").jsonArray.map { it.jsonPrimitive.content }, PlaybackPolicy.sources(url("stored"), url("host"), url("proxy")))
         }
     }
+    @Test fun sharedArtworkResolution() {
+        val f = ProtocolJson.parseToJsonElement(Files.readString(Path.of(System.getProperty("podlist.protocol"), "artwork.json"))).jsonObject
+        val chapters = ProtocolJson.decodeFromJsonElement<List<Chapter>>(f.getValue("chapters"))
+        for (row in f.getValue("cases").jsonArray) {
+            val v = row.jsonObject
+            fun url(key: String) = v.getValue(key).jsonPrimitive.contentOrNull
+            val pos = v.getValue("position").jsonPrimitive.doubleOrNull
+            val art = PlaybackPolicy.artwork(if (pos == null) emptyList() else chapters, pos ?: 0.0, url("episode"), url("podcast"))
+            assertEquals(url("expected"), art, url("name"))
+        }
+    }
 }

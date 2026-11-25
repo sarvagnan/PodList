@@ -1,6 +1,7 @@
 import { readdirSync, readFileSync } from "node:fs"
 import { describe, expect, it } from "@effect/vitest"
 import { Schema } from "effect"
+import { buildArtworkVectors } from "../scripts/artwork-vectors.ts"
 import { operationCoverage } from "../scripts/coverage.ts"
 import { buildDeviceVectors } from "../scripts/device-vectors.ts"
 import { buildDownloadVectors } from "../scripts/download-vectors.ts"
@@ -130,4 +131,8 @@ it("migrations.json matches the reference", () => {
 
 it("listening-stats.json matches the reference", () => {
   expect(read("listening-stats.json")).toEqual(JSON.parse(JSON.stringify(buildStatsVectors())))
+})
+
+it("artwork.json matches the reference", () => {
+  expect(read("artwork.json")).toEqual(JSON.parse(JSON.stringify(buildArtworkVectors())))
 })

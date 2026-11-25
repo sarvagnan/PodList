@@ -1,5 +1,13 @@
+import { ArtworkRules } from "@podlist/domain"
 import { describe, expect, it } from "vitest"
-import { chapterAt, nextChapterStart, previousChapterStart } from "./chapters.ts"
+import fixture from "../../../domain/protocol/artwork.json"
+import {
+  chapterAt,
+  nextChapterStart,
+  playingArtwork,
+  previousChapterStart,
+  toPlayerChapter
+} from "./chapters.ts"
 
 const chapters = [0, 120, 600].map((start, i) => ({ start, title: `C${i}`, artworkUrl: null }))
 
@@ -21,4 +29,12 @@ describe("Chapter navigation", () => {
     expect(nextChapterStart(chapters, 10)).toBe(120)
     expect(nextChapterStart(chapters, 650)).toBeNull()
   })
+})
+
+it.each(fixture.cases)("$name", (v) => {
+  const catalogue = ArtworkRules.resolveLevels(null, v.episode, v.podcast).artwork
+  const chapters = fixture.chapters.map(toPlayerChapter)
+  expect(v.position === null ? catalogue : playingArtwork(chapters, v.position, catalogue)).toBe(
+    v.expected
+  )
 })

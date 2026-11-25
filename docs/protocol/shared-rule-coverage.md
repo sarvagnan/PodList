@@ -21,4 +21,4 @@ Web/Electron includes Electron-only offline rules. Standalone Electron feed, pol
 | ID3 chapters | Server, Web/Electron, Swift, Kotlin | pod-9w8.9 | — | — |
 | OPML import | Server, Web/Electron, Swift, Kotlin | pod-9w8.10 | — | — |
 | Directory search | Server, Web/Electron, Swift, Kotlin | pod-9w8.11 | — | — |
-| Artwork resolution | Web/Electron, Swift, Kotlin | pod-9w8.12 | — | — |
+| Artwork resolution | Server, Web/Electron, Swift, Kotlin | [artwork.json](../../packages/domain/protocol/artwork.json) | PlaybackPolicyTests | PlaybackPolicyTest |

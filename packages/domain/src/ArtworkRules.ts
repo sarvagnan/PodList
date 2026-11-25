@@ -29,8 +29,8 @@ export function resolveLevels<T>(
  * `position` picks the Chapter; omit it to ignore Chapter art.
  */
 export const resolve = (
-  subscription: Subscription,
-  episode: Episode,
+  subscription: Pick<Subscription, "artwork">,
+  episode: Pick<Episode, "artwork" | "chapters">,
   position?: Seconds
 ): { readonly artwork: Artwork | null; readonly level: ArtworkLevel | null } => {
   return resolveLevels(

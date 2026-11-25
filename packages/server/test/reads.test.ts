@@ -15,6 +15,7 @@ import { Effect, Layer, Schema } from "effect"
 import { HttpServer } from "effect/http"
 import { HttpApiTest } from "effect/http-api"
 import { SqlClient } from "effect/sql"
+import artwork from "../../domain/protocol/artwork.json" with { type: "json" }
 import { buildViewVectors } from "../../domain/scripts/view-vectors.ts"
 import { insertRows, migratedDatabase } from "../../domain/test/support/sqlite.ts"
 import * as Database from "../src/Database.ts"
@@ -361,5 +362,18 @@ it.effect("fails closed for oversized persisted Views and direct query-builder c
     expect((yield* Effect.flip(reads.filter({ ...view } as Reads.FilterRequest)))._tag).toBe(
       "InvalidReadQuery"
     )
+  }).pipe(Effect.provide(services))
+)
+
+it.effect("resolves catalogue artwork for the shared cases without playback position", () =>
+  Effect.gen(function* () {
+    yield* seed()
+    const client = yield* api
+    const sql = yield* SqlClient.SqlClient
+    for (const v of artwork.cases.filter((v) => v.position === null)) {
+      yield* sql`UPDATE episode SET artwork_url = ${v.episode} WHERE id = 'e'`
+      yield* sql`UPDATE subscription SET artwork_url = ${v.podcast} WHERE id = (SELECT subscription_id FROM episode WHERE id = 'e')`
+      expect((yield* client.reads.episode({ params: { id: "e" } })).artworkUrl).toBe(v.expected)
+    }
   }).pipe(Effect.provide(services))
 )
