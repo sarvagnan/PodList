@@ -77,7 +77,13 @@ export const sharedRules: Rule[] = [
     swift: "PlaybackPolicyTests",
     kotlin: "PlaybackPolicyTest"
   },
-  { name: "Migration backfills", clients: all, pending: "pod-9w8.5" },
+  {
+    name: "Migration backfills",
+    clients: all,
+    fixtures: ["migrations.json"],
+    swift: "DatabaseTests, SyncTests",
+    kotlin: "DatabaseTest, SyncTest"
+  },
   { name: "Listening stats", clients: devices, pending: "pod-9w8.6" },
   { name: "Episode identity and Bring Over", clients: all, pending: "pod-9w8.7" },
   { name: "Feed polling", clients: all, pending: "pod-9w8.8" },

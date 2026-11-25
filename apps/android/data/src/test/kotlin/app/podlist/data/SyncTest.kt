@@ -10,6 +10,34 @@ import org.junit.jupiter.api.Test
 import kotlin.test.*
 
 class SyncTest {
+    @Test fun sharedCatalogueReplayOnUpgrade() {
+        val file = Path.of(System.getProperty("podlist.protocol"), "migrations.json")
+        val fixture = ProtocolJson.parseToJsonElement(Files.readString(file)).jsonObject.getValue("catalogueReplay").jsonObject
+        val initial = fixture.getValue("initial").jsonObject
+        LocalDatabase(":memory:").use { db ->
+            db.ensureState()
+            db.setMeta("registered", "true")
+            db.setMeta("catalogueCursor", initial.getValue("catalogueCursor").toString())
+            db.upsertLibrary(initial.getValue("subscriptions").let { ProtocolJson.decodeFromJsonElement<List<Subscription>>(it) },
+                initial.getValue("episodes").let { ProtocolJson.decodeFromJsonElement<List<Episode>>(it) })
+            for (element in fixture.getValue("steps").jsonArray) {
+                val step = element.jsonObject
+                val page = step.getValue("page").jsonObject
+                SyncClient(db, SyncTransport { _, path, _ ->
+                    if (path == "/api/sync/pull?since=0") ProtocolJson.encodeToString(PullPage(0, State.initial(), emptyList()))
+                    else {
+                        assertEquals("/api/library/changes?since=" + step.getValue("since"), path)
+                        page.toString()
+                    }
+                }).sync()
+                val expected = step.getValue("expected").jsonObject
+                assertEquals(expected.getValue("podcast").jsonPrimitive.contentOrNull, db.query("SELECT website_url FROM subscription").single()["website_url"])
+                assertEquals(expected.getValue("episode").jsonPrimitive.contentOrNull, db.query("SELECT website_url FROM episode").single()["website_url"])
+                assertEquals(page.getValue("cursor").toString(), db.getMeta("catalogueCursor"))
+            }
+        }
+    }
+
     @Test fun `new operations and typed refusals latch sync until manual retry without losing edits`() {
         for (kind in listOf("Unknown", "UpdateRequired", "UnsupportedOperation")) LocalDatabase(":memory:").use { db ->
             db.ensureState(); db.setMeta("registered", "true"); db.setMeta("userCursor", "1")

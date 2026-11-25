@@ -68,16 +68,23 @@ private func normalize(_ sql: String) -> String {
 @Test func mentionsBackfillAndReopen() async throws {
     let path = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString + ".sqlite")
     defer { try? FileManager.default.removeItem(at: path) }
+    let fixture = try Fixtures.document("migrations.json")["mentions"]
     func oldDatabase() throws {
         let storage = try SQLite(path: path.path)
         try storage.execute("CREATE TABLE apple_migration (scope TEXT NOT NULL, id INTEGER NOT NULL, name TEXT NOT NULL, PRIMARY KEY (scope, id))")
-        for (scope, migrations) in [("shared", SharedSchema.migrations.filter { $0.id <= 3 }), ("client", SharedSchema.clientMigrations)] {
+        for (scope, migrations) in [("shared", SharedSchema.migrations.filter { $0.id <= fixture["schemaVersion"].int }), ("client", SharedSchema.clientMigrations)] {
             for migration in migrations {
                 for sql in migration.statements { try storage.execute(sql) }
                 try storage.execute("INSERT INTO apple_migration VALUES (?, ?, ?)", [.text(scope), .integer(Int64(migration.id)), .text(migration.name)])
             }
         }
         try storage.execute("INSERT INTO subscription (id, feed_url, title, subscribed_at) VALUES ('s', 'f', 'ПОДКАСТ', 0)")
+        let sub = fixture["subscription"], ep = fixture["episode"]
+        try storage.execute("INSERT INTO subscription (id,feed_url,title,subscribed_at) VALUES (?,?,?,?)",
+            [.text(sub["id"].string), .text(sub["feed_url"].string), .text(sub["title"].string), .integer(sub["subscribed_at"].int)])
+        try storage.execute("INSERT INTO episode (id,subscription_id,guid,title,description,published,audio_url) VALUES (?,?,?,?,?,?,?)",
+            [.text(ep["id"].string), .text(ep["subscription_id"].string), .text(ep["guid"].string), .text(ep["title"].string),
+             .text(ep["description"].string), .integer(ep["published"].int), .text(ep["audio_url"].string)])
         for i in 0..<260 {
             try storage.execute("INSERT INTO episode (id, subscription_id, guid, title, description, published, audio_url) VALUES (?, 's', ?, 'Café', 'Straße é', 1, 'audio')", [.text(String(i)), .text(String(i))])
         }
@@ -87,6 +94,11 @@ private func normalize(_ sql: String) -> String {
     try oldDatabase()
     for _ in 0..<2 {
         let db = try LocalDatabase(path: path.path)
+        for table in ["subscription", "episode"] {
+            let expected = fixture["expected"][table]
+            let row = try #require(try await db.query("SELECT * FROM \(table) WHERE id = ?", [.text(expected["id"].string)]).first)
+            for (key, value) in expected.object { #expect(row[key]?.string == value.string) }
+        }
         let view = View(id: "v", name: "test", filter: .init(text: "CAFE STRASSE ПОДКАСТ É"), sort: .publishedDesc, limit: nil)
         #expect(try await db.evaluate(view, now: 1).count == 260)
         #expect(try await db.getMeta("ruleSince:s") == "123")
