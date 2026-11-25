@@ -6,6 +6,7 @@ import { buildDeviceVectors } from "../scripts/device-vectors.ts"
 import { buildVectors, operationJsonSchema } from "../scripts/protocol.ts"
 import {
   compatibilityVectors,
+  dutiesVersion,
   kotlinProtocol,
   swiftProtocol,
   versionTable
@@ -95,5 +96,6 @@ it("version boundaries, native constants, docs and compatibility vectors share o
   expect(
     source("../../../apps/android/domain/src/main/kotlin/app/podlist/domain/SyncProtocol.kt")
   ).toBe(kotlinProtocol())
+  expect(source("../../../docs/protocol/client-duties.md")).toContain(dutiesVersion())
   expect(source("../../../docs/protocol/README.md")).toContain(versionTable())
 })

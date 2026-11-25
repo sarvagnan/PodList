@@ -79,3 +79,6 @@ export const versionTable = () => `<!-- BEGIN GENERATED SYNC VERSIONS -->
 | --- | --- | --- |
 ${Protocol.versions.map((v) => `| ${v.version} | ${v.added} | ${v.operations.map((name) => `\`${name}\``).join(", ")} |`).join("\n")}
 <!-- END GENERATED SYNC VERSIONS -->`
+
+export const dutiesVersion = () =>
+  `<!-- BEGIN GENERATED CLIENT VERSION -->protocol version ${Protocol.version}<!-- END GENERATED CLIENT VERSION -->`

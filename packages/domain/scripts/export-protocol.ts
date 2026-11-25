@@ -10,6 +10,7 @@ import { buildVectors, operationJsonSchema } from "./protocol.ts"
 import { buildServerVectors } from "./server-vectors.ts"
 import {
   compatibilityVectors,
+  dutiesVersion,
   kotlinProtocol,
   swiftProtocol,
   versionTable
@@ -56,6 +57,14 @@ writeFileSync(
   kotlinProtocol()
 )
 // Docs use the same frozen version table as the server and native clients.
+const duties = new URL("../../../docs/protocol/client-duties.md", import.meta.url)
+writeFileSync(
+  duties,
+  readFileSync(duties, "utf8").replace(
+    /<!-- BEGIN GENERATED CLIENT VERSION -->.*?<!-- END GENERATED CLIENT VERSION -->/,
+    dutiesVersion()
+  )
+)
 const spec = new URL("../../../docs/protocol/README.md", import.meta.url)
 writeFileSync(
   spec,
