@@ -1,0 +1,1580 @@
+{
+  "protocolVersion": 7,
+  "steps": [
+    {
+      "action": "edit",
+      "operation": {
+        "id": "00000000-0000-4000-8000-000000000000",
+        "deviceId": "device",
+        "sequence": 0,
+        "recordedAt": 100,
+        "change": {
+          "_tag": "SetStar",
+          "episodeId": "a",
+          "starred": true
+        }
+      },
+      "version": 4,
+      "refused": false,
+      "expected": {
+        "confirmed": {
+          "playlists": [
+            {
+              "id": "default",
+              "name": "Default",
+              "isDefault": true,
+              "clearOnPlayed": true,
+              "entries": [],
+              "cursor": null,
+              "history": [],
+              "timeline": []
+            }
+          ],
+          "activePlaylistId": "default",
+          "episodeStates": {},
+          "views": [],
+          "downloadRules": [],
+          "playbackSettings": {
+            "speed": 1,
+            "skipIntro": 0,
+            "skipOutro": 0,
+            "volumeBoost": false
+          }
+        },
+        "local": {
+          "playlists": [
+            {
+              "id": "default",
+              "name": "Default",
+              "isDefault": true,
+              "clearOnPlayed": true,
+              "entries": [],
+              "cursor": null,
+              "history": [],
+              "timeline": []
+            }
+          ],
+          "activePlaylistId": "default",
+          "episodeStates": {
+            "a": {
+              "episodeId": "a",
+              "played": null,
+              "starred": true
+            }
+          },
+          "views": [],
+          "downloadRules": [],
+          "playbackSettings": {
+            "speed": 1,
+            "skipIntro": 0,
+            "skipOutro": 0,
+            "volumeBoost": false
+          }
+        },
+        "outbox": [
+          {
+            "id": "00000000-0000-4000-8000-000000000000",
+            "deviceId": "device",
+            "sequence": 0,
+            "recordedAt": 100,
+            "change": {
+              "_tag": "SetStar",
+              "episodeId": "a",
+              "starred": true
+            }
+          }
+        ],
+        "user": 0,
+        "library": 0
+      }
+    },
+    {
+      "action": "sync",
+      "requests": [
+        {
+          "path": "/api/sync/push",
+          "sent": [
+            {
+              "id": "00000000-0000-4000-8000-000000000000",
+              "deviceId": "device",
+              "sequence": 0,
+              "recordedAt": 100,
+              "change": {
+                "_tag": "SetStar",
+                "episodeId": "a",
+                "starred": true
+              }
+            }
+          ],
+          "failure": "offline"
+        },
+        {
+          "path": "/api/library/changes?since=0",
+          "response": {
+            "cursor": 0,
+            "subscriptions": [],
+            "episodes": [],
+            "more": false
+          },
+          "nativeOnly": true
+        }
+      ],
+      "failure": "offline",
+      "expected": {
+        "confirmed": {
+          "playlists": [
+            {
+              "id": "default",
+              "name": "Default",
+              "isDefault": true,
+              "clearOnPlayed": true,
+              "entries": [],
+              "cursor": null,
+              "history": [],
+              "timeline": []
+            }
+          ],
+          "activePlaylistId": "default",
+          "episodeStates": {},
+          "views": [],
+          "downloadRules": [],
+          "playbackSettings": {
+            "speed": 1,
+            "skipIntro": 0,
+            "skipOutro": 0,
+            "volumeBoost": false
+          }
+        },
+        "local": {
+          "playlists": [
+            {
+              "id": "default",
+              "name": "Default",
+              "isDefault": true,
+              "clearOnPlayed": true,
+              "entries": [],
+              "cursor": null,
+              "history": [],
+              "timeline": []
+            }
+          ],
+          "activePlaylistId": "default",
+          "episodeStates": {
+            "a": {
+              "episodeId": "a",
+              "played": null,
+              "starred": true
+            }
+          },
+          "views": [],
+          "downloadRules": [],
+          "playbackSettings": {
+            "speed": 1,
+            "skipIntro": 0,
+            "skipOutro": 0,
+            "volumeBoost": false
+          }
+        },
+        "outbox": [
+          {
+            "id": "00000000-0000-4000-8000-000000000000",
+            "deviceId": "device",
+            "sequence": 0,
+            "recordedAt": 100,
+            "change": {
+              "_tag": "SetStar",
+              "episodeId": "a",
+              "starred": true
+            }
+          }
+        ],
+        "user": 0,
+        "library": 0
+      }
+    },
+    {
+      "action": "sync",
+      "requests": [
+        {
+          "path": "/api/sync/push",
+          "sent": [
+            {
+              "id": "00000000-0000-4000-8000-000000000000",
+              "deviceId": "device",
+              "sequence": 0,
+              "recordedAt": 100,
+              "change": {
+                "_tag": "SetStar",
+                "episodeId": "a",
+                "starred": true
+              }
+            }
+          ],
+          "response": {
+            "cursor": 999,
+            "accepted": 0
+          }
+        },
+        {
+          "path": "/api/sync/pull?since=0",
+          "failure": "offline"
+        },
+        {
+          "path": "/api/library/changes?since=0",
+          "response": {
+            "cursor": 0,
+            "subscriptions": [],
+            "episodes": [],
+            "more": false
+          },
+          "nativeOnly": true
+        }
+      ],
+      "failure": "offline",
+      "expected": {
+        "confirmed": {
+          "playlists": [
+            {
+              "id": "default",
+              "name": "Default",
+              "isDefault": true,
+              "clearOnPlayed": true,
+              "entries": [],
+              "cursor": null,
+              "history": [],
+              "timeline": []
+            }
+          ],
+          "activePlaylistId": "default",
+          "episodeStates": {},
+          "views": [],
+          "downloadRules": [],
+          "playbackSettings": {
+            "speed": 1,
+            "skipIntro": 0,
+            "skipOutro": 0,
+            "volumeBoost": false
+          }
+        },
+        "local": {
+          "playlists": [
+            {
+              "id": "default",
+              "name": "Default",
+              "isDefault": true,
+              "clearOnPlayed": true,
+              "entries": [],
+              "cursor": null,
+              "history": [],
+              "timeline": []
+            }
+          ],
+          "activePlaylistId": "default",
+          "episodeStates": {
+            "a": {
+              "episodeId": "a",
+              "played": null,
+              "starred": true
+            }
+          },
+          "views": [],
+          "downloadRules": [],
+          "playbackSettings": {
+            "speed": 1,
+            "skipIntro": 0,
+            "skipOutro": 0,
+            "volumeBoost": false
+          }
+        },
+        "outbox": [
+          {
+            "id": "00000000-0000-4000-8000-000000000000",
+            "deviceId": "device",
+            "sequence": 0,
+            "recordedAt": 100,
+            "change": {
+              "_tag": "SetStar",
+              "episodeId": "a",
+              "starred": true
+            }
+          }
+        ],
+        "user": 0,
+        "library": 0
+      }
+    },
+    {
+      "action": "sync",
+      "requests": [
+        {
+          "path": "/api/sync/push",
+          "sent": [
+            {
+              "id": "00000000-0000-4000-8000-000000000000",
+              "deviceId": "device",
+              "sequence": 0,
+              "recordedAt": 100,
+              "change": {
+                "_tag": "SetStar",
+                "episodeId": "a",
+                "starred": true
+              }
+            }
+          ],
+          "response": {
+            "cursor": 999,
+            "accepted": 0
+          }
+        },
+        {
+          "path": "/api/sync/pull?since=0",
+          "response": {
+            "cursor": 8,
+            "snapshot": {
+              "playlists": [
+                {
+                  "id": "default",
+                  "name": "Default",
+                  "isDefault": true,
+                  "clearOnPlayed": true,
+                  "entries": [],
+                  "cursor": null,
+                  "history": [],
+                  "timeline": []
+                }
+              ],
+              "activePlaylistId": "default",
+              "episodeStates": {
+                "a": {
+                  "episodeId": "a",
+                  "played": null,
+                  "starred": true
+                }
+              },
+              "views": [],
+              "downloadRules": [],
+              "playbackSettings": {
+                "speed": 1,
+                "skipIntro": 0,
+                "skipOutro": 0,
+                "volumeBoost": false
+              }
+            },
+            "operations": []
+          },
+          "during": {
+            "id": "00000000-0000-4000-8000-000000000001",
+            "deviceId": "device",
+            "sequence": 1,
+            "recordedAt": 101,
+            "change": {
+              "_tag": "SetStar",
+              "episodeId": "b",
+              "starred": true
+            }
+          }
+        },
+        {
+          "path": "/api/library/changes?since=0",
+          "response": {
+            "cursor": 17,
+            "subscriptions": [],
+            "episodes": [],
+            "more": true
+          }
+        },
+        {
+          "path": "/api/library/changes?since=17",
+          "failure": "offline"
+        }
+      ],
+      "failure": "offline",
+      "expected": {
+        "confirmed": {
+          "playlists": [
+            {
+              "id": "default",
+              "name": "Default",
+              "isDefault": true,
+              "clearOnPlayed": true,
+              "entries": [],
+              "cursor": null,
+              "history": [],
+              "timeline": []
+            }
+          ],
+          "activePlaylistId": "default",
+          "episodeStates": {
+            "a": {
+              "episodeId": "a",
+              "played": null,
+              "starred": true
+            }
+          },
+          "views": [],
+          "downloadRules": [],
+          "playbackSettings": {
+            "speed": 1,
+            "skipIntro": 0,
+            "skipOutro": 0,
+            "volumeBoost": false
+          }
+        },
+        "local": {
+          "playlists": [
+            {
+              "id": "default",
+              "name": "Default",
+              "isDefault": true,
+              "clearOnPlayed": true,
+              "entries": [],
+              "cursor": null,
+              "history": [],
+              "timeline": []
+            }
+          ],
+          "activePlaylistId": "default",
+          "episodeStates": {
+            "a": {
+              "episodeId": "a",
+              "played": null,
+              "starred": true
+            },
+            "b": {
+              "episodeId": "b",
+              "played": null,
+              "starred": true
+            }
+          },
+          "views": [],
+          "downloadRules": [],
+          "playbackSettings": {
+            "speed": 1,
+            "skipIntro": 0,
+            "skipOutro": 0,
+            "volumeBoost": false
+          }
+        },
+        "outbox": [
+          {
+            "id": "00000000-0000-4000-8000-000000000001",
+            "deviceId": "device",
+            "sequence": 1,
+            "recordedAt": 101,
+            "change": {
+              "_tag": "SetStar",
+              "episodeId": "b",
+              "starred": true
+            }
+          }
+        ],
+        "user": 8,
+        "library": 17
+      }
+    },
+    {
+      "action": "sync",
+      "requests": [
+        {
+          "path": "/api/sync/push",
+          "sent": [
+            {
+              "id": "00000000-0000-4000-8000-000000000001",
+              "deviceId": "device",
+              "sequence": 1,
+              "recordedAt": 101,
+              "change": {
+                "_tag": "SetStar",
+                "episodeId": "b",
+                "starred": true
+              }
+            }
+          ],
+          "response": {
+            "cursor": 999,
+            "accepted": 0
+          }
+        },
+        {
+          "path": "/api/sync/pull?since=8",
+          "response": {
+            "cursor": 10,
+            "snapshot": null,
+            "operations": [
+              {
+                "id": "00000000-0000-4000-8000-000000000001",
+                "deviceId": "device",
+                "sequence": 1,
+                "recordedAt": 101,
+                "change": {
+                  "_tag": "SetStar",
+                  "episodeId": "b",
+                  "starred": true
+                }
+              }
+            ]
+          }
+        },
+        {
+          "path": "/api/library/changes?since=17",
+          "response": {
+            "cursor": 24,
+            "subscriptions": [],
+            "episodes": [],
+            "more": false
+          }
+        }
+      ],
+      "failure": null,
+      "expected": {
+        "confirmed": {
+          "playlists": [
+            {
+              "id": "default",
+              "name": "Default",
+              "isDefault": true,
+              "clearOnPlayed": true,
+              "entries": [],
+              "cursor": null,
+              "history": [],
+              "timeline": []
+            }
+          ],
+          "activePlaylistId": "default",
+          "episodeStates": {
+            "a": {
+              "episodeId": "a",
+              "played": null,
+              "starred": true
+            },
+            "b": {
+              "episodeId": "b",
+              "played": null,
+              "starred": true
+            }
+          },
+          "views": [],
+          "downloadRules": [],
+          "playbackSettings": {
+            "speed": 1,
+            "skipIntro": 0,
+            "skipOutro": 0,
+            "volumeBoost": false
+          }
+        },
+        "local": {
+          "playlists": [
+            {
+              "id": "default",
+              "name": "Default",
+              "isDefault": true,
+              "clearOnPlayed": true,
+              "entries": [],
+              "cursor": null,
+              "history": [],
+              "timeline": []
+            }
+          ],
+          "activePlaylistId": "default",
+          "episodeStates": {
+            "a": {
+              "episodeId": "a",
+              "played": null,
+              "starred": true
+            },
+            "b": {
+              "episodeId": "b",
+              "played": null,
+              "starred": true
+            }
+          },
+          "views": [],
+          "downloadRules": [],
+          "playbackSettings": {
+            "speed": 1,
+            "skipIntro": 0,
+            "skipOutro": 0,
+            "volumeBoost": false
+          }
+        },
+        "outbox": [],
+        "user": 10,
+        "library": 24
+      }
+    },
+    {
+      "action": "edit",
+      "operation": {
+        "id": "00000000-0000-4000-8000-000000000002",
+        "deviceId": "device",
+        "sequence": 2,
+        "recordedAt": 102,
+        "change": {
+          "_tag": "PurgePlaylist",
+          "playlistId": "p"
+        }
+      },
+      "version": 4,
+      "refused": true,
+      "expected": {
+        "confirmed": {
+          "playlists": [
+            {
+              "id": "default",
+              "name": "Default",
+              "isDefault": true,
+              "clearOnPlayed": true,
+              "entries": [],
+              "cursor": null,
+              "history": [],
+              "timeline": []
+            }
+          ],
+          "activePlaylistId": "default",
+          "episodeStates": {
+            "a": {
+              "episodeId": "a",
+              "played": null,
+              "starred": true
+            },
+            "b": {
+              "episodeId": "b",
+              "played": null,
+              "starred": true
+            }
+          },
+          "views": [],
+          "downloadRules": [],
+          "playbackSettings": {
+            "speed": 1,
+            "skipIntro": 0,
+            "skipOutro": 0,
+            "volumeBoost": false
+          }
+        },
+        "local": {
+          "playlists": [
+            {
+              "id": "default",
+              "name": "Default",
+              "isDefault": true,
+              "clearOnPlayed": true,
+              "entries": [],
+              "cursor": null,
+              "history": [],
+              "timeline": []
+            }
+          ],
+          "activePlaylistId": "default",
+          "episodeStates": {
+            "a": {
+              "episodeId": "a",
+              "played": null,
+              "starred": true
+            },
+            "b": {
+              "episodeId": "b",
+              "played": null,
+              "starred": true
+            }
+          },
+          "views": [],
+          "downloadRules": [],
+          "playbackSettings": {
+            "speed": 1,
+            "skipIntro": 0,
+            "skipOutro": 0,
+            "volumeBoost": false
+          }
+        },
+        "outbox": [],
+        "user": 10,
+        "library": 24
+      }
+    },
+    {
+      "action": "edit",
+      "operation": {
+        "id": "00000000-0000-4000-8000-000000000002",
+        "deviceId": "device",
+        "sequence": 2,
+        "recordedAt": 102,
+        "change": {
+          "_tag": "PurgePlaylist",
+          "playlistId": "p"
+        }
+      },
+      "version": 5,
+      "refused": false,
+      "expected": {
+        "confirmed": {
+          "playlists": [
+            {
+              "id": "default",
+              "name": "Default",
+              "isDefault": true,
+              "clearOnPlayed": true,
+              "entries": [],
+              "cursor": null,
+              "history": [],
+              "timeline": []
+            }
+          ],
+          "activePlaylistId": "default",
+          "episodeStates": {
+            "a": {
+              "episodeId": "a",
+              "played": null,
+              "starred": true
+            },
+            "b": {
+              "episodeId": "b",
+              "played": null,
+              "starred": true
+            }
+          },
+          "views": [],
+          "downloadRules": [],
+          "playbackSettings": {
+            "speed": 1,
+            "skipIntro": 0,
+            "skipOutro": 0,
+            "volumeBoost": false
+          }
+        },
+        "local": {
+          "playlists": [
+            {
+              "id": "default",
+              "name": "Default",
+              "isDefault": true,
+              "clearOnPlayed": true,
+              "entries": [],
+              "cursor": null,
+              "history": [],
+              "timeline": []
+            }
+          ],
+          "activePlaylistId": "default",
+          "episodeStates": {
+            "a": {
+              "episodeId": "a",
+              "played": null,
+              "starred": true
+            },
+            "b": {
+              "episodeId": "b",
+              "played": null,
+              "starred": true
+            }
+          },
+          "views": [],
+          "downloadRules": [],
+          "playbackSettings": {
+            "speed": 1,
+            "skipIntro": 0,
+            "skipOutro": 0,
+            "volumeBoost": false
+          }
+        },
+        "outbox": [
+          {
+            "id": "00000000-0000-4000-8000-000000000002",
+            "deviceId": "device",
+            "sequence": 2,
+            "recordedAt": 102,
+            "change": {
+              "_tag": "PurgePlaylist",
+              "playlistId": "p"
+            }
+          }
+        ],
+        "user": 10,
+        "library": 24
+      }
+    },
+    {
+      "action": "edit",
+      "operation": {
+        "id": "00000000-0000-4000-8000-000000000003",
+        "deviceId": "device",
+        "sequence": 3,
+        "recordedAt": 103,
+        "change": {
+          "_tag": "SetStar",
+          "episodeId": "c",
+          "starred": true
+        }
+      },
+      "version": 4,
+      "refused": false,
+      "expected": {
+        "confirmed": {
+          "playlists": [
+            {
+              "id": "default",
+              "name": "Default",
+              "isDefault": true,
+              "clearOnPlayed": true,
+              "entries": [],
+              "cursor": null,
+              "history": [],
+              "timeline": []
+            }
+          ],
+          "activePlaylistId": "default",
+          "episodeStates": {
+            "a": {
+              "episodeId": "a",
+              "played": null,
+              "starred": true
+            },
+            "b": {
+              "episodeId": "b",
+              "played": null,
+              "starred": true
+            }
+          },
+          "views": [],
+          "downloadRules": [],
+          "playbackSettings": {
+            "speed": 1,
+            "skipIntro": 0,
+            "skipOutro": 0,
+            "volumeBoost": false
+          }
+        },
+        "local": {
+          "playlists": [
+            {
+              "id": "default",
+              "name": "Default",
+              "isDefault": true,
+              "clearOnPlayed": true,
+              "entries": [],
+              "cursor": null,
+              "history": [],
+              "timeline": []
+            }
+          ],
+          "activePlaylistId": "default",
+          "episodeStates": {
+            "a": {
+              "episodeId": "a",
+              "played": null,
+              "starred": true
+            },
+            "b": {
+              "episodeId": "b",
+              "played": null,
+              "starred": true
+            },
+            "c": {
+              "episodeId": "c",
+              "played": null,
+              "starred": true
+            }
+          },
+          "views": [],
+          "downloadRules": [],
+          "playbackSettings": {
+            "speed": 1,
+            "skipIntro": 0,
+            "skipOutro": 0,
+            "volumeBoost": false
+          }
+        },
+        "outbox": [
+          {
+            "id": "00000000-0000-4000-8000-000000000002",
+            "deviceId": "device",
+            "sequence": 2,
+            "recordedAt": 102,
+            "change": {
+              "_tag": "PurgePlaylist",
+              "playlistId": "p"
+            }
+          },
+          {
+            "id": "00000000-0000-4000-8000-000000000003",
+            "deviceId": "device",
+            "sequence": 3,
+            "recordedAt": 103,
+            "change": {
+              "_tag": "SetStar",
+              "episodeId": "c",
+              "starred": true
+            }
+          }
+        ],
+        "user": 10,
+        "library": 24
+      }
+    },
+    {
+      "action": "sync",
+      "requests": [
+        {
+          "path": "/api/health",
+          "response": {
+            "status": "ok",
+            "protocolVersion": 4
+          }
+        },
+        {
+          "path": "/api/library/changes?since=24",
+          "response": {
+            "cursor": 24,
+            "subscriptions": [],
+            "episodes": [],
+            "more": false
+          },
+          "nativeOnly": true
+        }
+      ],
+      "failure": "UnsupportedOperation",
+      "expected": {
+        "confirmed": {
+          "playlists": [
+            {
+              "id": "default",
+              "name": "Default",
+              "isDefault": true,
+              "clearOnPlayed": true,
+              "entries": [],
+              "cursor": null,
+              "history": [],
+              "timeline": []
+            }
+          ],
+          "activePlaylistId": "default",
+          "episodeStates": {
+            "a": {
+              "episodeId": "a",
+              "played": null,
+              "starred": true
+            },
+            "b": {
+              "episodeId": "b",
+              "played": null,
+              "starred": true
+            }
+          },
+          "views": [],
+          "downloadRules": [],
+          "playbackSettings": {
+            "speed": 1,
+            "skipIntro": 0,
+            "skipOutro": 0,
+            "volumeBoost": false
+          }
+        },
+        "local": {
+          "playlists": [
+            {
+              "id": "default",
+              "name": "Default",
+              "isDefault": true,
+              "clearOnPlayed": true,
+              "entries": [],
+              "cursor": null,
+              "history": [],
+              "timeline": []
+            }
+          ],
+          "activePlaylistId": "default",
+          "episodeStates": {
+            "a": {
+              "episodeId": "a",
+              "played": null,
+              "starred": true
+            },
+            "b": {
+              "episodeId": "b",
+              "played": null,
+              "starred": true
+            },
+            "c": {
+              "episodeId": "c",
+              "played": null,
+              "starred": true
+            }
+          },
+          "views": [],
+          "downloadRules": [],
+          "playbackSettings": {
+            "speed": 1,
+            "skipIntro": 0,
+            "skipOutro": 0,
+            "volumeBoost": false
+          }
+        },
+        "outbox": [
+          {
+            "id": "00000000-0000-4000-8000-000000000002",
+            "deviceId": "device",
+            "sequence": 2,
+            "recordedAt": 102,
+            "change": {
+              "_tag": "PurgePlaylist",
+              "playlistId": "p"
+            }
+          },
+          {
+            "id": "00000000-0000-4000-8000-000000000003",
+            "deviceId": "device",
+            "sequence": 3,
+            "recordedAt": 103,
+            "change": {
+              "_tag": "SetStar",
+              "episodeId": "c",
+              "starred": true
+            }
+          }
+        ],
+        "user": 10,
+        "library": 24
+      }
+    },
+    {
+      "action": "sync",
+      "requests": [],
+      "failure": "UnsupportedOperation",
+      "expected": {
+        "confirmed": {
+          "playlists": [
+            {
+              "id": "default",
+              "name": "Default",
+              "isDefault": true,
+              "clearOnPlayed": true,
+              "entries": [],
+              "cursor": null,
+              "history": [],
+              "timeline": []
+            }
+          ],
+          "activePlaylistId": "default",
+          "episodeStates": {
+            "a": {
+              "episodeId": "a",
+              "played": null,
+              "starred": true
+            },
+            "b": {
+              "episodeId": "b",
+              "played": null,
+              "starred": true
+            }
+          },
+          "views": [],
+          "downloadRules": [],
+          "playbackSettings": {
+            "speed": 1,
+            "skipIntro": 0,
+            "skipOutro": 0,
+            "volumeBoost": false
+          }
+        },
+        "local": {
+          "playlists": [
+            {
+              "id": "default",
+              "name": "Default",
+              "isDefault": true,
+              "clearOnPlayed": true,
+              "entries": [],
+              "cursor": null,
+              "history": [],
+              "timeline": []
+            }
+          ],
+          "activePlaylistId": "default",
+          "episodeStates": {
+            "a": {
+              "episodeId": "a",
+              "played": null,
+              "starred": true
+            },
+            "b": {
+              "episodeId": "b",
+              "played": null,
+              "starred": true
+            },
+            "c": {
+              "episodeId": "c",
+              "played": null,
+              "starred": true
+            }
+          },
+          "views": [],
+          "downloadRules": [],
+          "playbackSettings": {
+            "speed": 1,
+            "skipIntro": 0,
+            "skipOutro": 0,
+            "volumeBoost": false
+          }
+        },
+        "outbox": [
+          {
+            "id": "00000000-0000-4000-8000-000000000002",
+            "deviceId": "device",
+            "sequence": 2,
+            "recordedAt": 102,
+            "change": {
+              "_tag": "PurgePlaylist",
+              "playlistId": "p"
+            }
+          },
+          {
+            "id": "00000000-0000-4000-8000-000000000003",
+            "deviceId": "device",
+            "sequence": 3,
+            "recordedAt": 103,
+            "change": {
+              "_tag": "SetStar",
+              "episodeId": "c",
+              "starred": true
+            }
+          }
+        ],
+        "user": 10,
+        "library": 24
+      }
+    },
+    {
+      "action": "retry",
+      "requests": [
+        {
+          "path": "/api/health",
+          "response": {
+            "status": "ok",
+            "protocolVersion": 5
+          }
+        },
+        {
+          "path": "/api/sync/push",
+          "sent": [
+            {
+              "id": "00000000-0000-4000-8000-000000000002",
+              "deviceId": "device",
+              "sequence": 2,
+              "recordedAt": 102,
+              "change": {
+                "_tag": "PurgePlaylist",
+                "playlistId": "p"
+              }
+            },
+            {
+              "id": "00000000-0000-4000-8000-000000000003",
+              "deviceId": "device",
+              "sequence": 3,
+              "recordedAt": 103,
+              "change": {
+                "_tag": "SetStar",
+                "episodeId": "c",
+                "starred": true
+              }
+            }
+          ],
+          "response": {
+            "cursor": 999,
+            "accepted": 0
+          }
+        },
+        {
+          "path": "/api/sync/pull?since=10",
+          "failure": "UpdateRequired"
+        },
+        {
+          "path": "/api/library/changes?since=24",
+          "response": {
+            "cursor": 24,
+            "subscriptions": [],
+            "episodes": [],
+            "more": false
+          },
+          "nativeOnly": true
+        }
+      ],
+      "failure": "UpdateRequired",
+      "expected": {
+        "confirmed": {
+          "playlists": [
+            {
+              "id": "default",
+              "name": "Default",
+              "isDefault": true,
+              "clearOnPlayed": true,
+              "entries": [],
+              "cursor": null,
+              "history": [],
+              "timeline": []
+            }
+          ],
+          "activePlaylistId": "default",
+          "episodeStates": {
+            "a": {
+              "episodeId": "a",
+              "played": null,
+              "starred": true
+            },
+            "b": {
+              "episodeId": "b",
+              "played": null,
+              "starred": true
+            }
+          },
+          "views": [],
+          "downloadRules": [],
+          "playbackSettings": {
+            "speed": 1,
+            "skipIntro": 0,
+            "skipOutro": 0,
+            "volumeBoost": false
+          }
+        },
+        "local": {
+          "playlists": [
+            {
+              "id": "default",
+              "name": "Default",
+              "isDefault": true,
+              "clearOnPlayed": true,
+              "entries": [],
+              "cursor": null,
+              "history": [],
+              "timeline": []
+            }
+          ],
+          "activePlaylistId": "default",
+          "episodeStates": {
+            "a": {
+              "episodeId": "a",
+              "played": null,
+              "starred": true
+            },
+            "b": {
+              "episodeId": "b",
+              "played": null,
+              "starred": true
+            },
+            "c": {
+              "episodeId": "c",
+              "played": null,
+              "starred": true
+            }
+          },
+          "views": [],
+          "downloadRules": [],
+          "playbackSettings": {
+            "speed": 1,
+            "skipIntro": 0,
+            "skipOutro": 0,
+            "volumeBoost": false
+          }
+        },
+        "outbox": [
+          {
+            "id": "00000000-0000-4000-8000-000000000002",
+            "deviceId": "device",
+            "sequence": 2,
+            "recordedAt": 102,
+            "change": {
+              "_tag": "PurgePlaylist",
+              "playlistId": "p"
+            }
+          },
+          {
+            "id": "00000000-0000-4000-8000-000000000003",
+            "deviceId": "device",
+            "sequence": 3,
+            "recordedAt": 103,
+            "change": {
+              "_tag": "SetStar",
+              "episodeId": "c",
+              "starred": true
+            }
+          }
+        ],
+        "user": 10,
+        "library": 24
+      }
+    },
+    {
+      "action": "sync",
+      "requests": [],
+      "failure": "UpdateRequired",
+      "expected": {
+        "confirmed": {
+          "playlists": [
+            {
+              "id": "default",
+              "name": "Default",
+              "isDefault": true,
+              "clearOnPlayed": true,
+              "entries": [],
+              "cursor": null,
+              "history": [],
+              "timeline": []
+            }
+          ],
+          "activePlaylistId": "default",
+          "episodeStates": {
+            "a": {
+              "episodeId": "a",
+              "played": null,
+              "starred": true
+            },
+            "b": {
+              "episodeId": "b",
+              "played": null,
+              "starred": true
+            }
+          },
+          "views": [],
+          "downloadRules": [],
+          "playbackSettings": {
+            "speed": 1,
+            "skipIntro": 0,
+            "skipOutro": 0,
+            "volumeBoost": false
+          }
+        },
+        "local": {
+          "playlists": [
+            {
+              "id": "default",
+              "name": "Default",
+              "isDefault": true,
+              "clearOnPlayed": true,
+              "entries": [],
+              "cursor": null,
+              "history": [],
+              "timeline": []
+            }
+          ],
+          "activePlaylistId": "default",
+          "episodeStates": {
+            "a": {
+              "episodeId": "a",
+              "played": null,
+              "starred": true
+            },
+            "b": {
+              "episodeId": "b",
+              "played": null,
+              "starred": true
+            },
+            "c": {
+              "episodeId": "c",
+              "played": null,
+              "starred": true
+            }
+          },
+          "views": [],
+          "downloadRules": [],
+          "playbackSettings": {
+            "speed": 1,
+            "skipIntro": 0,
+            "skipOutro": 0,
+            "volumeBoost": false
+          }
+        },
+        "outbox": [
+          {
+            "id": "00000000-0000-4000-8000-000000000002",
+            "deviceId": "device",
+            "sequence": 2,
+            "recordedAt": 102,
+            "change": {
+              "_tag": "PurgePlaylist",
+              "playlistId": "p"
+            }
+          },
+          {
+            "id": "00000000-0000-4000-8000-000000000003",
+            "deviceId": "device",
+            "sequence": 3,
+            "recordedAt": 103,
+            "change": {
+              "_tag": "SetStar",
+              "episodeId": "c",
+              "starred": true
+            }
+          }
+        ],
+        "user": 10,
+        "library": 24
+      }
+    },
+    {
+      "action": "retry",
+      "requests": [
+        {
+          "path": "/api/health",
+          "response": {
+            "status": "ok",
+            "protocolVersion": 5
+          }
+        },
+        {
+          "path": "/api/sync/push",
+          "sent": [
+            {
+              "id": "00000000-0000-4000-8000-000000000002",
+              "deviceId": "device",
+              "sequence": 2,
+              "recordedAt": 102,
+              "change": {
+                "_tag": "PurgePlaylist",
+                "playlistId": "p"
+              }
+            },
+            {
+              "id": "00000000-0000-4000-8000-000000000003",
+              "deviceId": "device",
+              "sequence": 3,
+              "recordedAt": 103,
+              "change": {
+                "_tag": "SetStar",
+                "episodeId": "c",
+                "starred": true
+              }
+            }
+          ],
+          "response": {
+            "cursor": 999,
+            "accepted": 0
+          }
+        },
+        {
+          "path": "/api/sync/pull?since=10",
+          "response": {
+            "cursor": 13,
+            "snapshot": null,
+            "operations": [
+              {
+                "id": "00000000-0000-4000-8000-000000000002",
+                "deviceId": "device",
+                "sequence": 2,
+                "recordedAt": 102,
+                "change": {
+                  "_tag": "PurgePlaylist",
+                  "playlistId": "p"
+                }
+              },
+              {
+                "id": "00000000-0000-4000-8000-000000000003",
+                "deviceId": "device",
+                "sequence": 3,
+                "recordedAt": 103,
+                "change": {
+                  "_tag": "SetStar",
+                  "episodeId": "c",
+                  "starred": true
+                }
+              }
+            ]
+          }
+        },
+        {
+          "path": "/api/library/changes?since=24",
+          "response": {
+            "cursor": 27,
+            "subscriptions": [],
+            "episodes": [],
+            "more": false
+          }
+        }
+      ],
+      "failure": null,
+      "expected": {
+        "confirmed": {
+          "playlists": [
+            {
+              "id": "default",
+              "name": "Default",
+              "isDefault": true,
+              "clearOnPlayed": true,
+              "entries": [],
+              "cursor": null,
+              "history": [],
+              "timeline": []
+            }
+          ],
+          "activePlaylistId": "default",
+          "episodeStates": {
+            "a": {
+              "episodeId": "a",
+              "played": null,
+              "starred": true
+            },
+            "b": {
+              "episodeId": "b",
+              "played": null,
+              "starred": true
+            },
+            "c": {
+              "episodeId": "c",
+              "played": null,
+              "starred": true
+            }
+          },
+          "views": [],
+          "downloadRules": [],
+          "playbackSettings": {
+            "speed": 1,
+            "skipIntro": 0,
+            "skipOutro": 0,
+            "volumeBoost": false
+          }
+        },
+        "local": {
+          "playlists": [
+            {
+              "id": "default",
+              "name": "Default",
+              "isDefault": true,
+              "clearOnPlayed": true,
+              "entries": [],
+              "cursor": null,
+              "history": [],
+              "timeline": []
+            }
+          ],
+          "activePlaylistId": "default",
+          "episodeStates": {
+            "a": {
+              "episodeId": "a",
+              "played": null,
+              "starred": true
+            },
+            "b": {
+              "episodeId": "b",
+              "played": null,
+              "starred": true
+            },
+            "c": {
+              "episodeId": "c",
+              "played": null,
+              "starred": true
+            }
+          },
+          "views": [],
+          "downloadRules": [],
+          "playbackSettings": {
+            "speed": 1,
+            "skipIntro": 0,
+            "skipOutro": 0,
+            "volumeBoost": false
+          }
+        },
+        "outbox": [],
+        "user": 13,
+        "library": 27
+      }
+    }
+  ]
+}

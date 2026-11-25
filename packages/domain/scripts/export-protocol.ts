@@ -1,5 +1,6 @@
 // Regenerates the language-neutral client contract and its operation coverage table.
 // Run with: pnpm --filter @podlist/domain protocol
+
 import { readFileSync, writeFileSync } from "node:fs"
 import { openApiDocument } from "../../api/src/OpenApi.ts"
 import { operationCoverage } from "./coverage.ts"
@@ -16,6 +17,7 @@ import {
   swiftProtocol,
   versionTable
 } from "./sync-compatibility.ts"
+import { buildSyncEngineVectors } from "./sync-engine-vectors.ts"
 import { buildViewVectors } from "./view-vectors.ts"
 
 const root = new URL("../protocol/", import.meta.url)
@@ -32,6 +34,7 @@ for (const vector of buildVectors()) {
 
 for (const [file, value] of Object.entries({
   "sync-compatibility.json": compatibilityVectors(),
+  "sync-engine.json": buildSyncEngineVectors(),
   "devices.json": buildDeviceVectors(),
   "openapi.json": openApiDocument(),
   "views.json": buildViewVectors(),

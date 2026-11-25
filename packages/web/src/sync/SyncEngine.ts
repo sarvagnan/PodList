@@ -4,7 +4,8 @@ import {
   type PlaybackSettings,
   Protocol,
   State,
-  StateStore
+  StateStore,
+  SyncRules
 } from "@podlist/domain"
 import { Context, Duration, Effect, Layer, Queue, Schema, Semaphore, SubscriptionRef } from "effect"
 import * as Reactivity from "effect/reactivity/Reactivity"
@@ -175,15 +176,19 @@ export class SyncEngine extends Context.Service<
 
           // Then rebuild under the lock, keeping edits made while we were talking to the server.
           yield* Effect.gen(function* () {
-            confirmed = pulled.snapshot ?? State.applyOperations(confirmed, pulled.operations).state
             const sentUpTo = toSend.at(-1)?.seq ?? 0
             yield* sql`DELETE FROM outbox WHERE seq <= ${sentUpTo}`
             const stillPending = (yield* outbox).map((o) => o.operation)
             const before = yield* SubscriptionRef.get(state)
-            const after = State.applyOperations(confirmed, stillPending).state
+            const { confirmed: nextConfirmed, local: after } = SyncRules.rebuild(
+              confirmed,
+              pulled,
+              stillPending
+            )
             yield* withSql(StateStore.save(before, after))
-            yield* setMeta("confirmedState", Schema.encodeSync(StateJson)(confirmed))
+            yield* setMeta("confirmedState", Schema.encodeSync(StateJson)(nextConfirmed))
             yield* setMeta("userCursor", String(pulled.cursor))
+            confirmed = nextConfirmed
             yield* SubscriptionRef.set(state, after)
             yield* SubscriptionRef.update(status, (s) => ({
               ...s,

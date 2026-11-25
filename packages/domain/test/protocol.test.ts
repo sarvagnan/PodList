@@ -12,6 +12,7 @@ import {
   swiftProtocol,
   versionTable
 } from "../scripts/sync-compatibility.ts"
+import { buildSyncEngineVectors } from "../scripts/sync-engine-vectors.ts"
 import { Device, Operation, Protocol, State } from "../src/index.ts"
 
 const protocolDir = new URL("../protocol/", import.meta.url)
@@ -105,4 +106,8 @@ it("audits shared rule fixtures and their coverage table", () => {
   expect(
     readFileSync(new URL("../../../docs/protocol/shared-rule-coverage.md", import.meta.url), "utf8")
   ).toBe(sharedRuleCoverage())
+})
+
+it("sync-engine.json matches the reference", () => {
+  expect(read("sync-engine.json")).toEqual(JSON.parse(JSON.stringify(buildSyncEngineVectors())))
 })

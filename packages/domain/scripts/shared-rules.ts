@@ -56,7 +56,13 @@ export const sharedRules: Rule[] = [
     swift: "ProtocolTests",
     kotlin: "ProtocolTest"
   },
-  { name: "Sync engine", clients: devices, pending: "pod-9w8.4" },
+  {
+    name: "Sync engine",
+    clients: devices,
+    fixtures: ["sync-engine.json"],
+    swift: "SyncVectorTests",
+    kotlin: "SyncVectorTest"
+  },
   { name: "Download planning", clients: devices, pending: "pod-9w8.2" },
   { name: "Playback sessions", clients: devices, pending: "pod-9w8.3" },
   { name: "Migration backfills", clients: all, pending: "pod-9w8.5" },
