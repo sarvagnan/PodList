@@ -57,7 +57,7 @@ final class PodListUITour: XCTestCase {
         try ready(library.buttons["Open Now Playing"])
         if timingsOnly {
             // A fresh VM and app are cold; the full tour times them about ten minutes in.
-            try recordResponseTimings(from: timings, warmUpRuns: 3)
+            try recordResponseTimings(from: timings, warmUpRuns: 3, includePlayback: true)
             return
         }
         if showBorders {
@@ -1434,7 +1434,7 @@ final class PodListUITour: XCTestCase {
         XCTFail("Window > Move & Resize > Left must tile the Library to half the display. Found \(library.frame).")
     }
 
-    private func recordResponseTimings(from output: URL, warmUpRuns: Int = 0) throws {
+    private func recordResponseTimings(from output: URL, warmUpRuns: Int = 0, includePlayback: Bool = false) throws {
         let newThisWeek = sidebarItem("New this week")
         let episodeTitle = "Who sets the price of rice?"
         let listedEpisode = text(episodeTitle, in: episodeTable(in: library))
@@ -1500,6 +1500,42 @@ final class PodListUITour: XCTestCase {
             app.typeKey(.escape, modifierFlags: [])
         }
 
+        if includePlayback {
+            try openNewThisWeek()
+            let player = library.descendants(matching: .any).matching(identifier: "library.player").firstMatch
+            let paused = player.buttons["Play"]
+            let playing = player.buttons["Pause"]
+            let targets = [episodeTitle, "The quiet edge of the solar system"]
+            let table = episodeTable(in: library)
+            let started = CACurrentMediaTime()
+            try click(paused)
+            try ready(playing)
+            defer { if playing.exists { playing.click() } }
+            // Establish a different selection before timing the first click.
+            try click(text(targets[1], in: table))
+            try ready(inspectorTitle(targets[1]))
+            recording = true
+            for run in 0..<runCount {
+                if run == 2 {
+                    let report = XCTNSPredicateExpectation(predicate: NSPredicate { _, _ in
+                        let log = (try? String(contentsOf: output, encoding: .utf8)) ?? ""
+                        return log.split(separator: "\n").contains { line in
+                            let fields = line.split(separator: "\t")
+                            guard fields.count == 2, fields[0] == "position-report", let at = Double(fields[1]) else { return false }
+                            return at >= started
+                        }
+                    }, object: nil)
+                    XCTAssertEqual(XCTWaiter.wait(for: [report], timeout: 30), .completed,
+                                   "A position report must commit during the playing timing runs")
+                }
+                let title = targets[run % targets.count]
+                let row = text(title, in: table)
+                try ready(row)
+                XCTAssertTrue(perform("inspector-playing", until: inspectorTitle(title)) { row.click() })
+                XCTAssertTrue(playing.exists, "Selecting another Episode must leave playback running")
+            }
+        }
+
         let log = (try? String(contentsOf: output, encoding: .utf8)) ?? ""
         let samples = log.split(separator: "\n").compactMap { line -> ResponseSample? in
             let fields = line.split(separator: "\t")
@@ -1541,8 +1577,11 @@ final class PodListUITour: XCTestCase {
             summary("playlist", "Shift-Cmd-N → New Playlist sheet"),
             summary("settings", "Cmd-, → Settings window"),
             summary("filter", "Final e in rice → filtered Episode list"),
-        ].joined(separator: "\n")
-        attach(report + "\n", name: appearance + "--timings.txt")
+        ]
+        let playback = includePlayback ? [
+            summary("inspector-playing", "Select Episode → Episode Inspector while another Episode plays", loggedAs: "inspector", phases: true)
+        ] : []
+        attach((report + playback).joined(separator: "\n") + "\n", name: appearance + "--timings.txt")
     }
 
     private struct ResponseSample {

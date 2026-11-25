@@ -64,6 +64,10 @@ public final class TourResponseTiming {
     #if PODLIST_UI_TOUR
     static var isActive: Bool { active != nil }
 
+    static func positionReportCommitted() {
+        active?.append("position-report\t\(CACurrentMediaTime())\n")
+    }
+
     static func inspectorSelectionHandled(_ id: String) {
         guard let timing = active, let event = timing.lastInput, Step.inspector.matches(event) else { return }
         timing.inspectorPhases = InspectorPhases(id: id, input: event.timestamp, selection: CACurrentMediaTime())

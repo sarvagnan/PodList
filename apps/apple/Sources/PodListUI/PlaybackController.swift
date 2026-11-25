@@ -203,7 +203,12 @@ public final class PlaybackController {
         try await db.recordAll(pending.changes, at: pending.at, ids: pending.ids)
         session = pending.session; pendingReport = nil
         for change in pending.changes {
-            if case let .reportPosition(_, _, _, listenedAt, _) = change { reportAt = listenedAt }
+            if case let .reportPosition(_, _, _, listenedAt, _) = change {
+                reportAt = listenedAt
+                #if PODLIST_UI_TOUR && os(macOS)
+                TourResponseTiming.positionReportCommitted()
+                #endif
+            }
         }
         await changed()
     }
