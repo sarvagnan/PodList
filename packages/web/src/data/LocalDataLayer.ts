@@ -1,4 +1,4 @@
-import { type PlaybackSettings, type State, Units, ViewQuery } from "@podlist/domain"
+import { ArtworkRules, type PlaybackSettings, type State, Units, ViewQuery } from "@podlist/domain"
 import { Effect, Layer, SubscriptionRef } from "effect"
 import { SqlClient } from "effect/sql"
 import { fromStoredChapters, toPlayerChapter } from "../lib/chapters.ts"
@@ -43,7 +43,7 @@ const episodesFor = (query: ViewQuery.CompiledQuery | undefined) =>
         podcast: r.podcast,
         published: r.published,
         duration: r.duration,
-        artworkUrl: r.artwork_url ?? r.podcast_artwork_url,
+        artworkUrl: ArtworkRules.resolveLevels(null, r.artwork_url, r.podcast_artwork_url).artwork,
         played: r.played_at !== null,
         starred: r.starred === 1
       })
@@ -92,7 +92,8 @@ export const LocalDataLayer = Layer.effect(
                 title: r.title,
                 podcast: r.podcast,
                 duration: r.duration,
-                artworkUrl: r.artwork_url ?? r.podcast_artwork_url
+                artworkUrl: ArtworkRules.resolveLevels(null, r.artwork_url, r.podcast_artwork_url)
+                  .artwork
               }
             ])
           )
@@ -211,7 +212,11 @@ export const LocalDataLayer = Layer.effect(
             Effect.orElseSucceed(() => fromStoredChapters(row.chapters))
           )
           const { chapters: _stored, artwork_url, podcast_artwork_url, ...rest } = row
-          return { ...rest, artworkUrl: artwork_url ?? podcast_artwork_url, chapters }
+          return {
+            ...rest,
+            artworkUrl: ArtworkRules.resolveLevels(null, artwork_url, podcast_artwork_url).artwork,
+            chapters
+          }
         }),
       statsCatalogue: Effect.gen(function* () {
         const subscriptions = yield* sql<{
@@ -250,7 +255,8 @@ export const LocalDataLayer = Layer.effect(
             title: row?.title ?? "",
             audioUrl: row?.audio_url ?? null,
             podcast: row?.podcast ?? "",
-            artworkUrl: row?.artwork_url ?? row?.podcast_artwork_url ?? null,
+            artworkUrl: ArtworkRules.resolveLevels(null, row?.artwork_url, row?.podcast_artwork_url)
+              .artwork,
             duration: row?.duration ?? null,
             threshold: row?.played_threshold ?? null,
             subscriptionId: row?.subscription_id ?? null,

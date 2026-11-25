@@ -23,7 +23,12 @@ import { moveUpcomingEntryAtom } from "../../app/episodeActions.ts"
 import { useAppState, useNowPlaying } from "../../app/hooks.ts"
 import { playbackAtom, recordAtom } from "../../app/runtime.ts"
 import { useBackLayers } from "../../lib/backLayers.ts"
-import { chapterAt, nextChapterStart, previousChapterStart } from "../../lib/chapters.ts"
+import {
+  chapterAt,
+  nextChapterStart,
+  playingArtwork,
+  previousChapterStart
+} from "../../lib/chapters.ts"
 import { focusAfterRemoval } from "../../lib/focusAfterRemoval.ts"
 import { wrapTab } from "../../lib/focusTrap.ts"
 import { useRowGrid } from "../../lib/rowGrid.ts"
@@ -117,7 +122,7 @@ function MainPage({ current }: { readonly current: NowPlaying }) {
     // A short window (a zoomed laptop) keeps Play in view: smaller artwork, tighter gaps.
     <div className="mx-auto flex w-full max-w-md flex-col items-center gap-5 px-6 pb-8 short:gap-2 short:pb-3">
       <Artwork
-        url={chapter?.artworkUrl ?? current.artworkUrl}
+        url={playingArtwork(current.chapters, current.position, current.artworkUrl)}
         name={current.podcast}
         size={320}
         className="aspect-square h-auto w-full max-w-[min(20rem,38dvh)] rounded-2xl shadow-lg short:max-w-[min(20rem,18dvh)]"
