@@ -30,6 +30,7 @@ struct PodcastPageEpisode: Identifiable {
     let duration: Double?
     let localID: String?
     let stateText: String
+    let playbackMark: EpisodePlaybackMark?
     var id: String { localID ?? guid }
     var length: Double { duration ?? .infinity }
 }
@@ -122,15 +123,16 @@ final class PodcastPageSnapshot {
         description = Presentation.plainShowNotes(catalogue?.description ?? feed?.description ?? subscription?.description ?? "")
 
         let local = library.snapshot.episodes.lazy.filter { $0.subscriptionId == subscription?.id }.map {
-            PodcastPageEpisode(guid: $0.guid, title: $0.title, description: $0.description, published: $0.published,
-                               duration: $0.duration, localID: $0.id, stateText: library.row($0.id).stateText)
+            let playback = library.playbackState($0.id)
+            return PodcastPageEpisode(guid: $0.guid, title: $0.title, description: $0.description, published: $0.published,
+                duration: $0.duration, localID: $0.id, stateText: playback.text, playbackMark: playback.mark)
         }
         let localEpisodes = Array(local)
         let localByGUID = Dictionary(localEpisodes.map { ($0.guid, $0) }, uniquingKeysWith: { first, _ in first })
         let remote = (feed?.episodes ?? []).map {
             let match = localByGUID[$0.guid]
             return PodcastPageEpisode(guid: $0.guid, title: $0.title, description: $0.description, published: $0.published,
-                                      duration: $0.duration, localID: match?.localID, stateText: match?.stateText ?? "Unplayed")
+                duration: $0.duration, localID: match?.localID, stateText: match?.stateText ?? "Unplayed", playbackMark: match?.playbackMark)
         }
         let preferred = catalogue != nil ? localEpisodes : remote
         let fallback = catalogue != nil ? remote : localEpisodes

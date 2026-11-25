@@ -23,6 +23,18 @@ public struct SidebarSection: Identifiable, Equatable, Sendable {
     public var id: String { name }
 }
 
+enum EpisodePlaybackMark: String, Sendable {
+    case played = "Played"
+    case inProgress = "In progress"
+
+    var symbol: String {
+        switch self {
+        case .played: "checkmark.circle.fill"
+        case .inProgress: "circle.lefthalf.filled"
+        }
+    }
+}
+
 public struct EpisodeRow: Identifiable, Sendable {
     public let id: String
     public let episode: Episode?
@@ -32,6 +44,7 @@ public struct EpisodeRow: Identifiable, Sendable {
     public let published: Int64
     public let length: Double
     public let stateText: String
+    let playbackMark: EpisodePlaybackMark?
     public let position: Double?
     public let isCursor: Bool
     public let ordinal: Int?
@@ -503,14 +516,21 @@ public struct LibraryModel: Sendable {
     public func row(_ id: String, entry: Entry? = nil, cursor: String? = nil, ordinal: Int? = nil) -> EpisodeRow {
         let episode = episodesByID[id]
         let subscription = episode.flatMap { subscriptionsByID[$0.subscriptionId] }
-        let fact = state.episodeStates[id]
         let position = entry?.position ?? positionsByEpisodeID[id]
-        var labels = [fact?.played != nil ? "Played" : (position ?? 0) > 0 ? "In progress" : "Unplayed"]
-        if fact?.starred == true { labels.append("Starred") }
+        let playback = playbackState(id, position: position)
         return EpisodeRow(id: id, episode: episode, title: episode?.title ?? "Episode details pending sync", podcast: subscription?.title ?? "Podcast details pending sync",
             artworkURL: (episode?.artwork ?? subscription?.artwork).flatMap { URL(string: $0.url) },
             published: episode?.published ?? 0, length: episode?.duration ?? .infinity,
-            stateText: labels.joined(separator: " · "), position: position, isCursor: cursor == id, ordinal: ordinal)
+            stateText: playback.text, playbackMark: playback.mark, position: position, isCursor: cursor == id, ordinal: ordinal)
+    }
+    func playbackState(_ id: String) -> (text: String, mark: EpisodePlaybackMark?) {
+        playbackState(id, position: positionsByEpisodeID[id])
+    }
+    private func playbackState(_ id: String, position: Double?) -> (text: String, mark: EpisodePlaybackMark?) {
+        let fact = state.episodeStates[id]
+        let mark: EpisodePlaybackMark? = fact?.played != nil ? .played : (position ?? 0) > 0 ? .inProgress : nil
+        let text = mark?.rawValue ?? "Unplayed"
+        return (fact?.starred == true ? text + " · Starred" : text, mark)
     }
     func episodeTitle(_ id: String) -> String {
         episodesByID[id]?.title ?? "Episode details pending sync"

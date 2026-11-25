@@ -340,7 +340,9 @@ func fixtureModel() async throws -> LibraryModel {
     #expect(rows.filter(\.isCursor).map(\.id) == ["a"])
     #expect(rows[1].position == 65)
     #expect(rows[1].stateText == "In progress")
+    #expect(rows[1].playbackMark == .inProgress)
     #expect(rows[0].stateText == "Played · Starred")
+    #expect(rows[0].playbackMark == .played)
     #expect(rows[2].title == "Episode details pending sync")
     #expect(model.memberships("a").first?.position == 65)
 }

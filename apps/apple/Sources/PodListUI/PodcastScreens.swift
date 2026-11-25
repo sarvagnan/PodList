@@ -222,7 +222,7 @@ struct PodcastPageScreen: SwiftUI.View {
                         EpisodeTableViewport { layout in
                             Table(of: PodcastPageEpisode.self, selection: userSelection, sortOrder: Binding(get: { sortOrder }, set: { sortOrder = $0 })) {
                                 TableColumn("Episode", value: \.title) { episode in
-                                    podcastEpisodeTitle(episode, podcast: page.title, state: layout.playbackMark(for: episode.stateText))
+                                    podcastEpisodeTitle(episode, podcast: page.title, state: layout.playbackMark(for: episode.playbackMark))
                                         .episodeDragSource(episode.id)
                                 }.width(layout.podcastTitle)
                                 if layout.showsDateOrPosition {

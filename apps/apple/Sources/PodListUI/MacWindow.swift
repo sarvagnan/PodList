@@ -790,7 +790,7 @@ public struct PodListWindow: SwiftUI.View {
                                 TableColumn("Episode", value: \.title) { row in
                                     EpisodeSelectionCell(window: window, id: row.id) { selected in
                                         episodeTitle(row, library: library, isSelected: selected,
-                                                     state: layout.playbackMark(for: row.stateText))
+                                                     state: layout.playbackMark(for: row.playbackMark))
                                     }.episodeDragSource(row.id)
                                 }.width(layout.libraryTitle)
                                 if layout.showsDateOrPosition {

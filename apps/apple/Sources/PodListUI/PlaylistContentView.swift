@@ -102,7 +102,7 @@ struct PlaylistContentView: SwiftUI.View {
                         Table(of: PlaylistDropRow.self, selection: selection) {
                             TableColumn("Entry") { (item: PlaylistDropRow) in
                                 if let row = item.entry {
-                                    entryTitle(row, state: layout.playbackMark(for: row.stateText)).episodeDragSource(row.id)
+                                    entryTitle(row, state: layout.playbackMark(for: row.playbackMark)).episodeDragSource(row.id)
                                 }
                                 else if let slot = item.placeholder { placeholder(slot) }
                             }.width(layout.playlistTitle)
@@ -210,7 +210,7 @@ struct PlaylistContentView: SwiftUI.View {
     private func entryTitle(_ row: EpisodeRow, state: EpisodePlaybackMark? = nil) -> some SwiftUI.View {
         let selected = window.selection.contains(row.id)
         return HStack(spacing: 8) {
-            if let ordinal = row.ordinal { Text(ordinal, format: .number).monospacedDigit().foregroundStyle(MacReadableSecondaryStyle(isSelected: window.selection.contains(row.id))) }
+            if let ordinal = row.ordinal { Text(ordinal, format: .number).monospacedDigit().foregroundStyle(MacReadableSecondaryStyle(isSelected: selected)) }
             MacEpisodeRowTitle(title: row.title, podcast: row.podcast, isSelected: selected, isCurrentEntry: row.isCursor)
             Spacer(minLength: 4)
             if let state { MacEpisodeStateMark(state: state, isSelected: selected) }
