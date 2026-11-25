@@ -208,6 +208,10 @@ func fixtureModel() async throws -> LibraryModel {
             == TimelinePresentation.preview(state, playlistID: "default", to: 100, at: now + 60))
     #expect(library.rewindPreview(playlistID: "default", target: 99) == nil)
     #expect(library.rewindPreview(playlistID: "default", target: 100)?.cursor == "a")
+    state.playlists[0].history = [HistoryItem(episodeId: "a", finishedAt: Int64.max)]
+    state.playlists[0].timeline = []
+    let future = LibraryModel(snapshot: .init(state: state, subscriptions: [], episodes: []), deviceID: "this")
+    #expect(future.playlistTimeline("default", isTrashed: false, at: now).rows.first?.event.at == Int64.max)
 }
 
 @Test func playlistEntryIndexRetainsOrderAndFollowsTheSnapshotCursor() throws {

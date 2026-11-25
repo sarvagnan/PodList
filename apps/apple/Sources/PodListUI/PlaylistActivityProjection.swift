@@ -74,7 +74,10 @@ final class PlaylistTimelineProjection: Sendable {
             playlist?.history.lazy.map(\.finishedAt).filter { $0 >= cutoff }.min(),
             playlist?.edits?.lazy.map(\.at).filter { $0 >= cutoff }.min()
         ].compactMap { $0 }
-        nextExpiry = stamps.min().map { $0 + TimelineRules.retentionMillis }
+        nextExpiry = stamps.min().map { stamp in
+            let (expiry, overflow) = stamp.addingReportingOverflow(TimelineRules.retentionMillis)
+            return overflow ? Int64.max : expiry
+        }
 
         let events = playlist.map { TimelinePresentation.events($0, now: time) } ?? []
         var occurrences: [PlaylistEventIdentity.Event: Int] = [:]
