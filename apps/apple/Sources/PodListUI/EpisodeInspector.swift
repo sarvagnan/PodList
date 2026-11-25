@@ -110,7 +110,7 @@ struct EpisodeInspector: SwiftUI.View {
         } else if let podcastPreview {
             let artworkSize: CGFloat = podcastPreview.artworkURL.map(ArtworkView.canLoad) == true ? 180 : 88
             ScrollView {
-                LazyVStack(alignment: .leading, spacing: 16) {
+                VStack(alignment: .leading, spacing: 16) {
                     ArtworkView(url: podcastPreview.artworkURL, title: podcastPreview.podcast, size: artworkSize)
                         .frame(maxWidth: .infinity)
                     Text(podcastPreview.title).macContentFont(.title2).bold().fixedSize(horizontal: false, vertical: true)
@@ -193,13 +193,7 @@ private struct InspectorEpisodeDetail: SwiftUI.View {
             if let timingKey { TourResponseTiming.inspectorBodyEvaluated(timingKey) }
         }
         #endif
-        return Group {
-            if deferDetails {
-                LazyVStack(alignment: .leading, spacing: 16) { content }
-            } else {
-                VStack(alignment: .leading, spacing: 16) { content }
-            }
-        }
+        return VStack(alignment: .leading, spacing: 16) { content }
         .task(id: row.id) {
             let episodeID = row.id
             if !ready {

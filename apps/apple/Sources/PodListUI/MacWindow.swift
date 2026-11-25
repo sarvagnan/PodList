@@ -291,7 +291,6 @@ public struct PodListWindow: SwiftUI.View {
                                 window.navigate(to: .subscriptions)
                             }
                         })
-                        .contextMenu { sidebarActions(item.destination, library: library) }
                         .modifier(PlaylistEpisodeDropTarget(destination: item.destination, app: app, window: window))
                         .accessibilityElement(children: .combine)
                         .accessibilityIdentifier("sidebar.\(item.name)")
@@ -299,6 +298,9 @@ public struct PodListWindow: SwiftUI.View {
                     }
                 } header: { MacSidebarSectionHeader(section.name) }
             }
+        }
+        .contextMenu(forSelectionType: Destination.self) { targets in
+            if let destination = targets.first { sidebarActions(destination, library: library) }
         }
         // Sidebar metrics belong to macOS; app Text Size scales content only.
         .environment(\.macTextScale, 1)
