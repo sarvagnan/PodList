@@ -4,6 +4,7 @@ import { Schema } from "effect"
 import { operationCoverage } from "../scripts/coverage.ts"
 import { buildDeviceVectors } from "../scripts/device-vectors.ts"
 import { buildVectors, operationJsonSchema } from "../scripts/protocol.ts"
+import { sharedRuleCoverage } from "../scripts/shared-rules.ts"
 import {
   compatibilityVectors,
   dutiesVersion,
@@ -98,4 +99,10 @@ it("version boundaries, native constants, docs and compatibility vectors share o
   ).toBe(kotlinProtocol())
   expect(source("../../../docs/protocol/client-duties.md")).toContain(dutiesVersion())
   expect(source("../../../docs/protocol/README.md")).toContain(versionTable())
+})
+
+it("audits shared rule fixtures and their coverage table", () => {
+  expect(
+    readFileSync(new URL("../../../docs/protocol/shared-rule-coverage.md", import.meta.url), "utf8")
+  ).toBe(sharedRuleCoverage())
 })

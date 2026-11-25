@@ -8,6 +8,7 @@ import { buildFeedVectors } from "./feed-vectors.ts"
 import { buildListeningVectors } from "./listening-vectors.ts"
 import { buildVectors, operationJsonSchema } from "./protocol.ts"
 import { buildServerVectors } from "./server-vectors.ts"
+import { sharedRuleCoverage } from "./shared-rules.ts"
 import {
   compatibilityVectors,
   dutiesVersion,
@@ -41,6 +42,10 @@ for (const [file, value] of Object.entries({
   writeFileSync(new URL(file, root), `${JSON.stringify(value, null, 2)}\n`)
 }
 
+writeFileSync(
+  new URL("../../../docs/protocol/shared-rule-coverage.md", import.meta.url),
+  sharedRuleCoverage()
+)
 writeFileSync(
   new URL("../../../docs/protocol/operation-coverage.md", import.meta.url),
   operationCoverage()
