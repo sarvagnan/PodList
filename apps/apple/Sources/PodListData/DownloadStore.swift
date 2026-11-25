@@ -109,7 +109,8 @@ public actor DownloadStore {
             stored: manifest.statuses.filter { $0.value.phase == .stored }.map { StoredDownload(episodeId: $0.key, manual: $0.value.manual) },
             legacySince: manifest.legacySince, now: now)
         manifest.legacySince = plan.legacySince
-        for id in plan.discard { try remove(id) }
+        // A synced Star can arrive before the Episode's catalogue row.
+        for id in plan.discard where snapshot.state.episodeStates[id]?.starred != true { try remove(id) }
         for id in plan.fetch where manifest.statuses[id] == nil {
             let episode = snapshot.episodes.first { $0.id == id }
             try request(id, sources: PlaybackPolicy.sources(stored: nil, host: episode.flatMap { URL(string: $0.audioUrl) }, proxy: origin.map { AudioSource.proxy($0, episodeID: id) }), manual: false)

@@ -143,6 +143,9 @@ private actor HeldAudioTransport: AudioDownloadTransport {
     #expect(await store.stored("e") != nil)
     try await store.request("manual", sources: [URL(string: "https://host/manual")!], manual: true)
     await store.settle()
+    let starred = StateRules.apply(state, change: .setStar(episodeId: "e", starred: true), at: 201)
+    try await store.apply(snapshot: .init(state: starred, subscriptions: [], episodes: []), deviceID: "mac", origin: origin, now: 202)
+    #expect(await store.stored("e") != nil)
     state.downloadRules = []
     try await store.apply(snapshot: .init(state: state, subscriptions: [], episodes: [episode]), deviceID: "mac", origin: origin, now: 300)
     #expect(await store.stored("e") == nil)
