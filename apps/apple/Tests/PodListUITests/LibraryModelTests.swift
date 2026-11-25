@@ -229,6 +229,27 @@ func fixtureModel() async throws -> LibraryModel {
     #expect(next.player?.entriesAfter == 2)
 }
 
+@Test func listeningStatsProjectionTracksTheCalendarAndFutureFinishes() throws {
+    var state = fixtureState()
+    let zone = try #require(TimeZone(secondsFromGMT: 0))
+    let date = Date(timeIntervalSince1970: 86_400 * 3 + 10)
+    let finish = date.addingTimeInterval(15)
+    state.episodeStates["a"] = EpisodeState(episodeId: "a", played: Played(
+        at: Int64(finish.timeIntervalSince1970 * 1000), source: .playback(playlistId: "default")), starred: false)
+    state.listeningLog = ["1970-01-04": ["s": 25]]
+    let library = LibraryModel(snapshot: .init(state: state, subscriptions: [subscription()], episodes: [episode()]), deviceID: "this")
+    let stats = library.listeningStats(at: date, timeZone: zone)
+    #expect(stats === library.listeningStats(at: date.addingTimeInterval(1), timeZone: zone))
+    #expect(stats.stats.totals.last?.finished == 0)
+    #expect(stats.hasDailyData && stats.usesSeconds && stats.chartMaximum == 25)
+    let afterFinish = library.listeningStats(at: finish, timeZone: zone)
+    #expect(afterFinish !== stats)
+    #expect(afterFinish.stats.totals.last?.finished == 1)
+    let tomorrow = library.listeningStats(at: date.addingTimeInterval(86_400), timeZone: zone)
+    #expect(tomorrow !== afterFinish)
+    #expect(tomorrow.stats.days.last?.seconds == 0)
+}
+
 @MainActor @Test func viewRowsFilteringSortingAndWindowIsolation() async throws {
     let library = try await fixtureModel()
     let first = WindowModel(), second = WindowModel()

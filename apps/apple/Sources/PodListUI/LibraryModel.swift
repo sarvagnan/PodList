@@ -245,6 +245,7 @@ public struct LibraryModel: Sendable {
         let timeline = Mutex<[PlaylistActivityKey: PlaylistTimelineProjection]>([:])
         let rewind = Mutex<(playlistID: String, target: Int64, preview: RewindPreview?)?>(nil)
         let entries = Mutex<[String: PlaylistEntryLookup]>([:])
+        let statistics = Mutex<ListeningStatsProjection?>(nil)
     }
 
     private struct PlaylistActivityKey: Hashable {
@@ -321,6 +322,17 @@ public struct LibraryModel: Sendable {
             let preview = TimelinePresentation.preview(state, playlistID: playlistID, to: target, at: now)
             cached = (playlistID, target, preview)
             return preview
+        }
+    }
+    func listeningStats(at date: Date = .now, timeZone: TimeZone = .current) -> ListeningStatsProjection {
+        cache.statistics.withLock { cached in
+            if let cached, cached.isCurrent(at: date, timeZone: timeZone) { return cached }
+            let played = state.episodeStates.values.compactMap { fact in
+                episodesByID[fact.episodeId] == nil ? nil : fact.played
+            }
+            let statistics = ListeningStatsProjection(log: state.listeningLog ?? [:], played: played, at: date, timeZone: timeZone)
+            cached = statistics
+            return statistics
         }
     }
     public var sidebar: [SidebarSection] {
