@@ -112,7 +112,7 @@ final class PodcastPageSnapshot {
         self.library = library
         self.feedURL = feedURL
         self.publisher = publisher
-        let subscription = library.snapshot.subscriptions.first { $0.feedUrl == feedURL }
+        let subscription = library.subscriptionForFeed(feedURL)
         self.subscription = subscription
         let catalogue = subscription?.unsubscribedAt == nil ? subscription : nil
         let feed = publisher?.value

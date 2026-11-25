@@ -259,6 +259,8 @@ public struct LibraryModel: Sendable {
     public let now: Int64
     private let episodesByID: [String: Episode]
     private let subscriptionsByID: [String: Subscription]
+    private let subscriptionsByFeed: [String: Subscription]
+    private let subscribedFeeds: Set<String>
     private let viewsByID: [String: PodListDomain.View]
     private let playlistsByID: [String: Playlist]
     private let downloadRulesBySubscriptionID: [String: DownloadRule]
@@ -270,16 +272,20 @@ public struct LibraryModel: Sendable {
         self.snapshot = snapshot; self.deviceID = deviceID; self.now = now
         episodesByID = Dictionary(uniqueKeysWithValues: snapshot.episodes.map { ($0.id, $0) })
         subscriptionsByID = Dictionary(uniqueKeysWithValues: snapshot.subscriptions.map { ($0.id, $0) })
+        subscriptionsByFeed = Dictionary(snapshot.subscriptions.map { ($0.feedUrl, $0) }, uniquingKeysWith: { first, _ in first })
         viewsByID = Dictionary(snapshot.state.views.map { ($0.id, $0) }, uniquingKeysWith: { first, _ in first })
         playlistsByID = Dictionary(snapshot.state.playlists.map { ($0.id, $0) }, uniquingKeysWith: { first, _ in first })
         downloadRulesBySubscriptionID = Dictionary(snapshot.state.downloadRules.lazy.filter { $0.deviceId == deviceID }
             .map { ($0.subscriptionId, $0) }, uniquingKeysWith: { first, _ in first })
         subscriptions = snapshot.subscriptions.filter { $0.unsubscribedAt == nil }
+        subscribedFeeds = Set(subscriptions.map(\.feedUrl))
         trash = PlaylistRules.availableTrash(snapshot.state, at: now)
     }
     var snapshotIdentity: ObjectIdentifier { ObjectIdentifier(cache) }
     public var state: State { snapshot.state }
     func subscription(_ id: String) -> Subscription? { subscriptionsByID[id] }
+    func subscriptionForFeed(_ feedURL: String) -> Subscription? { subscriptionsByFeed[feedURL] }
+    func isSubscribed(to feedURL: String) -> Bool { subscribedFeeds.contains(feedURL) }
     func episode(_ id: String) -> Episode? { episodesByID[id] }
     func savedView(_ id: String) -> PodListDomain.View? { viewsByID[id] }
     func playlist(_ id: String) -> Playlist? { playlistsByID[id] }

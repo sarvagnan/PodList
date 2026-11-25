@@ -93,5 +93,10 @@ import PodListData
     #expect(state === editor.podcastDiscovery)
     #expect(state.query == "Current search" && state.searched && state.selectedFeed == "https://example.com/feed")
     #expect(state.results.map(\.title) == ["Found"])
+    #expect(state.selectedResult?.title == "Found")
+    #expect(state.keyboardRows.map(\.title) == ["Found"])
+    #expect(state.physicalIDs == ["https://example.com/feed"])
+    state.results = []
+    #expect(state.selectedResult == nil && state.keyboardRows.isEmpty && state.physicalIDs.isEmpty)
 }
 #endif
