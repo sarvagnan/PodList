@@ -29,8 +29,9 @@ struct PodcastPageEpisode: Identifiable {
     let published: Int64
     let duration: Double?
     let localID: String?
-    let stateText: String
-    let playbackMark: EpisodePlaybackMark?
+    let badge: EpisodeBadge
+    var stateText: String { badge.text }
+    var playbackMark: EpisodePlaybackMark? { badge.mark }
     var id: String { localID ?? guid }
     var length: Double { duration ?? .infinity }
 }
@@ -85,7 +86,7 @@ final class PodcastPageModel {
     private var snapshot: PodcastPageSnapshot?
 
     func page(library: LibraryModel, feedURL: String, publisher: PodcastPublisherFeed?) -> PodcastPageSnapshot {
-        if let snapshot, snapshot.library.snapshotIdentity == library.snapshotIdentity,
+        if let snapshot, snapshot.libraryIdentity == library.snapshotIdentity,
            snapshot.feedURL == feedURL, snapshot.publisher === publisher {
             return snapshot
         }
@@ -98,6 +99,7 @@ final class PodcastPageModel {
 @MainActor
 final class PodcastPageSnapshot {
     let library: LibraryModel
+    let libraryIdentity: LibraryProjectionIdentity
     let feedURL: String
     let publisher: PodcastPublisherFeed?
     let subscription: Subscription?
@@ -107,10 +109,11 @@ final class PodcastPageSnapshot {
     let description: String
     private let episodes: [PodcastPageEpisode]
     private lazy var searchFields = episodes.map { (Mentions.fold($0.title), Mentions.fold($0.description)) }
-    private var visible: (search: String, sort: [WindowSort], rows: PodcastPageRows)?
+    private var visible: (search: String, sort: [WindowSort], progress: Int?, rows: PodcastPageRows)?
 
     init(library: LibraryModel, feedURL: String, publisher: PodcastPublisherFeed?) {
         self.library = library
+        libraryIdentity = library.snapshotIdentity
         self.feedURL = feedURL
         self.publisher = publisher
         let subscription = library.subscriptionForFeed(feedURL)
@@ -123,16 +126,15 @@ final class PodcastPageSnapshot {
         description = Presentation.plainShowNotes(catalogue?.description ?? feed?.description ?? subscription?.description ?? "")
 
         let local = library.snapshot.episodes.lazy.filter { $0.subscriptionId == subscription?.id }.map {
-            let playback = library.playbackState($0.id)
             return PodcastPageEpisode(guid: $0.guid, title: $0.title, description: $0.description, published: $0.published,
-                duration: $0.duration, localID: $0.id, stateText: playback.text, playbackMark: playback.mark)
+                duration: $0.duration, localID: $0.id, badge: library.episodeBadge($0.id))
         }
         let localEpisodes = Array(local)
         let localByGUID = Dictionary(localEpisodes.map { ($0.guid, $0) }, uniquingKeysWith: { first, _ in first })
         let remote = (feed?.episodes ?? []).map {
             let match = localByGUID[$0.guid]
             return PodcastPageEpisode(guid: $0.guid, title: $0.title, description: $0.description, published: $0.published,
-                duration: $0.duration, localID: match?.localID, stateText: match?.stateText ?? "Unplayed", playbackMark: match?.playbackMark)
+                duration: $0.duration, localID: match?.localID, badge: match?.badge ?? EpisodeBadge())
         }
         let preferred = catalogue != nil ? localEpisodes : remote
         let fallback = catalogue != nil ? remote : localEpisodes
@@ -141,7 +143,8 @@ final class PodcastPageSnapshot {
     }
 
     func rows(search: String, sort: [WindowSort]) -> PodcastPageRows {
-        if let visible, visible.search == search, visible.sort == sort { return visible.rows }
+        let progress = library.progressRevision(sortedByState: sort.contains { $0.column == .state })
+        if let visible, visible.search == search, visible.sort == sort, visible.progress == progress { return visible.rows }
         let words = Mentions.words(search)
         let matching: [PodcastPageEpisode]
         if words.isEmpty {
@@ -155,7 +158,7 @@ final class PodcastPageSnapshot {
         }
         let ordered = sort.isEmpty ? matching : matching.sorted(using: sort.map(\.podcastComparator))
         let rows = PodcastPageRows(ordered, title: title, artworkURL: artworkURL)
-        visible = (search, sort, rows)
+        visible = (search, sort, progress, rows)
         return rows
     }
 }

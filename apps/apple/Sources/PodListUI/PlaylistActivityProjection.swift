@@ -57,6 +57,7 @@ struct PlaylistTimelineRow: Identifiable, Sendable {
 
 final class PlaylistTimelineProjection: Sendable {
     let rows: [PlaylistTimelineRow]
+    let ids: [String]
     let keyboardRows: [TypeSelectionRow]
     let physicalIDs: [String?]
     let byTag: [String: PlaylistTimelineRow]
@@ -89,8 +90,9 @@ final class PlaylistTimelineProjection: Sendable {
                                       title: library.episodeTitle(event.episodeID),
                                       canRewind: firstPoint.map { $0 <= event.moment } ?? false)
         }.reversed()
+        ids = rows.map(\.tag)
         keyboardRows = rows.map { TypeSelectionRow(id: $0.tag, title: $0.title) }
-        physicalIDs = keyboardRows.map { Optional($0.id) }
+        physicalIDs = ids.map(Optional.some)
         byTag = Dictionary(rows.map { ($0.tag, $0) }, uniquingKeysWith: { first, _ in first })
     }
 

@@ -87,12 +87,14 @@ public actor LocalDatabase {
         }
     }
     public func saveState(_ state: State) throws { try storage.transaction { try replaceState(state) } }
-    private func readStateRows() throws -> StateRows {
+    private func readStateRows(includingEntryIndex: Bool = true) throws -> StateRows {
         var rows: StateRows = [:]
-        for table in StateIndex.tables { rows[table] = try storage.query("SELECT * FROM \(table) ORDER BY rowid") }
+        for table in StateIndex.tables where includingEntryIndex || table != "entry_index" {
+            rows[table] = try storage.query("SELECT * FROM \(table) ORDER BY rowid")
+        }
         return rows
     }
-    public func loadState() throws -> State { try StateIndex.rowsToState(readStateRows()) }
+    public func loadState() throws -> State { try StateIndex.rowsToState(readStateRows(includingEntryIndex: false)) }
 
     /// The caller holds the transaction that read these rows and updates the operation log.
     private func writeStateChanges(_ state: State, from before: StateRows) throws {

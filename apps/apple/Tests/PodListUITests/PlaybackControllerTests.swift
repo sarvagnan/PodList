@@ -11,12 +11,133 @@ import SwiftUI
 #endif
 
 private final class FakePlayerClock: Sendable {
-    private let value = Mutex<Int64>(0)
+    private let value: Mutex<Int64>
+    init(now: Int64 = 0) { value = Mutex(now) }
     func advance(_ seconds: Double) { value.withLock { $0 += Int64(seconds * 1000) } }
     var clock: PlayerClock {
         PlayerClock(now: { self.value.withLock { $0 } }, uptime: { self.value.withLock { Double($0) / 1000 } }, offset: { _ in 0 })
     }
 }
+#if os(macOS) && DEBUG
+@MainActor @Test func offscreenPositionReportKeepsLibraryWindowAndCaches() async throws {
+    struct Counts: Equatable {
+        let models: Int
+        let caches: Int
+        let windowBodies: Int
+    }
+
+    func measure(fullReload: Bool) async throws -> Counts {
+        let db = try LocalDatabase(path: ":memory:")
+        let at = Int64(Date().timeIntervalSince1970 * 1_000)
+        let groups = [("field", 5), ("build", 4), ("market", 6)]
+        let subscriptions = groups.map { id, _ in
+            var item = subscription(id, title: id.capitalized)
+            item.playedThreshold = nil
+            item.playbackSettings = .init()
+            return item
+        }
+        let episodes = groups.flatMap { id, count in
+            (0..<count).map { index in
+                episode("\(id)-\(index)", subscriptionID: id, title: "\(id.capitalized) Episode \(index + 1)",
+                        published: at - Int64(index) * 3 * 86_400_000, duration: 2_000)
+            }
+        }
+        let playlists = [
+            (defaultPlaylistId, "Default", ["field-0", "market-1", "build-0", "field-2"], "market-1", 754.0),
+            ("commute", "Commute", ["market-0", "market-2", "market-3"], "market-0", 1320.0),
+            ("workshop", "Workshop", ["build-1", "build-2"], nil, 0.0),
+        ]
+        var state = State.initial()
+        state.playlists = playlists.map { id, name, ids, cursor, position in
+            let entries = ids.map { Entry(episodeId: $0, position: $0 == cursor ? position : 0, positionAt: at) }
+            let timeline = cursor.map { [TimelinePoint(at: at, episodeId: $0, position: position)] } ?? []
+            return Playlist(id: id, name: name, isDefault: id == defaultPlaylistId, clearOnPlayed: id != "workshop",
+                            entries: entries, cursor: cursor, history: [], timeline: timeline)
+        }
+        state.views = [
+            .init(id: "week", name: "New this week", filter: .init(published: .lastDays(days: 7), played: .unplayed), sort: .publishedDesc, limit: nil),
+            .init(id: "short", name: "Under 30 minutes", filter: .init(maxDuration: 1800), sort: .durationAsc, limit: nil),
+            .init(id: "starred", name: "Starred", filter: .init(starred: true), sort: .publishedDesc, limit: nil),
+        ]
+        state.episodeStates = [
+            "field-1": EpisodeState(episodeId: "field-1", played: Played(at: at, source: .user), starred: false),
+            "field-3": EpisodeState(episodeId: "field-3", played: nil, starred: true),
+        ]
+        try await db.saveState(state)
+        try await db.upsertLibrary(subscriptions: subscriptions, episodes: episodes)
+        let app = ApplicationModel(store: MemoryConnectionStore(), automaticSync: false, databaseFactory: { _ in db })
+        await app.startStandalone()
+        await app.playback?.settle()
+
+        let audio = FakeAudio(), clock = FakePlayerClock(now: at)
+        audio.duration = 2_000
+        // Drive the same controller and durable report through both refresh paths.
+        let player = PlaybackController(database: db, origin: nil, audio: audio, clock: clock.clock, systemIntegration: false, changed: {
+            if fullReload { await app.reloadLocal() }
+            else { await app.reloadLocalState() }
+        })
+        player.play()
+        await player.settle()
+        #expect(player.wantsPlayback)
+
+        var bodies = 0
+        app.libraryWindowBodyEvaluated = { bodies += 1 }
+        defer { app.libraryWindowBodyEvaluated = nil }
+        let host = NSHostingController(rootView: PodListWindow(app: app, initialDestination: .playlist(defaultPlaylistId))
+            .environment(\.scenePhase, .inactive))
+        let window = NSWindow(contentViewController: host)
+        window.isReleasedWhenClosed = false
+        window.setContentSize(NSSize(width: 1180, height: 760))
+        defer { window.close() }
+        func settleWindow() async throws {
+            for _ in 0..<8 {
+                window.contentView?.superview?.layoutSubtreeIfNeeded()
+                try await Task.sleep(for: .milliseconds(15))
+            }
+        }
+        try await settleWindow()
+        try #require(bodies > 0)
+        try #require(window.toolbar != nil)
+        #expect(!window.isVisible)
+        let before = try #require(app.library)
+        let snapshotCache = before.snapshotIdentity
+        let browse = WindowModel()
+        browse.navigate(to: .playlist(defaultPlaylistId))
+        let list = browse.episodeList(in: before)
+        let entries = before.playlistEntries(defaultPlaylistId)
+        let history = before.playlistHistory(defaultPlaylistId, isTrashed: false)
+        let groupsCache = before.subscriptionList(search: "")
+        let otherTimeline = before.playlistTimeline("commute", isTrashed: false, at: at)
+        bodies = 0
+
+        clock.advance(15)
+        audio.tick(769)
+        await player.settle()
+        try await settleWindow()
+        let after = try #require(app.library)
+        #expect(after.row("market-1").position == 769)
+        #expect(try await db.outbox().count == 1)
+        let rebuilt = [
+            snapshotCache != after.snapshotIdentity,
+            list !== browse.episodeList(in: after),
+            entries !== after.playlistEntries(defaultPlaylistId),
+            history !== after.playlistHistory(defaultPlaylistId, isTrashed: false),
+            groupsCache !== after.subscriptionList(search: ""),
+            otherTimeline !== after.playlistTimeline("commute", isTrashed: false, at: at),
+        ].filter { $0 }.count
+        let counts = Counts(models: before === after ? 0 : 1, caches: rebuilt, windowBodies: bodies)
+        await player.shutdown()
+        await app.shutdownPlayback()
+        return counts
+    }
+
+    let before = try await measure(fullReload: true)
+    let after = try await measure(fullReload: false)
+    print("Demo-sized playback report, full reload: \(before); in place: \(after)")
+    #expect(before.models == 1 && before.caches == 6 && before.windowBodies > 0)
+    #expect(after == Counts(models: 0, caches: 0, windowBodies: 0))
+}
+#endif
 @MainActor private final class FakeAudio: PlayerAudio {
     var position = 0.0
     var duration: Double? = 100

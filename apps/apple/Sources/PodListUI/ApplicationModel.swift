@@ -93,6 +93,9 @@ public final class ApplicationModel {
     @ObservationIgnored private var feedRefreshTask: Task<RefreshSummary?, any Error>?
     private(set) var feedRefreshIssue: FeedRefreshIssue? { didSet { announcements.error(feedRefreshIssue?.message) } }
     @ObservationIgnored public var libraryChanged: (@MainActor (LibraryModel?, String?) -> Void)?
+    #if DEBUG
+    @ObservationIgnored var libraryWindowBodyEvaluated: (() -> Void)?
+    #endif
     public private(set) var library: LibraryModel? {
         didSet { libraryChanged?(library, origin) }
     }
@@ -274,22 +277,29 @@ public final class ApplicationModel {
             guard let self, self.generation == token else { return }; self.donations.record(action)
         }) { [weak self] in
             guard let self, self.generation == token else { return }
-            await self.reloadLocal(); self.requestSync()
+            await self.reloadLocalState()
+            if self.generation == token { self.requestSync() }
         }
         editing = PlaylistEditingModel(database: db, drafts: PlaylistDrafts(scope: address?.origin.absoluteString ?? "standalone"),
             player: { [weak self] in self?.generation == token ? self?.playback : nil },
             checkPurgeSupport: { [client = self.client] in try await client?.requirePurgePlaylistSupport() },
             donate: { [weak self] action in
                 guard let self, self.generation == token else { return }; self.donations.record(action)
+            }, externalChanged: { [weak self] in
+                guard let self, self.generation == token else { return }
+                await self.catalogueEdited(token: token, refreshPlayback: false)
             }, changed: { [weak self] in
                 guard let self, self.generation == token else { return }
-                await self.reloadLocal(); self.playback?.refresh(); self.requestSync()
+                await self.reloadLocalState(includeSubscriptions: true)
+                if self.generation == token { self.requestSync() }
             })
         if let editing { announcements = editing.announcements }
-        libraryEditing = LibraryEditingModel(database: db, source: source, scope: address?.origin.absoluteString ?? "standalone", edits: editing) { [weak self] in
-            guard let self, self.generation == token else { return }
-            await self.reloadLocal(); self.playback?.refresh(); self.requestSync()
-        }
+        libraryEditing = LibraryEditingModel(database: db, source: source, scope: address?.origin.absoluteString ?? "standalone", edits: editing,
+            stateChanged: { [weak self] in
+                guard let self, self.generation == token else { return }
+                await self.reloadLocalState()
+                if self.generation == token { self.requestSync() }
+            }, changed: { [weak self] in await self?.catalogueEdited(token: token) })
         libraryEditing?.reconcile(snapshot)
         playback?.refresh()
         scheduleRules()
@@ -482,11 +492,9 @@ public final class ApplicationModel {
         }
         // Read even on failure: either independent pull may already have committed.
         do {
-            let snapshot = try await database.readLibrary()
+            try await updateLibrary(.catalogue(onlyIfChanged: true))
             guard generation == token else { return }
-            library = LibraryModel(snapshot: snapshot, deviceID: deviceID)
-            libraryEditing?.reconcile(snapshot)
-            playback?.refresh(); scheduleRules()
+            playback?.refresh()
         } catch { failure = ConnectionValidation.message(for: error) }
         guard generation == token else { return }
         syncing = false; syncError = compatibilityFailure?.message ?? failure
@@ -563,7 +571,7 @@ public final class ApplicationModel {
 
     private func libraryPageCommitted(token: UUID) async {
         guard generation == token else { return }
-        await reloadLocal()
+        await reloadLocal(onlyIfChanged: true)
         guard generation == token else { return }
         playback?.refresh()
     }
@@ -590,16 +598,55 @@ public final class ApplicationModel {
     }
 
     private func reloadLocal(onlyIfChanged: Bool) async {
+        do { try await updateLibrary(.catalogue(onlyIfChanged: onlyIfChanged)) }
+        catch { syncError = ConnectionValidation.message(for: error) }
+    }
+
+    func reloadLocalState(includeSubscriptions: Bool = false) async {
+        do { try await updateLibrary(.state(includeSubscriptions: includeSubscriptions)) }
+        catch { syncError = ConnectionValidation.message(for: error) }
+    }
+
+    private func catalogueEdited(token: UUID, refreshPlayback: Bool = true) async {
+        guard generation == token else { return }
+        await reloadLocal(onlyIfChanged: true)
+        guard generation == token else { return }
+        if refreshPlayback { playback?.refresh() }
+        requestSync()
+    }
+
+    private enum LibraryRead {
+        case catalogue(onlyIfChanged: Bool)
+        case state(includeSubscriptions: Bool)
+    }
+
+    @ObservationIgnored private var libraryRead: Task<Void, any Error>?
+
+    /// Keep publication in read order. In particular, a local State read must
+    /// never overwrite State from a later pull or reuse an older catalogue.
+    private func updateLibrary(_ kind: LibraryRead) async throws {
         guard let database else { return }
         let token = generation
-        do {
-            let snapshot = try await database.readLibrary()
-            guard generation == token else { return }
-            if onlyIfChanged, library?.snapshot == snapshot { return }
-            library = LibraryModel(snapshot: snapshot, deviceID: deviceID)
-            libraryEditing?.reconcile(snapshot)
-            scheduleRules()
-        } catch { syncError = ConnectionValidation.message(for: error) }
+        let previous = libraryRead
+        let task = Task { @MainActor [weak self] in
+            _ = await previous?.result
+            guard let self, self.generation == token else { return }
+            if case let .state(includeSubscriptions) = kind, let library = self.library {
+                let snapshot = try await database.readLocalState(in: library.snapshot, includeSubscriptions: includeSubscriptions)
+                guard self.generation == token else { return }
+                guard library.applyLocalState(snapshot) else { return }
+                self.libraryChanged?(library, self.origin)
+            } else {
+                let snapshot = try await database.readLibrary()
+                guard self.generation == token else { return }
+                if case .catalogue(onlyIfChanged: true) = kind, self.library?.snapshot == snapshot { return }
+                self.library = LibraryModel(snapshot: snapshot, deviceID: self.deviceID)
+                self.libraryEditing?.reconcile(snapshot)
+            }
+            self.scheduleRules()
+        }
+        libraryRead = task
+        try await task.value
     }
     public func record(_ change: Change) async {
         let name: String = switch change {

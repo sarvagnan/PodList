@@ -34,6 +34,9 @@ public struct PodListWindow: SwiftUI.View {
     }
 
     public var body: some SwiftUI.View {
+        #if DEBUG
+        let _ = app.libraryWindowBodyEvaluated?()
+        #endif
         Group {
             if let library = app.library, contextLoaded {
                 connected(library)
@@ -54,7 +57,7 @@ public struct PodListWindow: SwiftUI.View {
         } message: { Text(linkError ?? "") }
         .task { await app.start() }
         .modifier(LibrarySceneActivity(app: app))
-        .onChange(of: app.library?.snapshot, initial: true) { _, _ in
+        .onChange(of: app.library?.snapshotIdentity, initial: true) { _, _ in
             if !contextLoaded, let library = app.library { restoreContext(in: library) }
         }
         .onChange(of: app.origin) { _, _ in
@@ -216,8 +219,12 @@ public struct PodListWindow: SwiftUI.View {
         .background(LibraryPlaybackSpaceHost(toggle: .init(controller: app.playback, library: library)))
         .focusedSceneValue(\.podListOpenPlaylist, { window.navigate(to: .playlist(library.state.activePlaylistId)) })
         .focusedSceneValue(\.podListNowPlaying, { openWindow(id: "now-playing") })
-        .onChange(of: app.library?.snapshot) { _, _ in
+        .onChange(of: app.library?.snapshotIdentity) { _, _ in
             if let library = app.library { reconcileSelection(library) }
+        }
+        .onChange(of: list.idSet) { _, _ in
+            // An In Progress View can gain or lose a row without a structural edit.
+            reconcileSelection(library)
         }
         .onChange(of: app.libraryEditing?.showGettingStarted == true, initial: true) { _, offer in
             if offer { openWindow(id: "getting-started") }

@@ -233,7 +233,7 @@ private struct InspectorEpisodeDetail: SwiftUI.View {
                                      presentation: playlistPresentation, startedPlayback: startedPlayback)
                 }
                 DownloadStatusText(id: row.id, app: app)
-                if let position = row.position { LabeledContent("Position", value: Presentation.time(position)) }
+                if row.position != nil { LabeledContent("Position", value: row.positionText) }
             }.macContentFont(.subheadline).labeledContentStyle(InspectorLabeledContentStyle()).disabled(app.editing?.busy == true)
             Divider()
             Text("In Your Playlists").macContentFont(.headline)

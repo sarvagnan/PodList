@@ -38,6 +38,9 @@ struct PlaylistContentView: SwiftUI.View {
         .focusedSceneValue(\.podListPlaylist, isTrashed ? nil : PlaylistCommandContext(
             playlist: playlist, entries: library.playlistEntries(playlist.id), presentation: presentation, window: window))
         .focusedSceneValue(\.podListRewind, rewindAction(activity))
+        .onChange(of: activity?.ids) { _, ids in
+            if !isTrashed, let ids { window.reconcileTimeline(ids: ids) }
+        }
         .sheet(item: $rewindTarget) { event in
             RewindSheet(playlistID: playlist.id, target: event.moment, library: library, editing: editing) {
                 rewindTarget = nil; window.showPlaylistTab(.entries)
@@ -85,7 +88,7 @@ struct PlaylistContentView: SwiftUI.View {
                         ForEach(displayedRows) { item in
                             if let row = item.entry {
                                 MacReadingRow(isSelected: window.selection.contains(row.id)) { entryTitle(row) } metadata: {
-                                    "Position \(Presentation.time(row.position ?? 0)) · Length \(row.durationText) · \(row.stateText)"
+                                    "Position \(row.positionText) · Length \(row.durationText) · \(row.stateText)"
                                 }
                                 .episodeDragSource(row.id).tag(item.id)
                             } else if let slot = item.placeholder {
@@ -108,8 +111,7 @@ struct PlaylistContentView: SwiftUI.View {
                             }.width(layout.playlistTitle)
                             if layout.showsDateOrPosition {
                                 TableColumn("Position") { item in
-                                    Text(item.entry.map { Presentation.time($0.position ?? 0) } ?? "—")
-                                        .monospacedDigit().episodeDragSource(item.entry?.id)
+                                    EntryPositionCell(row: item.entry).episodeDragSource(item.entry?.id)
                                 }.width(EpisodeTableLayout.position)
                             }
                             if layout.showsLength {
@@ -372,6 +374,11 @@ struct PlaylistContentView: SwiftUI.View {
         }
     }
     private func date(_ at: Int64) -> String { Presentation.timelineDate(at) }
+}
+
+private struct EntryPositionCell: SwiftUI.View {
+    let row: EpisodeRow?
+    var body: some SwiftUI.View { Text(row?.positionText ?? "—").monospacedDigit() }
 }
 
 /// One intrinsically sized control, independent of the current section.

@@ -43,9 +43,16 @@ public struct EpisodeRow: Identifiable, Sendable {
     public let artworkURL: URL?
     public let published: Int64
     public let length: Double
-    public let stateText: String
-    let playbackMark: EpisodePlaybackMark?
-    public let position: Double?
+    let badge: EpisodeBadge
+    public var stateText: String { badge.text }
+    var playbackMark: EpisodePlaybackMark? { badge.mark }
+    let positionSource: LibraryValue<EpisodePositionDisplay>?
+    let initialPosition: Double?
+    public var position: Double? {
+        if let positionSource { return positionSource.value.seconds }
+        return initialPosition
+    }
+    var positionText: String { positionSource?.value.text ?? Presentation.time(initialPosition ?? 0) }
     public let isCursor: Bool
     public let ordinal: Int?
     public var durationText: String { episode?.duration.map(Presentation.time) ?? "—" }
@@ -264,23 +271,156 @@ public enum Presentation {
     }
 }
 
-/// Immutable projections can be shared between windows; browsing state stays in each window.
-public struct LibraryModel: Sendable {
-    private final class SnapshotCache: Sendable {
+/// Mutations are on the main actor. Immutable references and locked reads also
+/// allow projection consumers to share values without main-actor isolation.
+final class LibraryValue<Value: Equatable & Sendable>: Observable, Sendable {
+    private let storage: Mutex<Value>
+    private let observation = ObservationRegistrar()
+
+    init(_ value: Value) { storage = Mutex(value) }
+
+    var value: Value {
+        observation.access(self, keyPath: \.value)
+        return unobserved
+    }
+    var unobserved: Value { storage.withLock { $0 } }
+
+    @MainActor func set(_ value: Value) {
+        guard value != unobserved else { return }
+        observation.withMutation(of: self, keyPath: \.value) {
+            storage.withLock { $0 = value }
+        }
+    }
+}
+
+struct EpisodePositionDisplay: Equatable, Sendable {
+    let seconds: Double?
+    let text: String
+
+    init(_ seconds: Double?) {
+        self.seconds = seconds
+        text = seconds.map(Presentation.time) ?? "—"
+    }
+}
+
+final class EpisodePosition: Sendable {
+    let memberships: LibraryValue<[String: Double]>
+    let maximum: LibraryValue<EpisodePositionDisplay>
+    let inProgress: LibraryValue<Set<String>>
+    private let entries: Mutex<[String: LibraryValue<EpisodePositionDisplay>]>
+
+    init(_ positions: [String: Double]) {
+        memberships = LibraryValue(positions)
+        maximum = LibraryValue(EpisodePositionDisplay(positions.values.max()))
+        inProgress = LibraryValue(Self.progress(positions))
+        entries = Mutex(positions.mapValues { LibraryValue(EpisodePositionDisplay($0)) })
+    }
+
+    func display(in playlistID: String?) -> LibraryValue<EpisodePositionDisplay>? {
+        guard let playlistID else { return maximum }
+        return entries.withLock { $0[playlistID] }
+    }
+
+    @MainActor func set(_ positions: [String: Double]) {
+        let previous = memberships.unobserved
+        guard previous != positions else { return }
+        memberships.set(positions)
+        let max = positions.values.max()
+        if max != maximum.unobserved.seconds { maximum.set(EpisodePositionDisplay(max)) }
+        inProgress.set(Self.progress(positions))
+        for (id, seconds) in previous where positions[id] != seconds {
+            let cell = entries.withLock { $0[id] }
+            cell?.set(EpisodePositionDisplay(positions[id]))
+        }
+        entries.withLock { entries in
+            for id in previous.keys where positions[id] == nil { entries.removeValue(forKey: id) }
+            for (id, seconds) in positions where previous[id] == nil { entries[id] = LibraryValue(EpisodePositionDisplay(seconds)) }
+        }
+    }
+
+    private static func progress(_ positions: [String: Double]) -> Set<String> {
+        Set(positions.compactMap { $0.value > 0 ? $0.key : nil })
+    }
+}
+
+struct EpisodeBadge: Sendable {
+    var played = false
+    var starred = false
+    var position: EpisodePosition?
+    var playlistID: String?
+    var fixedProgress = false
+
+    var mark: EpisodePlaybackMark? {
+        if played { return .played }
+        guard let position else { return fixedProgress ? .inProgress : nil }
+        let progress = position.inProgress.value
+        let playing = playlistID.map(progress.contains) ?? !progress.isEmpty
+        return playing ? .inProgress : nil
+    }
+
+    var text: String {
+        switch (mark, starred) {
+        case (.played, true): "Played · Starred"
+        case (.inProgress, true): "In progress · Starred"
+        case (nil, true): "Unplayed · Starred"
+        case (let mark, false): mark?.rawValue ?? "Unplayed"
+        }
+    }
+}
+
+final class LibraryProjectionIdentity: Equatable, Sendable {
+    static func == (lhs: LibraryProjectionIdentity, rhs: LibraryProjectionIdentity) -> Bool { lhs === rhs }
+}
+
+/// Catalogue and projections are shared between windows; browsing stays window-local.
+public final class LibraryModel: Sendable {
+    private final class SnapshotCache: Sendable, Equatable {
+        static func == (lhs: SnapshotCache, rhs: SnapshotCache) -> Bool { lhs === rhs }
+        let identity = LibraryProjectionIdentity()
+        let now: Int64
+        let nextViewExpiry: Double?
+        let inProgressViewIDs: Set<String>
+        let subscriptionsByID: [String: Subscription]
+        let subscriptionsByFeed: [String: Subscription]
+        let subscribedFeeds: Set<String>
+        let viewsByID: [String: PodListDomain.View]
+        let playlistIndices: [String: Int]
+        let downloadRulesBySubscriptionID: [String: DownloadRule]
+        let subscriptions: [Subscription]
+        let trash: [TrashedPlaylist]
         let sidebar = Mutex<[SidebarSection]?>(nil)
         let views = Mutex<[String: [Episode]]>([:])
         let draftCount = Mutex<(filter: ViewFilter, limit: Int64?, count: Int)?>(nil)
         let libraryEpisodes = Mutex<[Episode]?>(nil)
-        let positions = Mutex<[String: Double]?>(nil)
         let unfilteredRows = Mutex<[Destination: [EpisodeRow]]>([:])
-        let searchFields = Mutex<[String: [String]]>([:])
         let subscriptionLists = Mutex<(locale: Locale, all: SubscriptionListProjection, filtered: (String, SubscriptionListProjection)?)?>(nil)
         let history = Mutex<[PlaylistActivityKey: PlaylistHistoryProjection]>([:])
         let timeline = Mutex<[PlaylistActivityKey: PlaylistTimelineProjection]>([:])
         let rewind = Mutex<(playlistID: String, target: Int64, preview: RewindPreview?)?>(nil)
         let entries = Mutex<[String: PlaylistEntryLookup]>([:])
         let statistics = Mutex<ListeningStatsProjection?>(nil)
-        let chapters = Mutex<[String: [ChapterRow]]>([:])
+
+        init(_ snapshot: LibrarySnapshot, deviceID: String, now: Int64) {
+            self.now = now
+            subscriptionsByID = Dictionary(uniqueKeysWithValues: snapshot.subscriptions.map { ($0.id, $0) })
+            subscriptionsByFeed = Dictionary(snapshot.subscriptions.map { ($0.feedUrl, $0) }, uniquingKeysWith: { first, _ in first })
+            viewsByID = Dictionary(snapshot.state.views.map { ($0.id, $0) }, uniquingKeysWith: { first, _ in first })
+            inProgressViewIDs = Set(snapshot.state.views.lazy.filter { $0.filter.played == .inProgress }.map(\.id))
+            playlistIndices = Dictionary(snapshot.state.playlists.enumerated().map { ($0.element.id, $0.offset) }, uniquingKeysWith: { first, _ in first })
+            downloadRulesBySubscriptionID = Dictionary(snapshot.state.downloadRules.lazy.filter { $0.deviceId == deviceID }
+                .map { ($0.subscriptionId, $0) }, uniquingKeysWith: { first, _ in first })
+            subscriptions = snapshot.subscriptions.filter { $0.unsubscribedAt == nil }
+            subscribedFeeds = Set(subscriptions.map(\.feedUrl))
+            trash = PlaylistRules.availableTrash(snapshot.state, at: now)
+            let days = Set(snapshot.state.views.compactMap { view -> Int64? in
+                if case let .lastDays(days) = view.filter.published { return days }
+                return nil
+            })
+            nextViewExpiry = days.compactMap { days in
+                snapshot.episodes.lazy.map { Double($0.published) + Double(days) * 86_400_000 }
+                    .filter { $0 >= Double(now) }.min()
+            }.min()
+        }
     }
 
     private struct PlaylistActivityKey: Hashable {
@@ -288,50 +428,173 @@ public struct LibraryModel: Sendable {
         let isTrashed: Bool
     }
 
-    public let snapshot: LibrarySnapshot
     public let deviceID: String
-    public let now: Int64
     private let episodesByID: [String: Episode]
-    private let subscriptionsByID: [String: Subscription]
-    private let subscriptionsByFeed: [String: Subscription]
-    private let subscribedFeeds: Set<String>
-    private let viewsByID: [String: PodListDomain.View]
-    private let playlistsByID: [String: Playlist]
-    private let downloadRulesBySubscriptionID: [String: DownloadRule]
-    public let subscriptions: [Subscription]
-    public let trash: [TrashedPlaylist]
-    private let cache = SnapshotCache()
+    private let current: Mutex<LibrarySnapshot>
+    private let projection: LibraryValue<SnapshotCache>
+    private var cache: SnapshotCache { projection.value }
+    private let positions: Mutex<[String: EpisodePosition]>
+    private let timelineVersions = Mutex<[String: LibraryValue<Int>]>([:])
+    private let statsVersion = LibraryValue(0)
+    private let progressVersion = LibraryValue(0)
+    private let searchFields = Mutex<[String: [String]]>([:])
+    private let chapters = Mutex<[String: [ChapterRow]]>([:])
 
     public init(snapshot: LibrarySnapshot, deviceID: String, now: Int64 = Int64(Date().timeIntervalSince1970 * 1000)) {
-        self.snapshot = snapshot; self.deviceID = deviceID; self.now = now
+        self.deviceID = deviceID
         episodesByID = Dictionary(uniqueKeysWithValues: snapshot.episodes.map { ($0.id, $0) })
-        subscriptionsByID = Dictionary(uniqueKeysWithValues: snapshot.subscriptions.map { ($0.id, $0) })
-        subscriptionsByFeed = Dictionary(snapshot.subscriptions.map { ($0.feedUrl, $0) }, uniquingKeysWith: { first, _ in first })
-        viewsByID = Dictionary(snapshot.state.views.map { ($0.id, $0) }, uniquingKeysWith: { first, _ in first })
-        playlistsByID = Dictionary(snapshot.state.playlists.map { ($0.id, $0) }, uniquingKeysWith: { first, _ in first })
-        downloadRulesBySubscriptionID = Dictionary(snapshot.state.downloadRules.lazy.filter { $0.deviceId == deviceID }
-            .map { ($0.subscriptionId, $0) }, uniquingKeysWith: { first, _ in first })
-        subscriptions = snapshot.subscriptions.filter { $0.unsubscribedAt == nil }
-        subscribedFeeds = Set(subscriptions.map(\.feedUrl))
-        trash = PlaylistRules.availableTrash(snapshot.state, at: now)
+        current = Mutex(snapshot)
+        projection = LibraryValue(SnapshotCache(snapshot, deviceID: deviceID, now: now))
+        positions = Mutex(Self.entryPositions(snapshot.state).mapValues(EpisodePosition.init))
     }
-    var snapshotIdentity: ObjectIdentifier { ObjectIdentifier(cache) }
+
+    var snapshotIdentity: LibraryProjectionIdentity { cache.identity }
+    public var now: Int64 { cache.now }
+    public var subscriptions: [Subscription] { cache.subscriptions }
+    public var trash: [TrashedPlaylist] { cache.trash }
+    /// Aggregate reads observe changes to the Library's structure. Position,
+    /// Timeline and Stats readers observe their projections separately.
+    public var snapshot: LibrarySnapshot {
+        _ = cache
+        return current.withLock { $0 }
+    }
     public var state: State { snapshot.state }
-    func subscription(_ id: String) -> Subscription? { subscriptionsByID[id] }
-    func subscriptionForFeed(_ feedURL: String) -> Subscription? { subscriptionsByFeed[feedURL] }
-    func isSubscribed(to feedURL: String) -> Bool { subscribedFeeds.contains(feedURL) }
+
+    /// Apply a local State read to the existing catalogue. Return whether any
+    /// browsing, menu or download inputs need to be reconsidered.
+    @MainActor @discardableResult
+    func applyLocalState(_ snapshot: LibrarySnapshot, at now: Int64 = Int64(Date().timeIntervalSince1970 * 1000)) -> Bool {
+        let before = current.withLock { $0 }
+        let previous = projection.unobserved
+        let viewExpired = previous.nextViewExpiry.map { Double(now) > $0 } ?? false
+        if !viewExpired, before.state == snapshot.state, before.subscriptions == snapshot.subscriptions { return false }
+
+        let playback = before.subscriptions == snapshot.subscriptions && !viewExpired
+            ? PositionChanges(from: before.state, to: snapshot.state) : nil
+        current.withLock { $0 = snapshot }
+        if let playback {
+            var changedViewMembership = false
+            for (episodeID, writes) in playback.positions {
+                guard let position = positions.withLock({ $0[episodeID] }) else { continue }
+                let wasInProgress = !position.inProgress.unobserved.isEmpty
+                position.set(position.memberships.unobserved.merging(writes) { _, next in next })
+                if snapshot.state.episodeStates[episodeID]?.played == nil,
+                   wasInProgress != !position.inProgress.unobserved.isEmpty {
+                    changedViewMembership = true
+                }
+            }
+            if changedViewMembership { invalidateProgressViews(cache: previous) }
+            for playlistID in playback.timelines {
+                _ = previous.timeline.withLock { $0.removeValue(forKey: PlaylistActivityKey(id: playlistID, isTrashed: false)) }
+                previous.rewind.withLock { if $0?.playlistID == playlistID { $0 = nil } }
+                let version = timelineVersion(playlistID)
+                version.set(version.unobserved &+ 1)
+            }
+            if before.state.listeningLog != snapshot.state.listeningLog {
+                previous.statistics.withLock { $0 = nil }
+                statsVersion.set(statsVersion.unobserved &+ 1)
+            }
+            return false
+        }
+
+        let updated = Self.entryPositions(snapshot.state)
+        let oldPositions = positions.withLock { $0 }
+        for (episodeID, position) in oldPositions {
+            position.set(updated[episodeID] ?? [:])
+        }
+        positions.withLock { positions in
+            positions = [:]
+            for (episodeID, values) in updated { positions[episodeID] = oldPositions[episodeID] ?? EpisodePosition(values) }
+        }
+        projection.set(SnapshotCache(snapshot, deviceID: deviceID, now: now))
+        return true
+    }
+
+    private struct PositionChanges {
+        var positions: [String: [String: Double]] = [:]
+        var timelines: [String] = []
+
+        init?(from before: State, to after: State) {
+            var comparable = after
+            comparable.playlists = before.playlists
+            comparable.listeningLog = before.listeningLog
+            guard before == comparable, before.playlists.count == after.playlists.count else { return nil }
+
+            for (old, new) in zip(before.playlists, after.playlists) where old != new {
+                var comparable = new
+                comparable.entries = old.entries
+                comparable.timeline = old.timeline
+                guard old == comparable, old.entries.count == new.entries.count else { return nil }
+                for (was, entry) in zip(old.entries, new.entries) where was != entry {
+                    guard was.episodeId == entry.episodeId else { return nil }
+                    if was.position != entry.position {
+                        positions[entry.episodeId, default: [:]][new.id] = entry.position
+                    }
+                }
+                if old.timeline != new.timeline { timelines.append(new.id) }
+            }
+        }
+    }
+
+    private static func entryPositions(_ state: State) -> [String: [String: Double]] {
+        var positions: [String: [String: Double]] = [:]
+        for playlist in state.playlists {
+            for entry in playlist.entries {
+                positions[entry.episodeId, default: [:]][playlist.id] = entry.position
+            }
+        }
+        return positions
+    }
+
+    private func timelineVersion(_ id: String) -> LibraryValue<Int> {
+        timelineVersions.withLock { versions in
+            if let version = versions[id] { return version }
+            let version = LibraryValue(0)
+            versions[id] = version
+            return version
+        }
+    }
+
+    @MainActor private func invalidateProgressViews(cache: SnapshotCache) {
+        if !cache.inProgressViewIDs.isEmpty {
+            cache.views.withLock { cached in
+                for id in cache.inProgressViewIDs { cached.removeValue(forKey: id) }
+            }
+            cache.unfilteredRows.withLock { cached in
+                for id in cache.inProgressViewIDs { cached.removeValue(forKey: .view(id)) }
+            }
+            cache.sidebar.withLock { $0 = nil }
+        }
+        cache.draftCount.withLock { if $0?.filter.played == .inProgress { $0 = nil } }
+        progressVersion.set(progressVersion.unobserved &+ 1)
+    }
+
+    func progressRevision(for destination: Destination? = nil, sortedByState: Bool) -> Int? {
+        if sortedByState { return progressVersion.value }
+        if case let .view(id) = destination, cache.inProgressViewIDs.contains(id) { return progressVersion.value }
+        return nil
+    }
+    func subscription(_ id: String) -> Subscription? { cache.subscriptionsByID[id] }
+    func subscriptionForFeed(_ feedURL: String) -> Subscription? { cache.subscriptionsByFeed[feedURL] }
+    func isSubscribed(to feedURL: String) -> Bool { cache.subscribedFeeds.contains(feedURL) }
     func episode(_ id: String) -> Episode? { episodesByID[id] }
     func chapterRows(for episodeID: String) -> [ChapterRow] {
         guard let episode = episode(episodeID), !episode.chapters.isEmpty else { return [] }
-        return cache.chapters.withLock { cached in
+        return chapters.withLock { cached in
             if let rows = cached[episodeID] { return rows }
             let rows = ChapterRow.rows(episode.chapters)
             cached[episodeID] = rows
             return rows
         }
     }
-    func savedView(_ id: String) -> PodListDomain.View? { viewsByID[id] }
-    func playlist(_ id: String) -> Playlist? { playlistsByID[id] }
+    func savedView(_ id: String) -> PodListDomain.View? { cache.viewsByID[id] }
+    func playlist(_ id: String) -> Playlist? {
+        let playlists = state.playlists
+        if let index = cache.playlistIndices[id], playlists.indices.contains(index), playlists[index].id == id {
+            return playlists[index]
+        }
+        return playlists.first { $0.id == id }
+    }
     func playlistEntries(_ id: String) -> PlaylistEntryLookup? {
         guard let playlist = playlist(id) else { return nil }
         return cache.entries.withLock { cached in
@@ -341,7 +604,7 @@ public struct LibraryModel: Sendable {
             return entries
         }
     }
-    func downloadRule(_ subscriptionID: String) -> DownloadRule? { downloadRulesBySubscriptionID[subscriptionID] }
+    func downloadRule(_ subscriptionID: String) -> DownloadRule? { cache.downloadRulesBySubscriptionID[subscriptionID] }
     func trash(search: String) -> [TrashedPlaylist] {
         search.isEmpty ? trash : trash.filter { $0.playlist.name.localizedStandardContains(search) }
     }
@@ -357,6 +620,7 @@ public struct LibraryModel: Sendable {
     }
     func playlistTimeline(_ id: String, isTrashed: Bool, at time: Int64 = Int64(Date().timeIntervalSince1970 * 1000)) -> PlaylistTimelineProjection {
         let key = PlaylistActivityKey(id: id, isTrashed: isTrashed)
+        if !isTrashed { _ = timelineVersion(id).value }
         return cache.timeline.withLock { cached in
             if let timeline = cached[key], timeline.isCurrent(at: time) { return timeline }
             let playlist = isTrashed ? trash.first { $0.playlist.id == id }?.playlist : playlist(id)
@@ -366,7 +630,8 @@ public struct LibraryModel: Sendable {
         }
     }
     func rewindPreview(playlistID: String, target: Int64) -> RewindPreview? {
-        cache.rewind.withLock { cached in
+        _ = timelineVersion(playlistID).value
+        return cache.rewind.withLock { cached in
             if let cached, cached.playlistID == playlistID, cached.target == target { return cached.preview }
             // The simulation's timestamp is stored in the simulated Entries only.
             let preview = TimelinePresentation.preview(state, playlistID: playlistID, to: target, at: now)
@@ -375,7 +640,8 @@ public struct LibraryModel: Sendable {
         }
     }
     func listeningStats(at date: Date = .now, timeZone: TimeZone = .current) -> ListeningStatsProjection {
-        cache.statistics.withLock { cached in
+        _ = statsVersion.value
+        return cache.statistics.withLock { cached in
             if let cached, cached.isCurrent(at: date, timeZone: timeZone) { return cached }
             let played = state.episodeStates.values.compactMap { fact in
                 episodesByID[fact.episodeId] == nil ? nil : fact.played
@@ -386,7 +652,8 @@ public struct LibraryModel: Sendable {
         }
     }
     public var sidebar: [SidebarSection] {
-        cache.sidebar.withLock { cached in
+        if !cache.inProgressViewIDs.isEmpty { _ = progressVersion.value }
+        return cache.sidebar.withLock { cached in
             if let cached { return cached }
             let sections = [SidebarSection(name: "Views", items: [
                 SidebarItem(destination: .views, name: "All Views", count: state.views.count)
@@ -403,9 +670,9 @@ public struct LibraryModel: Sendable {
     }
     public func title(_ destination: Destination?) -> String {
         switch destination {
-        case let .view(id): viewsByID[id]?.name ?? "View unavailable"
+        case let .view(id): savedView(id)?.name ?? "View unavailable"
         case let .playlist(id): playlist(id)?.name ?? "Playlist unavailable"
-        case let .subscription(id): subscriptionsByID[id]?.title ?? "Subscription unavailable"
+        case let .subscription(id): subscription(id)?.title ?? "Subscription unavailable"
         case .views: "Views"
         case .subscriptions: "Subscriptions"
         case .search: "Search"
@@ -419,8 +686,9 @@ public struct LibraryModel: Sendable {
     }
 
     public func viewEpisodes(_ view: PodListDomain.View) -> [Episode] {
+        if view.filter.played == .inProgress { _ = progressVersion.value }
         // An editor draft can share the saved View's ID while its rules change.
-        guard viewsByID[view.id] == view else { return evaluate(view) }
+        guard savedView(view.id) == view else { return evaluate(view) }
         return cache.views.withLock { cached in
             if let episodes = cached[view.id] { return episodes }
             let episodes = evaluate(view)
@@ -429,7 +697,8 @@ public struct LibraryModel: Sendable {
         }
     }
     func viewDraftCount(_ draft: PodListDomain.View) -> Int {
-        cache.draftCount.withLock { cached in
+        if draft.filter.played == .inProgress { _ = progressVersion.value }
+        return cache.draftCount.withLock { cached in
             if let cached, cached.filter == draft.filter, cached.limit == draft.limit { return cached.count }
             let count = ViewRules.count(draft, subscriptions: snapshot.subscriptions, episodes: snapshot.episodes, state: state, now: now)
             cached = (draft.filter, draft.limit, count)
@@ -449,6 +718,7 @@ public struct LibraryModel: Sendable {
     }
     public func rows(for destination: Destination?, search: String = "") -> [EpisodeRow] {
         guard let destination else { return [] }
+        _ = progressRevision(for: destination, sortedByState: false)
         let rows = cache.unfilteredRows.withLock { cached in
             if let rows = cached[destination] { return rows }
             guard let rows = makeRows(for: destination) else { return [] }
@@ -460,14 +730,14 @@ public struct LibraryModel: Sendable {
 
     /// The Settings sheet can preview a Playlist from Trash using the same Entry projection.
     func rows(forTrashedPlaylist playlist: Playlist, search: String) -> [EpisodeRow] {
-        matchingSearch(makePlaylistRows(playlist), search: search)
+        matchingSearch(makePlaylistRows(playlist, isTrashed: true), search: search)
     }
 
     private func matchingSearch(_ rows: [EpisodeRow], search: String) -> [EpisodeRow] {
         guard !search.isEmpty, !rows.isEmpty else { return rows }
         let words = Mentions.words(search)
         guard !words.isEmpty else { return rows }
-        return cache.searchFields.withLock { cached in
+        return searchFields.withLock { cached in
             rows.filter { row in
                 let fields: [String]
                 if let folded = cached[row.id] {
@@ -483,20 +753,21 @@ public struct LibraryModel: Sendable {
     private func makeRows(for destination: Destination) -> [EpisodeRow]? {
         switch destination {
         case let .view(id):
-            return viewsByID[id].map { viewEpisodes($0).map { row($0.id) } }
+            return savedView(id).map { viewEpisodes($0).map { row($0.id) } }
         case let .playlist(id):
-            return playlist(id).map(makePlaylistRows)
+            return playlist(id).map { makePlaylistRows($0, isTrashed: false) }
         case let .subscription(id):
-            guard subscriptionsByID[id] != nil else { return nil }
+            guard subscription(id) != nil else { return nil }
             return libraryEpisodes.filter { $0.subscriptionId == id }.map { row($0.id) }
         case .search: return libraryEpisodes.map { row($0.id) }
         default: return nil
         }
     }
 
-    private func makePlaylistRows(_ playlist: Playlist) -> [EpisodeRow] {
+    private func makePlaylistRows(_ playlist: Playlist, isTrashed: Bool) -> [EpisodeRow] {
         playlist.entries.enumerated().map {
-            row($0.element.episodeId, entry: $0.element, cursor: playlist.cursor, ordinal: $0.offset + 1)
+            row($0.element.episodeId, entry: $0.element, cursor: playlist.cursor, ordinal: $0.offset + 1,
+                livePlaylistID: isTrashed ? nil : playlist.id)
         }
     }
 
@@ -544,40 +815,31 @@ public struct LibraryModel: Sendable {
         }
     }
     public func row(_ id: String, entry: Entry? = nil, cursor: String? = nil, ordinal: Int? = nil) -> EpisodeRow {
+        row(id, entry: entry, cursor: cursor, ordinal: ordinal, livePlaylistID: nil)
+    }
+
+    private func row(_ id: String, entry: Entry?, cursor: String?, ordinal: Int?, livePlaylistID: String?) -> EpisodeRow {
         let episode = episodesByID[id]
-        let subscription = episode.flatMap { subscriptionsByID[$0.subscriptionId] }
-        let position = entry?.position ?? positionsByEpisodeID[id]
-        let playback = playbackState(id, position: position)
+        let subscription = episode.flatMap { subscription($0.subscriptionId) }
+        let source = entry == nil || livePlaylistID != nil ? positions.withLock { $0[id] } : nil
+        let position = entry?.position
         return EpisodeRow(id: id, episode: episode, title: episode?.title ?? "Episode details pending sync", podcast: subscription?.title ?? "Podcast details pending sync",
             artworkURL: (episode?.artwork ?? subscription?.artwork).flatMap { URL(string: $0.url) },
             published: episode?.published ?? 0, length: episode?.duration ?? .infinity,
-            stateText: playback.text, playbackMark: playback.mark, position: position, isCursor: cursor == id, ordinal: ordinal)
+            badge: episodeBadge(id, source: source, playlistID: livePlaylistID, fixedProgress: (position ?? 0) > 0),
+            positionSource: source?.display(in: livePlaylistID),
+            initialPosition: position, isCursor: cursor == id, ordinal: ordinal)
     }
-    func playbackState(_ id: String) -> (text: String, mark: EpisodePlaybackMark?) {
-        playbackState(id, position: positionsByEpisodeID[id])
+    func episodeBadge(_ id: String) -> EpisodeBadge {
+        episodeBadge(id, source: positions.withLock { $0[id] }, playlistID: nil, fixedProgress: false)
     }
-    private func playbackState(_ id: String, position: Double?) -> (text: String, mark: EpisodePlaybackMark?) {
+    private func episodeBadge(_ id: String, source: EpisodePosition?, playlistID: String?, fixedProgress: Bool) -> EpisodeBadge {
         let fact = state.episodeStates[id]
-        let mark: EpisodePlaybackMark? = fact?.played != nil ? .played : (position ?? 0) > 0 ? .inProgress : nil
-        let text = mark?.rawValue ?? "Unplayed"
-        return (fact?.starred == true ? text + " · Starred" : text, mark)
+        return EpisodeBadge(played: fact?.played != nil, starred: fact?.starred == true,
+                            position: source, playlistID: playlistID, fixedProgress: fixedProgress)
     }
     func episodeTitle(_ id: String) -> String {
         episodesByID[id]?.title ?? "Episode details pending sync"
-    }
-    private var positionsByEpisodeID: [String: Double] {
-        cache.positions.withLock { cached in
-            if let cached { return cached }
-            var positions: [String: Double] = [:]
-            for playlist in state.playlists {
-                for entry in playlist.entries {
-                    if let previous = positions[entry.episodeId], !(previous < entry.position) { continue }
-                    positions[entry.episodeId] = entry.position
-                }
-            }
-            cached = positions
-            return positions
-        }
     }
     public func episodeShareURL(_ id: String) -> URL? {
         ShareLinks.episode(page: snapshot.episodeLinks[id], enclosure: episodesByID[id]?.audioUrl)
@@ -587,20 +849,21 @@ public struct LibraryModel: Sendable {
               let cursor = lookup.playlist.cursor, let index = lookup.index(of: cursor) else { return nil }
         let playlist = lookup.playlist
         let entry = playlist.entries[index]
-        let row = row(entry.episodeId, entry: entry, cursor: playlist.cursor)
-        let subscription = row.episode.flatMap { subscriptionsByID[$0.subscriptionId] }
+        let row = row(entry.episodeId, entry: entry, cursor: playlist.cursor, ordinal: nil, livePlaylistID: playlist.id)
+        let subscription = row.episode.flatMap { subscription($0.subscriptionId) }
         let speed = subscription?.playbackSettings.speed ?? state.playbackSettings.speed
         return PlayerPresentation(row: row, artworkURL: subscription?.artwork.flatMap { URL(string: $0.url) },
             playlistID: playlist.id, playlistName: playlist.name, entriesAfter: playlist.entries.count - index - 1, speed: speed)
     }
     public func memberships(_ id: String) -> [(id: String, name: String, position: Double)] {
-        if playlistsByID.count != state.playlists.count {
+        let positions = positions.withLock { $0[id] }?.memberships.value ?? [:]
+        if cache.playlistIndices.count != state.playlists.count {
             return state.playlists.compactMap { playlist in
                 playlist.entries.first { $0.episodeId == id }.map { (playlist.id, playlist.name, $0.position) }
             }
         }
         return state.playlists.compactMap { playlist in
-            playlistEntries(playlist.id)?.index(of: id).map { (playlist.id, playlist.name, playlist.entries[$0].position) }
+            positions[playlist.id].map { (playlist.id, playlist.name, $0) }
         }
     }
 }
@@ -627,8 +890,9 @@ public final class WindowModel {
         let trashedPlaylistID: String?
         let search: String
         let sort: [KeyPathComparator<EpisodeRow>]
+        let progress: Int?
     }
-    @ObservationIgnored private var episodeListCache: (library: LibraryModel, key: EpisodeListKey, list: EpisodeListProjection)?
+    @ObservationIgnored private var episodeListCache: (identity: LibraryProjectionIdentity, key: EpisodeListKey, list: EpisodeListProjection)?
 
     public var destination: Destination? = .subscriptions
     public var search = "" {
@@ -651,6 +915,11 @@ public final class WindowModel {
     var subscriptionSelection = Set<String>()
     var timelineSelection: String?
     var scrollAnchor: RowAnchor?
+
+    func reconcileTimeline(ids: [String]) {
+        if let selected = timelineSelection, !ids.contains(selected) { timelineSelection = nil }
+        scrollAnchor = scrollAnchor?.reconciled(with: ids)
+    }
     var collapsedSidebarSections = Set<SidebarSection.ID>()
     var listID: ListID {
         if let podcastFeed { return .podcast(podcastFeed) }
@@ -860,14 +1129,17 @@ public final class WindowModel {
     func episodeList(in library: LibraryModel, trashedPlaylist: Playlist? = nil) -> EpisodeListProjection {
         let sort: [KeyPathComparator<EpisodeRow>]
         if case .playlist = destination { sort = [] } else { sort = sortOrder }
-        let key = EpisodeListKey(destination: destination, trashedPlaylistID: trashedPlaylist?.id, search: search, sort: sort)
-        if let cached = episodeListCache, cached.library.snapshotIdentity == library.snapshotIdentity, cached.key == key {
+        let progress = library.progressRevision(for: destination, sortedByState: sort.contains { $0.keyPath == \EpisodeRow.stateText })
+        let key = EpisodeListKey(destination: destination, trashedPlaylistID: trashedPlaylist?.id, search: search, sort: sort,
+                                 progress: progress)
+        let identity = library.snapshotIdentity
+        if let cached = episodeListCache, cached.identity == identity, cached.key == key {
             return cached.list
         }
         let rows = trashedPlaylist.map { library.rows(forTrashedPlaylist: $0, search: key.search) }
             ?? library.rows(for: key.destination, search: key.search)
         let list = EpisodeListProjection(sort.isEmpty ? rows : rows.sorted(using: sort))
-        episodeListCache = (library, key, list)
+        episodeListCache = (identity, key, list)
         return list
     }
     public func reconcile(in library: LibraryModel) {

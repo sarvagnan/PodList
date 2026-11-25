@@ -1,4 +1,6 @@
 import Foundation
+import Observation
+import Synchronization
 import Testing
 import PodListData
 import PodListDomain
@@ -47,6 +49,90 @@ func pullPeerChanges(_ changes: [Change], into db: LocalDatabase) async throws {
 }
 func fixtureModel() async throws -> LibraryModel {
     LibraryModel(snapshot: try await fixtureDatabase().readLibrary(), deviceID: "this", now: 1_000)
+}
+
+@MainActor @Test func positionUpdatesKeepProjectionsAndRefreshOnlyTheirReaders() throws {
+    var initial = fixtureState()
+    initial.trash = nil
+    initial.episodeStates["b"] = nil
+    initial.views.append(.init(id: "progress", name: "In Progress", filter: .init(played: .inProgress), sort: .publishedDesc, limit: nil))
+    let catalogue = [episode(), episode("b", title: "Beta", published: 200)]
+    func snapshot(_ state: State) -> LibrarySnapshot {
+        LibrarySnapshot(state: state, subscriptions: [subscription()], episodes: catalogue)
+    }
+    let library = LibraryModel(snapshot: snapshot(initial), deviceID: "this", now: 1_000)
+    let playlistWindow = WindowModel(), progressWindow = WindowModel()
+    playlistWindow.navigate(to: .playlist(defaultPlaylistId))
+    progressWindow.navigate(to: .view("progress"))
+    let list = playlistWindow.episodeList(in: library)
+    let progressList = progressWindow.episodeList(in: library)
+    #expect(progressList.ids == ["a"])
+    let identity = library.snapshotIdentity
+    let entries = library.playlistEntries(defaultPlaylistId)
+    let history = library.playlistHistory(defaultPlaylistId, isTrashed: false)
+    let timeline = library.playlistTimeline(defaultPlaylistId, isTrashed: false, at: 1_000)
+    let stats = library.listeningStats(at: Date(timeIntervalSince1970: 16))
+    let groups = library.subscriptionList(search: "")
+    let podcast = PodcastPageModel().page(library: library, feedURL: subscription().feedUrl, publisher: nil)
+    let podcastRows = podcast.rows(search: "", sort: [])
+    let unchanged = try #require(list.rows.first { $0.id == "a" })
+    let reported = try #require(list.rows.first { $0.id == "b" })
+    let quiet = Mutex(false), changed = Mutex(false), timelineChanged = Mutex(false), statsChanged = Mutex(false)
+    withObservationTracking {
+        _ = unchanged.position
+        _ = unchanged.stateText
+        _ = library.snapshotIdentity
+        _ = library.playlistHistory(defaultPlaylistId, isTrashed: false)
+    } onChange: { quiet.withLock { $0 = true } }
+    withObservationTracking {
+        _ = reported.position
+    } onChange: { changed.withLock { $0 = true } }
+    withObservationTracking {
+        _ = library.playlistTimeline(defaultPlaylistId, isTrashed: false, at: 1_000)
+    } onChange: { timelineChanged.withLock { $0 = true } }
+    withObservationTracking {
+        _ = library.listeningStats(at: Date(timeIntervalSince1970: 16))
+    } onChange: { statsChanged.withLock { $0 = true } }
+    let after = StateRules.apply(initial, change: .reportPosition(playlistId: defaultPlaylistId, episodeId: "b",
+        position: 15, listenedAt: 16_000, listening: [.init(day: "1970-01-01", subscriptionId: "s", seconds: 15)]), at: 16_000)
+    #expect(!library.applyLocalState(snapshot(after), at: 16_000))
+    #expect(library.state == after)
+    #expect(library.snapshotIdentity == identity)
+    #expect(playlistWindow.episodeList(in: library) === list)
+    #expect(progressWindow.episodeList(in: library).ids == ["b", "a"])
+    #expect(library.playlistEntries(defaultPlaylistId) === entries)
+    #expect(library.playlistHistory(defaultPlaylistId, isTrashed: false) === history)
+    #expect(library.subscriptionList(search: "") === groups)
+    #expect(podcast.rows(search: "", sort: []) === podcastRows)
+    #expect(podcastRows.episodes.first { $0.id == "b" }?.playbackMark == .inProgress)
+    #expect(library.playlistTimeline(defaultPlaylistId, isTrashed: false, at: 16_000) !== timeline)
+    #expect(library.listeningStats(at: Date(timeIntervalSince1970: 16)) !== stats)
+    #expect(!quiet.withLock { $0 })
+    #expect(changed.withLock { $0 } && timelineChanged.withLock { $0 } && statsChanged.withLock { $0 })
+    #expect(reported.position == 15 && reported.playbackMark == .inProgress)
+    #expect(unchanged.position == 65 && library.memberships("b").first?.position == 15)
+}
+
+@MainActor @Test func localEditsAndHistoryKeepLibraryIdentity() async throws {
+    let db = try await fixtureDatabase()
+    let app = ApplicationModel(store: MemoryConnectionStore(), automaticSync: false, databaseFactory: { _ in db })
+    await app.startStandalone()
+    let library = try #require(app.library)
+    let editor = try #require(app.libraryEditing)
+    let original = library.snapshotIdentity
+    let view = PodListDomain.View(id: "edited", name: "Edited", filter: .init(), sort: .publishedAsc, limit: nil)
+    try await editor.saveView(view)
+    #expect(app.library === library)
+    #expect(library.snapshotIdentity != original && library.savedView(view.id) == view)
+    await editor.undo()
+    #expect(app.library === library && library.savedView(view.id) == nil)
+    await editor.redo()
+    #expect(app.library === library && library.savedView(view.id) == view)
+
+    await app.record(.setSubscriptionOverrides(subscriptionId: "s", playbackSettings: .init(speed: 2), playedThreshold: 10))
+    #expect(app.library === library && library.subscription("s")?.playbackSettings.speed == 2)
+    #expect(library.snapshot == (try await db.readLibrary()))
+    await app.shutdownPlayback()
 }
 
 @MainActor @Test func searchViewCreationDefersNavigationWhenTheDraftOrSearchChanges() async throws {

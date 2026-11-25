@@ -54,12 +54,14 @@ public struct LibraryWindowActions: Equatable {
     let openDestination: Destination?
     public let selectedViewID: String?
     private let canModifyView: Bool
+    private let libraryIdentity: LibraryProjectionIdentity
 
     init(target: LibraryCommandTarget, window: WindowModel, library: LibraryModel, presentation: PlaylistPresentation,
          origin: EditOrigin, openDestination: Destination?, selectedViewID: String?, libraryBusy: Bool?, playlistBusy: Bool?) {
         self.target = target
         self.window = window
         self.library = library
+        libraryIdentity = library.snapshotIdentity
         self.presentation = presentation
         self.origin = origin
         self.openDestination = openDestination
@@ -79,7 +81,7 @@ public struct LibraryWindowActions: Equatable {
 
     nonisolated public static func == (lhs: Self, rhs: Self) -> Bool {
         lhs.target === rhs.target && lhs.window === rhs.window && lhs.presentation === rhs.presentation
-            && lhs.library.snapshotIdentity == rhs.library.snapshotIdentity && lhs.origin == rhs.origin
+            && lhs.libraryIdentity == rhs.libraryIdentity && lhs.origin == rhs.origin
             && lhs.openDestination == rhs.openDestination && lhs.selectedViewID == rhs.selectedViewID
             && lhs.canModifyView == rhs.canModifyView
     }
