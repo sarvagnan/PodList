@@ -250,6 +250,24 @@ func fixtureModel() async throws -> LibraryModel {
     #expect(tomorrow.stats.days.last?.seconds == 0)
 }
 
+@Test func viewDraftCountsFollowFilterLimitAndCatalogueChanges() async throws {
+    let library = try await fixtureModel()
+    var draft = try #require(library.savedView("all"))
+    #expect(library.viewDraftCount(draft) == library.viewEpisodes(draft).count)
+    draft.name = "Edited name"
+    draft.sort = .durationAsc
+    #expect(library.viewDraftCount(draft) == 3)
+    draft.filter.text = "Béta science"
+    #expect(library.viewDraftCount(draft) == 1)
+    draft.limit = 0
+    #expect(library.viewDraftCount(draft) == 0)
+    draft.limit = -1
+    #expect(library.viewDraftCount(draft) == library.viewEpisodes(draft).count)
+    let updated = LibraryModel(snapshot: .init(state: library.state, subscriptions: [subscription()],
+                                               episodes: [episode()]), deviceID: "this")
+    #expect(updated.viewDraftCount(draft) == 0)
+}
+
 @MainActor @Test func viewRowsFilteringSortingAndWindowIsolation() async throws {
     let library = try await fixtureModel()
     let first = WindowModel(), second = WindowModel()

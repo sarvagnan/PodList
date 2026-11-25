@@ -236,6 +236,7 @@ public struct LibraryModel: Sendable {
     private final class SnapshotCache: Sendable {
         let sidebar = Mutex<[SidebarSection]?>(nil)
         let views = Mutex<[String: [Episode]]>([:])
+        let draftCount = Mutex<(filter: ViewFilter, limit: Int64?, count: Int)?>(nil)
         let libraryEpisodes = Mutex<[Episode]?>(nil)
         let positions = Mutex<[String: Double]?>(nil)
         let unfilteredRows = Mutex<[Destination: [EpisodeRow]]>([:])
@@ -376,6 +377,14 @@ public struct LibraryModel: Sendable {
             let episodes = evaluate(view)
             cached[view.id] = episodes
             return episodes
+        }
+    }
+    func viewDraftCount(_ draft: PodListDomain.View) -> Int {
+        cache.draftCount.withLock { cached in
+            if let cached, cached.filter == draft.filter, cached.limit == draft.limit { return cached.count }
+            let count = ViewRules.count(draft, subscriptions: snapshot.subscriptions, episodes: snapshot.episodes, state: state, now: now)
+            cached = (draft.filter, draft.limit, count)
+            return count
         }
     }
     private func evaluate(_ view: PodListDomain.View) -> [Episode] {
