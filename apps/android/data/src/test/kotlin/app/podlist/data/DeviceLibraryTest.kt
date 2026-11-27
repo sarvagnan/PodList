@@ -146,6 +146,8 @@ class DeviceLibraryTest {
         assertFailsWith<PublisherRefreshFailed> { library.refreshSubscription(backedOff.id) }
         network.requests.clear()
         network.statusByUrl[unchanged.feedUrl] = 304
+        db.execute("UPDATE feed_state SET checked_at = checked_at - ? WHERE subscription_id IN (?, ?)",
+            listOf(DeviceLibrary.PollMillis, updated.id, unchanged.id))
         library.refresh()
         assertEquals(setOf(updated.feedUrl, unchanged.feedUrl), network.requests.map { it.first }.toSet())
 
