@@ -50,31 +50,45 @@ export class OpmlImport {
     file: Pick<File, "name" | "size" | "arrayBuffer">,
     known: () => Promise<ReadonlySet<string>>
   ) {
-    if (this.state.phase === "running") return
+    await this.selectFiles([file], known)
+  }
+  async selectFiles(
+    files: ReadonlyArray<Pick<File, "name" | "size" | "arrayBuffer">>,
+    known: () => Promise<ReadonlySet<string>>
+  ) {
+    if (this.state.phase === "running" || !files.length) return
+    const name = files.length === 1 ? (files[0]?.name ?? "") : `${files.length} OPML files`
     const generation = ++this.generation
-    this.update({ name: file.name, podcasts: [], phase: "reading" })
+    this.update({ name, podcasts: [], phase: "reading" })
     try {
-      if (file.size > Opml.sizeLimit) throw new Error(Opml.sizeMessage)
-      const bytes = await file.arrayBuffer()
-      let xml: string
-      try {
-        xml = new TextDecoder("utf-8", { fatal: true }).decode(bytes)
-      } catch {
-        throw new Error("Save the OPML file as UTF-8 and try again.")
+      if (files.some((file) => file.size > Opml.sizeLimit)) throw new Error(Opml.sizeMessage)
+      if (files.reduce((bytes, file) => bytes + file.size, 0) > Opml.sizeLimit)
+        throw new Error("Choose OPML files totalling at most 8 MiB.")
+      const podcasts = new Map<string, ImportPodcast>()
+      for (const file of files) {
+        const bytes = await file.arrayBuffer()
+        let xml: string
+        try {
+          xml = new TextDecoder("utf-8", { fatal: true }).decode(bytes)
+        } catch {
+          throw new Error("Save the OPML file as UTF-8 and try again.")
+        }
+        for (const podcast of readOpml(xml)) {
+          if (!podcasts.has(podcast.feedUrl)) podcasts.set(podcast.feedUrl, podcast)
+        }
       }
-      const podcasts = readOpml(xml)
       const existing = await known()
       if (generation !== this.generation) return
       this.update({
-        name: file.name,
+        name,
         phase: "ready",
-        podcasts: podcasts.map((p) =>
+        podcasts: Array.from(podcasts.values(), (p) =>
           existing.has(p.feedUrl) ? { ...p, result: "already in the Library" } : p
         )
       })
     } catch (error) {
       if (generation === this.generation)
-        this.update({ name: file.name, podcasts: [], phase: "error", error: reason(error) })
+        this.update({ name, podcasts: [], phase: "error", error: reason(error) })
     }
   }
   async run(

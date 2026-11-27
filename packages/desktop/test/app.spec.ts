@@ -27,6 +27,18 @@ test("runs its own copy of the web app, with a local database, and opens offline
     // Exercise MCP in this existing launch; no extra Electron windows.
     expect(existsSync(join(profile, "mcp.sock"))).toBe(false)
     await sidebar.getByRole("link", { name: "Settings", exact: true }).click()
+    const appearance = page.getByRole("combobox", { name: "Appearance" })
+    await expect(appearance).toHaveValue("system")
+    await appearance.selectOption("dark")
+    await expect
+      .poll(() => page.evaluate(() => matchMedia("(prefers-color-scheme: dark)").matches))
+      .toBe(true)
+    await appearance.selectOption("light")
+    await expect
+      .poll(() => page.evaluate(() => matchMedia("(prefers-color-scheme: dark)").matches))
+      .toBe(false)
+    await appearance.selectOption("system")
+    await page.getByRole("tab", { name: "Automation" }).click()
     const toggle = page.getByRole("checkbox", { name: "Enable MCP server" })
     await expect(toggle).not.toBeChecked()
     await expect(
@@ -222,6 +234,12 @@ test("the File menu makes a Playlist or a View and adds podcasts", async ({
         file?.submenu?.items.find((item) => item.label === label)?.click()
       }, label)
 
+    const shortcuts = await app.evaluate(({ Menu }) => {
+      const file = Menu.getApplicationMenu()?.items.find(({ label }) => label === "File")
+      return file?.submenu?.items.slice(0, 2).map(({ accelerator }) => accelerator)
+    })
+    expect(shortcuts).toEqual(["Shift+CmdOrCtrl+N", "CmdOrCtrl+N"])
+
     await choose("New Playlist…")
     await expect(page.getByRole("dialog", { name: "New Playlist" })).toBeVisible()
     await page.keyboard.press("Escape")
@@ -280,6 +298,27 @@ test("right-click on a row shows its commands as a native menu", async ({
         ?.click()
     )
     await expect.poll(titles).toEqual([...before.slice(1), before[0]])
+
+    // A platform keyboard context menu resolves the focused row, even over its title link.
+    await page.locator("main [role=row] [data-cell=title]").first().focus()
+    await app.evaluate(({ BrowserWindow }) => {
+      delete (globalThis as { shown?: Electron.Menu }).shown
+      BrowserWindow.getAllWindows()[0]?.webContents.emit(
+        "context-menu",
+        {},
+        {
+          x: 0,
+          y: 0,
+          menuSourceType: "keyboard",
+          isEditable: false,
+          linkURL: "app://podlist/episodes/entry",
+          selectionText: ""
+        }
+      )
+    })
+    await expect
+      .poll(shown)
+      .toEqual(expect.arrayContaining(["Move to Bottom", "Copy PodList Link"]))
     await close(app)
   } finally {
     demo.stop()
