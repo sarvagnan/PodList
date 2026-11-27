@@ -1,7 +1,6 @@
 #if os(macOS)
 import AppKit
 import Foundation
-import Observation
 import PodListData
 import SwiftUI
 import Testing
@@ -97,34 +96,27 @@ private struct TextSizePodcastPublisher: PublisherReader {
     }
 }
 
-@MainActor @Observable private final class TextSizePodcastPresentation {
-    var showsSettings = false
-}
-
 @Test @MainActor func podcastRowsKeepSelectionWhenTextSizeChangesOffscreen() async throws {
     struct Fixture: SwiftUI.View {
         @Bindable var window: WindowModel
-        let presentation: TextSizePodcastPresentation
+        let settings: PodcastSettingsPresentation
         let app: ApplicationModel
         let editor: LibraryEditingModel
         let preference: MacTextSizePreference
 
         var body: some SwiftUI.View {
             let podcast = subscription()
-            ZStack {
+            Group {
                 if let library = app.library {
                     PodcastPageScreen(feedURL: podcast.feedUrl, app: app, editor: editor, library: library,
                                       selection: $window.selection, search: $window.search, savedSort: $window.podcastSort,
-                                      scrollAnchor: .constant(nil), displayed: { _ in })
+                                      scrollAnchor: .constant(nil), displayed: { _ in }, settings: settings)
                         .environment(\.libraryPlaybackBarInset, 108)
-                        .disabled(presentation.showsSettings)
-                    // An offscreen window cannot present a native sheet.
-                    if presentation.showsSettings {
-                        SubscriptionSettingsScreen(subscription: podcast, library: library, app: app, editor: editor)
-                    }
                 }
             }
+            .macContentFont(.body)
             .macTextSize(preference)
+            .frame(width: 900, height: 552)
         }
     }
 
@@ -142,18 +134,21 @@ private struct TextSizePodcastPublisher: PublisherReader {
     let editor = LibraryEditingModel(database: db, source: PodcastLibrary(database: db, publisher: TextSizePodcastPublisher()),
                                      scope: "text-size-test", defaults: defaults)
     let model = WindowModel()
-    let presentation = TextSizePodcastPresentation()
-    let controller = NSHostingController(rootView: Fixture(window: model, presentation: presentation, app: app, editor: editor, preference: preference))
+    let settings = PodcastSettingsPresentation()
+    let controller = NSHostingController(rootView: Fixture(window: model, settings: settings, app: app, editor: editor, preference: preference))
     let window = NSWindow(contentViewController: controller)
     window.isReleasedWhenClosed = false
     defer { window.close() }
+    window.alphaValue = 0
     window.setContentSize(NSSize(width: 900, height: 552))
+    window.orderFront(nil)
     let root = try #require(window.contentView)
 
     func layoutRows() async throws -> NSTableView {
-        for _ in 0..<5 {
+        for _ in 0..<8 {
+            root.superview?.layoutSubtreeIfNeeded()
             root.layoutSubtreeIfNeeded()
-            await Task.yield()
+            try await Task.sleep(for: .milliseconds(20))
         }
         let native = try #require(firstView(NSTableView.self, in: root))
         for row in 0..<native.numberOfRows {
@@ -173,9 +168,27 @@ private struct TextSizePodcastPublisher: PublisherReader {
     #expect(try await layoutRows().numberOfRows == 1)
     model.search = ""
     model.selection = ["b"]
-    presentation.showsSettings = true
     #expect(try await layoutRows() === actualSize)
+    let openWindows = Set(NSApp.windows.map(ObjectIdentifier.init))
+    settings.present(at: preference.scale)
+    #expect(try await layoutRows() === actualSize)
+    // NSHostingController can present the SwiftUI sheet as a separate window.
+    let sheet = try #require(window.attachedSheet ?? NSApp.windows.first {
+        $0.isVisible && !openWindows.contains(ObjectIdentifier($0))
+    })
+    sheet.alphaValue = 0
     #expect(actualSize.selectedRow == 0)
+
+    for _ in 0..<3 {
+        preference.bigger()
+        #expect(try await layoutRows() === actualSize)
+    }
+    preference.actualSize()
+    #expect(try await layoutRows() === actualSize)
+    settings.isPresented = false
+    #expect(try await layoutRows() === actualSize)
+    #expect(!sheet.isVisible)
+    #expect(settings.pageTextScale == nil)
 
     preference.bigger()
     let readingSize = try await layoutRows()
@@ -200,6 +213,6 @@ private struct TextSizePodcastPublisher: PublisherReader {
     #expect(restored.numberOfColumns == 4)
     #expect(restored.selectedRow == 1)
     #expect(model.selection == ["a"])
-    #expect(!window.isVisible)
+    #expect(window.alphaValue == 0)
 }
 #endif

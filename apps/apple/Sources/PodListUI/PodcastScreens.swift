@@ -1,4 +1,5 @@
 #if os(macOS)
+import Observation
 import SwiftUI
 import PodListData
 import PodListDomain
@@ -85,6 +86,20 @@ struct PodcastPageLayout<Header: SwiftUI.View, Episodes: SwiftUI.View>: SwiftUI.
     }
 }
 
+@MainActor @Observable
+final class PodcastSettingsPresentation {
+    var isPresented = false
+    private(set) var pageTextScale: CGFloat?
+
+    func present(at textScale: CGFloat) {
+        // Text Size can resize the sheet without relaying out its native rows underneath.
+        pageTextScale = pageTextScale ?? textScale
+        isPresented = true
+    }
+
+    func didDismiss() { pageTextScale = nil }
+}
+
 struct PodcastPageScreen: SwiftUI.View {
     @Environment(\.libraryEditOrigin) private var origin
     let feedURL: String
@@ -120,7 +135,7 @@ struct PodcastPageScreen: SwiftUI.View {
     @State private var subscriptionBusy = false
     @State private var descriptionExpanded = false
     @State private var descriptionTruncated = false
-    @State private var settings = false
+    @State var settings = PodcastSettingsPresentation()
     @State private var downloadRules = false
     @FocusState private var unsubscribeFocused: Bool
     @State private var bringing = Set<String>()
@@ -158,7 +173,8 @@ struct PodcastPageScreen: SwiftUI.View {
         let visibleIDs = list.idSet
         let previews = list.previews
         let selected = list.selectedEpisodes(selection.wrappedValue)
-        let readingLayout = textScale > 1
+        let pageTextScale = settings.pageTextScale ?? textScale
+        let readingLayout = pageTextScale > 1
         let userSelection = Binding(get: { selection.wrappedValue }, set: { ids in
             control.reset()
             let selected = ids.intersection(visibleIDs)
@@ -251,6 +267,7 @@ struct PodcastPageScreen: SwiftUI.View {
                             .scrollIndicators(.never, axes: .vertical)
                             .playbackBarScrollClearance()
                         }
+                        .font(.body)
                         .environment(\.macTextScale, 1)
                     }
                 }
@@ -284,6 +301,8 @@ struct PodcastPageScreen: SwiftUI.View {
                 .id(readingLayout)
             }
         }
+        .macContentFont(.body)
+        .environment(\.macTextScale, pageTextScale)
         .focusedSceneValue(\.podListSort, $savedSort)
         .focusedSceneValue(\.podListPodcast, podcastCommands)
         .focusedSceneValue(\.podListRemoteEpisode, remoteEpisodeActions(selected))
@@ -313,7 +332,7 @@ struct PodcastPageScreen: SwiftUI.View {
         .sheet(isPresented: $downloadRules) {
             if let subscription { BulkDownloadRuleSheet(ids: [subscription.id], app: app) }
         }
-        .sheet(isPresented: $settings) {
+        .sheet(isPresented: Bindable(settings).isPresented, onDismiss: settings.didDismiss) {
             if let subscription { SubscriptionSettingsScreen(subscription: subscription, library: library, app: app, editor: editor) }
         }
     }
@@ -402,7 +421,10 @@ struct PodcastPageScreen: SwiftUI.View {
         return { load() }
     }
     private func toggleDescription() { control.reset(); descriptionExpanded.toggle() }
-    private func openSettings() { control.reset(); settings = true }
+    private func openSettings() {
+        control.reset()
+        settings.present(at: textScale)
+    }
     private func changeSubscription() {
         guard !subscriptionBusy, !editor.busy, !editor.edits.busy else { return }
         control.reset(); subscriptionBusy = true
