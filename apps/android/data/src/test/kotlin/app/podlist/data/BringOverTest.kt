@@ -6,6 +6,7 @@ import kotlinx.serialization.json.*
 import org.junit.jupiter.api.Test
 import java.io.IOException
 import java.nio.file.Files
+import java.nio.file.Path
 import kotlin.test.*
 
 class BringOverTest {
@@ -129,6 +130,26 @@ class BringOverTest {
         override fun close() { source.close(); target.close(); directory.deleteRecursively() }
     }
 
+    @Test fun `shared queued Operations match destination feed and GUID`(): Unit = Fixture().use { f ->
+        val transfer = ProtocolJson.parseToJsonElement(Files.readString(Path.of(System.getProperty("podlist.protocol"), "episode-identity.json"))).jsonObject.getValue("transfer").jsonObject
+        val src = transfer.getValue("source").jsonObject
+        val dest = transfer.getValue("destination").jsonObject
+        f.source.upsertLibrary(ProtocolJson.decodeFromJsonElement<List<Subscription>>(src.getValue("subscriptions")),
+            ProtocolJson.decodeFromJsonElement<List<Episode>>(src.getValue("episodes")))
+        val operations = ProtocolJson.decodeFromJsonElement<List<Operation>>(src.getValue("operations"))
+        for (op in operations) f.source.record(op.change, op.recordedAt, op.id)
+        val server = Server().apply {
+            offerEpisode = false
+            subscriptions += ProtocolJson.decodeFromJsonElement<List<Subscription>>(dest.getValue("subscriptions"))
+            episodes += ProtocolJson.decodeFromJsonElement<List<Episode>>(dest.getValue("episodes"))
+        }
+        val engine = f.engine(server)
+        engine.begin()
+        val ids = assertNotNull(engine.resume().ids)
+        assertEquals(ProtocolJson.decodeFromJsonElement<Map<String,String>>(transfer.getValue("episodes")), ids.episodes)
+        assertEquals(ProtocolJson.decodeFromJsonElement<Map<String,String>>(transfer.getValue("subscriptions")), ids.subscriptions)
+        assertEquals(ProtocolJson.decodeFromJsonElement<List<Operation>>(transfer.getValue("operations")), operations.map(ids::rewrite))
+    }
     @Test fun `empty Standalone Library has nothing to move but edits and stored downloads do`(): Unit = Fixture().use { f ->
         assertFalse(f.source.bringOverSnapshot().counts.worthMoving)
         f.source.record(Change.SetPlaybackSettings(PlaybackSettings(1.5, 0.0, 0.0, false)), 10)

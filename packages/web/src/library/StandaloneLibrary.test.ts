@@ -3,6 +3,7 @@ import { type FeedRead, publisherFeeds } from "@podlist/feeds/publisher"
 import { Effect, Layer } from "effect"
 import * as Reactivity from "effect/reactivity/Reactivity"
 import { SqlClient } from "effect/sql"
+import identity from "../../../domain/protocol/episode-identity.json" with { type: "json" }
 import * as LocalDb from "../platform/LocalDb.ts"
 import { makeStandaloneLibrary } from "./StandaloneLibrary.ts"
 
@@ -98,3 +99,22 @@ describe("Standalone Library", () => {
     }).pipe(Effect.provide(memory))
   )
 })
+
+it.effect("preserves Episode ids across the shared publisher feed snapshots", () =>
+  Effect.gen(function* () {
+    const sql = yield* SqlClient.SqlClient
+    let xml = identity.poll.first
+    const library = yield* makeStandaloneLibrary(publisherFeeds(async () => new Response(xml)))
+    yield* library.subscribe(feedUrl)
+    const rows = sql<{ id: string; guid: string }>`SELECT id,guid FROM episode`
+    const before = yield* rows
+    xml = identity.poll.next
+    yield* library.refresh()
+    const after = yield* rows
+    for (const match of identity.poll.matches) {
+      const id = after.find((e) => e.guid === match.guid)?.id
+      expect(id).toBeDefined()
+      expect(before.find((e) => e.id === id)?.guid ?? null).toBe(match.previous)
+    }
+  }).pipe(Effect.provide(memory))
+)

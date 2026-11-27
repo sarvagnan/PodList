@@ -1,6 +1,8 @@
 package app.podlist.data
 
 import app.podlist.domain.*
+import kotlinx.serialization.json.*
+import java.nio.file.Path
 import org.junit.jupiter.api.Test
 import java.nio.file.Files
 import kotlin.test.*
@@ -23,6 +25,19 @@ class DeviceLibraryTest {
             db.ensureState()
             val network = FeedNetwork()
             block(db, DeviceLibrary(db, network) { 1_800_000_000_000 }, network)
+        }
+    }
+    @Test fun `shared Episode identities survive feed polls`() = device { db, library, network ->
+        val poll = ProtocolJson.parseToJsonElement(Files.readString(Path.of(System.getProperty("podlist.protocol"), "episode-identity.json"))).jsonObject.getValue("poll").jsonObject
+        network.body = poll.getValue("first").jsonPrimitive.content
+        val id = library.subscribe(feedUrl).id
+        val before = db.query("SELECT id,guid FROM episode").associate { it["id"] to it["guid"] }
+        network.body = poll.getValue("next").jsonPrimitive.content
+        library.refreshSubscription(id)
+        for (value in poll.getValue("matches").jsonArray) {
+            val match = value.jsonObject
+            val row = db.query("SELECT id FROM episode WHERE guid = ?", listOf(match.getValue("guid").jsonPrimitive.content)).single()
+            assertEquals(match.getValue("previous").jsonPrimitive.contentOrNull, before[row["id"]])
         }
     }
     @Test fun `Subscribe persists feed identity Back Catalogue and folded metadata`() = device { db, library, _ ->

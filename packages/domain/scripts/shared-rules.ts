@@ -91,7 +91,13 @@ export const sharedRules: Rule[] = [
     swift: "ListeningStatsTests",
     kotlin: "ListeningStatsVectorTest"
   },
-  { name: "Episode identity and Bring Over", clients: all, pending: "pod-9w8.7" },
+  {
+    name: "Episode identity and Bring Over",
+    clients: all,
+    fixtures: ["episode-identity.json"],
+    swift: "BringOverTests",
+    kotlin: "BringOverTest, DeviceLibraryTest"
+  },
   { name: "Feed polling", clients: all, pending: "pod-9w8.8" },
   { name: "ID3 chapters", clients: all, pending: "pod-9w8.9" },
   {

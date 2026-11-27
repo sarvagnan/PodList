@@ -5,6 +5,7 @@ import { buildArtworkVectors } from "../scripts/artwork-vectors.ts"
 import { operationCoverage } from "../scripts/coverage.ts"
 import { buildDeviceVectors } from "../scripts/device-vectors.ts"
 import { buildDownloadVectors } from "../scripts/download-vectors.ts"
+import { buildIdentityVectors } from "../scripts/episode-identity-vectors.ts"
 import { buildMigrationVectors } from "../scripts/migration-vectors.ts"
 import { buildOpmlVectors } from "../scripts/opml-vectors.ts"
 import { buildPlaybackVectors } from "../scripts/playback-vectors.ts"
@@ -140,4 +141,8 @@ it("artwork.json matches the reference", () => {
 
 it("opml.json matches the reference", () => {
   expect(read("opml.json")).toEqual(buildOpmlVectors())
+})
+
+it("episode-identity.json matches the reference", () => {
+  expect(read("episode-identity.json")).toEqual(JSON.parse(JSON.stringify(buildIdentityVectors())))
 })
