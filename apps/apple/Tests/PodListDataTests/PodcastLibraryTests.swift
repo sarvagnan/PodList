@@ -186,3 +186,19 @@ private actor EmptyFeedLookup: SyncTransport {
     #expect(try await source.search("no directory matches").isEmpty)
     #expect(await transport.paths.filter { $0 == "/api/podcasts/read" }.count == 2)
 }
+
+private struct RecordedDirectory: PublisherReader {
+    let body: Data
+    func read(_ url: URL) async throws -> Data {
+        #expect(url.host == "itunes.apple.com")
+        return body
+    }
+}
+
+@Test(arguments: try Fixtures.document("directory-search.json")["cases"].array)
+func sharedAppleDirectoryResults(_ vector: JSON) async throws {
+    let db = try LocalDatabase(path: ":memory:", standalone: true)
+    let publisher = try RecordedDirectory(body: JSONEncoder().encode(vector["response"]))
+    let library = PodcastLibrary(database: db, publisher: publisher)
+    #expect(try await library.search("podcasts") == vector["standalone"].decode([DirectoryPodcast].self))
+}

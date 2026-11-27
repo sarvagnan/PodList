@@ -4,6 +4,7 @@ import { Schema } from "effect"
 import { buildArtworkVectors } from "../scripts/artwork-vectors.ts"
 import { operationCoverage } from "../scripts/coverage.ts"
 import { buildDeviceVectors } from "../scripts/device-vectors.ts"
+import { buildDirectoryVectors } from "../scripts/directory-search-vectors.ts"
 import { buildDownloadVectors } from "../scripts/download-vectors.ts"
 import { buildIdentityVectors } from "../scripts/episode-identity-vectors.ts"
 import { buildPollingVectors } from "../scripts/feed-polling-vectors.ts"
@@ -155,4 +156,8 @@ it("feed-polling.json matches the reference", () => {
 
 it("id3-chapters.json matches the reference", () => {
   expect(read("id3-chapters.json")).toEqual(JSON.parse(JSON.stringify(buildId3Vectors())))
+})
+
+it("directory-search.json matches the reference", () => {
+  expect(read("directory-search.json")).toEqual(JSON.parse(JSON.stringify(buildDirectoryVectors())))
 })

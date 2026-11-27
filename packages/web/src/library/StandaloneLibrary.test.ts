@@ -4,6 +4,7 @@ import { type FeedRead, publisherFeeds } from "@podlist/feeds/publisher"
 import { Effect, Layer } from "effect"
 import * as Reactivity from "effect/reactivity/Reactivity"
 import { SqlClient } from "effect/sql"
+import directory from "../../../domain/protocol/directory-search.json" with { type: "json" }
 import identity from "../../../domain/protocol/episode-identity.json" with { type: "json" }
 import polling from "../../../domain/protocol/feed-polling.json" with { type: "json" }
 import * as LocalDb from "../platform/LocalDb.ts"
@@ -164,3 +165,13 @@ it.effect("replays the shared Standalone polling schedule and request validators
     }
   }).pipe(Effect.provide(memory))
 )
+
+for (const vector of directory.cases) {
+  it.effect(vector.name, () =>
+    Effect.gen(function* () {
+      const publisher = publisherFeeds(async () => Response.json(vector.response))
+      const library = yield* makeStandaloneLibrary(publisher)
+      expect(yield* library.search("podcasts")).toEqual(vector.standalone)
+    }).pipe(Effect.provide(memory))
+  )
+}

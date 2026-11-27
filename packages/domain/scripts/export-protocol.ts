@@ -6,6 +6,7 @@ import { openApiDocument } from "../../api/src/OpenApi.ts"
 import { buildArtworkVectors } from "./artwork-vectors.ts"
 import { operationCoverage } from "./coverage.ts"
 import { buildDeviceVectors } from "./device-vectors.ts"
+import { buildDirectoryVectors } from "./directory-search-vectors.ts"
 import { buildDownloadVectors } from "./download-vectors.ts"
 import { buildIdentityVectors } from "./episode-identity-vectors.ts"
 import { buildPollingVectors } from "./feed-polling-vectors.ts"
@@ -52,6 +53,7 @@ for (const [file, value] of Object.entries({
   "episode-identity.json": buildIdentityVectors(),
   "feed-polling.json": buildPollingVectors(),
   "id3-chapters.json": buildId3Vectors(),
+  "directory-search.json": buildDirectoryVectors(),
   "artwork.json": buildArtworkVectors(),
   "devices.json": buildDeviceVectors(),
   "openapi.json": openApiDocument(),
