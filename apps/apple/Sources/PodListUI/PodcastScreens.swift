@@ -158,6 +158,7 @@ struct PodcastPageScreen: SwiftUI.View {
         let visibleIDs = list.idSet
         let previews = list.previews
         let selected = list.selectedEpisodes(selection.wrappedValue)
+        let readingLayout = textScale > 1
         let userSelection = Binding(get: { selection.wrappedValue }, set: { ids in
             control.reset()
             let selected = ids.intersection(visibleIDs)
@@ -207,7 +208,7 @@ struct PodcastPageScreen: SwiftUI.View {
                 }
             } else {
                 Group {
-                    if textScale > 1 {
+                    if readingLayout {
                         List(selection: userSelection) {
                             Section {
                                 ForEach(episodes) { episode in
@@ -250,6 +251,7 @@ struct PodcastPageScreen: SwiftUI.View {
                             .scrollIndicators(.never, axes: .vertical)
                             .playbackBarScrollClearance()
                         }
+                        .environment(\.macTextScale, 1)
                     }
                 }
                 .dragContainer(for: EpisodeTransfer.self, itemID: \.dragID) { (ids: [String]) in
@@ -257,7 +259,7 @@ struct PodcastPageScreen: SwiftUI.View {
                 }
                 .dragContainerSelection(selected.map(\.id))
                 .typeSelectingRows(list.keyboardRows,
-                    physicalIDs: textScale > 1 ? list.physicalIDsWithHeader : list.physicalIDs,
+                    physicalIDs: readingLayout ? list.physicalIDsWithHeader : list.physicalIDs,
                     selection: userSelection, anchor: $scrollAnchor,
                     reselect: { userSelection.wrappedValue = [$0] }, activate: activate)
                 .alternatingRowBackgrounds(.disabled)
@@ -277,7 +279,9 @@ struct PodcastPageScreen: SwiftUI.View {
                     }
                 })
                 .simultaneousGesture(DragGesture().onChanged { _ in control.reset() })
-                .accessibilityLabel(textScale > 1 ? "Podcast Episodes, use Sort By and Descending to change order" : "Podcast Episodes, sortable and resizable columns")
+                .accessibilityLabel(readingLayout ? "Podcast Episodes, use Sort By and Descending to change order" : "Podcast Episodes, sortable and resizable columns")
+                // Give each native layout its own row interactions when the Table and List swap.
+                .id(readingLayout)
             }
         }
         .focusedSceneValue(\.podListSort, $savedSort)
