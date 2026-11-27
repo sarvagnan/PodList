@@ -27,6 +27,41 @@ class DeviceLibraryTest {
             block(db, DeviceLibrary(db, network) { 1_800_000_000_000 }, network)
         }
     }
+    @Test fun `shared Standalone polling schedule and request validators`() {
+        val file = Path.of(System.getProperty("podlist.protocol"), "feed-polling.json")
+        val steps = ProtocolJson.parseToJsonElement(Files.readString(file)).jsonObject.getValue("standalone").jsonArray
+        LocalDatabase(":memory:", standalone = true).use { db ->
+            db.ensureState()
+            var now = 0L
+            lateinit var response: PublisherResponse
+            val requests = mutableListOf<Map<String,String>>()
+            val library = DeviceLibrary(db, PublisherTransport { _, headers ->
+                requests += headers.filterKeys { it.startsWith("If-") }.mapKeys { it.key.lowercase() }
+                response
+            }) { now }
+            for ((i, value) in steps.withIndex()) {
+                val step = value.jsonObject
+                now = step.getValue("now").jsonPrimitive.long
+                response = PublisherResponse(step.getValue("status").jsonPrimitive.int, xml(), step.getValue("etag").jsonPrimitive.contentOrNull, step.getValue("lastModified").jsonPrimitive.contentOrNull)
+                requests.clear()
+                if (i == 0) library.subscribe(feedUrl)
+                else if (step.getValue("automatic").jsonPrimitive.boolean) library.refresh() else library.refreshAllFeeds()
+                val due = step.getValue("due").jsonPrimitive.boolean
+                assertEquals(if (due) 1 else 0, requests.size)
+                if (due) assertEquals(ProtocolJson.decodeFromJsonElement<Map<String,String>>(step.getValue("headers")), requests.single())
+                val expected = step.getValue("expected").jsonObject
+                val row = db.query("SELECT * FROM feed_state").single()
+                val checked = (row["checked_at"] as Number).toLong()
+                val failures = (row["failures"] as Number).toInt()
+                assertEquals(expected.getValue("checkedAt").jsonPrimitive.long, checked)
+                assertEquals(expected.getValue("failures").jsonPrimitive.int, failures)
+                assertEquals(expected.getValue("etag").jsonPrimitive.contentOrNull, row["etag"])
+                assertEquals(expected.getValue("lastModified").jsonPrimitive.contentOrNull, row["last_modified"])
+                assertEquals(expected.getValue("backoff").jsonPrimitive.long, DeviceLibrary.backoffMillis(failures))
+                assertEquals(expected.getValue("nextCheckAt").jsonPrimitive.long, DeviceLibrary.nextFeedCheck(checked, failures))
+            }
+        }
+    }
     @Test fun `shared Episode identities survive feed polls`() = device { db, library, network ->
         val poll = ProtocolJson.parseToJsonElement(Files.readString(Path.of(System.getProperty("podlist.protocol"), "episode-identity.json"))).jsonObject.getValue("poll").jsonObject
         network.body = poll.getValue("first").jsonPrimitive.content

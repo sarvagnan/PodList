@@ -6,6 +6,7 @@ import { operationCoverage } from "../scripts/coverage.ts"
 import { buildDeviceVectors } from "../scripts/device-vectors.ts"
 import { buildDownloadVectors } from "../scripts/download-vectors.ts"
 import { buildIdentityVectors } from "../scripts/episode-identity-vectors.ts"
+import { buildPollingVectors } from "../scripts/feed-polling-vectors.ts"
 import { buildMigrationVectors } from "../scripts/migration-vectors.ts"
 import { buildOpmlVectors } from "../scripts/opml-vectors.ts"
 import { buildPlaybackVectors } from "../scripts/playback-vectors.ts"
@@ -145,4 +146,8 @@ it("opml.json matches the reference", () => {
 
 it("episode-identity.json matches the reference", () => {
   expect(read("episode-identity.json")).toEqual(JSON.parse(JSON.stringify(buildIdentityVectors())))
+})
+
+it("feed-polling.json matches the reference", () => {
+  expect(read("feed-polling.json")).toEqual(JSON.parse(JSON.stringify(buildPollingVectors())))
 })

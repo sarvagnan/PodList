@@ -8,6 +8,7 @@ public struct FeedPollState: Sendable, Equatable {
     public let checkedAt: Int64?
     public let failures: Int64
     public let lastError: String?
+    var nextCheckAt: Int64? { checkedAt.map { $0 + max(Self.interval, backoff) } }
     /// Same policy as the server: 30 minutes, one hour, two hours … at most a day.
     public var backoff: Int64 { failures <= 0 ? 0 : min(Self.interval * (1 << min(failures - 1, 6)), 86_400_000) }
 }

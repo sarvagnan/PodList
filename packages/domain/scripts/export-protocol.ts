@@ -8,6 +8,7 @@ import { operationCoverage } from "./coverage.ts"
 import { buildDeviceVectors } from "./device-vectors.ts"
 import { buildDownloadVectors } from "./download-vectors.ts"
 import { buildIdentityVectors } from "./episode-identity-vectors.ts"
+import { buildPollingVectors } from "./feed-polling-vectors.ts"
 import { buildFeedVectors } from "./feed-vectors.ts"
 import { buildListeningVectors } from "./listening-vectors.ts"
 import { buildMigrationVectors } from "./migration-vectors.ts"
@@ -48,6 +49,7 @@ for (const [file, value] of Object.entries({
   "listening-stats.json": buildStatsVectors(),
   "opml.json": buildOpmlVectors(),
   "episode-identity.json": buildIdentityVectors(),
+  "feed-polling.json": buildPollingVectors(),
   "artwork.json": buildArtworkVectors(),
   "devices.json": buildDeviceVectors(),
   "openapi.json": openApiDocument(),

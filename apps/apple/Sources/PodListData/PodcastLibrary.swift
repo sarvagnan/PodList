@@ -252,8 +252,7 @@ public actor PodcastLibrary {
         for sub in subscriptions {
             try Task.checkCancellation()
             let state = try await db.feedPollState(sub.id)
-            if respectBackoff, let checked = state.checkedAt,
-               now() < checked + max(FeedPollState.interval, state.backoff) { continue }
+            if respectBackoff, let next = state.nextCheckAt, now() < next { continue }
             do {
                 switch try await poll(sub, state: state) {
                 case .updated: updated += 1

@@ -1,8 +1,10 @@
 import { readFileSync } from "node:fs"
-import { assert, describe, expect, it } from "@effect/vitest"
+import { assert, describe, expect, it, vi } from "@effect/vitest"
+import { feedPollDecision } from "@podlist/feeds/polling"
 import { Effect, Layer } from "effect"
 import { HttpClient, HttpClientResponse } from "effect/http"
 import { SqlClient } from "effect/sql"
+import vectors from "../../domain/protocol/feed-polling.json" with { type: "json" }
 import * as Database from "../src/Database.ts"
 import { Library } from "../src/Library.ts"
 import { backoffMillis, Poller } from "../src/Poller.ts"
@@ -69,3 +71,67 @@ describe("refreshAll", () => {
     )
   )
 })
+
+it.effect("replays the server sweep schedule, persisted outcomes and conditional requests", () =>
+  Effect.gen(function* () {
+    let step = vectors.server[0]
+    const requests: Record<string, string>[] = []
+    const publisher = Layer.succeed(
+      HttpClient.HttpClient,
+      HttpClient.make((req) =>
+        Effect.sync(() => {
+          if (!step) throw new Error("No scheduled response")
+          requests.push({ ...req.headers })
+          const headers = new Headers()
+          if (step.etag) headers.set("etag", step.etag)
+          if (step.lastModified) headers.set("last-modified", step.lastModified)
+          return HttpClientResponse.fromWeb(
+            req,
+            new Response(step.status === 304 ? null : xml, { status: step.status, headers })
+          )
+        })
+      )
+    )
+    const clock = vi.spyOn(Date, "now")
+    yield* Effect.gen(function* () {
+      const poller = yield* Poller
+      const sql = yield* SqlClient.SqlClient
+      yield* sql`INSERT INTO subscription (id,feed_url,title,subscribed_at) VALUES ('s','https://example.test/feed','Feed',0)`
+      for (const attempt of vectors.server) {
+        step = attempt
+        clock.mockReturnValue(attempt.now)
+        requests.length = 0
+        yield* poller.refreshAll({ respectBackoff: attempt.automatic })
+        expect(requests.length).toBe(attempt.due ? 1 : 0)
+        if (attempt.due)
+          expect(
+            Object.fromEntries(
+              Object.entries(requests[0] ?? {}).filter(([k]) => k.startsWith("if-"))
+            )
+          ).toEqual(attempt.headers)
+        const [state] = yield* sql<{
+          checkedAt: number
+          failures: number
+          etag: string | null
+          lastModified: string | null
+        }>`SELECT checked_at AS checkedAt, failures, etag, last_modified AS lastModified FROM feed_state`
+        assert.isDefined(state)
+        const next = feedPollDecision({ ...state, now: attempt.now, successInterval: 0 })
+        expect({
+          ...state,
+          backoff: backoffMillis(state.failures),
+          nextCheckAt: next.nextCheckAt
+        }).toEqual(attempt.expected)
+      }
+    }).pipe(
+      Effect.provide(
+        Poller.layer.pipe(
+          Layer.provideMerge(Library.layer),
+          Layer.provide(publisher),
+          Layer.provideMerge(Database.layer(":memory:"))
+        )
+      ),
+      Effect.ensuring(Effect.sync(() => clock.mockRestore()))
+    )
+  })
+)

@@ -1,9 +1,11 @@
 import { describe, expect, it } from "@effect/vitest"
+import { backoffMillis, feedPollDecision } from "@podlist/feeds/polling"
 import { type FeedRead, publisherFeeds } from "@podlist/feeds/publisher"
 import { Effect, Layer } from "effect"
 import * as Reactivity from "effect/reactivity/Reactivity"
 import { SqlClient } from "effect/sql"
 import identity from "../../../domain/protocol/episode-identity.json" with { type: "json" }
+import polling from "../../../domain/protocol/feed-polling.json" with { type: "json" }
 import * as LocalDb from "../platform/LocalDb.ts"
 import { makeStandaloneLibrary } from "./StandaloneLibrary.ts"
 
@@ -115,6 +117,50 @@ it.effect("preserves Episode ids across the shared publisher feed snapshots", ()
       const id = after.find((e) => e.guid === match.guid)?.id
       expect(id).toBeDefined()
       expect(before.find((e) => e.id === id)?.guid ?? null).toBe(match.previous)
+    }
+  }).pipe(Effect.provide(memory))
+)
+
+it.effect("replays the shared Standalone polling schedule and request validators", () =>
+  Effect.gen(function* () {
+    let now = 0
+    let response = new Response()
+    const requests: Record<string, string>[] = []
+    const publisher = publisherFeeds(async (_url, init) => {
+      requests.push(Object.fromEntries(new Headers(init.headers)))
+      return response
+    })
+    const library = yield* makeStandaloneLibrary(publisher, () => now)
+    const sql = yield* SqlClient.SqlClient
+    for (const [i, step] of polling.standalone.entries()) {
+      now = step.now
+      requests.length = 0
+      const headers = new Headers()
+      if (step.etag) headers.set("etag", step.etag)
+      if (step.lastModified) headers.set("last-modified", step.lastModified)
+      response = new Response(
+        step.status === 304 ? null : "<rss><channel><title>Show</title></channel></rss>",
+        { status: step.status, headers }
+      )
+      if (i === 0) yield* library.subscribe(feedUrl)
+      else yield* library.refresh({ automatic: step.automatic })
+      expect(requests.length).toBe(step.due ? 1 : 0)
+      if (step.due)
+        expect(
+          Object.fromEntries(Object.entries(requests[0] ?? {}).filter(([k]) => k.startsWith("if-")))
+        ).toEqual(step.headers)
+      const [state] = yield* sql<{
+        checkedAt: number
+        failures: number
+        etag: string | null
+        lastModified: string | null
+      }>`SELECT checked_at AS checkedAt, failures,etag,last_modified AS lastModified FROM feed_state`
+      if (!state) throw new Error("Missing feed state")
+      expect({
+        ...state,
+        backoff: backoffMillis(state.failures),
+        nextCheckAt: feedPollDecision({ ...state, now }).nextCheckAt
+      }).toEqual(step.expected)
     }
   }).pipe(Effect.provide(memory))
 )

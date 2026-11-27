@@ -98,7 +98,13 @@ export const sharedRules: Rule[] = [
     swift: "BringOverTests",
     kotlin: "BringOverTest, DeviceLibraryTest"
   },
-  { name: "Feed polling", clients: all, pending: "pod-9w8.8" },
+  {
+    name: "Feed polling",
+    clients: all,
+    fixtures: ["feed-polling.json"],
+    swift: "FeedPollingTests",
+    kotlin: "DeviceLibraryTest"
+  },
   { name: "ID3 chapters", clients: all, pending: "pod-9w8.9" },
   {
     name: "OPML import",

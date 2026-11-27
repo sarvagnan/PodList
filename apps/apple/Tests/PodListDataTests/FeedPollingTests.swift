@@ -1,6 +1,7 @@
 import Foundation
 import Synchronization
 import Testing
+import ProtocolTestSupport
 import PodListDomain
 @testable import PodListData
 
@@ -135,4 +136,32 @@ private actor ConditionalPublisher: PublisherReader {
     try await library.unsubscribe(target.id)
     await #expect(throws: FeedRefreshFailure.subscriptionNotFound) { try await library.refreshSubscription(target.id) }
     #expect(await http.requests.count == 4)
+}
+
+@Test func sharedStandaloneFeedPollSequence() async throws {
+    let db = try LocalDatabase(path: ":memory:", standalone: true)
+    try await db.ensureState()
+    let clock = PollClock(), http = ConditionalPublisher()
+    let library = PodcastLibrary(database: db, publisher: http, now: { clock.now() })
+    var id = ""
+    for (i, step) in try Fixtures.document("feed-polling.json")["standalone"].array.enumerated() {
+        clock.advance(step["now"].int - clock.now())
+        await http.configure([PublisherResponse(data: Data(pollXML.utf8), status: Int(step["status"].int),
+            etag: step["etag"].nullableString, lastModified: step["lastModified"].nullableString)])
+        let before = await http.requests.count
+        if i == 0 { id = try await library.subscribe("https://example.test/feed").id }
+        else if step["due"].bool && step["status"].int >= 400 {
+            await #expect(throws: FeedRefreshFailure.feedsFailed(1)) { try await library.refresh(respectBackoff: step["automatic"].bool) }
+        } else { try await library.refresh(respectBackoff: step["automatic"].bool) }
+        let requests = await http.requests
+        #expect(requests.count - before == (step["due"].bool ? 1 : 0))
+        if step["due"].bool {
+            #expect(requests.last?.etag == step["headers"].object["if-none-match"]?.string)
+            #expect(requests.last?.modified == step["headers"].object["if-modified-since"]?.string)
+        }
+        let state = try await db.feedPollState(id), expected = step["expected"]
+        #expect(state.checkedAt == expected["checkedAt"].int && state.failures == expected["failures"].int)
+        #expect(state.etag == expected["etag"].nullableString && state.lastModified == expected["lastModified"].nullableString)
+        #expect(state.backoff == expected["backoff"].int && state.nextCheckAt == expected["nextCheckAt"].int)
+    }
 }
