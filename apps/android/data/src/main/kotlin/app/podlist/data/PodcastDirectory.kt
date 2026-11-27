@@ -3,6 +3,7 @@ package app.podlist.data
 import app.podlist.domain.ProtocolJson
 import kotlinx.serialization.Serializable
 import kotlinx.serialization.json.*
+import java.net.URI
 import java.net.URLEncoder
 
 @Serializable data class DirectoryResult(val title: String, val author: String?, val feedUrl: String, val artworkUrl: String?, val source: String)
@@ -18,12 +19,15 @@ class PodcastDirectory(private val http: PublisherTransport = PublisherHttp()) {
         }
         val response = http.get("https://itunes.apple.com/search?media=podcast&entity=podcast&limit=30&term=${URLEncoder.encode(clean, "UTF-8")}", emptyMap())
         if (response.status !in 200..299) throw HttpFailure(response.status)
+        val seen = mutableSetOf<String>()
         return ProtocolJson.parseToJsonElement(response.body).jsonObject.getValue("results").jsonArray.mapNotNull { value ->
-            val row = value.jsonObject
-            fun text(key: String) = row[key]?.jsonPrimitive?.contentOrNull
+            val row = value as? JsonObject ?: return@mapNotNull null
+            fun text(key: String) = (row[key] as? JsonPrimitive)?.takeIf { it.isString }?.content?.takeIf { it.isNotBlank() }
             val feed = text("feedUrl") ?: return@mapNotNull null
-            DirectoryResult(text("collectionName") ?: feed, text("artistName")?.takeIf { it.isNotEmpty() }, feed,
-                text("artworkUrl600")?.takeIf { it.isNotEmpty() } ?: text("artworkUrl100")?.takeIf { it.isNotEmpty() }, "itunes")
+            val uri = try { URI(feed) } catch (_: java.net.URISyntaxException) { return@mapNotNull null }
+            if (!uri.isPublisherAddress() || !seen.add(feed)) return@mapNotNull null
+            DirectoryResult(text("collectionName") ?: feed, text("artistName"), feed,
+                text("artworkUrl600") ?: text("artworkUrl100"), "itunes")
         }
     }
 }

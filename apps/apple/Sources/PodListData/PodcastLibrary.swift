@@ -48,14 +48,16 @@ public extension PublisherReader {
 }
 public struct PublisherHTTP: PublisherReader {
     public init() {}
+    static func accepts(_ url: URL) -> Bool {
+        ["http", "https"].contains(url.scheme?.lowercased() ?? "") && url.host?.isEmpty == false && url.user == nil && url.password == nil
+    }
     public func read(_ url: URL) async throws -> Data { try await fetch(url, limit: FeedParser.sizeLimit, prefix: false).data }
     public func readPrefix(_ url: URL, bytes: Int) async throws -> Data { try await fetch(url, limit: bytes, prefix: true).data }
     public func readFeed(_ url: URL, etag: String?, lastModified: String?) async throws -> PublisherResponse {
         try await fetch(url, limit: FeedParser.sizeLimit, prefix: false, etag: etag, lastModified: lastModified)
     }
     private func fetch(_ url: URL, limit: Int, prefix: Bool, etag: String? = nil, lastModified: String? = nil) async throws -> PublisherResponse {
-        guard ["http", "https"].contains(url.scheme?.lowercased() ?? ""), url.host != nil,
-              url.user == nil, url.password == nil else { throw SyncResponseFailure("Enter an HTTP or HTTPS feed address") }
+        guard Self.accepts(url) else { throw SyncResponseFailure("Enter an HTTP or HTTPS feed address") }
         var request = URLRequest(url: url); request.timeoutInterval = 30
         if prefix { request.setValue("bytes=0-\(limit - 1)", forHTTPHeaderField: "Range") }
         request.setValue("PodList/1.0", forHTTPHeaderField: "User-Agent")
@@ -109,11 +111,19 @@ public actor PodcastLibrary {
             let feed = try await readPodcast(text)
             return [DirectoryPodcast(title: feed.title, author: feed.author, feedUrl: text, artworkUrl: feed.artworkUrl)]
         }
-        struct Result: Decodable { let collectionName: String?; let artistName: String?; let feedUrl: String?; let artworkUrl600: String? }
+        struct Result: Decodable { let collectionName: String?; let artistName: String?; let feedUrl: String?; let artworkUrl600: String?; let artworkUrl100: String? }
         struct Response: Decodable { let results: [Result] }
         let url = URL(string: "https://itunes.apple.com/search?media=podcast&entity=podcast&limit=30&term=" + escaped(text))!
+        var seen = Set<String>()
+        func nonBlank(_ value: String?) -> String? {
+            guard let value, !value.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else { return nil }
+            return value
+        }
         return try JSONDecoder().decode(Response.self, from: await publisher.read(url)).results.compactMap { result in
-            result.feedUrl.map { DirectoryPodcast(title: result.collectionName ?? $0, author: result.artistName, feedUrl: $0, artworkUrl: result.artworkUrl600) }
+            guard let feed = result.feedUrl, let address = URL(string: feed), PublisherHTTP.accepts(address),
+                  seen.insert(feed).inserted else { return nil }
+            return DirectoryPodcast(title: nonBlank(result.collectionName) ?? feed, author: nonBlank(result.artistName),
+                                    feedUrl: feed, artworkUrl: nonBlank(result.artworkUrl600) ?? nonBlank(result.artworkUrl100))
         }
     }
     public func readPodcast(_ feed: String) async throws -> ParsedFeed {
