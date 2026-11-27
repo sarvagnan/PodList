@@ -312,11 +312,13 @@ extension LocalDatabase {
         sub.title = parsed.title; sub.author = parsed.author; sub.description = parsed.description; sub.artwork = parsed.artworkUrl.map(Artwork.init)
         if subscribe { sub.unsubscribedAt = nil }
         let guids = Set(parsed.episodes.map(\.guid))
+        var claimed = Set<String>()
         let episodes = parsed.episodes.filter { guid == nil || $0.guid == guid }.reduce(into: [String: Episode]()) { result, e in
             let alternatives = snapshot.episodes.filter {
                 $0.subscriptionId == sub.id && !guids.contains($0.guid) && ($0.audioUrl == e.audioUrl || ($0.title == e.title && $0.published == e.published))
             }
-            let old = snapshot.episodes.first { $0.subscriptionId == sub.id && $0.guid == e.guid } ?? (guid == nil && alternatives.count == 1 ? alternatives.first : nil)
+            let candidate = snapshot.episodes.first { $0.subscriptionId == sub.id && $0.guid == e.guid } ?? (guid == nil && alternatives.count == 1 ? alternatives.first : nil)
+            let old = result[e.guid] ?? candidate.flatMap { claimed.insert($0.id).inserted ? $0 : nil }
             let replaced = old?.duration.flatMap { previous in e.duration.map { abs(previous - $0) > 30 } } == true
             result[e.guid] = Episode(id: old?.id ?? UUID().uuidString, subscriptionId: sub.id, guid: e.guid, title: e.title, description: e.description, published: e.published, duration: e.duration, audioUrl: e.audioUrl, artwork: e.artworkUrl.map(Artwork.init), chapters: replaced || chapterSources[old?.id ?? ""] != e.chaptersUrl ? [] : old?.chapters ?? [], audioUpdatedAt: replaced ? now : old?.audioUpdatedAt)
         }

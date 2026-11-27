@@ -1,7 +1,7 @@
 {
   "poll": {
-    "first": "<rss><channel><title>Identity</title><item><guid>stable</guid><title>Exact</title><pubDate>Mon, 09 Nov 2026 00:00:00 GMT</pubDate><enclosure url=\"https://example.test/one.mp3\"/></item><item><guid>old-audio</guid><title>Renamed</title><pubDate>Mon, 09 Nov 2026 00:00:00 GMT</pubDate><enclosure url=\"https://example.test/two.mp3\"/></item><item><guid>old-title</guid><title>Same title</title><pubDate>Mon, 09 Nov 2026 00:00:00 GMT</pubDate><enclosure url=\"https://example.test/three.mp3\"/></item><item><guid>left</guid><title>Left</title><pubDate>Mon, 09 Nov 2026 00:00:00 GMT</pubDate><enclosure url=\"https://example.test/shared.mp3\"/></item><item><guid>right</guid><title>Right</title><pubDate>Mon, 09 Nov 2026 00:00:00 GMT</pubDate><enclosure url=\"https://example.test/shared.mp3\"/></item></channel></rss>",
-    "next": "<rss><channel><title>Identity</title><item><guid>stable</guid><title>Changed</title><pubDate>Mon, 09 Nov 2026 00:00:00 GMT</pubDate><enclosure url=\"https://example.test/new.mp3\"/></item><item><guid>new-audio</guid><title>Different</title><pubDate>Mon, 09 Nov 2026 00:00:00 GMT</pubDate><enclosure url=\"https://example.test/two.mp3\"/></item><item><guid>new-title</guid><title>Same title</title><pubDate>Mon, 09 Nov 2026 00:00:00 GMT</pubDate><enclosure url=\"https://example.test/another.mp3\"/></item><item><guid>ambiguous</guid><title>No title match</title><pubDate>Mon, 09 Nov 2026 00:00:00 GMT</pubDate><enclosure url=\"https://example.test/shared.mp3\"/></item><item><guid>separate</guid><title>Exact</title><pubDate>Mon, 09 Nov 2026 00:00:00 GMT</pubDate><enclosure url=\"https://example.test/one.mp3\"/></item></channel></rss>",
+    "first": "<rss><channel><title>Identity</title><item><guid>stable</guid><title>Exact</title><pubDate>Mon, 09 Nov 2026 00:00:00 GMT</pubDate><enclosure url=\"https://example.test/one.mp3\"/></item><item><guid>old-audio</guid><title>Renamed</title><pubDate>Mon, 09 Nov 2026 00:00:00 GMT</pubDate><enclosure url=\"https://example.test/two.mp3\"/></item><item><guid>old-title</guid><title>Same title</title><pubDate>Mon, 09 Nov 2026 00:00:00 GMT</pubDate><enclosure url=\"https://example.test/three.mp3\"/></item><item><guid>left</guid><title>Left</title><pubDate>Mon, 09 Nov 2026 00:00:00 GMT</pubDate><enclosure url=\"https://example.test/shared.mp3\"/></item><item><guid>right</guid><title>Right</title><pubDate>Mon, 09 Nov 2026 00:00:00 GMT</pubDate><enclosure url=\"https://example.test/shared.mp3\"/></item><item><guid>old-claim</guid><title>Old claim</title><pubDate>Mon, 09 Nov 2026 00:00:00 GMT</pubDate><enclosure url=\"https://example.test/collision.mp3\"/></item></channel></rss>",
+    "next": "<rss><channel><title>Identity</title><item><guid>stable</guid><title>Changed</title><pubDate>Mon, 09 Nov 2026 00:00:00 GMT</pubDate><enclosure url=\"https://example.test/new.mp3\"/></item><item><guid>new-audio</guid><title>Different</title><pubDate>Mon, 09 Nov 2026 00:00:00 GMT</pubDate><enclosure url=\"https://example.test/two.mp3\"/></item><item><guid>new-title</guid><title>Same title</title><pubDate>Mon, 09 Nov 2026 00:00:00 GMT</pubDate><enclosure url=\"https://example.test/another.mp3\"/></item><item><guid>ambiguous</guid><title>No title match</title><pubDate>Mon, 09 Nov 2026 00:00:00 GMT</pubDate><enclosure url=\"https://example.test/shared.mp3\"/></item><item><guid>separate</guid><title>Exact</title><pubDate>Mon, 09 Nov 2026 00:00:00 GMT</pubDate><enclosure url=\"https://example.test/one.mp3\"/></item><item><guid>first-claim</guid><title>First</title><pubDate>Mon, 09 Nov 2026 00:00:00 GMT</pubDate><enclosure url=\"https://example.test/collision.mp3\"/></item><item><guid>second-claim</guid><title>Second</title><pubDate>Mon, 09 Nov 2026 00:00:00 GMT</pubDate><enclosure url=\"https://example.test/collision.mp3\"/></item></channel></rss>",
     "matches": [
       {
         "guid": "stable",
@@ -21,6 +21,14 @@
       },
       {
         "guid": "separate",
+        "previous": null
+      },
+      {
+        "guid": "first-claim",
+        "previous": "old-claim"
+      },
+      {
+        "guid": "second-claim",
         "previous": null
       }
     ]

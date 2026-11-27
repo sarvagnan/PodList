@@ -19,23 +19,28 @@ export function buildIdentityVectors() {
     ["old-audio", "Renamed", "two"],
     ["old-title", "Same title", "three"],
     ["left", "Left", "shared"],
-    ["right", "Right", "shared"]
+    ["right", "Right", "shared"],
+    ["old-claim", "Old claim", "collision"]
   ])
   const next = rss([
     ["stable", "Changed", "new"],
     ["new-audio", "Different", "two"],
     ["new-title", "Same title", "another"],
     ["ambiguous", "No title match", "shared"],
-    ["separate", "Exact", "one"]
+    ["separate", "Exact", "one"],
+    ["first-claim", "First", "collision"],
+    ["second-claim", "Second", "collision"]
   ])
   const previous = parseFeed(first).episodes
   const incoming = parseFeed(next).episodes
-  const candidates = EpisodeIdentity.indexEpisodeCandidates(previous)
+  const catalogue = new Map(previous.map((episode) => [episode.guid, episode]))
   const guids = new Set(incoming.map((episode) => episode.guid))
-  const matches = incoming.map((episode) => ({
-    guid: episode.guid,
-    previous: EpisodeIdentity.matchEpisode(episode, candidates(episode), guids)?.guid ?? null
-  }))
+  const matches = incoming.map((episode) => {
+    const match = EpisodeIdentity.matchEpisode(episode, catalogue.values(), guids)
+    if (match) catalogue.delete(match.guid)
+    catalogue.set(episode.guid, episode)
+    return { guid: episode.guid, previous: match?.guid ?? null }
+  })
 
   const sub = (id: string, feed: string) =>
     Schema.decodeUnknownSync(Library.Subscription)({
