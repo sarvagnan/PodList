@@ -28,7 +28,7 @@ public enum ID3Chapters {
                     while sub + 10 <= bodyEnd {
                         let subSize = size(sub + 4)
                         guard subSize > 0, subSize <= bodyEnd - sub - 10 else { break }
-                        if ascii(sub, 4) == "TIT2" {
+                        if ascii(sub, 4) == "TIT2", bytes[sub + 9] == 0 {
                             let encoding: String.Encoding = switch bytes[sub + 10] {
                             case 1: .utf16
                             case 2: .utf16BigEndian
