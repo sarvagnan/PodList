@@ -1,5 +1,6 @@
 import Foundation
 import Testing
+import ProtocolTestSupport
 import PodListDomain
 @testable import PodListData
 
@@ -12,15 +13,12 @@ private func id3Tag(version: UInt8 = 3) -> Data {
     let chapter = frame("CHAP", body)
     return Data(Array("ID3".utf8) + [version, 0, 0] + safe(chapter.count) + chapter)
 }
-@Test func id3ChapterProbeSupportsV23V24AndRejectsMalformedOrTruncatedTags() {
-    for version: UInt8 in [3, 4] {
-        let data = id3Tag(version: version)
-        #expect(ID3Chapters.parse(data) == [.init(start: 60, title: "Chapter Two", artwork: nil, url: nil)])
-        #expect(ID3Chapters.parse(data.prefix(20)).isEmpty)
-    }
-    #expect(ID3Chapters.parse(Data()).isEmpty)
-    #expect(ID3Chapters.parse(Data(repeating: 255, count: 20)).isEmpty)
+@Test(arguments: try Fixtures.document("id3-chapters.json")["cases"].array)
+func sharedID3ChapterProbe(_ vector: JSON) throws {
+    let data = try #require(Data(base64Encoded: vector["base64"].string))
+    #expect(try ID3Chapters.parse(data) == vector["chapters"].decode([Chapter].self))
 }
+
 private struct ChapterTransport: SyncTransport {
     var offline: Bool
     func request(method: String, path: String, body: String?) async throws -> String {

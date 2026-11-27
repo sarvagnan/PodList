@@ -105,7 +105,13 @@ export const sharedRules: Rule[] = [
     swift: "FeedPollingTests",
     kotlin: "DeviceLibraryTest"
   },
-  { name: "ID3 chapters", clients: all, pending: "pod-9w8.9" },
+  {
+    name: "ID3 chapters",
+    clients: all,
+    fixtures: ["id3-chapters.json"],
+    swift: "ChapterTests",
+    kotlin: "Id3ChaptersTest"
+  },
   {
     name: "OPML import",
     clients: all,

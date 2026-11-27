@@ -10,6 +10,7 @@ import { buildDownloadVectors } from "./download-vectors.ts"
 import { buildIdentityVectors } from "./episode-identity-vectors.ts"
 import { buildPollingVectors } from "./feed-polling-vectors.ts"
 import { buildFeedVectors } from "./feed-vectors.ts"
+import { buildId3Vectors } from "./id3-chapters-vectors.ts"
 import { buildListeningVectors } from "./listening-vectors.ts"
 import { buildMigrationVectors } from "./migration-vectors.ts"
 import { buildOpmlVectors } from "./opml-vectors.ts"
@@ -50,6 +51,7 @@ for (const [file, value] of Object.entries({
   "opml.json": buildOpmlVectors(),
   "episode-identity.json": buildIdentityVectors(),
   "feed-polling.json": buildPollingVectors(),
+  "id3-chapters.json": buildId3Vectors(),
   "artwork.json": buildArtworkVectors(),
   "devices.json": buildDeviceVectors(),
   "openapi.json": openApiDocument(),

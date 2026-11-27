@@ -7,6 +7,7 @@ import { buildDeviceVectors } from "../scripts/device-vectors.ts"
 import { buildDownloadVectors } from "../scripts/download-vectors.ts"
 import { buildIdentityVectors } from "../scripts/episode-identity-vectors.ts"
 import { buildPollingVectors } from "../scripts/feed-polling-vectors.ts"
+import { buildId3Vectors } from "../scripts/id3-chapters-vectors.ts"
 import { buildMigrationVectors } from "../scripts/migration-vectors.ts"
 import { buildOpmlVectors } from "../scripts/opml-vectors.ts"
 import { buildPlaybackVectors } from "../scripts/playback-vectors.ts"
@@ -150,4 +151,8 @@ it("episode-identity.json matches the reference", () => {
 
 it("feed-polling.json matches the reference", () => {
   expect(read("feed-polling.json")).toEqual(JSON.parse(JSON.stringify(buildPollingVectors())))
+})
+
+it("id3-chapters.json matches the reference", () => {
+  expect(read("id3-chapters.json")).toEqual(JSON.parse(JSON.stringify(buildId3Vectors())))
 })
