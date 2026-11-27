@@ -104,21 +104,29 @@ struct EditHistoryCommandContext {
     let restoredEntriesHandler: @MainActor (LibraryEditingModel) -> (@MainActor ([RestoredEntries]) -> Void)
 }
 private struct EditHistoryCommandKey: FocusedValueKey { typealias Value = EditHistoryCommandContext }
-struct PlaylistSettingsCommandContext {
-    var rename: (() -> Void)?
-    var delete: (() -> Void)?
-    var restore: (() -> Void)?
+struct PlaylistSettingsCommandContext: Equatable {
+    enum Action: Equatable { case rename, delete, restore }
+    enum Status: Equatable { case editable, protected, trashed, unavailable }
 
-    static func restoreAction(isDeleted: Bool, busy: Bool, perform: @escaping () -> Void) -> (() -> Void)? {
-        isDeleted && !busy ? perform : nil
+    let playlistID: String
+    let status: Status
+    let busy: Bool
+
+    @MainActor
+    static func presented(_ presentation: PlaylistPresentation, in library: LibraryModel, busy: Bool?) -> Self? {
+        guard case let .settings(id) = presentation.sheet else { return nil }
+        let status: Status
+        if library.trash.contains(where: { $0.playlist.id == id }) { status = .trashed }
+        else if let playlist = library.playlist(id) { status = playlist.isDefault ? .protected : .editable }
+        else { status = .unavailable }
+        return Self(playlistID: id, status: status, busy: busy != false)
     }
 
-    static func focusedRestore(sheet: Self?, trash: (() -> Void)?) -> (() -> Void)? {
-        if let sheet { return sheet.restore }
-        return trash
+    func allows(_ action: Action) -> Bool {
+        guard !busy else { return false }
+        return status == (action == .restore ? .trashed : .editable)
     }
 }
-private struct PlaylistSettingsCommandKey: FocusedValueKey { typealias Value = PlaylistSettingsCommandContext }
 struct ViewEditorCommandContext {
     var rename: (() -> Void)?
     var delete: (() -> Void)?
@@ -134,10 +142,6 @@ extension FocusedValues {
     var podListEditHistory: EditHistoryCommandContext? {
         get { self[EditHistoryCommandKey.self] }
         set { self[EditHistoryCommandKey.self] = newValue }
-    }
-    var podListPlaylistSettingsActions: PlaylistSettingsCommandContext? {
-        get { self[PlaylistSettingsCommandKey.self] }
-        set { self[PlaylistSettingsCommandKey.self] = newValue }
     }
     var podListViewEditorActions: ViewEditorCommandContext? {
         get { self[ViewEditorCommandKey.self] }

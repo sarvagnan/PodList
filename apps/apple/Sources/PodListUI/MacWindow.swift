@@ -1135,16 +1135,17 @@ private struct LibraryCommandFocus: ViewModifier {
         let destination = window.destination
         let view = window.isPodcastPage ? nil : ViewSelectionAction.view(in: library, destination: destination,
             selection: destination == .views ? window.selection : [])
+        let playlistBusy = app.editing?.busy
         let actions = LibraryWindowActions(target: target, window: window, library: library, presentation: presentation,
             origin: origin, openDestination: window.openableInNewWindow, selectedViewID: view?.id,
-            libraryBusy: app.libraryEditing?.busy, playlistBusy: app.editing?.busy)
+            libraryBusy: app.libraryEditing?.busy, playlistBusy: playlistBusy)
         return content
             .focusedSceneValue(\.podListSidebar, LibrarySidebarContext(visible: sidebarVisible, target: target))
             .focusedSceneValue(\.podListWindowActions,
                 MenuActionContext(enabledActions: availableMenuActions(), source: target.menuActions))
             .focusedSceneValue(\.podListLibraryActions, actions)
             .modifier(LibraryEpisodeFocus(selection: selection, inspector: inspector,
-                                          presentation: presentation, target: target, origin: origin))
+                                          presentation: presentation, target: target, origin: origin, playlistBusy: playlistBusy))
             .onChange(of: CallbackContext(app: ObjectIdentifier(app), window: ObjectIdentifier(window), locale: locale),
                       initial: true) { _, _ in
                 target.callbacks = callbacks
@@ -1158,6 +1159,7 @@ private struct LibraryEpisodeFocus: ViewModifier {
     let presentation: PlaylistPresentation
     let target: LibraryCommandTarget
     let origin: EditOrigin
+    let playlistBusy: Bool?
 
     func body(content: Content) -> some SwiftUI.View {
         let window = selection.window
@@ -1166,7 +1168,7 @@ private struct LibraryEpisodeFocus: ViewModifier {
             ? inspector.toggle(hasSelection: resolved.hasInspectorSelection) : nil
         return content
             .focusedSceneValue(\.podListEpisodes, EpisodeCommandContext(ids: resolved.commandIDs, library: selection.library,
-                window: window, presentation: presentation, target: target, editOrigin: origin))
+                window: window, presentation: presentation, target: target, editOrigin: origin, playlistBusy: playlistBusy))
             .focusedSceneValue(\.podListInspector, toggle)
     }
 }

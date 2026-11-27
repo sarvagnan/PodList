@@ -18,10 +18,21 @@ final class PlaylistPresentation {
     }
     var sheet: Sheet?
     private(set) var sheetOrigin: EditOrigin?
+    struct SettingsRequest: Equatable {
+        let playlistID: String
+        let action: PlaylistSettingsCommandContext.Action
+        let token = UUID()
+    }
+    private(set) var settingsRequest: SettingsRequest?
 
     func present(_ sheet: Sheet, from origin: EditOrigin?) {
         sheetOrigin = origin
         self.sheet = sheet
+    }
+
+    func requestSettings(_ action: PlaylistSettingsCommandContext.Action, in context: PlaylistSettingsCommandContext) {
+        guard case let .settings(id) = sheet, id == context.playlistID, context.allows(action) else { return }
+        settingsRequest = SettingsRequest(playlistID: id, action: action)
     }
 }
 
@@ -348,7 +359,9 @@ struct PlaylistSheetHost: ViewModifier {
                 case let .add(ids, new):
                     AddPlaylistSheet(ids: ids, preferNew: new, app: app, editing: editing, origin: origin) { presentation.sheet = nil }
                 case let .settings(id):
-                    PlaylistSettingsSheet(id: id, app: app, editing: editing, origin: origin) { presentation.sheet = nil }
+                    PlaylistSettingsSheet(id: id, app: app, editing: editing, presentation: presentation, origin: origin) {
+                        presentation.sheet = nil
+                    }
                 }
             }
         }
@@ -363,13 +376,29 @@ struct EpisodeCommandContext: Equatable {
     let presentation: PlaylistPresentation
     let target: LibraryCommandTarget
     let editOrigin: EditOrigin
+    let playlistSettings: PlaylistSettingsCommandContext?
+    private let libraryIdentity: LibraryProjectionIdentity
+
+    init(ids: [String], library: LibraryModel, window: WindowModel, presentation: PlaylistPresentation,
+         target: LibraryCommandTarget, editOrigin: EditOrigin, playlistBusy: Bool? = nil) {
+        self.ids = ids
+        self.library = library
+        self.window = window
+        self.presentation = presentation
+        self.target = target
+        self.editOrigin = editOrigin
+        libraryIdentity = library.snapshotIdentity
+        // The Library remains the command source when the sheet's fields lose focus.
+        playlistSettings = PlaylistSettingsCommandContext.presented(presentation, in: library, busy: playlistBusy)
+    }
 
     func showDetails() { target.callbacks?.showInspector() }
 
     nonisolated static func == (lhs: Self, rhs: Self) -> Bool {
-        lhs.ids == rhs.ids && lhs.library.snapshotIdentity == rhs.library.snapshotIdentity
+        lhs.ids == rhs.ids && lhs.libraryIdentity == rhs.libraryIdentity
             && lhs.window === rhs.window && lhs.presentation === rhs.presentation
             && lhs.target === rhs.target && lhs.editOrigin == rhs.editOrigin
+            && lhs.playlistSettings == rhs.playlistSettings
     }
 }
 private struct RemovePlaylistSelectionKey: FocusedValueKey { typealias Value = () -> Void }
@@ -394,7 +423,6 @@ public struct PlaylistEditingCommands: Commands {
     @FocusedValue(\.podListRemoteEpisode) private var remoteEpisode
     @FocusedValue(\.podListNowPlayingEpisode) private var nowPlayingEpisode
     @FocusedValue(\.podListPlaylist) private var playlistContext
-    @FocusedValue(\.podListPlaylistSettingsActions) private var playlistSettings
     @FocusedValue(\.podListEditHistory) private var editHistory
     @FocusedValue(\.podListRestore) private var restore
     @FocusedValue(\.podListDeletePermanently) private var deletePermanently
@@ -456,9 +484,12 @@ public struct PlaylistEditingCommands: Commands {
                     await app.editing?.edit([.setClearOnPlayed(playlistId: playlistContext.playlist.id, clearOnPlayed: value)], name: "Clear on Played")
                 }
             })).disabled(playlistContext == nil || app.editing == nil || app.editing?.busy == true)
-            let restoreAction = PlaylistSettingsCommandContext.focusedRestore(sheet: playlistSettings, trash: restore)
-            Button("Restore") { restoreAction?() }.disabled(restoreAction == nil)
-            Button("Delete Permanently…", role: .destructive) { deletePermanently?() }.disabled(deletePermanently == nil)
+            Button("Restore") {
+                if let playlistSettings { context?.presentation.requestSettings(.restore, in: playlistSettings) }
+                else { restore?() }
+            }.disabled(!(playlistSettings?.allows(.restore) ?? (restore != nil)))
+            Button("Delete Permanently…", role: .destructive) { deletePermanently?() }
+                .disabled(playlistSettings != nil || deletePermanently == nil)
             Button("Rewind to Here…") { rewind?() }.disabled(rewind == nil)
             Divider()
             Button(LibraryNavigationCommand.trash.title) { context?.window.navigate(to: LibraryNavigationCommand.trash.destination) }.disabled(context == nil)
@@ -476,22 +507,24 @@ public struct PlaylistEditingCommands: Commands {
                 playlistContext.presentation.present(.settings(playlistContext.playlist.id), from: context?.editOrigin)
             }.keyboardShortcut(PodListShortcut.playlistSettings.shortcut).disabled(playlistUnavailable)
             Button("Rename Playlist…") {
-                if let playlistSettings { playlistSettings.rename?(); return }
+                if let playlistSettings { context?.presentation.requestSettings(.rename, in: playlistSettings); return }
                 guard let playlistContext, let editing = app.editing else { return }
                 if PlaylistRenameAction.prepare(playlistContext.playlist, editing: editing) {
                     playlistContext.presentation.present(.settings(playlistContext.playlist.id), from: context?.editOrigin)
                 }
-            }.disabled(playlistSettings != nil ? playlistSettings?.rename == nil : playlistUnavailable || playlistContext?.playlist.isDefault != false)
+            }.disabled(!(playlistSettings?.allows(.rename) ?? canEditPlaylist))
             Button("Delete Playlist", role: .destructive) {
-                if let playlistSettings { playlistSettings.delete?(); return }
+                if let playlistSettings { context?.presentation.requestSettings(.delete, in: playlistSettings); return }
                 guard let playlist = playlistContext?.playlist else { return }
                 EditOrigin.start(context?.editOrigin) { _ = await app.editing?.delete(playlist) }
-            }.disabled(playlistSettings != nil ? playlistSettings?.delete == nil : playlistUnavailable || playlistContext?.playlist.isDefault != false)
+            }.disabled(!(playlistSettings?.allows(.delete) ?? canEditPlaylist))
         }
     }
     private var actionIDs: [String] { nowPlayingEpisode.map { [$0.id] } ?? context?.ids ?? [] }
     private var selectionUnavailable: Bool { actionIDs.isEmpty || app.editing == nil || app.editing?.busy == true }
     private var playlistUnavailable: Bool { playlistContext == nil || app.editing == nil || app.editing?.busy == true }
+    private var canEditPlaylist: Bool { !playlistUnavailable && playlistContext?.playlist.isDefault == false }
+    private var playlistSettings: PlaylistSettingsCommandContext? { context?.playlistSettings }
     private var entriesPlaylistID: String? {
         guard playlistContext?.window.playlistTab == .entries else { return nil }
         return playlistContext?.playlist.id

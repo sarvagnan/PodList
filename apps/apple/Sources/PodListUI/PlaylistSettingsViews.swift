@@ -128,6 +128,7 @@ struct PlaylistSettingsSheet: SwiftUI.View {
     let id: String
     let app: ApplicationModel
     let editing: PlaylistEditingModel
+    let presentation: PlaylistPresentation
     let origin: EditOrigin?
     let done: () -> Void
     @FocusState private var focused: Bool
@@ -143,9 +144,6 @@ struct PlaylistSettingsSheet: SwiftUI.View {
     private var stagedNameProblem: String? {
         guard let stagedName = draft?.name, playlist?.isDefault == false else { return nil }
         return PlaylistNames.problem(stagedName, playlists: app.library?.state.playlists ?? [], excluding: id)
-    }
-    private var restoreAction: (() -> Void)? {
-        PlaylistSettingsCommandContext.restoreAction(isDeleted: isDeleted, busy: editing.busy, perform: restorePlaylist)
     }
     private var canSave: Bool { playlist != nil && draft != nil && stagedNameProblem == nil && !editing.busy }
     private var settingsSheet: some SwiftUI.View {
@@ -166,7 +164,7 @@ struct PlaylistSettingsSheet: SwiftUI.View {
             EditingFeedback(editing: editing, retry: retry, reservesSpace: false)
         } secondary: {
             if isDeleted {
-                Button("Restore Playlist") { restoreAction?() }.disabled(restoreAction == nil)
+                Button("Restore Playlist", action: restorePlaylist).disabled(editing.busy)
             } else if playlist?.isDefault == false {
                 Button("Delete Playlist", role: .destructive, action: deletePlaylist).disabled(editing.busy)
             }
@@ -193,10 +191,15 @@ struct PlaylistSettingsSheet: SwiftUI.View {
             }
         }
         .focusedSceneValue(\.podListPanelActions, panelActions)
-        .focusedSceneValue(\.podListPlaylistSettingsActions, PlaylistSettingsCommandContext(
-            rename: playlist?.isDefault == false && !editing.busy ? { focused = true } : nil,
-            delete: playlist?.isDefault == false && !editing.busy ? { deletePlaylist() } : nil,
-            restore: restoreAction))
+        .onChange(of: presentation.settingsRequest) { _, request in
+            guard let request, request.playlistID == id else { return }
+            switch request.action {
+            case .rename:
+                if playlist?.isDefault == false, !editing.busy { focused = true }
+            case .delete: deletePlaylist()
+            case .restore: restorePlaylist()
+            }
+        }
         .onChange(of: stagedNameProblem) { _, message in editing.announcements.error(message) }
     }
     private var panelActions: MenuActionContext {
@@ -233,7 +236,7 @@ struct PlaylistSettingsSheet: SwiftUI.View {
         } else { Text("Playlist unavailable.") }
     }
     private func deletePlaylist() {
-        guard let playlist, !editing.busy else { return }
+        guard let playlist, !playlist.isDefault, !editing.busy else { return }
         retrySave = false
         EditOrigin.start(origin) { _ = await editing.delete(playlist) }
     }
