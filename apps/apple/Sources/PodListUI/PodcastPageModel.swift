@@ -33,18 +33,6 @@ struct PodcastPageEpisode: Identifiable {
     var stateText: String { badge.text }
     var playbackMark: EpisodePlaybackMark? { badge.mark }
     var id: String { localID ?? guid }
-    var length: Double { duration ?? .infinity }
-}
-
-extension WindowSort {
-    var podcastComparator: KeyPathComparator<PodcastPageEpisode> {
-        switch column {
-        case .title: KeyPathComparator(\.title, order: order)
-        case .published: KeyPathComparator(\.published, order: order)
-        case .length: KeyPathComparator(\.length, order: order)
-        case .state: KeyPathComparator(\.stateText, order: order)
-        }
-    }
 }
 
 final class PodcastPageRows {
@@ -54,7 +42,6 @@ final class PodcastPageRows {
     let previews: [String: PodcastEpisodePreview]
     let keyboardRows: [TypeSelectionRow]
     let physicalIDs: [String?]
-    let physicalIDsWithHeader: [String?]
     private let indices: [String: Int]
 
     init(_ episodes: [PodcastPageEpisode], title: String, artworkURL: URL?) {
@@ -63,7 +50,6 @@ final class PodcastPageRows {
         idSet = Set(ids)
         keyboardRows = episodes.map { TypeSelectionRow(id: $0.id, title: $0.title) }
         physicalIDs = ids.map(Optional.some)
-        physicalIDsWithHeader = [nil] + physicalIDs
         indices = Dictionary(ids.enumerated().map { ($0.element, $0.offset) }, uniquingKeysWith: { first, _ in first })
         previews = Dictionary(episodes.lazy.filter { $0.localID == nil }.map {
             ($0.id, PodcastEpisodePreview(title: $0.title, podcast: title, artworkURL: artworkURL,
@@ -80,7 +66,7 @@ final class PodcastPageRows {
     }
 }
 
-/// Keep the publisher/catalogue merge separate from the current filter and sort.
+/// Keep the publisher/catalogue merge separate from the current search.
 @MainActor
 final class PodcastPageModel {
     private var snapshot: PodcastPageSnapshot?
@@ -98,7 +84,6 @@ final class PodcastPageModel {
 
 @MainActor
 final class PodcastPageSnapshot {
-    let library: LibraryModel
     let libraryIdentity: LibraryProjectionIdentity
     let feedURL: String
     let publisher: PodcastPublisherFeed?
@@ -109,10 +94,9 @@ final class PodcastPageSnapshot {
     let description: String
     private let episodes: [PodcastPageEpisode]
     private lazy var searchFields = episodes.map { (Mentions.fold($0.title), Mentions.fold($0.description)) }
-    private var visible: (search: String, sort: [WindowSort], progress: Int?, rows: PodcastPageRows)?
+    private var visible: (search: String, rows: PodcastPageRows)?
 
     init(library: LibraryModel, feedURL: String, publisher: PodcastPublisherFeed?) {
-        self.library = library
         libraryIdentity = library.snapshotIdentity
         self.feedURL = feedURL
         self.publisher = publisher
@@ -142,9 +126,8 @@ final class PodcastPageSnapshot {
         episodes = preferred + fallback.filter { !guids.contains($0.guid) }
     }
 
-    func rows(search: String, sort: [WindowSort]) -> PodcastPageRows {
-        let progress = library.progressRevision(sortedByState: sort.contains { $0.column == .state })
-        if let visible, visible.search == search, visible.sort == sort, visible.progress == progress { return visible.rows }
+    func rows(search: String) -> PodcastPageRows {
+        if let visible, visible.search == search { return visible.rows }
         let words = Mentions.words(search)
         let matching: [PodcastPageEpisode]
         if words.isEmpty {
@@ -156,9 +139,8 @@ final class PodcastPageSnapshot {
                 return words.allSatisfy { title.contains($0) || description.contains($0) } ? episode : nil
             }
         }
-        let ordered = sort.isEmpty ? matching : matching.sorted(using: sort.map(\.podcastComparator))
-        let rows = PodcastPageRows(ordered, title: title, artworkURL: artworkURL)
-        visible = (search, sort, progress, rows)
+        let rows = PodcastPageRows(matching, title: title, artworkURL: artworkURL)
+        visible = (search, rows)
         return rows
     }
 }

@@ -136,28 +136,4 @@ struct MacReadingRow<Title: SwiftUI.View>: SwiftUI.View {
         .lineLimit(nil).fixedSize(horizontal: false, vertical: true).padding(.vertical, 6)
     }
 }
-/// The same persisted sort is used by column headers and the reading layout.
-struct MacReadingSortControl: SwiftUI.View {
-    @Binding var sort: [WindowSort]
-    var body: some SwiftUI.View {
-        ViewThatFits(in: .horizontal) {
-            HStack { controls }
-            VStack(alignment: .leading) { controls }
-        }.macContentFont(.body).padding(10)
-    }
-    @ViewBuilder private var controls: some SwiftUI.View {
-        Picker("Sort By", selection: Binding(get: { sort.first?.column }, set: { column in
-            sort = column.map { [.init(column: $0, reversed: sort.first?.reversed ?? false)] } ?? []
-        })) {
-            Text("Default Order").tag(Optional<WindowSort.Column>.none)
-            Text("Title").tag(Optional(WindowSort.Column.title))
-            Text("Published").tag(Optional(WindowSort.Column.published))
-            Text("Length").tag(Optional(WindowSort.Column.length))
-            Text("State").tag(Optional(WindowSort.Column.state))
-        }
-        Toggle("Descending", isOn: Binding(get: { sort.first?.reversed ?? false }, set: {
-            if !sort.isEmpty { sort[0].reversed = $0 }
-        })).disabled(sort.isEmpty)
-    }
-}
 #endif

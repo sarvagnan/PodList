@@ -87,7 +87,6 @@ final class EpisodeListProjection: Sendable {
     let idSet: Set<String>
     let keyboardRows: [TypeSelectionRow]
     let physicalIDs: [String?]
-    let physicalIDsWithHeader: [String?]
     private let index: [String: Int]
 
     init(_ rows: [EpisodeRow]) {
@@ -96,7 +95,6 @@ final class EpisodeListProjection: Sendable {
         idSet = Set(ids)
         keyboardRows = rows.map { TypeSelectionRow(id: $0.id, title: $0.title) }
         physicalIDs = ids.map(Optional.some)
-        physicalIDsWithHeader = [nil] + physicalIDs
         index = Dictionary(ids.enumerated().map { ($0.element, $0.offset) }, uniquingKeysWith: { first, _ in first })
     }
 
@@ -569,8 +567,7 @@ public final class LibraryModel: Sendable {
         progressVersion.set(progressVersion.unobserved &+ 1)
     }
 
-    func progressRevision(for destination: Destination? = nil, sortedByState: Bool) -> Int? {
-        if sortedByState { return progressVersion.value }
+    func progressRevision(for destination: Destination?) -> Int? {
         if case let .view(id) = destination, cache.inProgressViewIDs.contains(id) { return progressVersion.value }
         return nil
     }
@@ -718,7 +715,7 @@ public final class LibraryModel: Sendable {
     }
     public func rows(for destination: Destination?, search: String = "") -> [EpisodeRow] {
         guard let destination else { return [] }
-        _ = progressRevision(for: destination, sortedByState: false)
+        _ = progressRevision(for: destination)
         let rows = cache.unfilteredRows.withLock { cached in
             if let rows = cached[destination] { return rows }
             guard let rows = makeRows(for: destination) else { return [] }
@@ -877,19 +874,15 @@ public final class WindowModel {
     }
     private struct ListPosition {
         var selection = Set<String>()
-        var sortOrder: [KeyPathComparator<EpisodeRow>] = []
-        var podcastSort = WindowModel.defaultPodcastSort
         var timelineSelection: String?
         var scrollAnchor: RowAnchor?
     }
-    nonisolated private static let defaultPodcastSort: [WindowSort] = [.init(column: .published, reversed: true)]
     private var listPositions: [ListID: ListPosition] = [:]
     private var playlistTabs: [String: PlaylistTab] = [:]
     private struct EpisodeListKey: Equatable {
         let destination: Destination?
         let trashedPlaylistID: String?
         let search: String
-        let sort: [KeyPathComparator<EpisodeRow>]
         let progress: Int?
     }
     @ObservationIgnored private var episodeListCache: (identity: LibraryProjectionIdentity, key: EpisodeListKey, list: EpisodeListProjection)?
@@ -908,8 +901,6 @@ public final class WindowModel {
     private var pendingAddedEntries: [RestoredEntries] = []
     private var pendingCreatedViewID: String?
     public var selection = Set<String>()
-    public var sortOrder: [KeyPathComparator<EpisodeRow>] = []
-    var podcastSort = WindowModel.defaultPodcastSort
     var podcastFeed: String?
     var playlistTab = PlaylistTab.entries
     var subscriptionSelection = Set<String>()
@@ -1045,12 +1036,11 @@ public final class WindowModel {
     }
     private func rememberList() {
         if case let .playlist(id, tab) = listID { playlistTabs[id] = tab }
-        listPositions[listID] = ListPosition(selection: selection, sortOrder: sortOrder,
-            podcastSort: podcastSort, timelineSelection: timelineSelection, scrollAnchor: scrollAnchor)
+        listPositions[listID] = ListPosition(selection: selection, timelineSelection: timelineSelection, scrollAnchor: scrollAnchor)
     }
     private func restoreList() {
         let position = listPositions[listID] ?? ListPosition()
-        selection = position.selection; sortOrder = position.sortOrder; podcastSort = position.podcastSort
+        selection = position.selection
         timelineSelection = position.timelineSelection; scrollAnchor = position.scrollAnchor
     }
     func clearListMemory() {
@@ -1078,7 +1068,6 @@ public final class WindowModel {
     private func rememberPodcastOrigin() {
         if !isPodcastPage {
             podcastOrigin = PodcastOrigin(destination: destination, search: search, selection: selection,
-                sort: sortOrder.compactMap(WindowSort.init), podcastSort: podcastSort,
                 timelineSelection: timelineSelection, scrollAnchor: scrollAnchor, playlistTab: playlistTab)
         }
     }
@@ -1097,7 +1086,6 @@ public final class WindowModel {
         podcastOrigin = nil; podcastFeed = nil
         destination = origin.destination; search = origin.search; selection = origin.selection
         playlistTab = origin.playlistTab ?? .entries
-        sortOrder = origin.sort.map(\.comparator); podcastSort = origin.podcastSort
         timelineSelection = origin.timelineSelection; scrollAnchor = origin.scrollAnchor
     }
     func openLibrarySearch() {
@@ -1127,18 +1115,15 @@ public final class WindowModel {
     }
 
     func episodeList(in library: LibraryModel, trashedPlaylist: Playlist? = nil) -> EpisodeListProjection {
-        let sort: [KeyPathComparator<EpisodeRow>]
-        if case .playlist = destination { sort = [] } else { sort = sortOrder }
-        let progress = library.progressRevision(for: destination, sortedByState: sort.contains { $0.keyPath == \EpisodeRow.stateText })
-        let key = EpisodeListKey(destination: destination, trashedPlaylistID: trashedPlaylist?.id, search: search, sort: sort,
-                                 progress: progress)
+        let key = EpisodeListKey(destination: destination, trashedPlaylistID: trashedPlaylist?.id, search: search,
+                                 progress: library.progressRevision(for: destination))
         let identity = library.snapshotIdentity
         if let cached = episodeListCache, cached.identity == identity, cached.key == key {
             return cached.list
         }
         let rows = trashedPlaylist.map { library.rows(forTrashedPlaylist: $0, search: key.search) }
             ?? library.rows(for: key.destination, search: key.search)
-        let list = EpisodeListProjection(sort.isEmpty ? rows : rows.sorted(using: sort))
+        let list = EpisodeListProjection(rows)
         episodeListCache = (identity, key, list)
         return list
     }

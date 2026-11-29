@@ -24,7 +24,7 @@ Bundled documentation: `/Applications/Xcode-27.2.0.app/Contents/PlugIns/IDEIntel
 
 One root environment value supplies the multiplier. `macContentFont` applies the standard `Font.scaled(by:)` operation to explicit semantic styles and the content's default body font. Explicit reading styles require mechanical helper substitutions because SwiftUI has no public root override for them. Artwork and explicitly sized glyphs keep their dimensions. Navigation titles, toolbar items, Settings tabs, menus, and the transport bar retain system sizing.
 
-Above 100%, Library, Playlist Entries and Podcast episode tables adapt to selectable native Lists: full titles wrap, metadata moves beneath each title, and row height follows the text. Sort controls reuse the same sort state as column headers. Selection, copy, context menus and primary actions remain attached to the enclosing presentation; Playlist drag/drop and delete remain available. At 100%, the existing column tables remain. Sidebar and Subscription rows grow vertically; Inspector/show notes and sheet/Settings content use their existing scrolling containers. ContentSizedPanel continues measuring sheet and Settings content, with a scroll limit for available height.
+Above 100%, Library, Playlist Entries and Podcast Episode tables adapt to selectable native Lists. Full titles wrap, metadata moves beneath each title, and row height follows the text. Selection, Copy, context menus and primary actions stay with the list. Playlist drag and drop and Delete remain available. At 100%, the app uses column tables. Sidebar and Subscription rows grow vertically. Inspector, show notes, sheet and Settings content use scrolling containers. ContentSizedPanel measures sheet and Settings content and limits its height to the available space.
 
 ## Integration with drag and drop and window restoration
 
@@ -37,17 +37,17 @@ Reapplied `95bbf81` to main at `528b42c` on `t3/mac-app-text-scaling-2`. The thr
 | Selection context menu and primary action | Preserved | Preserved | Preserved, including publisher Episodes awaiting local preparation |
 | Native Copy command | Preserved | Preserved | N/A: main's Podcast Table has no native Copy handler |
 | Native Delete command | N/A: main has no handler | Preserved: Remove from Playlist, guarded while busy | N/A: main has no handler |
-| Selection and restored state | Same WindowModel and SceneStorage context | Same restored selection and Entry order | Same restored selection, including publisher GUIDs, and podcastSort binding |
+| Selection and restored state | Same WindowModel and SceneStorage context | Same restored selection and Entry order | Same restored selection, including publisher GUIDs |
 | Focused menu values | Shared window Episode and Library command context | Shared window Episode context, Playlist and Rewind values | Shared window Episode context, Podcast, Details and Play Selection values |
-| Accessibility | Shared row/action labels; List label describes sort controls | Shared row/action labels and reordering guidance | Shared action labels; List label describes sort controls |
+| Accessibility | Shared row and action labels | Shared row and action labels with reordering guidance | Shared row and action labels |
 
-The layout switch introduces no navigation or selection resets. View/Search and Podcast Lists render rows using the same restored comparator arrays as their Tables. Since Lists have no sortable column headers, their section header supplies **Sort by** and **Descending** controls that update the same persisted state. **Default order** clears an explicit override and returns to the View/library order; changing direction retains restored secondary comparators. The controls stack when enlarged text needs more width. Playlist Entries keep Playlist order at every size; drag insertion points, Move Up and Move Down change it.
+Switching layouts preserves navigation, selection and row order. Views follow their saved sort. Search and Podcast pages use their usual list order. Playlist Entries follow Playlist order at every size. Dragging Entries, Move Up and Move Down change that order.
 
 ## Integration with Mac craft fixes
 
 Reapplied `71e9b4d` onto main at `f819cfc` on `t3/mac-app-text-scaling-3`. All ten overlapping files were reconciled. Main's capitalisation, plural-aware counts, red armed Unsubscribe, consolidated feedback and Retry actions, plain sidebar actions, contextual toolbar and Inspector visibility, symbols, Open in New Window, Clear on Played explanation, chart minutes label and column widths are retained.
 
-Craft headings retain both their semantic font and bold weight through `macContentFont(...).bold()`. The detail container keeps its top-anchored frame alongside its scaled body font. The Podcast Table and enlarged List share the extracted row actions, including main's `text.badge.plus` symbol; the Table keeps its minimum Episode column width of 240 points. Feedback retains main's single message and custom Undo/Redo callbacks, while allowing multiline text above 100%. The parity table above still applies, including restored sort/selection, focused values, native Copy/Delete handlers and insertion-based Playlist reordering.
+Craft headings retain both their semantic font and bold weight through `macContentFont(...).bold()`. The detail container keeps its top-anchored frame alongside its scaled body font. The Podcast Table and enlarged List share row actions, including the `text.badge.plus` symbol. The Table keeps its minimum Episode column width of 240 points. Feedback shows one message and uses the same Undo and Redo callbacks. It allows multiline text above 100%.
 
 ## Validation
 

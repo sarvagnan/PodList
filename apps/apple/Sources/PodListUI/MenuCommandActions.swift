@@ -120,7 +120,6 @@ private struct SettingsActionsKey: FocusedValueKey { typealias Value = MenuActio
 private struct TutorialActionsKey: FocusedValueKey { typealias Value = MenuActionContext }
 private struct PlayerActionsKey: FocusedValueKey { typealias Value = MenuActionContext }
 private struct SelectedDropRetryKey: FocusedValueKey { typealias Value = () -> Void }
-private struct SortActionsKey: FocusedValueKey { typealias Value = Binding<[WindowSort]> }
 private struct DailyTableKey: FocusedValueKey { typealias Value = Binding<Bool> }
 extension FocusedValues {
     var podListPanelActions: MenuActionContext? { get { self[PanelActionsKey.self] } set { self[PanelActionsKey.self] = newValue } }
@@ -133,7 +132,6 @@ extension FocusedValues {
     var podListTutorialActions: MenuActionContext? { get { self[TutorialActionsKey.self] } set { self[TutorialActionsKey.self] = newValue } }
     var podListPlayerActions: MenuActionContext? { get { self[PlayerActionsKey.self] } set { self[PlayerActionsKey.self] = newValue } }
     var podListSelectedDropRetry: (() -> Void)? { get { self[SelectedDropRetryKey.self] } set { self[SelectedDropRetryKey.self] = newValue } }
-    var podListSort: Binding<[WindowSort]>? { get { self[SortActionsKey.self] } set { self[SortActionsKey.self] = newValue } }
     var podListDailyTable: Binding<Bool>? { get { self[DailyTableKey.self] } set { self[DailyTableKey.self] = newValue } }
 }
 
@@ -233,7 +231,6 @@ struct MenuActionItems: SwiftUI.View {
 
 public struct AdditionalMenuCommands: Commands {
     @Bindable var app: ApplicationModel
-    @FocusedValue(\.podListSort) private var sort
     @FocusedValue(\.podListDailyTable) private var dailyTable
     @FocusedValue(\.podListPodcast) private var podcast
     @Environment(\.openWindow) private var openWindow
@@ -246,21 +243,6 @@ public struct AdditionalMenuCommands: Commands {
             Menu("Automation") { MenuActionItems(menu: .automation, app: app) }
         }
         CommandGroup(after: .sidebar) {
-            Menu("Sort By") {
-                Picker("Sort Column", selection: Binding(get: { sort?.wrappedValue.first?.column }, set: { column in
-                    sort?.wrappedValue = column.map { [.init(column: $0, reversed: sort?.wrappedValue.first?.reversed ?? false)] } ?? []
-                })) {
-                    Text("Default Order").tag(Optional<WindowSort.Column>.none)
-                    Text("Title").tag(Optional(WindowSort.Column.title))
-                    Text("Published").tag(Optional(WindowSort.Column.published))
-                    Text("Length").tag(Optional(WindowSort.Column.length))
-                    Text("State").tag(Optional(WindowSort.Column.state))
-                }.pickerStyle(.inline)
-            }.disabled(sort == nil)
-            Toggle("Descending", isOn: Binding(get: { sort?.wrappedValue.first?.reversed ?? false }, set: { value in
-                guard var values = sort?.wrappedValue, !values.isEmpty else { return }
-                values[0].reversed = value; sort?.wrappedValue = values
-            })).disabled(sort?.wrappedValue.isEmpty != false)
             Button(podcast?.descriptionExpanded == true ? "Hide Description" : "Show Description") { podcast?.toggleDescription?() }
                 .disabled(podcast?.toggleDescription == nil)
             Menu("Listening Stats") {

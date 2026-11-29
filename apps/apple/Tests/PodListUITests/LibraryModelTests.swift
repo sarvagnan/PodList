@@ -74,7 +74,7 @@ func fixtureModel() async throws -> LibraryModel {
     let stats = library.listeningStats(at: Date(timeIntervalSince1970: 16))
     let groups = library.subscriptionList(search: "")
     let podcast = PodcastPageModel().page(library: library, feedURL: subscription().feedUrl, publisher: nil)
-    let podcastRows = podcast.rows(search: "", sort: [])
+    let podcastRows = podcast.rows(search: "")
     let unchanged = try #require(list.rows.first { $0.id == "a" })
     let reported = try #require(list.rows.first { $0.id == "b" })
     let quiet = Mutex(false), changed = Mutex(false), timelineChanged = Mutex(false), statsChanged = Mutex(false)
@@ -103,7 +103,7 @@ func fixtureModel() async throws -> LibraryModel {
     #expect(library.playlistEntries(defaultPlaylistId) === entries)
     #expect(library.playlistHistory(defaultPlaylistId, isTrashed: false) === history)
     #expect(library.subscriptionList(search: "") === groups)
-    #expect(podcast.rows(search: "", sort: []) === podcastRows)
+    #expect(podcast.rows(search: "") === podcastRows)
     #expect(podcastRows.episodes.first { $0.id == "b" }?.playbackMark == .inProgress)
     #expect(library.playlistTimeline(defaultPlaylistId, isTrashed: false, at: 16_000) !== timeline)
     #expect(library.listeningStats(at: Date(timeIntervalSince1970: 16)) !== stats)
@@ -210,7 +210,7 @@ func fixtureModel() async throws -> LibraryModel {
     #expect(next.subscriptionGroups().last?.subscriptions.map(\.id) == ["s"])
 }
 
-@MainActor @Test func podcastProjectionReusesTheMergeAndInvalidatesForPublisherCatalogueSearchAndSort() throws {
+@MainActor @Test func podcastProjectionKeepsMergedOrderAndInvalidatesForPublisherCatalogueAndSearch() throws {
     let parsed = try FeedParser.parse("""
         <rss version="2.0"><channel><title>Publisher</title><description><![CDATA[<p>Show &amp; tell</p>]]></description>
         <item><guid>guid-a</guid><title>Publisher title</title><enclosure url="https://example.com/a.mp3" type="audio/mpeg"/></item>
@@ -225,21 +225,21 @@ func fixtureModel() async throws -> LibraryModel {
     let page = model.page(library: library, feedURL: url, publisher: publisher)
     #expect(page === model.page(library: library, feedURL: url, publisher: publisher))
     #expect(page.title == "Science")
-    let unfiltered = page.rows(search: "", sort: [])
-    #expect(unfiltered === page.rows(search: "", sort: []))
+    let unfiltered = page.rows(search: "")
+    #expect(unfiltered === page.rows(search: ""))
     #expect(unfiltered.ids == ["a", "only-remote"])
     #expect(unfiltered.selectedEpisodes(["only-remote", "a"]).map(\.title) == ["Alpha", "Remote"])
     #expect(unfiltered.previews["only-remote"]?.podcast == "Science")
-    let filtered = page.rows(search: "réMote facts", sort: [])
+    let filtered = page.rows(search: "réMote facts")
     #expect(filtered.ids == ["only-remote"])
-    #expect(filtered.physicalIDsWithHeader == [nil, "only-remote"])
-    #expect(page.rows(search: "", sort: [.init(column: .title, reversed: true)]).ids == ["only-remote", "a"])
+    #expect(filtered.physicalIDs == ["only-remote"])
+    #expect(page.rows(search: "").ids == unfiltered.ids)
     let updated = LibraryModel(snapshot: .init(state: fixtureState(), subscriptions: [subscription(removed: true)],
                                                episodes: [episode()]), deviceID: "this")
     let removed = model.page(library: updated, feedURL: url, publisher: publisher)
     #expect(removed !== page)
     #expect(removed.description == "Show & tell")
-    #expect(removed.rows(search: "", sort: []).episodes.first?.title == "Publisher title")
+    #expect(removed.rows(search: "").episodes.first?.title == "Publisher title")
     #expect(model.page(library: updated, feedURL: url, publisher: nil) !== removed)
 }
 
@@ -378,15 +378,11 @@ func fixtureModel() async throws -> LibraryModel {
     #expect(next.chapterRows(for: changed.id).dropFirst().map(\.id) == rows.map(\.id))
 }
 
-@MainActor @Test func viewRowsFilteringSortingAndWindowIsolation() async throws {
+@MainActor @Test func viewRowsUseSavedOrderAndWindowLocalFiltering() async throws {
     let library = try await fixtureModel()
     let first = WindowModel(), second = WindowModel()
     first.navigate(to: .view("all"))
     #expect(first.rows(in: library).map(\.id) == ["b", "a", "t1"])
-    first.sortOrder = [KeyPathComparator(\.title, order: .reverse)]
-    #expect(first.rows(in: library).map(\.id) == ["b", "a", "t1"])
-    first.sortOrder = [KeyPathComparator(\.published)]
-    #expect(first.rows(in: library).map(\.id) == ["a", "t1", "b"])
     first.search = "béTA science"
     #expect(first.rows(in: library).map(\.id) == ["b"])
     first.selection = ["a", "b"]
@@ -395,7 +391,7 @@ func fixtureModel() async throws -> LibraryModel {
     #expect(second.destination == .subscriptions)
     #expect(second.search.isEmpty)
     first.navigate(to: .view("unplayed"))
-    #expect(first.selection.isEmpty && first.search.isEmpty && first.sortOrder.isEmpty)
+    #expect(first.selection.isEmpty && first.search.isEmpty)
     #expect(first.rows(in: library).map(\.id) == ["a"])
     first.navigate(to: .view("missing"))
     first.reconcile(in: library)
@@ -412,12 +408,7 @@ func fixtureModel() async throws -> LibraryModel {
     #expect(window.episodeList(in: library) === original)
     #expect(original.selectedRows(window.selection).map(\.id) == ["b", "a"])
     #expect(original.keyboardRows.map(\.id) == original.ids)
-    #expect(original.physicalIDsWithHeader == [nil, "b", "a", "t1"])
-
-    window.sortOrder = [KeyPathComparator(\.published)]
-    let sorted = window.episodeList(in: library)
-    #expect(sorted !== original)
-    #expect(sorted.selectedRows(window.selection).map(\.id) == ["a", "b"])
+    #expect(original.physicalIDs == ["b", "a", "t1"])
     window.search = "beta"
     let filtered = window.episodeList(in: library)
     #expect(filtered.ids == ["b"])
@@ -427,7 +418,6 @@ func fixtureModel() async throws -> LibraryModel {
     #expect(window.episodeList(in: replacement) !== filtered)
     window.navigate(to: .playlist("default"))
     let entries = window.episodeList(in: replacement)
-    window.sortOrder = [KeyPathComparator(\.title)]
     #expect(window.episodeList(in: replacement) === entries)
     #expect(entries.ids == ["b", "a", "pending"])
 }
@@ -436,7 +426,6 @@ func fixtureModel() async throws -> LibraryModel {
     let model = try await fixtureModel()
     let window = WindowModel()
     window.navigate(to: .playlist("default"))
-    window.sortOrder = [KeyPathComparator(\.title)]
     let rows = window.rows(in: model)
     #expect(rows.map(\.id) == ["b", "a", "pending"])
     #expect(rows.map(\.ordinal) == [1, 2, 3])
@@ -450,20 +439,19 @@ func fixtureModel() async throws -> LibraryModel {
     #expect(model.memberships("a").first?.position == 65)
 }
 
-@MainActor @Test func listPositionsRememberSelectionSortAndAnchorWithoutKeepingSearch() {
+@MainActor @Test func listPositionsRememberSelectionAndAnchorWithoutKeepingSearch() {
     let window = WindowModel()
     let view = Destination.view("all")
     let playlist = Destination.playlist("default")
     let viewAnchor = RowAnchor(id: "b", index: 8)
     let entryAnchor = RowAnchor(id: "a", index: 3)
     let historyAnchor = RowAnchor(id: "old", index: 10)
-    let sort = [WindowSort(column: .title, reversed: true).comparator]
 
     window.navigate(to: view)
-    window.selection = ["b"]; window.scrollAnchor = viewAnchor; window.sortOrder = sort
+    window.selection = ["b"]; window.scrollAnchor = viewAnchor
     window.search = "view filter"
     window.navigate(to: playlist)
-    #expect(window.selection.isEmpty && window.scrollAnchor == nil && window.sortOrder.isEmpty && window.search.isEmpty)
+    #expect(window.selection.isEmpty && window.scrollAnchor == nil && window.search.isEmpty)
 
     window.selection = ["a"]; window.scrollAnchor = entryAnchor
     window.showPlaylistTab(.history)
@@ -472,7 +460,7 @@ func fixtureModel() async throws -> LibraryModel {
     window.navigate(to: .search)
     window.search = "library filter"
     window.navigate(to: view)
-    #expect(window.selection == ["b"] && window.scrollAnchor == viewAnchor && window.sortOrder == sort && window.search.isEmpty)
+    #expect(window.selection == ["b"] && window.scrollAnchor == viewAnchor && window.search.isEmpty)
     window.navigate(to: playlist)
     #expect(window.playlistTab == .history && window.selection == ["old"] && window.scrollAnchor == historyAnchor)
     window.showPlaylistTab(.entries)
@@ -482,26 +470,25 @@ func fixtureModel() async throws -> LibraryModel {
 
     window.clearListMemory()
     window.navigate(to: view)
-    #expect(window.selection.isEmpty && window.scrollAnchor == nil && window.sortOrder.isEmpty)
+    #expect(window.selection.isEmpty && window.scrollAnchor == nil)
 }
 
-@MainActor @Test func podcastPagesRememberTheirSortAndPositionAcrossNavigation() {
+@MainActor @Test func podcastPagesRememberSelectionAndPositionAcrossNavigation() {
     let window = WindowModel()
-    let sort = [WindowSort(column: .length)]
     let anchor = RowAnchor(id: "episode", index: 5)
     window.navigate(to: .subscription("s"))
-    window.podcastSort = sort; window.scrollAnchor = anchor; window.selection = ["episode"]
+    window.scrollAnchor = anchor; window.selection = ["episode"]
     window.search = "podcast filter"
     window.navigate(to: .view("all"))
     window.navigate(to: .subscription("s"))
-    #expect(window.podcastSort == sort && window.scrollAnchor == anchor && window.selection == ["episode"] && window.search.isEmpty)
+    #expect(window.scrollAnchor == anchor && window.selection == ["episode"] && window.search.isEmpty)
 
     let feed = "https://example.com/discovery"
     window.beginPodcastPage(feed)
-    window.podcastSort = sort; window.scrollAnchor = anchor; window.selection = ["episode"]
+    window.scrollAnchor = anchor; window.selection = ["episode"]
     window.navigate(to: .subscriptions)
     window.beginPodcastPage(feed)
-    #expect(window.podcastSort == sort && window.scrollAnchor == anchor && window.selection == ["episode"] && window.search.isEmpty)
+    #expect(window.scrollAnchor == anchor && window.selection == ["episode"] && window.search.isEmpty)
 }
 
 @Test func cachedEpisodeListsMatchUncachedListsAndSearch() async throws {
@@ -656,7 +643,6 @@ func fixtureModel() async throws -> LibraryModel {
         window.navigate(to: destination)
         window.search = "Science"
         window.selection = ["a", "b"]
-        window.sortOrder = [KeyPathComparator(\.title, order: .reverse)]
         window.scrollAnchor = RowAnchor(id: "b", index: 1)
         window.navigate(to: .subscription("s"))
         #expect(window.search.isEmpty && window.selection.isEmpty)
@@ -666,7 +652,6 @@ func fixtureModel() async throws -> LibraryModel {
         window.backFromPodcast()
         #expect(window.destination == destination)
         #expect(window.search == "Science" && window.selection == ["a", "b"])
-        #expect(window.sortOrder == [KeyPathComparator(\.title, order: .reverse)])
         #expect(window.scrollAnchor == RowAnchor(id: "b", index: 1))
         #expect(window.podcastOrigin == nil)
     }

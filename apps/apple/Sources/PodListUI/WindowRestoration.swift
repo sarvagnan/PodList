@@ -5,43 +5,11 @@ enum PlaylistTab: String, CaseIterable, Codable, Sendable {
     case entries = "Entries", history = "History", timeline = "Listening Timeline"
 }
 
-/// Stable column names rather than archiving implementation-specific key paths.
-struct WindowSort: Codable, Equatable, Sendable {
-    enum Column: String, Codable, CaseIterable { case title, published, length, state }
-    var column: Column
-    var reversed = false
-    var order: SortOrder { reversed ? .reverse : .forward }
-
-    init(column: Column, reversed: Bool = false) {
-        self.column = column; self.reversed = reversed
-    }
-    init?(_ comparator: KeyPathComparator<EpisodeRow>) {
-        switch comparator.keyPath {
-        case \EpisodeRow.title: column = .title
-        case \EpisodeRow.published: column = .published
-        case \EpisodeRow.length: column = .length
-        case \EpisodeRow.stateText: column = .state
-        default: return nil
-        }
-        reversed = comparator.order == .reverse
-    }
-    var comparator: KeyPathComparator<EpisodeRow> {
-        switch column {
-        case .title: KeyPathComparator(\.title, order: order)
-        case .published: KeyPathComparator(\.published, order: order)
-        case .length: KeyPathComparator(\.length, order: order)
-        case .state: KeyPathComparator(\.stateText, order: order)
-        }
-    }
-}
-
 /// A Podcast page returns to the originating list without losing its query or selection.
 struct PodcastOrigin: Codable, Equatable {
     var destination: Destination?
     var search: String
     var selection: Set<String>
-    var sort: [WindowSort]
-    var podcastSort: [WindowSort]
     var timelineSelection: String?
     var scrollAnchor: RowAnchor?
     var playlistTab: PlaylistTab?
@@ -56,8 +24,6 @@ struct WindowContext: Codable, Equatable {
     var destination: Destination? = .subscriptions
     var search = ""
     var selection = Set<String>()
-    var sort: [WindowSort] = []
-    var podcastSort: [WindowSort] = [.init(column: .published, reversed: true)]
     var playlistTab = PlaylistTab.entries
     var timelineSelection: String?
     var columns = Columns.all
@@ -98,7 +64,7 @@ struct WindowContext: Codable, Equatable {
         default: break
         }
         if result.destination != destination {
-            result.search = ""; result.selection = []; result.sort = []
+            result.search = ""; result.selection = []
             result.playlistTab = .entries; result.timelineSelection = nil; result.podcastFeed = nil
             result.podcastOrigin = nil
             result.scrollAnchor = nil
@@ -141,9 +107,7 @@ struct WindowContext: Codable, Equatable {
             scrollIDs = library.state.playlists.first { $0.id == id }.map { TimelinePresentation.events($0, now: library.now).map(\.id) } ?? []
         case let .playlist(id) where result.playlistTab == .history:
             scrollIDs = library.state.playlists.first { $0.id == id }?.history.reversed().map(\.episodeId) ?? []
-        default:
-            if case .playlist = result.destination { scrollIDs = episodeRows.map(\.id) }
-            else { scrollIDs = result.sort.isEmpty ? episodeRows.map(\.id) : episodeRows.sorted(using: result.sort.map(\.comparator)).map(\.id) }
+        default: scrollIDs = episodeRows.map(\.id)
         }
         result.scrollAnchor = result.scrollAnchor?.reconciled(with: scrollIDs)
         result.selection.formIntersection(ids)
@@ -155,7 +119,6 @@ extension WindowModel {
     func context(libraryID: String, columns: WindowContext.Columns, inspectorVisible: Bool? = nil,
                  inspectorExplicitlyOpened: Bool? = nil) -> WindowContext {
         WindowContext(libraryID: libraryID, destination: destination, search: search, selection: selection,
-                      sort: sortOrder.compactMap(WindowSort.init), podcastSort: podcastSort,
                       playlistTab: playlistTab, timelineSelection: timelineSelection, columns: columns, inspectorVisible: inspectorVisible,
                       inspectorExplicitlyOpened: inspectorExplicitlyOpened,
                       podcastFeed: podcastFeed, podcastOrigin: podcastOrigin, subscriptionSelection: subscriptionSelection,
@@ -167,7 +130,6 @@ extension WindowModel {
         destination = context.destination; search = context.search; selection = context.selection
         podcastFeed = context.podcastFeed; playlistTab = context.playlistTab
         subscriptionSelection = context.subscriptionSelection
-        sortOrder = context.sort.map(\.comparator); podcastSort = context.podcastSort
         timelineSelection = context.timelineSelection
         scrollAnchor = context.scrollAnchor; paneWidths = (context.paneWidths ?? PaneWidths()).reconciled
         collapsedSidebarSections = context.collapsedSidebarSections ?? []
