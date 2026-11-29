@@ -753,7 +753,8 @@ and stops only its own test/demo processes by PID. The demo API reaps its own
 server child and database. In the full Light and Dark runs, the runner gives
 the disposable tour bundle a UUID in `PODLIST_UI_DELAY_ENTRY_UNDO`. The first
 Undo of Remove from Playlist waits for the runner to finish typing into toolbar
-Search and write the matching input marker in the guest's local `/private/tmp`.
+Search and post a matching distributed notification. The sandboxed runner can't
+share files with the app, so the signal carries no payload.
 The guest exports Edit-menu dispatch and reversal outcomes to
 `guest-diagnostics/edit-history.log`. Failed menu checks keep a guest screen
 capture, Library debug description and menu item states in the result bundle.

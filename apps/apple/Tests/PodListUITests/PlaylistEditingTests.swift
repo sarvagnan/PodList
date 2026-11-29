@@ -451,8 +451,7 @@ import PodListDomain
     window.navigate(to: .playlist("default"))
     window.selection = ["b"]
     let origin = window.restorationOrigin
-    let input = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
-    defer { try? FileManager.default.removeItem(at: input) }
+    let input = TourInputSignal()
     #expect(editing.prepareTourEntryUndo(waitingFor: input))
     var library = LibraryModel(snapshot: try await db.readLibrary(), deviceID: "test")
     refresh = {
@@ -478,7 +477,7 @@ import PodListDomain
         editing.endSession()
     }
     defer { safetyNet.cancel() }
-    try Data().write(to: input, options: .atomic)
+    input.fire()
     await undo.value
     #expect(restored == [RestoredEntries(playlistID: "default", episodeIDs: ["a"])])
     #expect(editing.status == "Undone: Remove from Playlist")

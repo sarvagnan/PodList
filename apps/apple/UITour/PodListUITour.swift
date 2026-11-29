@@ -9,7 +9,7 @@ import XCUIAutomation
 final class PodListUITour: XCTestCase {
     private var app: XCUIApplication!
     private var appearance = ""
-    private var entryUndoInput: URL?
+    private var entryUndoInput: String?
     private var library: XCUIElement {
         // The scene identifier stays the same when the sidebar is hidden.
         app.windows.matching(NSPredicate(format: "identifier BEGINSWITH %@", "library-AppWindow-")).firstMatch
@@ -99,7 +99,7 @@ final class PodListUITour: XCTestCase {
         if let timings { app.launchEnvironment["PODLIST_UI_TIMINGS_FILE"] = timings.path }
         if delayEntryUndo {
             let token = UUID().uuidString
-            entryUndoInput = URL(fileURLWithPath: "/private/tmp/podlist-uitour-entry-undo-\(token)")
+            entryUndoInput = "app.podlist.uitour.entry-undo.\(token)"
             app.launchEnvironment["PODLIST_UI_DELAY_ENTRY_UNDO"] = token
         } else {
             entryUndoInput = nil
@@ -1027,9 +1027,10 @@ final class PodListUITour: XCTestCase {
         searchPoint.click()
         app.typeText("Inflation")
         let input = try XCTUnwrap(entryUndoInput)
-        defer { try? FileManager.default.removeItem(at: input) }
-        // Undo can now finish and publish its transient completion notice.
-        try Data().write(to: input, options: .atomic)
+        // Undo can now finish and publish its transient completion notice. The
+        // sandboxed runner can't share files with the app, so post a notification.
+        DistributedNotificationCenter.default().postNotificationName(
+            .init(input), object: nil, userInfo: nil, deliverImmediately: true)
 
         // An unchanged query at completion reveals the Entry immediately, so the
         // recovery action also proves that the edit arrived during the delay.
