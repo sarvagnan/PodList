@@ -182,10 +182,12 @@ private struct GeneralLibrarySettingsFields: SwiftUI.View {
     let library: LibraryModel
     @Bindable var editor: LibraryEditingModel
     let editing: PlaylistEditingModel
-    @State private var draft: GeneralSettingsEdits
+    @StateObject private var state: SheetState<GeneralSettingsEdits>
+    private var draft: GeneralSettingsEdits { state.value }
     init(library: LibraryModel, editor: LibraryEditingModel, editing: PlaylistEditingModel) {
         self.library = library; self.editor = editor; self.editing = editing
-        _draft = State(initialValue: GeneralSettingsEdits(playback: library.state.playbackSettings, trashDays: library.state.trashDays ?? 30, drafts: editing.drafts))
+        _state = StateObject(wrappedValue: SheetState(GeneralSettingsEdits(
+            playback: library.state.playbackSettings, trashDays: library.state.trashDays ?? 30, drafts: editing.drafts)))
     }
     var body: some SwiftUI.View {
         Group {
@@ -249,9 +251,13 @@ private struct PersistentNumberField: SwiftUI.View {
     @Bindable var editor: LibraryEditingModel
     let changed: (Double) -> Void
     @Environment(\.locale) private var locale
-    @State private var text: String?
+    @StateObject private var text: SheetState<String?>
     @FocusState private var focused: Bool
-    private var stagedText: String? { text ?? editor.storedDraft(field) }
+    init(label: String, field: String, value: Double, editor: LibraryEditingModel, changed: @escaping (Double) -> Void) {
+        self.label = label; self.field = field; self.value = value; self.editor = editor; self.changed = changed
+        _text = StateObject(wrappedValue: SheetState(editor.storedDraft(field)))
+    }
+    private var stagedText: String? { text.value }
     private var raw: String { stagedText ?? FormNumbers.string(value, locale: locale) }
     private var valid: Bool {
         guard let stagedText else { return value.isFinite && value >= 0 }
@@ -262,7 +268,7 @@ private struct PersistentNumberField: SwiftUI.View {
             VStack(alignment: .leading, spacing: 4) {
                 HStack {
                     TextField(label, text: Binding(get: { raw }, set: { raw in
-                        text = raw; editor.setDraft(raw, field: field)
+                        text.value = raw; editor.setDraft(raw, field: field)
                         if let number = FormNumbers.nonnegative(raw, locale: locale), number != value { changed(number) }
                     }))
                     .labelsHidden()
@@ -272,8 +278,8 @@ private struct PersistentNumberField: SwiftUI.View {
                 if !valid { Text("\(label) must be a nonnegative number of seconds.").macContentFont(.caption).foregroundStyle(Color.podListError).fixedSize(horizontal: false, vertical: true) }
             }
         }
-        .onChange(of: value) { _, _ in if !focused && valid { text = nil; editor.clearDraft(field) } }
-        .onChange(of: focused) { _, active in if !active && valid { text = nil; editor.clearDraft(field) } }
+        .onChange(of: value) { _, _ in if !focused && valid { text.value = nil; editor.clearDraft(field) } }
+        .onChange(of: focused) { _, active in if !active && valid { text.value = nil; editor.clearDraft(field) } }
     }
 }
 
@@ -341,9 +347,8 @@ public struct ListeningStatsScreen: SwiftUI.View {
         let openPlaylist = app.activePlaylistLinkAction { openWindow(id: "library") }
         Group {
             if let library = app.library {
-                let ids = Set(library.snapshot.episodes.map(\.id))
-                let facts = library.state.episodeStates.values.filter { ids.contains($0.episodeId) }.compactMap(\.played)
-                let stats = ListeningStats(log: library.state.listeningLog ?? [:], played: facts)
+                let projection = library.listeningStats()
+                let stats = projection.stats
                 if stats.isEmpty {
                     PodListEmptyState("No Listening Time Yet", systemImage: "chart.bar",
                                       description: "Stats count the time you spend playing Episodes. Moving an Episode’s Position without playing it doesn’t count.") {
@@ -358,9 +363,9 @@ public struct ListeningStatsScreen: SwiftUI.View {
                             }
                             Text("Listening time includes Episodes you have not finished. The finished count includes only Episodes finished by listening; Rewind or Mark Unplayed can reduce it.").macContentFont(.caption).foregroundStyle(MacReadableSecondaryStyle())
                             Text("Listening Streak: \(CountText.format(stats.streak, .day))").macContentFont(.headline)
-                            if stats.days.contains(where: { $0.seconds > 0 }) {
+                            if projection.hasDailyData {
                                 Text("Daily Listening").macContentFont(.headline)
-                                let seconds = ListeningStatsPresentation.usesSeconds(stats.days.map(\.seconds))
+                                let seconds = projection.usesSeconds
                                 Toggle("Show Daily Table", isOn: $table)
                                 if table {
                                     ForEach(stats.days.reversed()) { day in LabeledContent(day.date.formatted(date: .abbreviated, time: .omitted), value: ListeningStatsPresentation.time(day.seconds)) }
@@ -379,7 +384,7 @@ public struct ListeningStatsScreen: SwiftUI.View {
                                             AxisTick()
                                             AxisValueLabel().foregroundStyle(MacReadableSecondaryStyle())
                                         } }
-                                        .chartYScale(domain: 0...max(1, (stats.days.map(\.seconds).max() ?? 0) / (seconds ? 1 : 60)))
+                                        .chartYScale(domain: 0...projection.chartMaximum)
                                         .chartYAxisLabel { Text(seconds ? "Seconds" : "Minutes").foregroundStyle(MacReadableSecondaryStyle()) }
                                         .frame(height: 200).accessibilityLabel("Daily listening in \(seconds ? "seconds" : "minutes") for the last 30 days. Use Show Daily Table for exact values.")
                                 }
@@ -387,12 +392,12 @@ public struct ListeningStatsScreen: SwiftUI.View {
                             if !stats.podcasts.isEmpty {
                                 Text("Top Podcasts").macContentFont(.headline)
                                 ForEach(stats.podcasts, id: \.id) { item in
-                                    LabeledContent(library.snapshot.subscriptions.first { $0.id == item.id }?.title ?? "Removed Subscription", value: ListeningStatsPresentation.time(item.seconds))
+                                    LabeledContent(library.subscription(item.id)?.title ?? "Removed Subscription", value: ListeningStatsPresentation.time(item.seconds))
                                 }
                             }
                         }.padding(25)
                     }
-                    .focusedSceneValue(\.podListDailyTable, stats.days.contains(where: { $0.seconds > 0 }) ? $table : nil)
+                    .focusedSceneValue(\.podListDailyTable, projection.hasDailyData ? $table : nil)
                 }
             } else { PodListEmptyState("Open a Library to see Listening Stats", systemImage: "chart.bar") }
         }

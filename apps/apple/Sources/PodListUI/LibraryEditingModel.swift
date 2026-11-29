@@ -63,7 +63,20 @@ public final class LibraryEditingModel {
     public var busy = false
     var groupsDroppedImport = false
     #if os(macOS)
-    var pendingEpisodeDrops: [PendingEpisodeDrop] = []
+    var pendingEpisodeDrops: [PendingEpisodeDrop] = [] {
+        didSet { displayedDropRows = nil }
+    }
+    @ObservationIgnored private var displayedDropRows: (list: EpisodeListProjection, playlistID: String, projection: PlaylistDropRows)?
+    func playlistDropRows(_ list: EpisodeListProjection, playlistID: String) -> PlaylistDropRows {
+        // Keep the view's dependency on the source array even when the projection is already cached.
+        let batches = pendingEpisodeDrops
+        if let cached = displayedDropRows, cached.list === list, cached.playlistID == playlistID {
+            return cached.projection
+        }
+        let projection = PlaylistDropRows(list.rows, batches: batches, playlistID: playlistID)
+        displayedDropRows = (list, playlistID, projection)
+        return projection
+    }
     var episodeDrop: EpisodeDropProgress?
     var failedEpisodeDrop: FailedEpisodeDrop?
     let podcastDiscovery = PodcastDiscoveryModel()
@@ -115,11 +128,15 @@ public final class LibraryEditingModel {
     @ObservationIgnored private let db: LocalDatabase
     @ObservationIgnored private let defaults: UserDefaults
     @ObservationIgnored private let changed: @MainActor @Sendable () async -> Void
+    @ObservationIgnored private let stateChanged: @MainActor @Sendable () async -> Void
 
     public init(database: LocalDatabase, source: PodcastLibrary, scope: String, defaults: UserDefaults = .standard, edits: PlaylistEditingModel? = nil,
+                stateChanged: (@MainActor @Sendable () async -> Void)? = nil,
                 changed: @escaping @MainActor @Sendable () async -> Void = {}) {
-        self.edits = edits ?? PlaylistEditingModel(database: database, drafts: PlaylistDrafts(scope: scope, defaults: defaults), changed: changed)
+        self.edits = edits ?? PlaylistEditingModel(database: database, drafts: PlaylistDrafts(scope: scope, defaults: defaults),
+                                                  externalChanged: changed, changed: stateChanged ?? changed)
         db = database; self.source = source; self.scope = scope; self.defaults = defaults; self.changed = changed
+        self.stateChanged = stateChanged ?? changed
         let remembered = defaults.object(forKey: "PodList.\(scope).gettingStarted") as? Bool
         gettingStartedEnabled = remembered ?? true
         gettingStartedReopened = remembered == true
@@ -151,7 +168,7 @@ public final class LibraryEditingModel {
             try await db.recordAll(starters.map { .saveView(view: $0) }, at: Self.now)
         }
         try await db.setMeta("macGettingStartedSeeded", "true")
-        await changed()
+        await stateChanged()
     }
     private static var now: Int64 { Int64(Date().timeIntervalSince1970 * 1000) }
     public func edit(_ change: Change) async throws {
@@ -179,7 +196,7 @@ public final class LibraryEditingModel {
     }
 
     private func commitView(_ write: (LocalDatabase) async throws -> (previous: PodListDomain.View?, saved: PodListDomain.View)?) async throws {
-        try await edits.performExternal {
+        try await edits.performExternal(changesCatalogue: false) {
             let db = self.db
             guard let (previous, saved) = try await write(db) else { return nil }
             return NamedEdit(name: "Edit View", changes: [], reload: false, action: {
@@ -187,7 +204,6 @@ public final class LibraryEditingModel {
                 else { try await db.record(.deleteView(viewId: saved.id), at: Self.now) }
             }, inverseAction: { _ = try await db.saveUniqueView(saved, at: Self.now) })
         }
-        await changed()
     }
     public func clearViewDrafts(_ id: String, creating: Bool) {
         for field in ["view.\(id)", "rename.\(id)", "limit.\(id)", "days.\(id)", "\(id).Minimum length (minutes)", "\(id).Maximum length (minutes)"] {
@@ -196,14 +212,14 @@ public final class LibraryEditingModel {
         if creating { clearDraft("newViewID") }
     }
     public func deleteView(_ view: PodListDomain.View) async throws {
-        try await edits.performExternal {
+        try await edits.performExternal(changesCatalogue: false) {
             try await self.db.record(.deleteView(viewId: view.id), at: Self.now)
             let db = self.db
             return NamedEdit(name: "Delete View", changes: [], reload: false,
                 action: { _ = try await db.saveUniqueView(view, at: Self.now) },
                 inverseAction: { try await db.record(.deleteView(viewId: view.id), at: Self.now) })
         }
-        notice = "Deleted View “\(view.name)”"; await changed()
+        notice = "Deleted View “\(view.name)”"
     }
     public func subscribe(_ feed: String) async throws {
         try await edits.performExternal {
@@ -211,7 +227,6 @@ public final class LibraryEditingModel {
             return NamedEdit(name: "Subscribe", changes: [], reload: true,
                 action: { try await source.unsubscribe(sub.id) }, inverseAction: { _ = try await source.subscribe(feed) }, message: "Subscribed to \(sub.title)")
         }
-        await changed()
     }
     public func unsubscribe(_ sub: Subscription) async throws {
         try await edits.performExternal {
@@ -220,7 +235,6 @@ public final class LibraryEditingModel {
             return NamedEdit(name: "Unsubscribe", changes: [], reload: true,
                 action: { _ = try await source.subscribe(sub.feedUrl) }, inverseAction: { try await source.unsubscribe(sub.id) }, message: "Unsubscribed from \(sub.title)")
         }
-        await changed()
     }
     public func prepareEpisode(_ feed: String, guid: String) async throws -> String {
         let id = try await source.bringEpisode(feed, guid: guid)
@@ -240,7 +254,6 @@ public final class LibraryEditingModel {
     func reverse(redo: Bool, restored: (@MainActor ([RestoredEntries]) -> Void)?) async {
         await edits.reverse(redo: redo, restored: restored)
         error = edits.error
-        await changed()
     }
     public func run(_ action: @escaping @MainActor () async throws -> Void) {
         run(origin: EditOrigin.current, action)

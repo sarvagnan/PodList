@@ -19,6 +19,42 @@ public struct LibrarySnapshot: Equatable, Sendable {
 extension LocalDatabase {
     /// No suspension between reads: all three collections belong to the same actor turn.
     public func readLibrary() throws -> LibrarySnapshot {
+        let subscriptions = try readSubscriptions()
+        let episodes = try query("SELECT * FROM episode ORDER BY published DESC, id").map { row in
+            Episode(id: row["id"]!.string!, subscriptionId: row["subscription_id"]!.string!, guid: row["guid"]!.string!,
+                title: row["title"]!.string!, description: row["description"]!.string!, published: row["published"]!.int!,
+                duration: row["duration"]?.double, audioUrl: row["audio_url"]!.string!,
+                artwork: row["artwork_url"]?.string.map { Artwork(url: $0) },
+                chapters: try ProtocolJSON.decode([Chapter].self, from: row["chapters"]!.string!),
+                audioUpdatedAt: row["audio_updated_at"]?.int)
+        }
+        let episodeLinks = try query("SELECT id, website_url FROM episode WHERE website_url IS NOT NULL").reduce(into: [String: String]()) { $0[$1["id"]!.string!] = $1["website_url"]!.string! }
+        let podcastLinks = try query("SELECT id, website_url FROM subscription WHERE website_url IS NOT NULL").reduce(into: [String: String]()) { $0[$1["id"]!.string!] = $1["website_url"]!.string! }
+        return LibrarySnapshot(state: try loadState(), subscriptions: subscriptions, episodes: episodes, episodeLinks: episodeLinks, podcastLinks: podcastLinks, isReady: try hasLoadedLibrary())
+    }
+
+    /// Local operations can change State and subscription playback overrides.
+    /// Keep the Episode catalogue and publisher links from the last full read.
+    public func readLocalState(in library: LibrarySnapshot, includeSubscriptions: Bool = false) throws -> LibrarySnapshot {
+        let subscriptions: [Subscription]
+        if includeSubscriptions {
+            let stored = Dictionary(uniqueKeysWithValues: try readSubscriptions().map { ($0.id, $0) })
+            subscriptions = library.subscriptions.map { original in
+                guard let latest = stored[original.id] else { return original }
+                var subscription = original
+                subscription.playedThreshold = latest.playedThreshold
+                subscription.playbackSettings = latest.playbackSettings
+                return subscription
+            }
+        } else {
+            subscriptions = library.subscriptions
+        }
+        return LibrarySnapshot(state: try loadState(), subscriptions: subscriptions,
+                               episodes: library.episodes, episodeLinks: library.episodeLinks,
+                               podcastLinks: library.podcastLinks, isReady: library.isReady)
+    }
+
+    private func readSubscriptions() throws -> [Subscription] {
         var subscriptions = try query("SELECT * FROM subscription ORDER BY title, id").map { row in
             Subscription(id: row["id"]!.string!, feedUrl: row["feed_url"]!.string!, title: row["title"]!.string!,
                 author: row["author"]?.string, description: row["description"]?.string,
@@ -35,16 +71,6 @@ extension LocalDatabase {
                 subscriptions[index].playedThreshold = threshold
             }
         }
-        let episodes = try query("SELECT * FROM episode ORDER BY published DESC, id").map { row in
-            Episode(id: row["id"]!.string!, subscriptionId: row["subscription_id"]!.string!, guid: row["guid"]!.string!,
-                title: row["title"]!.string!, description: row["description"]!.string!, published: row["published"]!.int!,
-                duration: row["duration"]?.double, audioUrl: row["audio_url"]!.string!,
-                artwork: row["artwork_url"]?.string.map { Artwork(url: $0) },
-                chapters: try ProtocolJSON.decode([Chapter].self, from: row["chapters"]!.string!),
-                audioUpdatedAt: row["audio_updated_at"]?.int)
-        }
-        let episodeLinks = try query("SELECT id, website_url FROM episode WHERE website_url IS NOT NULL").reduce(into: [String: String]()) { $0[$1["id"]!.string!] = $1["website_url"]!.string! }
-        let podcastLinks = try query("SELECT id, website_url FROM subscription WHERE website_url IS NOT NULL").reduce(into: [String: String]()) { $0[$1["id"]!.string!] = $1["website_url"]!.string! }
-        return LibrarySnapshot(state: try loadState(), subscriptions: subscriptions, episodes: episodes, episodeLinks: episodeLinks, podcastLinks: podcastLinks, isReady: try hasLoadedLibrary())
+        return subscriptions
     }
 }

@@ -8,7 +8,16 @@ import PodListData
 @MainActor @Observable
 final class PodcastDiscoveryModel {
     var query = ""
-    var results: [DirectoryPodcast] = []
+    var results: [DirectoryPodcast] = [] {
+        didSet {
+            keyboardRows = results.map { TypeSelectionRow(id: $0.feedUrl, title: $0.title) }
+            physicalIDs = keyboardRows.map { Optional($0.id) }
+            resultsByFeed = Dictionary(results.map { ($0.feedUrl, $0) }, uniquingKeysWith: { first, _ in first })
+        }
+    }
+    private(set) var keyboardRows: [TypeSelectionRow] = []
+    private(set) var physicalIDs: [String?] = []
+    private var resultsByFeed: [String: DirectoryPodcast] = [:]
     var selectedFeed: String?
     var loading = false
     var searched = false
@@ -16,6 +25,7 @@ final class PodcastDiscoveryModel {
     var subscribing = Set<String>()
     var searchTask: Task<Void, Never>?
     var initialized = false
+    var selectedResult: DirectoryPodcast? { selectedFeed.flatMap { resultsByFeed[$0] } }
 
     func restoreDraft(from editor: LibraryEditingModel) {
         guard !initialized else { return }
@@ -84,7 +94,7 @@ struct AddPodcastsScreen: SwiftUI.View {
                                     }
                                 }.buttonStyle(.plain).accessibilityLabel("Open Podcast page for \(result.title)")
                                 Spacer()
-                                if library.subscriptions.contains(where: { $0.feedUrl == result.feedUrl }) { Label("Subscribed", systemImage: "checkmark.circle.fill").foregroundStyle(.primary) }
+                                if library.isSubscribed(to: result.feedUrl) { Label("Subscribed", systemImage: "checkmark.circle.fill").foregroundStyle(.primary) }
                                 else {
                                     Button(state.subscribing.contains(result.feedUrl) ? "Subscribing…" : "Subscribe") {
                                         subscribe(result)
@@ -100,7 +110,7 @@ struct AddPodcastsScreen: SwiftUI.View {
                                 }
                             }
                         } primaryAction: { activateResult($0) }
-                        .typeSelectingRows(state.results.map { TypeSelectionRow(id: $0.feedUrl, title: $0.title) },
+                        .typeSelectingRows(state.keyboardRows, physicalIDs: state.physicalIDs,
                             selection: $state.selectedFeed, anchor: $resultsAnchor, activate: activateResult)
                         .accessibilityIdentifier("addPodcasts.results")
                         .frame(height: min(320, CGFloat(state.results.count) * 70))
@@ -129,15 +139,15 @@ struct AddPodcastsScreen: SwiftUI.View {
     }
     private var discoveryCommands: PodcastCommandContext {
         let openTitle = PodcastCommandContext.openPodcastPageTitle
-        guard let result = state.results.first(where: { $0.feedUrl == state.selectedFeed }) else {
+        guard let result = state.selectedResult else {
             return PodcastCommandContext(openTitle: openTitle)
         }
-        let subscribed = library.subscriptions.contains { $0.feedUrl == result.feedUrl }
+        let subscribed = library.isSubscribed(to: result.feedUrl)
         return PodcastCommandContext(open: { openResult(result) }, openTitle: openTitle, subscribed: subscribed,
             subscriptionAction: canSubscribe(result) ? { subscribe(result) } : nil)
     }
     private func canSubscribe(_ result: DirectoryPodcast) -> Bool {
-        !library.subscriptions.contains { $0.feedUrl == result.feedUrl }
+        !library.isSubscribed(to: result.feedUrl)
             && !state.subscribing.contains(result.feedUrl) && !editor.busy && !editor.edits.busy
     }
     private func activateResult(_ feeds: Set<String>) {

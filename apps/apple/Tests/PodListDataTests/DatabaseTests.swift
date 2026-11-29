@@ -88,6 +88,7 @@ private func normalize(_ sql: String) -> String {
         }
         try storage.execute("INSERT INTO sync_meta VALUES ('ruleSince:s', '123')")
         try storage.execute("INSERT INTO download_rule VALUES ('s', 'phone', 'allNew', NULL)")
+        try storage.execute("INSERT INTO download_rule VALUES ('a', 'phone', 'never', NULL)")
     }
     try oldDatabase()
     for _ in 0..<2 {
@@ -96,6 +97,7 @@ private func normalize(_ sql: String) -> String {
         #expect(try await db.evaluate(view, now: 1).count == 260)
         #expect(try await db.getMeta("ruleSince:s") == "123")
         #expect(try await db.query("SELECT since FROM download_rule").first?["since"] == .null)
+        #expect(try await db.query("SELECT subscription_id FROM download_rule ORDER BY ordinal").compactMap { $0["subscription_id"]?.string } == ["s", "a"])
         #expect(try await db.query("SELECT title FROM episode WHERE id = '0'").first?["title"] == .text("Café"))
     }
 }
@@ -126,7 +128,7 @@ private func normalize(_ sql: String) -> String {
     #expect(try await reopened.outbox() == [first, second])
     #expect(try await reopened.loadState().episodeStates["a"]?.starred == true)
     #expect(try await reopened.confirmedState()?.episodeStates.isEmpty == true)
-    #expect(try await reopened.query("SELECT count(*) AS n FROM apple_migration").first?["n"] == .integer(8))
+    #expect(try await reopened.query("SELECT count(*) AS n FROM apple_migration").first?["n"] == .integer(9))
     let columns = try await reopened.query("PRAGMA table_info(episode)").compactMap { $0["name"]?.string }
     #expect(columns.contains("chapters_url"))
     #expect(columns.contains("chapters_fetched_at"))

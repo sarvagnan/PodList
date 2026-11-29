@@ -54,12 +54,45 @@ enum MenuAction: String, CaseIterable {
 
 enum MenuActionMenu: CaseIterable {
     case file, editHistory, edit, podcast, views, episode, connection, controls, automation
-    var items: [MenuAction] { MenuAction.allCases.filter { $0.menu == self } }
+    private static let itemsByMenu = Dictionary(uniqueKeysWithValues: allCases.map { menu in
+        (menu, MenuAction.allCases.filter { $0.menu == menu })
+    })
+    var items: [MenuAction] { Self.itemsByMenu[self] ?? [] }
 }
-struct MenuActionContext {
-    var actions: [MenuAction: () -> Void] = [:]
-    var retryTitle = "Retry Failed Operation"
-    subscript(_ action: MenuAction) -> (() -> Void)? { actions[action] }
+struct MenuActionContext: Equatable {
+    final class Source {
+        let perform: (MenuAction) -> Void
+        init(_ perform: @escaping (MenuAction) -> Void) { self.perform = perform }
+    }
+
+    private let source: Source?
+    let enabledActions: Set<MenuAction>
+    let retryTitle: String
+
+    init(actions: [MenuAction: () -> Void] = [:], retryTitle: String = "Retry Failed Operation") {
+        self.init(enabledActions: Set(actions.keys), source: Source { actions[$0]?() }, retryTitle: retryTitle)
+    }
+
+    init(enabledActions: Set<MenuAction>, source: Source, retryTitle: String = "Retry Failed Operation") {
+        self.source = enabledActions.isEmpty ? nil : source
+        self.enabledActions = enabledActions
+        self.retryTitle = retryTitle
+    }
+
+    var actions: [MenuAction: () -> Void] {
+        Dictionary(uniqueKeysWithValues: enabledActions.compactMap { action in
+            self[action].map { (action, $0) }
+        })
+    }
+
+    subscript(_ action: MenuAction) -> (() -> Void)? {
+        guard enabledActions.contains(action), let source else { return nil }
+        return { source.perform(action) }
+    }
+
+    static func == (lhs: Self, rhs: Self) -> Bool {
+        lhs.enabledActions == rhs.enabledActions && lhs.retryTitle == rhs.retryTitle && lhs.source === rhs.source
+    }
 }
 
 extension WindowModel {
@@ -117,11 +150,19 @@ struct MenuActionItems: SwiftUI.View {
     @FocusedValue(\.podListRecoveryActions) private var recovery
     @FocusedValue(\.podListSelectedDropRetry) private var selectedDropRetry
     var body: some SwiftUI.View {
-        ForEach(menu.items, id: \.self) { item in
+        let items = menu.items
+        let persistent = items.contains(where: PersistentMenuActions.owns) ? app.map(PersistentMenuActions.context) : nil
+        ForEach(items, id: \.self) { item in
             Button(item == .retry ? retryTitle : item.rawValue) { action(item)?() }
                 .keyboardShortcut(item.shortcut)
-                .disabled(action(item) == nil)
+                .disabled(!isEnabled(item, persistent: persistent))
         }
+    }
+    private func isEnabled(_ item: MenuAction, persistent: MenuActionContext?) -> Bool {
+        if item == .retrySelectedEpisodeDrop { return selectedDropRetry != nil }
+        if let persistent, PersistentMenuActions.owns(item) { return persistent.enabledActions.contains(item) }
+        return [recovery, discovery, searchView, imports, settings, player, window]
+            .contains { $0?.enabledActions.contains(item) == true }
     }
     private var retryTitle: String {
         [recovery, discovery, searchView, imports, settings, player, window]
@@ -168,25 +209,25 @@ struct MenuActionItems: SwiftUI.View {
         return MenuActionContext(actions: actions)
     }
     static func context(_ app: ApplicationModel) -> MenuActionContext {
-        var result = app.libraryEditing.map(imports) ?? MenuActionContext()
-        if let editor = app.libraryEditing { result.actions.merge(episodeDrops(editor).actions) { _, new in new } }
-        result.actions[.refresh] = app.feedRefreshAction(.all)
-        result.actions[.retryFeedRefresh] = app.feedRefreshIssue.flatMap { app.feedRefreshAction($0.target) }
+        var actions = app.libraryEditing.map(imports)?.actions ?? [:]
+        if let editor = app.libraryEditing { actions.merge(episodeDrops(editor).actions) { _, new in new } }
+        actions[.refresh] = app.feedRefreshAction(.all)
+        actions[.retryFeedRefresh] = app.feedRefreshIssue.flatMap { app.feedRefreshAction($0.target) }
         if app.origin != nil && app.bringOverJob?.complete == false && !app.syncing && app.refreshingFeeds == nil {
-            result.actions[.retryBringOver] = { Task { await app.sync(forceRefresh: true) } }
+            actions[.retryBringOver] = { Task { await app.sync(forceRefresh: true) } }
         }
-        if let player = app.playback, player.error != nil { result.actions[.retryPlayback] = { player.play() } }
+        if let player = app.playback, player.error != nil { actions[.retryPlayback] = { player.play() } }
         let automation = app.automation
         if automation.isEnabled {
-            result.actions[.copyConfiguration] = {
+            actions[.copyConfiguration] = {
                 NSPasteboard.general.clearContents()
                 NSPasteboard.general.setString(automation.clientConfiguration, forType: .string)
             }
         }
         if automation.error != nil {
-            result.actions[.retryAutomation] = { if automation.isEnabled { automation.start() } else { automation.stop() } }
+            actions[.retryAutomation] = { if automation.isEnabled { automation.start() } else { automation.stop() } }
         }
-        return result
+        return MenuActionContext(actions: actions)
     }
 }
 

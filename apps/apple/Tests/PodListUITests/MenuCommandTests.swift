@@ -179,6 +179,79 @@ import UniformTypeIdentifiers
     #expect(ViewSelectionAction.view(in: library, destination: .subscriptions, selection: [id]) == nil)
 }
 
+@MainActor @Test func focusedLibraryActionsTrackSelectionEditorAvailabilityAndWindow() async throws {
+    let library = try await fixtureModel()
+    let id = try #require(library.state.views.first?.id)
+    let window = WindowModel()
+    let target = LibraryCommandTarget()
+    let presentation = PlaylistPresentation()
+
+    func actions(viewID: String?, libraryBusy: Bool? = false, playlistBusy: Bool? = false,
+                 target: LibraryCommandTarget) -> LibraryWindowActions {
+        LibraryWindowActions(target: target, window: window, library: library, presentation: presentation,
+            origin: .library(.views), openDestination: nil, selectedViewID: viewID,
+            libraryBusy: libraryBusy, playlistBusy: playlistBusy)
+    }
+
+    let available = actions(viewID: id, target: target)
+    #expect(available == actions(viewID: id, target: target))
+    #expect(available != actions(viewID: id, target: LibraryCommandTarget()))
+    #expect(available.renameView != nil && available.deleteView != nil)
+    for unavailable in [
+        actions(viewID: nil, target: target),
+        actions(viewID: id, libraryBusy: true, target: target),
+        actions(viewID: id, playlistBusy: true, target: target),
+        actions(viewID: id, libraryBusy: nil, target: target)
+    ] {
+        #expect(unavailable != available)
+        #expect(unavailable.renameView == nil && unavailable.deleteView == nil)
+    }
+    let sidebar = LibrarySidebarContext(visible: true, target: target)
+    #expect(sidebar == LibrarySidebarContext(visible: true, target: target))
+    #expect(sidebar != LibrarySidebarContext(visible: false, target: target))
+}
+
+@MainActor @Test func focusedEpisodeContextTracksOrderedSelectionAndLibraryRevision() async throws {
+    let library = try await fixtureModel()
+    let refreshed = LibraryModel(snapshot: library.snapshot, deviceID: library.deviceID)
+    let window = WindowModel()
+    let target = LibraryCommandTarget()
+    let presentation = PlaylistPresentation()
+
+    func context(ids: [String], library: LibraryModel) -> EpisodeCommandContext {
+        EpisodeCommandContext(ids: ids, library: library, window: window, presentation: presentation,
+                              target: target, editOrigin: .library(.search))
+    }
+
+    let selection = context(ids: ["a", "b"], library: library)
+    #expect(selection == context(ids: ["a", "b"], library: library))
+    #expect(selection != context(ids: ["b", "a"], library: library))
+    #expect(selection != context(ids: [], library: library))
+    #expect(selection != context(ids: ["a", "b"], library: refreshed))
+
+    let snapshot = library.snapshot
+    var changed = snapshot.state
+    changed.episodeStates["a"] = EpisodeState(episodeId: "a", played: nil, starred: true)
+    library.applyLocalState(.init(state: changed, subscriptions: snapshot.subscriptions, episodes: snapshot.episodes), at: 1_000)
+    #expect(selection != context(ids: ["a", "b"], library: library))
+}
+
+@MainActor @Test func focusedMenuActionEqualityPreservesAvailabilityTitleAndReceiver() throws {
+    var invoked: [MenuAction] = []
+    let source = MenuActionContext.Source { invoked.append($0) }
+    let ready = MenuActionContext(enabledActions: [.retry], source: source)
+    let disabled = MenuActionContext(enabledActions: [], source: source)
+    #expect(ready == MenuActionContext(enabledActions: [.retry], source: source))
+    #expect(ready != disabled)
+    #expect(disabled[.retry] == nil)
+    #expect(ready[.clearSearch] == nil)
+    #expect(ready != MenuActionContext(enabledActions: [.retry], source: source, retryTitle: "Retry Connection"))
+    #expect(ready != MenuActionContext(actions: [.retry: {}]))
+    let action = try #require(ready[.retry])
+    action()
+    #expect(invoked == [.retry])
+}
+
 @Test func rowTypeSelectionMatchesPrefixesCyclesAndExpires() {
     let rows = [TypeSelectionRow(id: "0", title: "Café"),
                 TypeSelectionRow(id: "1", title: "Commute"),
@@ -241,23 +314,54 @@ import UniformTypeIdentifiers
     }
 }
 
-@Test func playlistSettingsRestoreCommandUsesTheSheetActionAndEnablement() throws {
-    var restoredFromSheet = 0
-    var restoredFromTrash = 0
-    let trash = { restoredFromTrash += 1 }
-    for (deleted, busy, enabled) in [(false, false, false), (true, true, false), (true, false, true)] {
-        let button = PlaylistSettingsCommandContext.restoreAction(isDeleted: deleted, busy: busy) { restoredFromSheet += 1 }
-        let sheet = PlaylistSettingsCommandContext(restore: button)
-        let command = PlaylistSettingsCommandContext.focusedRestore(sheet: sheet, trash: trash)
-        #expect((button != nil) == enabled)
-        #expect((command != nil) == enabled)
-        command?()
+@MainActor @Test func playlistSettingsCommandsFollowThePresentedPlaylistWithoutFieldFocus() async throws {
+    let initial = try await fixtureModel().snapshot
+    let playlistID = "commute"
+    let origin = EditOrigin.library(.playlist(playlistID))
+    let active = StateRules.apply(initial.state, change: .createPlaylist(playlistId: playlistID, name: "Commute", clearOnPlayed: true), at: 1_000)
+    func snapshot(_ state: PodListDomain.State) -> LibrarySnapshot {
+        LibrarySnapshot(state: state, subscriptions: initial.subscriptions, episodes: initial.episodes)
     }
-    #expect(restoredFromSheet == 1)
-    #expect(restoredFromTrash == 0)
-    let command = try #require(PlaylistSettingsCommandContext.focusedRestore(sheet: nil, trash: trash))
-    command()
-    #expect(restoredFromTrash == 1)
+    let library = LibraryModel(snapshot: snapshot(active), deviceID: "this", now: 1_000)
+    let window = WindowModel(), presentation = PlaylistPresentation(), target = LibraryCommandTarget()
+    func context(busy: Bool? = false) -> EpisodeCommandContext {
+        EpisodeCommandContext(ids: [], library: library, window: window, presentation: presentation,
+                              target: target, editOrigin: origin, playlistBusy: busy)
+    }
+
+    #expect(context().playlistSettings == nil)
+    presentation.present(.settings(playlistID), from: origin)
+    let opened = context()
+    let live = try #require(opened.playlistSettings)
+    #expect(live.allows(.rename) && live.allows(.delete) && !live.allows(.restore))
+
+    let trashed = StateRules.apply(active, change: .deletePlaylist(playlistId: playlistID), at: 2_000)
+    library.applyLocalState(snapshot(trashed), at: 2_000)
+    let deleting = context(busy: true)
+    let busy = try #require(deleting.playlistSettings)
+    #expect(!busy.allows(.restore))
+    presentation.requestSettings(.restore, in: busy)
+    #expect(presentation.settingsRequest == nil)
+
+    let ready = context()
+    let restore = try #require(ready.playlistSettings)
+    #expect(opened != ready && deleting != ready)
+    #expect(restore.status == .trashed && restore.allows(.restore))
+    #expect(!restore.allows(.rename) && !restore.allows(.delete))
+    #expect(context(busy: nil).playlistSettings?.allows(.restore) == false)
+    presentation.requestSettings(.restore, in: restore)
+    #expect(presentation.settingsRequest?.playlistID == playlistID && presentation.settingsRequest?.action == .restore)
+    #expect(presentation.sheetOrigin == origin)
+
+    let restored = StateRules.apply(trashed, change: .restorePlaylist(playlistId: playlistID), at: 3_000)
+    library.applyLocalState(snapshot(restored), at: 3_000)
+    #expect(context().playlistSettings?.allows(.rename) == true)
+    #expect(context().playlistSettings?.allows(.restore) == false)
+    let previousRequest = presentation.settingsRequest
+    presentation.present(.settings(defaultPlaylistId), from: .library(.playlist(defaultPlaylistId)))
+    #expect(context().playlistSettings?.allows(.delete) == false)
+    presentation.requestSettings(.restore, in: restore)
+    #expect(presentation.settingsRequest == previousRequest)
 }
 
 private func copyData(_ provider: NSItemProvider, type: UTType) async throws -> Data {

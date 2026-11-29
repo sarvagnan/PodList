@@ -34,14 +34,16 @@ struct ViewEditorScreen: SwiftUI.View {
         app.libraryEditing === editor ? app.library ?? initialLibrary : initialLibrary
     }
     private var draft: PodListDomain.View { session.value }
-    private var current: PodListDomain.View? { library.state.views.first { $0.id == draft.id } }
-    private var count: Int { library.viewEpisodes(draft).count }
+    private var current: PodListDomain.View? { library.savedView(draft.id) }
     var body: some SwiftUI.View {
+        let nameProblem = nameProblem
+        let fieldProblems = fieldProblems
+        let canFinish = !saving && fieldProblems.isEmpty && nameProblem == nil
         PodListSheet(title: creating ? "New View" : "Edit View", width: 600,
                      actionTitle: creating ? "Create View" : "Save", actionEnabled: canFinish, floating: true,
                      cancelEnabled: !saving,
                      cancel: cancel, action: finish) {
-            Text(CountText.format(count, .matchingEpisode)).monospacedDigit()
+            Text(CountText.format(library.viewDraftCount(draft), .matchingEpisode)).monospacedDigit()
             Form {
                 Section {
                     LabeledContent("Name") {
@@ -121,8 +123,8 @@ struct ViewEditorScreen: SwiftUI.View {
                             Text("Any").tag(false); Text("Not in Any Playlist").tag(true)
                         }.labelsHidden().frame(maxWidth: .infinity, alignment: .leading)
                     }
-                    optionalNumber("Minimum Length", field: .minimumLength, path: \.filter.minDuration)
-                    optionalNumber("Maximum Length", field: .maximumLength, path: \.filter.maxDuration)
+                    optionalNumber("Minimum Length", field: .minimumLength, path: \.filter.minDuration, problem: fieldProblems[.minimumLength])
+                    optionalNumber("Maximum Length", field: .maximumLength, path: \.filter.maxDuration, problem: fieldProblems[.maximumLength])
                 } header: {
                     PodListSheetSectionHeading("All conditions must match")
                 }
@@ -215,7 +217,7 @@ struct ViewEditorScreen: SwiftUI.View {
         session.numbers[field] ?? draft[keyPath: path].map { FormNumbers.string($0 / 60, locale: locale) } ?? ""
     }
     private func optionalNumber(_ label: String, field: ViewEditorDraft.Field,
-                                path: WritableKeyPath<PodListDomain.View, Double?>) -> some SwiftUI.View {
+                                path: WritableKeyPath<PodListDomain.View, Double?>, problem: String?) -> some SwiftUI.View {
         LabeledContent("\(label) (optional)") {
             VStack(alignment: .leading, spacing: 4) {
                 HStack {
@@ -225,7 +227,7 @@ struct ViewEditorScreen: SwiftUI.View {
                         .textFieldStyle(.roundedBorder).frame(width: 88)
                     Text("min").foregroundStyle(.primary)
                 }
-                validation(field == .minimumLength ? fieldProblems[.minimumLength] : fieldProblems[.maximumLength])
+                validation(problem)
             }
         }
     }

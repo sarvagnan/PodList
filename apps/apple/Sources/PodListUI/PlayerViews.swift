@@ -55,12 +55,13 @@ struct PlayerBar: SwiftUI.View {
     @Environment(\.macTextScale) private var textScale
     var body: some SwiftUI.View {
         if let value = controller.metadata {
+            let queue = library.player
             VStack(spacing: 0) {
                 ViewThatFits(in: .horizontal) {
-                    HStack(spacing: 18) { transport(value); middle(value).frame(minWidth: 220 * textScale, maxWidth: .infinity); extras }
+                    HStack(spacing: 18) { transport(value); middle(value).frame(minWidth: 220 * textScale, maxWidth: .infinity); extras(queue) }
                     VStack(spacing: 10) {
                         HStack(spacing: 14) { transport(value); middle(value) }
-                        extras.frame(maxWidth: .infinity, alignment: .trailing)
+                        extras(queue).frame(maxWidth: .infinity, alignment: .trailing)
                     }
                 }.padding(.horizontal, 18).padding(.vertical, 14).frame(minHeight: 92)
                 if let error = controller.error {
@@ -89,13 +90,13 @@ struct PlayerBar: SwiftUI.View {
             PlayerSeek(controller: controller)
         }.multilineTextAlignment(.center)
     }
-    private var extras: some SwiftUI.View {
+    private func extras(_ queue: PlayerPresentation?) -> some SwiftUI.View {
         HStack(spacing: 16) {
             VStack(alignment: .leading, spacing: 4) { SpeedMenu(controller: controller); SleepMenu(controller: controller) }.macContentFont(.caption)
             Button(action: openPlaylist) {
                 VStack(alignment: .leading, spacing: 4) {
-                    Label(library.player?.playlistName ?? "Active Playlist", systemImage: "music.note.list").lineLimit(1)
-                    Text("\(library.player?.entriesAfter ?? 0) after current").macContentFont(.caption).foregroundStyle(.primary)
+                    Label(queue?.playlistName ?? "Active Playlist", systemImage: "music.note.list").lineLimit(1)
+                    Text("\(queue?.entriesAfter ?? 0) after current").macContentFont(.caption).foregroundStyle(.primary)
                 }.frame(maxWidth: 170 * textScale, alignment: .leading)
             }.buttonStyle(.plain).modifier(MacButtonShape(cornerRadius: 6, outset: 5))
                 .accessibilityLabel("Open Active Playlist").help("Open the active playlist")
@@ -134,7 +135,8 @@ struct PlayerSeek: SwiftUI.View {
                     }.controlSize(.mini).disabled(value.duration == nil)
                     .accessibilityLabel("Position").accessibilityValue(Presentation.time(value.position))
                     GeometryReader { geometry in
-                        ForEach(value.chapters, id: \.start) { chapter in
+                        ForEach(controller.chapterRows) { row in
+                            let chapter = row.chapter
                             Rectangle().fill(.secondary).frame(width: 1, height: 4)
                                 .offset(x: min(geometry.size.width, max(0, geometry.size.width * chapter.start / duration)))
                                 .help(Presentation.tooltip(chapter.title))
@@ -266,18 +268,21 @@ struct NowPlayingView: SwiftUI.View {
         }.padding(28)
     }
     private func chapters(_ value: PlaybackDisplay) -> some SwiftUI.View {
-        VStack {
+        let current = app.library ?? library
+        let episode = current.episode(value.episodeID)
+        let podcast = episode.flatMap { current.subscription($0.subscriptionId) }
+        let currentChapter = value.chapterIndex
+        return VStack {
             Divider()
-            ForEach(value.chapters.enumerated(), id: \.element.start) { index, chapter in
+            ForEach(controller.chapterRows) { row in
+                let index = row.index
+                let chapter = row.chapter
                 let title = chapter.title.isEmpty ? "Chapter \(index + 1)" : chapter.title
                 let time = Presentation.time(chapter.start)
                 Button { controller.seek(chapter.start) } label: {
                     HStack {
-                        let current = app.library ?? library
-                        let episode = current.row(value.episodeID).episode
-                        let podcast = current.snapshot.subscriptions.first { $0.id == episode?.subscriptionId }
                         ArtworkView(url: PlaybackPolicy.artwork(value.chapters, position: chapter.start, episode: episode?.artwork, podcast: podcast?.artwork).flatMap { URL(string: $0.url) }, title: value.podcast, size: 36)
-                        if value.chapterIndex == index { Image(systemName: "speaker.wave.2.fill") }
+                        if currentChapter == index { Image(systemName: "speaker.wave.2.fill") }
                         Text(title)
                         Spacer(); Text(time).monospacedDigit()
                     }.frame(maxWidth: .infinity).contentShape(Rectangle())

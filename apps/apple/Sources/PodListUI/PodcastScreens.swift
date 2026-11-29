@@ -1,4 +1,5 @@
 #if os(macOS)
+import Observation
 import SwiftUI
 import PodListData
 import PodListDomain
@@ -85,14 +86,18 @@ struct PodcastPageLayout<Header: SwiftUI.View, Episodes: SwiftUI.View>: SwiftUI.
     }
 }
 
-/// Publisher metadata is available before an Episode is brought into the Library.
-struct PodcastEpisodePreview: Equatable {
-    let title: String
-    let podcast: String
-    let artworkURL: URL?
-    let published: Date
-    let duration: Double?
-    let notes: String
+@MainActor @Observable
+final class PodcastSettingsPresentation {
+    var isPresented = false
+    private(set) var pageTextScale: CGFloat?
+
+    func present(at textScale: CGFloat) {
+        // Text Size can resize the sheet without relaying out its native rows underneath.
+        pageTextScale = pageTextScale ?? textScale
+        isPresented = true
+    }
+
+    func didDismiss() { pageTextScale = nil }
 }
 
 struct PodcastPageScreen: SwiftUI.View {
@@ -105,45 +110,40 @@ struct PodcastPageScreen: SwiftUI.View {
     @Binding var search: String
     @Binding var savedSort: [WindowSort]
     @Binding var scrollAnchor: RowAnchor?
-    let displayed: ([String], [String: PodcastEpisodePreview]) -> Void
-    private var sortOrder: [KeyPathComparator<PageEpisode>] {
-        get { savedSort.map { sort in
-            switch sort.column {
-            case .title: KeyPathComparator(\.title, order: sort.order)
-            case .published: KeyPathComparator(\.published, order: sort.order)
-            case .length: KeyPathComparator(\.length, order: sort.order)
-            case .state: KeyPathComparator(\.stateText, order: sort.order)
-            }
-        } }
+    let displayed: (PodcastPageRows) -> Void
+    private var sortOrder: [KeyPathComparator<PodcastPageEpisode>] {
+        get { savedSort.map(\.podcastComparator) }
         nonmutating set { savedSort = newValue.compactMap { comparator in
             let column: WindowSort.Column
             switch comparator.keyPath {
-            case \PageEpisode.title: column = .title
-            case \PageEpisode.published: column = .published
-            case \PageEpisode.length: column = .length
-            case \PageEpisode.stateText: column = .state
+            case \PodcastPageEpisode.title: column = .title
+            case \PodcastPageEpisode.published: column = .published
+            case \PodcastPageEpisode.length: column = .length
+            case \PodcastPageEpisode.stateText: column = .state
             default: return nil
             }
             return WindowSort(column: column, reversed: comparator.order == .reverse)
         } }
     }
     @Environment(\.macTextScale) private var textScale
-    @State private var feed: ParsedFeed?
+    @State private var publisher: PodcastPublisherFeed?
+    @State private var model = PodcastPageModel()
+    private var feed: ParsedFeed? { publisher?.value }
     @State private var loading = true
     @State private var error: String?
     @State private var control = UnsubscribeControl()
     @State private var subscriptionBusy = false
     @State private var descriptionExpanded = false
     @State private var descriptionTruncated = false
-    @State private var settings = false
+    @State var settings = PodcastSettingsPresentation()
     @State private var downloadRules = false
     @FocusState private var unsubscribeFocused: Bool
     @State private var bringing = Set<String>()
     @State private var addPresentation = PlaylistPresentation()
-    private func podcastEpisodeTitle(_ episode: PageEpisode, state: EpisodePlaybackMark? = nil) -> some SwiftUI.View {
+    private func podcastEpisodeTitle(_ episode: PodcastPageEpisode, podcast: String, state: EpisodePlaybackMark? = nil) -> some SwiftUI.View {
         let selected = selection.wrappedValue.contains(episode.id)
         return HStack(spacing: 8) {
-            MacEpisodeRowTitle(title: episode.title, podcast: title, isSelected: selected)
+            MacEpisodeRowTitle(title: episode.title, podcast: podcast, isSelected: selected)
             Spacer(minLength: 4)
             if let state { MacEpisodeStateMark(state: state, isSelected: selected) }
             Button { bring(episode, play: false) } label: {
@@ -158,57 +158,30 @@ struct PodcastPageScreen: SwiftUI.View {
                 .help("Play now")
         }.macRowActions(isSelected: selected).disabled(bringing.contains(episode.guid))
     }
-    private var subscription: Subscription? { library.snapshot.subscriptions.first { $0.feedUrl == feedURL } }
+    private var subscription: Subscription? { model.page(library: library, feedURL: feedURL, publisher: publisher).subscription }
     private var subscribed: Bool { subscription?.unsubscribedAt == nil && subscription != nil }
-    private var catalogueSubscription: Subscription? { subscribed ? subscription : nil }
-    private var title: String { catalogueSubscription?.title ?? feed?.title ?? subscription?.title ?? "Podcast" }
-    private var artworkURL: URL? { (catalogueSubscription?.artwork?.url ?? feed?.artworkUrl ?? subscription?.artwork?.url).flatMap(URL.init(string:)) }
-    private struct PageEpisode: Identifiable {
-        let guid: String; let title: String; let description: String; let published: Int64; let duration: Double?; let localID: String?
-        let stateText: String
-        var id: String { localID ?? guid }
-        var length: Double { duration ?? .infinity }
-    }
-    private var episodes: [PageEpisode] {
-        let local = library.snapshot.episodes.filter { $0.subscriptionId == subscription?.id }.map {
-            PageEpisode(guid: $0.guid, title: $0.title, description: $0.description, published: $0.published, duration: $0.duration, localID: $0.id, stateText: library.row($0.id).stateText)
-        }
-        let remote = (feed?.episodes ?? []).map { episode in
-            PageEpisode(guid: episode.guid, title: episode.title, description: episode.description, published: episode.published, duration: episode.duration, localID: local.first { $0.guid == episode.guid }?.localID, stateText: local.first { $0.guid == episode.guid }?.stateText ?? "Unplayed")
-        }
-        // A subscribed page may still have its earlier publisher preview open
-        // when a refresh commits newer Episode metadata to the catalogue.
-        let preferred = subscribed ? local : remote
-        let fallback = subscribed ? remote : local
-        let guids = Set(preferred.map(\.guid))
-        return (preferred + fallback.filter { !guids.contains($0.guid) }).filter { e in
-            Mentions.words(search).allSatisfy { word in [e.title, e.description].contains { Mentions.fold($0).contains(word) } }
-        }.sorted(using: sortOrder)
-    }
-    private func copyURL(for episode: PageEpisode) -> URL? {
+    private func copyURL(for episode: PodcastPageEpisode) -> URL? {
         if let id = episode.localID { return library.episodeShareURL(id) }
-        guard let publisherEpisode = feed?.episodes.first(where: { $0.guid == episode.guid }) else { return nil }
+        guard let publisherEpisode = publisher?.episodesByGUID[episode.guid] else { return nil }
         return ShareLinks.episode(page: publisherEpisode.link, enclosure: publisherEpisode.audioUrl)
     }
-    private func previews(_ episodes: [PageEpisode]) -> [String: PodcastEpisodePreview] {
-        Dictionary(episodes.filter { $0.localID == nil }.map { episode in
-            (episode.id, PodcastEpisodePreview(title: episode.title, podcast: title, artworkURL: artworkURL,
-                published: Date(timeIntervalSince1970: Double(episode.published) / 1000),
-                duration: episode.duration, notes: episode.description))
-        }, uniquingKeysWith: { first, _ in first })
-    }
     var body: some SwiftUI.View {
-        let episodes = episodes
-        let ids = episodes.map(\.id)
-        let visibleIDs = Set(ids)
-        let previews = previews(episodes)
+        let page = model.page(library: library, feedURL: feedURL, publisher: publisher)
+        let list = page.rows(search: search, sort: savedSort)
+        let episodes = list.episodes
+        let ids = list.ids
+        let visibleIDs = list.idSet
+        let previews = list.previews
+        let selected = list.selectedEpisodes(selection.wrappedValue)
+        let pageTextScale = settings.pageTextScale ?? textScale
+        let readingLayout = pageTextScale > 1
         let userSelection = Binding(get: { selection.wrappedValue }, set: { ids in
             control.reset()
             let selected = ids.intersection(visibleIDs)
             if selection.wrappedValue != selected { selection.wrappedValue = selected }
         })
         let activate: (Set<String>) -> Void = { selected in
-            let chosen = episodes.filter { selected.contains($0.id) }
+            let chosen = list.selectedEpisodes(selected)
             if chosen.allSatisfy({ $0.localID != nil }) {
                 EpisodeRowActivation(orderedIDs: ids, selection: selected)?.start(using: app.editing, origin: origin)
             } else if let first = chosen.first, !bringing.contains(first.guid), !editor.busy, !editor.edits.busy {
@@ -218,14 +191,13 @@ struct PodcastPageScreen: SwiftUI.View {
         return PodcastPageLayout { descriptionHeight, compact in
             VStack(alignment: .leading, spacing: compact ? 6 : 12) {
                 HStack(alignment: .top, spacing: 16) {
-                    ArtworkView(url: artworkURL, title: title, size: compact ? 48 : 96)
+                    ArtworkView(url: page.artworkURL, title: page.title, size: compact ? 48 : 96)
                     VStack(alignment: .leading, spacing: compact ? 2 : 6) {
-                        Text(title).macContentFont(compact ? .headline : .title2).bold().lineLimit(compact ? 1 : 2)
-                        let author = catalogueSubscription?.author ?? feed?.author ?? subscription?.author ?? ""
+                        Text(page.title).macContentFont(compact ? .headline : .title2).bold().lineLimit(compact ? 1 : 2)
                         if !compact {
-                            Text(author).foregroundStyle(MacReadableSecondaryStyle()).lineLimit(1)
+                            Text(page.author).foregroundStyle(MacReadableSecondaryStyle()).lineLimit(1)
                         }
-                        PodcastDescription(text: Presentation.plainShowNotes(catalogueSubscription?.description ?? feed?.description ?? subscription?.description ?? ""),
+                        PodcastDescription(text: page.description,
                             expanded: $descriptionExpanded, truncated: $descriptionTruncated, maximumHeight: descriptionHeight,
                             showsToggle: !compact, toggle: toggleDescription)
                         if !compact { headerActions(compact: false) }
@@ -252,11 +224,11 @@ struct PodcastPageScreen: SwiftUI.View {
                 }
             } else {
                 Group {
-                    if textScale > 1 {
+                    if readingLayout {
                         List(selection: userSelection) {
                             Section {
                                 ForEach(episodes) { episode in
-                                    MacReadingRow(isSelected: selection.wrappedValue.contains(episode.id)) { podcastEpisodeTitle(episode) } metadata: {
+                                    MacReadingRow(isSelected: selection.wrappedValue.contains(episode.id)) { podcastEpisodeTitle(episode, podcast: page.title) } metadata: {
                                         "Published \(Date(timeIntervalSince1970: Double(episode.published) / 1000).formatted(date: .abbreviated, time: .omitted)) · Length \(episode.duration.map(Presentation.time) ?? "—") · \(episode.stateText)"
                                     }.episodeDragSource(episode.id).tag(episode.id)
                                 }
@@ -265,9 +237,9 @@ struct PodcastPageScreen: SwiftUI.View {
                         .playbackBarScrollClearance()
                     } else {
                         EpisodeTableViewport { layout in
-                            Table(of: PageEpisode.self, selection: userSelection, sortOrder: Binding(get: { sortOrder }, set: { sortOrder = $0 })) {
+                            Table(of: PodcastPageEpisode.self, selection: userSelection, sortOrder: Binding(get: { sortOrder }, set: { sortOrder = $0 })) {
                                 TableColumn("Episode", value: \.title) { episode in
-                                    podcastEpisodeTitle(episode, state: layout.playbackMark(for: episode.stateText))
+                                    podcastEpisodeTitle(episode, podcast: page.title, state: layout.playbackMark(for: episode.playbackMark))
                                         .episodeDragSource(episode.id)
                                 }.width(layout.podcastTitle)
                                 if layout.showsDateOrPosition {
@@ -295,20 +267,21 @@ struct PodcastPageScreen: SwiftUI.View {
                             .scrollIndicators(.never, axes: .vertical)
                             .playbackBarScrollClearance()
                         }
+                        .font(.body)
+                        .environment(\.macTextScale, 1)
                     }
                 }
                 .dragContainer(for: EpisodeTransfer.self, itemID: \.dragID) { (ids: [String]) in
-                    let dragged = Set(ids)
-                    return episodes.filter { dragged.contains($0.id) }.map(dragPayload)
+                    list.selectedEpisodes(Set(ids)).map(dragPayload)
                 }
-                .dragContainerSelection(episodes.map(\.id).filter { userSelection.wrappedValue.contains($0) })
-                .typeSelectingRows(episodes.map { TypeSelectionRow(id: $0.id, title: $0.title) },
-                    physicalIDs: (textScale > 1 ? [nil] : []) + episodes.map { Optional($0.id) },
+                .dragContainerSelection(selected.map(\.id))
+                .typeSelectingRows(list.keyboardRows,
+                    physicalIDs: readingLayout ? list.physicalIDsWithHeader : list.physicalIDs,
                     selection: userSelection, anchor: $scrollAnchor,
                     reselect: { userSelection.wrappedValue = [$0] }, activate: activate)
                 .alternatingRowBackgrounds(.disabled)
                 .contextMenu(forSelectionType: String.self) { ids in
-                    let chosen = episodes.filter { ids.contains($0.id) }
+                    let chosen = list.selectedEpisodes(ids)
                     if let editing = app.editing, !chosen.isEmpty, chosen.allSatisfy({ $0.localID != nil }) {
                         EpisodeActionItems(ids: chosen.compactMap(\.localID), library: library, editing: editing, presentation: addPresentation, app: app)
                             .disabled(editing.busy)
@@ -318,18 +291,22 @@ struct PodcastPageScreen: SwiftUI.View {
                     }
                 } primaryAction: { activate($0) }
                 .onCopyCommand(perform: userSelection.wrappedValue.isDisjoint(with: visibleIDs) ? nil : {
-                    episodes.filter { userSelection.wrappedValue.contains($0.id) }.map {
+                    list.selectedEpisodes(userSelection.wrappedValue).map {
                         SelectionCopyContent(title: $0.title, url: copyURL(for: $0)).itemProvider()
                     }
                 })
                 .simultaneousGesture(DragGesture().onChanged { _ in control.reset() })
-                .accessibilityLabel(textScale > 1 ? "Podcast Episodes, use Sort By and Descending to change order" : "Podcast Episodes, sortable and resizable columns")
+                .accessibilityLabel(readingLayout ? "Podcast Episodes, use Sort By and Descending to change order" : "Podcast Episodes, sortable and resizable columns")
+                // Give each native layout its own row interactions when the Table and List swap.
+                .id(readingLayout)
             }
         }
+        .macContentFont(.body)
+        .environment(\.macTextScale, pageTextScale)
         .focusedSceneValue(\.podListSort, $savedSort)
         .focusedSceneValue(\.podListPodcast, podcastCommands)
-        .focusedSceneValue(\.podListRemoteEpisode, remoteEpisodeActions)
-        .focusedSceneValue(\.podListEpisodeDetails, selectedEpisode.map { _ in
+        .focusedSceneValue(\.podListRemoteEpisode, remoteEpisodeActions(selected))
+        .focusedSceneValue(\.podListEpisodeDetails, selected.first.map { _ in
             { userSelection.wrappedValue = selection.wrappedValue }
         })
         .modifier(PlaylistSheetHost(presentation: addPresentation, app: app, created: { _ in }))
@@ -338,16 +315,16 @@ struct PodcastPageScreen: SwiftUI.View {
         .onChange(of: search) { _, text in control.reset(); editor.setDraft(text, field: "podcast.\(feedURL).search") }
         .onChange(of: ids, initial: true) { _, ids in
             if !loading {
-                selection.wrappedValue.formIntersection(Set(ids))
+                selection.wrappedValue.formIntersection(visibleIDs)
                 scrollAnchor = scrollAnchor?.reconciled(with: ids)
             }
-            displayed(ids, previews)
+            displayed(list)
         }
-        .onChange(of: previews) { _, previews in displayed(ids, previews) }
+        .onChange(of: previews) { _, _ in displayed(list) }
         .onChange(of: loading) { _, loading in
             if !loading {
-                selection.wrappedValue.formIntersection(Set(episodes.map(\.id)))
-                scrollAnchor = scrollAnchor?.reconciled(with: episodes.map(\.id))
+                selection.wrappedValue.formIntersection(visibleIDs)
+                scrollAnchor = scrollAnchor?.reconciled(with: ids)
             }
         }
         .onDisappear { control.reset() }
@@ -355,7 +332,7 @@ struct PodcastPageScreen: SwiftUI.View {
         .sheet(isPresented: $downloadRules) {
             if let subscription { BulkDownloadRuleSheet(ids: [subscription.id], app: app) }
         }
-        .sheet(isPresented: $settings) {
+        .sheet(isPresented: Bindable(settings).isPresented, onDismiss: settings.didDismiss) {
             if let subscription { SubscriptionSettingsScreen(subscription: subscription, library: library, app: app, editor: editor) }
         }
     }
@@ -406,15 +383,15 @@ struct PodcastPageScreen: SwiftUI.View {
             .accessibilityLabel("Copy Feed Address").help("Copy the feed address")
         }
     }
-    private func dragPayload(_ episode: PageEpisode) -> EpisodeTransfer {
+    private func dragPayload(_ episode: PodcastPageEpisode) -> EpisodeTransfer {
         let reference = episode.localID.map { DraggedEpisode(episodeID: $0, title: episode.title) }
             ?? DraggedEpisode(episodeID: nil, feedURL: feedURL, guid: episode.guid, title: episode.title)
-        let published = feed?.episodes.first { $0.guid == episode.guid }
+        let published = publisher?.episodesByGUID[episode.guid]
         let url = episode.localID.flatMap { library.episodeShareURL($0) } ?? ShareLinks.episode(page: published?.link, enclosure: published?.audioUrl)
         return EpisodeTransfer(episodes: [reference], sourcePlaylistID: nil, title: episode.title, shareURL: url)
     }
-    private var remoteEpisodeActions: EpisodeMenuOverrides? {
-        guard let episode = selectedEpisode, episodes.contains(where: { selection.wrappedValue.contains($0.id) && $0.localID == nil }),
+    private func remoteEpisodeActions(_ selected: [PodcastPageEpisode]) -> EpisodeMenuOverrides? {
+        guard let episode = selected.first, selected.contains(where: { $0.localID == nil }),
               !bringing.contains(episode.guid), !editor.busy, !editor.edits.busy else { return nil }
         return EpisodeMenuOverrides(play: { bring(episode, play: true) }, add: { bring(episode, play: false) })
     }
@@ -444,7 +421,10 @@ struct PodcastPageScreen: SwiftUI.View {
         return { load() }
     }
     private func toggleDescription() { control.reset(); descriptionExpanded.toggle() }
-    private func openSettings() { control.reset(); settings = true }
+    private func openSettings() {
+        control.reset()
+        settings.present(at: textScale)
+    }
     private func changeSubscription() {
         guard !subscriptionBusy, !editor.busy, !editor.edits.busy else { return }
         control.reset(); subscriptionBusy = true
@@ -456,7 +436,6 @@ struct PodcastPageScreen: SwiftUI.View {
             subscriptionBusy = false
         }
     }
-    private var selectedEpisode: PageEpisode? { episodes.first { selection.wrappedValue.contains($0.id) } }
     private func load() {
         guard !loading, app.canRefreshFeeds else { return }
         control.reset(); loading = true
@@ -464,11 +443,14 @@ struct PodcastPageScreen: SwiftUI.View {
     }
     private func read() async {
         loading = true; error = nil
-        do { feed = try await editor.source.readPodcast(feedURL); await app.reloadLocal() }
+        do {
+            publisher = PodcastPublisherFeed(try await editor.source.readPodcast(feedURL))
+            await app.reloadLocal()
+        }
         catch { self.error = LibraryMessages.failure(error) }
         loading = false
     }
-    private func bring(_ episode: PageEpisode, play: Bool) {
+    private func bring(_ episode: PodcastPageEpisode, play: Bool) {
         control.reset(); bringing.insert(episode.guid)
         EditOrigin.start(origin) {
             do {
@@ -530,12 +512,16 @@ struct SubscriptionSettingsScreen: SwiftUI.View {
     @Bindable var app: ApplicationModel
     @Bindable var editor: LibraryEditingModel
     @Environment(\.dismiss) private var dismiss
-    @State private var draft: SubscriptionSettingsDraft
+    @StateObject private var state: SheetState<SubscriptionSettingsDraft>
+    private var draft: SubscriptionSettingsDraft {
+        get { state.value }
+        nonmutating set { state.value = newValue }
+    }
     @State private var saving = false
     init(subscription: Subscription, library: LibraryModel, app: ApplicationModel, editor: LibraryEditingModel) {
         self.subscription = subscription; self.library = library; self.app = app; self.editor = editor
-        let rule = library.state.downloadRules.first { $0.subscriptionId == subscription.id && $0.deviceId == library.deviceID }
-        _draft = State(initialValue: editor.edits.drafts.subscriptionSettings(subscription, rule: rule, deviceID: library.deviceID))
+        _state = StateObject(wrappedValue: SheetState(editor.edits.drafts.subscriptionSettings(
+            subscription, rule: library.downloadRule(subscription.id), deviceID: library.deviceID)))
     }
     var body: some SwiftUI.View {
         PodListSheet(title: "\(subscription.title) Settings", width: 600, actionTitle: "Save",

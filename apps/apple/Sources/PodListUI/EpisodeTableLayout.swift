@@ -68,8 +68,8 @@ struct EpisodeTableLayout {
         return max(Self.minimumTitleWidth, width - metadata - tableChrome)
     }
 
-    func playbackMark(for stateText: String) -> EpisodePlaybackMark? {
-        showsState ? nil : EpisodePlaybackMark(stateText: stateText)
+    func playbackMark(for mark: EpisodePlaybackMark?) -> EpisodePlaybackMark? {
+        showsState ? nil : mark
     }
 }
 
@@ -91,20 +91,4 @@ struct EpisodeTableViewport<Content: SwiftUI.View>: SwiftUI.View {
     }
 }
 
-enum EpisodePlaybackMark: String {
-    case played = "Played"
-    case inProgress = "In progress"
-
-    var symbol: String {
-        switch self {
-        case .played: "checkmark.circle.fill"
-        case .inProgress: "circle.lefthalf.filled"
-        }
-    }
-
-    init?(stateText: String) {
-        let playbackState = stateText.prefix { $0 != "·" }.trimmingCharacters(in: .whitespaces)
-        self.init(rawValue: playbackState)
-    }
-}
 #endif

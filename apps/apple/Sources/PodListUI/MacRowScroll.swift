@@ -198,8 +198,11 @@ extension WindowModel {
     }
 
     func episodeSelection(episodeIDs: [String], otherIDs: [String] = []) -> Binding<Set<String>> {
+        episodeSelection(allowed: Set(episodeIDs).union(otherIDs))
+    }
+
+    func episodeSelection(allowed: Set<String>) -> Binding<Set<String>> {
         let selection = listBinding(\.selection)
-        let allowed = Set(episodeIDs).union(otherIDs)
         return Binding(get: { selection.wrappedValue }, set: { ids in
             let selected = ids.intersection(allowed)
             guard selection.wrappedValue != selected else { return }

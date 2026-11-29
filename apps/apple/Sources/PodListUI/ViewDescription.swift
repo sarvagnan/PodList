@@ -14,7 +14,7 @@ public enum ViewDescription {
         case nil: break
         }
         if let podcasts = filter.podcasts {
-            let names = podcasts.subscriptionIds.map { id in library.snapshot.subscriptions.first { $0.id == id }?.title ?? "Subscription pending sync" }
+            let names = podcasts.subscriptionIds.map { id in library.subscription(id)?.title ?? "Subscription pending sync" }
             parts.append("\(podcasts.mode == .include ? "Podcasts" : "Excluding"): \(names.isEmpty ? "None" : names.joined(separator: ", "))")
         }
         if let text = filter.text, !text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty { parts.append("Mentions “\(text)”") }

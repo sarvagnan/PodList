@@ -62,12 +62,11 @@ func episodeColumnWidthsAreFiniteAndOrderedForTransitionalViewports(width: CGFlo
 @Test func compactEpisodeStateMarksReplaceTheHiddenStateColumn() {
     let compact = EpisodeTableLayout(width: 639)
     let regular = EpisodeTableLayout(width: 640)
-    #expect(compact.playbackMark(for: "Played") == .played)
-    #expect(compact.playbackMark(for: "Played · Starred") == .played)
-    #expect(compact.playbackMark(for: "In progress · Starred") == .inProgress)
-    #expect(compact.playbackMark(for: "Unplayed · Starred") == nil)
-    #expect(regular.playbackMark(for: "Played") == nil)
-    #expect(regular.playbackMark(for: "In progress") == nil)
+    #expect(compact.playbackMark(for: .played) == .played)
+    #expect(compact.playbackMark(for: .inProgress) == .inProgress)
+    #expect(compact.playbackMark(for: nil) == nil)
+    #expect(regular.playbackMark(for: .played) == nil)
+    #expect(regular.playbackMark(for: .inProgress) == nil)
     #expect(EpisodePlaybackMark.played.symbol != EpisodePlaybackMark.inProgress.symbol)
 }
 #endif

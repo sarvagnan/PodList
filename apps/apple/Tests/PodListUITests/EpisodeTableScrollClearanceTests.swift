@@ -57,7 +57,7 @@ import Testing
             if let library = app.library, let editing = app.editing,
                let playlist = library.state.playlists.first(where: { $0.id == playlistID }) {
                 let rows = window.rows(in: library)
-                PlaylistContentView(playlist: playlist, library: library, rows: rows, isTrashed: false,
+                PlaylistContentView(playlist: playlist, library: library, list: EpisodeListProjection(rows), isTrashed: false,
                                     window: window, app: app, editing: editing, presentation: PlaylistPresentation())
                     .environment(\.libraryPlaybackBarInset, rows.isEmpty ? 0 : 108)
             }

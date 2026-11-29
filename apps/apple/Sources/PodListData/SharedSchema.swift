@@ -52,6 +52,19 @@ public enum SharedSchema {
             "ALTER TABLE episode ADD COLUMN website_url TEXT",
         ]),
     ]
+    // StateRules moves an updated Download Rule to the end. Preserve that order
+    // independently of the row's physical position when updating it in place.
+    static let appleMigrations: [Migration] = platformMigrations + [
+        Migration(id: 2, name: "download_rule_order", statements: [
+            "ALTER TABLE download_rule ADD COLUMN ordinal INTEGER NOT NULL DEFAULT 0",
+            """
+            WITH ranked AS (
+                SELECT rowid AS id, row_number() OVER (ORDER BY rowid) - 1 AS ordinal FROM download_rule
+            )
+            UPDATE download_rule SET ordinal = (SELECT ordinal FROM ranked WHERE ranked.id = download_rule.rowid)
+            """,
+        ]),
+    ]
     public static let deviceMigrations: [Migration] = [
         Migration(id: 1, name: "device_feeds", statements: [
             "CREATE TABLE feed_state (subscription_id TEXT PRIMARY KEY REFERENCES subscription(id), etag TEXT, last_modified TEXT, checked_at INTEGER, failures INTEGER NOT NULL DEFAULT 0, last_error TEXT)",

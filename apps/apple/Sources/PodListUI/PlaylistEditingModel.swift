@@ -40,6 +40,7 @@ public struct NamedEdit: Sendable {
     public var inverseAction: (@MainActor @Sendable () async throws -> Void)? = nil
     public var message: String? = nil
     var origin: EditOrigin? = nil
+    var changesCatalogue = false
 }
 
 /// Entries newly present after a successful Undo or Redo, in Playlist order.
@@ -77,6 +78,7 @@ public final class PlaylistEditingModel {
     @ObservationIgnored private var ended = false
     @ObservationIgnored private let database: LocalDatabase
     @ObservationIgnored private let changed: @MainActor () async -> Void
+    @ObservationIgnored private let externalChanged: @MainActor () async -> Void
     @ObservationIgnored private let donate: @MainActor (ActionDonation) -> Void
     @ObservationIgnored private var intentUndoTask: Task<Void, Never>?
     @ObservationIgnored private let player: @MainActor () -> PlaybackController?
@@ -86,14 +88,17 @@ public final class PlaylistEditingModel {
                 player: @escaping @MainActor () -> PlaybackController? = { nil },
                 checkPurgeSupport: @escaping @MainActor () async throws -> Void = {},
                 donate: @escaping @MainActor (ActionDonation) -> Void = { _ in },
+                externalChanged: (@MainActor () async -> Void)? = nil,
                 changed: @escaping @MainActor () async -> Void = {}) {
         self.database = database; self.drafts = drafts; self.donate = donate; self.player = player; self.changed = changed
+        self.externalChanged = externalChanged ?? changed
         self.checkPurgeSupport = checkPurgeSupport
     }
     public func endSession() { ended = true; history.clear(); retryAction = nil; retryKind = nil }
     /// Share the same serialization and history for metadata requests and State edits.
     /// Return nil when a batch has no successful changes to undo.
-    public func performExternal(recordHistory: Bool = true, _ apply: @MainActor () async throws -> NamedEdit?) async throws {
+    public func performExternal(recordHistory: Bool = true, changesCatalogue: Bool = true,
+                                _ apply: @MainActor () async throws -> NamedEdit?) async throws {
         let origin = EditOrigin.current
         guard !busy else { throw DatabaseFailure(description: "An edit is already in progress. Try again.") }
         busy = true; error = nil; retryAction = nil; retryKind = nil
@@ -101,10 +106,12 @@ public final class PlaylistEditingModel {
         do {
             if var step = try await apply() {
                 step.origin = origin
+                step.changesCatalogue = changesCatalogue
                 if !ended, recordHistory { history.record(step) }
                 status = step.message ?? step.name
             }
-            await changed()
+            await (changesCatalogue ? externalChanged : changed)()
+            if changesCatalogue { player()?.refresh() }
         } catch { self.error = LibraryMessages.failure(error); throw error }
     }
     func showNotice(_ text: String?) { status = text }
@@ -220,7 +227,7 @@ public final class PlaylistEditingModel {
                 let action: @MainActor () async throws -> Void = {
                     if let external = step.action, let inverse = step.inverseAction {
                         try await external()
-                        self.history.completeReverse(with: NamedEdit(id: step.id, name: step.name, changes: [], reload: true, action: inverse, inverseAction: external, origin: step.origin), redo: redo)
+                        self.history.completeReverse(with: NamedEdit(id: step.id, name: step.name, changes: [], reload: true, action: inverse, inverseAction: external, origin: step.origin, changesCatalogue: step.changesCatalogue), redo: redo)
                         self.status = feedback
                         return
                     }
@@ -235,11 +242,12 @@ public final class PlaylistEditingModel {
                     messages += result.alreadyRestoredPlaylists.map { "“\($0.name)” is already restored." }
                     self.status = messages.joined(separator: " · ")
                 }
-                if step.action != nil { try await action(); player()?.refresh() }
+                if step.action != nil { try await action() }
                 else if let player = player() { try await player.performUserEdit(reload: step.reload, action: action) }
                 else { try await action() }
                 let after = before == nil ? nil : try? await self.database.loadState()
-                await changed()
+                await (step.changesCatalogue ? externalChanged : changed)()
+                if step.changesCatalogue { player()?.refresh() }
                 if !self.ended, let before, let after {
                     // Sync may have restored the Playlist after the first snapshot.
                     restored?(RestoredEntries.between(before, and: after).filter { !alreadyRestoredIDs.contains($0.playlistID) })
@@ -254,7 +262,7 @@ public final class PlaylistEditingModel {
                 self.error = LibraryMessages.failure(error, operation: redo ? .redo : .undo)
                 self.retryKind = redo ? .redo : .undo
                 self.retryAction = { [weak self] in await self?.reverse(redo: redo, restored: restored) }
-                await changed()
+                await (step.changesCatalogue ? externalChanged : changed)()
             }
         }
     }
@@ -364,7 +372,7 @@ public final class PlaylistEditingModel {
     /// Confirmed by the caller. No undo step can recreate purged recovery data.
     public func deletePermanently(_ id: String) async -> Bool {
         do {
-            try await performExternal(recordHistory: false) {
+            try await performExternal(recordHistory: false, changesCatalogue: false) {
                 try await self.checkPurgeSupport()
                 try await self.database.purgePlaylist(id, at: Self.now)
                 // Older Restore undo steps must not offer recovery of purged data.

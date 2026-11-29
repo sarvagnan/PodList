@@ -110,7 +110,7 @@ struct EpisodeInspector: SwiftUI.View {
         } else if let podcastPreview {
             let artworkSize: CGFloat = podcastPreview.artworkURL.map(ArtworkView.canLoad) == true ? 180 : 88
             ScrollView {
-                LazyVStack(alignment: .leading, spacing: 16) {
+                VStack(alignment: .leading, spacing: 16) {
                     ArtworkView(url: podcastPreview.artworkURL, title: podcastPreview.podcast, size: artworkSize)
                         .frame(maxWidth: .infinity)
                     Text(podcastPreview.title).macContentFont(.title2).bold().fixedSize(horizontal: false, vertical: true)
@@ -193,13 +193,7 @@ private struct InspectorEpisodeDetail: SwiftUI.View {
             if let timingKey { TourResponseTiming.inspectorBodyEvaluated(timingKey) }
         }
         #endif
-        return Group {
-            if deferDetails {
-                LazyVStack(alignment: .leading, spacing: 16) { content }
-            } else {
-                VStack(alignment: .leading, spacing: 16) { content }
-            }
-        }
+        return VStack(alignment: .leading, spacing: 16) { content }
         .task(id: row.id) {
             let episodeID = row.id
             if !ready {
@@ -239,7 +233,7 @@ private struct InspectorEpisodeDetail: SwiftUI.View {
                                      presentation: playlistPresentation, startedPlayback: startedPlayback)
                 }
                 DownloadStatusText(id: row.id, app: app)
-                if let position = row.position { LabeledContent("Position", value: Presentation.time(position)) }
+                if row.position != nil { LabeledContent("Position", value: row.positionText) }
             }.macContentFont(.subheadline).labeledContentStyle(InspectorLabeledContentStyle()).disabled(app.editing?.busy == true)
             Divider()
             Text("In Your Playlists").macContentFont(.headline)
@@ -262,7 +256,9 @@ private struct InspectorEpisodeDetail: SwiftUI.View {
             Divider()
             if !episode.chapters.isEmpty {
                 Text("Chapters").macContentFont(.headline)
-                ForEach(episode.chapters.enumerated(), id: \.element.start) { index, chapter in
+                ForEach(library.chapterRows(for: row.id)) { chapterRow in
+                    let index = chapterRow.index
+                    let chapter = chapterRow.chapter
                     HStack {
                         ArtworkView(url: chapter.artwork.flatMap { URL(string: $0.url) } ?? row.artworkURL,
                                     title: row.podcast, size: 40)
