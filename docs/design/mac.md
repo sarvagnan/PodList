@@ -27,7 +27,7 @@ app icon is unchanged. See [appearance and contrast](../ui-grade/mac-appearance.
 `NavigationSplitView` with two columns plus an Inspector, and a player bar along the bottom of the window.
 
 - **Sidebar:** sections **Views**, **Playlists** and **Library**, each listing its items with a count. The Active Playlist is marked. Library holds Subscriptions and Search; Trash sits under Playlists. + buttons create a View or Playlist, or open Add podcasts.
-- **Content:** the selected View, Playlist or Library list. Episodes show as a list with sortable columns (title with podcast, Published, length, state), and per-row Add and Play buttons. Selection follows the Mac: click, ⇧-click and ⌘-click; Return opens; Space plays.
+- **Content** shows the selected View, Playlist or Library list. Episode tables have resizable columns for title and podcast, Published, Length and State, plus Add and Play buttons on each row. Views use their saved sort, Playlist Entries follow Playlist order, and Library Search shows newest Episodes first. Click, ⇧-click or ⌘-click to select. Return opens and Space plays.
 - **Inspector:** the selected Episode's detail (Artwork, title, podcast, facts, two rows of icon actions, Chapters, show notes and Playlist memberships). Shown or hidden with ⌘⌥I and the toolbar button, and remembered.
 - **Toolbar:** the current list's title and summary, its edit action (Edit View / Playlist settings), Inspector toggle and Search.
 
@@ -90,7 +90,7 @@ The usual shortcuts are shown in the menus: ⌘N New View, ⇧⌘N New Playlist,
 | PodList | Standard About, Settings…, Services, Hide and Quit. **Connection** submenu: Check and Connect, Start on This Mac, Disconnect, Bring Library from this Mac…, Retry Bring Over. **Automation** submenu: Copy Configuration, Retry MCP Server. Commands use the existing operation validation; server options and MCP configuration remain in Settings › General and Automation. |
 | File | New Window, New View…, New Playlist…, Open in New Window; Import OPML…, Export OPML…, Cancel Import, Retry Failed Imports, Show Import Results; standard Close / Close All. Open in New Window opens the current destination. |
 | Edit | Standard text editing, named Undo/Redo, Cut/Copy/Paste and Select All; Search Library and Clear Search. Text editing keeps native Undo and keyboard behavior. |
-| View | Presentation only: sidebar, Inspector, Text Size, Sort By (Default Order, Title, Published, Length, State), Descending, Show/Hide Description, **Listening Stats › Show Daily Table**, and standard full-screen controls. |
+| View | Sidebar, Inspector, Text Size, Show/Hide Description, **Listening Stats › Show Daily Table**, and standard full-screen controls. |
 | Podcast | Subscriptions, Add Podcasts…, Search Podcasts, Open Subscription, Back to Library, Refresh Library; Subscribe/Unsubscribe, Mark All Played, Refresh Episodes, Subscription Settings…, Edit Download Rules…; Share Podcast…, Copy Feed Address, Copy PodList Link. |
 | Saved Views | Open View, All Views, Create View from Search…, Edit View…, Rename View…, Copy PodList Link, Delete View. New View… remains in File. |
 | Episode | Show Episode Details; Play Now, Play Next/Last in the Active Playlist, Play Now/Next/Last in a chosen Playlist (including New Playlist…), Add to a Playlist…, Resume in Playlist, Play Chapter; Download, Cancel Download, Retry Download, Remove Download; Share Episode…, Copy Link, Copy PodList Link, Star/Unstar, Mark Played/Unplayed; Play from Here, Move Up/Down, Remove from Playlist. |
@@ -155,8 +155,9 @@ and no matches. They offer Add podcasts, Edit View or Clear Search as appropriat
 The Playlists section has New Playlist. Each Playlist shows Clear on Played on or off.
 
 The Podcast page uses one Search Episodes field in the toolbar. It searches only that
-podcast and keeps a separate draft for each feed. Its Episodes use sortable columns,
-with Add and Play on each row. A subscribed podcast has its Download Rule above the table.
+podcast and keeps a separate draft for each feed. The table keeps Library order for a subscribed
+podcast and feed order for other podcasts, then appends any Episodes from the other source.
+It has resizable columns and Add and Play on each row. A subscribed podcast has its Download Rule above the table.
 No Episodes yet offers Refresh. No matches offers Clear Search.
 Episode, Entry and Podcast tables disable alternating row backgrounds, including filler rows.
 

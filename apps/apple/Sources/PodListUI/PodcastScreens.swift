@@ -108,23 +108,8 @@ struct PodcastPageScreen: SwiftUI.View {
     let library: LibraryModel
     var selection: Binding<Set<String>> = .constant([])
     @Binding var search: String
-    @Binding var savedSort: [WindowSort]
     @Binding var scrollAnchor: RowAnchor?
     let displayed: (PodcastPageRows) -> Void
-    private var sortOrder: [KeyPathComparator<PodcastPageEpisode>] {
-        get { savedSort.map(\.podcastComparator) }
-        nonmutating set { savedSort = newValue.compactMap { comparator in
-            let column: WindowSort.Column
-            switch comparator.keyPath {
-            case \PodcastPageEpisode.title: column = .title
-            case \PodcastPageEpisode.published: column = .published
-            case \PodcastPageEpisode.length: column = .length
-            case \PodcastPageEpisode.stateText: column = .state
-            default: return nil
-            }
-            return WindowSort(column: column, reversed: comparator.order == .reverse)
-        } }
-    }
     @Environment(\.macTextScale) private var textScale
     @State private var publisher: PodcastPublisherFeed?
     @State private var model = PodcastPageModel()
@@ -167,7 +152,7 @@ struct PodcastPageScreen: SwiftUI.View {
     }
     var body: some SwiftUI.View {
         let page = model.page(library: library, feedURL: feedURL, publisher: publisher)
-        let list = page.rows(search: search, sort: savedSort)
+        let list = page.rows(search: search)
         let episodes = list.episodes
         let ids = list.ids
         let visibleIDs = list.idSet
@@ -226,35 +211,33 @@ struct PodcastPageScreen: SwiftUI.View {
                 Group {
                     if readingLayout {
                         List(selection: userSelection) {
-                            Section {
-                                ForEach(episodes) { episode in
-                                    MacReadingRow(isSelected: selection.wrappedValue.contains(episode.id)) { podcastEpisodeTitle(episode, podcast: page.title) } metadata: {
-                                        "Published \(Date(timeIntervalSince1970: Double(episode.published) / 1000).formatted(date: .abbreviated, time: .omitted)) · Length \(episode.duration.map(Presentation.time) ?? "—") · \(episode.stateText)"
-                                    }.episodeDragSource(episode.id).tag(episode.id)
-                                }
-                            } header: { MacReadingSortControl(sort: $savedSort) }
+                            ForEach(episodes) { episode in
+                                MacReadingRow(isSelected: selection.wrappedValue.contains(episode.id)) { podcastEpisodeTitle(episode, podcast: page.title) } metadata: {
+                                    "Published \(Date(timeIntervalSince1970: Double(episode.published) / 1000).formatted(date: .abbreviated, time: .omitted)) · Length \(episode.duration.map(Presentation.time) ?? "—") · \(episode.stateText)"
+                                }.episodeDragSource(episode.id).tag(episode.id)
+                            }
                         }
                         .playbackBarScrollClearance()
                     } else {
                         EpisodeTableViewport { layout in
-                            Table(of: PodcastPageEpisode.self, selection: userSelection, sortOrder: Binding(get: { sortOrder }, set: { sortOrder = $0 })) {
-                                TableColumn("Episode", value: \.title) { episode in
+                            Table(of: PodcastPageEpisode.self, selection: userSelection) {
+                                TableColumn("Episode") { (episode: PodcastPageEpisode) in
                                     podcastEpisodeTitle(episode, podcast: page.title, state: layout.playbackMark(for: episode.playbackMark))
                                         .episodeDragSource(episode.id)
                                 }.width(layout.podcastTitle)
                                 if layout.showsDateOrPosition {
-                                    TableColumn("Published", value: \.published) { episode in
+                                    TableColumn("Published") { episode in
                                         Text(Date(timeIntervalSince1970: Double(episode.published) / 1000), format: .dateTime.day().month(.abbreviated).year())
                                             .episodeDragSource(episode.id)
                                     }.width(EpisodeTableLayout.published)
                                 }
                                 if layout.showsLength {
-                                    TableColumn("Length", value: \.length) { episode in
+                                    TableColumn("Length") { episode in
                                         Text(episode.duration.map(Presentation.time) ?? "—").monospacedDigit().episodeDragSource(episode.id)
                                     }.width(EpisodeTableLayout.length)
                                 }
                                 if layout.showsState {
-                                    TableColumn("State", value: \.stateText) { episode in
+                                    TableColumn("State") { episode in
                                         Text(episode.stateText).fixedSize(horizontal: false, vertical: true).episodeDragSource(episode.id)
                                     }.width(EpisodeTableLayout.podcastState)
                                 }
@@ -276,7 +259,7 @@ struct PodcastPageScreen: SwiftUI.View {
                 }
                 .dragContainerSelection(selected.map(\.id))
                 .typeSelectingRows(list.keyboardRows,
-                    physicalIDs: readingLayout ? list.physicalIDsWithHeader : list.physicalIDs,
+                    physicalIDs: list.physicalIDs,
                     selection: userSelection, anchor: $scrollAnchor,
                     reselect: { userSelection.wrappedValue = [$0] }, activate: activate)
                 .alternatingRowBackgrounds(.disabled)
@@ -296,14 +279,13 @@ struct PodcastPageScreen: SwiftUI.View {
                     }
                 })
                 .simultaneousGesture(DragGesture().onChanged { _ in control.reset() })
-                .accessibilityLabel(readingLayout ? "Podcast Episodes, use Sort By and Descending to change order" : "Podcast Episodes, sortable and resizable columns")
+                .accessibilityLabel(readingLayout ? "Podcast Episodes" : "Podcast Episodes, resizable columns")
                 // Give each native layout its own row interactions when the Table and List swap.
                 .id(readingLayout)
             }
         }
         .macContentFont(.body)
         .environment(\.macTextScale, pageTextScale)
-        .focusedSceneValue(\.podListSort, $savedSort)
         .focusedSceneValue(\.podListPodcast, podcastCommands)
         .focusedSceneValue(\.podListRemoteEpisode, remoteEpisodeActions(selected))
         .focusedSceneValue(\.podListEpisodeDetails, selected.first.map { _ in

@@ -1647,7 +1647,7 @@ final class PodListUITour: XCTestCase {
     }
 
     private func episodeTable(in window: XCUIElement) -> XCUIElement {
-        window.descendants(matching: .any).matching(NSPredicate(format: "label == %@", "Episodes, sortable columns")).firstMatch
+        window.descendants(matching: .any).matching(NSPredicate(format: "label == %@", "Episodes, resizable columns")).firstMatch
     }
 
     private var librarySearchField: XCUIElement {
@@ -1886,8 +1886,8 @@ final class PodListUITour: XCTestCase {
 
     private func podcastTableGeometry(in window: XCUIElementSnapshot) -> PodcastTableGeometry? {
         guard let scroll = descendants(window).first(where: { node in
-            node.elementType == .scrollView && node.children.contains { $0.label == "Podcast Episodes, sortable and resizable columns" }
-        }), let table = scroll.children.first(where: { $0.label == "Podcast Episodes, sortable and resizable columns" }) else { return nil }
+            node.elementType == .scrollView && node.children.contains { $0.label == "Podcast Episodes, resizable columns" }
+        }), let table = scroll.children.first(where: { $0.label == "Podcast Episodes, resizable columns" }) else { return nil }
         let headings = ["Episode", "Published", "Length", "State"]
         let children = descendants(table)
         var frames: [String: CGRect] = [:]
@@ -2445,7 +2445,7 @@ final class PodListUITour: XCTestCase {
             "PodList": ["Settings…", "Connection", "Check and Connect", "Start on This Mac", "Disconnect", "Bring Library from This Mac…", "Retry Bring Over", "Automation", "Copy Configuration", "Retry MCP Server"],
             "File": ["New Window", "New View…", "New Playlist…", "Open in New Window", "Add Podcasts…", "Import OPML…", "Export OPML…", "Cancel Import", "Retry Failed Imports", "Show Import Results"],
             "Edit": ["Show Restored Entries", "Show Added Entries", "Search Library", "Clear Search", "Retry Failed Operation"],
-            "View": ["Sort By", "Default Order", "Descending", "Listening Stats", "Show Daily Table"],
+            "View": ["Listening Stats", "Show Daily Table"],
             "Podcast": ["Show Subscriptions", "Open Subscription", "Refresh All Feeds", "Refresh Podcast", "Retry Feed Refresh", "Cancel Feed Refresh", "Back to Library", "Search Podcasts", "Mark All Played", "Subscription Settings…", "Edit Download Rules…"],
             "Saved Views": ["Open View", "Show All Views", "Create View from Search…", "Open Created View", "Edit View…", "Rename View…", "Delete View"],
             "Episode": ["Show Episode Details", "Play Now", "Play Now In", "Play Next In", "Play Last In", "Add to a Playlist…", "Download", "Cancel Download", "Retry Download", "Remove Download", "Move Up", "Move Down", "Remove from Playlist", "Retry Selected Episode Drop", "Retry All Failed Episode Drops", "Remove Failed Episode Drops"],
@@ -2486,6 +2486,7 @@ final class PodListUITour: XCTestCase {
         }
         if name == "View" {
             XCTAssertTrue(!items.isDisjoint(with: ["Show Description", "Hide Description"]))
+            XCTAssertTrue(items.isDisjoint(with: ["Sort By", "Default Order", "Descending"]))
         }
         let owners = ["Connection": "PodList", "Refresh All Feeds": "Podcast", "Refresh Podcast": "Podcast", "Retry Feed Refresh": "Podcast", "Cancel Feed Refresh": "Podcast", "Add Podcasts…": "File",
                       "Back to Library": "Podcast", "Clear Search": "Edit", "Show Import Results": "File",

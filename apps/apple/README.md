@@ -56,11 +56,12 @@ local data and Device identity, and never mixes it with another server. Reconnec
 same origin reuses its database. Launch reads the local Library before background sync;
 startup, foreground, network recovery and periodic passes request sync. Failures preserve
 cached data and offer **Try again**. Multiple windows share the session and keep independent
-navigation, Search, sorting and Episode selections.
+navigation, Search and Episode selections.
 
-The sidebar holds Views, Playlists (Active marked, then Trash), and Library. Views and Search
-show sortable Episode tables; Playlist Entries preserve order and mark the Cursor. Subscriptions
-are grouped by this Device's Download Rule and open an Episode table with its rule controls. The Inspector
+The sidebar holds Views, Playlists (Active marked, then Trash), and Library. Views show Episodes
+in their saved sort, and Search shows newest Episodes first. Playlist Entries follow Playlist order
+and mark the Cursor. Subscriptions are grouped by this Device's Download Rule and open an Episode
+table with its rule controls. The Inspector
 (toolbar or ⌘⌥I) shows Artwork, facts, plain-text show notes and Playlist Positions. The player
 bar restores the Active Playlist's current Entry paused at its Position. Its three centred
 lines are Episode name, podcast name and a scrubbable seek bar with Chapter ticks. Click the

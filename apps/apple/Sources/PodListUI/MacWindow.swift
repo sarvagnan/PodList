@@ -577,7 +577,7 @@ public struct PodListWindow: SwiftUI.View {
         let list = window.listID
         return PodcastPageScreen(feedURL: feed, app: app, editor: editor, library: library,
             selection: window.listBinding(\.selection), search: window.listBinding(\.search),
-            savedSort: window.listBinding(\.podcastSort), scrollAnchor: window.listBinding(\.scrollAnchor),
+            scrollAnchor: window.listBinding(\.scrollAnchor),
             displayed: { episodes in
                 guard window.listID == list, podcastEpisodes.list !== episodes else { return }
                 podcastEpisodes.list = episodes
@@ -777,31 +777,29 @@ public struct PodListWindow: SwiftUI.View {
                 Group {
                     if textScale > 1 {
                         List(selection: selection) {
-                            Section {
-                                ForEach(rows) { row in
-                                    EpisodeSelectionCell(window: window, id: row.id) { selected in
-                                        MacReadingRow(isSelected: selected) {
-                                            episodeTitle(row, library: library, isSelected: selected)
-                                        } metadata: {
-                                            "Published \(row.episode == nil ? "—" : row.publishedDate.formatted(date: .abbreviated, time: .omitted)) · Length \(row.durationText) · \(row.stateText)"
-                                        }
-                                    }.episodeDragSource(row.id).tag(row.id)
-                                }
-                            } header: { MacReadingSortControl(sort: Binding(get: { window.sortOrder.compactMap(WindowSort.init) }, set: { window.sortOrder = $0.map(\.comparator) })) }
+                            ForEach(rows) { row in
+                                EpisodeSelectionCell(window: window, id: row.id) { selected in
+                                    MacReadingRow(isSelected: selected) {
+                                        episodeTitle(row, library: library, isSelected: selected)
+                                    } metadata: {
+                                        "Published \(row.episode == nil ? "—" : row.publishedDate.formatted(date: .abbreviated, time: .omitted)) · Length \(row.durationText) · \(row.stateText)"
+                                    }
+                                }.episodeDragSource(row.id).tag(row.id)
+                            }
                         }
                         .modifier(contextMenu)
                         .playbackBarScrollClearance()
                     } else {
                         EpisodeTableViewport { layout in
-                            Table(of: EpisodeRow.self, selection: selection, sortOrder: window.listBinding(\.sortOrder)) {
-                                TableColumn("Episode", value: \.title) { row in
+                            Table(of: EpisodeRow.self, selection: selection) {
+                                TableColumn("Episode") { (row: EpisodeRow) in
                                     EpisodeSelectionCell(window: window, id: row.id) { selected in
                                         episodeTitle(row, library: library, isSelected: selected,
                                                      state: layout.playbackMark(for: row.playbackMark))
                                     }.episodeDragSource(row.id)
                                 }.width(layout.libraryTitle)
                                 if layout.showsDateOrPosition {
-                                    TableColumn("Published", value: \.published) { row in
+                                    TableColumn("Published") { row in
                                         Group {
                                             if row.episode != nil { Text(row.publishedDate, format: .dateTime.day().month(.abbreviated).year()) }
                                             else { Text("—") }
@@ -809,12 +807,12 @@ public struct PodListWindow: SwiftUI.View {
                                     }.width(layout.libraryPublished)
                                 }
                                 if layout.showsLength {
-                                    TableColumn("Length", value: \.length) { row in
+                                    TableColumn("Length") { row in
                                         Text(row.durationText).monospacedDigit().episodeDragSource(row.id)
                                     }.width(layout.libraryLength)
                                 }
                                 if layout.showsState {
-                                    TableColumn("State", value: \.stateText) { row in
+                                    TableColumn("State") { row in
                                         Text(row.stateText).lineLimit(1).episodeDragSource(row.id)
                                     }.width(layout.libraryState)
                                 }
@@ -832,18 +830,17 @@ public struct PodListWindow: SwiftUI.View {
                 .dragContainer(for: EpisodeTransfer.self, itemID: \.dragID) { (ids: [String]) in
                     list.selectedRows(Set(ids)).map { EpisodeTransfer.local($0.id, library: library) }
                 }
-                .typeSelectingRows(list.keyboardRows, physicalIDs: textScale > 1 ? list.physicalIDsWithHeader : list.physicalIDs,
+                .typeSelectingRows(list.keyboardRows, physicalIDs: list.physicalIDs,
                     selection: selection, anchor: window.listBinding(\.scrollAnchor),
                     reselect: { selection.wrappedValue = [$0] }, activate: activate)
                 .alternatingRowBackgrounds(.disabled)
                 .modifier(EpisodeTableSelectionActions(window: window, list: list, library: library))
-                .accessibilityLabel(textScale > 1 ? "Episodes, use Sort By and Descending to change order" : "Episodes, sortable columns")
+                .accessibilityLabel(textScale > 1 ? "Episodes" : "Episodes, resizable columns")
                 #if DEBUG || PODLIST_UI_TOUR
                 .tourResponse(tourListResult(library, count: rows.count))
                 #endif
             }
         }
-        .focusedSceneValue(\.podListSort, Binding(get: { window.sortOrder.compactMap(WindowSort.init) }, set: { window.sortOrder = $0.map(\.comparator) }))
     }
 
     #if DEBUG || PODLIST_UI_TOUR

@@ -109,7 +109,7 @@ private struct TextSizePodcastPublisher: PublisherReader {
             Group {
                 if let library = app.library {
                     PodcastPageScreen(feedURL: podcast.feedUrl, app: app, editor: editor, library: library,
-                                      selection: $window.selection, search: $window.search, savedSort: $window.podcastSort,
+                                      selection: $window.selection, search: $window.search,
                                       scrollAnchor: .constant(nil), displayed: { _ in }, settings: settings)
                         .environment(\.libraryPlaybackBarInset, 108)
                 }
@@ -193,8 +193,8 @@ private struct TextSizePodcastPublisher: PublisherReader {
     preference.bigger()
     let readingSize = try await layoutRows()
     #expect(readingSize !== actualSize)
-    #expect(readingSize.numberOfRows == 3) // Sort header plus two Episodes.
-    #expect(readingSize.selectedRow == 1)
+    #expect(readingSize.numberOfRows == 2)
+    #expect(readingSize.selectedRow == 0)
     let listInteractions = try #require(firstView(MacRowScroll.Probe.self, in: root))
     #expect(listInteractions !== tableInteractions)
 
@@ -203,7 +203,7 @@ private struct TextSizePodcastPublisher: PublisherReader {
         preference.bigger()
         let native = try await layoutRows()
         #expect(native === readingSize)
-        #expect(native.selectedRow == 2)
+        #expect(native.selectedRow == 1)
         #expect(firstView(MacRowScroll.Probe.self, in: root) === listInteractions)
     }
 
