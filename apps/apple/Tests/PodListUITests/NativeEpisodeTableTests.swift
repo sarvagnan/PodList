@@ -78,6 +78,54 @@ func nativeEpisodeTableUsesTheResponsiveColumnThresholds(width: Double, expected
 }
 
 @MainActor
+@Test func nativeEpisodeTableRelayoutsVisibleCellsWhenColumnsResize() async throws {
+    let library = try await fixtureModel()
+    let rows = EpisodeListProjection([library.row("a"), library.row("b")])
+    let host = NSHostingView(rootView: EpisodeTableViewport { layout in nativeTableFixture(rows, width: layout.width) })
+    let window = NSWindow(contentRect: CGRect(x: 0, y: 0, width: 955, height: 350),
+                          styleMask: .titled, backing: .buffered, defer: false)
+    window.isReleasedWhenClosed = false
+    window.contentView = host
+    defer { window.close() }
+    func findTable(in view: NSView) -> NativeEpisodeNSTableView? {
+        (view as? NativeEpisodeNSTableView) ?? view.subviews.lazy.compactMap { findTable(in: $0) }.first
+    }
+    func layout() async {
+        for _ in 0..<3 {
+            host.layoutSubtreeIfNeeded()
+            await withCheckedContinuation { continuation in DispatchQueue.main.async { continuation.resume() } }
+        }
+    }
+    await layout()
+    let table = try #require(findTable(in: host))
+    func frames() throws -> [(column: CGRect, cell: CGRect)] {
+        try table.tableColumns.indices.filter { !table.tableColumns[$0].isHidden }.map { index in
+            let cell = try #require(table.view(atColumn: index, row: 0, makeIfNecessary: false))
+            let column = table.rect(ofColumn: index)
+            let frame = table.convert(cell.bounds, from: cell)
+            #expect(abs(frame.width - table.tableColumns[index].width) <= 1)
+            #expect(frame.minX >= column.minX && frame.maxX <= column.maxX)
+            return (column, frame)
+        }
+    }
+    let initial = try frames()
+    #expect(initial.count == 4)
+    for width: CGFloat in [687, 600, 955] {
+        window.setContentSize(NSSize(width: width, height: 350))
+        await layout()
+        #expect(findTable(in: host) === table)
+        let current = try frames()
+        #expect(current.count == (width == 600 ? 3 : 4))
+        for (old, new) in zip(initial, current) {
+            // The leading inset is constant. The trailing inset differs by
+            // three points when hiding State makes Length the last column.
+            #expect(abs((new.cell.minX - old.cell.minX) - (new.column.minX - old.column.minX)) <= 1)
+            #expect(abs((new.cell.maxX - old.cell.maxX) - (new.column.maxX - old.column.maxX)) <= 4)
+        }
+    }
+}
+
+@MainActor
 @Test func nativeEpisodeTableRestoresAnchorBelowTheStickyHeaderAfterReload() async throws {
     let library = try await fixtureModel()
     let rows = (0..<30).map { library.row(String($0)) }

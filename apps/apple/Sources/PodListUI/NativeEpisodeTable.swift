@@ -194,9 +194,13 @@ struct NativeEpisodeTable: NSViewRepresentable {
             for (kind, column) in zip(NativeEpisodeColumn.allCases, table.tableColumns) {
                 column.isHidden = !visible.contains(kind)
                 let limits = kind.limits(in: layout, podcast: podcast)
+                // Relax old bounds before resizing. Tightening either bound
+                // first can silently clamp the width and skip AppKit's resize.
+                if limits.minimum < column.minWidth { column.minWidth = limits.minimum }
+                if limits.maximum > column.maxWidth { column.maxWidth = limits.maximum }
+                column.width = min(max(userWidths[kind] ?? limits.ideal, limits.minimum), limits.maximum)
                 column.minWidth = limits.minimum
                 column.maxWidth = limits.maximum
-                column.width = min(max(userWidths[kind] ?? limits.ideal, limits.minimum), limits.maximum)
             }
             fitPodcastColumns(in: table)
             // Existing title cells need the compact playback mark immediately
