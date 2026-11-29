@@ -173,7 +173,8 @@ final class NativeEpisodeTitleCell: NativeEpisodeCell {
         row.translatesAutoresizingMaskIntoConstraints = false
         NSLayoutConstraint.activate([
             row.leadingAnchor.constraint(equalTo: leadingAnchor),
-            row.trailingAnchor.constraint(equalTo: trailingAnchor),
+            // Keep the row buttons clear of the column edge and the next column.
+            row.trailingAnchor.constraint(equalTo: trailingAnchor, constant: -4),
             row.centerYAnchor.constraint(equalTo: centerYAnchor)
         ])
     }
