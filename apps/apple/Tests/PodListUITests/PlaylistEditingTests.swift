@@ -441,3 +441,48 @@ import PodListDomain
     #expect(window.selection == ["a"] && window.scrollAnchor?.id == "a")
     #expect(!window.canShowRestoredEntries(in: library))
 }
+
+#if DEBUG || PODLIST_UI_TOUR
+@MainActor @Test func tourEntryUndoWaitsForSearchInputEvenWhenUIAutomationIsSlow() async throws {
+    var refresh: (@MainActor () async -> Void)?
+    let (db, editing) = try await editingFixture(changed: { await refresh?() })
+    await editing.remove(["a"], playlistID: "default")
+    let window = WindowModel()
+    window.navigate(to: .playlist("default"))
+    window.selection = ["b"]
+    let origin = window.restorationOrigin
+    let input = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+    defer { try? FileManager.default.removeItem(at: input) }
+    #expect(editing.prepareTourEntryUndo(waitingFor: input))
+    var library = LibraryModel(snapshot: try await db.readLibrary(), deviceID: "test")
+    refresh = {
+        if let snapshot = try? await db.readLibrary() { library = LibraryModel(snapshot: snapshot, deviceID: "test") }
+    }
+    var restored: [RestoredEntries] = []
+    let undo = Task {
+        await editing.reverse {
+            restored = $0
+            #expect(!window.revealRestoredEntries($0, in: library, from: origin))
+        }
+    }
+    defer { editing.endSession() }
+    await Task.yield()
+    // Simulate Search input arriving after the former eight-second delay.
+    try await Task.sleep(for: .seconds(9))
+    #expect(editing.busy && restored.isEmpty)
+
+    window.search = "Beta"
+    #expect(editing.busy && restored.isEmpty)
+    let safetyNet = Task {
+        try await Task.sleep(for: .seconds(3))
+        editing.endSession()
+    }
+    defer { safetyNet.cancel() }
+    try Data().write(to: input, options: .atomic)
+    await undo.value
+    #expect(restored == [RestoredEntries(playlistID: "default", episodeIDs: ["a"])])
+    #expect(editing.status == "Undone: Remove from Playlist")
+    #expect(window.canShowRestoredEntries(in: library))
+    #expect(window.search == "Beta" && window.selection == ["b"])
+}
+#endif

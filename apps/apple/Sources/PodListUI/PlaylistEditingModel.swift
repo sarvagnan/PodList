@@ -168,15 +168,24 @@ public final class PlaylistEditingModel {
         await beginReverse(redo: redo, restored: restored)?.value
     }
     #if PODLIST_UI_TOUR
-    private static var delaysNextEntryUndo =
-        Bundle.main.bundleIdentifier?.hasPrefix("app.podlist.uitour.") == true &&
-        ProcessInfo.processInfo.environment["PODLIST_UI_DELAY_ENTRY_UNDO"] == "1"
-    @ObservationIgnored private var tourUndoSearchUnchanged: (@MainActor () -> Bool)?
+    private static var nextTourUndoInput: URL? = {
+        guard Bundle.main.bundleIdentifier?.hasPrefix("app.podlist.uitour.") == true,
+              let token = ProcessInfo.processInfo.environment["PODLIST_UI_DELAY_ENTRY_UNDO"].flatMap(UUID.init(uuidString:)) else { return nil }
+        return URL(fileURLWithPath: "/private/tmp/podlist-uitour-entry-undo-\(token.uuidString)")
+    }()
 
-    func prepareTourEntryUndo(whileSearchUnchanged: @escaping @MainActor () -> Bool) {
-        if Self.delaysNextEntryUndo && history.undo?.name == "Remove from Playlist" {
-            tourUndoSearchUnchanged = whileSearchUnchanged
-        }
+    func prepareTourEntryUndoIfRequested() {
+        if let input = Self.nextTourUndoInput, prepareTourEntryUndo(waitingFor: input) { Self.nextTourUndoInput = nil }
+    }
+    #endif
+
+    #if DEBUG || PODLIST_UI_TOUR
+    @ObservationIgnored private var tourUndoInput: (stepID: UUID, ready: URL)?
+
+    @discardableResult func prepareTourEntryUndo(waitingFor ready: URL) -> Bool {
+        guard !busy, !ended, let step = history.undo, step.name == "Remove from Playlist" else { return false }
+        tourUndoInput = (step.id, ready)
+        return true
     }
     #endif
 
@@ -198,25 +207,19 @@ public final class PlaylistEditingModel {
         return Task { @MainActor in
             defer { self.busy = false }
             do {
-                #if PODLIST_UI_TOUR
-                if !redo, restored != nil, step.name == "Remove from Playlist", Self.delaysNextEntryUndo {
-                    Self.delaysNextEntryUndo = false
-                    let searchUnchanged = self.tourUndoSearchUnchanged
-                    self.tourUndoSearchUnchanged = nil
-                    let inputDeadline = ContinuousClock.now + .seconds(6)
-                    try await Task.sleep(for: .seconds(8))
-                    // XCTest may wait for the guest to idle between the Search
-                    // click and typing. Give that input a bounded grace period.
-                    while !self.ended, ContinuousClock.now < inputDeadline, searchUnchanged?() == true {
+                #if DEBUG || PODLIST_UI_TOUR
+                if !redo, restored != nil, let input = self.tourUndoInput, input.stepID == step.id {
+                    self.tourUndoInput = nil
+                    // The marker lives in the guest's local tmp directory. It
+                    // survives either order of arrival and is written only once
+                    // XCTest returns from typing, before it looks for feedback.
+                    while !self.ended, !FileManager.default.fileExists(atPath: input.ready.path) {
                         try await Task.sleep(for: .milliseconds(50))
                     }
-                    if searchUnchanged?() == true {
-                        TourEditHistoryTrace.record("\(trace) tour Search input deadline expired")
-                    }
-                    guard !self.ended else {
-                        TourEditHistoryTrace.record("\(trace) result=ended during delay")
-                        return
-                    }
+                    guard !self.ended else { return }
+                    #if PODLIST_UI_TOUR
+                    TourEditHistoryTrace.record("\(trace) tour Search input arrived")
+                    #endif
                 }
                 #endif
                 // Compare the committed states, including external Undo steps and

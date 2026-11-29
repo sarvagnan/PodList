@@ -9,6 +9,7 @@ import XCUIAutomation
 final class PodListUITour: XCTestCase {
     private var app: XCUIApplication!
     private var appearance = ""
+    private var entryUndoInput: URL?
     private var library: XCUIElement {
         // The scene identifier stays the same when the sidebar is hidden.
         app.windows.matching(NSPredicate(format: "identifier BEGINSWITH %@", "library-AppWindow-")).firstMatch
@@ -96,7 +97,13 @@ final class PodListUITour: XCTestCase {
         app.launchEnvironment["PODLIST_UI_DATA_DIRECTORY"] = data.path
         app.launchEnvironment["PODLIST_UI_WATCHDOG"] = "1"
         if let timings { app.launchEnvironment["PODLIST_UI_TIMINGS_FILE"] = timings.path }
-        if delayEntryUndo { app.launchEnvironment["PODLIST_UI_DELAY_ENTRY_UNDO"] = "1" }
+        if delayEntryUndo {
+            let token = UUID().uuidString
+            entryUndoInput = URL(fileURLWithPath: "/private/tmp/podlist-uitour-entry-undo-\(token)")
+            app.launchEnvironment["PODLIST_UI_DELAY_ENTRY_UNDO"] = token
+        } else {
+            entryUndoInput = nil
+        }
         if delayOperations { app.launchEnvironment["PODLIST_UI_DELAY_OPERATIONS"] = "1" }
         app.launchArguments = ["-PodList.serverOrigin", origin, "-PodList.appearance", style,
                                "-PodList.mcpEnabled", "NO",
@@ -1019,6 +1026,10 @@ final class PodListUITour: XCTestCase {
         try click(undo)
         searchPoint.click()
         app.typeText("Inflation")
+        let input = try XCTUnwrap(entryUndoInput)
+        defer { try? FileManager.default.removeItem(at: input) }
+        // Undo can now finish and publish its transient completion notice.
+        try Data().write(to: input, options: .atomic)
 
         // An unchanged query at completion reveals the Entry immediately, so the
         // recovery action also proves that the edit arrived during the delay.
