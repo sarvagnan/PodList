@@ -37,15 +37,17 @@ struct PodcastPageEpisode: Identifiable {
 
 final class PodcastPageRows {
     let episodes: [PodcastPageEpisode]
+    let podcastTitle: String
     let ids: [String]
     let idSet: Set<String>
     let previews: [String: PodcastEpisodePreview]
     let keyboardRows: [TypeSelectionRow]
     let physicalIDs: [String?]
-    private let indices: [String: Int]
+    let indices: [String: Int]
 
     init(_ episodes: [PodcastPageEpisode], title: String, artworkURL: URL?) {
         self.episodes = episodes
+        podcastTitle = title
         ids = episodes.map(\.id)
         idSet = Set(ids)
         keyboardRows = episodes.map { TypeSelectionRow(id: $0.id, title: $0.title) }

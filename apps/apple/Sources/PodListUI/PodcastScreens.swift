@@ -218,68 +218,41 @@ struct PodcastPageScreen: SwiftUI.View {
                             }
                         }
                         .playbackBarScrollClearance()
+                        .dragContainer(for: EpisodeTransfer.self, itemID: \.dragID) { (ids: [String]) in
+                            list.selectedEpisodes(Set(ids)).map(dragPayload)
+                        }
+                        .dragContainerSelection(selected.map(\.id))
+                        .typeSelectingRows(list.keyboardRows, physicalIDs: list.physicalIDs,
+                            selection: userSelection, anchor: $scrollAnchor,
+                            reselect: { userSelection.wrappedValue = [$0] }, activate: activate)
+                        .alternatingRowBackgrounds(.disabled)
+                        .contextMenu(forSelectionType: String.self) { ids in
+                            if let menu = episodeContextMenu(episodes: list.selectedEpisodes(ids)) {
+                                EpisodeMenuItems(items: menu.items).disabled(!menu.enabled)
+                            }
+                        } primaryAction: { activate($0) }
+                        .onCopyCommand(perform: userSelection.wrappedValue.isDisjoint(with: visibleIDs) ? nil : {
+                            list.selectedEpisodes(userSelection.wrappedValue).map {
+                                SelectionCopyContent(title: $0.title, url: copyURL(for: $0)).itemProvider()
+                            }
+                        })
+                        .simultaneousGesture(DragGesture().onChanged { _ in control.reset() })
+                        .accessibilityLabel("Podcast Episodes")
                     } else {
                         EpisodeTableViewport { layout in
-                            Table(of: PodcastPageEpisode.self, selection: userSelection) {
-                                TableColumn("Episode") { (episode: PodcastPageEpisode) in
-                                    podcastEpisodeTitle(episode, podcast: page.title, state: layout.playbackMark(for: episode.playbackMark))
-                                        .episodeDragSource(episode.id)
-                                }.width(layout.podcastTitle)
-                                if layout.showsDateOrPosition {
-                                    TableColumn("Published") { episode in
-                                        Text(Date(timeIntervalSince1970: Double(episode.published) / 1000), format: .dateTime.day().month(.abbreviated).year())
-                                            .episodeDragSource(episode.id)
-                                    }.width(EpisodeTableLayout.published)
-                                }
-                                if layout.showsLength {
-                                    TableColumn("Length") { episode in
-                                        Text(episode.duration.map(Presentation.time) ?? "—").monospacedDigit().episodeDragSource(episode.id)
-                                    }.width(EpisodeTableLayout.length)
-                                }
-                                if layout.showsState {
-                                    TableColumn("State") { episode in
-                                        Text(episode.stateText).fixedSize(horizontal: false, vertical: true).episodeDragSource(episode.id)
-                                    }.width(EpisodeTableLayout.podcastState)
-                                }
-                            } rows: {
-                                ForEach(episodes) { TableRow($0) }
-                            }
-                            .tableStyle(.inset)
-                            // A legacy vertical scrollbar changes the viewport's width.
-                            // Keep the native columns steady as the description opens.
-                            .scrollIndicators(.never, axes: .vertical)
-                            .playbackBarScrollClearance()
+                            NativeEpisodeTable(rows: list, layout: layout, podcast: true,
+                                selection: userSelection, anchor: $scrollAnchor,
+                                activate: activate,
+                                contextMenu: { episodeContextMenu(episodes: list.selectedEpisodes($0)) },
+                                copy: { ids in
+                                    list.selectedEpisodes(ids).map { SelectionCopyContent(title: $0.title, url: copyURL(for: $0)) }
+                                },
+                                drag: { dragPayload(episodes[$0]) },
+                                rowAction: { index, action in bring(episodes[index], play: action == .play) },
+                                disabledRowIDs: bringing, interacted: { control.reset() })
                         }
-                        .font(.body)
-                        .environment(\.macTextScale, 1)
                     }
                 }
-                .dragContainer(for: EpisodeTransfer.self, itemID: \.dragID) { (ids: [String]) in
-                    list.selectedEpisodes(Set(ids)).map(dragPayload)
-                }
-                .dragContainerSelection(selected.map(\.id))
-                .typeSelectingRows(list.keyboardRows,
-                    physicalIDs: list.physicalIDs,
-                    selection: userSelection, anchor: $scrollAnchor,
-                    reselect: { userSelection.wrappedValue = [$0] }, activate: activate)
-                .alternatingRowBackgrounds(.disabled)
-                .contextMenu(forSelectionType: String.self) { ids in
-                    let chosen = list.selectedEpisodes(ids)
-                    if let editing = app.editing, !chosen.isEmpty, chosen.allSatisfy({ $0.localID != nil }) {
-                        EpisodeActionItems(ids: chosen.compactMap(\.localID), library: library, editing: editing, presentation: addPresentation, app: app)
-                            .disabled(editing.busy)
-                    } else if let first = chosen.first {
-                        Button("Play Now") { bring(first, play: true) }
-                        Button("Add to a Playlist…") { bring(first, play: false) }
-                    }
-                } primaryAction: { activate($0) }
-                .onCopyCommand(perform: userSelection.wrappedValue.isDisjoint(with: visibleIDs) ? nil : {
-                    list.selectedEpisodes(userSelection.wrappedValue).map {
-                        SelectionCopyContent(title: $0.title, url: copyURL(for: $0)).itemProvider()
-                    }
-                })
-                .simultaneousGesture(DragGesture().onChanged { _ in control.reset() })
-                .accessibilityLabel(readingLayout ? "Podcast Episodes" : "Podcast Episodes, resizable columns")
                 // Give each native layout its own row interactions when the Table and List swap.
                 .id(readingLayout)
             }
@@ -432,6 +405,19 @@ struct PodcastPageScreen: SwiftUI.View {
         catch { self.error = LibraryMessages.failure(error) }
         loading = false
     }
+    private func episodeContextMenu(episodes: [PodcastPageEpisode]) -> EpisodeTableContextMenu.Presentation? {
+        guard let first = episodes.first else { return nil }
+        if let editing = app.editing, episodes.allSatisfy({ $0.localID != nil }) {
+            let items = EpisodeMenuActions(ids: episodes.compactMap(\.localID), library: library, editing: editing,
+                                           presentation: addPresentation, app: app, origin: origin).items
+            return .init(items: items, enabled: !editing.busy)
+        }
+        return .init(items: [
+            .button("Play Now") { bring(first, play: true) },
+            .button("Add to a Playlist…") { bring(first, play: false) }
+        ])
+    }
+
     private func bring(_ episode: PodcastPageEpisode, play: Bool) {
         control.reset(); bringing.insert(episode.guid)
         EditOrigin.start(origin) {

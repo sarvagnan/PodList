@@ -132,13 +132,12 @@ struct EpisodeActionItems: SwiftUI.View {
         items.append(.button("Copy PodList Link", enabled: enabled && ids.count == 1) {
             if let id = ids.first { ShareLinks.copy(PodListLink.episode(id).url) }
         })
-        let starred = allStarred, played = allPlayed
-        let labels = EpisodeActionLabels(allStarred: starred, allPlayed: played)
+        let labels = EpisodeActionLabels(allStarred: allStarred, allPlayed: allPlayed)
         items.append(.button(labels.star, enabled: enabled, shortcut: shortcut(.star)) {
-            EditOrigin.start(origin) { await editing?.setStar(ids, starred: !starred) }
+            EditOrigin.start(origin) { await editing?.setStar(ids, starred: !allStarred) }
         })
         items.append(.button(labels.played, enabled: enabled, shortcut: shortcut(.played)) {
-            EditOrigin.start(origin) { await editing?.markPlayed(ids, played: !played) }
+            EditOrigin.start(origin) { await editing?.markPlayed(ids, played: !allPlayed) }
         })
         return items
     }
