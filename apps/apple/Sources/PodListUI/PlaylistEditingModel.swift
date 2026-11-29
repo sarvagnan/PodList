@@ -94,7 +94,13 @@ public final class PlaylistEditingModel {
         self.externalChanged = externalChanged ?? changed
         self.checkPurgeSupport = checkPurgeSupport
     }
-    public func endSession() { ended = true; history.clear(); retryAction = nil; retryKind = nil }
+    public func endSession() {
+        ended = true; history.clear(); retryAction = nil; retryKind = nil
+        #if DEBUG || PODLIST_UI_TOUR
+        tourUndoInput = nil
+        tourUndoWait?.cancel()
+        #endif
+    }
     /// Share the same serialization and history for metadata requests and State edits.
     /// Return nil when a batch has no successful changes to undo.
     public func performExternal(recordHistory: Bool = true, changesCatalogue: Bool = true,
@@ -181,6 +187,7 @@ public final class PlaylistEditingModel {
 
     #if DEBUG || PODLIST_UI_TOUR
     @ObservationIgnored private var tourUndoInput: (stepID: UUID, ready: URL)?
+    @ObservationIgnored private var tourUndoWait: Task<Void, any Error>?
 
     @discardableResult func prepareTourEntryUndo(waitingFor ready: URL) -> Bool {
         guard !busy, !ended, let step = history.undo, step.name == "Remove from Playlist" else { return false }
@@ -213,9 +220,17 @@ public final class PlaylistEditingModel {
                     // The marker lives in the guest's local tmp directory. It
                     // survives either order of arrival and is written only once
                     // XCTest returns from typing, before it looks for feedback.
-                    while !self.ended, !FileManager.default.fileExists(atPath: input.ready.path) {
-                        try await Task.sleep(for: .milliseconds(50))
+                    // Keep the wait off the main actor while XCTest waits for
+                    // the app to idle and send the next UI event.
+                    let wait = Task.detached(priority: .utility) {
+                        while !FileManager.default.fileExists(atPath: input.ready.path) {
+                            try await Task.sleep(for: .milliseconds(50))
+                        }
                     }
+                    self.tourUndoWait = wait
+                    defer { self.tourUndoWait = nil }
+                    do { try await wait.value }
+                    catch is CancellationError { return }
                     guard !self.ended else { return }
                     #if PODLIST_UI_TOUR
                     TourEditHistoryTrace.record("\(trace) tour Search input arrived")
