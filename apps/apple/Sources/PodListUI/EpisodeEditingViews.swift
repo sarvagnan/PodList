@@ -46,83 +46,105 @@ struct EpisodeActionItems: SwiftUI.View {
     var keyboardShortcuts = false
     var overrides: EpisodeMenuOverrides? = nil
     var commandOrigin: EditOrigin? = nil
-    private var origin: EditOrigin? { commandOrigin ?? libraryOrigin }
     var body: some SwiftUI.View {
-        if keyboardShortcuts || !ids.isEmpty || overrides != nil {
-            Button("Play Now") {
-                if let overrides { overrides.play() } else { EditOrigin.start(origin) { await editing?.add(ids, placement: .now) } }
+        EpisodeMenuItems(items: EpisodeMenuActions(ids: ids, library: library, editing: editing, presentation: presentation,
+            app: app, keyboardShortcuts: keyboardShortcuts, overrides: overrides, origin: commandOrigin ?? libraryOrigin).items)
+    }
+}
+
+@MainActor struct EpisodeMenuActions {
+    let ids: [String]
+    let library: LibraryModel?
+    let editing: PlaylistEditingModel?
+    let presentation: PlaylistPresentation?
+    let app: ApplicationModel
+    var keyboardShortcuts = false
+    var overrides: EpisodeMenuOverrides? = nil
+    let origin: EditOrigin?
+
+    var items: [EpisodeMenuItem] {
+        guard keyboardShortcuts || !ids.isEmpty || overrides != nil else { return [] }
+        let localEnabled = !ids.isEmpty && overrides == nil
+        let activeName = library.flatMap { $0.playlist($0.state.activePlaylistId)?.name } ?? "Active Playlist"
+        var items: [EpisodeMenuItem] = [
+            .button("Play Now", shortcut: shortcut(.playNow)) {
+                if let overrides { overrides.play() } else { place(.now) }
             }
-            .keyboardShortcut(shortcut(.playNow))
-            if keyboardShortcuts || overrides == nil {
-                let activeName = library.flatMap { $0.playlist($0.state.activePlaylistId)?.name } ?? "Active Playlist"
-                Group {
-                    Button("Play Next in \(activeName)") { EditOrigin.start(origin) { await editing?.add(ids, placement: .next) } }
-                        .keyboardShortcut(shortcut(.playNext))
-                    Button("Play Last in \(activeName)") { EditOrigin.start(origin) { await editing?.add(ids, placement: .last) } }
-                        .keyboardShortcut(shortcut(.playLast))
-                    // Keep per-Playlist placement menus in the menu bar. Contexts
-                    // retain the common active-Playlist actions and the chooser.
-                    if keyboardShortcuts {
-                        ForEach([Placement.now, .next, .last], id: \.rawValue) { placement in
-                            Menu(placement == .now ? "Play Now In" : placement == .next ? "Play Next In" : "Play Last In") {
-                                ForEach(library?.state.playlists ?? [], id: \.id) { playlist in
-                                    Button(playlist.name) { EditOrigin.start(origin) { await editing?.add(ids, to: playlist.id, placement: placement) } }
-                                }
-                                Divider()
-                                Button("New Playlist…") { presentation?.present(.add(ids, true), from: origin) }
-                            }
-                        }
+        ]
+        if keyboardShortcuts || overrides == nil {
+            items += [
+                .button("Play Next in \(activeName)", enabled: localEnabled, shortcut: shortcut(.playNext)) { place(.next) },
+                .button("Play Last in \(activeName)", enabled: localEnabled, shortcut: shortcut(.playLast)) { place(.last) }
+            ]
+            if keyboardShortcuts {
+                for (placement, title) in [(Placement.now, "Play Now In"), (.next, "Play Next In"), (.last, "Play Last In")] {
+                    let playlists: [EpisodeMenuItem] = (library?.state.playlists ?? []).map { playlist in
+                        .button(playlist.name) { place(placement, playlistID: playlist.id) }
                     }
-                }.disabled(ids.isEmpty || overrides != nil)
-            }
-            Button("Add to a Playlist…") {
-                if let overrides { overrides.add() } else { presentation?.present(.add(ids, false), from: origin) }
-            }
-                .keyboardShortcut(shortcut(.addToPlaylist))
-            if keyboardShortcuts || overrides == nil {
-                let memberships = memberships
-                let chapters = chapters
-                let shareURL = shareURL
-                let labels = actionLabels
-                Group {
-                    if keyboardShortcuts || !memberships.isEmpty {
-                        Menu("Resume in Playlist") {
-                            ForEach(memberships, id: \.id) { membership in
-                                Button(membership.name) {
-                                    guard let id = ids.first else { return }
-                                    EditOrigin.start(origin) { await EpisodePlaybackAction.resume(episodeID: id, playlistID: membership.id, app: app) }
-                                }
-                            }
-                        }.disabled(memberships.isEmpty)
-                    }
-                    if keyboardShortcuts || !chapters.isEmpty {
-                        Menu("Play Chapter") {
-                            ForEach(chapters) { row in
-                                let chapter = row.chapter
-                                let index = row.index
-                                Button(chapter.title.isEmpty ? "Chapter \(index + 1)" : chapter.title) {
-                                    guard let id = ids.first else { return }
-                                    EditOrigin.start(origin) { await EpisodePlaybackAction.chapter(chapter.start, episodeID: id, app: app) }
-                                }
-                            }
-                        }.disabled(chapters.isEmpty)
-                    }
-                    Divider()
-                    EpisodeDownloadItems(ids: ids, app: app, keyboardShortcuts: keyboardShortcuts)
-                    if keyboardShortcuts || shareURL != nil {
-                        ShareLink(items: shareURL.map { [$0] } ?? []) { Text("Share Episode…") }.disabled(shareURL == nil)
-                        Button("Copy Link") { if let shareURL { ShareLinks.copy(shareURL) } }.disabled(shareURL == nil)
-                    }
-                    Button("Copy PodList Link") {
-                        if let id = ids.first { ShareLinks.copy(PodListLink.episode(id).url) }
-                    }.disabled(ids.count != 1)
-                    Button(labels.star) { EditOrigin.start(origin) { await editing?.setStar(ids, starred: !allStarred) } }
-                        .keyboardShortcut(shortcut(.star))
-                    Button(labels.played) { EditOrigin.start(origin) { await editing?.markPlayed(ids, played: !allPlayed) } }
-                        .keyboardShortcut(shortcut(.played))
-                }.disabled(ids.isEmpty || overrides != nil)
+                    items.append(.submenu(title, enabled: localEnabled, items: playlists + [
+                        .divider,
+                        .button("New Playlist…") { presentation?.present(.add(ids, true), from: origin) }
+                    ]))
+                }
             }
         }
+        items.append(.button("Add to a Playlist…", shortcut: shortcut(.addToPlaylist)) {
+            if let overrides { overrides.add() } else { presentation?.present(.add(ids, false), from: origin) }
+        })
+        if keyboardShortcuts || overrides == nil { items += localItems(enabled: localEnabled) }
+        return items
+    }
+
+    private func localItems(enabled: Bool) -> [EpisodeMenuItem] {
+        var items: [EpisodeMenuItem] = []
+        let memberships = memberships
+        if keyboardShortcuts || !memberships.isEmpty {
+            items.append(.submenu("Resume in Playlist", enabled: enabled && !memberships.isEmpty, items: memberships.map { membership in
+                .button(membership.name) {
+                    guard let id = ids.first else { return }
+                    EditOrigin.start(origin) { await EpisodePlaybackAction.resume(episodeID: id, playlistID: membership.id, app: app) }
+                }
+            }))
+        }
+        let chapters = chapters
+        if keyboardShortcuts || !chapters.isEmpty {
+            items.append(.submenu("Play Chapter", enabled: enabled && !chapters.isEmpty, items: chapters.map { row in
+                let chapter = row.chapter
+                return .button(chapter.title.isEmpty ? "Chapter \(row.index + 1)" : chapter.title) {
+                    guard let id = ids.first else { return }
+                    EditOrigin.start(origin) { await EpisodePlaybackAction.chapter(chapter.start, episodeID: id, app: app) }
+                }
+            }))
+        }
+        items.append(.divider)
+        let available = EpisodeDownloadAction.available(in: ids, phase: { app.downloadStatuses[$0]?.phase })
+        items += (keyboardShortcuts ? EpisodeDownloadAction.allCases : available).map { action in
+            .button(action.title, enabled: enabled && available.contains(action),
+                    shortcut: action == .download ? shortcut(.download) : nil) { action.perform(ids, app: app) }
+        }
+        let shareURL = shareURL
+        if keyboardShortcuts || shareURL != nil {
+            items += [
+                .share(enabled ? shareURL : nil),
+                .button("Copy Link", enabled: enabled && shareURL != nil) { if let shareURL { ShareLinks.copy(shareURL) } }
+            ]
+        }
+        items.append(.button("Copy PodList Link", enabled: enabled && ids.count == 1) {
+            if let id = ids.first { ShareLinks.copy(PodListLink.episode(id).url) }
+        })
+        let starred = allStarred, played = allPlayed
+        let labels = EpisodeActionLabels(allStarred: starred, allPlayed: played)
+        items.append(.button(labels.star, enabled: enabled, shortcut: shortcut(.star)) {
+            EditOrigin.start(origin) { await editing?.setStar(ids, starred: !starred) }
+        })
+        items.append(.button(labels.played, enabled: enabled, shortcut: shortcut(.played)) {
+            EditOrigin.start(origin) { await editing?.markPlayed(ids, played: !played) }
+        })
+        return items
+    }
+
+    private func place(_ placement: Placement, playlistID: String? = nil) {
+        EditOrigin.start(origin) { await editing?.add(ids, to: playlistID, placement: placement) }
     }
     private var chapters: [ChapterRow] {
         guard ids.count == 1, let id = ids.first else { return [] }
@@ -134,9 +156,35 @@ struct EpisodeActionItems: SwiftUI.View {
     }
     private func shortcut(_ action: PodListShortcut) -> KeyboardShortcut? { keyboardShortcuts ? action.shortcut : nil }
     private var shareURL: URL? { ids.count == 1 ? ids.first.flatMap { library?.episodeShareURL($0) } : nil }
-    private var actionLabels: EpisodeActionLabels { .init(allStarred: allStarred, allPlayed: allPlayed) }
     private var allStarred: Bool { !ids.isEmpty && ids.allSatisfy { library?.state.episodeStates[$0]?.starred == true } }
     private var allPlayed: Bool { !ids.isEmpty && ids.allSatisfy { library?.state.episodeStates[$0]?.played != nil } }
+}
+
+/// Both the SwiftUI commands and the native Episode table render these actions.
+@MainActor enum EpisodeMenuItem {
+    case button(String, enabled: Bool = true, shortcut: KeyboardShortcut? = nil, action: () -> Void)
+    case submenu(String, enabled: Bool, items: [EpisodeMenuItem])
+    case share(URL?)
+    case divider
+}
+
+struct EpisodeMenuItems: SwiftUI.View {
+    let items: [EpisodeMenuItem]
+
+    var body: some SwiftUI.View {
+        ForEach(items.indices, id: \.self) { index in
+            switch items[index] {
+            case let .button(title, enabled, shortcut, action):
+                Button(title, action: action).keyboardShortcut(shortcut).disabled(!enabled)
+            case let .submenu(title, enabled, items):
+                Menu(title) { EpisodeMenuItems(items: items) }.disabled(!enabled)
+            case let .share(url):
+                ShareLink(items: url.map { [$0] } ?? []) { Text("Share Episode…") }.disabled(url == nil)
+            case .divider:
+                Divider()
+            }
+        }
+    }
 }
 
 /// The visible and spoken action vocabulary is shared by the toolbar and menus.

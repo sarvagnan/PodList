@@ -1,4 +1,5 @@
 #if os(macOS)
+import AppKit
 import SwiftUI
 import PodListDomain
 import UniformTypeIdentifiers
@@ -208,6 +209,12 @@ struct SelectionCopyContent {
             }
         }
         return provider
+    }
+    @MainActor func pasteboardItem() -> NSPasteboardItem {
+        let item = NSPasteboardItem()
+        item.setString(text, forType: .string)
+        if let url { item.setString(url.absoluteString, forType: .URL) }
+        return item
     }
     @MainActor static func episodeProviders(ids: [String], library: LibraryModel) -> [NSItemProvider] {
         ids.map { SelectionCopyContent(title: library.row($0).title, url: library.episodeShareURL($0)).itemProvider() }
