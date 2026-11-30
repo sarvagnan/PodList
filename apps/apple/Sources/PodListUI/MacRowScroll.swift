@@ -34,12 +34,16 @@ struct MacRowScroll: NSViewRepresentable {
         var reselect: ((String) -> Void)?
         var activate: ((Set<String>) -> Void)?
         var typing = RowTypeSelection()
+        weak var directTable: NSTableView?
+        var directIndex: ((String) -> Int?)?
+        var updatingRows = false
         private var inputMonitor: Any?
         private weak var table: NSTableView?
         private var observation: NSObjectProtocol?
         private var applied: RowAnchor?
         private var scheduled = false
         private var restoring = false
+        private var pendingReselect: UUID?
         override func hitTest(_ point: NSPoint) -> NSView? { nil }
         override func viewDidMoveToWindow() {
             super.viewDidMoveToWindow()
@@ -57,6 +61,7 @@ struct MacRowScroll: NSViewRepresentable {
             observation = nil; table = nil
             if let inputMonitor { NSEvent.removeMonitor(inputMonitor) }
             inputMonitor = nil
+            pendingReselect = nil
         }
         isolated deinit {
             if let observation { NotificationCenter.default.removeObserver(observation) }
@@ -68,15 +73,17 @@ struct MacRowScroll: NSViewRepresentable {
             return nil
         }
         func updateTable() {
-            guard window != nil else { return }
-            var parent = superview
-            var found: NSTableView?
-            while let view = parent {
-                found = findTable(view)
-                if found != nil { break }
-                parent = view.superview
+            var found = directTable
+            if found == nil {
+                guard window != nil else { return }
+                var parent = superview
+                while let view = parent {
+                    found = findTable(view)
+                    if found != nil { break }
+                    parent = view.superview
+                }
             }
-            guard let found, let scrollView = found.enclosingScrollView else { return }
+            guard let found, found.window != nil, let scrollView = found.enclosingScrollView else { return }
             let clip = scrollView.contentView
             if table !== found {
                 stopObserving(); table = found; applied = nil
@@ -93,12 +100,12 @@ struct MacRowScroll: NSViewRepresentable {
             }
             // The data source must have caught up before using its row ordinals.
             guard found.numberOfRows == ids.count else { return }
-            if let anchor, anchor != applied, let index = ids.firstIndex(of: anchor.id) {
+            if let anchor, anchor != applied, let index = rowIndex(anchor.id) {
                 restoring = true
                 // Rects are in document coordinates. Leave the row below the
                 // floating header and keep short lists at their native top.
                 let header = found.headerView?.frame.height ?? 0
-                let top = clip.documentRect.minY - scrollView.contentInsets.top
+                let top = clip.documentRect.minY - scrollView.contentInsets.top - (directTable == nil ? 0 : header)
                 let lastRow = found.rect(ofRow: found.numberOfRows - 1)
                 let fits = lastRow.maxY <= top + clip.bounds.height - scrollView.contentInsets.bottom
                 var bounds = clip.bounds
@@ -109,7 +116,7 @@ struct MacRowScroll: NSViewRepresentable {
             }
         }
         func handleMouseDown(_ event: NSEvent) {
-            guard let reselect, let table, let window,
+            guard let reselect, let table, let window = table.window,
                   event.windowNumber == window.windowNumber, event.clickCount == 1 else { return }
             let point = table.convert(event.locationInWindow, from: nil)
             guard event.modifierFlags.intersection([.command, .shift, .control]).isEmpty,
@@ -129,9 +136,15 @@ struct MacRowScroll: NSViewRepresentable {
             // A click on a row gives that list its keyboard commands, even if
             // the row was restored as selected before the list received focus.
             if window.firstResponder !== table { window.makeFirstResponder(table) }
-            guard wasSelected else { return }
+            // The AppKit Episode table collapses a multiple selection itself, on
+            // mouse-up and only if no drag began. Reselecting now would drop the
+            // other rows from a drag.
+            guard wasSelected, directTable == nil else { return }
+            let request = UUID()
+            pendingReselect = request
             DispatchQueue.main.async { [weak self] in
-                guard let self else { return }
+                guard let self, self.pendingReselect == request else { return }
+                self.pendingReselect = nil
                 // The native click may clear the selection or leave it intact.
                 // A new selection (for example from Command-A) takes precedence.
                 let current = self.selection.wrappedValue
@@ -141,7 +154,7 @@ struct MacRowScroll: NSViewRepresentable {
         func handleKey(_ event: NSEvent) -> NSEvent? {
             // Only the list's native responder can type-select. Field editors,
             // search, sheets and other windows retain all of their typing.
-            guard let table, let window, event.windowNumber == window.windowNumber,
+            guard let table, let window = table.window, event.windowNumber == window.windowNumber,
                   let responder = window.firstResponder as? NSView,
                   !(responder is NSTextView), !(responder is NSTextField),
                   responder === table || responder.isDescendant(of: table) else { return event }
@@ -164,8 +177,8 @@ struct MacRowScroll: NSViewRepresentable {
             guard let id = typing.select(text, in: titles,
                 selected: selection.count == 1 ? selection.first : nil, at: event.timestamp) else { return event }
             select(id)
-            if let index = ids.firstIndex(of: id) {
-                let value = RowAnchor(id: id, index: ids[..<index].compactMap { $0 }.count)
+            if let index = rowIndex(id) {
+                let value = RowAnchor(id: id, index: logicalIndex(index))
                 anchor = value; changed?(value)
                 // Reveal even when the matching ID is already the saved anchor.
                 table.scrollRowToVisible(index)
@@ -174,16 +187,30 @@ struct MacRowScroll: NSViewRepresentable {
         }
 
         private func capture() {
-            guard !restoring, let table, table.numberOfRows == ids.count else { return }
+            guard !restoring, !updatingRows, let table, table.numberOfRows == ids.count else { return }
             // Initial layout notifications must not replace an archive before it is applied.
-            guard anchor == nil || applied != nil else { return }
-            let range = table.rows(in: table.visibleRect)
+            guard anchor == nil || (directTable == nil ? applied != nil : anchor == applied) else { return }
+            var visible = table.visibleRect
+            if directTable != nil, let header = table.headerView?.frame.height {
+                visible.origin.y += header
+                visible.size.height = max(0, visible.height - header)
+            }
+            let range = table.rows(in: visible)
             guard range.location != NSNotFound else { return }
             let end = min(NSMaxRange(range), ids.count)
             guard let index = (range.location..<end).first(where: { ids[$0] != nil }), let id = ids[index] else { return }
-            let value = RowAnchor(id: id, index: ids[..<index].compactMap { $0 }.count)
+            let value = RowAnchor(id: id, index: logicalIndex(index))
             applied = value
             if anchor != value { anchor = value; changed?(value) }
+        }
+
+        private func rowIndex(_ id: String) -> Int? {
+            if let directIndex { return directIndex(id) }
+            return ids.firstIndex(of: id)
+        }
+
+        private func logicalIndex(_ index: Int) -> Int {
+            directIndex == nil ? ids[..<index].compactMap { $0 }.count : index
         }
     }
 }

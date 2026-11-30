@@ -452,10 +452,7 @@ public struct PodListWindow: SwiftUI.View {
     private func reverseEdit(using editor: LibraryEditingModel, redo: Bool) {
         let restored = restoredEntriesHandler(using: editor)
         #if PODLIST_UI_TOUR
-        if !redo {
-            let origin = window.restorationOrigin
-            editor.edits.prepareTourEntryUndo { [window] in window.restorationOrigin == origin }
-        }
+        if !redo { editor.edits.prepareTourEntryUndoIfRequested() }
         #endif
         Task { await editor.reverse(redo: redo, restored: restored) }
     }
@@ -752,7 +749,7 @@ public struct PodListWindow: SwiftUI.View {
         let activate: (Set<String>) -> Void = { selected in
             EpisodeRowActivation(orderedIDs: ids, selection: selected)?.start(using: app.editing, origin: editOrigin(in: library))
         }
-        let contextMenu = EpisodeTableContextMenu(ids: ids, library: library, app: app,
+        let contextMenu = EpisodeTableContextMenu(list: list, library: library, app: app,
                                                   presentation: playlistPresentation, activate: activate)
         return VStack(alignment: .leading, spacing: 0) {
             if case let .view(id) = window.destination, let view = library.savedView(id) {
@@ -789,53 +786,42 @@ public struct PodListWindow: SwiftUI.View {
                         }
                         .modifier(contextMenu)
                         .playbackBarScrollClearance()
+                        .dragContainer(for: EpisodeTransfer.self, itemID: \.dragID) { (ids: [String]) in
+                            list.selectedRows(Set(ids)).map { EpisodeTransfer.local($0.id, library: library) }
+                        }
+                        .typeSelectingRows(list.keyboardRows, physicalIDs: list.physicalIDs,
+                            selection: selection, anchor: window.listBinding(\.scrollAnchor),
+                            reselect: { selection.wrappedValue = [$0] }, activate: activate)
+                        .alternatingRowBackgrounds(.disabled)
+                        .modifier(EpisodeTableSelectionActions(window: window, list: list, library: library))
+                        .accessibilityLabel("Episodes")
                     } else {
                         EpisodeTableViewport { layout in
-                            Table(of: EpisodeRow.self, selection: selection) {
-                                TableColumn("Episode") { (row: EpisodeRow) in
-                                    EpisodeSelectionCell(window: window, id: row.id) { selected in
-                                        episodeTitle(row, library: library, isSelected: selected,
-                                                     state: layout.playbackMark(for: row.playbackMark))
-                                    }.episodeDragSource(row.id)
-                                }.width(layout.libraryTitle)
-                                if layout.showsDateOrPosition {
-                                    TableColumn("Published") { row in
-                                        Group {
-                                            if row.episode != nil { Text(row.publishedDate, format: .dateTime.day().month(.abbreviated).year()) }
-                                            else { Text("—") }
-                                        }.episodeDragSource(row.id)
-                                    }.width(layout.libraryPublished)
-                                }
-                                if layout.showsLength {
-                                    TableColumn("Length") { row in
-                                        Text(row.durationText).monospacedDigit().episodeDragSource(row.id)
-                                    }.width(layout.libraryLength)
-                                }
-                                if layout.showsState {
-                                    TableColumn("State") { row in
-                                        Text(row.stateText).lineLimit(1).episodeDragSource(row.id)
-                                    }.width(layout.libraryState)
-                                }
-                            } rows: {
-                                ForEach(rows) { TableRow($0) }
-                            }
-                            .tableStyle(.inset)
-                            .modifier(contextMenu)
-                            .scrollEdgeEffectHidden(for: .top)
-                            // The native Table ignores scroll-content margins when computing its scroll range.
-                            .playbackBarScrollClearance(usesNativeInsets: true)
+                            NativeEpisodeTable(rows: list, layout: layout,
+                                selection: selection, anchor: window.listBinding(\.scrollAnchor),
+                                activate: activate,
+                                contextMenu: { contextMenu.nativeItems(for: $0, origin: editOrigin(in: library)) },
+                                copy: { ids in
+                                    list.selectedRows(ids).map {
+                                        SelectionCopyContent(title: $0.title, url: library.episodeShareURL($0.id))
+                                    }
+                                },
+                                drag: { EpisodeTransfer.local(list.rows[$0].id, library: library) },
+                                rowAction: { index, action in
+                                    guard let editing = app.editing else { return }
+                                    let id = list.rows[index].id
+                                    let origin = editOrigin(in: library)
+                                    switch action {
+                                    case .add: playlistPresentation.present(.add([id], false), from: origin)
+                                    case .play: EditOrigin.start(origin) { await editing.add([id], placement: .now) }
+                                    }
+                                },
+                                showsRowActions: app.editing != nil,
+                                isDownloaded: { [app] in app.downloadStatuses[$0]?.phase == .stored })
+                                .scrollEdgeEffectHidden(for: .top)
                         }
                     }
                 }
-                .dragContainer(for: EpisodeTransfer.self, itemID: \.dragID) { (ids: [String]) in
-                    list.selectedRows(Set(ids)).map { EpisodeTransfer.local($0.id, library: library) }
-                }
-                .typeSelectingRows(list.keyboardRows, physicalIDs: list.physicalIDs,
-                    selection: selection, anchor: window.listBinding(\.scrollAnchor),
-                    reselect: { selection.wrappedValue = [$0] }, activate: activate)
-                .alternatingRowBackgrounds(.disabled)
-                .modifier(EpisodeTableSelectionActions(window: window, list: list, library: library))
-                .accessibilityLabel(textScale > 1 ? "Episodes" : "Episodes, resizable columns")
                 #if DEBUG || PODLIST_UI_TOUR
                 .tourResponse(tourListResult(library, count: rows.count))
                 #endif
@@ -1245,24 +1231,6 @@ private struct EpisodeSelectionCell<Cell: SwiftUI.View>: SwiftUI.View {
 
     var body: some SwiftUI.View {
         cell(window.selection.contains(id))
-    }
-}
-
-private struct EpisodeTableContextMenu: ViewModifier {
-    let ids: [String]
-    let library: LibraryModel
-    let app: ApplicationModel
-    let presentation: PlaylistPresentation
-    let activate: (Set<String>) -> Void
-
-    func body(content: Content) -> some SwiftUI.View {
-        content.contextMenu(forSelectionType: String.self) { targets in
-            if let editing = app.editing {
-                EpisodeActionItems(ids: ids.filter { targets.contains($0) }, library: library,
-                                   editing: editing, presentation: presentation, app: app)
-                    .disabled(targets.isEmpty || editing.busy)
-            }
-        } primaryAction: { activate($0) }
     }
 }
 

@@ -87,7 +87,7 @@ final class EpisodeListProjection: Sendable {
     let idSet: Set<String>
     let keyboardRows: [TypeSelectionRow]
     let physicalIDs: [String?]
-    private let index: [String: Int]
+    let index: [String: Int]
 
     init(_ rows: [EpisodeRow]) {
         self.rows = rows

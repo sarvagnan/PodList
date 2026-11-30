@@ -9,6 +9,7 @@ import XCUIAutomation
 final class PodListUITour: XCTestCase {
     private var app: XCUIApplication!
     private var appearance = ""
+    private var entryUndoInput: String?
     private var library: XCUIElement {
         // The scene identifier stays the same when the sidebar is hidden.
         app.windows.matching(NSPredicate(format: "identifier BEGINSWITH %@", "library-AppWindow-")).firstMatch
@@ -96,7 +97,13 @@ final class PodListUITour: XCTestCase {
         app.launchEnvironment["PODLIST_UI_DATA_DIRECTORY"] = data.path
         app.launchEnvironment["PODLIST_UI_WATCHDOG"] = "1"
         if let timings { app.launchEnvironment["PODLIST_UI_TIMINGS_FILE"] = timings.path }
-        if delayEntryUndo { app.launchEnvironment["PODLIST_UI_DELAY_ENTRY_UNDO"] = "1" }
+        if delayEntryUndo {
+            let token = UUID().uuidString
+            entryUndoInput = "app.podlist.uitour.entry-undo.\(token)"
+            app.launchEnvironment["PODLIST_UI_DELAY_ENTRY_UNDO"] = token
+        } else {
+            entryUndoInput = nil
+        }
         if delayOperations { app.launchEnvironment["PODLIST_UI_DELAY_OPERATIONS"] = "1" }
         app.launchArguments = ["-PodList.serverOrigin", origin, "-PodList.appearance", style,
                                "-PodList.mcpEnabled", "NO",
@@ -805,8 +812,9 @@ final class PodListUITour: XCTestCase {
         XCTAssertTrue(library.buttons["Play"].exists)
         XCTAssertFalse(library.buttons["Pause"].exists, "Leave an Episode paused as after relaunch")
 
-        // This completed edit replaces the redo stack. Run it after the earlier
-        // Settings-for-Commute Redo and the menu inventory.
+        // These drops and the edit below replace the redo stack. Run them after the
+        // earlier Settings-for-Commute Redo and the menu inventory.
+        try checkEpisodeTableInteractions()
         try navigate("Commute")
         try checkDelayedEntryUndo()
         try recordResponseTimings(from: timings)
@@ -1019,6 +1027,11 @@ final class PodListUITour: XCTestCase {
         try click(undo)
         searchPoint.click()
         app.typeText("Inflation")
+        let input = try XCTUnwrap(entryUndoInput)
+        // Undo can now finish and publish its transient completion notice. The
+        // sandboxed runner can't share files with the app, so post a notification.
+        DistributedNotificationCenter.default().postNotificationName(
+            .init(input), object: nil, userInfo: nil, deliverImmediately: true)
 
         // An unchanged query at completion reveals the Entry immediately, so the
         // recovery action also proves that the edit arrived during the delay.
@@ -1049,6 +1062,214 @@ final class PodListUITour: XCTestCase {
         app.typeKey(.escape, modifierFlags: [])
         try ready(removedRow)
         XCTAssertFalse(removedRow.isSelected)
+    }
+
+    // MARK: AppKit Episode table
+
+    /// What the hosted NSTableView must do that screenshots can't show: what
+    /// VoiceOver reads, Share, the key-view loop, and dragging into a Playlist.
+    private func checkEpisodeTableInteractions() throws {
+        try openNewThisWeek()
+        try checkEpisodeTableAccessibility()
+        try checkEpisodeShare()
+        try checkEpisodeTableFocusOrder()
+        try checkEpisodeDrag(count: 1, into: "Commute")
+        try checkEpisodeDrag(count: 2, into: "Commute")
+    }
+
+    private func checkEpisodeTableAccessibility() throws {
+        try selectFirstEpisode()
+        let table = episodeList
+        XCTAssertEqual(table.label, "Episodes, resizable columns", "VoiceOver must name the Episode table")
+        XCTAssertTrue(table.buttons["Episode"].exists, "VoiceOver must name the Episode column header")
+        let snapshot = try table.snapshot()
+        let visible = visibleEpisodeArea
+        let rows = descendants(snapshot).filter {
+            ($0.elementType == .tableRow || $0.elementType == .outlineRow) && $0.frame.height > 4 && visible.contains($0.frame)
+        }
+        XCTAssertGreaterThan(rows.count, 1, "The Episode table must expose its visible rows")
+        var report: [String] = []
+        for row in rows {
+            let nodes = descendants(row)
+            let texts = nodes.filter { $0.elementType == .staticText }.map(spokenText).filter { !$0.isEmpty }
+            let title = episodeTitle(row)
+            let name = title ?? "untitled row"
+            XCTAssertNotNil(title, "Every Episode row must expose its title as text. Read: \(texts)")
+            XCTAssertGreaterThanOrEqual(texts.count, 2, "\(name) must read its Podcast or date as well as its title. Read: \(texts)")
+            let controls = nodes.filter { $0.elementType == .button || $0.elementType == .image }
+            for control in controls {
+                XCTAssertFalse(control.label.isEmpty, "\(name) has an unnamed \(roleName(control.elementType))")
+            }
+            let actions = controls.filter { $0.elementType == .button }.map(\.label)
+            if let title, !actions.isEmpty {
+                XCTAssertTrue(actions.contains("Add \(title) to a Playlist"), "\(name) row actions: \(actions)")
+                XCTAssertTrue(actions.contains("Play Now: \(title)"), "\(name) row actions: \(actions)")
+            }
+            let marks = nodes.filter { $0.elementType == .image && $0.label == "Playback State" }
+            for mark in marks {
+                XCTAssertFalse(spokenText(mark) == mark.label, "\(name) Playback State must read its value")
+            }
+            report.append(([row.isSelected ? "selected" : ""] + texts + controls.map { "\($0.label) \(String(describing: $0.value ?? ""))" })
+                .filter { !$0.isEmpty }.joined(separator: " | "))
+        }
+        attach(report.joined(separator: "\n"), name: appearance + "--episode-table-voiceover.txt")
+    }
+
+    private func checkEpisodeShare() throws {
+        try selectFirstEpisode()
+        try firstEpisodePoint().rightClick()
+        // Closed menu bar menus also list their items, with empty frames.
+        let items = app.menuItems.matching(NSPredicate(format: "title == %@", "Share Episode…"))
+        func onScreen() -> XCUIElement? { items.allElementsBoundByIndex.first { $0.exists && !$0.frame.isEmpty } }
+        let opened = XCTNSPredicateExpectation(predicate: NSPredicate { _, _ in onScreen() != nil }, object: nil)
+        XCTAssertEqual(XCTWaiter.wait(for: [opened], timeout: 10), .completed, "The row menu must offer Share Episode…")
+        let share = try XCTUnwrap(onScreen())
+        XCTAssertTrue(share.isEnabled, "Share Episode… must be available for an Episode with a link")
+        share.click()
+        let closed = XCTNSPredicateExpectation(predicate: NSPredicate { _, _ in onScreen() == nil }, object: nil)
+        XCTAssertEqual(XCTWaiter.wait(for: [closed], timeout: 5), .completed, "Choosing Share must close the row menu")
+        let picker = app.popovers.firstMatch
+        if !picker.waitForExistence(timeout: 10) {
+            attach(treeText(try app.snapshot()), name: appearance + "--episode-table-share-missing.txt")
+            XCTFail("Share Episode… must open the share picker")
+            return
+        }
+        attach(treeText(try picker.snapshot()), name: appearance + "--episode-table-share.txt")
+        app.typeKey(.escape, modifierFlags: [])
+        XCTAssertTrue(picker.waitForNonExistence(timeout: 5), "Escape must close the share picker")
+    }
+
+    /// Tab and Shift-Tab follow one key-view loop through Search, the table and the Inspector.
+    private func checkEpisodeTableFocusOrder() throws {
+        let table = episodeList
+        let inspector = episodeInspector
+        try selectFirstEpisode()
+        if !inspector.exists { try click(inspectorButton) }
+        try ready(inspector)
+        try firstEpisodePoint().click()
+        XCTAssertTrue(waitForFocus(in: table), "Clicking a row must focus the Episode table")
+        var path = ["Tab from the table:"]
+        defer { attach(path.joined(separator: "\n"), name: appearance + "--episode-table-focus.txt") }
+
+        let toInspector = try XCTUnwrap(tab(until: { self.hasFocus(in: inspector) }, path: &path),
+                                        "Tab from the Episode table must reach the Inspector. Path: \(path)")
+        for _ in 0..<toInspector { app.typeKey(.tab, modifierFlags: .shift) }
+        XCTAssertTrue(waitForFocus(in: table), "\(toInspector) Shift-Tabs from the Inspector must return to the table. Now: \(focusedName())")
+
+        let search = librarySearchField
+        try focusListSearch()
+        assertKeyboardFocus(search)
+        path.append("Tab from Search:")
+        let toTable = try XCTUnwrap(tab(until: { self.hasFocus(in: table) }, avoiding: inspector, path: &path),
+                                    "Tab from Search must reach the Episode table before the Inspector. Path: \(path)")
+        for _ in 0..<toTable { app.typeKey(.tab, modifierFlags: .shift) }
+        XCTAssertTrue(waitForKeyboardFocus(search), "\(toTable) Shift-Tabs from the table must return to Search. Now: \(focusedName())")
+        app.typeKey(.escape, modifierFlags: [])
+    }
+
+    /// Drags rows from New this week onto a sidebar Playlist, checks the new Entries
+    /// are selected there, then undoes the drop.
+    private func checkEpisodeDrag(count: Int, into playlist: String) throws {
+        // A drop skips Episodes the Playlist already has, so drag only new ones.
+        try navigate(playlist)
+        try ready(episodeRows.firstMatch)
+        // Every text in the Entry rows, so this holds whether or not a title names itself.
+        let existing = Set(descendants(try episodeList.snapshot()).filter { $0.elementType == .tableRow || $0.elementType == .outlineRow }
+            .flatMap { descendants($0) }.filter { $0.elementType == .staticText }.map(spokenText))
+        XCTAssertFalse(existing.isEmpty, "\(playlist) must list its Entries before the drop")
+        try openNewThisWeek()
+        try ready(episodeRows.firstMatch)
+        let visible = visibleEpisodeArea
+        let rows = Array(episodeRows.allElementsBoundByIndex.filter {
+            guard $0.frame.height > 4, visible.contains($0.frame), let title = try? episodeTitle($0.snapshot()) else { return false }
+            return !existing.contains(title)
+        }.prefix(count))
+        XCTAssertEqual(rows.count, count, "New this week must show \(count) whole rows that \(playlist) lacks. It has: \(existing)")
+        let points = rows.map { $0.coordinate(withNormalizedOffset: CGVector(dx: 0.08, dy: 0.5)) }
+        points[0].click()
+        for point in points.dropFirst() {
+            XCUIElement.perform(withKeyModifiers: .command) { point.click() }
+        }
+        let selected = episodeRows.matching(NSPredicate(format: "selected == true"))
+        let selectedAll = XCTNSPredicateExpectation(predicate: NSPredicate { _, _ in selected.count == count }, object: nil)
+        XCTAssertEqual(XCTWaiter.wait(for: [selectedAll], timeout: 5), .completed, "Select \(count) rows before dragging")
+        let titles = try rows.map { try XCTUnwrap(episodeTitle(try $0.snapshot()), "Dragged rows must expose titles") }
+
+        let target = sidebarItem(playlist)
+        try ready(target)
+        points[count - 1].click(forDuration: 0.5, thenDragTo: target.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.5)),
+                                withVelocity: .slow, thenHoldForDuration: 0.5)
+        let undo = "Undo Play Last"
+        try ready(library.buttons[undo], timeout: 20)
+
+        try navigate(playlist)
+        let landed = XCTNSPredicateExpectation(predicate: NSPredicate { [self] _, _ in
+            guard selected.count == count else { return false }
+            let read = Set(selected.allElementsBoundByIndex.compactMap { try? $0.snapshot() }
+                .flatMap { descendants($0) }.filter { $0.elementType == .staticText }.map(spokenText))
+            return Set(titles).isSubset(of: read)
+        }, object: nil)
+        XCTAssertEqual(XCTWaiter.wait(for: [landed], timeout: 10), .completed,
+                       "Dropping \(titles) on \(playlist) must add and select them there")
+        let visibleEntries = visibleEpisodeArea
+        for row in selected.allElementsBoundByIndex {
+            XCTAssertTrue(visibleEntries.intersects(row.frame), "\(playlist) must scroll the dropped Entries into view")
+        }
+
+        // Sidebar focus, so a field editor can't take the Undo.
+        try menuCommand("Edit", undo)
+        let undone = XCTNSPredicateExpectation(predicate: NSPredicate { _, _ in selected.count == 0 }, object: nil)
+        XCTAssertEqual(XCTWaiter.wait(for: [undone], timeout: 10), .completed, "\(undo) must remove the dropped Entries")
+    }
+
+    /// The table's own frame covers every row; this is the part on screen,
+    /// below the column headers and above the player.
+    private var visibleEpisodeArea: CGRect {
+        let list = episodeList
+        var top = list.frame.minY
+        for title in ["Episode", "Entry"] where list.buttons[title].firstMatch.exists {
+            top = max(top, list.buttons[title].firstMatch.frame.maxY)
+        }
+        let bottom = min(list.frame.maxY, library.frame.maxY, library.buttons["Open Now Playing"].frame.minY)
+        return CGRect(x: list.frame.minX, y: top, width: list.frame.width, height: max(0, bottom - top)).insetBy(dx: -1, dy: -1)
+    }
+
+    private func tab(until reached: () -> Bool, avoiding other: XCUIElement? = nil, limit: Int = 30,
+                     path: inout [String]) -> Int? {
+        for count in 1...limit {
+            app.typeKey(.tab, modifierFlags: [])
+            if reached() { path.append("\(count): reached"); return count }
+            path.append("\(count): \(focusedName())")
+            if let other, hasFocus(in: other) { return nil }
+        }
+        return nil
+    }
+
+    /// AppKit can report focus on a table or on one of its rows.
+    private func hasFocus(in element: XCUIElement) -> Bool {
+        element.value(forKey: "hasKeyboardFocus") as? Bool == true ||
+            element.descendants(matching: .any).matching(NSPredicate(format: "hasKeyboardFocus == true")).count > 0
+    }
+
+    private func waitForFocus(in element: XCUIElement) -> Bool {
+        let focused = XCTNSPredicateExpectation(predicate: NSPredicate { [self] _, _ in hasFocus(in: element) }, object: nil)
+        return XCTWaiter.wait(for: [focused], timeout: 5) == .completed
+    }
+
+    private func focusedName() -> String {
+        let focused = library.descendants(matching: .any).matching(NSPredicate(format: "hasKeyboardFocus == true")).firstMatch
+        guard focused.exists else { return "nothing in the Library window" }
+        return [roleName(focused.elementType), focused.identifier, focused.label].filter { !$0.isEmpty }.joined(separator: " ")
+    }
+
+    /// The title is the first text that names itself; the Podcast name follows it.
+    private func episodeTitle(_ row: any XCUIElementSnapshot) -> String? {
+        descendants(row).first { $0.elementType == .staticText && !$0.identifier.isEmpty && $0.identifier == spokenText($0) }?.identifier
+    }
+
+    private func spokenText(_ node: any XCUIElementSnapshot) -> String {
+        if let value = node.value as? String, !value.isEmpty { return value }
+        return node.label
     }
 
     private func checkNarrowPaneSwaps() throws {

@@ -57,7 +57,7 @@ struct EpisodeTableLayout {
 
     // Keep most additional room in the Episode title as the viewport grows.
     private var libraryMetadataResizeRoom: CGFloat { (podcastTitle.ideal - Self.minimumTitleWidth) / 8 }
-    private var tableChrome: CGFloat {
+    var tableChrome: CGFloat {
         let count: CGFloat = 1 + (showsDateOrPosition ? 1 : 0) + (showsLength ? 1 : 0) + (showsState ? 1 : 0)
         return 17 * count + 36
     }

@@ -43,6 +43,15 @@ struct EpisodeTransfer: Codable, Equatable, Sendable, Transferable {
         (sourcePlaylistID.map { !$0.isEmpty && episodes.allSatisfy { $0.episodeID != nil } } ?? true)
     }
     func encoded() throws -> Data { try JSONEncoder().encode(self) }
+
+    @MainActor func pasteboardItem() -> NSPasteboardItem? {
+        guard let data = try? encoded() else { return nil }
+        let item = NSPasteboardItem()
+        item.setData(data, forType: .init(UTType.podListEpisode.identifier))
+        if let shareURL { item.setData(shareURL.dataRepresentation, forType: .URL) }
+        item.setString(title, forType: .string)
+        return item
+    }
     static func decoded(_ data: Data) throws -> Self {
         let value = try JSONDecoder().decode(Self.self, from: data)
         guard value.isValid else { throw SyncResponseFailure("Invalid Episode drag") }

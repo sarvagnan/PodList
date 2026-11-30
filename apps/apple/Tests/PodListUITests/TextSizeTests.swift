@@ -160,9 +160,9 @@ private struct TextSizePodcastPublisher: PublisherReader {
     }
 
     let actualSize = try await layoutRows()
+    #expect(actualSize is NativeEpisodeNSTableView)
     #expect(actualSize.numberOfColumns == 4)
     #expect(actualSize.numberOfRows == 2)
-    let tableInteractions = try #require(firstView(MacRowScroll.Probe.self, in: root))
 
     model.search = "Alpha"
     #expect(try await layoutRows().numberOfRows == 1)
@@ -196,7 +196,7 @@ private struct TextSizePodcastPublisher: PublisherReader {
     #expect(readingSize.numberOfRows == 2)
     #expect(readingSize.selectedRow == 0)
     let listInteractions = try #require(firstView(MacRowScroll.Probe.self, in: root))
-    #expect(listInteractions !== tableInteractions)
+    #expect(firstView(NativeEpisodeNSTableView.self, in: root) == nil)
 
     model.selection = ["a"]
     for _ in 0..<9 {
@@ -210,6 +210,7 @@ private struct TextSizePodcastPublisher: PublisherReader {
     preference.actualSize()
     let restored = try await layoutRows()
     #expect(restored !== readingSize)
+    #expect(restored is NativeEpisodeNSTableView)
     #expect(restored.numberOfColumns == 4)
     #expect(restored.selectedRow == 1)
     #expect(model.selection == ["a"])

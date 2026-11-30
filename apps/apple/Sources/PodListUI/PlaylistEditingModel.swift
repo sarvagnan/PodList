@@ -3,6 +3,33 @@ import Observation
 import PodListData
 import PodListDomain
 
+#if DEBUG || PODLIST_UI_TOUR
+/// A one-shot latch the UI tour sets from its own process, or a test sets directly.
+/// XCTest's runner is sandboxed and can't share files with the app, so the tour
+/// posts a distributed notification without a payload.
+final class TourInputSignal: @unchecked Sendable {
+    static func entryUndoName(token: String) -> String { "app.podlist.uitour.entry-undo.\(token)" }
+    private let lock = NSLock()
+    private var fired = false
+    private var observer: (any NSObjectProtocol)?
+
+    init() {}
+    #if os(macOS)
+    init(distributedName: String) {
+        observer = DistributedNotificationCenter.default().addObserver(
+            forName: .init(distributedName), object: nil, queue: nil) { [weak self] _ in self?.fire() }
+    }
+    #endif
+    deinit {
+        #if os(macOS)
+        if let observer { DistributedNotificationCenter.default().removeObserver(observer) }
+        #endif
+    }
+    func fire() { lock.withLock { fired = true } }
+    var isFired: Bool { lock.withLock { fired } }
+}
+#endif
+
 #if PODLIST_UI_TOUR
 import OSLog
 
@@ -94,7 +121,13 @@ public final class PlaylistEditingModel {
         self.externalChanged = externalChanged ?? changed
         self.checkPurgeSupport = checkPurgeSupport
     }
-    public func endSession() { ended = true; history.clear(); retryAction = nil; retryKind = nil }
+    public func endSession() {
+        ended = true; history.clear(); retryAction = nil; retryKind = nil
+        #if DEBUG || PODLIST_UI_TOUR
+        tourUndoInput = nil
+        tourUndoWait?.cancel()
+        #endif
+    }
     /// Share the same serialization and history for metadata requests and State edits.
     /// Return nil when a batch has no successful changes to undo.
     public func performExternal(recordHistory: Bool = true, changesCatalogue: Bool = true,
@@ -168,15 +201,26 @@ public final class PlaylistEditingModel {
         await beginReverse(redo: redo, restored: restored)?.value
     }
     #if PODLIST_UI_TOUR
-    private static var delaysNextEntryUndo =
-        Bundle.main.bundleIdentifier?.hasPrefix("app.podlist.uitour.") == true &&
-        ProcessInfo.processInfo.environment["PODLIST_UI_DELAY_ENTRY_UNDO"] == "1"
-    @ObservationIgnored private var tourUndoSearchUnchanged: (@MainActor () -> Bool)?
+    private static var nextTourUndoInput: String? = {
+        guard Bundle.main.bundleIdentifier?.hasPrefix("app.podlist.uitour.") == true,
+              let token = ProcessInfo.processInfo.environment["PODLIST_UI_DELAY_ENTRY_UNDO"].flatMap(UUID.init(uuidString:)) else { return nil }
+        return TourInputSignal.entryUndoName(token: token.uuidString)
+    }()
 
-    func prepareTourEntryUndo(whileSearchUnchanged: @escaping @MainActor () -> Bool) {
-        if Self.delaysNextEntryUndo && history.undo?.name == "Remove from Playlist" {
-            tourUndoSearchUnchanged = whileSearchUnchanged
-        }
+    func prepareTourEntryUndoIfRequested() {
+        guard let name = Self.nextTourUndoInput else { return }
+        if prepareTourEntryUndo(waitingFor: TourInputSignal(distributedName: name)) { Self.nextTourUndoInput = nil }
+    }
+    #endif
+
+    #if DEBUG || PODLIST_UI_TOUR
+    @ObservationIgnored private var tourUndoInput: (stepID: UUID, ready: TourInputSignal)?
+    @ObservationIgnored private var tourUndoWait: Task<Void, any Error>?
+
+    @discardableResult func prepareTourEntryUndo(waitingFor ready: TourInputSignal) -> Bool {
+        guard !busy, !ended, let step = history.undo, step.name == "Remove from Playlist" else { return false }
+        tourUndoInput = (step.id, ready)
+        return true
     }
     #endif
 
@@ -198,25 +242,27 @@ public final class PlaylistEditingModel {
         return Task { @MainActor in
             defer { self.busy = false }
             do {
-                #if PODLIST_UI_TOUR
-                if !redo, restored != nil, step.name == "Remove from Playlist", Self.delaysNextEntryUndo {
-                    Self.delaysNextEntryUndo = false
-                    let searchUnchanged = self.tourUndoSearchUnchanged
-                    self.tourUndoSearchUnchanged = nil
-                    let inputDeadline = ContinuousClock.now + .seconds(6)
-                    try await Task.sleep(for: .seconds(8))
-                    // XCTest may wait for the guest to idle between the Search
-                    // click and typing. Give that input a bounded grace period.
-                    while !self.ended, ContinuousClock.now < inputDeadline, searchUnchanged?() == true {
-                        try await Task.sleep(for: .milliseconds(50))
+                #if DEBUG || PODLIST_UI_TOUR
+                if !redo, restored != nil, let input = self.tourUndoInput, input.stepID == step.id {
+                    self.tourUndoInput = nil
+                    // XCTest signals once it returns from typing, before it looks
+                    // for feedback. The signal is a latch, so either order of
+                    // arrival works. Keep the wait off the main actor while
+                    // XCTest waits for the app to idle and send the next UI event.
+                    let ready = input.ready
+                    let wait = Task.detached(priority: .utility) {
+                        while !ready.isFired {
+                            try await Task.sleep(for: .milliseconds(50))
+                        }
                     }
-                    if searchUnchanged?() == true {
-                        TourEditHistoryTrace.record("\(trace) tour Search input deadline expired")
-                    }
-                    guard !self.ended else {
-                        TourEditHistoryTrace.record("\(trace) result=ended during delay")
-                        return
-                    }
+                    self.tourUndoWait = wait
+                    defer { self.tourUndoWait = nil }
+                    do { try await wait.value }
+                    catch is CancellationError { return }
+                    guard !self.ended else { return }
+                    #if PODLIST_UI_TOUR
+                    TourEditHistoryTrace.record("\(trace) tour Search input arrived")
+                    #endif
                 }
                 #endif
                 // Compare the committed states, including external Undo steps and
