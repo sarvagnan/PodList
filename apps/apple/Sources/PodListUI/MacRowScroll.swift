@@ -63,8 +63,6 @@ struct MacRowScroll: NSViewRepresentable {
             inputMonitor = nil
             pendingReselect = nil
         }
-
-        func cancelPendingReselect() { pendingReselect = nil }
         isolated deinit {
             if let observation { NotificationCenter.default.removeObserver(observation) }
             if let inputMonitor { NSEvent.removeMonitor(inputMonitor) }
@@ -138,7 +136,10 @@ struct MacRowScroll: NSViewRepresentable {
             // A click on a row gives that list its keyboard commands, even if
             // the row was restored as selected before the list received focus.
             if window.firstResponder !== table { window.makeFirstResponder(table) }
-            guard wasSelected else { return }
+            // The AppKit Episode table collapses a multiple selection itself, on
+            // mouse-up and only if no drag began. Reselecting now would drop the
+            // other rows from a drag.
+            guard wasSelected, directTable == nil else { return }
             let request = UUID()
             pendingReselect = request
             DispatchQueue.main.async { [weak self] in

@@ -340,7 +340,6 @@ struct NativeEpisodeTable: NSViewRepresentable {
 
         func tableView(_ tableView: NSTableView, draggingSession session: NSDraggingSession,
                        willBeginAt screenPoint: NSPoint, forRowIndexes rowIndexes: IndexSet) {
-            scrolling.cancelPendingReselect()
             configuration?.interacted?()
         }
     }
