@@ -265,71 +265,73 @@ export function EpisodeRow({
           </label>
         </GridCell>
       )}
-      <Artwork url={episode.artworkUrl} name={episode.podcast} size={48} />
-      <GridCell block className="min-w-0 flex-1">
-        {/* The title opens the Episode: a screen on the phone, a panel beside the View on wide screens. */}
-        <Link
-          to="/episodes/$episodeId"
-          params={{ episodeId: episode.id }}
-          {...(desktopBuild && dragEpisodes ? episodeDragSource(dragEpisodes) : {})}
-          data-cell="title"
-          data-episode-title={episode.id}
-          onClick={(event) => {
-            if (
-              onOpen &&
-              plainClick(event) &&
-              (desktopBuild || window.matchMedia("(min-width: 64rem)").matches)
-            ) {
-              event.preventDefault()
-              onOpen(episode.id)
-            }
-          }}
-          // Phone: stretched over the row, so the whole row opens the Episode (controls sit
-          // above). Desktop: just the title, so it keeps the browser's link menu and text
-          // can be selected; the row opens the Episode from its empty space instead.
-          className={`line-clamp-3 text-row leading-snug font-medium ${desktopBuild && onOpen ? "" : "after:absolute after:inset-0 after:content-[''] lg:after:hidden"} hover:underline ${played ? "text-muted-foreground" : ""} ${selected ? "text-primary" : ""}`}
-        >
-          {episode.title}
-        </Link>
-        {/* One run of text, so a wrapped line starts at the edge, not under a badge; it
-            wraps rather than cut off at large text sizes (WTYPE-02). */}
-        <p className="mt-0.5 line-clamp-2 text-small text-muted-foreground">
-          {played && (
-            <>
-              <span className="font-medium whitespace-nowrap text-positive">
-                <Check aria-hidden="true" className="mr-0.5 inline size-3.5 align-[-2px]" />
-                Played ·
-              </span>{" "}
-            </>
-          )}
-          {starred && (
-            <>
-              <Star
-                aria-label="Starred"
-                className="inline size-3.5 align-[-2px] fill-star text-star"
-              />{" "}
-            </>
-          )}
-          {downloaded && (
-            <>
-              <ArrowDownToLine
-                aria-label="Downloaded"
-                className="inline size-3.5 align-[-2px] text-foreground"
-              />{" "}
-            </>
-          )}
-          {meta}
-        </p>
+      <GridCell block className="flex min-w-0 flex-1 items-center gap-3">
+        <Artwork url={episode.artworkUrl} name={episode.podcast} size={48} />
+        <div className="min-w-0 flex-1">
+          {/* The title opens the Episode: a screen on the phone, a panel beside the View on wide screens. */}
+          <Link
+            to="/episodes/$episodeId"
+            params={{ episodeId: episode.id }}
+            {...(desktopBuild && dragEpisodes ? episodeDragSource(dragEpisodes) : {})}
+            data-cell="title"
+            data-episode-title={episode.id}
+            onClick={(event) => {
+              if (
+                onOpen &&
+                plainClick(event) &&
+                (desktopBuild || window.matchMedia("(min-width: 64rem)").matches)
+              ) {
+                event.preventDefault()
+                onOpen(episode.id)
+              }
+            }}
+            // Phone: stretched over the row, so the whole row opens the Episode (controls sit
+            // above). Desktop: just the title, so it keeps the browser's link menu and text
+            // can be selected; the row opens the Episode from its empty space instead.
+            className={`line-clamp-3 text-row leading-snug font-medium ${desktopBuild && onOpen ? "" : "after:absolute after:inset-0 after:content-[''] lg:after:hidden"} hover:underline ${played ? "text-muted-foreground" : ""} ${selected ? "text-primary" : ""}`}
+          >
+            {episode.title}
+          </Link>
+          {/* One run of text, so a wrapped line starts at the edge, not under a badge; it
+              wraps rather than cut off at large text sizes (WTYPE-02). */}
+          <p className="mt-0.5 line-clamp-2 text-small text-muted-foreground">
+            {played && (
+              <>
+                <span className="font-medium whitespace-nowrap text-positive">
+                  <Check aria-hidden="true" className="mr-0.5 inline size-3.5 align-[-2px]" />
+                  Played ·
+                </span>{" "}
+              </>
+            )}
+            {starred && (
+              <>
+                <Star
+                  aria-label="Starred"
+                  className="inline size-3.5 align-[-2px] fill-star text-star"
+                />{" "}
+              </>
+            )}
+            {downloaded && (
+              <>
+                <ArrowDownToLine
+                  aria-label="Downloaded"
+                  className="inline size-3.5 align-[-2px] text-foreground"
+                />{" "}
+              </>
+            )}
+            {meta}
+          </p>
+        </div>
       </GridCell>
 
-      <div className="flex items-center gap-1 lg:hidden">
+      <div role="presentation" className="flex items-center gap-1 lg:hidden">
         <IconButton label={`Add ${episode.title} to a Playlist`} onClick={() => setAdding(true)}>
           <Plus aria-hidden="true" className="size-5" />
         </IconButton>
         {play}
       </div>
 
-      <div className="hidden items-center gap-0.5 lg:flex">
+      <div role="presentation" className="hidden items-center gap-0.5 lg:flex">
         {/* Too narrow for every action (a side panel open, a small window): one menu,
             quiet until the row is in hand, as the actions it stands for are. */}
         <GridCell className={`relative z-10 hidden shrink-0 @max-[46rem]:block ${quiet}`}>
@@ -352,7 +354,10 @@ export function EpisodeRow({
             </Menu.Portal>
           </Menu.Root>
         </GridCell>
-        <div className={`hidden items-center gap-0.5 @min-[46rem]:flex ${quiet}`}>
+        <div
+          role="presentation"
+          className={`hidden items-center gap-0.5 @min-[46rem]:flex ${quiet}`}
+        >
           <IconButton label="Play Next" onClick={() => addTo("next")}>
             <ListStart aria-hidden="true" className="size-[18px]" />
           </IconButton>
@@ -409,7 +414,9 @@ export function EpisodeRow({
             )}
           />
         </div>
-        <span className="ml-2 flex">{play}</span>
+        <span role="presentation" className="ml-2 flex">
+          {play}
+        </span>
       </div>
 
       {adding && (
@@ -441,8 +448,9 @@ export function EpisodeRow({
       commands={commands}
       link={link}
       render={
-        // biome-ignore lint/a11y/noStaticElementInteractions lint/a11y/useKeyWithClickEvents: the title link is the keyboard way in; this only widens the mouse target.
+        // biome-ignore lint/a11y/noStaticElementInteractions: the row click widens the title link's mouse target.
         <div
+          role="presentation"
           className={rowClass}
           onClick={onRowClick}
           onPointerEnter={prefetch}

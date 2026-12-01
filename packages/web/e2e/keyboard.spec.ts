@@ -16,6 +16,44 @@ const desktop = async (page: Page, path: string) => {
   await page.locator('[role="grid"] [data-row="0"]').waitFor()
 }
 
+test("Episode and Playlist grids give each row control its own gridcell", async ({ page }) => {
+  for (const width of [390, 1100, 1440]) {
+    await page.setViewportSize({ width, height: 900 })
+    for (const path of ["/views/short", "/playlists/default"]) {
+      await test.step(`${path} at ${width}px`, async () => {
+        await page.goto(demo.base + path)
+        const grid = page.getByRole("grid")
+        await expect(grid.locator('[data-cell="title"]').first()).toBeVisible()
+        const violations = await grid.evaluate((grid) => {
+          // Layout wrappers are transparent to assistive technology.
+          const owned = (parent: Element): Element[] =>
+            Array.from(parent.children).flatMap((child) =>
+              child.getAttribute("role") === "presentation" ? owned(child) : [child]
+            )
+          return owned(grid).flatMap((row) => {
+            if (row.getAttribute("role") !== "row") return ["Grid child is not a row"]
+            const cells = owned(row)
+            const controls = Array.from(row.querySelectorAll("[data-cell]"))
+            const controlCells = controls.map((control) => control.closest('[role="gridcell"]'))
+            return [
+              ...cells
+                .filter((child) => child.getAttribute("role") !== "gridcell")
+                .map((child) => `Row child ${child.tagName} is not a gridcell`),
+              ...controlCells
+                .filter((cell) => cell === null || !cells.includes(cell))
+                .map(() => "Control is outside a gridcell"),
+              ...(new Set(controlCells).size !== controls.length
+                ? ["Controls share a gridcell"]
+                : [])
+            ]
+          })
+        })
+        expect(violations).toEqual([])
+      })
+    }
+  }
+})
+
 test("the Episode list is one Tab stop with arrow keys between rows and actions", async ({
   page
 }) => {
