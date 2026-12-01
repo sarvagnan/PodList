@@ -372,23 +372,22 @@ const rowMenu = (win: BrowserWindow, row: RowMenu): MenuItemConstructorOptions[]
   const shared =
     row.link === undefined || server === undefined ? undefined : new URL(row.link, server).href
   return [
-    ...row.items.map(
-      (item): MenuItemConstructorOptions =>
-        item === null
-          ? { type: "separator" }
-          : item.checked === undefined
-            ? {
-                label: titleCase(item.label),
-                enabled: item.enabled ?? true,
-                click: send(item.label)
-              }
-            : {
-                label: titleCase(item.label),
-                type: "checkbox",
-                checked: item.checked,
-                enabled: item.enabled ?? true,
-                click: send(item.label)
-              }
+    ...row.items.map((item): MenuItemConstructorOptions =>
+      item === null
+        ? { type: "separator" }
+        : item.checked === undefined
+          ? {
+              label: titleCase(item.label),
+              enabled: item.enabled ?? true,
+              click: send(item.label)
+            }
+          : {
+              label: titleCase(item.label),
+              type: "checkbox",
+              checked: item.checked,
+              enabled: item.enabled ?? true,
+              click: send(item.label)
+            }
     ),
     ...(appLink
       ? [

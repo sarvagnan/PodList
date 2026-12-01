@@ -2,8 +2,8 @@
   "name": "@podlist/domain",
   "version": "0.0.0",
   "private": true,
-  "type": "module",
   "description": "Platform-free domain model, sync operations and rules (ADR 0007).",
+  "type": "module",
   "exports": {
     ".": "./src/index.ts"
   },

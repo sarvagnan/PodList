@@ -40,18 +40,16 @@ const episodesFor = (query: ViewQuery.CompiledQuery | undefined) =>
     if (query === undefined) return []
     const sql = yield* SqlClient.SqlClient
     const rows = yield* sql.unsafe<EpisodeRowData>(query.sql, [...query.params])
-    return rows.map(
-      (r): ViewEpisode => ({
-        id: r.id,
-        title: r.title,
-        podcast: r.podcast,
-        published: r.published,
-        duration: r.duration,
-        artworkUrl: r.artwork_url ?? r.podcast_artwork_url,
-        played: r.played_at !== null,
-        starred: r.starred === 1
-      })
-    )
+    return rows.map((r): ViewEpisode => ({
+      id: r.id,
+      title: r.title,
+      podcast: r.podcast,
+      published: r.published,
+      duration: r.duration,
+      artworkUrl: r.artwork_url ?? r.podcast_artwork_url,
+      played: r.played_at !== null,
+      starred: r.starred === 1
+    }))
   })
 
 /** Today's SQLite reads and offline sync, shared by web and Electron until cutover. */

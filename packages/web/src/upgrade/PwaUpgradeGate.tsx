@@ -40,7 +40,7 @@ export function PwaUpgradeGate({ children }: { readonly children: ReactNode }) {
       listeners.delete(setPending)
       window.removeEventListener("online", online)
     }
-  // oxlint-disable-next-line react/exhaustive-effect-dependencies -- Retry deliberately restarts the startup effect.
+    // oxlint-disable-next-line react/exhaustive-effect-dependencies -- Retry deliberately restarts the startup effect.
   }, [attempt])
 
   if (ready) return <>{children}</>

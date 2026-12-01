@@ -1,6 +1,5 @@
 {
   "name": "@podlist/desktop",
-  "productName": "PodList",
   "version": "0.0.0",
   "private": true,
   "type": "module",
@@ -24,5 +23,6 @@
     "playwright": "1.65.0",
     "rolldown": "1.2.16",
     "sharp": "0.35.5"
-  }
+  },
+  "productName": "PodList"
 }

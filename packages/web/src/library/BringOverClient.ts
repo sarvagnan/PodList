@@ -228,8 +228,9 @@ export const makeBringOverClient = (
 
         progress(counts(job))
         if (!job.queued) {
-          const serverVersion = yield* transport.serverVersion ??
-            Effect.succeed(Protocol.legacyVersion)
+          const serverVersion = yield* (
+            transport.serverVersion ?? Effect.succeed(Protocol.legacyVersion)
+          )
           if (
             Protocol.requiredVersion(snapshot.operations.map(({ change }) => change._tag)) >
             serverVersion

@@ -22,7 +22,7 @@ export function useScrollMemory(ready: boolean) {
   // Before the restore below (layout effects run in order), for each entry.
   useLayoutEffect(() => {
     settled.current = false
-  // oxlint-disable-next-line react/exhaustive-effect-dependencies -- a new entry is what resets it.
+    // oxlint-disable-next-line react/exhaustive-effect-dependencies -- a new entry is what resets it.
   }, [entry])
   useEffect(() => {
     const write = (position: number) => {

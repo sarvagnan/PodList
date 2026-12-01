@@ -2,10 +2,6 @@
   "name": "podlist",
   "private": true,
   "type": "module",
-  "packageManager": "pnpm@12.18.0",
-  "engines": {
-    "node": ">=26"
-  },
   "scripts": {
     "check": "pnpm lint && pnpm format:check && pnpm typecheck && pnpm test",
     "lint": "oxlint --deny-warnings --report-unused-disable-directives-severity error",
@@ -26,5 +22,9 @@
     "oxlint": "1.94.0",
     "typescript": "7.0.2",
     "vitest": "5.1.0"
-  }
+  },
+  "engines": {
+    "node": ">=26"
+  },
+  "packageManager": "pnpm@12.18.0"
 }

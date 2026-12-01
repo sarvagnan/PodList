@@ -299,7 +299,7 @@ export function DesktopInspector({
   }, [setInspector, inspector])
   useLayoutEffect(() => {
     if (scroll.current) scroll.current.scrollTop = 0
-  // oxlint-disable-next-line react/exhaustive-effect-dependencies -- reset scroll when a different selection replaces the content.
+    // oxlint-disable-next-line react/exhaustive-effect-dependencies -- reset scroll when a different selection replaces the content.
   }, [selectionKey])
   if (!state?.visible || !host) return null
   return createPortal(

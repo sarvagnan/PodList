@@ -316,7 +316,9 @@ test("an OPML file can be dropped in Settings, and a stray drop is refused", asy
   await expect(sheet.getByText("No file selected", { exact: false })).toHaveCount(0)
   const chooser = page.waitForEvent("filechooser")
   await sheet.getByRole("button", { name: "Choose a file…" }).click()
-  await (await chooser).setFiles({
+  await (
+    await chooser
+  ).setFiles({
     name: "more.opml",
     mimeType: "text/xml",
     buffer: Buffer.from(

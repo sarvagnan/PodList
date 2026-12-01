@@ -212,7 +212,9 @@ test("a second launch hands over to the open window", async ({ desktop: { launch
   const profile = mkdtempSync(join(tmpdir(), "podlist-desktop-"))
   try {
     const first = await launch({ PODLIST_URL: demo.base, PODLIST_USER_DATA: profile })
-    await (await first.firstWindow())
+    await (
+      await first.firstWindow()
+    )
       .getByRole("heading", { name: "New this week", level: 1 })
       .waitFor()
     const second = spawn(electronBinary, ["."], {

@@ -64,7 +64,7 @@ export function DesktopPodcastPage({ feedUrl }: { readonly feedUrl: string }) {
     return () => {
       active = false
     }
-  // oxlint-disable-next-line react/exhaustive-effect-dependencies -- Retry deliberately restarts the same feed request.
+    // oxlint-disable-next-line react/exhaustive-effect-dependencies -- Retry deliberately restarts the same feed request.
   }, [feedUrl, read, attempt])
   useEffect(() => {
     if (loading.kind !== "loading") heading.current?.querySelector("h1")?.focus()
