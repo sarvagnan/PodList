@@ -20,9 +20,9 @@ export function useScrollMemory(ready: boolean) {
   // (to the top, as the page fills in), not the reader's: they mustn't overwrite it.
   const settled = useRef(false)
   // Before the restore below (layout effects run in order), for each entry.
-  // biome-ignore lint/correctness/useExhaustiveDependencies: a new entry is what resets it.
   useLayoutEffect(() => {
     settled.current = false
+  // oxlint-disable-next-line react/exhaustive-effect-dependencies -- a new entry is what resets it.
   }, [entry])
   useEffect(() => {
     const write = (position: number) => {

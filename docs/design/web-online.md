@@ -230,8 +230,8 @@ This is a belt-and-braces check, not a replacement for the carry-over.
    Validation: all-package typecheck and 440 Vitest tests pass. The separate server
    suite passes all 156 tests. Contract and vector checks pass. Swift domain tests
    and all 452 Android domain/data tests pass. Changed TypeScript and JSON files
-   pass Biome. Root lint has six existing errors and three warnings in untouched
-   files. No requested check remains blocked.
+   pass the lint and formatting checks used for this milestone. Root lint has six existing errors and three warnings in
+   untouched files. No requested check remains blocked.
 3. Implemented: server reads, in-memory optimistic edits, stable-id retry, shared
    browser Device sequences, WebSocket catch-up and polling fallback. Builds select
    separate adapters. Web removes downloads, installation and the database lock.
@@ -244,7 +244,7 @@ This is a belt-and-braces check, not a replacement for the carry-over.
    Validation: all-package typecheck passes. All 452 Vitest tests pass. The web
    production build and all 178 end-to-end tests pass against demo servers.
    The desktop build and all 10 Electron tests pass. All 64 changed TypeScript,
-   JavaScript and JSON files pass Biome. `git diff --check` passes.
+   JavaScript and JSON files pass the lint and formatting checks used for this milestone. `git diff --check` passes.
    Local dependency copies and local-listener access were needed for these checks.
    No requested check remains blocked.
 4. Implemented: resumable acknowledged legacy outbox/Position/Listening carry-over,

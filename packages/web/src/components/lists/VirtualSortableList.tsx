@@ -182,6 +182,7 @@ export function VirtualSortableList({
             To move this Entry, press Space, then the up and down arrows, then Space to drop it, or
             Escape to cancel.
           </span>
+          {/* oxlint-disable-next-line jsx-a11y/prefer-tag-over-role -- Keep the live region on its existing layout wrapper. */}
           <div role="status" aria-live="assertive" aria-atomic="true" className="sr-only">
             {keyboard.announcement}
           </div>

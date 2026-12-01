@@ -16,6 +16,7 @@ export const webPlayerLayer = Layer.effect(
     }
     return Player.of({
       ...player,
+      // oxlint-disable-next-line unicorn/require-post-message-target-origin -- BroadcastChannel.postMessage only takes a message.
       play: player.play.pipe(Effect.tap(() => Effect.sync(() => channel.postMessage("play"))))
     })
   })

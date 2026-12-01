@@ -43,7 +43,7 @@ export function useViewActions() {
   // An untouched new View is about to go as this one opens: its name is free again.
   const names = state?.views.filter((v) => !untouched(v)).map((v) => v.name) ?? []
   const namesKey = names.join("\u0000")
-  // biome-ignore lint/correctness/useExhaustiveDependencies: names is read through its key.
+  // oxlint-disable react/memo-dependencies, react-hooks/exhaustive-deps -- names is read through its key.
   const create = useCallback(async () => {
     const view = blankView(crypto.randomUUID(), freshName(names))
     fresh.add(view.id)
@@ -57,6 +57,7 @@ export function useViewActions() {
       })
     )
   }, [record, navigate, namesKey])
+  // oxlint-enable react/memo-dependencies, react-hooks/exhaustive-deps
   /** Leaving a new View untouched: it goes, and the toast can bring it back. */
   const discard = useCallback(
     async (view: View.View) => {

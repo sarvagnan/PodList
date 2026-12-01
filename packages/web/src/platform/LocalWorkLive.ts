@@ -41,6 +41,7 @@ export const localWorkLayer = Layer.effect(
             )
           })
           try {
+            // oxlint-disable-next-line unicorn/require-post-message-target-origin -- Worker.postMessage has no target origin.
             worker.postMessage({ id, request })
           } catch (error) {
             pending.delete(id)

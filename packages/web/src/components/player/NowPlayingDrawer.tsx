@@ -168,6 +168,7 @@ function MainPage({ current }: { readonly current: NowPlaying }) {
         />
       </div>
       {current.note && (
+        // oxlint-disable-next-line jsx-a11y/prefer-tag-over-role -- Keep the live region styled as a paragraph.
         <p role="status" className="mt-3 text-center text-small text-player-muted">
           {current.note}
         </p>
@@ -503,6 +504,7 @@ function UpNext({ current }: { readonly current: NowPlaying }) {
                           {...sortable.handle}
                           data-cell=""
                           aria-label={`Move ${title(entry.episodeId)}`}
+                          // oxlint-disable-next-line jsx-a11y/role-supports-aria-props -- aria-description is a global ARIA attribute and describes the keyboard action.
                           aria-description="Up and down arrows move it one place"
                           onKeyDown={(event) => {
                             if (event.key !== "ArrowUp" && event.key !== "ArrowDown") return

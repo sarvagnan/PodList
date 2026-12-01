@@ -11,7 +11,6 @@ export function PwaUpgradeGate({ children }: { readonly children: ReactNode }) {
   const [pending, setPending] = useState(pendingCount)
   const [error, setError] = useState<string | null>(null)
   const [attempt, setAttempt] = useState(0)
-  // biome-ignore lint/correctness/useExhaustiveDependencies: Retry deliberately restarts the startup effect.
   useEffect(() => {
     let active = true
     let finished = false
@@ -41,6 +40,7 @@ export function PwaUpgradeGate({ children }: { readonly children: ReactNode }) {
       listeners.delete(setPending)
       window.removeEventListener("online", online)
     }
+  // oxlint-disable-next-line react/exhaustive-effect-dependencies -- Retry deliberately restarts the startup effect.
   }, [attempt])
 
   if (ready) return <>{children}</>
@@ -48,6 +48,7 @@ export function PwaUpgradeGate({ children }: { readonly children: ReactNode }) {
     <main className="grid min-h-dvh place-items-center p-6">
       <div className="max-w-sm text-center">
         <h1 className="font-heading text-2xl font-semibold">Opening PodList</h1>
+        {/* oxlint-disable-next-line jsx-a11y/prefer-tag-over-role -- Keep the live region styled as a paragraph. */}
         <p role="status" className="mt-3 text-muted-foreground">
           {error
             ? "Your saved changes have been kept. Retry to finish opening PodList."

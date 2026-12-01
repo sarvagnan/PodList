@@ -224,8 +224,8 @@ export function DesktopPaneToolbar() {
   const style =
     "grid size-9 place-items-center rounded-lg text-muted-foreground hover:bg-secondary hover:text-foreground disabled:opacity-40 disabled:hover:bg-transparent"
   return (
-    // biome-ignore lint/a11y/useSemanticElements: label these controls without nesting another form fieldset.
     <div
+      // oxlint-disable-next-line jsx-a11y/prefer-tag-over-role -- Label these controls without nesting another form fieldset.
       role="group"
       aria-label="Library panes"
       className="flex justify-between border-b px-3 py-1"
@@ -297,9 +297,9 @@ export function DesktopInspector({
     setInspector?.(inspector)
     return () => setInspector?.((previous) => (previous === inspector ? null : previous))
   }, [setInspector, inspector])
-  // biome-ignore lint/correctness/useExhaustiveDependencies: reset scroll when a different selection replaces the content.
   useLayoutEffect(() => {
     if (scroll.current) scroll.current.scrollTop = 0
+  // oxlint-disable-next-line react/exhaustive-effect-dependencies -- reset scroll when a different selection replaces the content.
   }, [selectionKey])
   if (!state?.visible || !host) return null
   return createPortal(
@@ -310,7 +310,7 @@ export function DesktopInspector({
     >
       <section
         ref={scroll}
-        // biome-ignore lint/a11y/noNoninteractiveTabindex: keyboard access to scrollable show notes.
+        // oxlint-disable-next-line jsx-a11y/no-noninteractive-tabindex -- Keyboard access to scrollable show notes.
         tabIndex={0}
         aria-label="Inspector content"
         className="h-[calc(100dvh-max(112px,var(--desktop-player,0px)))] overflow-y-auto overscroll-contain pt-2 pb-6"
@@ -368,8 +368,8 @@ function PaneDivider({ pane, controls }: { readonly pane: Pane; readonly control
     state.setWidth(pane, next)
   }
   return (
-    // biome-ignore lint/a11y/useSemanticElements: a focusable, draggable window splitter.
     <div
+      // oxlint-disable-next-line jsx-a11y/prefer-tag-over-role -- A focusable, draggable window splitter.
       role="separator"
       aria-label={sidebar ? "Sidebar width" : "Inspector width"}
       aria-orientation="vertical"

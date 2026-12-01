@@ -47,7 +47,6 @@ export function DesktopPodcastPage({ feedUrl }: { readonly feedUrl: string }) {
   const [loading, setLoading] = useState<PodcastLoad>({ kind: "loading" })
   const [attempt, setAttempt] = useState(0)
   const heading = useRef<HTMLDivElement>(null)
-  // biome-ignore lint/correctness/useExhaustiveDependencies: Retry deliberately restarts the same feed request.
   useEffect(() => {
     let active = true
     void read(feedUrl).then(
@@ -65,6 +64,7 @@ export function DesktopPodcastPage({ feedUrl }: { readonly feedUrl: string }) {
     return () => {
       active = false
     }
+  // oxlint-disable-next-line react/exhaustive-effect-dependencies -- Retry deliberately restarts the same feed request.
   }, [feedUrl, read, attempt])
   useEffect(() => {
     if (loading.kind !== "loading") heading.current?.querySelector("h1")?.focus()
@@ -85,7 +85,10 @@ export function DesktopPodcastPage({ feedUrl }: { readonly feedUrl: string }) {
         >
           Add Podcasts
         </Link>
-        {loading.kind === "loading" && <p role="status">Reading the feed…</p>}
+        {loading.kind === "loading" && (
+          // oxlint-disable-next-line jsx-a11y/prefer-tag-over-role -- Keep the live region styled as a paragraph.
+          <p role="status">Reading the feed…</p>
+        )}
         {loading.kind === "failed" && (
           <>
             <p role="alert" className="my-2 text-destructive">
@@ -309,7 +312,10 @@ function LoadedPodcast({
                   </button>
                 </fieldset>
               </div>
-              {pending === episode.guid && <p role="status">Adding Episode…</p>}
+              {pending === episode.guid && (
+                // oxlint-disable-next-line jsx-a11y/prefer-tag-over-role -- Keep the live region styled as a paragraph.
+                <p role="status">Adding Episode…</p>
+              )}
               {episodeProblem?.guid === episode.guid && (
                 <p role="alert" className="text-destructive">
                   {episodeProblem.message}

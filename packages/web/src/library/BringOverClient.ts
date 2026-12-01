@@ -216,6 +216,7 @@ export const makeBringOverClient = (
     const resume = (progress: (value: BringOverProgress) => void) =>
       Effect.gen(function* () {
         const saved = yield* meta(sourceKey)
+        // oxlint-disable oxc/no-accumulating-spread -- Each transfer saves a fresh immutable checkpoint.
         let job = yield* checkpoint
         if (!saved || !job || job.complete) return
         const snapshot = Schema.decodeSync(SnapshotJson)(saved)
@@ -259,6 +260,7 @@ export const makeBringOverClient = (
             progress(counts(job))
           }
           yield* engine.sync
+          // oxlint-enable oxc/no-accumulating-spread
           const current = yield* withSql(readBringOverCatalogue)
           const byFeed = new Map(current.subscriptions.map((sub) => [sub.feedUrl, sub]))
           for (const sub of snapshot.subscriptions) {

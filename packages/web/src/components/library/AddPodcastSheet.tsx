@@ -177,6 +177,7 @@ function SearchTab({
         )}
       </p>
       {/* The status occupies a reserved line, so waiting never moves the results (CTRL-08). */}
+      {/* oxlint-disable-next-line jsx-a11y/prefer-tag-over-role -- Keep the live region styled as a paragraph. */}
       <p role="status" className="mt-2 min-h-[1.5rem] text-row text-muted-foreground">
         {searching ? "Searching…" : ""}
       </p>
