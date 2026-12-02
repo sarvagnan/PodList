@@ -13,7 +13,6 @@ import PodListDomain
     }
 }
 
-private struct Offline: Error {}
 private actor FakeTransport: SyncTransport {
     var offline = false
     var updateRequired = false
@@ -50,7 +49,7 @@ private actor FakeTransport: SyncTransport {
     func releasePull() { pausedPull?.resume(); pausedPull = nil }
     func request(method: String, path: String, body: String?) async throws -> String {
         paths.append(path)
-        if offline { throw Offline() }
+        if offline { throw URLError(.notConnectedToInternet) }
         switch path {
         case "/api/health": return healthResponse
         case "/api/devices": return body!
@@ -245,7 +244,7 @@ private actor FakeTransport: SyncTransport {
     #expect(try await db.outbox().isEmpty)
     await transport.setOffline(true)
     await app.sync()
-    #expect(app.syncError != nil)
+    #expect(app.syncError == "Could not reach the server. Check the address and your connection, then try again.")
     #expect(app.library?.snapshot.episodes.count == 2)
     await transport.setOffline(false)
     await app.sync()

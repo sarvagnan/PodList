@@ -390,6 +390,7 @@ public final class ApplicationModel {
         feedRefreshTask = request
         await runSyncPass {
             var message: String?
+            var syncFailure: (any Error)?
             var requestCompleted = false
             do {
                 let summary = try await withTaskCancellationHandler { try await request.value } onCancel: { request.cancel() }
@@ -403,20 +404,20 @@ public final class ApplicationModel {
                     message = LibraryMessages.feedRefreshFailure(error, podcastTitle: podcastTitle)
                 }
             }
-            guard generation == token else { return }
+            guard generation == token else { return nil }
             feedRefreshTask = nil
             let cancelled = feedRefreshCancelling
             feedRefreshFinishing = target == .all
             if standalone {
                 if target == .all { syncError = nil }
                 await reloadLocal()
-                guard generation == token else { return }
+                guard generation == token else { return nil }
                 playback?.refresh()
                 if target == .all && requestCompleted && !cancelled && message == nil && syncError == nil { lastSync = Date() }
             } else if requestCompleted || target == .all {
                 // Earlier publishers may already have changed the catalogue.
-                await syncLibrary(forceRefresh: true)
-                guard generation == token else { return }
+                syncFailure = await syncLibrary(forceRefresh: true)
+                guard generation == token else { return nil }
             }
             resetFeedRefresh()
             if cancelled {
@@ -427,6 +428,7 @@ public final class ApplicationModel {
             else if requestCompleted && syncError == nil {
                 announcements.status(target == .all ? "Feeds refreshed." : "Podcast refreshed.")
             }
+            return syncFailure
         }
     }
 
@@ -441,51 +443,49 @@ public final class ApplicationModel {
         feedRefreshCount = FeedRefreshCount(completed: completed, total: total)
     }
 
-    private func runSyncPass(_ operation: () async -> Void) async {
+    private func runSyncPass(_ operation: () async -> (any Error)?) async {
         let scheduleToken = generation
         syncTask?.cancel(); syncSchedule.begin()
-        defer {
-            if generation == scheduleToken, automaticSync {
-                scheduleSync(after: syncSchedule.finish(), token: scheduleToken)
-            }
-        }
-        await operation()
+        let failure = await operation()
+        guard generation == scheduleToken, automaticSync else { return }
+        scheduleSync(after: syncSchedule.finish(after: failure), token: scheduleToken)
     }
 
-    private func syncLibrary(forceRefresh: Bool) async {
+    private func syncLibrary(forceRefresh: Bool) async -> (any Error)? {
         if isStandalone, let libraryEditing {
             let token = generation
             syncing = true
             var failure: String?
             do { try await libraryEditing.source.refresh(respectBackoff: !forceRefresh) }
             catch { failure = LibraryMessages.failure(error) }
-            guard generation == token else { return }
+            guard generation == token else { return nil }
             await reloadLocal()
-            guard generation == token else { return }
+            guard generation == token else { return nil }
             syncError = failure; syncing = false
             if failure == nil { lastSync = Date() }
-            return
+            return nil
         }
-        guard let client, let database else { return }
+        guard let client, let database else { return nil }
         let token = generation
         syncing = true
+        defer { if generation == token { syncing = false } }
         if forceRefresh {
             compatibilityFailure = nil
             await client.retry()
-            guard generation == token else { return }
+            guard generation == token else { return nil }
         }
-        var failure: String?
+        var failure: (any Error)?
         do {
             if let compatibilityFailure { throw compatibilityFailure }
             if let bringOver, let job = try await database.bringOverJob(), !job.complete {
                 let result = try await bringOver.resume()
-                guard generation == token else { return }
+                guard generation == token else { return nil }
                 bringOverJob = result
                 bringOverError = LibraryMessages.bringOverIssues(result.issues)
             } else { try await client.sync() }
         } catch {
             if generation == token, let compatibility = error as? SyncCompatibilityFailure { compatibilityFailure = compatibility }
-            failure = ConnectionValidation.message(for: error)
+            failure = error
             if generation == token, let job = try? await database.bringOverJob(), !job.complete {
                 bringOverJob = job; bringOverError = LibraryMessages.failure(error, operation: .bringOver)
             }
@@ -493,12 +493,18 @@ public final class ApplicationModel {
         // Read even on failure: either independent pull may already have committed.
         do {
             try await updateLibrary(.catalogue(onlyIfChanged: true))
-            guard generation == token else { return }
+            guard generation == token else { return nil }
             playback?.refresh()
-        } catch { failure = ConnectionValidation.message(for: error) }
-        guard generation == token else { return }
-        syncing = false; syncError = compatibilityFailure?.message ?? failure
-        if failure == nil { lastSync = Date(); try? await libraryEditing?.initialize(); libraryEditing?.resumeImport() }
+        } catch { failure = error }
+        guard generation == token else { return nil }
+        let syncFailure = compatibilityFailure ?? failure
+        syncError = syncFailure.map { ConnectionValidation.message(for: $0) }
+        if syncFailure == nil {
+            lastSync = Date()
+            try? await libraryEditing?.initialize()
+            if generation == token { libraryEditing?.resumeImport() }
+        }
+        return syncFailure
     }
 
     nonisolated private static func audioDirectory(_ key: String) throws -> URL {
@@ -559,7 +565,7 @@ public final class ApplicationModel {
         syncTask?.cancel()
         syncTask = Task { [weak self] in
             do { try await Task.sleep(for: delay) } catch { return }
-            guard let self, self.generation == token else { return }
+            guard !Task.isCancelled, let self, self.generation == token else { return }
             // Release the timer before sync, so a pass never cancels its own network work.
             self.syncTask = nil
             if self.syncSchedule.phase == .waiting {

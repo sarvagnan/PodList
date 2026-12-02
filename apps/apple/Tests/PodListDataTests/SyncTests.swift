@@ -156,6 +156,18 @@ private func episode() -> Episode {
     await transport.assertFinished()
 }
 
+@Test func catalogueTimeoutDoesNotMaskAnUnreadableStateResponse() async throws {
+    let db = try LocalDatabase(path: ":memory:")
+    try await db.ensureState(); try await db.setMeta("registered", "true")
+    let transport = ScriptedTransport([
+        Step("/api/sync/pull?since=0", .text("{}")),
+        Step("/api/library/changes?since=0", .offline, before: { throw URLError(.timedOut) })
+    ])
+    let sync = SyncClient(db: db, transport: transport)
+    await #expect(throws: DecodingError.self) { try await sync.sync() }
+    await transport.assertFinished()
+}
+
 @Test func lostPushRetriesExactSnapshotAndRetainsConcurrentEdit() async throws {
     let db = try LocalDatabase(path: ":memory:")
     try await db.ensureState()

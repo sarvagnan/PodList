@@ -92,6 +92,15 @@ public actor SyncClient {
     public func requirePurgePlaylistSupport() async throws {
         try await requireServerVersion(SyncProtocol.minimumVersion(.purgePlaylist(playlistId: "")))
     }
+    public static func isTransientNetworkFailure(_ error: any Error) -> Bool {
+        guard let failure = error as? URLError else { return false }
+        switch failure.code {
+        case .timedOut, .cannotFindHost, .cannotConnectToHost, .networkConnectionLost,
+             .dnsLookupFailed, .notConnectedToInternet: return true
+        default: return false
+        }
+    }
+
     public func retry() { blocked = nil }
     public func sync() async throws {
         if let inFlight { return try await inFlight.value }
@@ -113,7 +122,13 @@ public actor SyncClient {
         do { try await syncState() }
         catch { failure = error; if let compatibility = error as? SyncCompatibilityFailure { blocked = compatibility }; await onFailure(error) }
         // State and Library have independent cursors and failures.
-        do { try await syncLibrary() } catch { if let compatibility = failure as? SyncCompatibilityFailure { throw compatibility }; throw error }
+        do { try await syncLibrary() }
+        catch {
+            if let compatibility = failure as? SyncCompatibilityFailure { throw compatibility }
+            // A catalogue timeout must not hide a state failure that needs attention.
+            if let failure, Self.isTransientNetworkFailure(error), !Self.isTransientNetworkFailure(failure) { throw failure }
+            throw error
+        }
         if let failure { throw failure }
     }
     private func syncState() async throws {
