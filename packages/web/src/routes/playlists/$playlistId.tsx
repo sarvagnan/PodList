@@ -8,7 +8,7 @@ import type * as React from "react"
 import { useEffect, useRef, useState } from "react"
 import { localClient } from "#client"
 import { entryEpisodesAtom } from "../../app/data.ts"
-import { useAppState, useLibraryReady, useNowPlayingValue } from "../../app/hooks.ts"
+import { useAppState, useCanEdit, useLibraryReady, useNowPlayingValue } from "../../app/hooks.ts"
 import { restoredSelectionAtom } from "../../app/restoredEntries.ts"
 import { playbackAtom, recordAtom } from "../../app/runtime.ts"
 import { AddToPlaylist } from "../../components/episodes/AddToPlaylist.tsx"
@@ -38,6 +38,7 @@ import { focusAfterRemoval } from "../../lib/focusAfterRemoval.ts"
 import { useRowGrid } from "../../lib/rowGrid.ts"
 import { useScrollMemory } from "../../lib/scrollMemory.ts"
 import { formatLength, formatTime } from "../../lib/time.ts"
+import { useMinWidth } from "../../lib/useWide.ts"
 
 export const Route = createFileRoute("/playlists/$playlistId")({
   component: PlaylistDetail,
@@ -57,6 +58,8 @@ function PlaylistDetail() {
   const { playlistId } = Route.useParams()
   const state = useAppState()
   const ready = useLibraryReady()
+  const canEdit = useCanEdit()
+  const wide = useMinWidth("64rem")
   const episodes = AsyncResult.getOrElse(useAtomValue(entryEpisodesAtom), () => new Map())
   const record = useAtomSet(recordAtom)
   const recordMove = useAtomSet(recordAtom, { mode: "promise" })
@@ -416,6 +419,8 @@ function PlaylistDetail() {
               rowVersion={(id, index) => [
                 episodes.get(id),
                 ready,
+                canEdit,
+                wide,
                 playlist.name,
                 id === playlist.cursor,
                 id === selected,
@@ -514,8 +519,7 @@ function PlaylistDetail() {
                   {
                     label: desktopBuild ? "Show Episode Inspector" : "Open Episode",
                     run: () => {
-                      if (desktopBuild || window.matchMedia("(min-width: 64rem)").matches)
-                        selectEpisode(entry.episodeId)
+                      if (desktopBuild || wide) selectEpisode(entry.episodeId)
                       else
                         void navigate({
                           to: "/episodes/$episodeId",
@@ -556,6 +560,8 @@ function PlaylistDetail() {
                     {(sortable) => (
                       <RowMenu
                         commands={commands}
+                        canEdit={canEdit}
+                        wide={wide}
                         link={`/episodes/${entry.episodeId}`}
                         render={
                           // oxlint-disable-next-line jsx-a11y/click-events-have-key-events -- This row’s click only widens the title’s mouse target.
@@ -570,11 +576,7 @@ function PlaylistDetail() {
                             aria-selected={opened}
                             // Desktop: a click in the row's empty space opens the Episode too.
                             onClick={(event: React.MouseEvent) => {
-                              if (
-                                !plainClick(event) ||
-                                (!desktopBuild && !window.matchMedia("(min-width: 64rem)").matches)
-                              )
-                                return
+                              if (!plainClick(event) || (!desktopBuild && !wide)) return
                               if (
                                 (event.target as Element).closest("a, button, input, label, select")
                               )
@@ -662,11 +664,7 @@ function PlaylistDetail() {
                                 data-cell="title"
                                 data-episode-title={entry.episodeId}
                                 onClick={(event) => {
-                                  if (
-                                    plainClick(event) &&
-                                    (desktopBuild ||
-                                      window.matchMedia("(min-width: 64rem)").matches)
-                                  ) {
+                                  if (plainClick(event) && (desktopBuild || wide)) {
                                     event.preventDefault()
                                     selectEpisode(entry.episodeId)
                                   }
@@ -750,6 +748,7 @@ function PlaylistDetail() {
                           <GridCell className="lg:hidden">
                             <MoreMenu
                               commands={commands}
+                              canEdit={canEdit}
                               label={title ?? "Entry"}
                               link={`/episodes/${entry.episodeId}`}
                             />

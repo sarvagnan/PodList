@@ -1,16 +1,16 @@
 import { Menu } from "@base-ui/react/menu"
-import { useAtomSet, useAtomValue } from "@effect/atom-react"
+import { useAtomValue } from "@effect/atom-react"
 import { AsyncResult } from "effect/reactivity"
 import { AlertCircle, ArrowDownToLine, CircleArrowDown, Square } from "lucide-react"
 import type * as React from "react"
 import type { ReactNode } from "react"
 import { localClient } from "#client"
-import { downloadAtom, downloadsAtom } from "../../app/runtime.ts"
+import { type DownloadCommand, downloadsAtom } from "../../app/runtime.ts"
 import type { DownloadStatus } from "../../downloads/DownloadService.ts"
 
 /** This Device's download of an Episode: none, in progress, stored, or failed. */
 export function useDownloadStatus(episodeId: string): DownloadStatus | undefined {
-  return AsyncResult.getOrElse(useAtomValue(downloadsAtom), () => new Map()).get(episodeId)
+  return AsyncResult.getOrElse(useAtomValue(downloadsAtom), () => undefined)?.get(episodeId)
 }
 
 const megabytes = (bytes: number) => `${Math.max(1, Math.round(bytes / 1_000_000))} MB`
@@ -57,9 +57,13 @@ function ProgressRing({ fraction }: { readonly fraction: number | null }) {
  */
 export function DownloadButton({
   episodeId,
+  status,
+  run,
   renderButton
 }: {
   readonly episodeId: string
+  readonly status: DownloadStatus | undefined
+  readonly run: (command: DownloadCommand) => void
   /** Draws the control: an icon-only row button, or a labelled action. */
   readonly renderButton: (props: {
     readonly icon: ReactNode
@@ -70,9 +74,6 @@ export function DownloadButton({
     readonly buttonProps?: React.ComponentProps<"button">
   }) => ReactNode
 }) {
-  const status = useDownloadStatus(episodeId)
-  const run = useAtomSet(downloadAtom)
-
   if (!localClient) return null
 
   if (status?._tag === "Stored") {

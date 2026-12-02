@@ -10,11 +10,13 @@ import { type RowCommand, RowMenuItems } from "./RowMenu.tsx"
  */
 export function MoreMenu({
   commands,
+  canEdit,
   label,
   link,
   className = "text-muted-foreground hover:bg-secondary hover:text-foreground active:bg-input"
 }: {
   readonly commands: ReadonlyArray<RowCommand>
+  readonly canEdit: boolean
   /** Names the row it acts on: "More actions for <title>". */
   readonly label: string
   readonly link?: string
@@ -34,7 +36,11 @@ export function MoreMenu({
       <Menu.Portal>
         <Menu.Positioner sideOffset={6} align="end" className="z-[60]">
           <Menu.Popup className="min-w-56 rounded-xl border bg-popover p-1 text-row text-popover-foreground shadow-lg">
-            <RowMenuItems commands={commands} {...(link === undefined ? {} : { link })} />
+            <RowMenuItems
+              commands={commands}
+              canEdit={canEdit}
+              {...(link === undefined ? {} : { link })}
+            />
           </Menu.Popup>
         </Menu.Positioner>
       </Menu.Portal>

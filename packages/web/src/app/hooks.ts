@@ -28,13 +28,15 @@ export const usePlaylistStatus = (playlistId: string) => {
 }
 
 /** The Playlist that Next and Last add to: the one chosen, else the Active one. */
-export function useNextLastTarget() {
-  const state = useAppState()
-  const chosen = useAtomValue(nextLastTargetAtom)
+export function nextLastPlaylist(state: ReturnType<typeof useAppState>, chosen: string | null) {
   return (
     state?.playlists.find((p) => p.id === chosen) ??
     state?.playlists.find((p) => p.id === state.activePlaylistId)
   )
+}
+
+export function useNextLastTarget() {
+  return nextLastPlaylist(useAppState(), useAtomValue(nextLastTargetAtom))
 }
 
 /** Local clients allow offline edits. Web waits for State and server reachability. */

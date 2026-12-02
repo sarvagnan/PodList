@@ -100,6 +100,8 @@ export function LibraryBulkBar({
 
 export function LibraryTable({
   subscriptions,
+  canEdit,
+  wide,
   ruleOf,
   defaultSpeed,
   setRules,
@@ -112,6 +114,8 @@ export function LibraryTable({
   complete = true
 }: {
   readonly subscriptions: ReadonlyArray<SubscriptionSummary>
+  readonly canEdit: boolean
+  readonly wide: boolean
   readonly ruleOf: (subscriptionId: string) => {
     readonly mode: Mode
     readonly keepAtMost: number | null
@@ -246,6 +250,8 @@ export function LibraryTable({
               const on = ticked.has(s.id)
               return (
                 <RowMenu
+                  canEdit={canEdit}
+                  wide={wide}
                   key={s.id}
                   commands={commandsFor(s)}
                   link={`/library/${s.id}`}
