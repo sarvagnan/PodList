@@ -3,7 +3,7 @@ import { connect } from "node:net"
 import { startDemo } from "../../packages/web/ui-flows/demo.mjs"
 import { relay } from "./relay.mjs"
 
-const [host, port, control] = process.argv.slice(2)
+const [, port, control] = process.argv.slice(2)
 let stopping = false
 let demo
 let listener

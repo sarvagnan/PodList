@@ -16,12 +16,12 @@ export function GridCell({
   readonly children: React.ReactNode
 }) {
   return block ? (
-    // biome-ignore lint/a11y/useFocusableInteractive lint/a11y/useSemanticElements: the control inside takes focus; a flex row, not a table.
+    // oxlint-disable-next-line jsx-a11y/prefer-tag-over-role -- The control inside takes focus in this flex row.
     <div role="gridcell" className={className}>
       {children}
     </div>
   ) : (
-    // biome-ignore lint/a11y/useFocusableInteractive lint/a11y/useSemanticElements: the control inside takes focus; a flex row, not a table.
+    // oxlint-disable-next-line jsx-a11y/prefer-tag-over-role -- The control inside takes focus in this flex row.
     <span role="gridcell" className={className}>
       {children}
     </span>

@@ -181,8 +181,9 @@ export class SyncEngine extends Context.Service<
                 } else {
                   const minimum = Protocol.minimumVersion(change._tag) ?? Protocol.version + 1
                   if (minimum > Protocol.legacyVersion) {
-                    serverVersion ??= yield* transport.serverVersion ??
-                      Effect.succeed(Protocol.legacyVersion)
+                    serverVersion ??= yield* (
+                      transport.serverVersion ?? Effect.succeed(Protocol.legacyVersion)
+                    )
                     if (serverVersion < minimum)
                       return yield* Effect.die(
                         new Error("Update the PodList server to save this change")

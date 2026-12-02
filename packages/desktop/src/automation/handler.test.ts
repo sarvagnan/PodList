@@ -30,7 +30,7 @@ describe("Mac-compatible stateless MCP", () => {
       cacheScope: "private",
       resultType: "complete"
     })
-    expect(tools.map((t) => t.name)).toEqual([...tools.map((t) => t.name)].sort())
+    expect(tools.map((t) => t.name)).toEqual(tools.map((t) => t.name).sort())
     const swift = readFileSync(
       new URL("../../../../apps/apple/Sources/PodListUI/AutomationActions.swift", import.meta.url),
       "utf8"

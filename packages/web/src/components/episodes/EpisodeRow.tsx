@@ -105,12 +105,12 @@ export function EpisodeRow({
   }
   // Mounting keeps reactive dependencies alive through the request. Virtual rows
   // release their subscription as they leave; the atom's short TTL handles revisits.
-  // biome-ignore lint/correctness/useExhaustiveDependencies: a recycled row must release the old Episode.
   useEffect(
     () => () => {
       prefetched.current?.()
       prefetched.current = null
     },
+    // oxlint-disable-next-line react/exhaustive-effect-dependencies -- a recycled row must release the old Episode.
     [registry, episode.id]
   )
   const navigate = useNavigate()
@@ -448,7 +448,6 @@ export function EpisodeRow({
       commands={commands}
       link={link}
       render={
-        // biome-ignore lint/a11y/noStaticElementInteractions: the row click widens the title link's mouse target.
         <div
           role="presentation"
           className={rowClass}

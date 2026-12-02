@@ -24,6 +24,7 @@ export function DesktopOpenOpml() {
       if (running) return
       running = true
       try {
+        // oxlint-disable-next-line eslint/no-unmodified-loop-condition -- The effect cleanup changes active while the loop awaits.
         while (active && requested) {
           requested = false
           const opened = await bridge.take()

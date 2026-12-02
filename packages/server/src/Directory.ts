@@ -97,15 +97,13 @@ export class Directory extends Context.Service<
         )
         return getJson(request, PodcastIndexResponse).pipe(
           Effect.map((body) =>
-            body.feeds.map(
-              (f): DirectoryResult => ({
-                title: f.title,
-                author: nonEmpty(f.author),
-                feedUrl: f.url,
-                artworkUrl: nonEmpty(f.artwork) ?? nonEmpty(f.image),
-                source: "podcastindex"
-              })
-            )
+            body.feeds.map((f): DirectoryResult => ({
+              title: f.title,
+              author: nonEmpty(f.author),
+              feedUrl: f.url,
+              artworkUrl: nonEmpty(f.artwork) ?? nonEmpty(f.image),
+              source: "podcastindex"
+            }))
           )
         )
       }
@@ -134,17 +132,15 @@ export class Directory extends Context.Service<
             Effect.flatMap((response) => response.text),
             Effect.timeout(timeout),
             Effect.flatMap((body) => Effect.try(() => parseFeed(body))),
-            Effect.map(
-              (parsed): ReadonlyArray<DirectoryResult> => [
-                {
-                  title: parsed.title,
-                  author: parsed.author,
-                  feedUrl: url,
-                  artworkUrl: parsed.artworkUrl,
-                  source: "feed"
-                }
-              ]
-            ),
+            Effect.map((parsed): ReadonlyArray<DirectoryResult> => [
+              {
+                title: parsed.title,
+                author: parsed.author,
+                feedUrl: url,
+                artworkUrl: parsed.artworkUrl,
+                source: "feed"
+              }
+            ]),
             Effect.orElseSucceed((): ReadonlyArray<DirectoryResult> => [])
           )
 

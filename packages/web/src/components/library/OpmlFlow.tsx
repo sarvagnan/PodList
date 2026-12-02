@@ -15,6 +15,7 @@ export function OpmlStatus() {
   const completed = state.podcasts.filter((p) => p.result !== "pending").length
   return (
     <section aria-label="OPML import progress" className="px-4 py-3">
+      {/* oxlint-disable-next-line jsx-a11y/prefer-tag-over-role -- Keep the live region styled as a paragraph. */}
       <p role="status">
         {state.phase === "running" ? "Importing" : "Imported"} {completed} of{" "}
         {state.podcasts.length} · {state.name}
@@ -77,7 +78,6 @@ export function OpmlFlow() {
           : "Keep this tab open; closing it stops the import. Import the same file again to finish the rest."}{" "}
         Podcasts already in the Library are skipped.
       </p>
-      {/* biome-ignore lint/a11y/noStaticElementInteractions: the file button provides keyboard access. */}
       <div
         data-file-drop=""
         className={`mt-2 rounded-xl border-2 border-dashed p-4 text-center ${over ? "border-primary" : "border-input"}`}
@@ -118,7 +118,10 @@ export function OpmlFlow() {
           onChange={(e) => choose(e.target.files?.[0])}
         />
       </div>
-      {state.phase === "reading" && <p role="status">Reading {state.name}…</p>}
+      {state.phase === "reading" && (
+        // oxlint-disable-next-line jsx-a11y/prefer-tag-over-role -- Keep the live region styled as a paragraph.
+        <p role="status">Reading {state.name}…</p>
+      )}
       {state.phase === "error" && (
         <p role="alert">
           {state.name}: {state.error}
@@ -126,6 +129,7 @@ export function OpmlFlow() {
       )}
       {state.phase === "ready" && (
         <div>
+          {/* oxlint-disable-next-line jsx-a11y/prefer-tag-over-role -- Keep the live region styled as a paragraph. */}
           <p role="status">
             {state.name}: {state.podcasts.length} podcasts;{" "}
             {state.podcasts.filter((p) => p.result === "already in the Library").length} already in

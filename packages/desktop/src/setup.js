@@ -1,20 +1,26 @@
-const form = document.getElementById("form")
-const input = document.getElementById("address")
-const error = document.getElementById("error")
-const button = form.querySelector("button")
+// The setup page supplies these elements before loading this script.
+const form = /** @type {HTMLFormElement} */ (document.getElementById("form"))
+const input = /** @type {HTMLInputElement} */ (document.getElementById("address"))
+const error = /** @type {HTMLElement} */ (document.getElementById("error"))
+const button = /** @type {HTMLButtonElement} */ (form.querySelector("button"))
 
 // The page's one task is this field, so start there.
 input.focus()
-const cancel = document.getElementById("cancel")
-const standalone = document.getElementById("standalone")
+const cancel = /** @type {HTMLButtonElement} */ (document.getElementById("cancel"))
+const standalone = /** @type {HTMLButtonElement} */ (document.getElementById("standalone"))
 window.podlist.setup().then(({ current, last, active, mac }) => {
   if (!input.value) input.value = current ?? last ?? ""
   cancel.hidden = !active
   if (mac) {
     standalone.textContent = "Start on This Mac"
-    document.getElementById("welcome-description").textContent =
-      "Your Library, Views and Playlists, together on this Mac."
-    document.getElementById("server-description").textContent =
+    const welcomeDescription = /** @type {HTMLElement} */ (
+      document.getElementById("welcome-description")
+    )
+    welcomeDescription.textContent = "Your Library, Views and Playlists, together on this Mac."
+    const serverDescription = /** @type {HTMLElement} */ (
+      document.getElementById("server-description")
+    )
+    serverDescription.textContent =
       "Enter your PodList server address. Your Library stays available on this Mac when the server is unreachable."
   }
 })

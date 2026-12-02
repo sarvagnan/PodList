@@ -1,0 +1,90 @@
+{
+  "$schema": "./node_modules/oxlint/configuration_schema.json",
+  "plugins": ["eslint", "oxc", "react", "unicorn", "typescript", "jsx-a11y"],
+  "categories": {
+    "correctness": "warn",
+    "suspicious": "warn",
+    "perf": "warn"
+  },
+  "rules": {
+    "eslint/no-await-in-loop": "off",
+    "eslint/no-empty-pattern": "error",
+    "eslint/no-shadow": "off",
+    "eslint/no-underscore-dangle": "off",
+    "eslint/no-unused-vars": [
+      "error",
+      {
+        "argsIgnorePattern": "^_",
+        "varsIgnorePattern": "^_",
+        "caughtErrorsIgnorePattern": "^_"
+      }
+    ],
+    "eslint/no-var": "error",
+    "eslint/prefer-const": "error",
+    "jsx-a11y/click-events-have-key-events": "error",
+    "jsx-a11y/interactive-supports-focus": "error",
+    "jsx-a11y/label-has-associated-control": [
+      "error",
+      {
+        "depth": 3
+      }
+    ],
+    "jsx-a11y/no-noninteractive-tabindex": "error",
+    "jsx-a11y/no-static-element-interactions": "error",
+    "jsx-a11y/prefer-tag-over-role": "error",
+    "oxc/no-accumulating-spread": "error",
+    "oxc/no-map-spread": "off",
+    "react-hooks/exhaustive-deps": "error",
+    "react/exhaustive-effect-dependencies": "error",
+    "react/globals": "off",
+    "react/immutability": "off",
+    "react/incompatible-library": "off",
+    "react/jsx-no-constructed-context-values": "off",
+    "react/memo-dependencies": "error",
+    "react/no-array-index-key": "error",
+    "react/preserve-manual-memoization": "off",
+    "react/purity": "off",
+    "react/react-in-jsx-scope": "off",
+    "react/refs": "off",
+    "react/set-state-in-effect": "off",
+    "typescript/consistent-type-imports": [
+      "error",
+      {
+        "disallowTypeAnnotations": false
+      }
+    ],
+    "typescript/no-explicit-any": "error",
+    "unicorn/consistent-function-scoping": "off",
+    "unicorn/no-array-reverse": "off",
+    "unicorn/no-array-sort": "off",
+    "unicorn/no-new-array": "off",
+    "unicorn/prefer-add-event-listener": "off",
+    "unicorn/prefer-array-find": "off"
+  },
+  "ignorePatterns": [
+    "dist/",
+    "dist-desktop/",
+    "/prototype/",
+    "/.beads/",
+    "/.agents/",
+    "/.codex/",
+    "/.cursor/",
+    "/.claude/",
+    "/pnpm-workspace.yaml",
+    "/pnpm-lock.yaml",
+    "/apps/android/app/src/androidTest/assets/",
+    "*.md",
+    "routeTree.gen.ts",
+    "/packages/domain/src/MentionsFoldData.ts",
+    "/packages/domain/protocol/",
+    "/apps/apple/Sources/PodListDomain/Resources/operation.schema.json"
+  ],
+  "overrides": [
+    {
+      "files": ["packages/web/src/**/*.{ts,tsx}"],
+      "rules": {
+        "react-hooks/rules-of-hooks": "error"
+      }
+    }
+  ]
+}

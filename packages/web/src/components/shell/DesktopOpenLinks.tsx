@@ -49,6 +49,7 @@ export function DesktopOpenLinks() {
       if (draining) return
       draining = true
       try {
+        // oxlint-disable-next-line eslint/no-unmodified-loop-condition -- The effect cleanup changes active while the loop awaits.
         while (active && signalled) {
           signalled = false
           for (const link of await bridge.take()) {

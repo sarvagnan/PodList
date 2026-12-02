@@ -57,6 +57,7 @@ describe("live cursor connection", () => {
     vi.useFakeTimers()
     vi.stubGlobal(
       "WebSocket",
+      // oxlint-disable-next-line typescript/no-extraneous-class -- The fake WebSocket must throw when constructed.
       class {
         constructor() {
           throw new Error("blocked")

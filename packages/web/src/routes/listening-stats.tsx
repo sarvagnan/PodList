@@ -171,7 +171,6 @@ function ListeningStats() {
               </div>
               <details className="mt-3" open={tableOpen}>
                 {/* Store before navigation can outrun the asynchronous toggle event (DATA-06). */}
-                {/* biome-ignore lint/a11y/noStaticElementInteractions: summary has native keyboard activation. */}
                 <summary
                   onClick={(event) => {
                     event.preventDefault()
@@ -235,7 +234,6 @@ function ListeningStats() {
               )}
             </section>
             <details className="text-small text-muted-foreground" open={aboutOpen}>
-              {/* biome-ignore lint/a11y/noStaticElementInteractions: summary has native keyboard activation. */}
               <summary
                 onClick={(event) => {
                   event.preventDefault()

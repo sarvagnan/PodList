@@ -2,8 +2,8 @@
   "name": "@podlist/api",
   "version": "0.0.0",
   "private": true,
-  "type": "module",
   "description": "The HTTP API contract shared by the server and clients.",
+  "type": "module",
   "exports": {
     ".": "./src/index.ts",
     "./openapi": "./src/OpenApi.ts"
