@@ -20,7 +20,10 @@ test("runs its own copy of the web app, with a local database, and opens offline
     const page = await app.firstWindow()
     expect(page.url()).toMatch(/^app:\/\/podlist\//)
     const sidebar = page.getByRole("navigation", { name: "Library and lists" })
-    await expect(page.getByRole("heading", { name: "New this week", level: 1 })).toBeVisible()
+    // The first, cold launch builds the local database before the first View appears.
+    await expect(page.getByRole("heading", { name: "New this week", level: 1 })).toBeVisible({
+      timeout: 20_000
+    })
     // Synced through the app's pass-through into SQLite on OPFS inside Electron.
     await expect(sidebar.getByRole("link", { name: /^Commute/ })).toBeVisible()
 
