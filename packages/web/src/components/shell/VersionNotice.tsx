@@ -29,6 +29,7 @@ export function VersionNotice() {
   const appOlder = server > Protocol.version
   return (
     <div
+      // oxlint-disable-next-line jsx-a11y/prefer-tag-over-role -- Keep the live region on its existing layout wrapper.
       role="status"
       className="flex flex-wrap items-center gap-x-3 gap-y-1 border-b bg-accent px-4 py-2.5 text-row md:px-8"
     >

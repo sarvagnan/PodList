@@ -97,7 +97,7 @@ export function EpisodeList({
   }
   return (
     <>
-      {/* biome-ignore lint/a11y/useSemanticElements: a virtualised grid of flex rows. */}
+      {/* oxlint-disable-next-line jsx-a11y/interactive-supports-focus -- The virtualized grid gives focus to its cells. */}
       <div
         ref={listRef}
         role="grid"
@@ -114,10 +114,10 @@ export function EpisodeList({
           const episode = episodes[item.index]
           if (episode === undefined) return null
           return (
-            // biome-ignore lint/a11y/useSemanticElements lint/a11y/useFocusableInteractive: a row of the grid above.
             <div
               key={episode.id}
               ref={virtualizer.measureElement}
+              // oxlint-disable-next-line jsx-a11y/prefer-tag-over-role -- A row of the virtualized grid above.
               role="row"
               data-index={item.index}
               data-row={item.index}

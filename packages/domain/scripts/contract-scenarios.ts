@@ -117,17 +117,15 @@ export const contractScenarios: ReadonlyArray<Scenario> = [
       add("D", "next")
     ]
   },
-  ...[false, true].map(
-    (reverse): Scenario => ({
-      name: `equal-position-time-${reverse ? "reverse" : "forward"}`,
-      description:
-        "Equal listenedAt uses the last arrival for Position; Timeline sampling retains the first point. Device id and sequence do not break ties.",
-      changes: [
-        add("A"),
-        ...(reverse ? [report(20, 1, "mac"), report(10, 1)] : [report(10, 1), report(20, 1, "mac")])
-      ]
-    })
-  ),
+  ...[false, true].map((reverse): Scenario => ({
+    name: `equal-position-time-${reverse ? "reverse" : "forward"}`,
+    description:
+      "Equal listenedAt uses the last arrival for Position; Timeline sampling retains the first point. Device id and sequence do not break ties.",
+    changes: [
+      add("A"),
+      ...(reverse ? [report(20, 1, "mac"), report(10, 1)] : [report(10, 1), report(20, 1, "mac")])
+    ]
+  })),
   {
     name: "stale-listen-still-adds-time",
     description:

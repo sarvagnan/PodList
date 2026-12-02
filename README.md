@@ -110,13 +110,13 @@ Each app asks for a server address on first launch. On Android and the Mac you c
 ## Working on it
 
 ```sh
-pnpm check                          # lint, typecheck and unit tests
+pnpm check                          # lint, formatting, typecheck and unit tests
 pnpm --filter @podlist/web e2e      # browser tests (Playwright)
 pnpm check:android                  # Kotlin rule and data tests
 cd apps/apple && swift test         # Swift tests
 ```
 
-`pnpm format` fixes lint and formatting problems. CI runs `pnpm check`, the web build and the browser tests on every push.
+`pnpm lint` runs Oxlint, and warnings fail the command. `pnpm format` writes Oxfmt formatting. `pnpm format:check` checks formatting without writing. CI runs `pnpm check`, the web build and the browser tests.
 
 Where to read next:
 

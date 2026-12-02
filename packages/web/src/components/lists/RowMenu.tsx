@@ -65,7 +65,7 @@ export function RowMenuItems({
       : [...commands, { separator: true }, { label: "Copy link", run: () => void copy(link) }]
   return all.map((command, index) =>
     "separator" in command ? (
-      // biome-ignore lint/suspicious/noArrayIndexKey: separators have no identity of their own.
+      // oxlint-disable-next-line react/no-array-index-key -- Separators have no identity of their own.
       <ContextMenu.Separator key={`separator-${index}`} className="my-1 h-px bg-border" />
     ) : command.checked === undefined ? (
       <ContextMenu.Item

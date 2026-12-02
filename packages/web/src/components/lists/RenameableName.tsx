@@ -75,6 +75,7 @@ export function RenameableName({
   return (
     <div className="min-w-0 space-y-2 px-3 py-3">
       {open && !disabled ? (
+        // oxlint-disable-next-line jsx-a11y/no-noninteractive-element-interactions -- Escape closes the rename form from any field.
         <form
           aria-label={`Rename ${kind}`}
           onSubmit={(event) => {

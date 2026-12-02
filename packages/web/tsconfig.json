@@ -14,6 +14,7 @@
     "vite.config.ts",
     "pwa-assets.config.ts",
     "playwright.config.ts",
-    "playwright.cross-client.config.ts"
+    "playwright.cross-client.config.ts",
+    "vitest.config.ts"
   ]
 }

@@ -558,10 +558,11 @@ function PlaylistDetail() {
                         commands={commands}
                         link={`/episodes/${entry.episodeId}`}
                         render={
-                          // biome-ignore lint/a11y/useSemanticElements lint/a11y/useFocusableInteractive lint/a11y/useKeyWithClickEvents: a row of the grid above; its click only widens the title's mouse target.
+                          // oxlint-disable-next-line jsx-a11y/click-events-have-key-events -- This row’s click only widens the title’s mouse target.
                           <div
                             ref={sortable.ref}
                             style={sortable.style}
+                            // oxlint-disable-next-line jsx-a11y/prefer-tag-over-role -- A row of the sortable grid above.
                             role="row"
                             data-row={index}
                             aria-rowindex={index + 1}
@@ -638,6 +639,7 @@ function PlaylistDetail() {
                               // Title lines (two where the row is narrow, as titles wrap there) and
                               // below a facts line, each the height of the real one, so nothing
                               // moves when the details arrive (APPEAR-11).
+                              // oxlint-disable-next-line jsx-a11y/prefer-tag-over-role -- Keep the live region on its existing layout wrapper.
                               <span role="status" aria-label="Loading Episode" className="block">
                                 <span className="flex h-[1.5em] items-center text-row">
                                   <span className="block h-3.5 w-2/3 rounded bg-secondary" />

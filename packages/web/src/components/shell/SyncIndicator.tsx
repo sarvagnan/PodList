@@ -32,6 +32,7 @@ export function SyncIndicator({ variant }: { readonly variant: "phone" | "deskto
   // changing pending count off the visual line so wrapping cannot move the player/toast.
   return (
     <div
+      // oxlint-disable-next-line jsx-a11y/prefer-tag-over-role -- Keep the live region on its existing layout wrapper.
       role="status"
       data-sync-feedback={variant}
       className={`${showing ? "" : "invisible "}${
