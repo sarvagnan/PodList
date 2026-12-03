@@ -56,12 +56,26 @@ public struct HttpTransport: SyncTransport {
     }
 
     static func timeout(method: String, path: String) -> TimeInterval {
-        // The refresh response arrives only after publisher requests finish.
-        // An all-feed pass can run several batches of slow publishers.
-        if method == "POST" && path == "/api/library/refresh" { return 600 }
-        if method == "POST" && path.hasPrefix("/api/subscriptions/") && path.hasSuffix("/refresh") { return 30 }
-        if ["/api/subscriptions/import", "/api/subscriptions/bring-over"].contains(path) { return 120 }
-        if ["/api/subscriptions", "/api/podcasts/read", "/api/podcasts/episodes"].contains(path) { return 30 }
-        return 2
+        let route = path.prefix { $0 != "?" }
+        switch route {
+        case "/api/library/refresh" where method == "POST":
+            // An all-feed refresh may wait for several batches of publishers.
+            return 600
+        case "/api/subscriptions/import", "/api/subscriptions/bring-over":
+            // Bulk transfers can resolve or copy several subscriptions in one request.
+            return 120
+        case "/api/directory/search", "/api/subscriptions", "/api/podcasts/read", "/api/podcasts/episodes":
+            // Allow for a slow publisher or a directory lookup that falls back to a second upstream.
+            return 30
+        case "/api/sync/pull", "/api/sync/push", "/api/library/changes", "/api/devices":
+            // Give cold servers time to serve the first catalogue page, snapshot or write.
+            return 10
+        case _ where method == "POST" && route.hasPrefix("/api/subscriptions/") && route.hasSuffix("/refresh"):
+            // A single-feed refresh waits for its publisher.
+            return 30
+        default:
+            // Keep lightweight requests such as connection checks quick to fail.
+            return 2
+        }
     }
 }

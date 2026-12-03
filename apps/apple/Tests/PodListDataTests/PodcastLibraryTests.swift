@@ -99,10 +99,29 @@ private actor LibraryHTTPFixture: SyncTransport {
     await #expect(throws: FeedRefreshFailure.publisherFailed) { try await source.refreshSubscription("server/s?") }
     await http.failRefresh(with: 503)
     await #expect(throws: HttpFailure.self) { try await source.refreshSubscription("server/s?") }
-    #expect(HttpTransport.timeout(method: "POST", path: "/api/library/refresh") == 600)
-    #expect(HttpTransport.timeout(method: "POST", path: "/api/subscriptions/server%2Fs%3F/refresh") == 30)
-    #expect(HttpTransport.timeout(method: "GET", path: "/api/library/changes?since=0") == 2)
 }
+
+@Test(arguments: [
+    ("POST", "/api/library/refresh", 600),
+    ("POST", "/api/subscriptions/import", 120),
+    ("POST", "/api/subscriptions/bring-over", 120),
+    ("POST", "/api/subscriptions/server%2Fs%3F/refresh", 30),
+    ("GET", "/api/directory/search?q=Market%20Hours", 30),
+    ("POST", "/api/subscriptions", 30),
+    ("POST", "/api/podcasts/read", 30),
+    ("POST", "/api/podcasts/episodes", 30),
+    ("GET", "/api/sync/pull?since=0", 10),
+    ("POST", "/api/sync/push", 10),
+    ("GET", "/api/library/changes?since=0", 10),
+    ("POST", "/api/devices", 10),
+    ("GET", "/api/health", 2),
+    ("GET", "/api/library/refresh", 2),
+    ("GET", "/api/directory/search-other?q=podcast", 2)
+])
+func serverTimeoutsMatchRequestWork(method: String, path: String, seconds: Int) {
+    #expect(HttpTransport.timeout(method: method, path: path) == TimeInterval(seconds))
+}
+
 @Test func serverLibraryUsesExistingEndpointsAndBringsMetadataBeforeStateEdits() async throws {
     let db = try LocalDatabase(path: ":memory:"); try await db.ensureState()
     let http = LibraryHTTPFixture(), source = PodcastLibrary(database: db, transport: http, publisher: FeedHTTP())
