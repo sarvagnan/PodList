@@ -96,6 +96,7 @@ export function SubscriptionButton({
           "Subscribe"
         )}
       </button>
+      {/* oxlint-disable-next-line jsx-a11y/prefer-tag-over-role -- Keep the live region on its existing layout wrapper. */}
       <span role="status" className="sr-only">
         {armed
           ? `Unsubscribe from ${title} armed. Activate again within ${armSeconds === 4 ? "four" : "five"} seconds to unsubscribe.`

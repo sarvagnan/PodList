@@ -103,7 +103,6 @@ function command(binary, args, label, { env = {}, timeout = 600_000 } = {}) {
   return { result, process: processHandle }
 }
 
-const tart = (label, ...args) => command("tart", args, label).result
 const guest = (label, args, options) =>
   command("tart", ["exec", vm, "/bin/bash", guestScript, ...args], label, options)
 const boat = (label, ...args) => command("boat", args, label).result

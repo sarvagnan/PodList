@@ -23,7 +23,7 @@ jobs:
       - run: pnpm install --frozen-lockfile
       - name: Install Chromium for browser tests
         run: pnpm --filter @podlist/web exec playwright install --with-deps chromium
-      - name: Lint, typecheck and tests (web tests run in Chromium)
+      - name: Lint, formatting, typecheck and tests (web tests run in Chromium)
         run: pnpm check
       - name: Build the web app
         run: pnpm --filter @podlist/web build

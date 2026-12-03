@@ -11,5 +11,6 @@ self.addEventListener("message", ({ data }: MessageEvent<{ id: number; request: 
   } catch (error) {
     reply = { id, error: error instanceof Error ? error.message : String(error) }
   }
+  // oxlint-disable-next-line unicorn/require-post-message-target-origin -- DedicatedWorkerGlobalScope.postMessage has no target origin.
   self.postMessage(reply)
 })

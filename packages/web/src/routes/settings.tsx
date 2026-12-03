@@ -25,9 +25,8 @@ import { desktopSettingsPane, singleKeyShortcuts } from "../lib/remembered.ts"
 
 export const Route = createFileRoute("/settings")({
   component: SettingsScreen,
-  validateSearch: (search: Record<string, unknown>) => ({
-    ...(desktopBuild && search.opml === true ? { opml: true as const } : {})
-  })
+  validateSearch: (search: Record<string, unknown>) =>
+    desktopBuild && search.opml === true ? { opml: true as const } : {}
 })
 
 const change = Schema.decodeUnknownSync(Operation.Change)

@@ -322,7 +322,7 @@ function LibraryScreen() {
                       commands={commandsFor(s)}
                       link={`/library/${s.id}`}
                       render={
-                        // biome-ignore lint/a11y/useKeyWithClickEvents: the title link is the keyboard way in; this only widens the mouse target.
+                        // oxlint-disable-next-line jsx-a11y/click-events-have-key-events, jsx-a11y/no-noninteractive-element-interactions -- The title link is the keyboard way in; this only widens the mouse target.
                         <li
                           onClick={(event: React.MouseEvent) => {
                             if (

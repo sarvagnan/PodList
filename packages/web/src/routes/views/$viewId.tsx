@@ -99,6 +99,7 @@ function ViewDetail() {
       const still = window.location.pathname === `/views/${viewId}`
       if (!still && left !== undefined && untouched(left)) void drop.current(left)
     },
+    // oxlint-disable-next-line react/exhaustive-effect-dependencies -- The stable ref is read when leaving the View.
     [viewId]
   )
   const ready = useLibraryReady()

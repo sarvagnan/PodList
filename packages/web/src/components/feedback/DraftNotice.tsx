@@ -8,6 +8,7 @@ export function DraftNotice({
 }) {
   if (!unsaved) return null
   return (
+    // oxlint-disable-next-line jsx-a11y/prefer-tag-over-role -- Keep the live region on its existing layout wrapper.
     <div role="status" className="mt-4 rounded-lg border border-destructive p-3 text-small">
       <p>This draft couldn’t be saved on this Device</p>
       <button

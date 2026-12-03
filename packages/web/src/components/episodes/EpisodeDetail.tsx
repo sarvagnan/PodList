@@ -140,6 +140,7 @@ export function EpisodeDetail({
   const copyLink = useCopyEpisodeLink()
 
   if (AsyncResult.isInitial(result) && !detail) {
+    // oxlint-disable-next-line jsx-a11y/prefer-tag-over-role -- Keep the live region on its existing layout wrapper.
     return <div role="status" aria-label="Loading Episode" className="h-40" />
   }
   if (detail === null) {
@@ -396,6 +397,7 @@ export function EpisodeDetail({
               </button>
             </p>
           ) : (
+            // oxlint-disable-next-line jsx-a11y/prefer-tag-over-role -- Keep the live region styled as a paragraph.
             <p role="status">Loading Episode details…</p>
           )}
         </div>
@@ -407,12 +409,12 @@ export function EpisodeDetail({
           <div className="mt-2 max-w-prose space-y-3 text-row leading-relaxed whitespace-pre-line">
             {notes.length > 0 ? (
               notes.map((parts, paragraph) => (
-                // biome-ignore lint/suspicious/noArrayIndexKey: immutable parsed feed text.
+                // oxlint-disable-next-line react/no-array-index-key -- Immutable parsed feed text.
                 <p key={paragraph}>
                   {parts.map((part, index) =>
                     part.href ? (
                       <a
-                        // biome-ignore lint/suspicious/noArrayIndexKey: immutable parsed feed text.
+                        // oxlint-disable-next-line react/no-array-index-key -- Immutable parsed feed text.
                         key={index}
                         href={part.href}
                         target="_blank"
