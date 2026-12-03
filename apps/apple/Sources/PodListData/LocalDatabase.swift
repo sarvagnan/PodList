@@ -21,6 +21,7 @@ public actor LocalDatabase {
                     if try storage.query("SELECT id FROM apple_migration WHERE scope = ? AND id = ?", [.text(scope), .integer(Int64(migration.id))]).isEmpty {
                         for sql in migration.statements { try storage.execute(sql) }
                         if scope == "shared" && migration.id == 4 { try Self.backfillMentions(storage) }
+                        if scope == "apple" && migration.id == 6 { try Self.migrateSearchText(storage) }
                         try storage.execute("INSERT INTO apple_migration (scope, id, name) VALUES (?, ?, ?)", [.text(scope), .integer(Int64(migration.id)), .text(migration.name)])
                     }
                 }
@@ -74,6 +75,39 @@ public actor LocalDatabase {
             }
         }
     }
+    private static func migrateSearchText(_ storage: SQLite) throws {
+        // Databases opened by an earlier stage 2 build already dropped these columns.
+        let columns = Set(try storage.query("PRAGMA table_info(episode)").compactMap { $0["name"]?.string })
+        for name in ["description", "description_folded"] where !columns.contains(name) {
+            try storage.execute("ALTER TABLE episode ADD COLUMN \(name) TEXT NOT NULL DEFAULT ''")
+        }
+
+        // SQLite's text replacement stops at NUL. Strip it in Swift, preserving
+        // the entire folded value and letting the search triggers update FTS.
+        for (table, key, fields) in [
+            ("subscription", "id", ["title_folded"]),
+            ("episode", "id", ["title_folded"]),
+            ("episode_notes", "episode_id", ["title_folded", "description_folded"])
+        ] {
+            let hasNul = fields.map { "instr(CAST(\($0) AS BLOB), x'00') > 0" }.joined(separator: " OR ")
+            let assignments = fields.map { "\($0) = ?" }.joined(separator: ", ")
+            let projection = fields.joined(separator: ", ")
+            var after: String?
+            while true {
+                let page = try storage.query("""
+                    SELECT \(key), \(projection) FROM \(table)
+                    WHERE (\(hasNul)) \(after == nil ? "" : "AND \(key) > ?") ORDER BY \(key) LIMIT 128
+                    """, after.map { [.text($0)] } ?? [])
+                guard let last = page.last else { break }
+                for row in page {
+                    let values = fields.map { SQLValue.text(row[$0]!.string!.replacingOccurrences(of: "\0", with: "")) }
+                    try storage.execute("UPDATE \(table) SET \(assignments) WHERE \(key) = ?", values + [row[key]!])
+                }
+                after = last[key]!.string!
+            }
+        }
+    }
+
     public func execute(_ sql: String, _ params: [SQLValue] = []) throws { try storage.execute(sql, params) }
     public func query(_ sql: String, _ params: [SQLValue] = []) throws -> [Row] { try storage.query(sql, params) }
 
@@ -94,14 +128,17 @@ public actor LocalDatabase {
     }
 
     func catalogueProgress() throws -> (cursor: Int64, reset: String?) {
-        let cursor = try getMeta("catalogueReaderV6") == "true" ? getMeta("catalogueCursor").flatMap(Int64.init) ?? 0 : 0
-        return (cursor, try getMeta("catalogueReset"))
+        try storage.transaction(readOnly: true) {
+            let cursor = try getMeta("catalogueReaderV6") == "true" ? getMeta("catalogueCursor").flatMap(Int64.init) ?? 0 : 0
+            return (cursor, try getMeta("catalogueReset"))
+        }
     }
 
     func commitCataloguePage(subscriptions: [Subscription], episodes: [Episode], cursor: Int64?,
                              complete: Bool, reset: String?) throws {
-        guard try getMeta("catalogueReset") == reset else { throw CancellationError() }
-        try upsertLibrary(subscriptions: subscriptions, episodes: episodes, cursor: cursor, catalogueComplete: complete)
+        try writeLibrary(subscriptions: subscriptions, episodes: episodes, cursor: cursor, catalogueComplete: complete) {
+            guard try getMeta("catalogueReset") == reset else { throw CancellationError() }
+        }
     }
 
     private func optimizeCatalogue() throws {
@@ -192,9 +229,15 @@ public actor LocalDatabase {
 
     public func upsertLibrary(subscriptions: [Subscription], episodes: [Episode], cursor: Int64? = nil,
                               catalogueComplete: Bool = false) throws {
+        try writeLibrary(subscriptions: subscriptions, episodes: episodes, cursor: cursor, catalogueComplete: catalogueComplete)
+    }
+
+    private func writeLibrary(subscriptions: [Subscription], episodes: [Episode], cursor: Int64?,
+                              catalogueComplete: Bool, validate: () throws -> Void = {}) throws {
         let interval = PerformanceSignposts.begin("DatabaseUpsertLibrary")
         defer { PerformanceSignposts.end("DatabaseUpsertLibrary", interval) }
         try storage.transaction {
+            try validate()
             for s in subscriptions {
                 var row: Row = [
                     "id": .text(s.id), "feed_url": .text(s.feedUrl), "title": .text(s.title), "title_folded": .text(Mentions.fold(s.title)),
@@ -221,11 +264,12 @@ public actor LocalDatabase {
                 let title = Mentions.fold(e.title)
                 try storage.execute("""
                     INSERT INTO episode (id, subscription_id, guid, title, title_folded, published, duration, audio_url,
-                        artwork_url, chapters, audio_updated_at, website_url)
-                    VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                        artwork_url, chapters, audio_updated_at, website_url, description)
+                    VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, '')
                     ON CONFLICT(id) DO UPDATE SET
                         subscription_id = excluded.subscription_id, guid = excluded.guid, title = excluded.title,
                         title_folded = excluded.title_folded, published = excluded.published, duration = excluded.duration,
+                        description = '', description_folded = '',
                         audio_url = excluded.audio_url, artwork_url = excluded.artwork_url, chapters = excluded.chapters,
                         audio_updated_at = excluded.audio_updated_at, website_url = CASE WHEN ? THEN excluded.website_url ELSE episode.website_url END,
                         chapters_fetched_at = CASE WHEN episode.audio_url = excluded.audio_url

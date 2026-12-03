@@ -106,7 +106,9 @@ private func normalize(_ sql: String) -> String {
         #expect(try await db.evaluate(view, now: 1).count == 260)
         #expect(try await db.readEpisode(id: "0")?.description == "Straße é")
         #expect(try await db.query("SELECT description_folded FROM episode_notes WHERE episode_id = '0'").first?["description_folded"] == .text("strasse e"))
-        #expect(try await db.query("PRAGMA table_info(episode)").allSatisfy { $0["name"] != .text("description") })
+        let legacyRow = try #require(try await db.query("SELECT * FROM episode WHERE id = '0'").first)
+        #expect(legacyRow["description"] == .text(""))
+        #expect(legacyRow["description_folded"] == .text(""))
         #expect(try await db.getMeta("ruleSince:s") == "123")
         #expect(try await db.query("SELECT since FROM download_rule").first?["since"] == .null)
         #expect(try await db.query("SELECT subscription_id FROM download_rule ORDER BY ordinal").compactMap { $0["subscription_id"]?.string } == ["s", "a"])
@@ -140,7 +142,7 @@ private func normalize(_ sql: String) -> String {
     #expect(try await reopened.outbox() == [first, second])
     #expect(try await reopened.loadState().episodeStates["a"]?.starred == true)
     #expect(try await reopened.confirmedState()?.episodeStates.isEmpty == true)
-    #expect(try await reopened.query("SELECT count(*) AS n FROM apple_migration").first?["n"] == .integer(12))
+    #expect(try await reopened.query("SELECT count(*) AS n FROM apple_migration").first?["n"] == .integer(13))
     let columns = try await reopened.query("PRAGMA table_info(episode)").compactMap { $0["name"]?.string }
     #expect(columns.contains("chapters_url"))
     #expect(columns.contains("chapters_fetched_at"))
@@ -243,4 +245,82 @@ private func normalize(_ sql: String) -> String {
     task.cancel()
     await #expect(throws: CancellationError.self) { try await task.value }
     #expect(try await reader.query(CompiledQuery(sql: "SELECT 1 AS ready", params: [])) == [["ready": .integer(1)]])
+}
+
+
+@Test func earlierStageTwoDatabaseRestoresLegacyColumnsAndRepairsNulSearch() async throws {
+    let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+    try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: false)
+    defer { try? FileManager.default.removeItem(at: directory) }
+    let path = directory.appendingPathComponent("library.sqlite").path
+    func writeEarlierDatabase() async throws {
+        let db = try LocalDatabase(path: path)
+        let (sub, original) = searchFixture()
+        try await db.upsertLibrary(subscriptions: [sub], episodes: [original])
+        try await db.execute("DELETE FROM apple_migration WHERE scope = 'apple' AND id = 6")
+        try await db.execute("ALTER TABLE episode DROP COLUMN description")
+        try await db.execute("ALTER TABLE episode DROP COLUMN description_folded")
+        let old = .text("audio\0suffix") as SQLValue
+        try await db.execute("UPDATE episode_notes SET description = ?, description_folded = ?", [old, old])
+    }
+    try await writeEarlierDatabase()
+    let db = try LocalDatabase(path: path)
+    let legacyRow = try #require(try await db.query("SELECT * FROM episode WHERE id = 'a'").first)
+    #expect(legacyRow["description"] == .text(""))
+    #expect(legacyRow["description_folded"] == .text(""))
+    #expect(try await db.readEpisode(id: "a")?.description == "audio\0suffix")
+    #expect(try await db.evaluate(searchView("suffix"), now: 0).first?["id"] == .text("a"))
+}
+
+@Test func nulSearchMatchesLiteralSwiftSubstringOverTheWholeFoldedValue() async throws {
+    let db = try LocalDatabase(path: ":memory:")
+    let (sub, original) = searchFixture()
+    var marked = original
+    marked.description = "audio\0suffix xyz"
+    var unmarked = original
+    unmarked.id = "b"
+    unmarked.guid = "b"
+    unmarked.description = "audio only"
+    let episodes = [marked, unmarked]
+    try await db.upsertLibrary(subscriptions: [sub], episodes: episodes)
+    for text in ["\0xyz", "suffix", "audio\0suffix", "\0", "xyz suffix", "\0missing"] {
+        let words = text.replacingOccurrences(of: "\0", with: "").split(separator: " ").map(String.init)
+        let expected = episodes.filter { episode in
+            let fields = [episode.title, episode.description, sub.title].map { $0.replacingOccurrences(of: "\0", with: "") }
+            return words.allSatisfy { word in fields.contains { $0.range(of: word, options: .literal) != nil } }
+        }.map(\.id)
+        #expect(try await db.evaluate(searchView(text), now: 0).compactMap { $0["id"]?.string } == expected)
+    }
+}
+
+@Test func longSearchHandlesRepeatedAndDistinctWordsWithinTheMcpLimit() async throws {
+    let db = try LocalDatabase(path: ":memory:")
+    let (sub, original) = searchFixture()
+    let words = (0..<1_100).map { String(UnicodeScalar(0x4E00 + $0)!) }
+    var complete = original
+    complete.description = "a " + words.joined(separator: " ")
+    var incomplete = original
+    incomplete.id = "b"
+    incomplete.guid = "b"
+    incomplete.description = words.dropLast().joined(separator: " ")
+    try await db.upsertLibrary(subscriptions: [sub], episodes: [complete, incomplete])
+    for text in [Array(repeating: "a", count: 1_100).joined(separator: " "), words.joined(separator: " ")] {
+        #expect(text.utf8.count <= 8_192)
+        let view = searchView(text)
+        #expect(try await db.evaluate(view, now: 0).compactMap { $0["id"]?.string } == ["a"])
+        let page = try await db.automationPage(filter: view.filter, sort: view.sort, viewLimit: nil, now: 0, offset: 0, limit: 1)
+        #expect(page.total == 1 && page.episodes.map(\.id) == ["a"])
+    }
+}
+
+private func searchFixture() -> (Subscription, Episode) {
+    let sub = Subscription(id: "s", feedUrl: "https://example.test/feed", title: "pod", author: nil, description: nil,
+                           artwork: nil, subscribedAt: 0, unsubscribedAt: nil, playedThreshold: nil, playbackSettings: .init())
+    let episode = Episode(id: "a", subscriptionId: sub.id, guid: "a", title: "clip", description: "original", published: 1,
+                          duration: nil, audioUrl: "https://example.test/audio", artwork: nil, chapters: [], audioUpdatedAt: nil)
+    return (sub, episode)
+}
+
+private func searchView(_ text: String) -> View {
+    View(id: "search", name: "Search", filter: .init(text: text), sort: .publishedDesc, limit: nil)
 }

@@ -31,11 +31,12 @@ public enum ViewQuery {
             params += podcasts.subscriptionIds.map(SQLValue.text)
         }
         if let text = filter.text {
-            // Empty text is unrestricted, just as the contract's LIKE '%%'.
-            for word in Mentions.words(text) {
-                // One literal trigram per word gives a candidate superset. SQLite's
-                // LIKE remains authoritative for wildcards, punctuation and short words.
-                if useSearchIndex, word.unicodeScalars.count >= 3, !word.utf8.contains(0) {
+            // SQLite compares bytes. Preserve distinctions Swift String equality may fold.
+            var seen = Set<Data>()
+            let words = Mentions.words(text).filter { seen.insert(Data($0.utf8)).inserted }
+            if useSearchIndex {
+                // A few necessary trigrams narrow the candidate set even for a long query.
+                for word in words.lazy.filter({ $0.unicodeScalars.count >= 3 }).prefix(8) {
                     let trigram = String(word.unicodeScalars.prefix(3)).replacingOccurrences(of: "\"", with: "\"\"")
                     conditions.append("""
                     e.id IN (
@@ -49,13 +50,23 @@ public enum ViewQuery {
                     """)
                     params += Array(repeating: .text("\"\(trigram)\""), count: 2)
                 }
+            }
+            if !words.isEmpty {
+                // Keep the exact test flat. There must be no word missing from all three fields.
+                let values = words.map { _ in "(?)" }.joined(separator: ",")
                 conditions.append("""
-                (e.title_folded LIKE ? ESCAPE '\\' OR s.title_folded LIKE ? ESCAPE '\\' OR EXISTS (
-                    SELECT 1 FROM episode_notes n WHERE n.episode_id = e.id AND n.description_folded LIKE ? ESCAPE '\\'
-                ))
+                NOT EXISTS (
+                    SELECT 1 FROM (VALUES \(values)) AS terms
+                    WHERE NOT (e.title_folded LIKE terms.column1 ESCAPE '\\' OR s.title_folded LIKE terms.column1 ESCAPE '\\'
+                        OR EXISTS (SELECT 1 FROM episode_notes n WHERE n.episode_id = e.id
+                                   AND n.description_folded LIKE terms.column1 ESCAPE '\\'))
+                )
                 """)
-                let escaped = word.replacingOccurrences(of: "\\", with: "\\\\").replacingOccurrences(of: "%", with: "\\%").replacingOccurrences(of: "_", with: "\\_")
-                params += Array(repeating: .text("%\(escaped)%"), count: 3)
+                params += words.map { word in
+                    let escaped = word.replacingOccurrences(of: "\\", with: "\\\\")
+                        .replacingOccurrences(of: "%", with: "\\%").replacingOccurrences(of: "_", with: "\\_")
+                    return .text("%\(escaped)%")
+                }
             }
         }
         switch filter.played {

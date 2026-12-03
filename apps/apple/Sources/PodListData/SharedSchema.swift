@@ -90,8 +90,8 @@ public enum SharedSchema {
             INSERT INTO episode_notes (episode_id, title_folded, description, description_folded)
             SELECT id, title_folded, description, description_folded FROM episode ORDER BY rowid
             """,
-            "ALTER TABLE episode DROP COLUMN description",
-            "ALTER TABLE episode DROP COLUMN description_folded",
+            // A previous Mac build still reads these columns. Keep the base rows small.
+            "UPDATE episode SET description = '', description_folded = ''",
             """
             CREATE VIRTUAL TABLE episode_search USING fts5(
                 title_folded, description_folded, content='episode_notes',
@@ -268,6 +268,7 @@ public enum SharedSchema {
         Migration(id: 5, name: "bring_over_episode_staging", statements: [
             "CREATE TABLE bring_over_episodes (subscription_id TEXT PRIMARY KEY, doc TEXT NOT NULL)"
         ]),
+        Migration(id: 6, name: "episode_compatibility_and_search_nuls", statements: []),
     ]
     public static let deviceMigrations: [Migration] = [
         Migration(id: 1, name: "device_feeds", statements: [
