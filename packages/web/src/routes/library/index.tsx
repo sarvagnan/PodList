@@ -8,7 +8,7 @@ import type * as React from "react"
 import { useEffect, useRef, useState } from "react"
 import { localClient } from "#client"
 import { type SubscriptionSummary, subscriptionsAtom } from "../../app/data.ts"
-import { useAppState, useLibraryReady } from "../../app/hooks.ts"
+import { useAppState, useCanEdit, useLibraryReady } from "../../app/hooks.ts"
 import { deviceIdAtom, recordAtom } from "../../app/runtime.ts"
 import { useConfirm } from "../../components/feedback/useConfirm.ts"
 import { useCopyText } from "../../components/feedback/useCopyLink.ts"
@@ -165,7 +165,9 @@ function LibraryScreen() {
   // fixed columns are 26.5rem, a name wants 14rem, the extras 13rem more); else the list.
   const contentRef = useRef<HTMLDivElement>(null)
   const contentRem = useWidthInRem(contentRef)
-  const wide = useMinWidth("64rem") && contentRem >= 44
+  const windowWide = useMinWidth("64rem")
+  const canEdit = useCanEdit()
+  const wide = windowWide && contentRem >= 44
   // Ticked rows of the desktop table; only podcasts still in the Library count.
   const [ticked, setTicked] = useState<ReadonlySet<string>>(new Set())
   const chosen = wide ? subscriptions.filter((s) => ticked.has(s.id)).map((s) => s.id) : []
@@ -282,6 +284,8 @@ function LibraryScreen() {
       ) : wide && state !== null ? (
         <LibraryTable
           subscriptions={subscriptions}
+          canEdit={canEdit}
+          wide={windowWide}
           complete={!paging.more}
           ruleOf={ruleOf}
           defaultSpeed={state.playbackSettings.speed}
@@ -320,16 +324,14 @@ function LibraryScreen() {
                     <RowMenu
                       key={s.id}
                       commands={commandsFor(s)}
+                      canEdit={canEdit}
+                      wide={windowWide}
                       link={`/library/${s.id}`}
                       render={
                         // oxlint-disable-next-line jsx-a11y/click-events-have-key-events, jsx-a11y/no-noninteractive-element-interactions -- The title link is the keyboard way in; this only widens the mouse target.
                         <li
                           onClick={(event: React.MouseEvent) => {
-                            if (
-                              !plainClick(event) ||
-                              !window.matchMedia("(min-width: 64rem)").matches
-                            )
-                              return
+                            if (!plainClick(event) || !windowWide) return
                             if ((event.target as Element).closest("a, button")) return
                             if (window.getSelection()?.isCollapsed === false) return
                             void navigate({

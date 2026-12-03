@@ -1,16 +1,34 @@
 import { type RefObject, useEffect, useState, useSyncExternalStore } from "react"
 
+const widthQueries = new Map<string, ReturnType<typeof makeWidthQuery>>()
+
+function makeWidthQuery(width: string) {
+  const list = window.matchMedia(`(min-width: ${width})`)
+  const listeners = new Set<() => void>()
+  const notify = () => {
+    for (const listener of listeners) listener()
+  }
+  return {
+    subscribe(listener: () => void) {
+      if (listeners.size === 0) list.addEventListener("change", notify)
+      listeners.add(listener)
+      return () => {
+        listeners.delete(listener)
+        if (listeners.size === 0) list.removeEventListener("change", notify)
+      }
+    },
+    getSnapshot: () => list.matches
+  }
+}
+
 /** Whether the window is at least this wide (a CSS length), kept up to date. */
 export function useMinWidth(width: string) {
-  const query = `(min-width: ${width})`
-  return useSyncExternalStore(
-    (onChange) => {
-      const list = window.matchMedia(query)
-      list.addEventListener("change", onChange)
-      return () => list.removeEventListener("change", onChange)
-    },
-    () => window.matchMedia(query).matches
-  )
+  let query = widthQueries.get(width)
+  if (query === undefined) {
+    query = makeWidthQuery(width)
+    widthQueries.set(width, query)
+  }
+  return useSyncExternalStore(query.subscribe, query.getSnapshot)
 }
 
 /**
