@@ -311,7 +311,7 @@ public final class LibraryEditingModel {
             defaults.set(data, forKey: key("opmlImport"))
         }
     }
-    public func resumeImport() {
+    public func resumeImport(restorePausedNotice: Bool = true) {
         guard !busy, importTask == nil, let data = defaults.data(forKey: key("opmlImport")),
               let job = try? JSONDecoder().decode(ImportJournal.self, from: data) else { return }
         groupsDroppedImport = job.droppedBatch == true
@@ -320,7 +320,7 @@ public final class LibraryEditingModel {
         importTotal = job.feeds.count; importCompleted = job.results.count
         if job.paused == true {
             importPaused = true; importReady = importCompleted < importTotal
-            notice = cancelledImportSummary
+            if restorePausedNotice { notice = cancelledImportSummary }
             return
         }
         startImport(resuming: true)

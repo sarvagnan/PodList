@@ -441,3 +441,41 @@ private actor FakeTransport: SyncTransport {
     #expect(app.canRefreshFeeds)
     #expect(app.libraryEditing?.notice == "Feed refresh cancelled. The server may finish the current feed.")
 }
+
+@MainActor @Test func cancelledServerFeedRefreshReportsCancellationBeforeFollowUpSyncFinishes() async throws {
+    let db = try LocalDatabase(path: ":memory:")
+    let transport = FakeTransport()
+    let app = ApplicationModel(store: MemoryConnectionStore(), automaticSync: false,
+                               databaseFactory: { _ in db }, transportFactory: { _ in transport })
+    app.serverInput = "https://\(UUID().uuidString.lowercased()).example"
+    await app.connect()
+    let editing = try #require(app.libraryEditing)
+    let importKey = "PodList.\(editing.scope).opmlImport"
+    let journal = #"{"name":"Paused.opml","feeds":["https://example.com/rss"],"results":{},"failures":{},"paused":true}"#
+    UserDefaults.standard.set(Data(journal.utf8), forKey: importKey)
+    defer { UserDefaults.standard.removeObject(forKey: importKey) }
+    var announcements: [String] = []
+    app.announcements.post = { text, _ in announcements.append(text) }
+    let notice = "Feed refresh cancelled. The server may finish the current feed."
+
+    await transport.holdNextRefresh()
+    await transport.holdNextPull()
+    let refresh = Task { await app.refreshFeeds(.all) }
+    await transport.waitForPausedRefresh()
+    app.cancelFeedRefresh()
+    await transport.releaseRefresh()
+
+    await transport.waitForPausedPull()
+    #expect(app.syncing)
+    #expect(app.feedRefreshProgress == nil)
+    #expect(editing.notice == notice)
+    #expect(announcements == ["Refreshing All Feeds…", notice])
+    await transport.releasePull()
+    await refresh.value
+
+    #expect(!app.syncing)
+    #expect(app.feedRefreshIssue == nil)
+    #expect(editing.importPaused)
+    #expect(editing.notice == notice)
+    #expect(announcements == ["Refreshing All Feeds…", notice])
+}

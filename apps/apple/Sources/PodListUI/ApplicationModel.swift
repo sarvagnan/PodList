@@ -407,6 +407,15 @@ public final class ApplicationModel {
             guard generation == token else { return nil }
             feedRefreshTask = nil
             let cancelled = feedRefreshCancelling
+            if cancelled && !standalone {
+                resetFeedRefresh()
+                // The notice setter also posts the status announcement.
+                libraryEditing?.notice = "Feed refresh cancelled. The server may finish the current feed."
+                // The server can still commit changes from the current publisher.
+                let failure = await syncLibrary(forceRefresh: true, restoreImportNotice: false)
+                guard generation == token else { return nil }
+                return failure
+            }
             feedRefreshFinishing = target == .all
             if standalone {
                 if target == .all { syncError = nil }
@@ -421,7 +430,7 @@ public final class ApplicationModel {
             }
             resetFeedRefresh()
             if cancelled {
-                let message = standalone ? "Feed refresh cancelled." : "Feed refresh cancelled. The server may finish the current feed."
+                let message = "Feed refresh cancelled."
                 libraryEditing?.notice = message
                 announcements.status(message)
             } else if let message { feedRefreshIssue = FeedRefreshIssue(target: target, message: message) }
@@ -451,7 +460,7 @@ public final class ApplicationModel {
         scheduleSync(after: syncSchedule.finish(after: failure), token: scheduleToken)
     }
 
-    private func syncLibrary(forceRefresh: Bool) async -> (any Error)? {
+    private func syncLibrary(forceRefresh: Bool, restoreImportNotice: Bool = true) async -> (any Error)? {
         if isStandalone, let libraryEditing {
             let token = generation
             syncing = true
@@ -502,7 +511,7 @@ public final class ApplicationModel {
         if syncFailure == nil {
             lastSync = Date()
             try? await libraryEditing?.initialize()
-            if generation == token { libraryEditing?.resumeImport() }
+            if generation == token { libraryEditing?.resumeImport(restorePausedNotice: restoreImportNotice) }
         }
         return syncFailure
     }
