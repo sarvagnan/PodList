@@ -57,6 +57,7 @@ public actor LocalDatabase {
                 try storage.execute("UPDATE sync_meta SET value = ? WHERE key = 'confirmedState'", [.text(try ProtocolJSON.encode(confirmed))])
             }
         }
+        if path != ":memory:", !path.isEmpty { storage.usePassiveCheckpoints(path: path) }
     }
 
     private static func backfillMentions(_ storage: SQLite) throws {
@@ -227,6 +228,17 @@ public actor LocalDatabase {
         return try storage.cancellable { try storage.query(compiled.sql, compiled.params) }
     }
 
+    package func waitForPassiveCheckpoints() async {
+        if let checkpoints = storage.checkpoints { await checkpoints.finishCurrentWork() }
+    }
+
+    package func startStatementTiming() { storage.statementTimings = [:] }
+
+    package func finishStatementTiming() -> [String: Duration] {
+        defer { storage.statementTimings = nil }
+        return storage.statementTimings ?? [:]
+    }
+
     public func upsertLibrary(subscriptions: [Subscription], episodes: [Episode], cursor: Int64? = nil,
                               catalogueComplete: Bool = false) throws {
         try writeLibrary(subscriptions: subscriptions, episodes: episodes, cursor: cursor, catalogueComplete: catalogueComplete)
@@ -238,6 +250,12 @@ public actor LocalDatabase {
         defer { PerformanceSignposts.end("DatabaseUpsertLibrary", interval) }
         try storage.transaction {
             try validate()
+            // The first Spotlight rebuild will enumerate these rows after sync.
+            // A reset of a previously indexed Library still needs incremental changes.
+            let firstCatalogue = if cursor != nil, !standalone {
+                try !initialCatalogueComplete() && spotlightCheckpoint() == nil && getMeta("spotlightRebuildKind") == nil
+            } else { false }
+            if firstCatalogue { try setMeta("spotlightBulkCatalogue", "true") }
             for s in subscriptions {
                 var row: Row = [
                     "id": .text(s.id), "feed_url": .text(s.feedUrl), "title": .text(s.title), "title_folded": .text(Mentions.fold(s.title)),
@@ -280,14 +298,13 @@ public actor LocalDatabase {
                         .text(chapters), .optional(e.audioUpdatedAt), .optional(e.websiteUrl ?? nil), .integer(e.websiteUrl == nil ? 0 : 1)
                     ])
                 try storage.execute("""
-                    INSERT INTO episode_notes (episode_id, title_folded, description, description_folded) VALUES (?, ?, ?, ?)
-                    ON CONFLICT(episode_id) DO UPDATE SET title_folded = excluded.title_folded,
-                        description = excluded.description, description_folded = excluded.description_folded
-                    WHERE episode_notes.title_folded IS NOT excluded.title_folded
-                       OR episode_notes.description IS NOT excluded.description
-                       OR episode_notes.description_folded IS NOT excluded.description_folded
-                    """, [.text(e.id), .text(title), .text(e.description), .text(Mentions.fold(e.description))])
+                    INSERT INTO episode_notes (episode_id, title_folded, description, description_folded) VALUES (?, '', ?, '')
+                    ON CONFLICT(episode_id) DO UPDATE SET title_folded = '',
+                        description = excluded.description, description_folded = '', search_pending = 1
+                    WHERE episode_notes.description IS NOT excluded.description
+                    """, [.text(e.id), .text(e.description)])
             }
+            if firstCatalogue { try storage.execute("DELETE FROM sync_meta WHERE key = 'spotlightBulkCatalogue'") }
             if let cursor {
                 try setMeta("catalogueCursor", String(cursor))
                 try setMeta("catalogueReaderV6", "true")

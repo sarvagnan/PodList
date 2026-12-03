@@ -92,40 +92,13 @@ public enum SharedSchema {
             """,
             // A previous Mac build still reads these columns. Keep the base rows small.
             "UPDATE episode SET description = '', description_folded = ''",
-            """
-            CREATE VIRTUAL TABLE episode_search USING fts5(
-                title_folded, description_folded, content='episode_notes',
-                content_rowid='search_id', tokenize='trigram', detail=none, columnsize=0
-            )
-            """,
+            // Episode notes are indexed by the deferred worker after migration 7.
             """
             CREATE VIRTUAL TABLE subscription_search USING fts5(
                 title_folded, content='subscription', tokenize='trigram', detail=none, columnsize=0
             )
             """,
-            "INSERT INTO episode_search (episode_search) VALUES ('rebuild')",
             "INSERT INTO subscription_search (subscription_search) VALUES ('rebuild')",
-            """
-            CREATE TRIGGER episode_search_insert AFTER INSERT ON episode_notes BEGIN
-                INSERT INTO episode_search (rowid, title_folded, description_folded)
-                VALUES (new.search_id, new.title_folded, new.description_folded);
-            END
-            """,
-            """
-            CREATE TRIGGER episode_search_delete AFTER DELETE ON episode_notes BEGIN
-                INSERT INTO episode_search (episode_search, rowid, title_folded, description_folded)
-                VALUES ('delete', old.search_id, old.title_folded, old.description_folded);
-            END
-            """,
-            """
-            CREATE TRIGGER episode_search_update AFTER UPDATE ON episode_notes
-            WHEN old.title_folded IS NOT new.title_folded OR old.description_folded IS NOT new.description_folded BEGIN
-                INSERT INTO episode_search (episode_search, rowid, title_folded, description_folded)
-                VALUES ('delete', old.search_id, old.title_folded, old.description_folded);
-                INSERT INTO episode_search (rowid, title_folded, description_folded)
-                VALUES (new.search_id, new.title_folded, new.description_folded);
-            END
-            """,
             """
             CREATE TRIGGER subscription_search_insert AFTER INSERT ON subscription BEGIN
                 INSERT INTO subscription_search (rowid, title_folded) VALUES (new.rowid, new.title_folded);
@@ -269,6 +242,69 @@ public enum SharedSchema {
             "CREATE TABLE bring_over_episodes (subscription_id TEXT PRIMARY KEY, doc TEXT NOT NULL)"
         ]),
         Migration(id: 6, name: "episode_compatibility_and_search_nuls", statements: []),
+        Migration(id: 7, name: "deferred_episode_search", statements: [
+            "DROP TRIGGER IF EXISTS episode_search_insert",
+            "DROP TRIGGER IF EXISTS episode_search_update",
+            "DROP TRIGGER IF EXISTS episode_search_delete",
+            "DROP TABLE IF EXISTS episode_search",
+            "ALTER TABLE episode_notes ADD COLUMN search_pending INTEGER NOT NULL DEFAULT 1",
+            """
+            CREATE INDEX episode_notes_search_pending ON episode_notes (search_id, episode_id)
+            WHERE search_pending = 1
+            """,
+            // A replacement can remove the old tokens without reading the old show notes.
+            """
+            CREATE VIRTUAL TABLE episode_search USING fts5(
+                title_folded, description_folded, content='', contentless_delete=1,
+                tokenize='trigram', detail=none
+            )
+            """,
+            """
+            CREATE TRIGGER episode_search_title_update AFTER UPDATE OF title_folded ON episode
+            WHEN old.title_folded IS NOT new.title_folded BEGIN
+                UPDATE episode_notes SET search_pending = 1 WHERE episode_id = new.id AND search_pending = 0;
+            END
+            """,
+            """
+            CREATE TRIGGER episode_search_notes_update AFTER UPDATE OF description ON episode_notes
+            WHEN old.description IS NOT new.description AND new.search_pending = 0 BEGIN
+                UPDATE episode_notes SET search_pending = 1, description_folded = '' WHERE search_id = new.search_id;
+            END
+            """,
+            """
+            CREATE TRIGGER episode_search_delete AFTER DELETE ON episode_notes BEGIN
+                DELETE FROM episode_search WHERE rowid = old.search_id;
+            END
+            """,
+        ]),
+        Migration(id: 8, name: "skip_spotlight_queue_before_initial_rebuild", statements: [
+            "DROP TRIGGER spotlight_episode_insert",
+            "DROP TRIGGER spotlight_episode_update",
+            """
+            CREATE TRIGGER spotlight_episode_insert AFTER INSERT ON episode
+            WHEN NOT EXISTS (SELECT 1 FROM sync_meta WHERE key = 'spotlightBulkCatalogue') BEGIN
+                INSERT INTO spotlight_pending(kind, id) VALUES ('episode', new.id)
+                    ON CONFLICT(kind, id) DO UPDATE SET seq = excluded.seq;
+                INSERT INTO spotlight_pending(kind, id)
+                    SELECT 'podcast', feed_url FROM subscription WHERE id = new.subscription_id
+                    AND new.published >= (SELECT published FROM episode WHERE subscription_id = new.subscription_id
+                                           ORDER BY published DESC, id LIMIT 1)
+                    ON CONFLICT(kind, id) DO UPDATE SET seq = excluded.seq;
+            END
+            """,
+            """
+            CREATE TRIGGER spotlight_episode_update AFTER UPDATE OF title, published, subscription_id ON episode
+            WHEN (old.title IS NOT new.title OR old.published IS NOT new.published OR old.subscription_id IS NOT new.subscription_id)
+              AND NOT EXISTS (SELECT 1 FROM sync_meta WHERE key = 'spotlightBulkCatalogue') BEGIN
+                INSERT INTO spotlight_pending(kind, id) VALUES ('episode', new.id)
+                    ON CONFLICT(kind, id) DO UPDATE SET seq = excluded.seq;
+                INSERT INTO spotlight_pending(kind, id)
+                    SELECT 'podcast', feed_url FROM subscription WHERE id IN (old.subscription_id, new.subscription_id)
+                    AND (old.published IS NOT new.published OR old.subscription_id IS NOT new.subscription_id)
+                    ON CONFLICT(kind, id) DO UPDATE SET seq = excluded.seq;
+            END
+            """,
+        ]),
     ]
     public static let deviceMigrations: [Migration] = [
         Migration(id: 1, name: "device_feeds", statements: [

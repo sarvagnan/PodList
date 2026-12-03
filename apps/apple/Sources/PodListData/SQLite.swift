@@ -1,4 +1,5 @@
 import Foundation
+import PodListDomain
 import SQLite3
 
 public enum SQLValue: Equatable, Sendable {
@@ -17,14 +18,16 @@ public struct DatabaseFailure: Error, Sendable, CustomStringConvertible {
     public init(description: String) { self.description = description }
 }
 
-/// Each connection is confined to its owning actor.
+/// Connection use is confined to an actor or one maintenance task.
 final class SQLite {
     private var connection: OpaquePointer?
     private var depth = 0
+    private(set) var checkpoints: WALCheckpoint?
+    var statementTimings: [String: Duration]?
     private var statements: [String: OpaquePointer] = [:]
 
-    init(path: String, readOnly: Bool = false) throws {
-        let mode = readOnly ? SQLITE_OPEN_READONLY : SQLITE_OPEN_READWRITE | SQLITE_OPEN_CREATE
+    init(path: String, readOnly: Bool = false, create: Bool = true) throws {
+        let mode = readOnly ? SQLITE_OPEN_READONLY : SQLITE_OPEN_READWRITE | (create ? SQLITE_OPEN_CREATE : 0)
         let status = sqlite3_open_v2(path, &connection, mode | SQLITE_OPEN_FULLMUTEX, nil)
         guard status == SQLITE_OK else {
             let error = failure()
@@ -33,7 +36,76 @@ final class SQLite {
             throw error
         }
         sqlite3_busy_timeout(connection, 2_000)
+        do { try registerSearchFunctions() }
+        catch {
+            sqlite3_close(connection)
+            connection = nil
+            throw error
+        }
     }
+
+    private typealias ScalarFunction = @convention(c) (OpaquePointer?, Int32, UnsafeMutablePointer<OpaquePointer?>?) -> Void
+    private static let transient = unsafeBitCast(-1, to: sqlite3_destructor_type.self)
+
+    private func registerSearchFunctions() throws {
+        try register("podlist_fold") { context, _, values in
+            guard let input = SQLite.textArgument(values) else { sqlite3_result_null(context); return }
+            SQLite.resultText(Mentions.fold(input), context: context)
+        }
+        try register("podlist_store_folded_notes") { context, _, values in
+            guard let input = SQLite.textArgument(values) else { sqlite3_result_null(context); return }
+            let folded = Mentions.fold(input)
+            // Keep short notes plain. Pack the folded copy when both values
+            // together would likely spill out of a 4 KiB SQLite page.
+            if input.utf8.count + folded.utf8.count >= 3_800 {
+                let bytes = Data(folded.utf8) as NSData
+                if let packed = try? bytes.compressed(using: .lzfse), packed.length < bytes.length {
+                    sqlite3_result_blob(context, packed.bytes, Int32(packed.length), SQLite.transient)
+                    return
+                }
+            }
+            SQLite.resultText(folded, context: context)
+        }
+        try register("podlist_unpack_folded_notes") { context, _, values in
+            guard let value = values?[0], let bytes = sqlite3_value_blob(value) else {
+                sqlite3_result_null(context)
+                return
+            }
+            let packed = NSData(bytes: bytes, length: Int(sqlite3_value_bytes(value)))
+            guard let plain = try? packed.decompressed(using: .lzfse) else {
+                sqlite3_result_error(context, "Invalid packed Episode notes", -1)
+                return
+            }
+            SQLite.resultText(String(decoding: plain as Data, as: UTF8.self), context: context)
+        }
+    }
+
+    private func register(_ name: String, _ function: ScalarFunction) throws {
+        guard sqlite3_create_function_v2(connection, name, 1, SQLITE_UTF8 | SQLITE_DETERMINISTIC,
+                                         nil, function, nil, nil, nil) == SQLITE_OK else { throw failure() }
+    }
+
+    private static func textArgument(_ values: UnsafeMutablePointer<OpaquePointer?>?) -> String? {
+        guard let value = values?[0], let bytes = sqlite3_value_text(value) else { return nil }
+        return String(decoding: UnsafeBufferPointer(start: bytes, count: Int(sqlite3_value_bytes(value))), as: UTF8.self)
+    }
+
+    private static func resultText(_ text: String, context: OpaquePointer?) {
+        text.withCString { sqlite3_result_text(context, $0, Int32(text.utf8.count), transient) }
+    }
+
+    func usePassiveCheckpoints(path: String) {
+        let checkpointer = WALCheckpoint(path: path)
+        self.checkpoints = checkpointer
+        // Registering the hook replaces the default checkpoint on this connection.
+        sqlite3_wal_hook(connection, { context, _, _, frames in
+            if frames >= 1_000, let context {
+                Unmanaged<WALCheckpoint>.fromOpaque(context).takeUnretainedValue().schedule()
+            }
+            return SQLITE_OK
+        }, Unmanaged.passUnretained(checkpointer).toOpaque())
+    }
+
     deinit {
         for statement in statements.values { sqlite3_finalize(statement) }
         sqlite3_close(connection)
@@ -42,6 +114,10 @@ final class SQLite {
         DatabaseFailure(description: connection.map { String(cString: sqlite3_errmsg($0)) } ?? "SQLite is closed")
     }
     private func withStatement<T>(_ sql: String, _ params: [SQLValue], _ body: (OpaquePointer) throws -> T) throws -> T {
+        let started = statementTimings == nil ? nil : ContinuousClock.now
+        defer {
+            if let started { statementTimings?[sql, default: .zero] += started.duration(to: .now) }
+        }
         let statement: OpaquePointer
         if let prepared = statements[sql] {
             statement = prepared
@@ -119,7 +195,14 @@ final class SQLite {
         }
     }
     func execute(_ sql: String, _ params: [SQLValue] = []) throws {
-        _ = try read(sql, params) { _ in () }
+        try withStatement(sql, params) { statement in
+            while true {
+                let status = sqlite3_step(statement)
+                if status == SQLITE_DONE { return }
+                if status == SQLITE_INTERRUPT { throw CancellationError() }
+                guard status == SQLITE_ROW else { throw failure() }
+            }
+        }
     }
     struct ChangeStamp: Equatable, Sendable {
         let otherWriters: Int64

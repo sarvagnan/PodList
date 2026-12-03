@@ -2,40 +2,36 @@ import Foundation
 
 /// Fixed Unicode 17 folding keeps Mentions independent of the platform's Unicode version.
 public enum Mentions {
-    private static let mappings: [UInt32: String] = Dictionary(uniqueKeysWithValues: mentionsFoldData.flatMap { $0.split(separator: ";", omittingEmptySubsequences: false) }.map { row in
+    private static let mappings: [UInt32: [UInt8]] = Dictionary(uniqueKeysWithValues: mentionsFoldData.flatMap { $0.split(separator: ";", omittingEmptySubsequences: false) }.map { row in
         let parts = row.split(separator: ":", maxSplits: 1, omittingEmptySubsequences: false)
-        let value = String(String.UnicodeScalarView(parts[1].split(separator: ",").map { Unicode.Scalar(UInt32($0, radix: 16)!)! }))
+        let value = parts[1].split(separator: ",").flatMap { Unicode.Scalar(UInt32($0, radix: 16)!)!.utf8 }
         return (UInt32(parts[0], radix: 16)!, value)
     })
+
     public static func fold(_ text: String) -> String {
         if text.utf8.allSatisfy({ $0 > 0 && $0 < 128 && !(65...90).contains($0) }) { return text }
-        if text.utf8.allSatisfy({ $0 < 128 }) {
-            let bytes = text.utf8.compactMap { byte -> UInt8? in
-                guard byte != 0 else { return nil }
-                return (65...90).contains(byte) ? byte + 32 : byte
-            }
-            return String(decoding: bytes, as: UTF8.self)
-        }
-        var result = ""
+
+        // Write UTF-8 directly. Typical show notes have long ASCII stretches
+        // around a few Unicode scalars, even when the whole string is not ASCII.
+        var result: [UInt8] = []
         result.reserveCapacity(text.utf8.count)
         for scalar in text.unicodeScalars {
             let cp = scalar.value
-            // SQLite LIKE terminates at NUL. Drop it consistently from both operands.
-            if cp == 0 { continue }
-            if (0xac00...0xd7a3).contains(cp) {
+            if cp == 0 { continue } // SQLite LIKE stops at an embedded NUL.
+            if cp < 128 {
+                result.append(UInt8((65...90).contains(cp) ? cp + 32 : cp))
+            } else if (0xac00...0xd7a3).contains(cp) {
                 let syllable = cp - 0xac00
-                result.unicodeScalars.append(Unicode.Scalar(0x1100 + syllable / 588)!)
-                result.unicodeScalars.append(Unicode.Scalar(0x1161 + (syllable % 588) / 28)!)
-                if syllable % 28 != 0 { result.unicodeScalars.append(Unicode.Scalar(0x11a7 + syllable % 28)!) }
-            } else if cp < 128 {
-                result.unicodeScalars.append((65...90).contains(cp) ? Unicode.Scalar(cp + 32)! : scalar)
+                result.append(contentsOf: Unicode.Scalar(0x1100 + syllable / 588)!.utf8)
+                result.append(contentsOf: Unicode.Scalar(0x1161 + (syllable % 588) / 28)!.utf8)
+                if syllable % 28 != 0 { result.append(contentsOf: Unicode.Scalar(0x11a7 + syllable % 28)!.utf8) }
             } else if let replacement = mappings[cp] {
-                result += replacement
+                result.append(contentsOf: replacement)
             } else {
-                result.unicodeScalars.append(scalar)
+                result.append(contentsOf: scalar.utf8)
             }
         }
-        return result
+        return String(decoding: result, as: UTF8.self)
     }
 
     /// ECMAScript whitespace (including BOM), as defined by the shared View contract.

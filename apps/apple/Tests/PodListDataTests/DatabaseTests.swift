@@ -104,6 +104,7 @@ private func normalize(_ sql: String) -> String {
         let db = try LocalDatabase(path: path.path)
         let view = View(id: "v", name: "test", filter: .init(text: "CAFE STRASSE ПОДКАСТ É"), sort: .publishedDesc, limit: nil)
         #expect(try await db.evaluate(view, now: 1).count == 260)
+        #expect(try await db.query("SELECT rowid FROM episode_search WHERE episode_search MATCH 'str'").isEmpty)
         #expect(try await db.readEpisode(id: "0")?.description == "Straße é")
         #expect(try await db.query("SELECT description_folded FROM episode_notes WHERE episode_id = '0'").first?["description_folded"] == .text("strasse e"))
         let legacyRow = try #require(try await db.query("SELECT * FROM episode WHERE id = '0'").first)
@@ -142,7 +143,7 @@ private func normalize(_ sql: String) -> String {
     #expect(try await reopened.outbox() == [first, second])
     #expect(try await reopened.loadState().episodeStates["a"]?.starred == true)
     #expect(try await reopened.confirmedState()?.episodeStates.isEmpty == true)
-    #expect(try await reopened.query("SELECT count(*) AS n FROM apple_migration").first?["n"] == .integer(13))
+    #expect(try await reopened.query("SELECT count(*) AS n FROM apple_migration").first?["n"] == .integer(15))
     let columns = try await reopened.query("PRAGMA table_info(episode)").compactMap { $0["name"]?.string }
     #expect(columns.contains("chapters_url"))
     #expect(columns.contains("chapters_fetched_at"))
@@ -208,6 +209,8 @@ private func normalize(_ sql: String) -> String {
                 chapters: [], audioUpdatedAt: nil)
     }
     try await db.upsertLibrary(subscriptions: subs, episodes: episodes)
+    // Differential search exercises dirty and indexed rows within the same query.
+    #expect(try await db.indexPendingEpisodes() == 32)
     for index in 0..<130 {
         let source = parts[choose(parts.count)]
         let word = index.isMultiple(of: 2) ? String(source.unicodeScalars.prefix(1 + choose(5))) : source
@@ -323,4 +326,100 @@ private func searchFixture() -> (Subscription, Episode) {
 
 private func searchView(_ text: String) -> View {
     View(id: "search", name: "Search", filter: .init(text: text), sort: .publishedDesc, limit: nil)
+}
+
+@Test func deferredSearchMatchesBeforeDuringAndAfterIndexingAndReopen() async throws {
+    let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+    try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: false)
+    defer { try? FileManager.default.removeItem(at: directory) }
+    let path = directory.appendingPathComponent("library.sqlite").path
+    let db = try LocalDatabase(path: path)
+    var (sub, first) = searchFixture()
+    sub.title = "Science club"
+    first.title = "Acoustic recordings"
+    first.description = "Une étude \u{0}suffix"
+    var second = first
+    second.id = "b"; second.guid = "b"; second.title = "Weather"; second.description = "faint thunders"
+    try await db.upsertLibrary(subscriptions: [sub], episodes: [first, second])
+    #expect(try await db.query("SELECT description_folded FROM episode_notes").allSatisfy { $0["description_folded"] == .text("") })
+    #expect(try await db.query("SELECT rowid FROM episode_search WHERE episode_search MATCH 'etu'").isEmpty)
+
+    func check(_ db: LocalDatabase, _ text: String, _ ids: [String]) async throws {
+        let view = searchView(text)
+        let exact = ViewQuery.compile(view, now: 0, useSearchIndex: false)
+        #expect(try await db.query(exact.sql, exact.params).compactMap { $0["id"]?.string } == ids)
+        #expect(try await db.evaluate(view, now: 0).compactMap { $0["id"]?.string } == ids)
+    }
+    try await check(db, "ÉTUDE suffix Acoust Science", ["a"])
+    #expect(try await db.indexPendingEpisodes(limit: 1) == 1)
+    try await check(db, "ÉTUDE suffix Acoust Science", ["a"])
+    try await check(db, "thunders", ["b"])
+    #expect(try await db.query("SELECT rowid FROM episode_search WHERE episode_search MATCH 'etu'").count == 1)
+
+    first.title = "Broadcast record"
+    first.description = "A completely different sound"
+    try await db.upsertLibrary(subscriptions: [], episodes: [first])
+    let reopened = try LocalDatabase(path: path)
+    try await check(reopened, "étude", [])
+    try await check(reopened, "broadcast different", ["a"])
+    #expect(try await reopened.indexPendingEpisodes() == 2)
+    #expect(try await reopened.indexPendingEpisodes() == 0)
+    try await check(reopened, "étude", [])
+    try await check(reopened, "broadcast different", ["a"])
+    try await check(reopened, "thunders", ["b"])
+    #expect(try await reopened.query("SELECT rowid FROM episode_search WHERE episode_search MATCH 'etu'").isEmpty)
+
+    try await reopened.execute("DELETE FROM episode WHERE id = 'a'")
+    #expect(try await reopened.query("SELECT rowid FROM episode_search WHERE episode_search MATCH 'bro'").isEmpty)
+}
+
+@Test func bootstrapLeavesEpisodeSpotlightQueueToRebuildButResetKeepsIncrementalChanges() async throws {
+    let db = try LocalDatabase(path: ":memory:")
+    let (sub, original) = searchFixture()
+    try await db.upsertLibrary(subscriptions: [sub], episodes: [original], cursor: 1, catalogueComplete: true)
+    #expect(try await db.spotlightChanges().allSatisfy { $0.kind != .episode })
+    try await db.prepareSpotlightRebuild()
+    while try await db.seedSpotlightRebuildChunk() {}
+    let batch = try await db.spotlightChanges()
+    #expect(batch.contains { $0.kind == .episode && $0.id == original.id })
+    try await db.commitSpotlightCheckpoint("indexed", through: batch.last?.sequence)
+
+    try await db.resetCatalogueProgress()
+    var changed = original
+    changed.title = "New title"
+    try await db.upsertLibrary(subscriptions: [], episodes: [changed], cursor: 1, catalogueComplete: true)
+    #expect(try await db.spotlightChanges().contains { $0.kind == .episode && $0.record?.title == changed.title })
+}
+
+
+@Test func packedFoldedNotesStillSupportExactLikeAndFts() async throws {
+    let db = try LocalDatabase(path: ":memory:")
+    let (sub, original) = searchFixture()
+    var episode = original
+    episode.description = String(repeating: "Recording a café interview in the valley. ", count: 65)
+    try await db.upsertLibrary(subscriptions: [sub], episodes: [episode])
+    #expect(try await db.readEpisode(id: episode.id)?.description == episode.description)
+    let view = searchView("CAFE interview")
+    #expect(try await db.evaluate(view, now: 0).count == 1)
+    #expect(try await db.indexPendingEpisodes() == 1)
+    #expect(try await db.query("SELECT typeof(description_folded) AS format FROM episode_notes").first?["format"] == .text("blob"))
+    #expect(try await db.evaluate(view, now: 0).count == 1)
+    let exact = ViewQuery.compile(view, now: 0, useSearchIndex: false)
+    #expect(try await db.query(exact.sql, exact.params).count == 1)
+}
+
+@Test func largeWalCommitIsCheckpointedByTheMaintenanceConnection() async throws {
+    let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+    try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: false)
+    defer { try? FileManager.default.removeItem(at: directory) }
+    let file = directory.appendingPathComponent("library.sqlite")
+    let db = try LocalDatabase(path: file.path)
+    try await db.execute("CREATE TABLE checkpoint_probe (bytes BLOB)")
+    try await db.execute("INSERT INTO checkpoint_probe VALUES (zeroblob(5242880))")
+    await db.waitForPassiveCheckpoints()
+
+    let mainFile = try FileManager.default.attributesOfItem(atPath: file.path)
+    #expect(((mainFile[.size] as? NSNumber)?.intValue ?? 0) >= 5_242_880)
+    let reopened = try LocalDatabase(path: file.path)
+    #expect(try await reopened.query("SELECT length(bytes) AS n FROM checkpoint_probe").first?["n"] == .integer(5_242_880))
 }

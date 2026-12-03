@@ -134,6 +134,7 @@ public final class ApplicationModel {
     @ObservationIgnored private var downloads: DownloadStore?
     @ObservationIgnored private var cleanupTask: Task<Void, Never>?
     @ObservationIgnored private var ruleTask: Task<Void, Never>?
+    @ObservationIgnored private var episodeSearchTask: Task<Void, Never>?
 
     @ObservationIgnored private let store: any ConnectionStore
     @ObservationIgnored private let databaseFactory: @Sendable (String) throws -> LocalDatabase
@@ -239,6 +240,7 @@ public final class ApplicationModel {
                     bringOverSource = BringOverSource(database: database, downloads: retainedDownloads)
                 }
                 syncTask?.cancel(); monitor?.cancel(); ruleTask?.cancel()
+                pauseEpisodeSearchIndexing()
                 downloads = nil; downloadStatuses = [:]
             }
             try await install(db: db, address: address, token: token, checkedClient: client)
@@ -321,6 +323,7 @@ public final class ApplicationModel {
         playback?.refresh()
         scheduleRules()
         startAutomaticSync(token: token)
+        scheduleEpisodeSearchIndexing()
     }
 
     public func sync(forceRefresh: Bool = false) async {
@@ -471,6 +474,8 @@ public final class ApplicationModel {
 
     private func runSyncPass(_ operation: () async -> (any Error)?) async {
         let scheduleToken = generation
+        pauseEpisodeSearchIndexing()
+        defer { if generation == scheduleToken { scheduleEpisodeSearchIndexing() } }
         syncTask?.cancel(); syncSchedule.begin()
         let failure = await operation()
         guard generation == scheduleToken, automaticSync else { return }
@@ -629,13 +634,39 @@ public final class ApplicationModel {
         self.monitor = monitor
     }
 
+    private func pauseEpisodeSearchIndexing() {
+        episodeSearchTask?.cancel()
+        episodeSearchTask = nil
+    }
+
+    private func scheduleEpisodeSearchIndexing() {
+        guard automaticSync, !syncing, refreshingFeeds == nil, episodeSearchTask == nil, let database else { return }
+        let token = generation
+        episodeSearchTask = Task(priority: .background) { [weak self] in
+            defer {
+                if !Task.isCancelled, self?.generation == token { self?.episodeSearchTask = nil }
+            }
+            do {
+                try await Task.sleep(for: .seconds(2))
+                while try await database.indexPendingEpisodes() != 0 {
+                    try await Task.sleep(for: .milliseconds(20))
+                }
+            } catch is CancellationError {
+            } catch {
+                LibraryMessages.log(error, operation: "Index Episode Search")
+            }
+        }
+    }
+
     public func reloadLocal() async {
         await reloadLocal(onlyIfChanged: false)
     }
 
     private func reloadLocal(onlyIfChanged: Bool) async {
-        do { try await updateLibrary(.catalogue(onlyIfChanged: onlyIfChanged)) }
-        catch { syncError = ConnectionValidation.message(for: error) }
+        do {
+            try await updateLibrary(.catalogue(onlyIfChanged: onlyIfChanged))
+            scheduleEpisodeSearchIndexing()
+        } catch { syncError = ConnectionValidation.message(for: error) }
     }
 
     func reloadLocalState(includeSubscriptions: Bool = false) async {
@@ -807,6 +838,7 @@ public final class ApplicationModel {
     public func disconnect() {
         if library != nil || store.currentOrigin != nil { libraryWillDisconnect?() }
         libraryEditing?.endSession()
+        pauseEpisodeSearchIndexing()
         let oldPlayback = playback, oldDownloads = downloads, oldBringOver = bringOver
         cleanupTask = Task { await oldBringOver?.suspend(); await oldPlayback?.shutdown(); await oldDownloads?.suspend() }
         editing = nil; playback = nil; downloads = nil; downloadStatuses = [:]; downloadError = nil; downloadRetry = nil; ruleTask?.cancel()
