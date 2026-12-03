@@ -49,7 +49,7 @@ struct WindowContext: Codable, Equatable {
         return value
     }
 
-    func reconciled(in library: LibraryModel) -> Self {
+    func reconciled(in library: LibraryModel, searchProjection: EpisodeListProjection? = nil) -> Self {
         // Server State and catalogue arrive independently. Empty partial reads are not deletions.
         guard library.snapshot.isReady else { return self }
         var result = self
@@ -72,6 +72,16 @@ struct WindowContext: Codable, Equatable {
         result.subscriptionSelection.formIntersection(Set(library.subscriptions.map(\.id)))
         if result.isPodcastPage {
             // The publisher page reconciles local IDs and publisher GUIDs after its feed read.
+            return result
+        }
+        if result.destination == .search {
+            result.timelineSelection = nil
+            // Restore the saved target immediately. Once Search renders, reuse its
+            // membership and ordinals for selection and a missing-anchor fallback.
+            if let searchProjection {
+                result.selection.formIntersection(searchProjection.idSet)
+                result.scrollAnchor = result.scrollAnchor?.reconciled(with: searchProjection.ids, indices: searchProjection.index)
+            }
             return result
         }
         var episodeRows: [EpisodeRow] = []
@@ -144,9 +154,10 @@ extension WindowModel {
 struct RowAnchor: Codable, Equatable {
     var id: String
     var index: Int
-    func reconciled(with ids: [String]) -> Self? {
+    func reconciled(with ids: [String], indices: [String: Int]? = nil) -> Self? {
         guard !ids.isEmpty else { return nil }
-        if let index = ids.firstIndex(of: id) { return Self(id: id, index: index) }
+        let resolved = if let indices { indices[id] } else { ids.firstIndex(of: id) }
+        if let resolved { return Self(id: id, index: resolved) }
         let index = min(max(0, self.index), ids.count - 1)
         return Self(id: ids[index], index: index)
     }

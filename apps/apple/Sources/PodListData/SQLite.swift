@@ -121,6 +121,16 @@ final class SQLite {
     func execute(_ sql: String, _ params: [SQLValue] = []) throws {
         _ = try read(sql, params) { _ in () }
     }
+    struct ChangeStamp: Equatable, Sendable {
+        let otherWriters: Int64
+        let localChanges: Int64
+    }
+
+    func changeStamp() throws -> ChangeStamp {
+        let otherWriters = try read("PRAGMA data_version") { $0.int(0)! }.first!
+        return ChangeStamp(otherWriters: otherWriters, localChanges: sqlite3_total_changes64(connection))
+    }
+
     func transaction<T>(readOnly: Bool = false, _ body: () throws -> T) throws -> T {
         let outer = depth == 0
         let savepoint = "apple_nested_\(depth)"

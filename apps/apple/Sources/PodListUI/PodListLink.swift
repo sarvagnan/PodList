@@ -69,8 +69,9 @@ extension WindowModel {
         switch link {
         case let .episode(id):
             navigate(to: .search); selection = [id]
-            let ids = rows(in: library).map(\.id)
-            scrollAnchor = RowAnchor(id: id, index: ids.firstIndex(of: id) ?? 0)
+            // The displayed list resolves the ID when it scrolls. The ordinal is
+            // used only if the Episode disappears before the table is ready.
+            scrollAnchor = RowAnchor(id: id, index: 0)
         case let .playlist(id): navigate(to: .playlist(id))
         case let .view(id): navigate(to: .view(id))
         case let .podcast(feed):

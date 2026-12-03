@@ -1111,6 +1111,12 @@ public final class WindowModel {
         episodeList(in: library).rows
     }
 
+    func displayedSearch(in library: LibraryModel) -> EpisodeListProjection? {
+        guard destination == .search, let cached = episodeListCache, cached.identity == library.snapshotIdentity,
+              cached.key.destination == .search, cached.key.search == search else { return nil }
+        return cached.list
+    }
+
     func episodeList(in library: LibraryModel, trashedPlaylist: Playlist? = nil) -> EpisodeListProjection {
         let key = EpisodeListKey(destination: destination, trashedPlaylistID: trashedPlaylist?.id, search: search,
                                  progress: library.progressRevision(for: destination))

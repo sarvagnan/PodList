@@ -92,6 +92,7 @@ public final class ApplicationModel {
     private(set) var feedRefreshCancelling = false
     @ObservationIgnored private var feedRefreshTask: Task<RefreshSummary?, any Error>?
     private(set) var feedRefreshIssue: FeedRefreshIssue? { didSet { announcements.error(feedRefreshIssue?.message) } }
+    @ObservationIgnored package var libraryWillDisconnect: (@MainActor () -> Void)?
     @ObservationIgnored package var libraryChanged: (@MainActor (LocalDatabase?, Bool) -> Void)?
     #if DEBUG
     @ObservationIgnored var libraryWindowBodyEvaluated: (() -> Void)?
@@ -106,7 +107,13 @@ public final class ApplicationModel {
     public private(set) var bringOverError: String? { didSet { announcements.error(bringOverError) } }
     public private(set) var bringOverAvailable = false
     @ObservationIgnored private var bringOver: BringOver?
-    @ObservationIgnored private var bringOverSnapshot: BringOverSnapshot?
+    private struct BringOverSource {
+        let database: LocalDatabase
+        let downloads: [BringOverDownload]
+    }
+
+    @ObservationIgnored private var bringOverSource: BringOverSource?
+    @ObservationIgnored private var acceptingBringOver = false
     public private(set) var lastSync: Date?
     public private(set) var editing: PlaylistEditingModel?
     public private(set) var playback: PlaybackController?
@@ -157,6 +164,11 @@ public final class ApplicationModel {
         return try LocalDatabase(path: directory.appendingPathComponent(id + ".sqlite").path, standalone: id == "standalone")
     }
 
+    private func loadDatabase(_ id: String) async throws -> LocalDatabase {
+        let open = databaseFactory
+        return try await Task.detached { try open(id) }.value
+    }
+
     public func start() async {
         guard !started else { return }
         started = true
@@ -167,7 +179,8 @@ public final class ApplicationModel {
         let token = generation
         do {
             let address = try ConnectionValidation.address(saved)
-            let db = try databaseFactory(store.databaseID(for: saved))
+            let db = try await loadDatabase(store.databaseID(for: saved))
+            guard generation == token else { return }
             try await install(db: db, address: address, token: token)
         } catch {
             guard generation == token else { return }
@@ -185,7 +198,8 @@ public final class ApplicationModel {
         let token = generation
         defer { if generation == token { connecting = false } }
         do {
-            let db = try databaseFactory("standalone")
+            let db = try await loadDatabase("standalone")
+            guard generation == token else { return }
             try await install(db: db, address: nil, token: token)
             guard generation == token else { return }
             store.currentOrigin = "standalone"
@@ -207,7 +221,8 @@ public final class ApplicationModel {
             let address: ServerAddress
             do { address = try ConnectionValidation.address(serverInput) }
             catch { connectionError = "Enter an HTTPS server address, or http://127.0.0.1:PORT for the local demo. Use only the address, without a path or sign-in details."; return }
-            let db = try databaseFactory(store.databaseID(for: address.origin.absoluteString))
+            let db = try await loadDatabase(store.databaseID(for: address.origin.absoluteString))
+            guard generation == token else { return }
             let client = SyncClient(db: db, transport: transportFactory(address))
             #if PODLIST_UI_TOUR
             if Self.tourDelaysOperations { try await Task.sleep(for: .seconds(8)) }
@@ -220,7 +235,8 @@ public final class ApplicationModel {
                 resetFeedRefresh(); feedRefreshIssue = nil
                 await playback?.shutdown(); await downloads?.suspend()
                 if let database {
-                    bringOverSnapshot = try await database.bringOverSnapshot(downloads: downloads?.bringOverDownloads() ?? [])
+                    let retainedDownloads = await downloads?.bringOverDownloads() ?? []
+                    bringOverSource = BringOverSource(database: database, downloads: retainedDownloads)
                 }
                 syncTask?.cancel(); monitor?.cancel(); ruleTask?.cancel()
                 downloads = nil; downloadStatuses = [:]
@@ -247,6 +263,7 @@ public final class ApplicationModel {
             guard let self else { return }
             await self.libraryPageCommitted(token: token)
         }
+        guard generation == token else { return }
         origin = address?.origin.absoluteString
         let source = PodcastLibrary(database: db, transport: address.map { transportFactory($0) })
         library = LibraryModel(snapshot: snapshot, deviceID: device.id)
@@ -521,7 +538,7 @@ public final class ApplicationModel {
     }
 
     /// Not now writes no transfer checkpoint; Settings can offer the retained Library again.
-    public func declineBringOver() { bringOverPreview = nil; bringOverSnapshot = nil }
+    public func declineBringOver() { bringOverPreview = nil; bringOverSource = nil }
     public func offerBringOver(showPreview: Bool = true) async {
         guard origin != nil, let database, !syncing else { return }
         let token = generation
@@ -530,34 +547,36 @@ public final class ApplicationModel {
                 guard token == generation else { return }
                 bringOverJob = job; bringOverAvailable = false; return
             }
-            let snapshot: BringOverSnapshot
-            if let saved = bringOverSnapshot { snapshot = saved }
+            let source: BringOverSource
+            if let retained = bringOverSource { source = retained }
             else {
-                let source = try databaseFactory("standalone")
-                try await source.ensureState()
+                let db = try await loadDatabase("standalone")
                 let audio = automaticSync ? try DownloadStore(directory: Self.audioDirectory("standalone"), identifier: "app.podlist.audio.standalone") : nil
-                snapshot = try await source.bringOverSnapshot(downloads: audio?.bringOverDownloads() ?? [])
+                source = BringOverSource(database: db, downloads: await audio?.bringOverDownloads() ?? [])
             }
-            let preview = try await database.bringOverPreview(snapshot)
+            let available = try await source.database.hasBringOverData(downloads: source.downloads)
             guard token == generation else { return }
-            bringOverAvailable = snapshot.worthMoving
-            if showPreview && snapshot.worthMoving {
-                guard syncError == nil else { throw SyncResponseFailure("Sync the server Library before previewing bring-over") }
-                bringOverError = nil; bringOverSnapshot = snapshot; bringOverPreview = preview
-            }
+            bringOverAvailable = available
+            guard showPreview, available else { return }
+            guard syncError == nil else { throw SyncResponseFailure("Sync the server Library before previewing bring-over") }
+            let preview = try await database.bringOverPreview(from: source.database, downloads: source.downloads)
+            guard token == generation else { return }
+            bringOverError = nil; bringOverSource = source; bringOverPreview = preview
         } catch {
             guard token == generation else { return }
             bringOverError = LibraryMessages.failure(error, operation: .bringOver)
         }
     }
     public func acceptBringOver() async {
-        guard let database, let snapshot = bringOverSnapshot, bringOverPreview != nil, !syncing else { return }
+        guard let database, let source = bringOverSource, bringOverPreview != nil, !syncing, !acceptingBringOver else { return }
         let token = generation
+        acceptingBringOver = true
+        defer { if generation == token { acceptingBringOver = false } }
         do {
-            try await database.beginBringOver(snapshot)
+            try await database.beginBringOver(from: source.database, downloads: source.downloads)
             guard token == generation else { return }
             bringOverJob = try await database.bringOverJob()
-            bringOverPreview = nil; bringOverSnapshot = nil; bringOverAvailable = false
+            bringOverPreview = nil; bringOverSource = nil; bringOverAvailable = false
             await sync()
         } catch {
             guard token == generation else { return }
@@ -786,6 +805,7 @@ public final class ApplicationModel {
     }
     public func shutdownPlayback() async { await playback?.shutdown() }
     public func disconnect() {
+        if library != nil || store.currentOrigin != nil { libraryWillDisconnect?() }
         libraryEditing?.endSession()
         let oldPlayback = playback, oldDownloads = downloads, oldBringOver = bringOver
         cleanupTask = Task { await oldBringOver?.suspend(); await oldPlayback?.shutdown(); await oldDownloads?.suspend() }
@@ -795,7 +815,7 @@ public final class ApplicationModel {
         syncTask = nil; syncSchedule = SyncSchedule(); monitor = nil
         store.currentOrigin = nil
         database = nil; client = nil; library = nil; libraryEditing = nil; origin = nil
-        bringOver = nil; bringOverSnapshot = nil; bringOverPreview = nil; bringOverJob = nil; bringOverError = nil; bringOverAvailable = false
+        bringOver = nil; bringOverSource = nil; acceptingBringOver = false; bringOverPreview = nil; bringOverJob = nil; bringOverError = nil; bringOverAvailable = false
         connecting = false; syncing = false; connectionError = nil; syncError = nil; compatibilityFailure = nil; lastSync = nil
         resetFeedRefresh(); feedRefreshIssue = nil
     }

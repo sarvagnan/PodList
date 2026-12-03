@@ -1,4 +1,5 @@
 import Foundation
+import Synchronization
 import Testing
 import PodListData
 import PodListDomain
@@ -478,4 +479,24 @@ private actor FakeTransport: SyncTransport {
     #expect(editing.importPaused)
     #expect(editing.notice == notice)
     #expect(announcements == ["Refreshing All Feeds…", notice])
+}
+
+
+@MainActor @Test func libraryOpenRunsFactoryOffMainActorWhileConnecting() async throws {
+    let db = try LocalDatabase(path: ":memory:", standalone: true)
+    let entered = Mutex(false)
+    let release = DispatchSemaphore(value: 0)
+    let app = ApplicationModel(store: MemoryConnectionStore(), automaticSync: false, databaseFactory: { _ in
+        #expect(!Thread.isMainThread)
+        entered.withLock { $0 = true }
+        _ = release.wait(timeout: .now() + 10)
+        return db
+    })
+    let opening = Task { await app.startStandalone() }
+    while !entered.withLock({ $0 }) { await Task.yield() }
+    #expect(app.connecting && app.library == nil)
+    release.signal()
+    await opening.value
+    #expect(app.library != nil && !app.connecting)
+    app.disconnect()
 }
