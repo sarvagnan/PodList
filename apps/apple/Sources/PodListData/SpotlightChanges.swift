@@ -1,4 +1,5 @@
 import PodListDomain
+import Foundation
 
 package struct SpotlightChange: Sendable {
     package enum Kind: String, Sendable { case episode, podcast, playlist }
@@ -19,20 +20,85 @@ package struct SpotlightChange: Sendable {
 extension LocalDatabase {
     package func spotlightCheckpoint() throws -> String? { try getMeta("spotlightCheckpoint") }
 
-    /// Seed a bounded reader after the system index is replaced. Repeated seeding is safe.
+    package func requestSpotlightRepair() throws { try setMeta("spotlightRepair", "true") }
+
+    package func spotlightRepairRequested() throws -> Bool { try getMeta("spotlightRepair") == "true" }
+
+    /// Reset the cursor and checkpoint before clearing the system index. We can
+    /// resume seeding once an empty Core Spotlight batch establishes a new checkpoint.
     package func prepareSpotlightRebuild() throws {
         try storage.transaction {
-            try storage.execute("DELETE FROM sync_meta WHERE key = 'spotlightCheckpoint'")
             try storage.execute("""
-                INSERT OR IGNORE INTO spotlight_pending(kind, id)
-                SELECT 'episode', e.id FROM episode e JOIN subscription s ON s.id = e.subscription_id
-                LEFT JOIN episode_state st ON st.episode_id = e.id WHERE \(ViewQuery.eligible)
+                DELETE FROM sync_meta WHERE key IN ('spotlightCheckpoint', 'spotlightRebuildAfter', 'spotlightRepair')
                 """)
-            try storage.execute("""
-                INSERT OR IGNORE INTO spotlight_pending(kind, id) SELECT 'podcast', feed_url
-                FROM subscription WHERE unsubscribed_at IS NULL
-                """)
-            try storage.execute("INSERT OR IGNORE INTO spotlight_pending(kind, id) SELECT 'playlist', id FROM playlist")
+            try setMeta("spotlightRebuildKind", SpotlightChange.Kind.episode.rawValue)
+        }
+    }
+
+    /// Walk physical rows so the transaction stays bounded even when few are eligible.
+    /// One actor call owns each transaction. Playback can write between calls.
+    @discardableResult
+    package func seedSpotlightRebuildChunk(limit: Int64 = 200) throws -> Bool {
+        try storage.transaction {
+            guard let raw = try getMeta("spotlightRebuildKind"), let kind = SpotlightChange.Kind(rawValue: raw) else {
+                return false
+            }
+            let after = try getMeta("spotlightRebuildAfter").flatMap(Int64.init)
+            let table: String
+            let source: String
+            let eligible: String
+            let next: SpotlightChange.Kind?
+            switch kind {
+            case .episode:
+                table = "episode"
+                source = """
+                    SELECT 'episode', e.id FROM episode e JOIN subscription s ON s.id = e.subscription_id
+                    LEFT JOIN episode_state st ON st.episode_id = e.id
+                    """
+                eligible = ViewQuery.eligible
+                next = .podcast
+            case .podcast:
+                table = "subscription"
+                source = "SELECT 'podcast', e.feed_url FROM subscription e"
+                eligible = "e.unsubscribed_at IS NULL"
+                next = .playlist
+            case .playlist:
+                table = "playlist"
+                source = "SELECT 'playlist', e.id FROM playlist e"
+                eligible = "1"
+                next = nil
+            }
+            let predicate = after == nil ? "1" : "e.rowid > ?"
+            let args = after.map { [SQLValue.integer($0)] } ?? []
+            let size = min(200, max(1, limit))
+            let rows = try storage.read("""
+                SELECT e.rowid FROM \(table) e WHERE \(predicate) ORDER BY e.rowid LIMIT ?
+                """, args + [.integer(size)]) { $0.int(0)! }
+            if let last = rows.last {
+                try storage.execute("""
+                    INSERT OR IGNORE INTO spotlight_pending(kind, id)
+                    \(source) WHERE (\(predicate)) AND e.rowid <= ? AND \(eligible)
+                    """, args + [.integer(last)])
+                if rows.count == Int(size) {
+                    try setMeta("spotlightRebuildAfter", String(last))
+                    return true
+                }
+            }
+
+            try storage.execute("DELETE FROM sync_meta WHERE key IN ('spotlightRebuildKind', 'spotlightRebuildAfter')")
+            if let next { try setMeta("spotlightRebuildKind", next.rawValue) }
+            return next != nil
+        }
+    }
+
+    package func requeueSpotlightItems(_ items: [(SpotlightChange.Kind, String)]) throws {
+        try storage.transaction {
+            for (kind, id) in items {
+                try storage.execute("""
+                    INSERT INTO spotlight_pending(kind, id) VALUES (?, ?)
+                    ON CONFLICT(kind, id) DO UPDATE SET seq = excluded.seq
+                    """, [.text(kind.rawValue), .text(id)])
+            }
         }
     }
 

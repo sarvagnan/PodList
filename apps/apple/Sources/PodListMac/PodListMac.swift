@@ -28,12 +28,20 @@ struct PodListMac: App {
         let model = ApplicationModel()
         _model = State(initialValue: model)
         AutomationRuntime.app = model
-        let spotlight = SpotlightIndex()
-        var request = 0
-        model.libraryChanged = { database, ready in
-            request += 1
-            let current = request
-            Task { await spotlight.update(database, ready: ready, request: current) }
+        if SpotlightIndex.enabled, let directory = try? ApplicationStorage.directory() {
+            let journal = SpotlightJournal(directory: directory)
+            let spotlight = SpotlightIndex(journal: journal)
+            model.libraryWillDisconnect = {
+                do { try journal.enqueue(.deletion) }
+                catch { Logger(subsystem: "app.podlist", category: "Spotlight").error("Could not save the pending Library deletion") }
+            }
+            var request = 0
+            model.libraryChanged = { database, ready in
+                request += 1
+                let current = request
+                Task { await spotlight.update(database, ready: ready, request: current) }
+            }
+            Task { await spotlight.start() }
         }
         model.donations.handler = { [weak model] action in
             guard let model else { return }

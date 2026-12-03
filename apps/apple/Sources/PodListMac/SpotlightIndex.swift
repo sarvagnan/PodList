@@ -8,69 +8,186 @@ import PodListUI
 extension EpisodeEntity: IndexedEntity {}
 extension PlaylistEntity: IndexedEntity {}
 
+private enum SpotlightRepair: Sendable {
+    case all, identifiers([String])
+}
+
+// The Objective-C delegate permits acknowledging from any queue after persistence.
+private struct IndexAcknowledgement: @unchecked Sendable {
+    let call: () -> Void
+}
+
+private final class LibraryIndexDelegate: NSObject, CSSearchableIndexDelegate, Sendable {
+    private let repair: @Sendable (SpotlightRepair) async -> Bool
+
+    init(repair: @escaping @Sendable (SpotlightRepair) async -> Bool) { self.repair = repair }
+
+    func searchableIndex(_ searchableIndex: CSSearchableIndex, reindexAllSearchableItemsWithAcknowledgementHandler handler: @escaping () -> Void) {
+        let repair = repair
+        let acknowledgement = IndexAcknowledgement(call: handler)
+        Task { if await repair(.all) { acknowledgement.call() } }
+    }
+
+    func searchableIndex(_ searchableIndex: CSSearchableIndex, reindexSearchableItemsWithIdentifiers identifiers: [String],
+                         acknowledgementHandler handler: @escaping () -> Void) {
+        let repair = repair
+        let acknowledgement = IndexAcknowledgement(call: handler)
+        Task { if await repair(.identifiers(identifiers)) { acknowledgement.call() } }
+    }
+}
+
 /// Serializes Core Spotlight batches and drains pending SQLite writes off the main actor.
 actor SpotlightIndex {
+    nonisolated static var enabled: Bool {
+        ActionDonations.spotlightIsEnabled(bundleIdentifier: Bundle.main.bundleIdentifier)
+    }
+
     private struct Request {
         let database: LocalDatabase?
         let ready: Bool
     }
 
-    private let enabled = ActionDonations.spotlightIsEnabled(bundleIdentifier: Bundle.main.bundleIdentifier)
+    private let journal: SpotlightJournal
     private let domain = "app.podlist.library"
     private let logger = Logger(subsystem: "app.podlist", category: "Spotlight")
-    private var pending: Request?
     private var worker: Task<Void, Never>?
+    private var needsUpdate = false
     private var lastRequest = 0
+    private var current = Request(database: nil, ready: false)
     private var activeDatabase: LocalDatabase?
+    private var index: CSSearchableIndex?
+    // The named index holds its delegate weakly.
+    private var delegate: LibraryIndexDelegate?
+
+    init(journal: SpotlightJournal) { self.journal = journal }
+
+    func start() { scheduleUpdate() }
 
     func update(_ database: LocalDatabase?, ready: Bool, request: Int) {
-        guard enabled, request > lastRequest else { return }
+        guard request > lastRequest else { return }
         lastRequest = request
-        pending = Request(database: database, ready: ready)
+        current = Request(database: database, ready: ready)
+        scheduleUpdate()
+    }
+
+    private func scheduleUpdate() {
+        needsUpdate = true
         guard worker == nil else { return }
         worker = Task { await run() }
     }
 
     private func run() async {
         // The default index does not support client-state batching.
-        let index = CSSearchableIndex(name: domain)
-        while let request = pending {
-            pending = nil
+        if index == nil {
+            let named = CSSearchableIndex(name: domain)
+            let delegate = LibraryIndexDelegate { [weak self] repair in
+                await self?.record(repair) == true
+            }
+            named.indexDelegate = delegate
+            self.delegate = delegate
+            index = named
+        }
+        guard let index else { return }
+        var retried = false
+        while needsUpdate {
+            needsUpdate = false
+            let request = current
             do {
-                if let database = request.database, request.ready {
-                    activeDatabase = database
-                    try await apply(database, to: index)
-                } else if request.database == nil || (activeDatabase != nil && activeDatabase !== request.database) {
-                    let expected = try await index.fetchLastClientState()
-                    index.beginBatch()
-                    // Invalidate the old Library's checkpoint even when reconnecting to the same origin.
-                    try await index.endIndexBatch(expectedClientState: expected, newClientState: Data(UUID().uuidString.utf8))
-                    try await index.deleteSearchableItems(withDomainIdentifiers: [domain])
+                if activeDatabase != nil, activeDatabase !== request.database {
+                    try journal.enqueue(.deletion)
                     activeDatabase = nil
                 }
+                try await finishPendingDeletion(in: index)
+                guard !needsUpdate, let database = request.database, request.ready else { continue }
+                activeDatabase = database
+                if let token = try journal.pending(.repair) {
+                    try await database.requestSpotlightRepair()
+                    try journal.acknowledge(.repair, token: token)
+                }
+                try await apply(database, to: index)
+                retried = false
             } catch {
-                let failure = error as NSError
-                logger.error("Library index update failed (\(failure.domain, privacy: .public) \(failure.code))")
+                log(error)
+                if !retried, let database = request.database,
+                   (try? await checkpointChanged(in: index, database: database)) == true {
+                    retried = true
+                    needsUpdate = true
+                }
             }
         }
         worker = nil
+    }
+
+    private func checkpointChanged(in index: CSSearchableIndex, database: LocalDatabase) async throws -> Bool {
+        let actual = try await index.fetchLastClientState()
+        let saved = try await database.spotlightCheckpoint()
+        return actual != saved.map { Data($0.utf8) }
+    }
+
+    private func record(_ repair: SpotlightRepair) async -> Bool {
+        do {
+            if let database = current.database {
+                switch repair {
+                case .all:
+                    try await database.requestSpotlightRepair()
+                case let .identifiers(identifiers):
+                    let keys: [(SpotlightChange.Kind, String)] = identifiers.compactMap {
+                        guard let url = URL(string: $0), let link = PodListLink(url: url) else { return nil }
+                        switch link {
+                        case let .episode(id): return (.episode, id)
+                        case let .podcast(feed): return (.podcast, feed)
+                        case let .playlist(id): return (.playlist, id)
+                        case .view: return nil
+                        }
+                    }
+                    for start in stride(from: 0, to: keys.count, by: 200) {
+                        try await database.requeueSpotlightItems(Array(keys[start..<min(start + 200, keys.count)]))
+                    }
+                }
+            } else {
+                // The named index may ask before the saved Library has opened.
+                try journal.enqueue(.repair)
+            }
+            scheduleUpdate()
+            return true
+        } catch {
+            log(error)
+            // Core Spotlight can redeliver a request we could not persist.
+            return false
+        }
+    }
+
+    private func finishPendingDeletion(in index: CSSearchableIndex) async throws {
+        guard let token = try journal.pending(.deletion) else { return }
+        let expected = try await index.fetchLastClientState()
+        _ = try await checkpoint(index, expected: expected)
+        try await index.deleteSearchableItems(withDomainIdentifiers: [domain])
+        try journal.acknowledge(.deletion, token: token)
     }
 
     private func apply(_ database: LocalDatabase, to index: CSSearchableIndex) async throws {
         let interval = PerformanceSignposts.begin("SpotlightApply")
         defer { PerformanceSignposts.end("SpotlightApply", interval) }
         var expected = try await index.fetchLastClientState()
-        let checkpoint = try await database.spotlightCheckpoint()
-        var rebuilding = checkpoint == nil || expected != checkpoint.map { Data($0.utf8) }
-        if rebuilding {
+        let saved = try await database.spotlightCheckpoint()
+        let repair = try await database.spotlightRepairRequested()
+        if repair || saved == nil || expected != saved.map({ Data($0.utf8) }) {
             try await database.prepareSpotlightRebuild()
             try await index.deleteSearchableItems(withDomainIdentifiers: [domain])
-            expected = try await index.fetchLastClientState()
+            let cleared = try await index.fetchLastClientState()
+            let next = try await checkpoint(index, expected: cleared)
+            try await database.commitSpotlightCheckpoint(next, through: nil)
+            expected = Data(next.utf8)
         }
 
-        while pending == nil {
+        while !needsUpdate {
+            let more = try await database.seedSpotlightRebuildChunk()
             let changes = try await database.spotlightChanges()
-            guard !changes.isEmpty || rebuilding else { return }
+            if changes.isEmpty {
+                if !more { return }
+                await Task.yield()
+                continue
+            }
             let (items, removed) = PerformanceSignposts.measure("SpotlightBuildItems") {
                 var items: [CSSearchableItem] = [], removed: [String] = []
                 for change in changes {
@@ -80,24 +197,33 @@ actor SpotlightIndex {
                 }
                 return (items, removed)
             }
-            let next = UUID().uuidString
-            let data = Data(next.utf8)
-            let write = PerformanceSignposts.begin("SpotlightIndexCall")
-            defer { PerformanceSignposts.end("SpotlightIndexCall", write) }
-            index.beginBatch()
-            do {
-                if !removed.isEmpty { try await index.deleteSearchableItems(withIdentifiers: removed) }
-                if !items.isEmpty { try await index.indexSearchableItems(items) }
-            } catch {
-                // Close the batch before retrying. Keep the SQLite queue for replay.
-                try? await index.endIndexBatch(expectedClientState: expected, newClientState: data)
-                throw error
-            }
-            try await index.endIndexBatch(expectedClientState: expected, newClientState: data)
+            let next = try await checkpoint(index, expected: expected, items: items, removed: removed)
             try await database.commitSpotlightCheckpoint(next, through: changes.last?.sequence)
-            expected = data
-            rebuilding = false
+            expected = Data(next.utf8)
         }
+    }
+
+    private func checkpoint(_ index: CSSearchableIndex, expected: Data?, items: [CSSearchableItem] = [],
+                            removed: [String] = []) async throws -> String {
+        let write = PerformanceSignposts.begin("SpotlightIndexCall")
+        defer { PerformanceSignposts.end("SpotlightIndexCall", write) }
+        let next = UUID().uuidString
+        let data = Data(next.utf8)
+        index.beginBatch()
+        do {
+            if !removed.isEmpty { try await index.deleteSearchableItems(withIdentifiers: removed) }
+            if !items.isEmpty { try await index.indexSearchableItems(items) }
+        } catch {
+            try? await index.endIndexBatch(expectedClientState: expected, newClientState: data)
+            throw error
+        }
+        try await index.endIndexBatch(expectedClientState: expected, newClientState: data)
+        return next
+    }
+
+    private func log(_ error: any Error) {
+        let failure = error as NSError
+        logger.error("Library index update failed (\(failure.domain, privacy: .public) \(failure.code))")
     }
 
     private func item(_ record: SpotlightChange.Record, link: PodListLink) -> CSSearchableItem {

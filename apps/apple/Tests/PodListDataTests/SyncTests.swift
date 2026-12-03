@@ -2,7 +2,7 @@ import Foundation
 import Testing
 import PodListDomain
 import struct PodListDomain.Operation
-import PodListData
+@testable import PodListData
 import ProtocolTestSupport
 
 private struct Offline: Error {}
@@ -459,6 +459,8 @@ private func episode() -> Episode {
     #expect(try await reopened.spotlightChanges().isEmpty)
     try await reopened.prepareSpotlightRebuild()
     #expect(try await reopened.spotlightCheckpoint() == nil)
+    #expect(try await reopened.spotlightChanges().isEmpty)
+    while try await reopened.seedSpotlightRebuildChunk(limit: 1) {}
     #expect(try await reopened.spotlightChanges().map(\.kind) == [.playlist])
 }
 
@@ -478,4 +480,63 @@ private func episode() -> Episode {
     #expect(try await db.getMeta("catalogueCursor") == nil)
     #expect(try await db.hasEpisode(id: "e") == false)
     await transport.assertFinished()
+}
+
+
+@Test func spotlightRepairResumesBoundedSeedingAndRequeuesJournaledIdentifiers() async throws {
+    let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+    try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: false)
+    defer { try? FileManager.default.removeItem(at: directory) }
+    let path = directory.appendingPathComponent("library.sqlite").path
+    let db = try LocalDatabase(path: path, standalone: true)
+    try await db.ensureState()
+    var sub = subscription()
+    sub.unsubscribedAt = nil
+    var other = episode()
+    other.id = "second"
+    other.guid = "second"
+    try await db.upsertLibrary(subscriptions: [sub], episodes: [episode(), other])
+
+    let first = try await db.spotlightChanges()
+    try await db.requeueSpotlightItems([(.episode, "e")])
+    try await db.commitSpotlightCheckpoint("journaled", through: first.last?.sequence)
+    let requeued = try #require(try await db.spotlightChanges().first)
+    #expect(requeued.id == "e" && requeued.sequence > (first.last?.sequence ?? 0))
+    try await db.commitSpotlightCheckpoint("repaired", through: requeued.sequence)
+    try await db.requestSpotlightRepair()
+
+    let reopened = try LocalDatabase(path: path, standalone: true)
+    #expect(try await reopened.spotlightRepairRequested())
+    try await reopened.prepareSpotlightRebuild()
+    #expect(try await reopened.spotlightChanges().isEmpty)
+    #expect(try await reopened.seedSpotlightRebuildChunk(limit: 1))
+    #expect(try await reopened.spotlightChanges().map(\.id) == ["e"])
+    try await reopened.record(.addEntry(playlistId: defaultPlaylistId, episodeId: "e", placement: .last), at: 2)
+    try await reopened.record(.reportPosition(playlistId: defaultPlaylistId, episodeId: "e", position: 3, listenedAt: 4), at: 4)
+    let resumed = try LocalDatabase(path: path, standalone: true)
+    #expect(try await resumed.seedSpotlightRebuildChunk(limit: 1))
+    #expect(try await resumed.spotlightChanges().map(\.id) == ["e", "second"])
+    #expect(try await resumed.loadState().playlists.first?.entries.first?.position == 3)
+}
+
+@Test func separateConnectionCannotCommitPageWithResetEpoch() async throws {
+    let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+    try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: false)
+    defer { try? FileManager.default.removeItem(at: directory) }
+    let path = directory.appendingPathComponent("library.sqlite").path
+    let db = try LocalDatabase(path: path)
+    let other = try LocalDatabase(path: path)
+    try await db.upsertLibrary(subscriptions: [], episodes: [], cursor: 5)
+    let progress = try await db.catalogueProgress()
+    #expect(progress.cursor == 5)
+    try await other.resetCatalogueProgress()
+
+    await #expect(throws: CancellationError.self) {
+        try await db.commitCataloguePage(subscriptions: [subscription()], episodes: [episode()], cursor: 8,
+                                         complete: true, reset: progress.reset)
+    }
+    let reset = try await db.catalogueProgress()
+    #expect(reset.cursor == 0 && reset.reset != progress.reset)
+    #expect(try await db.initialCatalogueComplete() == false)
+    #expect(try await db.hasEpisode(id: "e") == false)
 }

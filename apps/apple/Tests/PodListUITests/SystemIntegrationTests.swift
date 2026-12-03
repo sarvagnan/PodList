@@ -104,3 +104,18 @@ import PodListDomain
         #expect(window.destination == .subscription("s"))
     }
 }
+
+
+@Test func spotlightDeletionSurvivesRelaunchUntilTheMatchingRequestIsAcknowledged() throws {
+    let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+    defer { try? FileManager.default.removeItem(at: directory) }
+    let first = SpotlightJournal(directory: directory)
+    let interrupted = try first.enqueue(.deletion)
+    let second = SpotlightJournal(directory: directory)
+    #expect(try second.pending(.deletion) == interrupted)
+    let later = try second.enqueue(.deletion)
+    try first.acknowledge(.deletion, token: interrupted)
+    #expect(try SpotlightJournal(directory: directory).pending(.deletion) == later)
+    try second.acknowledge(.deletion, token: later)
+    #expect(try first.pending(.deletion) == nil)
+}
