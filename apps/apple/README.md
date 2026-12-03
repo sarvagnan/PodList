@@ -29,6 +29,40 @@ The second form also keeps SwiftPM's configuration, security directory and manif
 inside `.build/`. It disables SwiftPM's nested sandbox; the enclosing agent sandbox still
 applies. `.build/` and `.swiftpm/` are ignored by git.
 
+## Measure first sync without the app
+
+From the repository root, start a synthetic fixture in one terminal with the workspace's Node dependencies installed:
+
+```sh
+apps/apple/scripts/bench-sync.sh fixture 10000
+# Use 100000 for a larger catalogue, or pass another positive Episode count.
+```
+
+The fixture prints its loopback origin after it has subscribed to the synthetic feeds and verified the Episode count. Keep it running for both modes, then stop it with Ctrl-C. In a second terminal, set `origin` to the printed URL or to the HTTPS origin of a server with the catalogue to measure:
+
+```sh
+origin=http://127.0.0.1:PORT
+apps/apple/scripts/bench-sync.sh "$origin" ingest /tmp/podlist-ingest.json
+apps/apple/scripts/bench-sync.sh "$origin" app-like /tmp/podlist-app-like.json
+```
+
+Both modes use a fresh temporary, disk-backed `LocalDatabase` and the production `SyncClient` and `HttpTransport`. The client registers a benchmark Device on the server. Ingest uses a no-op page callback. App-like compares the previous snapshot, rebuilds the model and sidebar when it changes, and rebuilds one blank-query Library Search list. It serializes playback's second full read inside each callback so its cost is included. App drawing, selection reconciliation, downloads and Spotlight are outside the benchmark.
+
+JSON reports wall, registration and State sync time plus per-page and total catalogue request, decode, filter, upsert and callback seconds. Request time includes the transport's UTF-8 conversion. Page counts distinguish Episodes received from Episodes upserted after waiting for their Subscription. The final Episode count comes from SQLite after the timed sync. The test ordinarily skips. To invoke it directly, set `PODLIST_SYNC_BENCH_ORIGIN` and `PODLIST_SYNC_BENCH_OUTPUT` and run `swift test --configuration release --filter headlessSyncBenchmark` from `apps/apple`. `PODLIST_SYNC_BENCH_MODE` defaults to `app-like`.
+
+### Instruments interval names
+
+Filter Points of Interest by subsystem `app.podlist` and category `Performance`. Intervals can nest or overlap, so their durations should be compared individually.
+
+| Area | Intervals |
+| --- | --- |
+| Sync | `Sync`, `SyncRegistration`, `SyncState`, `SyncLibrary`, `CataloguePage`, `CatalogueRequest`, `CatalogueDecode`, `CatalogueFilter`, `CatalogueUpsert`, `CatalogueCallback` |
+| SQLite | `DatabaseUpsertLibrary`, `DatabaseReadLibrary` |
+| Publication | `LibraryPageCommitted`, `UpdateLibrary`, `UpdateLibraryRead`, `UpdateLibraryCompare`, `LibraryModelInit`, `UpdateLibraryPublish`, `UpdateLibraryReconcile`, `ScheduleDownloadRules` |
+| Playback and downloads | `PlaybackRefresh` (enqueue), `PlaybackRefreshState` (queued work), `DownloadApply` |
+| Spotlight | `SpotlightApply`, `SpotlightBuildRecords`, `SpotlightDiff`, `SpotlightBuildItems`, `SpotlightIndexCall` |
+| Window | `WindowListProjectionBuild`, `WindowReconcileSelection`, `LibrarySidebarBuild` |
+
 ## Run the Mac app
 
 Start the repository's demo server from the repository root:

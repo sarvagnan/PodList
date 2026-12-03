@@ -107,7 +107,11 @@ public final class PlaybackController {
         var observed: Int
         repeat { observed = queuedSequence; await tail?.value } while observed != queuedSequence
     }
-    public func refresh() { enqueue { try await $0.refreshState() } }
+    public func refresh() {
+        let interval = PerformanceSignposts.begin("PlaybackRefresh")
+        defer { PerformanceSignposts.end("PlaybackRefresh", interval) }
+        enqueue { try await $0.refreshState() }
+    }
     public func toggle() { enqueue { if $0.wantsPlayback { try await $0.pauseAudio() } else { try await $0.start(); $0.donatePlay() } } }
     public func play() { announcements.error(nil); enqueue { try await $0.start(); $0.donatePlay() } }
     private func donatePlay() { if wantsPlayback, error == nil { donate(.play) } }
@@ -232,6 +236,8 @@ public final class PlaybackController {
     }
 
     private func refreshState(using fresh: LibrarySnapshot? = nil) async throws {
+        let interval = PerformanceSignposts.begin("PlaybackRefreshState")
+        defer { PerformanceSignposts.end("PlaybackRefreshState", interval) }
         let previousSettings = snapshot.map { PlaybackPolicy.settings($0.state.playbackSettings, override: subscription?.playbackSettings ?? .init()) }
         let latest: LibrarySnapshot
         if let fresh { latest = fresh } else { latest = try await db.readLibrary() }

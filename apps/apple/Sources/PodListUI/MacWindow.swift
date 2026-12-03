@@ -1,5 +1,6 @@
 #if os(macOS)
 import SwiftUI
+import PodListData
 import PodListDomain
 
 public struct PodListWindow: SwiftUI.View {
@@ -871,6 +872,8 @@ public struct PodListWindow: SwiftUI.View {
     }
 
     private func reconcileSelection(_ library: LibraryModel) {
+        let interval = PerformanceSignposts.begin("WindowReconcileSelection")
+        defer { PerformanceSignposts.end("WindowReconcileSelection", interval) }
         guard deletedPlaylistBehindSettings(in: library) == nil else { return }
         let context = currentContext.reconciled(in: library)
         guard context != currentContext else { return }

@@ -2,6 +2,7 @@ import AppIntents
 import CoreSpotlight
 import Foundation
 import OSLog
+import PodListData
 import PodListUI
 
 extension EpisodeEntity: IndexedEntity {}
@@ -39,21 +40,38 @@ final class SpotlightIndex {
     }
 
     private func apply(_ library: LibraryModel?, origin: String?) async throws {
+        let interval = PerformanceSignposts.begin("SpotlightApply")
+        defer { PerformanceSignposts.end("SpotlightApply", interval) }
         let index = CSSearchableIndex.default()
         let nextScope = library == nil ? nil : origin ?? "standalone"
         if !initialized || nextScope != scope || library == nil {
-            try await index.deleteSearchableItems(withDomainIdentifiers: [domain])
+            do {
+                let interval = PerformanceSignposts.begin("SpotlightIndexCall")
+                defer { PerformanceSignposts.end("SpotlightIndexCall", interval) }
+                try await index.deleteSearchableItems(withDomainIdentifiers: [domain])
+            }
             applied = [:]; scope = nextScope; initialized = true
         }
         // Partial sync pages must not be mistaken for removals.
         guard let library, library.snapshot.isReady else { return }
-        let records = SpotlightRecord.library(library)
-        let desired = Dictionary(uniqueKeysWithValues: records.map { ($0.id, $0) })
-        let removed = applied.keys.filter { desired[$0] == nil }
-        if !removed.isEmpty { try await index.deleteSearchableItems(withIdentifiers: removed) }
-        let changed = records.filter { applied[$0.id] != $0 }
+        let records = PerformanceSignposts.measure("SpotlightBuildRecords") { SpotlightRecord.library(library) }
+        let (desired, removed) = PerformanceSignposts.measure("SpotlightDiff") {
+            let desired = Dictionary(uniqueKeysWithValues: records.map { ($0.id, $0) })
+            return (desired, applied.keys.filter { desired[$0] == nil })
+        }
+        if !removed.isEmpty {
+            let interval = PerformanceSignposts.begin("SpotlightIndexCall")
+            defer { PerformanceSignposts.end("SpotlightIndexCall", interval) }
+            try await index.deleteSearchableItems(withIdentifiers: removed)
+        }
+        let changed = PerformanceSignposts.measure("SpotlightDiff") { records.filter { applied[$0.id] != $0 } }
         if !changed.isEmpty {
-            try await index.indexSearchableItems(changed.map { item($0, library: library) })
+            let items = PerformanceSignposts.measure("SpotlightBuildItems") { changed.map { item($0, library: library) } }
+            do {
+                let interval = PerformanceSignposts.begin("SpotlightIndexCall")
+                defer { PerformanceSignposts.end("SpotlightIndexCall", interval) }
+                try await index.indexSearchableItems(items)
+            }
             logger.info("Core Spotlight journaled \(changed.count) Library items")
         }
         applied = desired

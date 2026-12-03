@@ -652,6 +652,8 @@ public final class LibraryModel: Sendable {
         if !cache.inProgressViewIDs.isEmpty { _ = progressVersion.value }
         return cache.sidebar.withLock { cached in
             if let cached { return cached }
+            let interval = PerformanceSignposts.begin("LibrarySidebarBuild")
+            defer { PerformanceSignposts.end("LibrarySidebarBuild", interval) }
             let sections = [SidebarSection(name: "Views", items: [
                 SidebarItem(destination: .views, name: "All Views", count: state.views.count)
             ] + state.views.map {
@@ -1121,6 +1123,8 @@ public final class WindowModel {
         if let cached = episodeListCache, cached.identity == identity, cached.key == key {
             return cached.list
         }
+        let interval = PerformanceSignposts.begin("WindowListProjectionBuild")
+        defer { PerformanceSignposts.end("WindowListProjectionBuild", interval) }
         let rows = trashedPlaylist.map { library.rows(forTrashedPlaylist: $0, search: key.search) }
             ?? library.rows(for: key.destination, search: key.search)
         let list = EpisodeListProjection(rows)

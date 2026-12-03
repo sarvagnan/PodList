@@ -142,6 +142,8 @@ public actor LocalDatabase {
         return try storage.query(compiled.sql, compiled.params)
     }
     public func upsertLibrary(subscriptions: [Subscription], episodes: [Episode], cursor: Int64? = nil) throws {
+        let interval = PerformanceSignposts.begin("DatabaseUpsertLibrary")
+        defer { PerformanceSignposts.end("DatabaseUpsertLibrary", interval) }
         try storage.transaction {
             for s in subscriptions {
                 var row: Row = [

@@ -99,6 +99,8 @@ public actor DownloadStore {
         await transport.shutdown()
     }
     public func apply(snapshot: LibrarySnapshot, deviceID: String, origin: URL?, now: Int64) throws {
+        let interval = PerformanceSignposts.begin("DownloadApply")
+        defer { PerformanceSignposts.end("DownloadApply", interval) }
         let entries = Set(snapshot.state.playlists.flatMap(\.entries).map(\.episodeId))
         let facts = snapshot.episodes.map { episode in
             DownloadEpisode(id: episode.id, subscriptionId: episode.subscriptionId, published: episode.published,
