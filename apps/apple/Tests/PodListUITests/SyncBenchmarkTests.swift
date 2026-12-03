@@ -61,7 +61,6 @@ private final class PagePublication {
     private let deviceID: String
     private let window = WindowModel()
     private var library: LibraryModel?
-    private var playbackSnapshot: LibrarySnapshot?
     private(set) var error: (any Error)?
     private(set) var publishedPages = 0
     private(set) var lastListRows = 0
@@ -84,8 +83,8 @@ private final class PagePublication {
                 lastListRows = window.episodeList(in: fresh).rows.count
                 publishedPages += 1
             }
-            // Charge the queued playback refresh's second full read to this page.
-            playbackSnapshot = try await db.readLibrary()
+            // Charge the queued playback refresh's targeted read to this page.
+            _ = try await db.readPlayback()
             playbackReads += 1
         } catch {
             if self.error == nil { self.error = error }
