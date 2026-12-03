@@ -7,7 +7,7 @@ import type * as React from "react"
 import { type ReactNode, useMemo, useState } from "react"
 import { episodeDetailAtom, type ViewEpisode } from "../../app/data.ts"
 import { useAppState, useCanEdit, useNextLastTarget, useNowPlayingValue } from "../../app/hooks.ts"
-import { playbackAtom } from "../../app/runtime.ts"
+import { downloadAtom, playbackAtom } from "../../app/runtime.ts"
 import { chapterAt, type PlayerChapter } from "../../lib/chapters.ts"
 import { feedAddress } from "../../lib/podListLink.ts"
 import { episodeLink } from "../../lib/share.ts"
@@ -18,7 +18,7 @@ import type { NowPlaying } from "../../playback/Playback.ts"
 import { useCopyEpisodeLink } from "../feedback/useCopyLink.ts"
 import { Artwork } from "../shell/Artwork.tsx"
 import { AddToPlaylist } from "./AddToPlaylist.tsx"
-import { DownloadButton } from "./DownloadButton.tsx"
+import { DownloadButton, useDownloadStatus } from "./DownloadButton.tsx"
 import { useEpisodeActions } from "./useEpisodeActions.ts"
 
 // An Episode in full (docs/design/ui-layout.md): artwork, podcast, title and facts; one
@@ -131,6 +131,8 @@ export function EpisodeDetail({
   const notes = useMemo(() => showNotes(description), [description])
   const act = useEpisodeActions()
   const control = useAtomSet(playbackAtom)
+  const downloadStatus = useDownloadStatus(episodeId)
+  const runDownload = useAtomSet(downloadAtom)
   const [adding, setAdding] = useState(false)
   const target = useNextLastTarget()
   // Next and Last join the row on the Episode's own page on a wide screen. Beside a View the
@@ -237,6 +239,8 @@ export function EpisodeDetail({
           </Action>
           <DownloadButton
             episodeId={episodeId}
+            status={downloadStatus}
+            run={runDownload}
             renderButton={({ icon, label, pressed, onClick, buttonProps }) => (
               <Action
                 label={

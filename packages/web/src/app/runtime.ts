@@ -161,13 +161,17 @@ export const downloadsAtom = runtime.atom(
   )
 )
 
+export type DownloadCommand = {
+  readonly _tag: "download" | "cancel" | "remove"
+  readonly episodeId: string
+}
+
 /** Download, stop, or delete an Episode's download on this Device. */
-export const downloadAtom = runtime.fn(
-  (command: { readonly _tag: "download" | "cancel" | "remove"; readonly episodeId: string }) =>
-    Effect.gen(function* () {
-      const downloads = yield* Downloads
-      return yield* downloads[command._tag](command.episodeId)
-    })
+export const downloadAtom = runtime.fn((command: DownloadCommand) =>
+  Effect.gen(function* () {
+    const downloads = yield* Downloads
+    return yield* downloads[command._tag](command.episodeId)
+  })
 )
 
 export const retrySyncAtom = runtime.fn(() => Effect.flatMap(DataLayer, (data) => data.sync))
