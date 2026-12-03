@@ -50,6 +50,17 @@ Both modes use a fresh temporary, disk-backed `LocalDatabase` and the production
 
 JSON reports wall, registration and State sync time plus per-page and total catalogue request, decode, filter, upsert and callback seconds. Request time includes the transport's UTF-8 conversion. Page counts distinguish Episodes received from Episodes upserted after waiting for their Subscription. The final Episode count comes from SQLite after the timed sync. The test ordinarily skips. To invoke it directly, set `PODLIST_SYNC_BENCH_ORIGIN` and `PODLIST_SYNC_BENCH_OUTPUT` and run `swift test --configuration release --filter headlessSyncBenchmark` from `apps/apple`. `PODLIST_SYNC_BENCH_MODE` defaults to `app-like`.
 
+### In-process SQLite upsert benchmark
+
+The synthetic Release benchmark runs without an HTTP server.
+
+```sh
+cd apps/apple
+swift run --disable-sandbox -c release BenchUpsert 90000 normal index-notes
+```
+
+In sandboxes that block Release dSYM generation, add `--build-system native` to the command. The benchmark generates 500-Episode pages with synthetic show notes of about 2.3 KB per Episode. It excludes fixture generation, HTTP, and decoding from the timed writes. JSON includes per-page and per-statement timings, first-screen query timings, and checkpointed file and live-page sizes. The `index-notes` variant also reports the time, batch latency, and space required to drain the pending Episode search index without the app's idle delay. Use `no-ascending-published` or `no-duration` to measure the corresponding covering indexes, and `inline-checkpoint` to measure SQLite's default checkpoint path.
+
 ### Instruments interval names
 
 Filter Points of Interest by subsystem `app.podlist` and category `Performance`. Intervals can nest or overlap, so their durations should be compared individually.

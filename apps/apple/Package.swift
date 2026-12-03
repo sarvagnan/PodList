@@ -25,6 +25,7 @@ let package = Package(
                           swiftSettings: [.unsafeFlags(["-application-extension"], .when(platforms: [.macOS]))],
                           linkerSettings: [.unsafeFlags(["-Xlinker", "-e", "-Xlinker", "_NSExtensionMain",
                                                         "-Xlinker", "-application_extension"], .when(platforms: [.macOS]))]),
+        .executableTarget(name: "BenchUpsert", dependencies: ["PodListData", "PodListDomain"], path: "Benchmarks/Upsert"),
         .target(name: "ProtocolTestSupport", path: "Tests/ProtocolTestSupport"),
         .testTarget(name: "PodListDomainTests", dependencies: ["PodListDomain", "ProtocolTestSupport"]),
         .testTarget(name: "PodListDataTests", dependencies: ["PodListData", "ProtocolTestSupport"]),
