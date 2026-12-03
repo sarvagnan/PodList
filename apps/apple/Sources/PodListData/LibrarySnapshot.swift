@@ -19,6 +19,8 @@ public struct LibrarySnapshot: Equatable, Sendable {
 extension LocalDatabase {
     /// No suspension between reads: all three collections belong to the same actor turn.
     public func readLibrary() throws -> LibrarySnapshot {
+        let interval = PerformanceSignposts.begin("DatabaseReadLibrary")
+        defer { PerformanceSignposts.end("DatabaseReadLibrary", interval) }
         let subscriptions = try readSubscriptions()
         let episodes = try query("SELECT * FROM episode ORDER BY published DESC, id").map { row in
             Episode(id: row["id"]!.string!, subscriptionId: row["subscription_id"]!.string!, guid: row["guid"]!.string!,

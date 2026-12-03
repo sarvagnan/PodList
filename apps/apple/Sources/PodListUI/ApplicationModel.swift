@@ -585,6 +585,8 @@ public final class ApplicationModel {
     }
 
     private func libraryPageCommitted(token: UUID) async {
+        let interval = PerformanceSignposts.begin("LibraryPageCommitted")
+        defer { PerformanceSignposts.end("LibraryPageCommitted", interval) }
         guard generation == token else { return }
         await reloadLocal(onlyIfChanged: true)
         guard generation == token else { return }
@@ -640,6 +642,8 @@ public final class ApplicationModel {
     /// Keep publication in read order. In particular, a local State read must
     /// never overwrite State from a later pull or reuse an older catalogue.
     private func updateLibrary(_ kind: LibraryRead) async throws {
+        let interval = PerformanceSignposts.begin("UpdateLibrary")
+        defer { PerformanceSignposts.end("UpdateLibrary", interval) }
         guard let database else { return }
         let token = generation
         let previous = libraryRead
@@ -652,11 +656,24 @@ public final class ApplicationModel {
                 guard library.applyLocalState(snapshot) else { return }
                 self.libraryChanged?(library, self.origin)
             } else {
-                let snapshot = try await database.readLibrary()
+                let snapshot: LibrarySnapshot
+                do {
+                    let interval = PerformanceSignposts.begin("UpdateLibraryRead")
+                    defer { PerformanceSignposts.end("UpdateLibraryRead", interval) }
+                    snapshot = try await database.readLibrary()
+                }
                 guard self.generation == token else { return }
-                if case .catalogue(onlyIfChanged: true) = kind, self.library?.snapshot == snapshot { return }
-                self.library = LibraryModel(snapshot: snapshot, deviceID: self.deviceID)
-                self.libraryEditing?.reconcile(snapshot)
+                if case .catalogue(onlyIfChanged: true) = kind,
+                   PerformanceSignposts.measure("UpdateLibraryCompare", { self.library?.snapshot == snapshot }) { return }
+                let library = PerformanceSignposts.measure("LibraryModelInit") {
+                    LibraryModel(snapshot: snapshot, deviceID: self.deviceID)
+                }
+                PerformanceSignposts.measure("UpdateLibraryPublish") {
+                    self.library = library
+                }
+                PerformanceSignposts.measure("UpdateLibraryReconcile") {
+                    self.libraryEditing?.reconcile(snapshot)
+                }
             }
             self.scheduleRules()
         }
@@ -696,6 +713,8 @@ public final class ApplicationModel {
         return await editing.edit(changes, name: "Download Rules")
     }
     private func scheduleRules() {
+        let interval = PerformanceSignposts.begin("ScheduleDownloadRules")
+        defer { PerformanceSignposts.end("ScheduleDownloadRules", interval) }
         guard let downloads, let library else { return }
         let origin = origin.flatMap(URL.init(string:))
         ruleTask?.cancel()
