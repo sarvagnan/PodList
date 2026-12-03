@@ -1,4 +1,5 @@
 import Foundation
+import PodListData
 
 /// Stable Library destinations. Resolving a link never changes playback or subscribes.
 public enum PodListLink: Equatable, Sendable {
@@ -37,10 +38,10 @@ public enum PodListLink: Equatable, Sendable {
     }
     public func exists(in library: LibraryModel) -> Bool {
         switch self {
-        case let .episode(id): library.libraryEpisodes.contains { $0.id == id }
-        case let .playlist(id): library.state.playlists.contains { $0.id == id }
-        case let .view(id): library.state.views.contains { $0.id == id }
-        case let .podcast(feed): library.subscriptions.contains { $0.feedUrl == feed }
+        case let .episode(id): library.containsInLibrary(id)
+        case let .playlist(id): library.playlist(id) != nil
+        case let .view(id): library.savedView(id) != nil
+        case let .podcast(feed): library.subscriptionForFeed(feed).map { $0.unsubscribedAt == nil } ?? false
         }
     }
     public static func feedSelection(_ text: String) -> URL? {
@@ -51,29 +52,12 @@ public enum PodListLink: Equatable, Sendable {
     }
 }
 
-/// A complete, testable projection used for index replacement and stale-item deletion.
-public struct SpotlightRecord: Equatable, Sendable {
-    public let link: PodListLink
-    public let title: String
-    public let podcast: String?
-    public let published: Date?
-    public let keywords: [String]
-    public var id: String { link.url.absoluteString }
-
-    public static func library(_ library: LibraryModel) -> [Self] {
-        let episodes = library.libraryEpisodes
-        let latest = Dictionary(grouping: episodes, by: \.subscriptionId).mapValues { $0.map(\.published).max() ?? 0 }
-        return episodes.map { episode in
-            let row = library.row(episode.id)
-            return Self(link: .episode(episode.id), title: row.title, podcast: row.podcast,
-                        published: row.publishedDate, keywords: ["PodList", "Episode", "Podcast", row.podcast])
-        } + library.subscriptions.map { subscription in
-            Self(link: .podcast(subscription.feedUrl), title: subscription.title, podcast: subscription.title,
-                 published: latest[subscription.id].map { Date(timeIntervalSince1970: Double($0) / 1000) },
-                 keywords: ["PodList", "Podcast", "Subscription", subscription.author ?? ""])
-        } + library.state.playlists.map {
-            Self(link: .playlist($0.id), title: $0.name, podcast: nil, published: nil,
-                 keywords: ["PodList", "Playlist", "Episodes"])
+extension SpotlightChange {
+    package var link: PodListLink {
+        switch kind {
+        case .episode: .episode(id)
+        case .podcast: .podcast(id)
+        case .playlist: .playlist(id)
         }
     }
 }
@@ -90,7 +74,7 @@ extension WindowModel {
         case let .playlist(id): navigate(to: .playlist(id))
         case let .view(id): navigate(to: .view(id))
         case let .podcast(feed):
-            guard let subscription = library.subscriptions.first(where: { $0.feedUrl == feed }) else { return false }
+            guard let subscription = library.subscriptionForFeed(feed) else { return false }
             navigate(to: .subscription(subscription.id))
         }
         return true

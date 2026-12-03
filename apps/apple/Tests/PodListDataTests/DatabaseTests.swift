@@ -12,8 +12,17 @@ func sqliteView(_ example: JSON) async throws {
     try await db.upsertLibrary(subscriptions: fixture["subscriptions"].decode(), episodes: (example.object["episodes"] ?? fixture["episodes"]).decode())
     try await db.saveState(fixture["state"].decode())
     let view = try View(id: "v", name: "Test", filter: example["view"]["filter"].decode(), sort: example["view"]["sort"].decode(), limit: example["view"]["limit"].decode())
-    let actual = try await db.evaluate(view, now: (example.object["now"] ?? fixture["now"]).int).compactMap { $0["id"]?.string }
-    #expect(actual == (try example["expected"].decode([String].self)))
+    let now = (example.object["now"] ?? fixture["now"]).int
+    let expected = try example["expected"].decode([String].self)
+    let actual = try await db.evaluate(view, now: now).compactMap { $0["id"]?.string }
+    let exact = ViewQuery.compile(view, now: now, useSearchIndex: false)
+    let like = try await db.query(exact.sql, exact.params).compactMap { $0["id"]?.string }
+    let page = try await db.automationPage(filter: view.filter, sort: view.sort, viewLimit: view.limit,
+                                           now: now, offset: 1, limit: 2)
+    #expect(actual == expected)
+    #expect(like == expected)
+    #expect(page.total == expected.count)
+    #expect(page.episodes.map(\.id) == Array(expected.dropFirst().prefix(2)))
 }
 
 @Test(arguments: try Fixtures.vectorNames)
@@ -95,6 +104,9 @@ private func normalize(_ sql: String) -> String {
         let db = try LocalDatabase(path: path.path)
         let view = View(id: "v", name: "test", filter: .init(text: "CAFE STRASSE ПОДКАСТ É"), sort: .publishedDesc, limit: nil)
         #expect(try await db.evaluate(view, now: 1).count == 260)
+        #expect(try await db.readEpisode(id: "0")?.description == "Straße é")
+        #expect(try await db.query("SELECT description_folded FROM episode_notes WHERE episode_id = '0'").first?["description_folded"] == .text("strasse e"))
+        #expect(try await db.query("PRAGMA table_info(episode)").allSatisfy { $0["name"] != .text("description") })
         #expect(try await db.getMeta("ruleSince:s") == "123")
         #expect(try await db.query("SELECT since FROM download_rule").first?["since"] == .null)
         #expect(try await db.query("SELECT subscription_id FROM download_rule ORDER BY ordinal").compactMap { $0["subscription_id"]?.string } == ["s", "a"])
@@ -128,7 +140,7 @@ private func normalize(_ sql: String) -> String {
     #expect(try await reopened.outbox() == [first, second])
     #expect(try await reopened.loadState().episodeStates["a"]?.starred == true)
     #expect(try await reopened.confirmedState()?.episodeStates.isEmpty == true)
-    #expect(try await reopened.query("SELECT count(*) AS n FROM apple_migration").first?["n"] == .integer(9))
+    #expect(try await reopened.query("SELECT count(*) AS n FROM apple_migration").first?["n"] == .integer(12))
     let columns = try await reopened.query("PRAGMA table_info(episode)").compactMap { $0["name"]?.string }
     #expect(columns.contains("chapters_url"))
     #expect(columns.contains("chapters_fetched_at"))
@@ -140,8 +152,11 @@ private func normalize(_ sql: String) -> String {
     try await db.upsertLibrary(subscriptions: [], episodes: [], cursor: 10)
     let invalid = Episode(id: "missing", subscriptionId: "absent", guid: "g", title: "t", description: "", published: 0,
                           duration: nil, audioUrl: "https://test/audio", artwork: nil, chapters: [], audioUpdatedAt: nil)
-    await #expect(throws: DatabaseFailure.self) { try await db.upsertLibrary(subscriptions: [], episodes: [invalid], cursor: 11) }
+    await #expect(throws: DatabaseFailure.self) {
+        try await db.upsertLibrary(subscriptions: [], episodes: [invalid], cursor: 11, catalogueComplete: true)
+    }
     #expect(try await db.getMeta("catalogueCursor") == "10")
+    #expect(try await db.initialCatalogueComplete() == false)
     #expect(try await db.query("SELECT * FROM episode").isEmpty)
     #expect(try await db.loadState() == state)
 }
@@ -164,4 +179,68 @@ private func normalize(_ sql: String) -> String {
     #expect(try db.query("SELECT * FROM sample").isEmpty)
     try db.transaction { try db.execute("INSERT INTO sample VALUES (3)") }
     #expect(try db.query("SELECT id FROM sample") == [["id": .integer(3)]])
+}
+
+
+@Test func trigramCandidatesMatchExactLikeAcrossGeneratedText() async throws {
+    let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+    try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: false)
+    defer { try? FileManager.default.removeItem(at: directory) }
+    let db = try LocalDatabase(path: directory.appendingPathComponent("library.sqlite").path)
+    let parts = ["café", "résumé", "straße", "ß", "Æsir", "Å", "İstanbul", "Ｆｏｏ", "東京", "한글",
+                 "foo_bar", "90%off", #"one"two"#, #"a\b"#, "a", "bb", "😺🧑🏾", "a-b", "x\u{0}tail", "end\u{0}mix"]
+    var seed: UInt64 = 23
+    func choose(_ count: Int) -> Int {
+        seed = seed &* 2862933555777941757 &+ 3037000493
+        return Int((seed >> 32) % UInt64(count))
+    }
+    let subs = (0..<5).map { i in
+        Subscription(id: "s-\(i)", feedUrl: "https://example.test/\(i)", title: parts[choose(parts.count)],
+                     author: nil, description: nil, artwork: nil, subscribedAt: 0, unsubscribedAt: nil,
+                     playedThreshold: nil, playbackSettings: .init())
+    }
+    let episodes = (0..<160).map { i in
+        Episode(id: "e-\(i)", subscriptionId: subs[choose(subs.count)].id, guid: "g-\(i)", title: parts[choose(parts.count)],
+                description: (0..<5).map { _ in parts[choose(parts.count)] }.joined(separator: " "), published: Int64(i % 9),
+                duration: i.isMultiple(of: 3) ? nil : Double(i % 10), audioUrl: "https://example.test/audio", artwork: nil,
+                chapters: [], audioUpdatedAt: nil)
+    }
+    try await db.upsertLibrary(subscriptions: subs, episodes: episodes)
+    for index in 0..<130 {
+        let source = parts[choose(parts.count)]
+        let word = index.isMultiple(of: 2) ? String(source.unicodeScalars.prefix(1 + choose(5))) : source
+        let query = index.isMultiple(of: 3) ? word + " " + parts[choose(parts.count)] : word
+        let sort: ViewSort = [.publishedAsc, .publishedDesc, .durationAsc, .durationDesc][index % 4]
+        let view = View(id: "test", name: "Test", filter: .init(text: query), sort: sort, limit: index.isMultiple(of: 3) ? 10 : nil)
+        let like = ViewQuery.compile(view, now: 0, useSearchIndex: false)
+        let expected = try await db.query(like.sql, like.params)
+        #expect(try await db.evaluate(view, now: 0) == expected, "Search: \(query.debugDescription)")
+    }
+    var changed = subs[0]
+    changed.title = "renamed-podcast"
+    var episode = episodes[0]
+    episode.description = "newly indexed notes"
+    try await db.upsertLibrary(subscriptions: [changed], episodes: [episode])
+    let search = View(id: "v", name: "Search", filter: .init(text: "newly notes"), sort: .publishedDesc, limit: nil)
+    #expect(try await db.evaluate(search, now: 0).compactMap { $0["id"]?.string } == [episode.id])
+    try await db.execute("DELETE FROM episode WHERE id = ?", [.text(episode.id)])
+    #expect(try await db.evaluate(search, now: 0).isEmpty)
+}
+
+
+@Test func readConnectionCancelsWorkAndCanRunTheNextQuery() async throws {
+    let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+    try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: false)
+    defer { try? FileManager.default.removeItem(at: directory) }
+    let db = try LocalDatabase(path: directory.appendingPathComponent("library.sqlite").path)
+    let reader = try #require(await db.reader)
+    let long = CompiledQuery(sql: """
+        WITH RECURSIVE work(n) AS (VALUES(1) UNION ALL SELECT n + 1 FROM work WHERE n < 1000000000)
+        SELECT sum(n) FROM work
+        """, params: [])
+    let task = Task { try await reader.query(long) }
+    await Task.yield()
+    task.cancel()
+    await #expect(throws: CancellationError.self) { try await task.value }
+    #expect(try await reader.query(CompiledQuery(sql: "SELECT 1 AS ready", params: [])) == [["ready": .integer(1)]])
 }

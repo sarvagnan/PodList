@@ -692,3 +692,18 @@ private final class FakePlayerClock: Sendable {
     #expect(received == [.play, .play])
     await player.shutdown()
 }
+
+
+@MainActor @Test func playbackRefreshReadsOnlyTheCurrentAndTargetEpisodes() async throws {
+    let (db, player, _, _) = try await playbackFixture()
+    var changed = episode(title: "Updated title", duration: 100)
+    changed.subscriptionId = "s"
+    try await db.upsertLibrary(subscriptions: [], episodes: [changed])
+    try await db.execute("UPDATE episode SET chapters = 'invalid JSON' WHERE id = 'b'")
+    player.refresh()
+    await player.settle()
+    #expect(player.display?.episodeID == "a")
+    #expect(player.display?.title == "Updated title")
+    #expect(player.error == nil)
+    await player.shutdown()
+}

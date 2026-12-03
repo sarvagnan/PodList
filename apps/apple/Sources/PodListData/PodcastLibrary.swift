@@ -134,7 +134,7 @@ public actor PodcastLibrary {
             let sub = try ProtocolJSON.decode(Subscription.self, from: await transport.request(method: "POST", path: "/api/subscriptions", body: json(["feedUrl": feed])))
             try await db.upsertLibrary(subscriptions: [sub], episodes: []); return sub
         }
-        if var existing = try await db.readLibrary().subscriptions.first(where: { $0.feedUrl == feed }) {
+        if var existing = try await db.readSubscription(feedURL: feed) {
             let complete = try await db.getMeta("feedComplete:" + existing.id) == "true"
             if existing.unsubscribedAt == nil || complete {
                 existing.unsubscribedAt = nil
@@ -161,13 +161,16 @@ public actor PodcastLibrary {
             struct Brought: Decodable { let episodeId: String }
             let result = try ProtocolJSON.decode(Brought.self, from: await transport.request(method: "POST", path: "/api/podcasts/episodes", body: json(["feedUrl": feed, "guid": guid])))
             try await SyncClient(db: db, transport: transport).sync()
-            guard try await db.readLibrary().episodes.contains(where: { $0.id == result.episodeId }) else { throw SyncResponseFailure("Episode details are still loading. Try again") }
+            guard try await db.hasEpisode(id: result.episodeId) else { throw SyncResponseFailure("Episode details are still loading. Try again") }
             return result.episodeId
         }
         let parsed = try await readPodcast(feed)
         guard parsed.episodes.contains(where: { $0.guid == guid }) else { throw SyncResponseFailure("Episode is no longer in the feed") }
         let sub = try await db.storePodcast(feed, parsed: parsed, subscribe: false, guid: guid)
-        return try await db.readLibrary().episodes.first { $0.subscriptionId == sub.id && $0.guid == guid }!.id
+        guard let id = try await db.episodeID(subscriptionID: sub.id, guid: guid) else {
+            throw SyncResponseFailure("Episode details are still loading. Try again")
+        }
+        return id
     }
     /// Standalone polling reports failures after checking all eligible feeds.
     public func refresh(respectBackoff: Bool = false) async throws {
@@ -186,7 +189,7 @@ public actor PodcastLibrary {
         if let transport {
             // Each request checks one publisher, so progress comes from completed
             // requests and cancellation can stop before the next publisher.
-            let subscriptions = try await db.readLibrary().subscriptions.filter { $0.unsubscribedAt == nil }
+            let subscriptions = try await db.readSubscriptions(activeOnly: true)
             await progress(0, subscriptions.count)
             var updated = 0, notModified = 0, failed = 0
             for (index, subscription) in subscriptions.enumerated() {
@@ -235,7 +238,7 @@ public actor PodcastLibrary {
         guard !refreshing else { throw FeedRefreshFailure.inProgress }
         refreshing = true
         defer { refreshing = false }
-        guard let sub = try await db.readLibrary().subscriptions.first(where: { $0.id == id && $0.unsubscribedAt == nil }) else {
+        guard let sub = try await db.readSubscription(id: id), sub.unsubscribedAt == nil else {
             throw FeedRefreshFailure.subscriptionNotFound
         }
         let state = try await db.feedPollState(id)
@@ -247,7 +250,7 @@ public actor PodcastLibrary {
         refreshing = true
         defer { refreshing = false }
         var updated = 0, notModified = 0, failed = 0
-        let subscriptions = try await db.readLibrary().subscriptions.filter { $0.unsubscribedAt == nil }
+        let subscriptions = try await db.readSubscriptions(activeOnly: true)
         await progress?(0, subscriptions.count)
         for sub in subscriptions {
             try Task.checkCancellation()
@@ -305,32 +308,47 @@ extension LocalDatabase {
     }
     /// One actor turn preserves feed/guid identities when Subscribe overlaps a one-Episode import.
     func storePodcast(_ feed: String, parsed: ParsedFeed, subscribe: Bool, guid: String?) throws -> Subscription {
-        let snapshot = try readLibrary(), now = Int64(Date().timeIntervalSince1970 * 1000)
-        let existing = snapshot.subscriptions.first { $0.feedUrl == feed }
-        let chapterSources = try query("SELECT id, chapters_url FROM episode").reduce(into: [String: String]()) { $0[$1["id"]!.string!] = $1["chapters_url"]?.string }
-        var sub = existing ?? Subscription(id: UUID().uuidString, feedUrl: feed, title: parsed.title, author: parsed.author, description: parsed.description, artwork: parsed.artworkUrl.map(Artwork.init), subscribedAt: now, unsubscribedAt: subscribe ? nil : now, playedThreshold: nil, playbackSettings: .init())
-        sub.title = parsed.title; sub.author = parsed.author; sub.description = parsed.description; sub.artwork = parsed.artworkUrl.map(Artwork.init)
-        if subscribe { sub.unsubscribedAt = nil }
-        let guids = Set(parsed.episodes.map(\.guid))
-        let episodes = parsed.episodes.filter { guid == nil || $0.guid == guid }.reduce(into: [String: Episode]()) { result, e in
-            let alternatives = snapshot.episodes.filter {
-                $0.subscriptionId == sub.id && !guids.contains($0.guid) && ($0.audioUrl == e.audioUrl || ($0.title == e.title && $0.published == e.published))
+        try storage.transaction {
+            let now = Int64(Date().timeIntervalSince1970 * 1000)
+            let existing = try readSubscription(feedURL: feed)
+            var sub = existing ?? Subscription(id: UUID().uuidString, feedUrl: feed, title: parsed.title, author: parsed.author, description: parsed.description, artwork: parsed.artworkUrl.map(Artwork.init), subscribedAt: now, unsubscribedAt: subscribe ? nil : now, playedThreshold: nil, playbackSettings: .init())
+            sub.title = parsed.title; sub.author = parsed.author; sub.description = parsed.description; sub.artwork = parsed.artworkUrl.map(Artwork.init)
+            if subscribe { sub.unsubscribedAt = nil }
+            let stored = try episodeRecords(where: guid == nil ? "e.subscription_id = ?" : "e.subscription_id = ? AND e.guid = ?",
+                                            params: [.text(sub.id)] + (guid.map { [.text($0)] } ?? []), includeNotes: false)
+            let byGUID = Dictionary(stored.map { ($0.episode.guid, $0) }, uniquingKeysWith: { first, _ in first })
+            let byID = Dictionary(uniqueKeysWithValues: stored.map { ($0.episode.id, $0) })
+            let guids = Set(parsed.episodes.map(\.guid))
+            let previousOnly = stored.filter { !guids.contains($0.episode.guid) }
+            let byAudio = Dictionary(grouping: previousOnly, by: { $0.episode.audioUrl })
+            struct Release: Hashable { let title: String; let published: Int64 }
+            let byRelease = Dictionary(grouping: previousOnly) { Release(title: $0.episode.title, published: $0.episode.published) }
+            let episodes = parsed.episodes.filter { guid == nil || $0.guid == guid }.reduce(into: [String: Episode]()) { result, e in
+                let previous = byGUID[e.guid] ?? {
+                    guard guid == nil else { return nil }
+                    let matches = (byAudio[e.audioUrl] ?? []) + (byRelease[Release(title: e.title, published: e.published)] ?? [])
+                    guard let first = matches.first, matches.allSatisfy({ $0.episode.id == first.episode.id }) else { return nil }
+                    return first
+                }()
+                let old = previous?.episode
+                let replaced = old?.duration.flatMap { previous in e.duration.map { abs(previous - $0) > 30 } } == true
+                result[e.guid] = Episode(id: old?.id ?? UUID().uuidString, subscriptionId: sub.id, guid: e.guid,
+                    title: e.title, description: e.description, published: e.published, duration: e.duration, audioUrl: e.audioUrl,
+                    artwork: e.artworkUrl.map(Artwork.init), chapters: replaced || previous?.chaptersURL != e.chaptersUrl ? [] : old?.chapters ?? [],
+                    audioUpdatedAt: replaced ? now : old?.audioUpdatedAt)
             }
-            let old = snapshot.episodes.first { $0.subscriptionId == sub.id && $0.guid == e.guid } ?? (guid == nil && alternatives.count == 1 ? alternatives.first : nil)
-            let replaced = old?.duration.flatMap { previous in e.duration.map { abs(previous - $0) > 30 } } == true
-            result[e.guid] = Episode(id: old?.id ?? UUID().uuidString, subscriptionId: sub.id, guid: e.guid, title: e.title, description: e.description, published: e.published, duration: e.duration, audioUrl: e.audioUrl, artwork: e.artworkUrl.map(Artwork.init), chapters: replaced || chapterSources[old?.id ?? ""] != e.chaptersUrl ? [] : old?.chapters ?? [], audioUpdatedAt: replaced ? now : old?.audioUpdatedAt)
-        }
-        try upsertLibrary(subscriptions: [sub], episodes: Array(episodes.values))
-        for e in parsed.episodes where guid == nil || e.guid == guid {
-            if let episode = episodes[e.guid] {
-                let old = snapshot.episodes.first { $0.id == episode.id }
-                let reset = chapterSources[episode.id] != e.chaptersUrl || old?.audioUpdatedAt != episode.audioUpdatedAt
-                try execute("UPDATE episode SET chapters_url = ?, chapters_fetched_at = CASE WHEN ? THEN NULL ELSE chapters_fetched_at END WHERE id = ?", [.optional(e.chaptersUrl), .integer(reset ? 1 : 0), .text(episode.id)])
+            try upsertLibrary(subscriptions: [sub], episodes: Array(episodes.values))
+            for e in parsed.episodes where guid == nil || e.guid == guid {
+                if let episode = episodes[e.guid] {
+                    let old = byID[episode.id]
+                    let reset = old?.chaptersURL != e.chaptersUrl || old?.episode.audioUpdatedAt != episode.audioUpdatedAt
+                    try execute("UPDATE episode SET chapters_url = ?, chapters_fetched_at = CASE WHEN ? THEN NULL ELSE chapters_fetched_at END WHERE id = ?", [.optional(e.chaptersUrl), .integer(reset ? 1 : 0), .text(episode.id)])
+                }
             }
+            try cachePublisherLinks(feed, parsed: parsed)
+            if guid == nil { try setMeta("feedComplete:" + sub.id, "true") }
+            return sub
         }
-        try cachePublisherLinks(feed, parsed: parsed)
-        if guid == nil { try setMeta("feedComplete:" + sub.id, "true") }
-        return sub
     }
 }
 

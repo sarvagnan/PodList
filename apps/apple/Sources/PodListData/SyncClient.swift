@@ -188,8 +188,8 @@ public actor SyncClient {
         let interval = PerformanceSignposts.begin("SyncLibrary")
         defer { PerformanceSignposts.end("SyncLibrary", interval) }
         // Rows already mirrored as an older reader may now carry publisher links.
-        let mirroredAsV6 = try await db.getMeta("catalogueReaderV6") == "true"
-        var cursor = mirroredAsV6 ? try await db.getMeta("catalogueCursor").flatMap(Int64.init) ?? 0 : 0
+        let progress = try await db.catalogueProgress()
+        var cursor = progress.cursor
         // Pre-v7 servers can send Episodes before their Subscription. Keep the saved
         // cursor before any waiting Episodes so a restart fetches them again.
         var waiting: [Episode] = []
@@ -225,17 +225,25 @@ public actor SyncClient {
                 if page.referencedSubscriptions != nil && waiting.isEmpty {
                     ready = page.episodes
                 } else {
-                    let known = Set(try await db.query("SELECT id FROM subscription").compactMap { $0["id"]?.string } + subscriptions.map(\.id))
                     let all = waiting + page.episodes
-                    ready = all.filter { known.contains($0.subscriptionId) }
-                    waiting = all.filter { !known.contains($0.subscriptionId) }
+                    let supplied = Set(subscriptions.map(\.id))
+                    let needed = Set(all.map(\.subscriptionId)).subtracting(supplied)
+                    let known = try await db.knownSubscriptionIDs(needed).union(supplied)
+                    var available: [Episode] = []
+                    waiting.removeAll(keepingCapacity: true)
+                    for episode in all {
+                        if known.contains(episode.subscriptionId) { available.append(episode) }
+                        else { waiting.append(episode) }
+                    }
+                    ready = available
                 }
             }
             let filtered = measure == nil ? nil : ContinuousClock.now
             do {
                 let interval = PerformanceSignposts.begin("CatalogueUpsert")
                 defer { PerformanceSignposts.end("CatalogueUpsert", interval) }
-                try await db.upsertLibrary(subscriptions: subscriptions, episodes: ready, cursor: waiting.isEmpty ? page.cursor : nil)
+                try await db.commitCataloguePage(subscriptions: subscriptions, episodes: ready, cursor: waiting.isEmpty ? page.cursor : nil,
+                                                 complete: !page.more && waiting.isEmpty, reset: progress.reset)
             }
             let upserted = measure == nil ? nil : ContinuousClock.now
             do {

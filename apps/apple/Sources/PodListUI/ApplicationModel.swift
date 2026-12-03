@@ -92,12 +92,12 @@ public final class ApplicationModel {
     private(set) var feedRefreshCancelling = false
     @ObservationIgnored private var feedRefreshTask: Task<RefreshSummary?, any Error>?
     private(set) var feedRefreshIssue: FeedRefreshIssue? { didSet { announcements.error(feedRefreshIssue?.message) } }
-    @ObservationIgnored public var libraryChanged: (@MainActor (LibraryModel?, String?) -> Void)?
+    @ObservationIgnored package var libraryChanged: (@MainActor (LocalDatabase?, Bool) -> Void)?
     #if DEBUG
     @ObservationIgnored var libraryWindowBodyEvaluated: (() -> Void)?
     #endif
     public private(set) var library: LibraryModel? {
-        didSet { libraryChanged?(library, origin) }
+        didSet { libraryChanged?(database, library?.snapshot.isReady == true) }
     }
     public private(set) var libraryEditing: LibraryEditingModel?
     public var isStandalone: Bool { library != nil && origin == nil }
@@ -131,7 +131,7 @@ public final class ApplicationModel {
     @ObservationIgnored private let store: any ConnectionStore
     @ObservationIgnored private let databaseFactory: @Sendable (String) throws -> LocalDatabase
     @ObservationIgnored private let transportFactory: @Sendable (ServerAddress) -> any SyncTransport
-    @ObservationIgnored private var database: LocalDatabase?
+    @ObservationIgnored package private(set) var database: LocalDatabase?
     @ObservationIgnored private var client: SyncClient?
     @ObservationIgnored private var deviceID = ""
     @ObservationIgnored private var generation = UUID()
@@ -538,7 +538,7 @@ public final class ApplicationModel {
                 let audio = automaticSync ? try DownloadStore(directory: Self.audioDirectory("standalone"), identifier: "app.podlist.audio.standalone") : nil
                 snapshot = try await source.bringOverSnapshot(downloads: audio?.bringOverDownloads() ?? [])
             }
-            let preview = BringOverPreview(source: snapshot, destination: try await database.readLibrary())
+            let preview = try await database.bringOverPreview(snapshot)
             guard token == generation else { return }
             bringOverAvailable = snapshot.worthMoving
             if showPreview && snapshot.worthMoving {
@@ -654,7 +654,7 @@ public final class ApplicationModel {
                 let snapshot = try await database.readLocalState(in: library.snapshot, includeSubscriptions: includeSubscriptions)
                 guard self.generation == token else { return }
                 guard library.applyLocalState(snapshot) else { return }
-                self.libraryChanged?(library, self.origin)
+                self.libraryChanged?(database, library.snapshot.isReady)
             } else {
                 let snapshot: LibrarySnapshot
                 do {
@@ -737,7 +737,7 @@ public final class ApplicationModel {
             let completed = next.phase == .stored && previous.phase != .stored
             let failed = next.phase == .failed && (previous.phase != .failed || previous.error == nil)
             guard completed || failed else { continue }
-            let title = library?.snapshot.episodes.first(where: { $0.id == id })?.title ?? "Episode"
+            let title = library?.row(id).episode?.title ?? "Episode"
             if completed {
                 editing?.showNotice("Downloaded \(title) on this Mac.")
             } else {
@@ -761,12 +761,12 @@ public final class ApplicationModel {
         for id in ids where seen.insert(id).inserted { download(id) }
     }
     public func download(_ id: String) {
-        guard let downloads else { return }
+        guard let downloads, let database else { return }
         let origin = origin.flatMap(URL.init(string:))
-        let episode = library?.snapshot.episodes.first { $0.id == id }
         Task { [weak self] in
             do {
-                try await downloads.request(id, sources: PlaybackPolicy.sources(stored: nil, host: episode.flatMap { URL(string: $0.audioUrl) }, proxy: origin.map { AudioSource.proxy($0, episodeID: id) }))
+                let audioURL = try await database.episodeAudioURL(id).flatMap(URL.init(string:))
+                try await downloads.request(id, sources: PlaybackPolicy.sources(stored: nil, host: audioURL, proxy: origin.map { AudioSource.proxy($0, episodeID: id) }))
                 self?.downloadError = nil; self?.downloadRetry = nil
             } catch {
                 self?.downloadRetry = .request(id)

@@ -71,7 +71,7 @@ func fixtureModel() async throws -> LibraryModel {
     let entries = library.playlistEntries(defaultPlaylistId)
     let history = library.playlistHistory(defaultPlaylistId, isTrashed: false)
     let timeline = library.playlistTimeline(defaultPlaylistId, isTrashed: false, at: 1_000)
-    let stats = library.listeningStats(at: Date(timeIntervalSince1970: 16))
+    let statsRevision = library.listeningStatsRevision
     let groups = library.subscriptionList(search: "")
     let podcast = PodcastPageModel().page(library: library, feedURL: subscription().feedUrl, publisher: nil)
     let podcastRows = podcast.rows(search: "")
@@ -91,7 +91,7 @@ func fixtureModel() async throws -> LibraryModel {
         _ = library.playlistTimeline(defaultPlaylistId, isTrashed: false, at: 1_000)
     } onChange: { timelineChanged.withLock { $0 = true } }
     withObservationTracking {
-        _ = library.listeningStats(at: Date(timeIntervalSince1970: 16))
+        _ = library.listeningStatsRevision
     } onChange: { statsChanged.withLock { $0 = true } }
     let after = StateRules.apply(initial, change: .reportPosition(playlistId: defaultPlaylistId, episodeId: "b",
         position: 15, listenedAt: 16_000, listening: [.init(day: "1970-01-01", subscriptionId: "s", seconds: 15)]), at: 16_000)
@@ -106,7 +106,7 @@ func fixtureModel() async throws -> LibraryModel {
     #expect(podcast.rows(search: "") === podcastRows)
     #expect(podcastRows.episodes.first { $0.id == "b" }?.playbackMark == .inProgress)
     #expect(library.playlistTimeline(defaultPlaylistId, isTrashed: false, at: 16_000) !== timeline)
-    #expect(library.listeningStats(at: Date(timeIntervalSince1970: 16)) !== stats)
+    #expect(library.listeningStatsRevision != statsRevision)
     #expect(!quiet.withLock { $0 })
     #expect(changed.withLock { $0 } && timelineChanged.withLock { $0 } && statsChanged.withLock { $0 })
     #expect(reported.position == 15 && reported.playbackMark == .inProgress)
@@ -322,7 +322,7 @@ func fixtureModel() async throws -> LibraryModel {
     #expect(next.player?.entriesAfter == 2)
 }
 
-@Test func listeningStatsProjectionTracksTheCalendarAndFutureFinishes() throws {
+@Test func listeningStatsProjectionTracksTheCalendarAndFutureFinishes() async throws {
     var state = fixtureState()
     let zone = try #require(TimeZone(secondsFromGMT: 0))
     let date = Date(timeIntervalSince1970: 86_400 * 3 + 10)
@@ -330,17 +330,20 @@ func fixtureModel() async throws -> LibraryModel {
     state.episodeStates["a"] = EpisodeState(episodeId: "a", played: Played(
         at: Int64(finish.timeIntervalSince1970 * 1000), source: .playback(playlistId: "default")), starred: false)
     state.listeningLog = ["1970-01-04": ["s": 25]]
-    let library = LibraryModel(snapshot: .init(state: state, subscriptions: [subscription()], episodes: [episode()]), deviceID: "this")
-    let stats = library.listeningStats(at: date, timeZone: zone)
-    #expect(stats === library.listeningStats(at: date.addingTimeInterval(1), timeZone: zone))
+    let db = try LocalDatabase(path: ":memory:")
+    try await db.saveState(state)
+    try await db.upsertLibrary(subscriptions: [subscription()], episodes: [episode()])
+    let data = try await db.listeningStatsData()
+    let stats = ListeningStatsProjection(log: data.log, played: data.played, at: date, timeZone: zone)
+    #expect(stats.refreshAt == finish)
     #expect(stats.stats.totals.last?.finished == 0)
     #expect(stats.hasDailyData && stats.usesSeconds && stats.chartMaximum == 25)
-    let afterFinish = library.listeningStats(at: finish, timeZone: zone)
-    #expect(afterFinish !== stats)
+    let afterFinish = ListeningStatsProjection(log: data.log, played: data.played, at: finish, timeZone: zone)
     #expect(afterFinish.stats.totals.last?.finished == 1)
-    let tomorrow = library.listeningStats(at: date.addingTimeInterval(86_400), timeZone: zone)
-    #expect(tomorrow !== afterFinish)
+    #expect(afterFinish.refreshAt == Date(timeIntervalSince1970: 86_400 * 4))
+    let tomorrow = ListeningStatsProjection(log: data.log, played: data.played, at: date.addingTimeInterval(86_400), timeZone: zone)
     #expect(tomorrow.stats.days.last?.seconds == 0)
+
 }
 
 @Test func viewDraftCountsFollowFilterLimitAndCatalogueChanges() async throws {
@@ -511,7 +514,7 @@ func fixtureModel() async throws -> LibraryModel {
         destinations.append((.view(view.id), expected.map(\.id)))
     }
     #expect(copy.libraryEpisodes == all)
-    #expect(library.sidebar[2].items.first { $0.destination == .search }?.count == all.count)
+    #expect(library.sidebar[2].items.first { $0.destination == .search }?.count == 0)
 
     for (destination, ids) in destinations {
         for search in ["", " \t\u{feff}", "béTA SCIENCE", "notes alpha", "pending sync", "no matches"] {

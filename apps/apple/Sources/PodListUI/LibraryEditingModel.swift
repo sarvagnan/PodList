@@ -156,19 +156,12 @@ public final class LibraryEditingModel {
     }
     public func initialize() async throws {
         // Only seed after the database is read, once per Library; an empty sync is not first run.
-        guard try await db.getMeta("macGettingStartedSeeded") == nil else { return }
-        let snapshot = try await db.readLibrary()
-        guard snapshot.isReady else { return }
-        if snapshot.state.views.isEmpty && snapshot.subscriptions.isEmpty {
-            let starters: [PodListDomain.View] = [
-                .init(id: "starter-week", name: "New this week", filter: .init(published: .lastDays(days: 7), played: .unplayed), sort: .publishedDesc, limit: nil),
-                .init(id: "starter-short", name: "Under 30 minutes", filter: .init(played: .unplayed, maxDuration: 1800), sort: .durationAsc, limit: nil),
-                .init(id: "starter-starred", name: "Starred", filter: .init(starred: true), sort: .publishedDesc, limit: nil)
-            ]
-            try await db.recordAll(starters.map { .saveView(view: $0) }, at: Self.now)
-        }
-        try await db.setMeta("macGettingStartedSeeded", "true")
-        await stateChanged()
+        let starters: [PodListDomain.View] = [
+            .init(id: "starter-week", name: "New this week", filter: .init(published: .lastDays(days: 7), played: .unplayed), sort: .publishedDesc, limit: nil),
+            .init(id: "starter-short", name: "Under 30 minutes", filter: .init(played: .unplayed, maxDuration: 1800), sort: .durationAsc, limit: nil),
+            .init(id: "starter-starred", name: "Starred", filter: .init(starred: true), sort: .publishedDesc, limit: nil)
+        ]
+        if try await db.seedGettingStarted(starters, at: Self.now) { await stateChanged() }
     }
     private static var now: Int64 { Int64(Date().timeIntervalSince1970 * 1000) }
     public func edit(_ change: Change) async throws {
@@ -179,7 +172,7 @@ public final class LibraryEditingModel {
         default: name = "Library Change"
         }
         if case let .markSubscriptionPlayed(id) = change {
-            let episodes = try await db.readLibrary().episodes.filter { $0.subscriptionId == id }.map(\.id)
+            let episodes = try await db.episodeIDs(subscriptionID: id)
             guard await edits.markPlayed(episodes, played: true) else { throw SyncResponseFailure(edits.error ?? "Could not mark Episodes Played") }
         } else {
             guard await edits.edit([change], name: name, reload: true) else { throw SyncResponseFailure(edits.error ?? "Could not save edit") }
@@ -275,7 +268,7 @@ public final class LibraryEditingModel {
         groupsDroppedImport = droppedBatch
         let version = importSelectionVersion
         do {
-            let known = Set(try await db.readLibrary().subscriptions.filter { $0.unsubscribedAt == nil }.map(\.feedUrl))
+            let known = Set(try await db.readSubscriptions(activeOnly: true).map(\.feedUrl))
             guard version == importSelectionVersion, !busy else { return }
             importFeeds = feeds; importTotal = feeds.count
             importExisting = feeds.filter { known.contains($0) }.count; importReady = !feeds.isEmpty
@@ -356,7 +349,7 @@ public final class LibraryEditingModel {
         } catch { self.error = LibraryMessages.failure(error) }
     }
     private func performImportFeeds(group: DroppedSubscriptionEdit?) async throws {
-        var known = Set(try await db.readLibrary().subscriptions.filter { $0.unsubscribedAt == nil }.map(\.feedUrl))
+        var known = Set(try await db.readSubscriptions(activeOnly: true).map(\.feedUrl))
         for feed in importFeeds where importResults[feed] == nil {
             if importCancellationRequested { break }
             if known.contains(feed) { importResults[feed] = "Already in the Library" }

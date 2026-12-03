@@ -362,7 +362,7 @@ private actor SubscriptionTransport: SyncTransport {
     #expect(editor.viewDraft(for: new, in: "window", creating: true).value == new)
 }
 
-@MainActor @Test func gettingStartedWaitsForLoadedLibraryThenHidesAfterSubscription() async throws {
+@MainActor @Test func gettingStartedWaitsForCatalogueCompletionThenHidesAfterSubscription() async throws {
     let db = try LocalDatabase(path: ":memory:"); try await db.ensureState()
     let editor = editing(db)
     editor.reconcile(try await db.readLibrary())
@@ -372,9 +372,16 @@ private actor SubscriptionTransport: SyncTransport {
     try await db.setMeta("userCursor", "0")
     editor.reconcile(try await db.readLibrary())
     #expect(!editor.showGettingStarted)
-    try await db.setMeta("catalogueCursor", "0")
+    try await db.upsertLibrary(subscriptions: [], episodes: [], cursor: 1)
+    editor.reconcile(try await db.readLibrary())
+    try await editor.initialize()
+    #expect(!editor.showGettingStarted)
+    #expect(try await db.loadState().views.isEmpty)
+    try await db.upsertLibrary(subscriptions: [], episodes: [], cursor: 2, catalogueComplete: true)
     editor.reconcile(try await db.readLibrary())
     #expect(editor.showGettingStarted)
+    try await editor.initialize()
+    #expect(try await db.loadState().views.count == 3)
     try await editor.subscribe("https://example.com/rss")
     editor.reconcile(try await db.readLibrary())
     #expect(!editor.showGettingStarted)

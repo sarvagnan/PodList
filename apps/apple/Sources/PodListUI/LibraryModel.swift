@@ -396,7 +396,6 @@ public final class LibraryModel: Sendable {
         let timeline = Mutex<[PlaylistActivityKey: PlaylistTimelineProjection]>([:])
         let rewind = Mutex<(playlistID: String, target: Int64, preview: RewindPreview?)?>(nil)
         let entries = Mutex<[String: PlaylistEntryLookup]>([:])
-        let statistics = Mutex<ListeningStatsProjection?>(nil)
 
         init(_ snapshot: LibrarySnapshot, deviceID: String, now: Int64) {
             self.now = now
@@ -489,7 +488,6 @@ public final class LibraryModel: Sendable {
                 version.set(version.unobserved &+ 1)
             }
             if before.state.listeningLog != snapshot.state.listeningLog {
-                previous.statistics.withLock { $0 = nil }
                 statsVersion.set(statsVersion.unobserved &+ 1)
             }
             return false
@@ -636,18 +634,8 @@ public final class LibraryModel: Sendable {
             return preview
         }
     }
-    func listeningStats(at date: Date = .now, timeZone: TimeZone = .current) -> ListeningStatsProjection {
-        _ = statsVersion.value
-        return cache.statistics.withLock { cached in
-            if let cached, cached.isCurrent(at: date, timeZone: timeZone) { return cached }
-            let played = state.episodeStates.values.compactMap { fact in
-                episodesByID[fact.episodeId] == nil ? nil : fact.played
-            }
-            let statistics = ListeningStatsProjection(log: state.listeningLog ?? [:], played: played, at: date, timeZone: timeZone)
-            cached = statistics
-            return statistics
-        }
-    }
+    var listeningStatsRevision: Int { statsVersion.value }
+
     public var sidebar: [SidebarSection] {
         if !cache.inProgressViewIDs.isEmpty { _ = progressVersion.value }
         return cache.sidebar.withLock { cached in
@@ -662,7 +650,7 @@ public final class LibraryModel: Sendable {
                 SidebarItem(destination: .playlist($0.id), name: $0.name, count: $0.entries.count, active: $0.id == state.activePlaylistId, clearOnPlayed: $0.clearOnPlayed)
             } + [SidebarItem(destination: .trash, name: "Trash", count: trash.count)]),
             SidebarSection(name: "Library", items: [SidebarItem(destination: .subscriptions, name: "Subscriptions", count: subscriptions.count),
-                                                   SidebarItem(destination: .search, name: "Search", count: libraryEpisodes.count)])]
+                                                   SidebarItem(destination: .search, name: "Search", count: 0)])]
             cached = sections
             return sections
         }
@@ -707,6 +695,13 @@ public final class LibraryModel: Sendable {
     private func evaluate(_ view: PodListDomain.View) -> [Episode] {
         ViewRules.evaluate(view, subscriptions: snapshot.subscriptions, episodes: snapshot.episodes, state: state, now: now)
     }
+    func containsInLibrary(_ id: String) -> Bool {
+        guard let episode = episodesByID[id], let subscription = subscription(episode.subscriptionId) else { return false }
+        return subscription.unsubscribedAt == nil
+            || state.episodeStates[id]?.starred == true
+            || positions.withLock { $0[id]?.memberships.unobserved.isEmpty == false }
+    }
+
     public var libraryEpisodes: [Episode] {
         cache.libraryEpisodes.withLock { cached in
             if let cached { return cached }

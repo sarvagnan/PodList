@@ -60,7 +60,7 @@ public final class PlaybackController {
     }
     @ObservationIgnored private var pendingReport: PendingReport?
     @ObservationIgnored private var session: ListeningSession?
-    @ObservationIgnored private var snapshot: LibrarySnapshot?
+    @ObservationIgnored private var globalSettings: PlaybackSettings?
     @ObservationIgnored private var episode: Episode?
     @ObservationIgnored private var subscription: Subscription?
     @ObservationIgnored private var playlistID: String?
@@ -142,18 +142,18 @@ public final class PlaybackController {
         enqueue {
             try await $0.sample(); try await $0.event(.flush)
             try await $0.edit([.setActivePlaylist(playlistId: playlist), .setCursor(playlistId: playlist, episodeId: episode)])
-            try await $0.follow(force: true, play: true, local: true)
+            try await $0.follow(force: true, play: true)
             if $0.error == nil { $0.donate(.playInPlaylist(episode, playlist: playlist)) }
         }
     }
     public func playNow(_ id: String) {
         enqueue {
             try await $0.sample(); try await $0.event(.flush)
-            let state = try await $0.db.loadState()
-            try await $0.edit([.addEntry(playlistId: state.activePlaylistId, episodeId: id, placement: .now)])
-            if $0.episodeID == id && $0.playlistID == state.activePlaylistId && !$0.ended && $0.error == nil { try await $0.start() }
-            else { try await $0.follow(force: true, play: true, local: true) }
-            if $0.error == nil { $0.donate(.playEpisode(id, playlist: state.activePlaylistId)) }
+            let activeID = try await $0.db.activePlaylistID()
+            try await $0.edit([.addEntry(playlistId: activeID, episodeId: id, placement: .now)])
+            if $0.episodeID == id && $0.playlistID == activeID && !$0.ended && $0.error == nil { try await $0.start() }
+            else { try await $0.follow(force: true, play: true) }
+            if $0.error == nil { $0.donate(.playEpisode(id, playlist: activeID)) }
         }
     }
     /// Serialize user edits with reporting and track loads. Flush before capturing an inverse,
@@ -163,18 +163,17 @@ public final class PlaybackController {
         guard !closed else { throw CancellationError() }
         try await withCheckedThrowingContinuation { (continuation: CheckedContinuation<Void, any Error>) in
             enqueue { controller in
-                let before: State
+                let before: PlaybackRead
                 do {
                     try await controller.sample(); try await controller.event(.flush)
-                    before = try await controller.db.loadState()
+                    before = try await controller.db.readPlayback(currentID: controller.episodeID)
                     try await action()
                 } catch { continuation.resume(throwing: error); return }
                 // Audio failure after a successful durable edit must not make the form retry it.
                 do {
-                    let after = try await controller.localSnapshot(includeSubscriptions: true)
-                    let previous = PlaybackPolicy.target(before), next = PlaybackPolicy.target(after.state)
-                    let targetChanged = previous?.playlist.id != next?.playlist.id || previous?.entry != next?.entry
-                    let playedChanged = controller.episodeID.map { before.episodeStates[$0]?.played != after.state.episodeStates[$0]?.played } ?? false
+                    let after = try await controller.db.readPlayback(currentID: controller.episodeID)
+                    let targetChanged = before.entry != after.entry || (after.entry != nil && before.playlistID != after.playlistID)
+                    let playedChanged = before.current?.played != after.current?.played
                     if start && !targetChanged && !controller.ended && controller.error == nil && controller.session?.finished == false {
                         try await controller.start()
                     } else if start || (reload && (targetChanged || playedChanged)) {
@@ -230,28 +229,22 @@ public final class PlaybackController {
         position = audio.position; duration = audio.duration ?? duration
         try await event(.position(seconds: position, duration: duration))
     }
-    private func localSnapshot(includeSubscriptions: Bool = false) async throws -> LibrarySnapshot {
-        guard let snapshot else { return try await db.readLibrary() }
-        return try await db.readLocalState(in: snapshot, includeSubscriptions: includeSubscriptions)
-    }
-
-    private func refreshState(using fresh: LibrarySnapshot? = nil) async throws {
+    private func refreshState(using fresh: PlaybackRead? = nil) async throws {
         let interval = PerformanceSignposts.begin("PlaybackRefreshState")
         defer { PerformanceSignposts.end("PlaybackRefreshState", interval) }
-        let previousSettings = snapshot.map { PlaybackPolicy.settings($0.state.playbackSettings, override: subscription?.playbackSettings ?? .init()) }
-        let latest: LibrarySnapshot
-        if let fresh { latest = fresh } else { latest = try await db.readLibrary() }
-        snapshot = latest
-        if let id = episodeID {
-            let played = snapshot?.state.episodeStates[id]?.played
+        let previousSettings = globalSettings.map { PlaybackPolicy.settings($0, override: subscription?.playbackSettings ?? .init()) }
+        let latest: PlaybackRead
+        if let fresh { latest = fresh } else { latest = try await db.readPlayback(currentID: episodeID) }
+        globalSettings = latest.settings
+        if let current = latest.current {
+            let played = current.played
             if played != nil, played != observedPlayed, session?.finished != true { try await event(.externalPlayed) }
             observedPlayed = played
-            let fresh = snapshot?.episodes.first { $0.id == id }
-            if let fresh {
+            if let fresh = current.episode {
                 let oldURL = episode?.audioUrl
-                episode = fresh; subscription = snapshot?.subscriptions.first { $0.id == fresh.subscriptionId }
+                episode = fresh; subscription = current.subscription
                 try await event(.metadata(subscriptionId: fresh.subscriptionId, threshold: subscription?.playedThreshold))
-                let effective = PlaybackPolicy.settings(snapshot!.state.playbackSettings, override: subscription?.playbackSettings ?? .init())
+                let effective = PlaybackPolicy.settings(latest.settings, override: subscription?.playbackSettings ?? .init())
                 if effective != previousSettings {
                     try await sample(); try await event(.speed(effective.speed)); settings = effective
                     if prepared { loadSource(play: wantsPlayback) }
@@ -264,37 +257,36 @@ public final class PlaybackController {
             }
         }
         // Sampling while changing metadata can commit another State mutation.
-        try await follow(local: true); publish()
+        try await follow(using: latest.current == nil ? latest : nil)
+        publish()
     }
-    private func follow(force: Bool = false, play: Bool = false, local: Bool = false, using supplied: LibrarySnapshot? = nil) async throws {
+    private func follow(force: Bool = false, play: Bool = false, using supplied: PlaybackRead? = nil) async throws {
         if !force && PlaybackPolicy.holdLoaded(playing: wantsPlayback, finished: session?.finished == true, ended: ended) { return }
-        let fresh: LibrarySnapshot
-        if let supplied { fresh = supplied }
-        else if local { fresh = try await localSnapshot() }
-        else { fresh = try await db.readLibrary() }
-        snapshot = fresh
-        guard let target = PlaybackPolicy.target(fresh.state) else {
+        let fresh: PlaybackRead
+        if let supplied { fresh = supplied } else { fresh = try await db.readPlayback() }
+        globalSettings = fresh.settings
+        guard let entry = fresh.entry else {
             try await event(.flush); audio.stop(); prepared = false; wantsPlayback = false
             if display != nil { display = nil }
             episodeID = nil; playlistID = nil; session = nil; system?.update(nil); return
         }
-        if !force, target.entry.episodeId == episodeID, target.playlist.id == playlistID, session?.finished == false {
-            if !wantsPlayback, target.entry.positionAt > reportAt, abs(position - target.entry.position) >= 1 {
-                position = target.entry.position; if prepared { await audio.seek(position) }
-                try await event(.remotePosition(seconds: position, listenedAt: target.entry.positionAt)); reportAt = target.entry.positionAt
+        if !force, entry.episodeId == episodeID, fresh.playlistID == playlistID, session?.finished == false {
+            if !wantsPlayback, entry.positionAt > reportAt, abs(position - entry.position) >= 1 {
+                position = entry.position; if prepared { await audio.seek(position) }
+                try await event(.remotePosition(seconds: position, listenedAt: entry.positionAt)); reportAt = entry.positionAt
             }
             return
         }
         try await event(.flush)
         audio.stop(); prepared = false
-        playlistID = target.playlist.id; episodeID = target.entry.episodeId
-        episode = fresh.episodes.first { $0.id == episodeID }
-        subscription = fresh.subscriptions.first { $0.id == episode?.subscriptionId }
-        settings = PlaybackPolicy.settings(fresh.state.playbackSettings, override: subscription?.playbackSettings ?? .init())
-        position = target.entry.position; duration = episode?.duration
-        session = ListeningSession(playlistId: target.playlist.id, episodeId: target.entry.episodeId, subscriptionId: episode?.subscriptionId,
+        playlistID = fresh.playlistID; episodeID = entry.episodeId
+        episode = fresh.target?.episode
+        subscription = fresh.target?.subscription
+        settings = PlaybackPolicy.settings(fresh.settings, override: subscription?.playbackSettings ?? .init())
+        position = entry.position; duration = episode?.duration
+        session = ListeningSession(playlistId: fresh.playlistID, episodeId: entry.episodeId, subscriptionId: episode?.subscriptionId,
             initialPosition: position, initialSpeed: settings.speed, initialDuration: duration, threshold: subscription?.playedThreshold, initialAt: clock.now())
-        reportAt = target.entry.positionAt; observedPlayed = fresh.state.episodeStates[target.entry.episodeId]?.played
+        reportAt = entry.positionAt; observedPlayed = fresh.target?.played
         ended = false; error = nil
         if case .until = sleep {} else { sleep = nil }
         await chooseSources(); wantsPlayback = play
@@ -322,10 +314,11 @@ public final class PlaybackController {
     private func start() async throws {
         if error != nil { try await follow(force: true, play: true); return }
         if episodeID == nil || ended {
-            let state = try await db.loadState()
-            if let playlist = state.playlists.first(where: { $0.id == state.activePlaylistId }), playlist.cursor == nil,
-               let first = playlist.entries.first { try await edit([.setCursor(playlistId: playlist.id, episodeId: first.episodeId)]) }
-            try await follow(force: true, local: true)
+            let state = try await db.readPlayback()
+            if state.cursor == nil, let first = state.firstEntryID {
+                try await edit([.setCursor(playlistId: state.playlistID, episodeId: first)])
+            }
+            try await follow(force: true)
         } else { try await follow() }
         guard episodeID != nil else { return }
         wantsPlayback = true
@@ -335,7 +328,7 @@ public final class PlaybackController {
     private func pauseAudio() async throws {
         try await sample(); try await event(.pause)
         wantsPlayback = false; audio.pause(); loadingAt = nil
-        try await follow(local: true); publish()
+        try await follow(); publish()
     }
     private func seekAudio(_ seconds: Double) async throws {
         guard seconds.isFinite, episodeID != nil else { return }
@@ -387,8 +380,8 @@ public final class PlaybackController {
         if episodeEnd { try await event(.ended); ended = true }
         wantsPlayback = false; audio.pause(); loadingAt = nil
         try await event(.pause)
-        if decision == .sleep { sleep = nil; sleepMinutes = nil; if episodeEnd { try await follow(force: true, local: true) } }
-        else { try await follow(force: true, play: true, local: true) }
+        if decision == .sleep { sleep = nil; sleepMinutes = nil; if episodeEnd { try await follow(force: true) } }
+        else { try await follow(force: true, play: true) }
     }
     private func resolveChapters() {
         chaptersTask?.cancel()

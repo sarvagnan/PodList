@@ -22,17 +22,11 @@ extension LocalDatabase {
         let interval = PerformanceSignposts.begin("DatabaseReadLibrary")
         defer { PerformanceSignposts.end("DatabaseReadLibrary", interval) }
         let subscriptions = try readSubscriptions()
-        let episodes = try query("SELECT * FROM episode ORDER BY published DESC, id").map { row in
-            Episode(id: row["id"]!.string!, subscriptionId: row["subscription_id"]!.string!, guid: row["guid"]!.string!,
-                title: row["title"]!.string!, description: row["description"]!.string!, published: row["published"]!.int!,
-                duration: row["duration"]?.double, audioUrl: row["audio_url"]!.string!,
-                artwork: row["artwork_url"]?.string.map { Artwork(url: $0) },
-                chapters: try ProtocolJSON.decode([Chapter].self, from: row["chapters"]!.string!),
-                audioUpdatedAt: row["audio_updated_at"]?.int)
-        }
-        let episodeLinks = try query("SELECT id, website_url FROM episode WHERE website_url IS NOT NULL").reduce(into: [String: String]()) { $0[$1["id"]!.string!] = $1["website_url"]!.string! }
+        let records = try episodeRecords()
+        let episodes = records.map(\.episode)
+        let episodeLinks = records.reduce(into: [String: String]()) { $0[$1.episode.id] = $1.website }
         let podcastLinks = try query("SELECT id, website_url FROM subscription WHERE website_url IS NOT NULL").reduce(into: [String: String]()) { $0[$1["id"]!.string!] = $1["website_url"]!.string! }
-        return LibrarySnapshot(state: try loadState(), subscriptions: subscriptions, episodes: episodes, episodeLinks: episodeLinks, podcastLinks: podcastLinks, isReady: try hasLoadedLibrary())
+        return LibrarySnapshot(state: try loadState(), subscriptions: subscriptions, episodes: episodes, episodeLinks: episodeLinks, podcastLinks: podcastLinks, isReady: try initialCatalogueComplete() && (standalone || getMeta("userCursor") != nil))
     }
 
     /// Local operations can change State and subscription playback overrides.
@@ -56,23 +50,92 @@ extension LocalDatabase {
                                podcastLinks: library.podcastLinks, isReady: library.isReady)
     }
 
-    private func readSubscriptions() throws -> [Subscription] {
-        var subscriptions = try query("SELECT * FROM subscription ORDER BY title, id").map { row in
-            Subscription(id: row["id"]!.string!, feedUrl: row["feed_url"]!.string!, title: row["title"]!.string!,
-                author: row["author"]?.string, description: row["description"]?.string,
-                artwork: row["artwork_url"]?.string.map { Artwork(url: $0) },
-                subscribedAt: row["subscribed_at"]!.int!, unsubscribedAt: row["unsubscribed_at"]?.int,
-                playedThreshold: row["played_threshold"]?.double,
-                playbackSettings: try ProtocolJSON.decode(PlaybackSettingsOverride.self, from: row["playback_settings"]!.string!))
-        }
-        // Overrides are metadata intentions. Replay the pending replacement documents in outbox order.
+    public func readSubscription(id: String) throws -> Subscription? {
+        try readSubscriptions(where: "id = ?", params: [.text(id)]).first
+    }
+
+    public func readSubscription(feedURL: String) throws -> Subscription? {
+        try readSubscriptions(where: "feed_url = ?", params: [.text(feedURL)]).first
+    }
+
+    public func readSubscriptions(activeOnly: Bool = false) throws -> [Subscription] {
+        try readSubscriptions(where: activeOnly ? "unsubscribed_at IS NULL" : "1")
+    }
+
+    private func readSubscriptions(where predicate: String, params: [SQLValue] = []) throws -> [Subscription] {
+        var subscriptions = try storage.read("""
+            SELECT id, feed_url, title, author, description, artwork_url, subscribed_at,
+                unsubscribed_at, played_threshold, playback_settings
+            FROM subscription WHERE \(predicate) ORDER BY title, id
+            """, params) { row in
+                Subscription(id: row.text(0)!, feedUrl: row.text(1)!, title: row.text(2)!,
+                    author: row.text(3), description: row.text(4), artwork: row.text(5).map(Artwork.init),
+                    subscribedAt: row.int(6)!, unsubscribedAt: row.int(7), playedThreshold: row.double(8),
+                    playbackSettings: try ProtocolJSON.decode(PlaybackSettingsOverride.self, from: row.text(9)!))
+            }
+        guard !subscriptions.isEmpty else { return [] }
+        // Overrides are metadata intentions. Replay pending replacement documents in outbox order.
+        let indices = Dictionary(uniqueKeysWithValues: subscriptions.enumerated().map { ($0.element.id, $0.offset) })
         for operation in try outbox() {
-            if case let .setSubscriptionOverrides(id, settings, threshold) = operation.change,
-               let index = subscriptions.firstIndex(where: { $0.id == id }) {
+            if case let .setSubscriptionOverrides(id, settings, threshold) = operation.change, let index = indices[id] {
                 subscriptions[index].playbackSettings = settings
                 subscriptions[index].playedThreshold = threshold
             }
         }
         return subscriptions
+    }
+
+    public func readEpisode(id: String) throws -> Episode? {
+        try episodeRecords(where: "e.id = ?", params: [.text(id)]).first?.episode
+    }
+
+    public func episodeID(subscriptionID: String, guid: String) throws -> String? {
+        try storage.read("SELECT id FROM episode WHERE subscription_id = ? AND guid = ?",
+                         [.text(subscriptionID), .text(guid)]) { $0.text(0)! }.first
+    }
+
+    public func hasEpisode(id: String) throws -> Bool {
+        try !storage.read("SELECT 1 FROM episode WHERE id = ?", [.text(id)]) { _ in true }.isEmpty
+    }
+
+    package func episodeAudioURL(_ id: String) throws -> String? {
+        try storage.read("SELECT audio_url FROM episode WHERE id = ?", [.text(id)]) { $0.text(0)! }.first
+    }
+
+    func knownSubscriptionIDs(_ ids: Set<String>) throws -> Set<String> {
+        let ids = Array(ids)
+        var known = Set<String>()
+        for start in stride(from: 0, to: ids.count, by: 500) {
+            let batch = ids[start..<min(start + 500, ids.count)]
+            let placeholders = batch.map { _ in "?" }.joined(separator: ",")
+            let matches = try storage.read("SELECT id FROM subscription WHERE id IN (\(placeholders))", batch.map(SQLValue.text)) {
+                $0.text(0)!
+            }
+            known.formUnion(matches)
+        }
+        return known
+    }
+
+    public func episodeIDs(subscriptionID: String) throws -> [String] {
+        try storage.read("SELECT id FROM episode WHERE subscription_id = ? ORDER BY published DESC, id",
+                         [.text(subscriptionID)]) { $0.text(0)! }
+    }
+
+    func episodeRecords(where predicate: String = "1", params: [SQLValue] = [], includeNotes: Bool = true)
+        throws -> [(episode: Episode, website: String?, chaptersURL: String?)] {
+        try storage.read("""
+            SELECT e.id, e.subscription_id, e.guid, e.title, \(includeNotes ? "n.description" : "NULL"),
+                e.published, e.duration, e.audio_url, e.artwork_url, e.chapters, e.audio_updated_at, e.website_url, e.chapters_url
+            FROM episode e \(includeNotes ? "LEFT JOIN episode_notes n ON n.episode_id = e.id" : "")
+            WHERE \(predicate) ORDER BY e.published DESC, e.id
+            """, params) { row in
+                let chapters = row.text(9)!
+                let episode = Episode(id: row.text(0)!, subscriptionId: row.text(1)!, guid: row.text(2)!,
+                    title: row.text(3)!, description: row.text(4) ?? "", published: row.int(5)!,
+                    duration: row.double(6), audioUrl: row.text(7)!, artwork: row.text(8).map(Artwork.init),
+                    chapters: chapters == "[]" ? [] : try ProtocolJSON.decode([Chapter].self, from: chapters),
+                    audioUpdatedAt: row.int(10))
+                return (episode, row.text(11), row.text(12))
+            }
     }
 }

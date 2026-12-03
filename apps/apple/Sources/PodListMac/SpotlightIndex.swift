@@ -8,93 +8,118 @@ import PodListUI
 extension EpisodeEntity: IndexedEntity {}
 extension PlaylistEntity: IndexedEntity {}
 
-/// Serial writes prevent a slow old snapshot from repopulating a replaced Library.
-/// The development policy is checked before even obtaining a writable system index.
-@MainActor
-final class SpotlightIndex {
+/// Serializes Core Spotlight batches and drains pending SQLite writes off the main actor.
+actor SpotlightIndex {
+    private struct Request {
+        let database: LocalDatabase?
+        let ready: Bool
+    }
+
     private let enabled = ActionDonations.spotlightIsEnabled(bundleIdentifier: Bundle.main.bundleIdentifier)
-    private var pending: (LibraryModel?, String?)?
-    private var worker: Task<Void, Never>?
-    private var scope: String?
-    private var initialized = false
-    private var applied: [String: SpotlightRecord] = [:]
     private let domain = "app.podlist.library"
     private let logger = Logger(subsystem: "app.podlist", category: "Spotlight")
+    private var pending: Request?
+    private var worker: Task<Void, Never>?
+    private var lastRequest = 0
+    private var activeDatabase: LocalDatabase?
 
-    func update(_ library: LibraryModel?, origin: String?) {
-        guard enabled else { return }
-        pending = (library, origin)
+    func update(_ database: LocalDatabase?, ready: Bool, request: Int) {
+        guard enabled, request > lastRequest else { return }
+        lastRequest = request
+        pending = Request(database: database, ready: ready)
         guard worker == nil else { return }
-        worker = Task { [weak self] in
-            guard let self else { return }
-            while let next = pending {
-                pending = nil
-                do { try await apply(next.0, origin: next.1) }
-                catch {
-                    let failure = error as NSError
-                    logger.error("Library index update failed (\(failure.domain, privacy: .public) \(failure.code)): \(failure.localizedDescription, privacy: .public)")
-                }
-            }
-            worker = nil
-        }
+        worker = Task { await run() }
     }
 
-    private func apply(_ library: LibraryModel?, origin: String?) async throws {
+    private func run() async {
+        // The default index does not support client-state batching.
+        let index = CSSearchableIndex(name: domain)
+        while let request = pending {
+            pending = nil
+            do {
+                if let database = request.database, request.ready {
+                    activeDatabase = database
+                    try await apply(database, to: index)
+                } else if request.database == nil || (activeDatabase != nil && activeDatabase !== request.database) {
+                    let expected = try await index.fetchLastClientState()
+                    index.beginBatch()
+                    // Invalidate the old Library's checkpoint even when reconnecting to the same origin.
+                    try await index.endIndexBatch(expectedClientState: expected, newClientState: Data(UUID().uuidString.utf8))
+                    try await index.deleteSearchableItems(withDomainIdentifiers: [domain])
+                    activeDatabase = nil
+                }
+            } catch {
+                let failure = error as NSError
+                logger.error("Library index update failed (\(failure.domain, privacy: .public) \(failure.code))")
+            }
+        }
+        worker = nil
+    }
+
+    private func apply(_ database: LocalDatabase, to index: CSSearchableIndex) async throws {
         let interval = PerformanceSignposts.begin("SpotlightApply")
         defer { PerformanceSignposts.end("SpotlightApply", interval) }
-        let index = CSSearchableIndex.default()
-        let nextScope = library == nil ? nil : origin ?? "standalone"
-        if !initialized || nextScope != scope || library == nil {
-            do {
-                let interval = PerformanceSignposts.begin("SpotlightIndexCall")
-                defer { PerformanceSignposts.end("SpotlightIndexCall", interval) }
-                try await index.deleteSearchableItems(withDomainIdentifiers: [domain])
+        var expected = try await index.fetchLastClientState()
+        let checkpoint = try await database.spotlightCheckpoint()
+        var rebuilding = checkpoint == nil || expected != checkpoint.map { Data($0.utf8) }
+        if rebuilding {
+            try await database.prepareSpotlightRebuild()
+            try await index.deleteSearchableItems(withDomainIdentifiers: [domain])
+            expected = try await index.fetchLastClientState()
+        }
+
+        while pending == nil {
+            let changes = try await database.spotlightChanges()
+            guard !changes.isEmpty || rebuilding else { return }
+            let (items, removed) = PerformanceSignposts.measure("SpotlightBuildItems") {
+                var items: [CSSearchableItem] = [], removed: [String] = []
+                for change in changes {
+                    let link = change.link
+                    if let record = change.record { items.append(item(record, link: link)) }
+                    else { removed.append(link.url.absoluteString) }
+                }
+                return (items, removed)
             }
-            applied = [:]; scope = nextScope; initialized = true
-        }
-        // Partial sync pages must not be mistaken for removals.
-        guard let library, library.snapshot.isReady else { return }
-        let records = PerformanceSignposts.measure("SpotlightBuildRecords") { SpotlightRecord.library(library) }
-        let (desired, removed) = PerformanceSignposts.measure("SpotlightDiff") {
-            let desired = Dictionary(uniqueKeysWithValues: records.map { ($0.id, $0) })
-            return (desired, applied.keys.filter { desired[$0] == nil })
-        }
-        if !removed.isEmpty {
-            let interval = PerformanceSignposts.begin("SpotlightIndexCall")
-            defer { PerformanceSignposts.end("SpotlightIndexCall", interval) }
-            try await index.deleteSearchableItems(withIdentifiers: removed)
-        }
-        let changed = PerformanceSignposts.measure("SpotlightDiff") { records.filter { applied[$0.id] != $0 } }
-        if !changed.isEmpty {
-            let items = PerformanceSignposts.measure("SpotlightBuildItems") { changed.map { item($0, library: library) } }
+            let next = UUID().uuidString
+            let data = Data(next.utf8)
+            let write = PerformanceSignposts.begin("SpotlightIndexCall")
+            defer { PerformanceSignposts.end("SpotlightIndexCall", write) }
+            index.beginBatch()
             do {
-                let interval = PerformanceSignposts.begin("SpotlightIndexCall")
-                defer { PerformanceSignposts.end("SpotlightIndexCall", interval) }
-                try await index.indexSearchableItems(items)
+                if !removed.isEmpty { try await index.deleteSearchableItems(withIdentifiers: removed) }
+                if !items.isEmpty { try await index.indexSearchableItems(items) }
+            } catch {
+                // Close the batch before retrying. Keep the SQLite queue for replay.
+                try? await index.endIndexBatch(expectedClientState: expected, newClientState: data)
+                throw error
             }
-            logger.info("Core Spotlight journaled \(changed.count) Library items")
+            try await index.endIndexBatch(expectedClientState: expected, newClientState: data)
+            try await database.commitSpotlightCheckpoint(next, through: changes.last?.sequence)
+            expected = data
+            rebuilding = false
         }
-        applied = desired
     }
 
-    private func item(_ record: SpotlightRecord, library: LibraryModel) -> CSSearchableItem {
+    private func item(_ record: SpotlightChange.Record, link: PodListLink) -> CSSearchableItem {
         let attributes = CSSearchableItemAttributeSet(contentType: .content)
-        switch record.link {
-        case let .episode(id): attributes.associateAppEntity(EpisodeEntity(id: id, title: record.title, podcast: record.podcast ?? ""))
-        case let .playlist(id): attributes.associateAppEntity(PlaylistEntity(id: id, name: record.title))
+        switch link {
+        case let .episode(id):
+            let podcast = record.podcast ?? ""
+            attributes.associateAppEntity(EpisodeEntity(id: id, title: record.title, podcast: podcast))
+            attributes.keywords = ["PodList", "Episode", "Podcast", podcast]
+        case let .playlist(id):
+            attributes.associateAppEntity(PlaylistEntity(id: id, name: record.title))
+            attributes.keywords = ["PodList", "Playlist", "Episodes"]
         case let .podcast(feed):
-            if let subscription = library.subscriptions.first(where: { $0.feedUrl == feed }) {
-                attributes.associateAppEntity(SubscriptionEntity(id: subscription.id, title: record.title, feed: feed))
-            }
-        default: break
+            attributes.associateAppEntity(SubscriptionEntity(id: record.entityID, title: record.title, feed: feed))
+            attributes.keywords = ["PodList", "Podcast", "Subscription", record.author ?? ""]
+        case .view: break
         }
         attributes.title = record.title
-        attributes.contentDescription = "PodList \(record.link.kindName)" + (record.podcast.map { " · \($0)" } ?? "")
+        attributes.contentDescription = "PodList \(link.kindName)" + (record.podcast.map { " · \($0)" } ?? "")
         attributes.album = record.podcast
-        attributes.contentCreationDate = record.published
-        attributes.keywords = record.keywords
-        // The unique identifier carries the app link; contentURL is for file URLs.
-        let item = CSSearchableItem(uniqueIdentifier: record.id, domainIdentifier: domain, attributeSet: attributes)
+        attributes.contentCreationDate = record.published.map { Date(timeIntervalSince1970: Double($0) / 1000) }
+        let item = CSSearchableItem(uniqueIdentifier: link.url.absoluteString, domainIdentifier: domain, attributeSet: attributes)
         item.expirationDate = .distantFuture
         return item
     }

@@ -11,7 +11,6 @@ private let shareLogger = Logger(subsystem: "app.podlist", category: "share")
 struct PodListMac: App {
     @NSApplicationDelegateAdaptor(MacApplicationDelegate.self) private var delegate
     @State private var model: ApplicationModel
-    @State private var spotlight = SpotlightIndex()
     @State private var pendingLinks: [PodListLink] = []
     @State private var linkError = false
     @State private var pendingPodcastAddress: String?
@@ -30,8 +29,12 @@ struct PodListMac: App {
         _model = State(initialValue: model)
         AutomationRuntime.app = model
         let spotlight = SpotlightIndex()
-        _spotlight = State(initialValue: spotlight)
-        model.libraryChanged = { library, origin in spotlight.update(library, origin: origin) }
+        var request = 0
+        model.libraryChanged = { database, ready in
+            request += 1
+            let current = request
+            Task { await spotlight.update(database, ready: ready, request: current) }
+        }
         model.donations.handler = { [weak model] action in
             guard let model else { return }
             IntentDonations.donate(action, app: model)

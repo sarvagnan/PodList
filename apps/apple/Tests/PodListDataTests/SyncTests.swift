@@ -207,9 +207,11 @@ private func episode() -> Episode {
     ])
     await #expect(throws: Offline.self) { try await SyncClient(db: db, transport: transport).sync() }
     #expect(try await db.getMeta("catalogueCursor") == nil)
+    #expect(try await db.initialCatalogueComplete() == false)
     #expect(try await db.query("SELECT id FROM episode").isEmpty)
     try await SyncClient(db: db, transport: transport).sync()
     #expect(try await db.getMeta("catalogueCursor") == "18")
+    #expect(try await db.initialCatalogueComplete())
     #expect(try await db.query("SELECT id FROM episode").count == 1)
     #expect(await transport.requests.filter { $0.path == "/api/library/changes?since=0" }.count == 2)
     await transport.assertFinished()
@@ -255,6 +257,7 @@ private func episode() -> Episode {
         await #expect(throws: Offline.self) { try await SyncClient(db: db, transport: transport).sync() }
         #expect(try await db.getMeta("userCursor") == "5")
         #expect(try await db.getMeta("catalogueCursor") == "17")
+        #expect(try await db.initialCatalogueComplete() == false)
         return try await db.installation().id
     }
     let id = try await firstRun()
@@ -262,7 +265,13 @@ private func episode() -> Episode {
     try await SyncClient(db: db, transport: transport).sync()
     #expect(try await db.installation().id == id)
     #expect(try await db.getMeta("catalogueCursor") == "44")
+    let reopened = try LocalDatabase(path: path.path)
+    #expect(try await reopened.initialCatalogueComplete())
     let view = View(id: "v", name: "All", filter: .init(), sort: .publishedDesc, limit: nil)
+    #expect(try await db.evaluate(view, now: 10).compactMap { $0["id"]?.string } == ["e"])
+    try await reopened.resetCatalogueProgress()
+    #expect(try await db.initialCatalogueComplete() == false)
+    #expect(try await db.getMeta("catalogueCursor") == nil)
     #expect(try await db.evaluate(view, now: 10).compactMap { $0["id"]?.string } == ["e"])
     await transport.assertFinished()
 }
@@ -345,6 +354,7 @@ private func episode() -> Episode {
         ])
         await #expect(throws: SyncResponseFailure.self) { try await SyncClient(db: db, transport: transport).sync() }
         #expect(try await db.getMeta("catalogueCursor") == nil)
+        #expect(try await db.initialCatalogueComplete() == false)
         await transport.assertFinished()
     }
 }
@@ -363,7 +373,9 @@ private func episode() -> Episode {
         })
     ])
     let sync = SyncClient(db: db, transport: transport, onLibraryPage: {
-        #expect((try? await db.readLibrary().episodes.map(\.id)) == ["e"])
+        let snapshot = try? await db.readLibrary()
+        #expect(snapshot?.episodes.map(\.id) == ["e"])
+        #expect(snapshot?.isReady == false)
         #expect((try? await db.getMeta("catalogueCursor")) == "10")
         await notifications.set()
     })
@@ -400,4 +412,70 @@ private func episode() -> Episode {
         #expect(try await db.getMeta("userCursor") == "3")
         await transport.assertFinished()
     }
+}
+
+
+@Test func spotlightPendingWritesPersistAndUpdateEligibility() async throws {
+    let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+    try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: false)
+    defer { try? FileManager.default.removeItem(at: directory) }
+    let path = directory.appendingPathComponent("library.sqlite").path
+    let db = try LocalDatabase(path: path, standalone: true)
+    try await db.ensureState()
+    var sub = subscription()
+    sub.unsubscribedAt = nil
+    try await db.upsertLibrary(subscriptions: [sub], episodes: [episode()])
+    let batch = try await db.spotlightChanges()
+    #expect(batch.count == 3)
+    #expect(try await db.spotlightChanges(limit: 1).count == 1)
+    #expect(batch.first { $0.kind == .episode }?.record?.podcast == "Podcast")
+    try await db.record(.setStar(episodeId: "e", starred: true), at: 1)
+    try await db.commitSpotlightCheckpoint("first", through: batch.last?.sequence)
+    let reopened = try LocalDatabase(path: path, standalone: true)
+    #expect(try await reopened.spotlightCheckpoint() == "first")
+    #expect(try await reopened.spotlightChanges().map(\.id) == ["e"])
+
+    sub.title = "Renamed"
+    sub.unsubscribedAt = 2
+    try await reopened.upsertLibrary(subscriptions: [sub], episodes: [])
+    let renamed = try await reopened.spotlightChanges()
+    let renamedEpisode = try #require(renamed.first { $0.kind == .episode })
+    #expect(renamedEpisode.record?.podcast == "Renamed")
+    let removedPodcast = try #require(renamed.first { $0.kind == .podcast })
+    #expect(removedPodcast.record == nil)
+    try await reopened.commitSpotlightCheckpoint("second", through: renamed.last?.sequence)
+
+    try await reopened.recordAll([
+        .addEntry(playlistId: defaultPlaylistId, episodeId: "e", placement: .last),
+        .setStar(episodeId: "e", starred: false)
+    ], at: 3)
+    let retained = try #require(try await reopened.spotlightChanges().first)
+    #expect(retained.record != nil)
+    try await reopened.commitSpotlightCheckpoint("third", through: retained.sequence)
+    try await reopened.record(.removeEntry(playlistId: defaultPlaylistId, episodeId: "e"), at: 4)
+    let removal = try #require(try await reopened.spotlightChanges().first)
+    #expect(removal.record == nil)
+    try await reopened.commitSpotlightCheckpoint("fourth", through: removal.sequence)
+    #expect(try await reopened.spotlightChanges().isEmpty)
+    try await reopened.prepareSpotlightRebuild()
+    #expect(try await reopened.spotlightCheckpoint() == nil)
+    #expect(try await reopened.spotlightChanges().map(\.kind) == [.playlist])
+}
+
+
+@Test func resetRejectsAnInFlightFinalCataloguePage() async throws {
+    let db = try LocalDatabase(path: ":memory:")
+    try await db.ensureState()
+    try await db.setMeta("registered", "true")
+    let transport = try ScriptedTransport([
+        Step("/api/sync/pull?since=0", pull(1, snapshot: .initial())),
+        Step("/api/library/changes?since=0", library(1, subscriptions: [subscription()], episodes: [episode()]), before: {
+            try await db.resetCatalogueProgress()
+        })
+    ])
+    await #expect(throws: CancellationError.self) { try await SyncClient(db: db, transport: transport).sync() }
+    #expect(try await db.initialCatalogueComplete() == false)
+    #expect(try await db.getMeta("catalogueCursor") == nil)
+    #expect(try await db.hasEpisode(id: "e") == false)
+    await transport.assertFinished()
 }

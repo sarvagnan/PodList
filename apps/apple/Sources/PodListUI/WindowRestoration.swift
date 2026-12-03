@@ -55,9 +55,9 @@ struct WindowContext: Codable, Equatable {
         var result = self
         result.paneWidths = paneWidths?.reconciled
         switch destination {
-        case let .playlist(id) where !library.state.playlists.contains(where: { $0.id == id }):
+        case let .playlist(id) where library.playlist(id) == nil:
             result.destination = .subscriptions
-        case let .view(id) where !library.state.views.contains(where: { $0.id == id }):
+        case let .view(id) where library.savedView(id) == nil:
             result.destination = .views
         case let .subscription(id) where !library.subscriptions.contains(where: { $0.id == id }):
             result.destination = .subscriptions
@@ -77,7 +77,7 @@ struct WindowContext: Codable, Equatable {
         var episodeRows: [EpisodeRow] = []
         let ids: Set<String>
         if case let .playlist(id) = result.destination,
-           let playlist = library.state.playlists.first(where: { $0.id == id }) {
+           let playlist = library.playlist(id) {
             switch result.playlistTab {
             case .entries:
                 episodeRows = library.rows(for: result.destination, search: result.search)
@@ -104,7 +104,7 @@ struct WindowContext: Codable, Equatable {
         case .views: scrollIDs = library.savedViews(search: result.search).map(\.id)
         case .trash: scrollIDs = library.trash(search: result.search).map { $0.playlist.id }
         case let .playlist(id) where result.playlistTab == .timeline:
-            scrollIDs = library.state.playlists.first { $0.id == id }.map { TimelinePresentation.events($0, now: library.now).map(\.id) } ?? []
+            scrollIDs = library.playlist(id).map { TimelinePresentation.events($0, now: library.now).map(\.id) } ?? []
         case let .playlist(id) where result.playlistTab == .history:
             scrollIDs = library.state.playlists.first { $0.id == id }?.history.reversed().map(\.episodeId) ?? []
         default: scrollIDs = episodeRows.map(\.id)

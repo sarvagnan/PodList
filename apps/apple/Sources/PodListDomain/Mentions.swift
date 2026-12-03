@@ -8,7 +8,12 @@ public enum Mentions {
         return (UInt32(parts[0], radix: 16)!, value)
     })
     public static func fold(_ text: String) -> String {
+        if text.utf8.allSatisfy({ $0 < 128 && !(65...90).contains($0) }) { return text }
+        if text.utf8.allSatisfy({ $0 < 128 }) {
+            return String(decoding: text.utf8.map { (65...90).contains($0) ? $0 + 32 : $0 }, as: UTF8.self)
+        }
         var result = ""
+        result.reserveCapacity(text.utf8.count)
         for scalar in text.unicodeScalars {
             let cp = scalar.value
             if (0xac00...0xd7a3).contains(cp) {
@@ -16,7 +21,13 @@ public enum Mentions {
                 result.unicodeScalars.append(Unicode.Scalar(0x1100 + syllable / 588)!)
                 result.unicodeScalars.append(Unicode.Scalar(0x1161 + (syllable % 588) / 28)!)
                 if syllable % 28 != 0 { result.unicodeScalars.append(Unicode.Scalar(0x11a7 + syllable % 28)!) }
-            } else { result += mappings[cp] ?? String(scalar) }
+            } else if cp < 128 {
+                result.unicodeScalars.append((65...90).contains(cp) ? Unicode.Scalar(cp + 32)! : scalar)
+            } else if let replacement = mappings[cp] {
+                result += replacement
+            } else {
+                result.unicodeScalars.append(scalar)
+            }
         }
         return result
     }

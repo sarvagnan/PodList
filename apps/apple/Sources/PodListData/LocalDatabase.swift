@@ -5,10 +5,14 @@ import struct PodListDomain.Operation
 /// All connection use and multi-table commits are isolated to this actor; HTTP never holds a transaction.
 public actor LocalDatabase {
     let storage: SQLite
-    private let standalone: Bool
+    let standalone: Bool
+    let reader: CatalogueReader?
 
     public init(path: String, standalone: Bool = false) throws {
         let storage = try SQLite(path: path)
+        try storage.execute("PRAGMA journal_mode = WAL")
+        try storage.execute("PRAGMA synchronous = NORMAL")
+        try storage.execute("PRAGMA cache_size = -32768")
         try storage.execute("PRAGMA foreign_keys = ON")
         try storage.execute("CREATE TABLE IF NOT EXISTS apple_migration (scope TEXT NOT NULL, id INTEGER NOT NULL, name TEXT NOT NULL, PRIMARY KEY (scope, id))")
         for (scope, migrations) in [("shared", SharedSchema.migrations), ("client", SharedSchema.clientMigrations), ("device", SharedSchema.deviceMigrations), ("apple", SharedSchema.appleMigrations)] {
@@ -23,6 +27,7 @@ public actor LocalDatabase {
             }
         }
         self.storage = storage
+        self.reader = path == ":memory:" || path.isEmpty ? nil : try CatalogueReader(path: path)
         self.standalone = standalone
         try storage.transaction {
             // Pre-validation clients offered zero. Preserve All New intent by removing the cap.
@@ -72,10 +77,52 @@ public actor LocalDatabase {
     public func execute(_ sql: String, _ params: [SQLValue] = []) throws { try storage.execute(sql, params) }
     public func query(_ sql: String, _ params: [SQLValue] = []) throws -> [Row] { try storage.query(sql, params) }
 
-    /// Both independent server reads must have committed before empty means fresh.
-    func hasLoadedLibrary() throws -> Bool {
+    public func initialCatalogueComplete() throws -> Bool {
         if standalone { return true }
-        return try getMeta("userCursor") != nil && getMeta("catalogueCursor") != nil
+        return try getMeta("initialCatalogueComplete") == "true"
+    }
+
+    public func resetCatalogueProgress() throws {
+        try storage.transaction {
+            try storage.execute("""
+                DELETE FROM sync_meta WHERE key IN (
+                    'catalogueCursor', 'catalogueReaderV6', 'initialCatalogueComplete', 'lastCatalogueOptimize'
+                )
+                """)
+            try setMeta("catalogueReset", UUID().uuidString)
+        }
+    }
+
+    func catalogueProgress() throws -> (cursor: Int64, reset: String?) {
+        let cursor = try getMeta("catalogueReaderV6") == "true" ? getMeta("catalogueCursor").flatMap(Int64.init) ?? 0 : 0
+        return (cursor, try getMeta("catalogueReset"))
+    }
+
+    func commitCataloguePage(subscriptions: [Subscription], episodes: [Episode], cursor: Int64?,
+                             complete: Bool, reset: String?) throws {
+        guard try getMeta("catalogueReset") == reset else { throw CancellationError() }
+        try upsertLibrary(subscriptions: subscriptions, episodes: episodes, cursor: cursor, catalogueComplete: complete)
+    }
+
+    private func optimizeCatalogue() throws {
+        let now = Int64(Date().timeIntervalSince1970)
+        let previous = try getMeta("lastCatalogueOptimize").flatMap(Int64.init)
+        if let previous, now - previous < 86_400 { return }
+        try storage.execute(previous == nil ? "PRAGMA optimize=0x10002" : "PRAGMA optimize")
+        try setMeta("lastCatalogueOptimize", String(now))
+    }
+
+    package func seedGettingStarted(_ views: [View], at: Int64) throws -> Bool {
+        try storage.transaction {
+            guard try getMeta("macGettingStartedSeeded") == nil, try initialCatalogueComplete(),
+                  try (standalone || getMeta("userCursor") != nil) else { return false }
+            if try storage.query("SELECT 1 FROM view LIMIT 1").isEmpty,
+               try storage.query("SELECT 1 FROM subscription LIMIT 1").isEmpty {
+                try recordAll(views.map { .saveView(view: $0) }, at: at)
+            }
+            try setMeta("macGettingStartedSeeded", "true")
+            return true
+        }
     }
 
     private func replaceState(_ state: State) throws {
@@ -137,11 +184,14 @@ public actor LocalDatabase {
             return try loadState()
         }
     }
-    public func evaluate(_ view: View, now: Int64) throws -> [Row] {
+    public func evaluate(_ view: View, now: Int64) async throws -> [Row] {
         let compiled = ViewQuery.compile(view, now: now)
-        return try storage.query(compiled.sql, compiled.params)
+        if let reader { return try await reader.query(compiled) }
+        return try storage.cancellable { try storage.query(compiled.sql, compiled.params) }
     }
-    public func upsertLibrary(subscriptions: [Subscription], episodes: [Episode], cursor: Int64? = nil) throws {
+
+    public func upsertLibrary(subscriptions: [Subscription], episodes: [Episode], cursor: Int64? = nil,
+                              catalogueComplete: Bool = false) throws {
         let interval = PerformanceSignposts.begin("DatabaseUpsertLibrary")
         defer { PerformanceSignposts.end("DatabaseUpsertLibrary", interval) }
         try storage.transaction {
@@ -155,28 +205,76 @@ public actor LocalDatabase {
                 if let websiteUrl = s.websiteUrl { row["website_url"] = .optional(websiteUrl) }
                 try storage.insert("subscription", row, upsert: true)
             }
+            // Only rows with fetched chapters need a lookup. Fetch them in batches
+            // before binding the per-Episode statements.
+            var cached = try standalone ? [:] : cachedChapters(for: episodes.map(\.id))
             for e in episodes {
-                let previous = try storage.query("SELECT chapters, chapters_fetched_at, audio_url, audio_updated_at FROM episode WHERE id = ?", [.text(e.id)]).first
-                let sameAudio = previous?["audio_url"]?.string == e.audioUrl && previous?["audio_updated_at"]?.int == e.audioUpdatedAt
-                let chapters = !standalone && sameAudio && e.chapters.isEmpty && previous?["chapters_fetched_at"]?.int != nil
-                    ? previous!["chapters"]!.string! : try ProtocolJSON.encode(e.chapters)
-                var row: Row = [
-                    "id": .text(e.id), "subscription_id": .text(e.subscriptionId), "guid": .text(e.guid), "title": .text(e.title),
-                    "title_folded": .text(Mentions.fold(e.title)), "description_folded": .text(Mentions.fold(e.description)),
-                    "description": .text(e.description), "published": .integer(e.published), "duration": .optional(e.duration),
-                    "audio_url": .text(e.audioUrl), "artwork_url": .optional(e.artwork?.url),
-                    "chapters": .text(chapters), "audio_updated_at": .optional(e.audioUpdatedAt)
-                ]
-                if let websiteUrl = e.websiteUrl { row["website_url"] = .optional(websiteUrl) }
-                try storage.insert("episode", row, upsert: true)
-                if !sameAudio { try storage.execute("UPDATE episode SET chapters_fetched_at = NULL WHERE id = ?", [.text(e.id)]) }
+                let previous = cached[e.id]
+                let chapters: String
+                if let previous, previous.audioURL == e.audioUrl, previous.audioUpdatedAt == e.audioUpdatedAt {
+                    chapters = e.chapters.isEmpty ? previous.chapters : try ProtocolJSON.encode(e.chapters)
+                    cached[e.id] = CachedChapters(audioURL: e.audioUrl, audioUpdatedAt: e.audioUpdatedAt, chapters: chapters)
+                } else {
+                    chapters = e.chapters.isEmpty ? "[]" : try ProtocolJSON.encode(e.chapters)
+                    cached.removeValue(forKey: e.id)
+                }
+                let title = Mentions.fold(e.title)
+                try storage.execute("""
+                    INSERT INTO episode (id, subscription_id, guid, title, title_folded, published, duration, audio_url,
+                        artwork_url, chapters, audio_updated_at, website_url)
+                    VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                    ON CONFLICT(id) DO UPDATE SET
+                        subscription_id = excluded.subscription_id, guid = excluded.guid, title = excluded.title,
+                        title_folded = excluded.title_folded, published = excluded.published, duration = excluded.duration,
+                        audio_url = excluded.audio_url, artwork_url = excluded.artwork_url, chapters = excluded.chapters,
+                        audio_updated_at = excluded.audio_updated_at, website_url = CASE WHEN ? THEN excluded.website_url ELSE episode.website_url END,
+                        chapters_fetched_at = CASE WHEN episode.audio_url = excluded.audio_url
+                            AND episode.audio_updated_at IS excluded.audio_updated_at THEN episode.chapters_fetched_at END
+                    """, [
+                        .text(e.id), .text(e.subscriptionId), .text(e.guid), .text(e.title), .text(title),
+                        .integer(e.published), .optional(e.duration), .text(e.audioUrl), .optional(e.artwork?.url),
+                        .text(chapters), .optional(e.audioUpdatedAt), .optional(e.websiteUrl ?? nil), .integer(e.websiteUrl == nil ? 0 : 1)
+                    ])
+                try storage.execute("""
+                    INSERT INTO episode_notes (episode_id, title_folded, description, description_folded) VALUES (?, ?, ?, ?)
+                    ON CONFLICT(episode_id) DO UPDATE SET title_folded = excluded.title_folded,
+                        description = excluded.description, description_folded = excluded.description_folded
+                    WHERE episode_notes.title_folded IS NOT excluded.title_folded
+                       OR episode_notes.description IS NOT excluded.description
+                       OR episode_notes.description_folded IS NOT excluded.description_folded
+                    """, [.text(e.id), .text(title), .text(e.description), .text(Mentions.fold(e.description))])
             }
             if let cursor {
                 try setMeta("catalogueCursor", String(cursor))
                 try setMeta("catalogueReaderV6", "true")
+                if catalogueComplete { try setMeta("initialCatalogueComplete", "true") }
             }
         }
+        if catalogueComplete { try? optimizeCatalogue() }
     }
+
+    private struct CachedChapters {
+        let audioURL: String
+        let audioUpdatedAt: Int64?
+        let chapters: String
+    }
+
+    private func cachedChapters(for ids: [String]) throws -> [String: CachedChapters] {
+        var result: [String: CachedChapters] = [:]
+        for start in stride(from: 0, to: ids.count, by: 500) {
+            let batch = ids[start..<min(start + 500, ids.count)]
+            let placeholders = batch.map { _ in "?" }.joined(separator: ",")
+            let rows = try storage.read("""
+                SELECT id, audio_url, audio_updated_at, chapters FROM episode
+                WHERE id IN (\(placeholders)) AND chapters_fetched_at IS NOT NULL
+                """, batch.map(SQLValue.text)) { row in
+                    (row.text(0)!, CachedChapters(audioURL: row.text(1)!, audioUpdatedAt: row.int(2), chapters: row.text(3)!))
+                }
+            for (id, chapters) in rows { result[id] = chapters }
+        }
+        return result
+    }
+
     public func getMeta(_ key: String) throws -> String? {
         try storage.query("SELECT value FROM sync_meta WHERE key = ?", [.text(key)]).first?["value"]?.string
     }
@@ -326,7 +424,7 @@ public actor LocalDatabase {
                     }
                 }
                 if case let .setSubscriptionOverrides(id, _, _) = requested,
-                   let sub = try readLibrary().subscriptions.first(where: { $0.id == id }) {
+                   let sub = try readSubscription(id: id) {
                     inverse.insert(.setSubscriptionOverrides(subscriptionId: id, playbackSettings: sub.playbackSettings, playedThreshold: sub.playedThreshold), at: 0)
                 } else if !deletedLater { inverse = EditUndo.inverse(before, change: requested, at: at) + inverse }
                 try recordAll(expanded, at: at)
