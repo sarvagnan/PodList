@@ -128,6 +128,12 @@ struct NativeEpisodeTable: NSViewRepresentable {
             table.delegate = self
             table.target = self
             table.doubleAction = #selector(activateClickedRow(_:))
+            // Recognize the secondary click on release so AppKit never tracks
+            // that click's mouse-up against the just-opened menu.
+            let secondaryClick = NSClickGestureRecognizer(target: self, action: #selector(showContextMenu(_:)))
+            secondaryClick.buttonMask = 0x2
+            secondaryClick.delaysSecondaryMouseButtonEvents = true
+            table.addGestureRecognizer(secondaryClick)
             scrolling.directTable = table
             scrolling.directIndex = { [weak self] id in self?.configuration?.rows.rowIndices[id] }
         }
@@ -315,9 +321,15 @@ struct NativeEpisodeTable: NSViewRepresentable {
             configuration.activate(selectedIDs(in: table))
         }
 
-        func menu(in table: NSTableView, at event: NSEvent) -> NSMenu? {
+        @objc private func showContextMenu(_ gesture: NSClickGestureRecognizer) {
+            guard let table = gesture.view as? NSTableView else { return }
+            let point = gesture.location(in: table)
+            menu(in: table, at: point)?.popUp(positioning: nil, at: point, in: table)
+        }
+
+        func menu(in table: NSTableView, at point: NSPoint) -> NSMenu? {
             guard let configuration else { return nil }
-            let index = table.row(at: table.convert(event.locationInWindow, from: nil))
+            let index = table.row(at: point)
             guard configuration.rows.ids.indices.contains(index) else { return nil }
             let ids = table.selectedRowIndexes.contains(index) ? selectedIDs(in: table) : [configuration.rows.ids[index]]
             return configuration.contextMenu(ids)?.nativeMenu(anchor: table.rowView(atRow: index, makeIfNecessary: false) ?? table)
@@ -402,7 +414,9 @@ final class NativeEpisodeNSTableView: NSTableView {
 
     required init?(coder: NSCoder) { nil }
 
-    override func menu(for event: NSEvent) -> NSMenu? { coordinator?.menu(in: self, at: event) }
+    override func menu(for event: NSEvent) -> NSMenu? {
+        coordinator?.menu(in: self, at: convert(event.locationInWindow, from: nil))
+    }
 
     override func mouseDown(with event: NSEvent) {
         coordinator?.interacted()

@@ -1122,7 +1122,17 @@ final class PodListUITour: XCTestCase {
         let items = app.menuItems.matching(NSPredicate(format: "title == %@", "Share Episode…"))
         func onScreen() -> XCUIElement? { items.allElementsBoundByIndex.first { $0.exists && !$0.frame.isEmpty } }
         let opened = XCTNSPredicateExpectation(predicate: NSPredicate { _, _ in onScreen() != nil }, object: nil)
-        XCTAssertEqual(XCTWaiter.wait(for: [opened], timeout: 10), .completed, "The row menu must offer Share Episode…")
+        let result = XCTWaiter.wait(for: [opened], timeout: 10)
+        if result != .completed {
+            let screenshot = XCTAttachment(screenshot: library.screenshot())
+            screenshot.name = appearance + "--episode-row-share-failure.png"
+            screenshot.lifetime = .keepAlways
+            add(screenshot)
+            if let snapshot = try? library.snapshot() {
+                attach(treeText(snapshot), name: appearance + "--episode-row-share-failure.txt")
+            }
+        }
+        XCTAssertEqual(result, .completed, "The row menu must offer Share Episode…")
         let share = try XCTUnwrap(onScreen())
         XCTAssertTrue(share.isEnabled, "Share Episode… must be available for an Episode with a link")
         share.click()

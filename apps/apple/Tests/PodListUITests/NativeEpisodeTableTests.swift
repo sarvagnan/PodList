@@ -149,6 +149,10 @@ func nativeEpisodeTableUsesTheResponsiveColumnThresholds(width: Double, expected
     coordinator.apply(configuration, to: scroll)
     scroll.layoutSubtreeIfNeeded()
     let table = scroll.table
+    let secondaryClick = try #require(table.gestureRecognizers.compactMap { $0 as? NSClickGestureRecognizer }
+        .first { $0.buttonMask == 0x2 })
+    #expect(secondaryClick.delaysSecondaryMouseButtonEvents)
+    #expect(!secondaryClick.delaysPrimaryMouseButtonEvents)
     let row = table.rect(ofRow: 0)
     func rightClick(at point: NSPoint) throws -> NSEvent {
         try #require(NSEvent.mouseEvent(with: .rightMouseDown, location: point, modifierFlags: [],
