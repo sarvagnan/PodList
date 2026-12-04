@@ -29,7 +29,12 @@ final class NativeEpisodeRowView: NSTableRowView {
 
     // AppKit can ask the hit view for its menu before consulting the table.
     override func menu(for event: NSEvent) -> NSMenu? {
-        (enclosingScrollView?.documentView as? NativeEpisodeNSTableView)?.menu(for: event)
+        episodeTable?.menu(for: event)
+    }
+
+    override func rightMouseDown(with event: NSEvent) {
+        if let episodeTable { episodeTable.rightMouseDown(with: event) }
+        else { super.rightMouseDown(with: event) }
     }
 }
 
@@ -292,7 +297,12 @@ private final class NativeEpisodeActionButton: NSButton {
     var showBorder = false { didSet { if oldValue != showBorder { needsDisplay = true } } }
 
     override func menu(for event: NSEvent) -> NSMenu? {
-        (enclosingScrollView?.documentView as? NativeEpisodeNSTableView)?.menu(for: event)
+        episodeTable?.menu(for: event)
+    }
+
+    override func rightMouseDown(with event: NSEvent) {
+        if let episodeTable { episodeTable.rightMouseDown(with: event) }
+        else { super.rightMouseDown(with: event) }
     }
 
     override func draw(_ dirtyRect: NSRect) {
@@ -303,6 +313,12 @@ private final class NativeEpisodeActionButton: NSButton {
             (contentTintColor ?? .labelColor).withAlphaComponent(0.55).setStroke()
             outline.stroke()
         }
+    }
+}
+
+private extension NSView {
+    var episodeTable: NativeEpisodeNSTableView? {
+        enclosingScrollView?.documentView as? NativeEpisodeNSTableView
     }
 }
 #endif
