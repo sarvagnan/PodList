@@ -33,9 +33,14 @@ struct MacRowScroll: NSViewRepresentable {
         var select: ((String) -> Void)?
         var reselect: ((String) -> Void)?
         var activate: ((Set<String>) -> Void)?
+        var activateNativeSelection: (() -> Bool)?
         var typing = RowTypeSelection()
         weak var directTable: NSTableView?
         var directIndex: ((String) -> Int?)?
+        var directCount: (() -> Int)?
+        var directID: ((Int) -> String?)?
+        var visibleRowsChanged: ((Range<Int>) -> Void)?
+        var typeSelect: ((String, TimeInterval) -> Void)?
         var updatingRows = false
         private var inputMonitor: Any?
         private weak var table: NSTableView?
@@ -99,7 +104,7 @@ struct MacRowScroll: NSViewRepresentable {
                 }
             }
             // The data source must have caught up before using its row ordinals.
-            guard found.numberOfRows == ids.count else { return }
+            guard found.numberOfRows == rowCount else { return }
             if let anchor, anchor != applied, let index = rowIndex(anchor.id) {
                 restoring = true
                 // Rects are in document coordinates. Leave the row below the
@@ -114,13 +119,15 @@ struct MacRowScroll: NSViewRepresentable {
                 scrollView.reflectScrolledClipView(clip)
                 applied = anchor; restoring = false
             }
+            if visibleRowsChanged != nil { capture() }
         }
+        func restoreAfterReload() { applied = nil; scheduleUpdate() }
         func handleMouseDown(_ event: NSEvent) {
             guard let reselect, let table, let window = table.window,
                   event.windowNumber == window.windowNumber, event.clickCount == 1 else { return }
             let point = table.convert(event.locationInWindow, from: nil)
             guard event.modifierFlags.intersection([.command, .shift, .control]).isEmpty,
-                  table.visibleRect.contains(point), table.numberOfRows == ids.count,
+                  table.visibleRect.contains(point), table.numberOfRows == rowCount,
                   let content = window.contentView,
                   let hit = content.hitTest(content.superview?.convert(event.locationInWindow, from: nil) ?? event.locationInWindow),
                   hit === table || hit.isDescendant(of: table) else { return }
@@ -130,7 +137,7 @@ struct MacRowScroll: NSViewRepresentable {
                 hitView = view.superview
             }
             let index = table.row(at: point)
-            guard ids.indices.contains(index), let id = ids[index] else { return }
+            guard let id = rowID(index) else { return }
             let previousSelection = selection.wrappedValue
             let wasSelected = previousSelection.contains(id) || table.selectedRowIndexes.contains(index)
             // A click on a row gives that list its keyboard commands, even if
@@ -165,15 +172,22 @@ struct MacRowScroll: NSViewRepresentable {
                 return nil
             }
             let selection = selection.wrappedValue
-            if let activate, !selection.isEmpty, listHasFocus, modifiers.isEmpty,
-               ["\r", "\u{3}"].contains(event.charactersIgnoringModifiers) {
-                if !event.isARepeat { activate(selection) }
-                return nil
+            if listHasFocus, modifiers.isEmpty, ["\r", "\u{3}"].contains(event.charactersIgnoringModifiers) {
+                if let activateNativeSelection {
+                    if event.isARepeat || activateNativeSelection() { return nil }
+                } else if let activate, !selection.isEmpty {
+                    if !event.isARepeat { activate(selection) }
+                    return nil
+                }
             }
             guard event.modifierFlags.intersection([.command, .control]).isEmpty,
                   let text = event.characters, !text.isEmpty,
                   text.unicodeScalars.allSatisfy({ CharacterSet.alphanumerics.union(.punctuationCharacters).contains($0) }),
                   let select else { return event }
+            if let typeSelect {
+                typeSelect(text, event.timestamp)
+                return nil
+            }
             guard let id = typing.select(text, in: titles,
                 selected: selection.count == 1 ? selection.first : nil, at: event.timestamp) else { return event }
             select(id)
@@ -187,21 +201,29 @@ struct MacRowScroll: NSViewRepresentable {
         }
 
         private func capture() {
-            guard !restoring, !updatingRows, let table, table.numberOfRows == ids.count else { return }
-            // Initial layout notifications must not replace an archive before it is applied.
-            guard anchor == nil || (directTable == nil ? applied != nil : anchor == applied) else { return }
+            guard !restoring, !updatingRows, let table, table.numberOfRows == rowCount else { return }
             var visible = table.visibleRect
             if directTable != nil, let header = table.headerView?.frame.height {
                 visible.origin.y += header
                 visible.size.height = max(0, visible.height - header)
             }
             let range = table.rows(in: visible)
-            guard range.location != NSNotFound else { return }
-            let end = min(NSMaxRange(range), ids.count)
-            guard let index = (range.location..<end).first(where: { ids[$0] != nil }), let id = ids[index] else { return }
+            guard range.location != NSNotFound, range.location < rowCount else { return }
+            let visibleRows = range.location..<min(NSMaxRange(range), rowCount)
+            visibleRowsChanged?(visibleRows)
+            // Initial layout notifications must not replace an archive before it is applied.
+            guard anchor == nil || (directTable == nil ? applied != nil : anchor == applied) else { return }
+            guard let index = visibleRows.first(where: { rowID($0) != nil }), let id = rowID(index) else { return }
             let value = RowAnchor(id: id, index: logicalIndex(index))
             applied = value
             if anchor != value { anchor = value; changed?(value) }
+        }
+
+        private var rowCount: Int { directCount?() ?? ids.count }
+        private func rowID(_ index: Int) -> String? {
+            guard (0..<rowCount).contains(index) else { return nil }
+            if let directID { return directID(index) }
+            return ids[index]
         }
 
         private func rowIndex(_ id: String) -> Int? {

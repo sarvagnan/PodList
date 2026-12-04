@@ -319,6 +319,10 @@ public enum SharedSchema {
         Migration(id: 10, name: "fetched_episode_chapters", statements: [
             "CREATE INDEX episode_chapters_fetched ON episode (id) WHERE chapters_fetched_at IS NOT NULL",
         ]),
+        Migration(id: 11, name: "episode_list_revision", statements: [
+            "ALTER TABLE library_revision ADD COLUMN episode_lists INTEGER NOT NULL DEFAULT 0",
+            "UPDATE library_revision SET episode_lists = revision",
+        ]),
     ]
     public static let deviceMigrations: [Migration] = [
         Migration(id: 1, name: "device_feeds", statements: [

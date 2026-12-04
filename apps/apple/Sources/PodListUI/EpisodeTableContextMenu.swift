@@ -48,6 +48,11 @@ struct EpisodeTableContextMenu: ViewModifier {
                     item.submenu = makeMenu(children, enabled: enabled && available, anchor: anchor)
                     item.isEnabled = enabled && available
                     menu.addItem(item)
+                case let .lazySubmenu(title, available, load):
+                    let item = NSMenuItem(title: title, action: nil, keyEquivalent: "")
+                    item.submenu = LazySubmenu(enabled: enabled && available, anchor: anchor, load: load)
+                    item.isEnabled = enabled && available
+                    menu.addItem(item)
                 case let .share(url):
                     menu.addItem(ActionItem("Share Episode…", enabled: enabled && url != nil) { [weak anchor] in
                         guard let anchor, let url else { return }
@@ -59,6 +64,42 @@ struct EpisodeTableContextMenu: ViewModifier {
             }
             return menu
         }
+
+        @MainActor private final class LazySubmenu: NSMenu, NSMenuDelegate {
+            private weak var anchor: NSView?
+            private let enabled: Bool
+            private let load: @MainActor () async -> [EpisodeMenuItem]
+            private var task: Task<Void, Never>?
+            private var loaded = false
+
+            init(enabled: Bool, anchor: NSView, load: @escaping @MainActor () async -> [EpisodeMenuItem]) {
+                self.enabled = enabled
+                self.anchor = anchor
+                self.load = load
+                super.init(title: "")
+                autoenablesItems = false
+                addItem(ActionItem("Loading Chapters…", enabled: false) {})
+                delegate = self
+            }
+
+            required init(coder: NSCoder) { fatalError("init(coder:) has not been implemented") }
+
+            func menuNeedsUpdate(_ menu: NSMenu) {
+                guard !loaded, task == nil else { return }
+                task = Task { [weak self, load] in
+                    let actions = await load()
+                    guard let self, !Task.isCancelled, let anchor else { return }
+                    loaded = true
+                    task = nil
+                    let resolved = actions.isEmpty ? [.button("No Chapters Available", enabled: false) {}] : actions
+                    let menu = Presentation.makeMenu(resolved, enabled: enabled, anchor: anchor)
+                    let items = menu.items
+                    menu.removeAllItems()
+                    self.items = items
+                }
+            }
+        }
+
     }
 
     @MainActor private final class ActionItem: NSMenuItem {

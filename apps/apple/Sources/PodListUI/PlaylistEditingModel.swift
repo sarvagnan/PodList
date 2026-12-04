@@ -163,20 +163,41 @@ public final class PlaylistEditingModel {
         return redo ? redoTitle : undoTitle
     }
 
+    typealias EpisodeFactObserver = (UUID, [String: EpisodeListFactEdit], Int64?) -> Void
+    @ObservationIgnored private var episodeFactObservers: [UUID: EpisodeFactObserver] = [:]
+
+    func observeEpisodeFacts(_ observer: @escaping EpisodeFactObserver) -> UUID {
+        let id = UUID()
+        episodeFactObservers[id] = observer
+        return id
+    }
+
+    func stopObservingEpisodeFacts(_ id: UUID) { episodeFactObservers[id] = nil }
+
     @discardableResult
     public func edit(_ changes: [Change], name: String, message: String? = nil, reload: Bool = false, undoManager: UndoManager? = nil) async -> Bool {
-        await edit(name: name, message: message, reload: reload, undoManager: undoManager) { _ in changes }
+        await performEdit(name: name, message: message, reload: reload, start: false, undoManager: undoManager,
+                          factChanges: changes) { _ in changes }
     }
     @discardableResult
     public func edit(name: String, message: String? = nil, reload: Bool = false, start: Bool = false, undoManager: UndoManager? = nil,
                      build: @escaping @Sendable (State) throws -> [Change]) async -> Bool {
+        await performEdit(name: name, message: message, reload: reload, start: start, undoManager: undoManager, build: build)
+    }
+
+    private func performEdit(name: String, message: String?, reload: Bool, start: Bool, undoManager: UndoManager?,
+                             factChanges: [Change] = [], build: @escaping @Sendable (State) throws -> [Change]) async -> Bool {
         guard !busy, !ended else { return false }
         let origin = EditOrigin.current
         busy = true; error = nil; retryAction = nil; retryKind = nil
         defer { busy = false }
+        let intent = UUID()
+        let facts = episodeFactObservers.isEmpty ? [:] : await Self.episodeFacts(factChanges)
+        if !facts.isEmpty { for observer in episodeFactObservers.values { observer(intent, facts, nil) } }
         do {
             let action: @MainActor () async throws -> Void = {
-                let inverse = try await self.database.reversibleEdit(at: Self.now, build: build)
+                let (inverse, revision) = try await self.database.reversibleEditWithRevision(at: Self.now, build: build)
+                if !facts.isEmpty { for observer in self.episodeFactObservers.values { observer(intent, [:], revision) } }
                 if !inverse.isEmpty {
                     let step = NamedEdit(name: name, changes: inverse, reload: reload || start, origin: origin)
                     self.history.record(step)
@@ -189,16 +210,31 @@ public final class PlaylistEditingModel {
             await changed()
             return true
         } catch {
+            if !facts.isEmpty { for observer in episodeFactObservers.values { observer(intent, [:], nil) } }
             self.error = LibraryMessages.failure(error, operation: .playlistEdit)
             retryKind = .edit
             retryAction = { [weak self] in
                 await EditOrigin.$current.withValue(origin) {
-                    _ = await self?.edit(name: name, message: message, reload: reload, start: start, undoManager: undoManager, build: build)
+                    _ = await self?.performEdit(name: name, message: message, reload: reload, start: start, undoManager: undoManager,
+                                                factChanges: factChanges, build: build)
                 }
             }
             await changed(); return false
         }
     }
+    @concurrent private static func episodeFacts(_ changes: [Change]) async -> [String: EpisodeListFactEdit] {
+        var facts: [String: EpisodeListFactEdit] = [:]
+        for change in changes {
+            switch change {
+            case let .setStar(id, starred): facts[id, default: .init()].starred = starred
+            case let .markPlayed(id, _): facts[id, default: .init()].played = true
+            case let .markUnplayed(id): facts[id, default: .init()].played = false
+            default: break
+            }
+        }
+        return facts
+    }
+
     func canReverse(redo: Bool) -> Bool {
         !busy && !ended && (redo ? history.redo != nil : history.undo != nil)
     }

@@ -78,6 +78,7 @@ struct EpisodeInspector: SwiftUI.View {
     var scrolls = true
     var selectedIDs: [String] = []
     var podcastPreview: PodcastEpisodePreview? = nil
+    var storedSelection: StoreEpisodeRows.Selection? = nil
     #if PODLIST_UI_TOUR
     var timingKey: String?
     #endif
@@ -143,7 +144,11 @@ struct EpisodeInspector: SwiftUI.View {
     }
 
     private var selectionSummary: some SwiftUI.View {
-        let summary = EpisodeSelectionSummary(ids: selectedIDs, library: library)
+        let summary = if let storedSelection {
+            EpisodeSelectionSummary(ids: selectedIDs, facts: storedSelection.facts)
+        } else {
+            EpisodeSelectionSummary(ids: selectedIDs, library: library)
+        }
         return ScrollView {
             VStack(alignment: .leading, spacing: 16) {
                 Label(summary.title, systemImage: "square.stack")
@@ -154,11 +159,11 @@ struct EpisodeInspector: SwiftUI.View {
                     Button("Add to a Playlist…", systemImage: "text.line.last.and.arrowtriangle.forward") {
                         playlistPresentation.present(.add(summary.ids, false), from: origin)
                     }
-                    let allStarred = summary.ids.allSatisfy { library.state.episodeStates[$0]?.starred == true }
+                    let allStarred = storedSelection?.allStarred ?? summary.ids.allSatisfy { library.state.episodeStates[$0]?.starred == true }
                     Button(allStarred ? "Unstar" : "Star", systemImage: allStarred ? "star.fill" : "star") {
                         EditOrigin.start(origin) { await editing.setStar(summary.ids, starred: !allStarred) }
                     }
-                    let allPlayed = summary.ids.allSatisfy { library.state.episodeStates[$0]?.played != nil }
+                    let allPlayed = storedSelection?.allPlayed ?? summary.ids.allSatisfy { library.state.episodeStates[$0]?.played != nil }
                     Button(allPlayed ? "Mark Unplayed" : "Mark Played", systemImage: "checkmark.circle") {
                         EditOrigin.start(origin) { await editing.markPlayed(summary.ids, played: !allPlayed) }
                     }

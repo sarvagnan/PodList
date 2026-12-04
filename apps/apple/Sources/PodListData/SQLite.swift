@@ -49,7 +49,7 @@ final class SQLite {
     }
     private var statements: [String: OpaquePointer] = [:]
 
-    init(path: String, readOnly: Bool = false, create: Bool = true) throws {
+    init(path: String, readOnly: Bool = false, create: Bool = true, busyTimeout: Int32 = 2_000) throws {
         let mode = readOnly ? SQLITE_OPEN_READONLY : SQLITE_OPEN_READWRITE | (create ? SQLITE_OPEN_CREATE : 0)
         let status = sqlite3_open_v2(path, &connection, mode | SQLITE_OPEN_FULLMUTEX, nil)
         guard status == SQLITE_OK else {
@@ -58,7 +58,7 @@ final class SQLite {
             connection = nil
             throw error
         }
-        sqlite3_busy_timeout(connection, 2_000)
+        sqlite3_busy_timeout(connection, busyTimeout)
         do { try registerSearchFunctions() }
         catch {
             sqlite3_close(connection)
@@ -67,8 +67,10 @@ final class SQLite {
         }
     }
 
-    func startLibraryJournal() throws {
-        libraryJournal = LibraryChangeJournal(revision: try libraryRevision())
+    func startLibraryJournal(publishedRevision: PublishedLibraryRevision) throws {
+        let revision = try libraryRevision()
+        publishedRevision.publish(revision)
+        libraryJournal = LibraryChangeJournal(revision: revision, publishedRevision: publishedRevision)
         externalVersion = try dataVersion()
         sqlite3_update_hook(connection, { context, operation, database, table, rowID in
             guard let context, let database, let table, strcmp(database, "main") == 0 else { return }
@@ -91,7 +93,18 @@ final class SQLite {
     func markDownloadScopeReset() { pendingLibraryChanges?.downloadScopeReset = true }
     func markDownloadStateResolved() { pendingLibraryChanges?.downloadStateResolved = true }
 
-    func trackDownloadImpact(table: String, old: Row?, new: Row?) {
+    func trackStateImpact(table: String, old: Row?, new: Row?) {
+        switch table {
+        case "entry_index":
+            let crossedZero = ((old?["position"]?.double ?? 0) > 0) != ((new?["position"]?.double ?? 0) > 0)
+            if old == nil || new == nil || crossedZero { pendingLibraryChanges?.episodeListFactsChanged = true }
+        case "episode_state":
+            if (old?["played_at"]?.int != nil) != (new?["played_at"]?.int != nil) ||
+                (old?["starred"]?.int == 1) != (new?["starred"]?.int == 1) {
+                pendingLibraryChanges?.episodeListFactsChanged = true
+            }
+        default: break
+        }
         switch table {
         case "entry_index" where old == nil || new == nil,
              "episode_state" where (old?["played_at"]?.int != nil) != (new?["played_at"]?.int != nil)
@@ -398,12 +411,14 @@ final class SQLite {
                     UPDATE library_revision SET revision = revision + 1,
                         catalogue = CASE WHEN ? THEN revision + 1 ELSE catalogue END,
                         episode_state = CASE WHEN ? THEN revision + 1 ELSE episode_state END,
-                        entries = CASE WHEN ? THEN revision + 1 ELSE entries END
+                        entries = CASE WHEN ? THEN revision + 1 ELSE entries END,
+                        episode_lists = CASE WHEN ? THEN revision + 1 ELSE episode_lists END
                     WHERE singleton = 1 RETURNING revision
                     """, [.integer(reset || changes.catalogueNeedsReload || !changes.insertedEpisodes.isEmpty || !changes.updatedEpisodes.isEmpty ||
                                     !changes.deletedEpisodes.isEmpty || !changes.subscriptions.isEmpty ? 1 : 0),
                            .integer(reset || changes.catalogueNeedsReload || changes.stateParts.contains("episode_state") ? 1 : 0),
-                           .integer(reset || changes.catalogueNeedsReload || changes.stateParts.contains("entry_index") ? 1 : 0)]) { $0.int(0)! }.first!
+                           .integer(reset || changes.catalogueNeedsReload || changes.stateParts.contains("entry_index") ? 1 : 0),
+                           .integer(reset || changes.affectsEpisodeRows ? 1 : 0)]) { $0.int(0)! }.first!
                 revisionWrites += 1
                 recordCatalogueTime("revision", since: &timing)
                 try execute("COMMIT")

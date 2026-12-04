@@ -96,6 +96,7 @@ public final class ApplicationModel {
     @ObservationIgnored package var libraryChanged: (@MainActor (LocalDatabase?, Bool) -> Void)?
     #if DEBUG
     @ObservationIgnored var libraryWindowBodyEvaluated: (() -> Void)?
+    @ObservationIgnored var beforeInstallingEditor: (() async -> Void)?
     #endif
     public private(set) var library: LibraryModel? {
         didSet { libraryChanged?(database, library?.snapshot.isReady == true) }
@@ -272,6 +273,9 @@ public final class ApplicationModel {
         origin = address?.origin.absoluteString
         let source = PodcastLibrary(database: db, transport: address.map { transportFactory($0) })
         library = prepared
+        #if DEBUG
+        await beforeInstallingEditor?()
+        #endif
         await cleanupTask?.value
         guard generation == token else { return }
         if automaticSync {

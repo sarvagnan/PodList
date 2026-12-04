@@ -1,4 +1,5 @@
 import Foundation
+import Synchronization
 
 package struct LibraryChanges: Sendable, Equatable {
     package var revision: Int64
@@ -13,6 +14,16 @@ package struct LibraryChanges: Sendable, Equatable {
     var downloadEpisodeIDs: Set<String> = []
     var downloadSubscriptionIDs: Set<String> = []
     var downloadStateResolved = false
+    var episodeListFactsChanged = false
+
+    package var affectsEpisodeListFacts: Bool {
+        downloadScopeReset || episodeListFactsChanged ||
+            !downloadStateResolved && (stateParts.contains("episode_state") || stateParts.contains("entry_index"))
+    }
+    package var affectsEpisodeRows: Bool {
+        catalogueNeedsReload || !insertedEpisodes.isEmpty || !updatedEpisodes.isEmpty ||
+            !deletedEpisodes.isEmpty || !subscriptions.isEmpty || affectsEpisodeListFacts
+    }
     var downloadScopeReset = false
     var catalogueNeedsReload = false
 }
@@ -28,17 +39,29 @@ package struct LibraryChangeSubscription: Sendable {
     package let updates: AsyncStream<Void>
 }
 
+final class PublishedLibraryRevision: Sendable {
+    private let revision: Atomic<Int64>
+
+    init(_ revision: Int64) { self.revision = Atomic(revision) }
+    var value: Int64 { revision.load(ordering: .acquiring) }
+    func publish(_ through: Int64) { revision.store(through, ordering: .releasing) }
+}
+
 /// Confined to the SQLite writer's actor, including its synchronous update hook.
 final class LibraryChangeJournal {
     private let capacity = 64
     private(set) var revision: Int64
+    private let publishedRevision: PublishedLibraryRevision
     private var history: [LibraryChanges] = []
     private var listeners: [UUID: AsyncStream<Void>.Continuation] = [:]
     private var syncWakeupPending = false
     private(set) var wakeups = 0
     var hasListeners: Bool { !listeners.isEmpty }
 
-    init(revision: Int64) { self.revision = revision }
+    init(revision: Int64, publishedRevision: PublishedLibraryRevision) {
+        self.revision = revision
+        self.publishedRevision = publishedRevision
+    }
 
     deinit {
         for listener in listeners.values { listener.finish() }
@@ -51,6 +74,7 @@ final class LibraryChangeJournal {
     func remove(_ id: UUID) { listeners[id] = nil }
 
     func flush() {
+        publishedRevision.publish(revision)
         syncWakeupPending = false
         if !listeners.isEmpty { wakeups += 1 }
         for listener in listeners.values { listener.yield(()) }
@@ -78,11 +102,14 @@ final class LibraryChangeJournal {
         if syncWakeupPending { flush() }
     }
 
-    func changes(since previous: Int64) -> LibraryChangeBatch {
-        guard previous <= revision, previous >= (history.first?.revision ?? revision + 1) - 1 else {
-            return .reset(to: revision)
+    func changes(since previous: Int64, publishedOnly: Bool = false) -> LibraryChangeBatch {
+        let through = publishedOnly ? publishedRevision.value : revision
+        // A newly opened list can read a partial catalogue before the next wake-up.
+        if previous >= through, previous <= revision { return .changes(through: previous, []) }
+        guard previous <= through, previous >= (history.first?.revision ?? revision + 1) - 1 else {
+            return .reset(to: through)
         }
-        return .changes(through: revision, history.filter { $0.revision > previous })
+        return .changes(through: through, history.filter { $0.revision > previous && $0.revision <= through })
     }
 }
 
@@ -100,9 +127,11 @@ extension LocalDatabase {
         return LibraryChangeSubscription(revision: journal.revision, updates: updates)
     }
 
-    package func libraryChanges(since revision: Int64) -> LibraryChangeBatch {
+    /// A table waking from an earlier notification only reads the revisions
+    /// that have been published. On-demand consumers can read every commit.
+    package func libraryChanges(since revision: Int64, publishedOnly: Bool = false) -> LibraryChangeBatch {
         refreshExternalLibraryChanges()
-        return storage.libraryJournal!.changes(since: revision)
+        return storage.libraryJournal!.changes(since: revision, publishedOnly: publishedOnly)
     }
 
     package func libraryRevision() -> Int64 { storage.libraryJournal!.revision }
