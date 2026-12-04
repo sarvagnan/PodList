@@ -158,8 +158,6 @@ struct PodListMac: App {
         UtilityWindow("Add Podcasts", id: "add-podcasts") { AddPodcastsWindow(app: model).macTextSize(textSize) }
             .defaultSize(width: 650, height: 600)
             .windowResizability(.contentMinSize)
-        Window("Now Playing", id: "now-playing") { NowPlayingWindow(app: model).macTextSize(textSize) }
-            .windowResizability(.contentSize)
         Settings { PodListSettings(app: model).macTextSize(textSize) }
         Window("Listening Stats", id: "listening-stats") { ListeningStatsScreen(app: model).macTextSize(textSize) }
         Window("Getting Started", id: "getting-started") { GettingStartedWindow(app: model).macTextSize(textSize) }

@@ -19,12 +19,13 @@ private final class FakePlayerClock: Sendable {
     }
 }
 #if os(macOS) && DEBUG
-@MainActor @Test(arguments: [false, true])
-func offscreenPositionReportKeepsLibraryWindowAndCaches(savedView: Bool) async throws {
+@MainActor @Test(arguments: [false, true], [false, true])
+func offscreenPositionReportKeepsLibraryWindowAndCaches(savedView: Bool, sheetOpen: Bool) async throws {
     struct Counts: Equatable {
         let models: Int
         let caches: Int
         let windowBodies: Int
+        let nowPlayingListBodies: Int
     }
 
     func measure(catalogueRead: Bool) async throws -> Counts {
@@ -39,8 +40,13 @@ func offscreenPositionReportKeepsLibraryWindowAndCaches(savedView: Bool) async t
         }
         let episodes = groups.flatMap { id, count in
             (0..<count).map { index in
-                episode("\(id)-\(index)", subscriptionID: id, title: "\(id.capitalized) Episode \(index + 1)",
+                var item = episode("\(id)-\(index)", subscriptionID: id, title: "\(id.capitalized) Episode \(index + 1)",
                         published: at - Int64(index) * 3 * 86_400_000, duration: 2_000)
+                if item.id == "market-1" {
+                    item.chapters = [Chapter(start: 0, title: "Opening", artwork: nil, url: nil),
+                                     Chapter(start: 800, title: "Second", artwork: nil, url: nil)]
+                }
+                return item
             }
         }
         let playlists = [
@@ -68,7 +74,7 @@ func offscreenPositionReportKeepsLibraryWindowAndCaches(savedView: Bool) async t
         try await db.upsertLibrary(subscriptions: subscriptions, episodes: episodes)
         let app = ApplicationModel(store: MemoryConnectionStore(), automaticSync: false, databaseFactory: { _ in db })
         await app.startStandalone()
-        await app.playback?.settle()
+        await app.playback?.shutdown()
 
         let audio = FakeAudio(), clock = FakePlayerClock(now: at)
         audio.duration = 2_000
@@ -77,15 +83,23 @@ func offscreenPositionReportKeepsLibraryWindowAndCaches(savedView: Bool) async t
             if catalogueRead { await app.reloadLocal() }
             else { await app.reloadLocalState() }
         })
+        app.installPlaybackForTesting(player)
         player.play()
         await player.settle()
         #expect(player.wantsPlayback)
 
         var bodies = 0
+        var listBodies: [ApplicationModel.NowPlayingList: Int] = [:]
         app.libraryWindowBodyEvaluated = { bodies += 1 }
-        defer { app.libraryWindowBodyEvaluated = nil }
+        app.nowPlayingListBodyEvaluated = { listBodies[$0, default: 0] += 1 }
+        defer {
+            app.libraryWindowBodyEvaluated = nil
+            app.nowPlayingListBodyEvaluated = nil
+        }
         let destination: Destination = savedView ? .view("week") : .playlist(defaultPlaylistId)
-        let host = NSHostingController(rootView: PodListWindow(app: app, initialDestination: destination)
+        let model = WindowModel()
+        if sheetOpen { model.nowPlaying.open() }
+        let host = NSHostingController(rootView: PodListWindow(app: app, initialDestination: destination, window: model)
             .environment(\.scenePhase, .inactive))
         let window = NSWindow(contentViewController: host)
         window.isReleasedWhenClosed = false
@@ -100,6 +114,9 @@ func offscreenPositionReportKeepsLibraryWindowAndCaches(savedView: Bool) async t
         try await settleWindow()
         try #require(bodies > 0)
         try #require(window.toolbar != nil)
+        if sheetOpen {
+            try #require(listBodies[.chapters, default: 0] > 0 && listBodies[.upNext, default: 0] > 0)
+        }
         #expect(!window.isVisible)
         let before = try #require(app.library)
         let snapshotCache = before.snapshotIdentity
@@ -111,6 +128,7 @@ func offscreenPositionReportKeepsLibraryWindowAndCaches(savedView: Bool) async t
         let groupsCache = before.subscriptionList(search: "")
         let otherTimeline = before.playlistTimeline("commute", isTrashed: false, at: at)
         bodies = 0
+        listBodies.removeAll()
 
         clock.advance(15)
         audio.tick(769)
@@ -127,8 +145,9 @@ func offscreenPositionReportKeepsLibraryWindowAndCaches(savedView: Bool) async t
             groupsCache !== after.subscriptionList(search: ""),
             otherTimeline !== after.playlistTimeline("commute", isTrashed: false, at: at),
         ].filter { $0 }.count
-        let counts = Counts(models: before === after ? 0 : 1, caches: rebuilt, windowBodies: bodies)
-        await player.shutdown()
+        let counts = Counts(models: before === after ? 0 : 1, caches: rebuilt, windowBodies: bodies,
+                            nowPlayingListBodies: listBodies.values.reduce(0, +))
+        #expect(model.nowPlaying.isOpen == sheetOpen)
         await app.shutdownPlayback()
         return counts
     }
@@ -136,8 +155,8 @@ func offscreenPositionReportKeepsLibraryWindowAndCaches(savedView: Bool) async t
     let catalogue = try await measure(catalogueRead: true)
     let state = try await measure(catalogueRead: false)
     print("Demo-sized playback report, catalogue read: \(catalogue), State read: \(state)")
-    #expect(catalogue == Counts(models: 0, caches: 0, windowBodies: 0))
-    #expect(state == Counts(models: 0, caches: 0, windowBodies: 0))
+    #expect(catalogue == Counts(models: 0, caches: 0, windowBodies: 0, nowPlayingListBodies: 0))
+    #expect(state == Counts(models: 0, caches: 0, windowBodies: 0, nowPlayingListBodies: 0))
 }
 #endif
 @MainActor private final class FakeAudio: PlayerAudio {
@@ -156,7 +175,7 @@ func offscreenPositionReportKeepsLibraryWindowAndCaches(savedView: Bool) async t
     func stop() { isPlaying = false }
     func tick(_ position: Double) { self.position = position; event?(.tick) }
 }
-@MainActor private func playbackFixture(clear: Bool = true, intro: Double = 0, outro: Double = 0) async throws -> (LocalDatabase, PlaybackController, FakeAudio, FakePlayerClock) {
+@MainActor private func playbackFixture(clear: Bool = true, intro: Double = 0, outro: Double = 0, chapters: [Chapter] = []) async throws -> (LocalDatabase, PlaybackController, FakeAudio, FakePlayerClock) {
     let db = try LocalDatabase(path: ":memory:")
     var state = State.initial()
     state.playlists[0].clearOnPlayed = clear
@@ -165,7 +184,9 @@ func offscreenPositionReportKeepsLibraryWindowAndCaches(savedView: Bool) async t
     state.playbackSettings = .init(speed: 1, skipIntro: intro, skipOutro: outro, volumeBoost: true)
     var sub = subscription(); sub.playedThreshold = nil; sub.playbackSettings = .init()
     try await db.saveState(state)
-    try await db.upsertLibrary(subscriptions: [sub], episodes: [episode(duration: 100), episode("b", duration: 100)])
+    var first = episode(duration: 100)
+    first.chapters = chapters
+    try await db.upsertLibrary(subscriptions: [sub], episodes: [first, episode("b", duration: 100)])
     let audio = FakeAudio(), clock = FakePlayerClock()
     let player = PlaybackController(database: db, origin: URL(string: "https://server")!, audio: audio, clock: clock.clock, systemIntegration: false)
     player.refresh(); await player.settle()
@@ -207,29 +228,25 @@ func offscreenPositionReportKeepsLibraryWindowAndCaches(savedView: Bool) async t
     await player.shutdown()
 }
 
-@MainActor @Test func nowPlayingControlsFitTypicalWindowAndGrowWithTextSizeWithoutAScreen() async throws {
-    let (db, player, _, _) = try await playbackFixture()
-    let library = LibraryModel(snapshot: try await db.readLibrary(), deviceID: "this")
-    let app = ApplicationModel(store: MemoryConnectionStore(), automaticSync: false, databaseFactory: { _ in db })
-    let display = try #require(player.display)
+@MainActor @Test func chapterRowDoesNotShiftBarHeightInEitherAppearance() async throws {
+    let chapters = [Chapter(start: 0, title: "Opening", artwork: nil, url: nil)]
+    let (_, player, _, _) = try await playbackFixture(chapters: chapters)
+    let (_, other, _, _) = try await playbackFixture()
+    try #require(player.chapterRows.count == 1 && other.chapterRows.isEmpty)
     for appearance in [ColorScheme.light, .dark] {
-        var heights: [CGFloat] = []
-        for scale: CGFloat in [1, 2] {
-            let playerView = NowPlayingView(controller: player, library: library, app: app,
-                openPlaylist: {}, addToPlaylist: { _, _ in }, done: {})
-            // Measure the content that determines the window height, independently
-            // of the screen-dependent scroll viewport supplied by ContentSizedPanel.
-            let host = NSHostingView(rootView: playerView.playbackControls(display)
-                .macContentFont(.body).environment(\.macTextScale, scale)
-                .environment(\.colorScheme, appearance).frame(width: 560))
-            let size = host.fittingSize
-            #expect(size.width == 560)
-            #expect(size.height > 400)
-            if scale == 1 { #expect(size.height < 760, "Ordinary playback controls must fit the typical screen") }
-            heights.append(size.height)
+        for scale in [1.0, 2.0] {
+            func height(_ controller: PlaybackController) throws -> Int {
+                let renderer = ImageRenderer(content: PlayerBar(controller: controller, queue: nil,
+                    toggleNowPlaying: {}, openNowPlaying: {}, openChapters: {}, openQueue: {})
+                    .environment(\.macTextScale, scale).environment(\.colorScheme, appearance)
+                    .frame(width: 760))
+                return try #require(renderer.cgImage).height
+            }
+            #expect(try height(player) == height(other))
         }
-        #expect(heights[1] > heights[0], "Enlarged text must grow content for the bounded scrolling surface")
     }
+    await player.shutdown()
+    await other.shutdown()
 }
 
 @MainActor @Test func playbackMenuToggleKeepsTheCurrentEpisodeAndPlaylistOrder() async throws {
@@ -289,12 +306,11 @@ func offscreenPositionReportKeepsLibraryWindowAndCaches(savedView: Bool) async t
 }
 
 @MainActor @Test func glassPlayerBarReflowsAtEnlargedTextSizesWithoutAScreen() async throws {
-    let (db, player, _, _) = try await playbackFixture()
-    let library = LibraryModel(snapshot: try await db.readLibrary(), deviceID: "this")
+    let (_, player, _, _) = try await playbackFixture()
     #expect(player.metadata != nil)
     for width in [CGFloat(760), 1180] {
         func height(scale: CGFloat) throws -> Int {
-            let renderer = ImageRenderer(content: PlayerBar(controller: player, library: library, openPlaylist: {}, openNowPlaying: {})
+            let renderer = ImageRenderer(content: PlayerBar(controller: player, queue: nil, toggleNowPlaying: {}, openNowPlaying: {}, openChapters: {}, openQueue: {})
                 .environment(\.macTextScale, scale)
                 .frame(width: width))
             let image = try #require(renderer.cgImage)
@@ -709,3 +725,87 @@ func offscreenPositionReportKeepsLibraryWindowAndCaches(savedView: Bool) async t
     #expect(player.error == nil)
     await player.shutdown()
 }
+
+@MainActor @Test func playerBarSpeedCyclesAndStepsWithoutChangingSavedSpeed() async throws {
+    let (db, player, _, _) = try await playbackFixture()
+    for expected in [1.25, 1.5, 2, 1] {
+        player.cycleSpeed(); await player.settle()
+        #expect(player.displaySpeed == expected)
+    }
+    for expected in [0.75, 0.5, 0.5] {
+        player.stepSpeed(up: false); await player.settle()
+        #expect(player.displaySpeed == expected)
+    }
+    player.setSpeed(2.5)
+    player.stepSpeed(up: true); player.stepSpeed(up: true); player.stepSpeed(up: true)
+    await player.settle()
+    #expect(player.displaySpeed == 3)
+    #expect(try await db.loadState().playbackSettings.speed == 1)
+    await player.shutdown()
+}
+
+@MainActor @Test func playerBarSleepCyclesAndStepsFromTimeRemaining() async throws {
+    let chapters = [Chapter(start: 0, title: "Opening", artwork: nil, url: nil),
+                    Chapter(start: 30, title: "Second", artwork: nil, url: nil)]
+    let (_, player, _, clock) = try await playbackFixture(chapters: chapters)
+    for (minutes, title) in [(15.0, "15:00"), (30, "30:00"), (45, "45:00"), (60, "1:00:00")] {
+        player.cycleSleep(); await player.settle()
+        #expect(player.sleepMinutes == minutes && player.sleepValue.title == title)
+    }
+    player.cycleSleep(); await player.settle()
+    #expect(player.display?.sleep == .chapterEnd(position: 30))
+    player.cycleSleep(); await player.settle()
+    #expect(player.display?.sleep == .episodeEnd)
+    player.cycleSleep(); await player.settle()
+    #expect(player.display?.sleep == nil && !player.sleepValue.active)
+    player.stepSleep(up: false); await player.settle()
+    #expect(!player.sleepValue.active)
+    player.stepSleep(up: true); await player.settle()
+    #expect(player.display?.sleep == .until(uptime: 300))
+    clock.advance(75)
+    player.stepSleep(up: true); await player.settle()
+    #expect(player.sleepValue.title == "8:45")
+    player.stepSleep(up: false); await player.settle()
+    #expect(player.sleepValue.title == "3:45")
+    player.stepSleep(up: false); await player.settle()
+    #expect(player.display?.sleep == nil)
+    await player.shutdown()
+}
+
+@MainActor @Test func previousChapterRestartsAfterThreeSecondsAndOtherwiseGoesBack() async throws {
+    let chapters = [0.0, 25, 50].map { Chapter(start: $0, title: "Chapter", artwork: nil, url: nil) }
+    let (_, player, _, _) = try await playbackFixture(chapters: chapters)
+    #expect(!player.chapterNavigation.canGoBack && player.chapterNavigation.canGoForward)
+    player.seek(28.1); await player.settle()
+    player.chapter(-1); await player.settle()
+    #expect(player.display?.position == 25)
+    player.seek(28); await player.settle()
+    player.chapter(-1); await player.settle()
+    #expect(player.display?.position == 0)
+    player.seek(4); await player.settle()
+    #expect(player.chapterNavigation.canGoBack)
+    player.chapter(-1); await player.settle()
+    #expect(player.display?.position == 0)
+    player.seek(52); await player.settle()
+    #expect(!player.chapterNavigation.canGoForward)
+    player.chapter(1); await player.settle()
+    #expect(player.display?.position == 52)
+    await player.shutdown()
+}
+
+#if os(macOS)
+@Test func nowPlayingShowNotesPreserveWebLinksAndSeekTimestamps() {
+    let notes = PlaybackShowNotes.prepare("""
+        <p>Start 00:25 and <a href="https://example.org/resource?a=1&amp;b=2">read more</a>.</p>
+        <p>At 1:01:02 see https://example.org/next. Ignore 99:00.</p>
+        <script>https://example.org/script</script><a href="javascript:alert(1)">Plain text</a>
+        """, duration: 4_000)
+    let links = notes.runs.compactMap(\.link).map(\.absoluteString)
+    #expect(links == [
+        "podlist-seek://position/25", "https://example.org/resource?a=1&b=2",
+        "podlist-seek://position/3662", "https://example.org/next"
+    ])
+    #expect(String(notes.characters).contains("Plain text"))
+    #expect(!String(notes.characters).contains("example.org/script"))
+}
+#endif

@@ -36,6 +36,11 @@ public struct PodListWindow: SwiftUI.View {
         self.app = app; self.initialDestination = initialDestination
     }
 
+    init(app: ApplicationModel, initialDestination: Destination, window: WindowModel) {
+        self.app = app; self.initialDestination = initialDestination
+        _window = State(initialValue: window)
+    }
+
     public var body: some SwiftUI.View {
         #if DEBUG
         let _ = app.libraryWindowBodyEvaluated?()
@@ -77,7 +82,15 @@ public struct PodListWindow: SwiftUI.View {
             linkError = "This \(link.kindName) is no longer in this Library. It may have been removed or belong to another Library."
             return
         }
+        window.nowPlaying.close()
         if case .playlist = link { window.showPlaylistTab(.entries) }
+    }
+
+    private func openActivePlaylist() {
+        guard let library = app.library else { return }
+        window.nowPlaying.close()
+        window.navigate(to: .playlist(library.state.activePlaylistId))
+        window.showPlaylistTab(.entries)
     }
 
     private var podcastFeed: String? { window.podcastFeed }
@@ -170,13 +183,10 @@ public struct PodListWindow: SwiftUI.View {
         .modifier(PlaybackSeekHost(app: app))
         .overlay(alignment: .bottom) {
             if let playback = app.playback, playback.hasDisplay {
-                PlayerBar(controller: playback, library: library,
-                          openPlaylist: { window.navigate(to: .playlist(library.state.activePlaylistId)) },
-                          openNowPlaying: { openWindow(id: "now-playing") }, announcements: app.announcements)
+                NowPlayingSurface(presentation: window.nowPlaying, controller: playback, library: library, app: app,
+                    playlistPresentation: playlistPresentation, openPlaylist: openActivePlaylist,
+                    barHeightChanged: { playbackBarHeight = $0 })
                     .environment(\.podListRecoveryIndexed, true)
-                    .onGeometryChange(for: CGFloat.self) {
-                        EpisodeTableLayout.viewportDimension($0.size.height)
-                    } action: { playbackBarHeight = $0 }
             }
         }
         .environment(\.libraryPlaybackBarInset, playbackInset)
@@ -225,10 +235,13 @@ public struct PodListWindow: SwiftUI.View {
             }
         }
         .focusedSceneValue(\.podListEditHistory, EditHistoryCommandContext(restoredEntriesHandler: restoredEntriesHandler))
-        .background(NowPlayingLibraryHost(navigation: app.nowPlayingNavigation, model: window, presentation: playlistPresentation, openPodcast: window.beginPodcastPage, openLink: openLink))
+        .background(LibraryNavigationHost(navigation: app.libraryNavigation, model: window, openPodcast: window.beginPodcastPage, openLink: openLink))
         .background(LibraryPlaybackSpaceHost(toggle: .init(controller: app.playback, library: library)))
-        .focusedSceneValue(\.podListOpenPlaylist, { window.navigate(to: .playlist(library.state.activePlaylistId)) })
-        .focusedSceneValue(\.podListNowPlaying, { openWindow(id: "now-playing") })
+        .focusedSceneValue(\.podListOpenPlaylist, openActivePlaylist)
+        .focusedSceneValue(\.podListNowPlaying, { window.nowPlaying.open() })
+        .onChange(of: app.playback?.hasDisplay) { _, hasDisplay in
+            if hasDisplay != true { window.nowPlaying.close() }
+        }
         .task(id: sidebarInput) { await sidebarCounts.run(sidebarInput, library: library, clock: app.episodeCountClock) }
         .task(id: storeRequest) {
             guard let storeRequest else { storeRows.deactivate(); return }

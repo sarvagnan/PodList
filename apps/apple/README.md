@@ -108,12 +108,17 @@ in their saved sort, and Search shows newest Episodes first. Playlist Entries fo
 and mark the Cursor. Subscriptions are grouped by this Device's Download Rule and open an Episode
 table with its rule controls. The Inspector
 (toolbar or ⌘⌥I) shows Artwork, facts, plain-text show notes and Playlist Positions. The player
-bar restores the Active Playlist's current Entry paused at its Position. Its three centred
-lines are Episode name, podcast name and a scrubbable seek bar with Chapter ticks. Click the
-Artwork for the Now Playing sheet, with larger controls and Chapter navigation. The queue
-control opens the Active Playlist. The Controls menu shows Space beside Play or Pause and
-offers Back 15 Seconds (⌘←), Forward 30 Seconds (⌘→), Stop (⌘.), Playback Speed, Sleep Timer,
-Chapters and Now Playing. Space remains available for text entry.
+bar restores the Active Playlist's current Entry paused at its Position. A Chapter row
+sits above the Episode and podcast names when Chapters are available. The seek bar shows
+Chapter boundaries and elapsed and remaining time. Click the bar or Artwork to pull up
+Now Playing inside the Library window. The same controls stay at the top, with Chapters or
+Details on the left and Up Next on the right. The queue button opens Up Next. The chevron
+and Escape collapse Now Playing while playback continues.
+
+Click the bar's speed or sleep value to cycle it, or use its plus and minus buttons to
+adjust it. The Controls menu offers Playback Speed, Sleep Timer, Chapter commands, Now
+Playing and Open Active Playlist, alongside the transport commands. Space remains available
+for text entry.
 
 ## Playback and downloads
 
@@ -606,7 +611,7 @@ signing/notarization are outside this check; no account credentials are requeste
 
 ### Tour coverage and isolation
 
-The 46 main-tour states (01–44, 11a and 34a) cover Subscriptions grouped by Download Rule,
+The 49 main-tour states (01–44, 11a, 34a and three playback captures) cover Subscriptions grouped by Download Rule,
 Views and Inspector, Default Entries/History/Timeline and the Rewind preview,
 Commute/Settings/Rename, New Playlist, Trash, Search, View editors, Market Hours
 and its subscription controls, Add to a Playlist, Add podcasts, Download Rules,
@@ -662,7 +667,7 @@ attachments` produces `light/NN-name.png` and `.txt`, `dark/NN-name.png` and
 New this week with the player bar, the Episode Inspector, the New Playlist sheet,
 and General and Automation Settings in `borders-light/` and `borders-dark/`.
 The Library captures show the borders on row, Inspector, player and sidebar actions.
-The full tour exports 207 required attachments, including menu and timing text.
+The full tour exports 219 required attachments, including menu and timing text.
 Each main pass attempts five runs per task and attaches `light--timings.txt` or
 `dark--timings.txt` (exported as `light/timings.txt` and `dark/timings.txt`). The
 app measures from the mouse-down or key-down event timestamp to the first display
@@ -777,7 +782,7 @@ produces them. `electron-tests.log` contains the guest output. A failing or
 incomplete run returns a nonzero exit status.
 
 The generated README lists every screen and reports any missing required
-attachments out of 207.
+attachments out of 219.
 `Tour.xcresult`, `ShowBorders.xcresult`, raw attachments and build/demo/test logs
 are retained. The tour never opens Apple, Services, Import/Export OPML, Open or Save panels.
 
@@ -818,11 +823,12 @@ LLDB debugger, or inspect the rendered menus manually. No custom AX utility is
 provided. Menu enabled states in `menus.txt` reflect the final multi-selection in the
 Light tour. The tour separately invokes Podcast → Open Podcast Page from a selected
 Add Podcasts result and Controls → Open Active Playlist from Listening Stats with
-Library open and closed. After the Light captures, the tour follows a named Chapter
-jump and invokes Open Active Playlist from populated Listening Stats. It opens Now
-Playing from Controls while an Entry is current, empties the Active Playlist in
-Library, and uses the existing Now Playing window's empty-state button to return
-to that Playlist.
+Library open and closed. Screen 26 captures the pull-up sheet on Details. Both appearances
+also capture the collapsed bar with and without Chapters and the open sheet on Chapters.
+The tour exercises the speed and sleep controls, Add above Details, and collapse by chevron
+and Escape. After the Light captures it seeks to a named Chapter, checks Go to Time and
+opens the Active Playlist from Listening Stats and from the sheet. It then empties the
+Playlist and verifies it remains reachable from Controls.
 
 The Unsubscribe sequence clicks Subscribed once, captures the armed control, and
 then clicks the Episode count to disarm it. The tour verifies that Subscribed and

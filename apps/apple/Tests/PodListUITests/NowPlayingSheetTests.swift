@@ -4,42 +4,39 @@ import SwiftUI
 import PodListData
 @testable import PodListUI
 
-@MainActor @Test func nowPlayingActionsUseTheLastLibraryAndKeepItsSheetOnLibrary() {
-    let navigation = NowPlayingLibraryNavigation()
+@MainActor @Test func nowPlayingPresentationBelongsToItsLibraryWindow() {
     let first = WindowModel(), second = WindowModel()
-    let firstPresentation = PlaylistPresentation(), secondPresentation = PlaylistPresentation()
-    var activations = 0
-    navigation.attach(window: first, presentation: firstPresentation, activate: { true })
-    navigation.attach(window: second, presentation: secondPresentation, activate: { activations += 1; return true })
-    #expect(navigation.perform(.playlist("commute")))
-    #expect(second.destination == .playlist("commute"))
-    #expect(first.destination == .subscriptions)
-    #expect(navigation.perform(.add(["episode"], preferNew: true)))
-    guard case let .add(ids, preferNew) = secondPresentation.sheet else {
+    first.nowPlaying.open(.details)
+    #expect(first.nowPlaying.isOpen && first.nowPlaying.tab == .details)
+    #expect(!second.nowPlaying.isOpen && second.nowPlaying.tab == .chapters)
+    second.nowPlaying.toggle()
+    first.nowPlaying.open(.chapters)
+    #expect(first.nowPlaying.isOpen && first.nowPlaying.tab == .chapters)
+    first.nowPlaying.toggle()
+    #expect(!first.nowPlaying.isOpen && second.nowPlaying.isOpen)
+}
+
+@MainActor @Test func escapeClosesOnlyTheOpenNowPlayingSheetInTheKeyLibrary() {
+    let first = WindowModel().nowPlaying, second = WindowModel().nowPlaying
+    first.open(); second.open()
+    #expect(!first.escape(inKeyWindow: false, hasAttachedSheet: false))
+    #expect(!first.escape(inKeyWindow: true, hasAttachedSheet: true))
+    #expect(first.isOpen)
+    #expect(first.escape(inKeyWindow: true, hasAttachedSheet: false))
+    #expect(!first.isOpen && second.isOpen)
+    #expect(!first.escape(inKeyWindow: true, hasAttachedSheet: false))
+}
+
+@MainActor @Test func nowPlayingAddRetainsTheDetailsTabAndPresentation() {
+    let window = WindowModel(), presentation = PlaylistPresentation()
+    window.nowPlaying.open(.details)
+    presentation.present(.add(["episode"], true), from: nil)
+    guard case let .add(ids, preferNew) = presentation.sheet else {
         Issue.record("The chooser must be presented by the Library window")
         return
     }
     #expect(ids == ["episode"] && preferNew)
-    #expect(firstPresentation.sheet == nil)
-    #expect(activations == 2)
-}
-
-@MainActor @Test func nowPlayingActionsReopenLibraryAndConsumeTheRequestOnce() {
-    let navigation = NowPlayingLibraryNavigation()
-    let closed = WindowModel(), closedPresentation = PlaylistPresentation()
-    navigation.attach(window: closed, presentation: closedPresentation, activate: { false })
-    #expect(!navigation.perform(.add(["episode"], preferNew: false)))
-    #expect(closedPresentation.sheet == nil)
-    let reopened = WindowModel(), presentation = PlaylistPresentation()
-    navigation.attach(window: reopened, presentation: presentation, activate: { true })
-    guard case let .add(ids, preferNew) = presentation.sheet else {
-        Issue.record("Reopening Library must preserve the requested Episodes")
-        return
-    }
-    #expect(ids == ["episode"] && !preferNew)
-    presentation.sheet = nil
-    navigation.attach(window: reopened, presentation: presentation, activate: { true })
-    #expect(presentation.sheet == nil)
+    #expect(window.nowPlaying.isOpen && window.nowPlaying.tab == .details)
 }
 
 @MainActor @Test func playlistToolbarKeepsOneRowAcrossSectionsAndAppearancesWithoutAScreen() throws {
@@ -68,11 +65,11 @@ import PodListData
 
 #if os(macOS)
 @MainActor @Test func discoveryOpensPodcastInLastLibraryOrQueuesItForReopenedLibrary() {
-    let navigation = NowPlayingLibraryNavigation()
+    let navigation = LibraryNavigation()
     let window = WindowModel(), presentation = PlaylistPresentation()
     var opened: [String] = []
     #expect(!navigation.perform(.podcast("https://example.com/feed")))
-    navigation.attach(window: window, presentation: presentation, activate: { true }, openPodcast: { opened.append($0) })
+    navigation.attach(window: window, activate: { true }, openPodcast: { opened.append($0) })
     #expect(opened == ["https://example.com/feed"])
     #expect(navigation.perform(.podcast("https://example.com/another")))
     #expect(opened == ["https://example.com/feed", "https://example.com/another"])

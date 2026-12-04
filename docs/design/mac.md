@@ -83,10 +83,10 @@ Clicking the bar outside its controls, or its Artwork, opens Now Playing. Media 
   - has one shadow and rounded top corners only;
   - has, at most, a hairline between the bar and its sections;
   - has no gap or separate card between the bar and the sections below it.
-- **Closing:** the sheet retracts into the bar at the bottom. Close it with the chevron on the bar, by pressing Escape, or by clicking the bar outside its controls. Closing does not pause. Controls › Now Playing also opens it.
+- **Closing:** the sheet retracts into the bar at the bottom. Close it with the chevron on the bar, by pressing Escape, or by clicking the bar outside its controls. Closing does not pause. Controls › Now Playing also opens it. Each Library window opens and closes its own sheet and starts with it collapsed.
 - **Toolbar:** the window toolbar stays in place, and every bar control stays usable while the sheet is open.
 - **Left section:** a **Chapters | Details** switch. Chapters lists the Chapters with the current one highlighted; clicking one seeks. Details shows Episode details and show notes, whose links and timestamps work in place.
-- **Right section:** **Up Next** for the Active Playlist, with Play from Here, reorder and Switch Playlist.
+- **Right section:** **Up Next** for the Active Playlist, with Play from Here, reorder and Switch Playlist. The bar's queue button opens this section.
 
 Everything opened from Now Playing stays inside the sheet until it is closed.
 - The Add sheet opens above it. Adding Next or Last keeps the sheet's context.

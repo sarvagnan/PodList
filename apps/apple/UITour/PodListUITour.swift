@@ -15,6 +15,14 @@ final class PodListUITour: XCTestCase {
         app.windows.matching(NSPredicate(format: "identifier BEGINSWITH %@", "library-AppWindow-")).firstMatch
     }
 
+    private var nowPlayingClose: XCUIElement { library.buttons["nowPlaying.close"] }
+    private var playerBar: XCUIElement {
+        library.descendants(matching: .any).matching(identifier: "library.player").firstMatch
+    }
+    private var nowPlayingSheet: XCUIElement {
+        library.descendants(matching: .any).matching(identifier: "nowPlaying.sheet").firstMatch
+    }
+
     func testLight() throws { try tour("Light") }
     func testDark() throws { try tour("Dark") }
     func testBordersLight() throws { try tour("Light", showBorders: true) }
@@ -129,6 +137,9 @@ final class PodListUITour: XCTestCase {
                       "Removing the glyph must retain Clear on Played in the row's accessibility description")
         XCTAssertFalse(library.buttons["Pause"].exists, "The restored player must be paused")
         try capture("01-subscriptions")
+        try ready(text("The long life of a shipping container", in: playerBar))
+        XCTAssertFalse(playerBar.buttons["player.chapter"].exists)
+        try capture("player-bar-no-chapters")
         try checkOPMLOpenShortcut()
 
         try openNewThisWeek()
@@ -664,48 +675,43 @@ final class PodListUITour: XCTestCase {
         try capture("25-download-rules", expectsSheet: true)
         try dismissSheet("Cancel")
         try navigate("Default")
-        try click(library.buttons["Open Now Playing"])
-        let nowPlaying = app.windows.matching(NSPredicate(format: "title == %@", "Now Playing")).firstMatch
-        try ready(nowPlaying)
+        try openNowPlaying()
         XCTAssertFalse(library.sheets.firstMatch.exists)
-        XCTAssertFalse(nowPlaying.buttons["Close"].exists, "Now Playing uses standard window closing")
-        for name in ["Play", "Episode Details", "Open Active Playlist"] {
-            let control = nowPlaying.buttons[name]
+        XCTAssertFalse(app.windows["Now Playing"].exists, "Now Playing belongs to Library")
+        for name in ["Play", "Playback Speed", "Sleep Timer"] {
+            let control = playerBar.buttons[name]
             try ready(control)
-            XCTAssertTrue(nowPlaying.frame.contains(control.frame), "Main playback controls must fit without scrolling")
-            XCTAssertLessThanOrEqual(control.frame.maxY, nowPlaying.frame.maxY - 16)
+            XCTAssertTrue(library.frame.contains(control.frame), "Playback controls must fit above the sheet content")
         }
-        XCTAssertFalse(nowPlaying.scrollViews.staticTexts["Now Playing"].exists, "The title bar already names the window")
-        let playlistLink = nowPlaying.buttons["Open Active Playlist"]
-        if !nowPlaying.buttons["Next Chapter"].exists {
-            XCTAssertLessThan(nowPlaying.frame.maxY - playlistLink.frame.maxY, 80, "Now Playing must fit its content without an empty bottom band")
-        }
-        try capture("26-now-playing", in: nowPlaying)
-        // Playback stays open while the person browses Library.
-        try navigate("Trash")
-        try ready(text("Trash is empty"))
-        XCTAssertTrue(nowPlaying.exists)
-        try navigate("Default")
-        try click(library.buttons["Open Now Playing"])
-        XCTAssertEqual(app.windows.matching(NSPredicate(format: "title == %@", "Now Playing")).count, 1)
-        let playerScroll = nowPlaying.scrollViews.firstMatch
-        let details = nowPlaying.buttons["Episode Details"]
-        try reveal(details, in: playerScroll)
-        XCTAssertLessThanOrEqual(details.frame.maxY, nowPlaying.frame.maxY - 16)
-        try click(details)
-        let addFromDetails = button("Add to a Playlist", in: nowPlaying)
-        try reveal(addFromDetails, in: playerScroll)
-        addFromDetails.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.5)).click()
+
+        let speed = playerBar.buttons["Playback Speed"]
+        try click(speed)
+        assertValue("1.25×", of: speed)
+        try click(playerBar.buttons["Decrease speed by 0.25×"])
+        assertValue("1×", of: speed)
+        let sleep = playerBar.buttons["Sleep Timer"]
+        try click(sleep)
+        XCTAssertTrue(playerBar.buttons["Remove 5 minutes"].wait(for: \.isEnabled, toEqual: true, timeout: 5))
+        try click(playerBar.buttons["Add 5 minutes"])
+        try click(playerBar.buttons["Remove 5 minutes"])
+        for _ in 0..<3 { try click(playerBar.buttons["Remove 5 minutes"]) }
+        assertValue("Off", of: sleep)
+        XCTAssertFalse(playerBar.buttons["Remove 5 minutes"].isEnabled)
+
+        try selectNowPlayingTab("Details")
+        let addFromDetails = button("Add to a Playlist", in: nowPlayingSheet)
+        try ready(addFromDetails)
+        try ready(text("Show Notes", in: nowPlayingSheet))
+        try capture("26-now-playing-details")
+        try click(addFromDetails)
         try sheet("to a Playlist")
-        XCTAssertFalse(nowPlaying.sheets.firstMatch.exists, "Playlist edits must present on Library")
         try dismissSheet("Cancel")
-        try click(library.buttons["Open Now Playing"])
-        nowPlaying.typeKey("w", modifierFlags: .command)
-        XCTAssertTrue(nowPlaying.waitForNonExistence(timeout: 10))
-        try click(library.buttons["Open Now Playing"])
-        try ready(nowPlaying)
-        nowPlaying.typeKey(.escape, modifierFlags: [])
-        XCTAssertTrue(nowPlaying.waitForNonExistence(timeout: 10))
+        try ready(addFromDetails)
+        try click(nowPlayingClose)
+        try waitForNowPlayingToClose()
+        try openNowPlaying()
+        library.typeKey(.escape, modifierFlags: [])
+        try waitForNowPlayingToClose()
 
         let settings = try openGeneralSettings()
         assertSettingsControlsNamed(in: settings)
@@ -818,6 +824,7 @@ final class PodListUITour: XCTestCase {
         try navigate("Commute")
         try checkDelayedEntryUndo()
         try recordResponseTimings(from: timings)
+        try captureChapterPlayer()
 
         // Resize only after the default-size captures and timings.
         // CRITIQUE step 1: the narrowest supported size, and content scrolled beneath the bars.
@@ -858,55 +865,83 @@ final class PodListUITour: XCTestCase {
         }
     }
 
-    private func checkNowPlayingFollowUps() throws {
-        // The numbered captures are complete. Use the disposable demo Library to
-        // exercise Chapters, populated Stats and a connected player without an Entry.
+    private func assertValue(_ expected: String, of element: XCUIElement, file: StaticString = #filePath, line: UInt = #line) {
+        let matches = NSPredicate { _, _ in element.value as? String == expected }
+        let result = XCTWaiter.wait(for: [XCTNSPredicateExpectation(predicate: matches, object: nil)], timeout: 5)
+        XCTAssertEqual(result, .completed, "Expected \(element) to show \(expected)", file: file, line: line)
+    }
+
+    private func openNowPlaying() throws {
+        try click(library.buttons["Open Now Playing"])
+        try waitForNowPlayingToExpand()
+    }
+
+    private func waitForNowPlayingToExpand() throws {
+        try ready(nowPlayingClose)
+        try ready(nowPlayingSheet)
+        let reachedToolbar = NSPredicate { _, _ in
+            self.playerBar.frame.minY < self.library.frame.minY + 120
+        }
+        XCTAssertEqual(XCTWaiter.wait(for: [XCTNSPredicateExpectation(predicate: reachedToolbar, object: nil)], timeout: 10), .completed)
+    }
+
+    private func waitForNowPlayingToClose() throws {
+        XCTAssertTrue(nowPlayingClose.waitForNonExistence(timeout: 10))
+        XCTAssertTrue(nowPlayingSheet.waitForNonExistence(timeout: 10))
+        try ready(library.buttons["Open Now Playing"])
+    }
+
+    private func selectNowPlayingTab(_ title: String) throws {
+        let tab = nowPlayingSheet.descendants(matching: .any).matching(NSPredicate(
+            format: "label == %@ OR title == %@", title, title)).firstMatch
+        try click(tab)
+    }
+
+    private func captureChapterPlayer() throws {
         try navigate("Default")
         let title = "The quiet edge of the solar system"
         try click(library.buttons["Play from Here: \(title)"])
-        try click(library.buttons["Open Now Playing"])
-        let player = app.windows["Now Playing"]
-        try ready(text(title, in: player))
-        let position = player.sliders["Position"]
-        let advanced = NSPredicate { _, _ in
-            guard position.exists, let value = position.value else { return false }
-            return (Double(String(describing: value)) ?? 0) >= 1
-        }
+        try ready(text(title, in: playerBar))
+        try ready(playerBar.buttons["player.chapter"])
+        try menuCommand("Controls", "Pause", until: playerBar.buttons["Play"], waitForEnabled: true)
+        try capture("player-bar-chapters")
+        try click(playerBar.buttons["player.chapter"])
+        try waitForNowPlayingToExpand()
+        try ready(nowPlayingSheet.buttons["Go to The question at 11:18"])
+        try capture("now-playing-chapters")
+        try click(nowPlayingClose)
+        try waitForNowPlayingToClose()
+    }
+
+    private func checkNowPlayingFollowUps() throws {
+        try navigate("Default")
+        let title = "The quiet edge of the solar system"
+        try click(library.buttons["Play from Here: \(title)"])
+        try openNowPlaying()
+        try selectNowPlayingTab("Chapters")
+        try ready(text(title, in: playerBar))
+        let position = playerBar.sliders["Position"]
+        let advanced = NSPredicate { _, _ in (self.syncSeconds(position) ?? 0) >= 1 }
         XCTAssertEqual(XCTWaiter.wait(for: [XCTNSPredicateExpectation(predicate: advanced, object: nil)], timeout: 20), .completed)
-        try menuCommand("Controls", "Pause", until: player.buttons["Play"], retryFocus: text(title, in: player),
-                        waitForEnabled: true)
-        let chapter = player.buttons["Go to The question at 11:18"]
-        try ready(chapter)
-        try reveal(chapter, in: player.scrollViews.firstMatch)
-        try click(chapter)
-        let jumped = NSPredicate { _, _ in
-            position.exists && Double(String(describing: position.value ?? "")) == 678
-        }
+        try menuCommand("Controls", "Pause", until: playerBar.buttons["Play"], waitForEnabled: true)
+        try click(nowPlayingSheet.buttons["Go to The question at 11:18"])
+        let jumped = NSPredicate { _, _ in self.syncSeconds(position) == 678 }
         XCTAssertEqual(XCTWaiter.wait(for: [XCTNSPredicateExpectation(predicate: jumped, object: nil)], timeout: 10), .completed,
                        "The chapter row must jump to its named time")
-        player.typeKey("w", modifierFlags: .command)
-        XCTAssertTrue(player.waitForNonExistence(timeout: 10))
+        try click(nowPlayingClose)
+        try waitForNowPlayingToClose()
 
-        // Closing the player returns focus to Library, which owns the seek sheet.
         let seek = library.sheets.textFields["seek.position"].firstMatch
         try menuCommand("Controls", "Go to Time…", until: seek, waitForEnabled: true)
-        // The hint is visible here (round 23 recording); its AX text lookup was flaky in
-        // the VM, so clock input acceptance below is the check.
         try click(seek)
         seek.typeText("11:17")
         let go = library.sheets.buttons["Go"].firstMatch
         XCTAssertTrue(go.wait(for: \.isEnabled, toEqual: true, timeout: 5), "Go to Time must accept clock input")
         try click(go)
         XCTAssertTrue(seek.waitForNonExistence(timeout: 10))
-        try click(library.buttons["Open Now Playing"])
-        try ready(text(title, in: player))
-        let sought = NSPredicate { _, _ in
-            position.exists && Double(String(describing: position.value ?? "")) == 677
-        }
+        let sought = NSPredicate { _, _ in self.syncSeconds(position) == 677 }
         XCTAssertEqual(XCTWaiter.wait(for: [XCTNSPredicateExpectation(predicate: sought, object: nil)], timeout: 10), .completed,
                        "Go to Time must use the position entered while paused")
-        player.typeKey("w", modifierFlags: .command)
-        XCTAssertTrue(player.waitForNonExistence(timeout: 10))
 
         try navigate("Trash")
         let stats = app.windows["Listening Stats"]
@@ -914,17 +949,16 @@ final class PodListUITour: XCTestCase {
         let populated = text("Time Listened", in: stats)
         try ready(populated)
         try menuCommand("Controls", "Open Active Playlist", until: text(title, in: episodeList), retryFocus: populated)
-        // Open Active Playlist brings Library forward, which can cover the Stats close button.
         try menuCommand("Window", "Listening Stats", until: stats)
         stats.typeKey("w", modifierFlags: .command)
         XCTAssertTrue(stats.waitForNonExistence(timeout: 10), "Listening Stats must close")
 
         try navigate("Trash")
         try ready(text("Trash is empty"))
-        let currentTitle = text(title, in: player)
-        try menuCommand("Controls", "Now Playing", until: currentTitle, waitForEnabled: true)
-        // This action brings Library forward and opens the Playlist from Trash.
-        try menuCommand("Controls", "Open Active Playlist", until: text(title, in: episodeList), retryFocus: currentTitle)
+        try menuCommand("Controls", "Now Playing", until: nowPlayingClose, waitForEnabled: true)
+        try click(button("Open Active Playlist", in: nowPlayingSheet))
+        try waitForNowPlayingToClose()
+
         try firstEpisodePoint().click()
         let entryCount = episodeRows.count
         XCTAssertGreaterThan(entryCount, 1, "Exercise Select All with more than one Entry")
@@ -934,13 +968,11 @@ final class PodListUITour: XCTestCase {
         XCTAssertEqual(XCTWaiter.wait(for: [allSelected], timeout: 10), .completed, "Library must receive Command-A and select all Entries")
         try menuCommand("Episode", "Remove from Playlist")
         try ready(text("No Entries"))
+        XCTAssertTrue(playerBar.waitForNonExistence(timeout: 10))
 
-        try ready(text("Choose an Episode in Library to begin.", in: player))
         try navigate("Trash")
         try ready(text("Trash is empty"))
-        try menuCommand("Window", "Now Playing", until: player)
-        try click(player.buttons["Open Active Playlist"])
-        try ready(text("No Entries"))
+        try menuCommand("Controls", "Open Active Playlist", until: text("No Entries"), waitForEnabled: true)
     }
 
     private func checkFeedRefreshProgress() throws {
@@ -2681,11 +2713,14 @@ final class PodListUITour: XCTestCase {
             "Saved Views": ["Open View", "Show All Views", "Create View from Search…", "Open Created View", "Edit View…", "Rename View…", "Delete View"],
             "Episode": ["Show Episode Details", "Play Now", "Play Now In", "Play Next In", "Play Last In", "Add to a Playlist…", "Download", "Cancel Download", "Retry Download", "Remove Download", "Move Up", "Move Down", "Remove from Playlist", "Retry Selected Episode Drop", "Retry All Failed Episode Drops", "Remove Failed Episode Drops"],
             "Playlist": ["Show Trash", "Open Playlist", "Entries", "History", "Listening Timeline", "Move Up", "Move Down", "Clear on Played", "Restore", "Delete Permanently…", "Rewind to Here…", "Rename Playlist…", "Delete Playlist"],
-            "Controls": ["Go to Time…", "Back to Now Playing", "Playback Speed", "Sleep Timer", "Go to Chapter", "Open Active Playlist", "Retry Playback"],
-            "Window": ["Now Playing", "Listening Stats"],
+            "Controls": ["Go to Time…", "Now Playing", "Back to Now Playing", "Playback Speed", "Sleep Timer", "Go to Chapter", "Open Active Playlist", "Retry Playback"],
+            "Window": ["Listening Stats"],
             "Help": ["PodList Help", "Getting Started"]
         ]
         XCTAssertTrue(required[name, default: []].isSubset(of: items), "\(name) is missing persistent commands: \(required[name, default: []].subtracting(items))")
+        if name == "Window" {
+            XCTAssertFalse(items.contains("Now Playing"), "The Window menu lists Library windows")
+        }
         if name == "PodList" {
             let configurationItems = titles(menu).filter { ["Settings…", "Connection", "Automation"].contains($0) }
             XCTAssertEqual(configurationItems, ["Settings…", "Connection", "Automation"])
@@ -2940,10 +2975,8 @@ extension PodListUITour {
     }
 
     private func syncOpenPlayer() throws -> XCUIElement {
-        try click(library.buttons["Open Now Playing"])
-        let player = app.windows["Now Playing"]
-        try ready(player)
-        return player
+        try openNowPlaying()
+        return playerBar
     }
 
     private func syncSeconds(_ slider: XCUIElement) -> Double? {
@@ -2951,8 +2984,9 @@ extension PodListUITour {
         let string = String(describing: value)
         if let seconds = Double(string) { return seconds }
         let parts = string.split(separator: ":")
-        guard parts.count == 2, let minutes = Double(parts[0]), let seconds = Double(parts[1]) else { return nil }
-        return minutes * 60 + seconds
+        let time = parts.compactMap { Double($0) }
+        guard (2...3).contains(parts.count), time.count == parts.count else { return nil }
+        return time.reduce(0) { $0 * 60 + $1 }
     }
 
     private func syncPlayAndReport() throws {
@@ -2966,8 +3000,8 @@ extension PodListUITour {
         syncWait("Mac recorded a position after 30 seconds") { (self.syncSeconds(position) ?? 0) >= 30 }
         try menuCommand("Controls", "Pause", until: player.buttons["Play"],
                         retryFocus: text(syncNotebook, in: player), waitForEnabled: true)
-        player.typeKey("w", modifierFlags: .command)
-        XCTAssertTrue(player.waitForNonExistence(timeout: 15))
+        library.typeKey(.escape, modifierFlags: [])
+        try waitForNowPlayingToClose()
     }
 
     private func syncDeleteAndUndo() throws {

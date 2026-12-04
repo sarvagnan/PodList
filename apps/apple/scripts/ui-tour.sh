@@ -341,7 +341,7 @@ import json, re, shutil, sys
 from pathlib import Path
 out, source = map(Path, sys.argv[1:3])
 screens = list(dict.fromkeys(re.findall(r'try capture\("([^"\n]+)"', source.read_text())))
-assert len(screens) == 46, 'Tour screen catalog must have 46 distinct screens'
+assert len(screens) == 49, 'Tour screen catalog must have 49 distinct screens'
 borders_screens = {'02-new-this-week', '03-episode-inspector', '13-new-playlist', '27-settings-general-top', '30-settings-automation'}
 assert borders_screens <= set(screens), 'Show Borders screens must match baseline screen names'
 expected = {f'{style}/{screen}.{ext}' for style in ('light', 'dark') for screen in screens for ext in ('png', 'txt')}

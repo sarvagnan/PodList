@@ -20,19 +20,19 @@ func statsPlaylistActionUsesTheActivePlaylistInAnOpenOrReopenedLibrary(hasListen
     #expect(ListeningStats(log: library.state.listeningLog ?? [:], played: []).isEmpty == !hasListeningTime)
     let action = try #require(app.activePlaylistLinkAction { reopenCount += 1 })
 
-    let open = WindowModel(), openPresentation = PlaylistPresentation()
+    let open = WindowModel()
     let destination = PodListLink.playlist(library.state.activePlaylistId)
     var links: [PodListLink] = []
     var visible = true
-    app.nowPlayingNavigation.attach(window: open, presentation: openPresentation, activate: { visible }, openLink: { links.append($0) })
+    app.libraryNavigation.attach(window: open, activate: { visible }, openLink: { links.append($0) })
     action()
     #expect(links == [destination] && reopenCount == 0)
 
     visible = false
     action()
     #expect(links == [destination] && reopenCount == 1)
-    let reopened = WindowModel(), reopenedPresentation = PlaylistPresentation()
-    app.nowPlayingNavigation.attach(window: reopened, presentation: reopenedPresentation, activate: { true },
+    let reopened = WindowModel()
+    app.libraryNavigation.attach(window: reopened, activate: { true },
                                     openLink: { links.append($0) })
     #expect(links == [destination, destination])
 }
