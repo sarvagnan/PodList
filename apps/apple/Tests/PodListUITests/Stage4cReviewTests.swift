@@ -13,6 +13,7 @@ import UniformTypeIdentifiers
     try #require(condition(), sourceLocation: sourceLocation)
 }
 
+#if DEBUG
 @MainActor private final class ReviewBarrier {
     private(set) var waiting = false
     private var continuation: CheckedContinuation<Void, Never>?
@@ -22,6 +23,7 @@ import UniformTypeIdentifiers
     }
     func release() { continuation?.resume(); continuation = nil }
 }
+#endif
 
 @MainActor @Test func reviewRequestSeparatesOverlayFromSubscription() async throws {
     let db = try await fixtureDatabase()
@@ -34,6 +36,7 @@ import UniformTypeIdentifiers
     #expect(direct != overlay)
 }
 
+#if DEBUG
 @MainActor @Test func reviewUnpublishedOrderRetainsExternalSelectionAndPublisherAnchor() async throws {
     let db = try await fixtureDatabase()
     let window = WindowModel()
@@ -65,6 +68,7 @@ import UniformTypeIdentifiers
     await rows.waitForOrder()
     #expect(window.scrollAnchor?.id == rows.id(at: 0))
 }
+#endif
 
 @MainActor @Test func reviewReadingPagesRetainLateRowMetadataAndIndex() async throws {
     let db = try LocalDatabase(path: ":memory:", standalone: true)
@@ -111,6 +115,7 @@ import UniformTypeIdentifiers
     #expect(elapsed < .milliseconds(500))
 }
 
+#if DEBUG
 @MainActor @Test func reviewPendingPlaylistCommandsUsePhysicalSelectionAndCancelAfterNavigation() async throws {
     let db = try LocalDatabase(path: ":memory:", standalone: true)
     var state = State.initial()
@@ -156,6 +161,7 @@ import UniformTypeIdentifiers
     await captured?.value
     #expect(!activated)
 }
+#endif
 
 @MainActor @Test func reviewMoveResolvesBoundaryAgainstWriterState() async throws {
     let db = try await fixtureDatabase()
@@ -261,6 +267,7 @@ import UniformTypeIdentifiers
     #expect(row.accessibilityCustomActions()?.map(\.name) == ["Rewind to Here…"])
 }
 
+#if DEBUG
 @MainActor @Test func reviewReadingPagesPreserveAnUnchangedPageAndSelection() async throws {
     let db = try LocalDatabase(path: ":memory:", standalone: true)
     try await db.saveState(.initial())
@@ -332,10 +339,21 @@ private struct ReviewPublisher: PublisherReader {
     host.isReleasedWhenClosed = false
     defer { host.close() }
     host.setContentSize(NSSize(width: 900, height: 560))
+
+    func nativeTable(in view: NSView) -> NativeEpisodeNSTableView? {
+        if let table = view as? NativeEpisodeNSTableView { return table }
+        for subview in view.subviews {
+            if let table = nativeTable(in: subview) { return table }
+        }
+        return nil
+    }
+    var storedTable: NativeEpisodeNSTableView?
     try await waitForReview {
         host.contentView?.layoutSubtreeIfNeeded()
-        return merge.waiting && rows.totalCount != nil
+        storedTable = host.contentView.flatMap { nativeTable(in: $0) }
+        return merge.waiting && rows.totalCount != nil && (storedTable?.numberOfRows ?? 0) > 0
     }
+    #expect(storedTable?.accessibilityLabel() == "Podcast Episodes, resizable columns")
     #expect(window.selection == ["review-remote"])
     #expect(window.scrollAnchor?.id == "review-remote")
     merge.release()
@@ -347,6 +365,7 @@ private struct ReviewPublisher: PublisherReader {
     #expect(prepared?.preview?.durationText == "—")
     #expect(prepared?.preview?.dateText.isEmpty == false)
 }
+#endif
 
 @MainActor @Test func reviewLargerTextRowExposesDownloadedStatus() async throws {
     let db = try LocalDatabase(path: ":memory:", standalone: true)

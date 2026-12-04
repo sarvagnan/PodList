@@ -133,7 +133,6 @@ final class StoreEpisodeRows: NativeEpisodeRows {
     @ObservationIgnored var beforeChangeSubscription: (() async -> Void)?
     @ObservationIgnored var changeSubscriptionReady: (() -> Void)?
     func waitForViewport() async { await fillTask?.value }
-    func waitForOrder() async { await refreshTask?.value }
     #endif
 
     private enum SelectionTarget {
@@ -848,6 +847,7 @@ final class StoreEpisodeRows: NativeEpisodeRows {
         resolveSelection()
     }
 
+    func waitForOrder() async { await refreshTask?.value }
     func waitForSelection() async { await selectionTask?.value }
 
     func selectAll() {

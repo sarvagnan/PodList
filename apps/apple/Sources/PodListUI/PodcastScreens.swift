@@ -430,7 +430,7 @@ struct PodcastPageScreen: SwiftUI.View {
                         }, showsRowActions: app.editing != nil, interacted: { control.reset() },
                         copyStoredRows: { EpisodePasteboardProvider.copy(ids: $0, rows: rows, library: library) },
                         dragStoredRow: { EpisodePasteboardProvider.drag($0, library: library) },
-                        activateStoredRows: activateStored, accessibilityLabel: "Podcast Episodes")
+                        activateStoredRows: activateStored)
                 }
             }
         }

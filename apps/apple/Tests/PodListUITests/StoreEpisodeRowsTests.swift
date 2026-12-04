@@ -291,6 +291,7 @@ func storedEpisodeRowsMatchTheInMemoryLibraryAndViews(seed: UInt64) async throws
         return table(in: controller.view)?.numberOfRows == 1
     }
     let initial = try #require(table(in: controller.view))
+    #expect(initial.accessibilityLabel() == "Episodes, resizable columns")
     try await db.upsertLibrary(subscriptions: [], episodes: [episode("b")], cursor: 1)
     await app.reloadLocal()
     #expect(app.library?.episode("b") != nil)
@@ -302,6 +303,7 @@ func storedEpisodeRowsMatchTheInMemoryLibraryAndViews(seed: UInt64) async throws
     await app.reloadLocal()
     try await until { initial.numberOfRows == 3 }
     #expect(table(in: controller.view) === initial)
+    #expect(initial.accessibilityLabel() == "Episodes, resizable columns")
     #expect(!host.isVisible)
     await app.shutdownPlayback()
 }

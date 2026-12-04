@@ -215,7 +215,8 @@ struct NativeEpisodeTable: NSViewRepresentable {
                 table.tableColumns[1].title = next.playlist ? "Position" : next.history ? "Finished" : next.timeline ? "Date" : "Published"
                 table.allowsMultipleSelection = !next.timeline
             }
-            table.setAccessibilityLabel(next.accessibilityLabel)
+            let defaultLabel = next.podcast ? "Podcast Episodes, resizable columns" : "Episodes, resizable columns"
+            table.setAccessibilityLabel(next.accessibilityLabel ?? defaultLabel)
             if next.dropStoredRows != nil {
                 table.registerForDraggedTypes([.init(UTType.podListEpisode.identifier)])
                 table.setDraggingSourceOperationMask([.move, .copy], forLocal: true)
@@ -675,7 +676,6 @@ final class NativeEpisodeScrollView: NSScrollView {
         hasHorizontalScroller = false
         autohidesScrollers = true
         automaticallyAdjustsContentInsets = false
-        table.setAccessibilityLabel(podcast ? "Podcast Episodes, resizable columns" : "Episodes, resizable columns")
         documentView = table
     }
 
