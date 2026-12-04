@@ -457,11 +457,14 @@ public final class LibraryModel: Sendable {
     }
     public var state: State { snapshot.state }
 
-    func hasSameCatalogue(as snapshot: LibrarySnapshot) -> Bool {
+    func reusingCatalogue(for snapshot: LibrarySnapshot) -> LibrarySnapshot? {
         let before = current.withLock { $0 }
-        return before.isReady == snapshot.isReady && before.subscriptions == snapshot.subscriptions
-            && before.episodes == snapshot.episodes && before.episodeLinks == snapshot.episodeLinks
-            && before.podcastLinks == snapshot.podcastLinks
+        guard before.isReady == snapshot.isReady, before.subscriptions == snapshot.subscriptions,
+              before.episodes == snapshot.episodes, before.episodeLinks == snapshot.episodeLinks,
+              before.podcastLinks == snapshot.podcastLinks else { return nil }
+        // Retain the published storage so the duplicate catalogue can be freed off the main actor.
+        return LibrarySnapshot(state: snapshot.state, subscriptions: before.subscriptions, episodes: before.episodes,
+            episodeLinks: before.episodeLinks, podcastLinks: before.podcastLinks, isReady: before.isReady)
     }
 
     /// Apply a local State read to the existing catalogue. Return whether any

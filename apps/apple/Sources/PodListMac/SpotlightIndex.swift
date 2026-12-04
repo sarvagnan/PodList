@@ -200,6 +200,7 @@ actor SpotlightIndex {
             let next = try await checkpoint(index, expected: expected, items: items, removed: removed)
             try await database.commitSpotlightCheckpoint(next, through: changes.last?.sequence)
             expected = Data(next.utf8)
+            await Task.yield()
         }
     }
 

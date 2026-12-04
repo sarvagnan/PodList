@@ -259,6 +259,8 @@ public final class ApplicationModel {
         let device = try await db.installation()
         let snapshot = try await db.readLibrary()
         guard generation == token else { return }
+        let prepared = await Self.buildLibrary(snapshot, deviceID: device.id)
+        guard generation == token else { return }
         database = db; deviceID = device.id
         client = address.map { checkedClient ?? SyncClient(db: db, transport: transportFactory($0)) }
         await client?.observeLibraryPages { [weak self] in
@@ -268,7 +270,7 @@ public final class ApplicationModel {
         guard generation == token else { return }
         origin = address?.origin.absoluteString
         let source = PodcastLibrary(database: db, transport: address.map { transportFactory($0) })
-        library = LibraryModel(snapshot: snapshot, deviceID: device.id)
+        library = prepared
         await cleanupTask?.value
         guard generation == token else { return }
         if automaticSync {
@@ -643,18 +645,20 @@ public final class ApplicationModel {
         guard automaticSync, !syncing, refreshingFeeds == nil, episodeSearchTask == nil, let database else { return }
         let token = generation
         episodeSearchTask = Task(priority: .background) { [weak self] in
-            defer {
-                if !Task.isCancelled, self?.generation == token { self?.episodeSearchTask = nil }
+            await Self.indexPendingEpisodes(in: database)
+            if !Task.isCancelled, self?.generation == token { self?.episodeSearchTask = nil }
+        }
+    }
+
+    @concurrent private nonisolated static func indexPendingEpisodes(in database: LocalDatabase) async {
+        do {
+            try await Task.sleep(for: .seconds(2))
+            while try await database.indexPendingEpisodes() != 0 {
+                try await Task.sleep(for: .milliseconds(20))
             }
-            do {
-                try await Task.sleep(for: .seconds(2))
-                while try await database.indexPendingEpisodes() != 0 {
-                    try await Task.sleep(for: .milliseconds(20))
-                }
-            } catch is CancellationError {
-            } catch {
-                LibraryMessages.log(error, operation: "Index Episode Search")
-            }
+        } catch is CancellationError {
+        } catch {
+            LibraryMessages.log(error, operation: "Index Episode Search")
         }
     }
 
@@ -683,6 +687,29 @@ public final class ApplicationModel {
         case state(includeSubscriptions: Bool)
     }
 
+    private enum CatalogueRefresh {
+        case state(LibrarySnapshot)
+        case replacement(LibraryModel)
+    }
+
+    @concurrent private nonisolated static func buildLibrary(_ snapshot: LibrarySnapshot, deviceID: String) async -> LibraryModel {
+        PerformanceSignposts.measure("LibraryModelInit") { LibraryModel(snapshot: snapshot, deviceID: deviceID) }
+    }
+
+    @concurrent private nonisolated static func readCatalogue(from database: LocalDatabase, reusing library: LibraryModel?,
+                                                              deviceID: String) async throws -> CatalogueRefresh {
+        let snapshot: LibrarySnapshot
+        do {
+            let interval = PerformanceSignposts.begin("UpdateLibraryRead")
+            defer { PerformanceSignposts.end("UpdateLibraryRead", interval) }
+            snapshot = try await database.readLibrary()
+        }
+        if let reused = PerformanceSignposts.measure("UpdateLibraryCompare", { library?.reusingCatalogue(for: snapshot) }) {
+            return .state(reused)
+        }
+        return .replacement(await buildLibrary(snapshot, deviceID: deviceID))
+    }
+
     @ObservationIgnored private var libraryRead: Task<Void, any Error>?
 
     /// Keep publication in read order. In particular, a local State read must
@@ -702,26 +729,19 @@ public final class ApplicationModel {
                 guard library.applyLocalState(snapshot) else { return }
                 self.libraryChanged?(database, library.snapshot.isReady)
             } else {
-                let snapshot: LibrarySnapshot
-                do {
-                    let interval = PerformanceSignposts.begin("UpdateLibraryRead")
-                    defer { PerformanceSignposts.end("UpdateLibraryRead", interval) }
-                    snapshot = try await database.readLibrary()
-                }
+                let library = self.library
+                let refresh = try await Self.readCatalogue(from: database, reusing: library, deviceID: self.deviceID)
                 guard self.generation == token else { return }
-                if let library = self.library,
-                   PerformanceSignposts.measure("UpdateLibraryCompare", { library.hasSameCatalogue(as: snapshot) }) {
-                    guard library.applyLocalState(snapshot) else { return }
-                    self.libraryChanged?(database, library.snapshot.isReady)
-                } else {
-                    let library = PerformanceSignposts.measure("LibraryModelInit") {
-                        LibraryModel(snapshot: snapshot, deviceID: self.deviceID)
-                    }
+                switch refresh {
+                case let .state(snapshot):
+                    guard let library, library.applyLocalState(snapshot) else { return }
+                    self.libraryChanged?(database, snapshot.isReady)
+                case let .replacement(prepared):
                     PerformanceSignposts.measure("UpdateLibraryPublish") {
-                        self.library = library
+                        self.library = prepared
                     }
                     PerformanceSignposts.measure("UpdateLibraryReconcile") {
-                        self.libraryEditing?.reconcile(snapshot)
+                        self.libraryEditing?.reconcile(prepared.snapshot)
                     }
                 }
             }
