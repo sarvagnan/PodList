@@ -1,4 +1,5 @@
 #if os(macOS)
+import AppKit
 import Foundation
 import PodListData
 import UniformTypeIdentifiers
@@ -35,6 +36,63 @@ extension EpisodeStore {
                 return progress
             }
             return provider
+        }
+    }
+}
+
+/// AppKit promises must supply the requested representation during the
+/// callback. The retained catalogue can answer an off-screen ID by lookup
+/// while the current stage still keeps it available for legacy destinations.
+@MainActor
+final class EpisodePasteboardProvider: NSObject, NSPasteboardItemDataProvider {
+    private let id: String
+    private let summary: EpisodeSummary?
+    private let library: LibraryModel
+    private let drag: Bool
+
+    private init(id: String, summary: EpisodeSummary?, library: LibraryModel, drag: Bool) {
+        self.id = id
+        self.summary = summary
+        self.library = library
+        self.drag = drag
+    }
+
+    static func copy(ids: [String], rows: StoreEpisodeRows, library: LibraryModel) {
+        guard !ids.isEmpty else { return }
+        let items = ids.map { id in
+            EpisodePasteboardProvider(id: id, summary: rows.summary(for: id), library: library, drag: false).item()
+        }
+        let pasteboard = NSPasteboard.general
+        pasteboard.clearContents()
+        pasteboard.writeObjects(items)
+    }
+
+    static func drag(id: String, summary: EpisodeSummary?, library: LibraryModel) -> NSPasteboardItem {
+        EpisodePasteboardProvider(id: id, summary: summary, library: library, drag: true).item()
+    }
+
+    private func item() -> NSPasteboardItem {
+        let item = NSPasteboardItem()
+        var types: [NSPasteboard.PasteboardType] = [.string, .URL]
+        if drag { types.append(.init(UTType.podListEpisode.identifier)) }
+        item.setDataProvider(self, forTypes: types)
+        return item
+    }
+
+    func pasteboard(_ pasteboard: NSPasteboard?, item: NSPasteboardItem, provideDataForType type: NSPasteboard.PasteboardType) {
+        let title = summary?.title ?? library.episodeTitle(id)
+        let url = ShareLinks.web(summary?.shareURL) ?? library.episodeShareURL(id)
+        switch type {
+        case .string:
+            item.setString(drag ? title : SelectionCopyContent(title: title, url: url).text, forType: .string)
+        case .URL:
+            if let url { item.setData(url.dataRepresentation, forType: .URL) }
+        case .init(UTType.podListEpisode.identifier):
+            let transfer = EpisodeTransfer(episodes: [DraggedEpisode(episodeID: id, title: title)],
+                                           sourcePlaylistID: nil, title: title, shareURL: url)
+            if let data = try? transfer.encoded() { item.setData(data, forType: type) }
+        default:
+            break
         }
     }
 }

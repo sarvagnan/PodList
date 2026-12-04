@@ -1,0 +1,147 @@
+#if os(macOS)
+import AppKit
+import PodListData
+import PodListDomain
+import SwiftUI
+
+/// Query identity excludes catalogue publication and its timestamp. Catalogue
+/// changes are consumed by the row source through the revisioned feed.
+struct StoreEpisodeRequest: Equatable {
+    let database: LocalDatabase
+    let view: PodListDomain.View
+    let search: String
+
+    static func == (lhs: Self, rhs: Self) -> Bool {
+        lhs.database === rhs.database && lhs.view == rhs.view && lhs.search == rhs.search
+    }
+
+    static func make(database: LocalDatabase, destination: Destination?, search: String, podcastPage: Bool,
+                     textScale: Double, library: LibraryModel, storeViews: Bool = true) -> Self? {
+        guard !podcastPage, textScale <= 1 else { return nil }
+        switch destination {
+        case let .view(id) where storeViews:
+            return library.savedView(id).map { .init(database: database, view: $0, search: search) }
+        case .search where search.isEmpty:
+            let view = PodListDomain.View(id: "library", name: "Library", filter: .init(), sort: .publishedDesc, limit: nil)
+            return .init(database: database, view: view, search: search)
+        default:
+            return nil
+        }
+    }
+
+    func query(now: Int64) -> EpisodeListQuery {
+        .view(view, now: now, search: search)
+    }
+}
+
+struct StoredEpisodeList: SwiftUI.View {
+    let rows: StoreEpisodeRows
+    let window: WindowModel
+    let library: LibraryModel
+    let app: ApplicationModel
+    let presentation: PlaylistPresentation
+    let origin: EditOrigin
+    let editView: () -> Void
+    let addPodcasts: () -> Void
+
+    @State private var viewDescription: String?
+    private var savedView: PodListDomain.View? {
+        guard case let .view(id) = window.destination else { return nil }
+        return library.savedView(id)
+    }
+
+    var body: some SwiftUI.View {
+        let view = savedView
+        VStack(alignment: .leading, spacing: 0) {
+            if let viewDescription, view != nil {
+                Text(viewDescription).macContentFont(.subheadline).foregroundStyle(MacReadableSecondaryStyle())
+                    .padding(.horizontal, 16).padding(.vertical, 10)
+            }
+            if !rows.loaded || !rows.matches(window) || rows.displayedCount == 0 && app.syncing {
+                ProgressView("Loading Episodes…").frame(maxWidth: .infinity, maxHeight: .infinity)
+            } else if rows.displayedCount == 0 {
+                if library.subscriptions.isEmpty {
+                    PodListEmptyState("No Subscriptions", systemImage: "rectangle.stack",
+                                      description: "Add podcasts to find Episodes.") {
+                        Button("Add Podcasts…", action: addPodcasts)
+                    }
+                } else {
+                    PodListEmptyState("No Matching Episodes", systemImage: "magnifyingglass",
+                                      description: "Change this View or Search to find Episodes.") {
+                        if view != nil { Button("Edit View…", action: editView) }
+                        if !window.search.isEmpty { Button("Clear Search") { window.search = "" } }
+                    }
+                }
+            } else {
+                EpisodeTableViewport { layout in
+                    NativeEpisodeTable(rows: rows, layout: layout, selection: window.listBinding(\.selection),
+                        anchor: window.listBinding(\.scrollAnchor), activate: activate, contextMenu: menu,
+                        rowAction: perform, showsRowActions: app.editing != nil,
+                        isDownloaded: { [app] in app.downloadStatuses[$0]?.phase == .stored },
+                        copyStoredRows: { [rows, library] ids in
+                            EpisodePasteboardProvider.copy(ids: ids, rows: rows, library: library)
+                        },
+                        dragStoredRow: { [rows, library] id in
+                            EpisodePasteboardProvider.drag(id: id, summary: rows.summary(for: id), library: library)
+                        })
+                        .scrollEdgeEffectHidden(for: .top)
+                }
+                #if DEBUG || PODLIST_UI_TOUR
+                .tourResponse(tourStep(view))
+                #endif
+            }
+        }
+        .onChange(of: view, initial: true) { _, view in
+            viewDescription = view.map { ViewDescription.text($0, library: library) }
+        }
+        .modifier(PinPlayingEpisode(rows: rows, playback: app.playback))
+    }
+
+    private func activate(_ selected: Set<String>) {
+        guard let editing = app.editing, !editing.busy else { return }
+        let ids = rows.menuSelection(selected).ids
+        guard !ids.isEmpty else { return }
+        EditOrigin.start(origin) { await editing.add(ids, placement: .now) }
+    }
+
+    private func perform(_ index: Int, _ action: NativeEpisodeTable.RowAction) {
+        guard let id = rows.id(at: index) else { return }
+        perform(id: id, action: action)
+    }
+
+    private func perform(id: String, action: NativeEpisodeTable.RowAction) {
+        guard let editing = app.editing else { return }
+        switch action {
+        case .add: presentation.present(.add([id], false), from: origin)
+        case .play: EditOrigin.start(origin) { await editing.add([id], placement: .now) }
+        }
+    }
+
+    private func menu(_ targets: Set<String>) -> EpisodeTableContextMenu.Presentation? {
+        guard let editing = app.editing, !targets.isEmpty else { return nil }
+        let selected = rows.menuSelection(targets)
+        let actions = EpisodeMenuActions(ids: selected.ids, library: library, editing: editing, presentation: presentation,
+                                         app: app, origin: origin, storedSelection: selected, lazyChapters: true)
+        return .init(items: actions.items, enabled: !editing.busy)
+    }
+
+    #if DEBUG || PODLIST_UI_TOUR
+    private func tourStep(_ view: PodListDomain.View?) -> TourResponseTiming.Step? {
+        guard view?.name == "New this week" else { return nil }
+        if window.search.isEmpty { return .sidebar }
+        return window.search == "rice" && rows.displayedCount == 1 ? .filter : nil
+    }
+    #endif
+}
+
+private struct PinPlayingEpisode: ViewModifier {
+    let rows: StoreEpisodeRows
+    let playback: PlaybackController?
+
+    func body(content: Content) -> some SwiftUI.View {
+        content.onChange(of: playback?.displayedEpisodeID, initial: true) { _, id in
+            rows.pinPlaying(id)
+        }
+    }
+}
+#endif

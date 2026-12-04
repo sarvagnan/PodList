@@ -21,8 +21,20 @@ public enum ViewQuery {
     }
     public static func compile(filter: ViewFilter, sort: ViewSort, limit: Int64?, now: Int64, useSearchIndex: Bool = true,
                                mode: Mode = .episodes) -> CompiledQuery {
-        var conditions = [eligible]
-        var params: [SQLValue] = []
+        compile(filter: filter, sort: sort, limit: limit, now: now, useSearchIndex: useSearchIndex, mode: mode, edits: nil)
+    }
+
+    static func compile(filter: ViewFilter, sort: ViewSort, limit: Int64?, now: Int64, useSearchIndex: Bool = true,
+                        mode: Mode, edits: String?) -> CompiledQuery {
+        let played = edits == nil ? "st.played_at IS NOT NULL" : "COALESCE(local.played, st.played_at IS NOT NULL)"
+        let starred = edits == nil ? "COALESCE(st.starred, 0)" : "COALESCE(local.starred, st.starred, 0)"
+        let entryCondition = edits == nil ? "" : """
+            AND (COALESCE(local.played, 0) = 0 OR NOT EXISTS (
+                SELECT 1 FROM playlist p WHERE p.id = x.playlist_id AND json_extract(p.doc, '$.clearOnPlayed') = 1))
+            """
+        let inEntry = "EXISTS (SELECT 1 FROM entry_index x WHERE x.episode_id = e.id \(entryCondition))"
+        var conditions = ["(s.unsubscribed_at IS NULL OR \(starred) = 1 OR \(inEntry))"]
+        var params: [SQLValue] = edits.map { [.text($0)] } ?? []
         switch filter.published {
         case let .lastDays(days): conditions.append("e.published >= ?"); params.append(.real(Double(now) - Double(days) * 86_400_000))
         case let .between(from, to):
@@ -41,20 +53,27 @@ public enum ViewQuery {
             params += search.params
         }
         switch filter.played {
-        case .unplayed: conditions.append("st.played_at IS NULL")
-        case .played: conditions.append("st.played_at IS NOT NULL")
-        case .inProgress: conditions.append("st.played_at IS NULL AND EXISTS (SELECT 1 FROM entry_index x WHERE x.episode_id = e.id AND x.position > 0)")
+        case .unplayed: conditions.append("NOT (\(played))")
+        case .played: conditions.append(played)
+        case .inProgress:
+            conditions.append("NOT (\(played)) AND EXISTS (SELECT 1 FROM entry_index x WHERE x.episode_id = e.id AND x.position > 0 \(entryCondition))")
         case nil: break
         }
-        if let starred = filter.starred {
-            conditions.append(starred ? "st.starred = 1" : "COALESCE(st.starred, 0) = 0")
+        if let required = filter.starred {
+            conditions.append(edits == nil && required ? "st.starred = 1" : "\(starred) = \(required ? 1 : 0)")
         }
         if filter.notInAnyPlaylist == true { conditions.append("NOT \(inEntry)") }
         if let duration = filter.minDuration { conditions.append("e.duration >= ?"); params.append(.real(duration)) }
         if let duration = filter.maxDuration { conditions.append("e.duration <= ?"); params.append(.real(duration)) }
         let order = ordering(sort)
         let source: String
-        if filter.starred == true {
+        if edits != nil {
+            source = """
+                episode e JOIN subscription s ON s.id = e.subscription_id
+                LEFT JOIN episode_state st ON st.episode_id = e.id
+                LEFT JOIN local ON local.id = e.id
+                """
+        } else if filter.starred == true {
             source = "episode_state st INDEXED BY episode_starred CROSS JOIN episode e ON e.id = st.episode_id JOIN subscription s ON s.id = e.subscription_id"
         } else if filter.played == .played {
             source = "episode_state st INDEXED BY episode_played CROSS JOIN episode e ON e.id = st.episode_id JOIN subscription s ON s.id = e.subscription_id"
@@ -97,6 +116,15 @@ public enum ViewQuery {
             sql += "\nORDER BY \(order) LIMIT ? OFFSET ?"
             let length = limit.flatMap { $0 >= 0 ? min(Int64(pageSize), max(0, $0 - Int64(offset))) : nil } ?? Int64(pageSize)
             params += [.integer(length), .integer(Int64(offset))]
+        }
+        if edits != nil {
+            sql = """
+                WITH local AS MATERIALIZED (
+                    SELECT key AS id, json_extract(value, '$.played') AS played,
+                           json_extract(value, '$.starred') AS starred FROM json_each(?)
+                )
+                \(sql)
+                """
         }
         return CompiledQuery(sql: sql, params: params)
     }
@@ -168,8 +196,9 @@ public enum ViewQuery {
     }
 
     /// This ordering happens again after the search, so LIMIT belongs only to the base View.
-    static func searchWithin(_ view: View, text: String, now: Int64, useSearchIndex: Bool = true) -> CompiledQuery {
-        let base = compile(view, now: now, useSearchIndex: useSearchIndex, mode: .ids)
+    static func searchWithin(_ view: View, text: String, now: Int64, useSearchIndex: Bool = true, edits: String? = nil) -> CompiledQuery {
+        let base = compile(filter: view.filter, sort: view.sort, limit: view.limit, now: now,
+                           useSearchIndex: useSearchIndex, mode: .ids, edits: edits)
         let search = searchPredicate(text, useSearchIndex: useSearchIndex)
         let materialized = view.limit.map { $0 >= 0 } == true ? "MATERIALIZED " : ""
         return CompiledQuery(sql: """

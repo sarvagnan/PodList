@@ -91,7 +91,18 @@ final class SQLite {
     func markDownloadScopeReset() { pendingLibraryChanges?.downloadScopeReset = true }
     func markDownloadStateResolved() { pendingLibraryChanges?.downloadStateResolved = true }
 
-    func trackDownloadImpact(table: String, old: Row?, new: Row?) {
+    func trackStateImpact(table: String, old: Row?, new: Row?) {
+        switch table {
+        case "entry_index":
+            let crossedZero = ((old?["position"]?.double ?? 0) > 0) != ((new?["position"]?.double ?? 0) > 0)
+            if old == nil || new == nil || crossedZero { pendingLibraryChanges?.episodeListFactsChanged = true }
+        case "episode_state":
+            if (old?["played_at"]?.int != nil) != (new?["played_at"]?.int != nil) ||
+                (old?["starred"]?.int == 1) != (new?["starred"]?.int == 1) {
+                pendingLibraryChanges?.episodeListFactsChanged = true
+            }
+        default: break
+        }
         switch table {
         case "entry_index" where old == nil || new == nil,
              "episode_state" where (old?["played_at"]?.int != nil) != (new?["played_at"]?.int != nil)

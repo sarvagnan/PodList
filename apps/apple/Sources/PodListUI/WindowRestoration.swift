@@ -49,7 +49,7 @@ struct WindowContext: Codable, Equatable {
         return value
     }
 
-    func reconciled(in library: LibraryModel, searchProjection: EpisodeListProjection? = nil) -> Self {
+    func reconciled(in library: LibraryModel, searchProjection: EpisodeListProjection? = nil, storeBacked: Bool = false) -> Self {
         // Server State and catalogue arrive independently. Empty partial reads are not deletions.
         guard library.snapshot.isReady else { return self }
         var result = self
@@ -72,6 +72,10 @@ struct WindowContext: Codable, Equatable {
         result.subscriptionSelection.formIntersection(Set(library.subscriptions.map(\.id)))
         if result.isPodcastPage {
             // The publisher page reconciles local IDs and publisher GUIDs after its feed read.
+            return result
+        }
+        if storeBacked, result.destination == destination {
+            result.timelineSelection = nil
             return result
         }
         if result.destination == .search {

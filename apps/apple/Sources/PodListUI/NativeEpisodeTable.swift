@@ -5,13 +5,32 @@ import SwiftUI
 
 /// Both sources publish reference-identity snapshots. Selection and scroll use
 /// the lookup index already built alongside each projection.
-protocol NativeEpisodeRows: AnyObject {
+@MainActor protocol NativeEpisodeRows: AnyObject {
+    var count: Int { get }
+    func id(at index: Int) -> String?
+    func index(of id: String) -> Int?
+    func indexes(for selection: Set<String>) -> IndexSet
+    func episode(at index: Int) -> any NativeEpisodeRow
+    func podcastName(at index: Int) -> String
+}
+
+protocol ProjectedEpisodeRows: NativeEpisodeRows {
     var ids: [String] { get }
     var keyboardRows: [TypeSelectionRow] { get }
     var physicalIDs: [String?] { get }
     var rowIndices: [String: Int] { get }
-    func episode(at index: Int) -> any NativeEpisodeRow
-    func podcastName(at index: Int) -> String
+}
+
+extension ProjectedEpisodeRows {
+    var count: Int { ids.count }
+    func id(at index: Int) -> String? { ids[index] }
+    func index(of id: String) -> Int? { rowIndices[id] }
+    func indexes(for selection: Set<String>) -> IndexSet {
+        if rowIndices.count != ids.count {
+            return IndexSet(ids.indices.filter { selection.contains(ids[$0]) })
+        }
+        return IndexSet(selection.compactMap(index(of:)))
+    }
 }
 
 protocol NativeEpisodeRow {
@@ -38,13 +57,13 @@ extension PodcastPageEpisode: NativeEpisodeRow {
     var isCursor: Bool { false }
 }
 
-extension EpisodeListProjection: NativeEpisodeRows {
+extension EpisodeListProjection: ProjectedEpisodeRows {
     var rowIndices: [String: Int] { index }
     func episode(at index: Int) -> any NativeEpisodeRow { rows[index] }
     func podcastName(at index: Int) -> String { rows[index].podcast }
 }
 
-extension PodcastPageRows: NativeEpisodeRows {
+extension PodcastPageRows: ProjectedEpisodeRows {
     var rowIndices: [String: Int] { indices }
     func episode(at index: Int) -> any NativeEpisodeRow { episodes[index] }
     func podcastName(at index: Int) -> String { podcastTitle }
@@ -84,13 +103,15 @@ struct NativeEpisodeTable: NSViewRepresentable {
     @Binding var anchor: RowAnchor?
     let activate: (Set<String>) -> Void
     let contextMenu: (Set<String>) -> EpisodeTableContextMenu.Presentation?
-    let copy: (Set<String>) -> [SelectionCopyContent]
-    let drag: (Int) -> EpisodeTransfer
+    var copy: (Set<String>) -> [SelectionCopyContent] = { _ in [] }
+    var drag: ((Int) -> EpisodeTransfer)?
     let rowAction: (Int, RowAction) -> Void
     var showsRowActions = true
     var disabledRowIDs: Set<String> = []
     var isDownloaded: ((String) -> Bool)?
     var interacted: (() -> Void)?
+    var copyStoredRows: (([String]) -> Void)?
+    var dragStoredRow: ((String) -> (any NSPasteboardWriting)?)?
     @Environment(\.libraryPlaybackBarInset) private var playbackInset
     @Environment(\.accessibilityShowButtonShapes) private var showButtonShapes
 
@@ -107,7 +128,7 @@ struct NativeEpisodeTable: NSViewRepresentable {
     }
 
     static func dismantleNSView(_ scroll: NativeEpisodeScrollView, coordinator: Coordinator) {
-        coordinator.scrolling.stopObserving()
+        coordinator.detach()
         scroll.table.coordinator = nil
     }
 
@@ -121,6 +142,9 @@ struct NativeEpisodeTable: NSViewRepresentable {
         private var userWidths: [NativeEpisodeColumn: CGFloat] = [:]
         private let dates = NSCache<NSNumber, NSString>()
         private var dateStyle: Date.FormatStyle?
+        private var storeObservation: UUID?
+        private var typeQueue: Task<Void, Never>?
+        private var typeGeneration: UInt64?
 
         func attach(to scroll: NativeEpisodeScrollView) {
             let table = scroll.table
@@ -130,7 +154,15 @@ struct NativeEpisodeTable: NSViewRepresentable {
             table.target = self
             table.doubleAction = #selector(activateClickedRow(_:))
             scrolling.directTable = table
-            scrolling.directIndex = { [weak self] id in self?.configuration?.rows.rowIndices[id] }
+            scrolling.directIndex = { [weak self] id in self?.configuration?.rows.index(of: id) }
+        }
+
+        func detach() {
+            scrolling.stopObserving()
+            typeQueue?.cancel()
+            if let storeObservation, let rows = configuration?.rows as? StoreEpisodeRows {
+                rows.stopObserving(storeObservation)
+            }
         }
 
         /// Row identity is the only input that can trigger a full reload.
@@ -153,17 +185,28 @@ struct NativeEpisodeTable: NSViewRepresentable {
             scrolling.reselect = scrolling.select
             scrolling.activate = next.activate
             if reload {
-                scrolling.ids = next.rows.physicalIDs
-                scrolling.titles = next.rows.keyboardRows
+                if let storeObservation, let rows = previous?.rows as? StoreEpisodeRows {
+                    rows.stopObserving(storeObservation)
+                }
+                scrolling.ids = (next.rows as? any ProjectedEpisodeRows)?.physicalIDs ?? []
+                scrolling.titles = (next.rows as? any ProjectedEpisodeRows)?.keyboardRows ?? []
                 scrolling.typing = RowTypeSelection()
+                observeStoredRows(next.rows as? StoreEpisodeRows, in: table)
                 table.reloadData()
             }
             updateColumns(in: table, layout: next.layout, podcast: next.podcast)
             if reload || next.selection != appliedSelection {
                 appliedSelection = next.selection
-                let indices = indexes(for: appliedSelection, in: next.rows)
+                let indices = (next.rows as? StoreEpisodeRows)?.selectedIndexes ?? next.rows.indexes(for: appliedSelection)
                 if indices != table.selectedRowIndexes {
                     table.selectRowIndexes(indices, byExtendingSelection: false)
+                }
+            }
+            if let rows = next.rows as? StoreEpisodeRows {
+                // Selection and SQL results publish outside representable updates.
+                Task { [weak self, weak rows] in
+                    guard let self, let rows, let latest = configuration, latest.rows === rows else { return }
+                    rows.syncSelection(latest.selection)
                 }
             }
             if !reload, previous?.showsRowActions != next.showsRowActions || previous?.disabledRowIDs != next.disabledRowIDs
@@ -179,11 +222,82 @@ struct NativeEpisodeTable: NSViewRepresentable {
             return reload
         }
 
-        private func indexes(for selection: Set<String>, in rows: any NativeEpisodeRows) -> IndexSet {
-            if rows.rowIndices.count != rows.ids.count {
-                return IndexSet(rows.ids.indices.filter { selection.contains(rows.ids[$0]) })
+        private func observeStoredRows(_ rows: StoreEpisodeRows?, in table: NativeEpisodeNSTableView) {
+            scrolling.directCount = rows.map { rows in { [weak rows] in rows?.count ?? 0 } }
+            scrolling.directID = rows.map { rows in { [weak rows] index in rows?.id(at: index) } }
+            scrolling.visibleRowsChanged = rows.map { rows in { [weak rows] range in rows?.loadRows(range) } }
+            scrolling.typeSelect = rows.map { rows in
+                { [weak self, weak rows, weak table] text, time in
+                    guard let self, let rows, let table else { return }
+                    self.typeSelect(text, at: time, rows: rows, table: table)
+                }
             }
-            return IndexSet(selection.compactMap { rows.rowIndices[$0] })
+            storeObservation = rows?.observe { [weak self, weak rows, weak table] update in
+                guard let self, let rows, let table, configuration?.rows === rows else { return }
+                apply(update, in: table)
+            }
+        }
+
+        private func apply(_ update: StoreEpisodeRows.Update, in table: NativeEpisodeNSTableView) {
+            guard let configuration else { return }
+            applyingSelection = true
+            scrolling.updatingRows = true
+            defer {
+                applyingSelection = false
+                scrolling.updatingRows = false
+                scrolling.scheduleUpdate()
+            }
+            switch update {
+            case .order(let change):
+                scrolling.anchor = configuration.anchor
+                if let change {
+                    if !change.removed.isEmpty || !change.inserted.isEmpty {
+                        table.beginUpdates()
+                        if !change.removed.isEmpty { table.removeRows(at: change.removed, withAnimation: []) }
+                        if !change.inserted.isEmpty { table.insertRows(at: change.inserted, withAnimation: []) }
+                        table.endUpdates()
+                        scrolling.restoreAfterReload()
+                    }
+                } else {
+                    table.reloadData()
+                    scrolling.restoreAfterReload()
+                }
+            case .cells(let rows):
+                if !rows.isEmpty {
+                    table.reloadData(forRowIndexes: rows, columnIndexes: IndexSet(table.tableColumns.indices))
+                }
+                return
+            case .selection:
+                break
+            }
+            appliedSelection = configuration.selection
+            let selected = (configuration.rows as? StoreEpisodeRows)?.selectedIndexes
+                ?? configuration.rows.indexes(for: appliedSelection)
+            if table.selectedRowIndexes != selected { table.selectRowIndexes(selected, byExtendingSelection: false) }
+        }
+
+        private func typeSelect(_ text: String, at time: TimeInterval, rows: StoreEpisodeRows, table: NativeEpisodeNSTableView) {
+            if typeGeneration != rows.generation {
+                typeQueue?.cancel()
+                scrolling.typing = RowTypeSelection()
+                typeGeneration = rows.generation
+            }
+            let previous = typeQueue
+            let generation = rows.generation
+            typeQueue = Task { [weak self, weak rows, weak table] in
+                await previous?.value
+                guard let self, let rows, let table, !Task.isCancelled, rows.generation == generation,
+                      configuration?.rows === rows else { return }
+                let input = scrolling.typing.input(text, at: time)
+                let selected = table.selectedRowIndexes
+                let match = await rows.revealTitle(input.prefix, fallback: text, cycling: input.cycling,
+                                                   selectedIndex: selected.count == 1 ? selected.first : nil)
+                guard !Task.isCancelled, configuration?.rows === rows, rows.generation == generation else { return }
+                if match == nil || match?.usedFallback == true { scrolling.typing.useFallback(text) }
+                guard let match else { return }
+                table.selectRowIndexes(IndexSet(integer: match.position), byExtendingSelection: false)
+                table.scrollRowToVisible(match.position)
+            }
         }
 
         private func updateColumns(in table: NativeEpisodeNSTableView, layout: EpisodeTableLayout, podcast: Bool) {
@@ -236,7 +350,7 @@ struct NativeEpisodeTable: NSViewRepresentable {
             applyingColumns = false
         }
 
-        func numberOfRows(in tableView: NSTableView) -> Int { configuration?.rows.ids.count ?? 0 }
+        func numberOfRows(in tableView: NSTableView) -> Int { configuration?.rows.count ?? 0 }
 
         func tableView(_ tableView: NSTableView, rowViewForRow row: Int) -> NSTableRowView? {
             let reuseID = NSUserInterfaceItemIdentifier("EpisodeRow")
@@ -248,7 +362,7 @@ struct NativeEpisodeTable: NSViewRepresentable {
         func tableView(_ tableView: NSTableView, viewFor tableColumn: NSTableColumn?, row: Int) -> NSView? {
             guard let configuration, let tableColumn,
                   let kind = NativeEpisodeColumn(rawValue: tableColumn.identifier.rawValue),
-                  configuration.rows.ids.indices.contains(row) else { return nil }
+                  (0..<configuration.rows.count).contains(row) else { return nil }
             let episode = configuration.rows.episode(at: row)
             let cell = tableView.makeView(withIdentifier: kind.identifier, owner: self) as? NativeEpisodeCell
                 ?? (kind == .episode ? NativeEpisodeTitleCell()
@@ -262,7 +376,7 @@ struct NativeEpisodeTable: NSViewRepresentable {
                 title.perform = { [weak self, weak cell, weak tableView] action in
                     guard let self, let cell, let tableView, let latest = self.configuration else { return }
                     let row = tableView.row(for: cell)
-                    guard latest.rows.ids.indices.contains(row) else { return }
+                    guard (0..<latest.rows.count).contains(row) else { return }
                     latest.rowAction(row, action)
                 }
             } else {
@@ -277,9 +391,10 @@ struct NativeEpisodeTable: NSViewRepresentable {
         }
 
         private func updateActions(in cell: NativeEpisodeTitleCell, row: Int, using configuration: NativeEpisodeTable) {
-            guard configuration.rows.ids.indices.contains(row) else { return }
+            guard (0..<configuration.rows.count).contains(row) else { return }
             cell.setActions(visible: configuration.showsRowActions,
-                            enabled: !configuration.disabledRowIDs.contains(configuration.rows.episode(at: row).actionID),
+                            enabled: configuration.rows.id(at: row) != nil &&
+                                !configuration.disabledRowIDs.contains(configuration.rows.episode(at: row).actionID),
                             showBorders: configuration.showButtonShapes)
         }
 
@@ -303,18 +418,25 @@ struct NativeEpisodeTable: NSViewRepresentable {
             guard !applyingSelection, let table = notification.object as? NSTableView, let configuration else { return }
             let interval = PerformanceSignposts.begin("NativeEpisodeSelectionChange")
             defer { PerformanceSignposts.end("NativeEpisodeSelectionChange", interval) }
+            if let rows = configuration.rows as? StoreEpisodeRows {
+                rows.select(table.selectedRowIndexes)
+                return
+            }
             let selection = selectedIDs(in: table)
             appliedSelection = selection
             configuration.selection = selection
         }
 
         private func selectedIDs(in table: NSTableView) -> Set<String> {
-            guard let rows = configuration?.rows.ids else { return [] }
-            return Set(table.selectedRowIndexes.lazy.filter { rows.indices.contains($0) }.map { rows[$0] })
+            guard let rows = configuration?.rows else { return [] }
+            if let rows = rows as? StoreEpisodeRows, table.selectedRowIndexes == rows.indexes(for: configuration?.selection ?? []) {
+                return configuration?.selection ?? []
+            }
+            return Set(table.selectedRowIndexes.lazy.filter { (0..<rows.count).contains($0) }.compactMap(rows.id(at:)))
         }
 
         @objc private func activateClickedRow(_ table: NSTableView) {
-            guard let configuration, configuration.rows.ids.indices.contains(table.clickedRow) else { return }
+            guard let configuration, (0..<configuration.rows.count).contains(table.clickedRow) else { return }
             configuration.activate(selectedIDs(in: table))
         }
 
@@ -323,13 +445,17 @@ struct NativeEpisodeTable: NSViewRepresentable {
             let interval = PerformanceSignposts.begin("NativeEpisodeMenuBuild")
             defer { PerformanceSignposts.end("NativeEpisodeMenuBuild", interval) }
             let index = table.row(at: table.convert(event.locationInWindow, from: nil))
-            guard configuration.rows.ids.indices.contains(index) else { return nil }
-            let ids = table.selectedRowIndexes.contains(index) ? selectedIDs(in: table) : [configuration.rows.ids[index]]
+            guard (0..<configuration.rows.count).contains(index), let id = configuration.rows.id(at: index) else { return nil }
+            let ids = table.selectedRowIndexes.contains(index) ? selectedIDs(in: table) : [id]
             return configuration.contextMenu(ids)?.nativeMenu(anchor: table.rowView(atRow: index, makeIfNecessary: false) ?? table)
         }
 
         func canCopy(in table: NSTableView) -> Bool { !table.selectedRowIndexes.isEmpty }
         func copy(in table: NSTableView) {
+            if let rows = configuration?.rows as? StoreEpisodeRows, let copy = configuration?.copyStoredRows {
+                copy(rows.selectedIDs(in: table.selectedRowIndexes))
+                return
+            }
             guard let items = configuration?.copy(selectedIDs(in: table)), !items.isEmpty else { return }
             let pasteboard = NSPasteboard.general
             pasteboard.clearContents()
@@ -337,10 +463,18 @@ struct NativeEpisodeTable: NSViewRepresentable {
         }
 
         func interacted() { configuration?.interacted?() }
+        func selectAllStoredRows() -> Bool {
+            guard let rows = configuration?.rows as? StoreEpisodeRows else { return false }
+            rows.selectAll()
+            return true
+        }
 
         func tableView(_ tableView: NSTableView, pasteboardWriterForRow row: Int) -> (any NSPasteboardWriting)? {
-            guard let configuration, configuration.rows.ids.indices.contains(row) else { return nil }
-            return configuration.drag(row).pasteboardItem()
+            guard let configuration, (0..<configuration.rows.count).contains(row) else { return nil }
+            if let drag = configuration.dragStoredRow {
+                return configuration.rows.id(at: row).flatMap(drag)
+            }
+            return configuration.drag?(row).pasteboardItem()
         }
 
         func tableView(_ tableView: NSTableView, draggingSession session: NSDraggingSession,
@@ -415,6 +549,10 @@ final class NativeEpisodeNSTableView: NSTableView {
     }
 
     @objc func copy(_ sender: Any?) { coordinator?.copy(in: self) }
+
+    override func selectAll(_ sender: Any?) {
+        if coordinator?.selectAllStoredRows() != true { super.selectAll(sender) }
+    }
 
     override func validateUserInterfaceItem(_ item: any NSValidatedUserInterfaceItem) -> Bool {
         if item.action == #selector(copy(_:)) { return coordinator?.canCopy(in: self) == true }

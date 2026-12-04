@@ -134,6 +134,13 @@ struct EpisodeSelectionSummary {
         unknownLengths = self.ids.count - known
         allAvailable = available == self.ids.count
     }
+    init(ids: [String], facts: PodListData.EpisodeSelectionSummary?) {
+        self.ids = ids
+        knownLength = facts?.duration ?? 0
+        unknownLengths = ids.count - (facts?.knownLengths ?? 0)
+        allAvailable = facts?.available == ids.count
+    }
+
     var title: String { "\(CountText.format(ids.count, .episode)) selected" }
     var lengthText: String {
         if unknownLengths == ids.count { return "Unavailable" }
@@ -447,6 +454,7 @@ public final class LibraryModel: Sendable {
 
     var snapshotIdentity: LibraryProjectionIdentity { cache.identity }
     public var now: Int64 { cache.now }
+    var nextViewExpiry: Double? { cache.nextViewExpiry }
     public var subscriptions: [Subscription] { cache.subscriptions }
     public var trash: [TrashedPlaylist] { cache.trash }
     /// Aggregate reads observe changes to the Library's structure. Position,
@@ -660,7 +668,7 @@ public final class LibraryModel: Sendable {
             let sections = [SidebarSection(name: "Views", items: [
                 SidebarItem(destination: .views, name: "All Views", count: state.views.count)
             ] + state.views.map {
-                SidebarItem(destination: .view($0.id), name: $0.name, count: viewEpisodes($0).count)
+                SidebarItem(destination: .view($0.id), name: $0.name, count: viewCount($0))
             }), SidebarSection(name: "Playlists", items: state.playlists.map {
                 SidebarItem(destination: .playlist($0.id), name: $0.name, count: $0.entries.count, active: $0.id == state.activePlaylistId, clearOnPlayed: $0.clearOnPlayed)
             } + [SidebarItem(destination: .trash, name: "Trash", count: trash.count)]),
@@ -698,6 +706,13 @@ public final class LibraryModel: Sendable {
             return episodes
         }
     }
+    private func viewCount(_ view: PodListDomain.View) -> Int {
+        if let count = cache.views.withLock({ $0[view.id]?.count }) { return count }
+        let snapshot = snapshot
+        return ViewRules.count(view, subscriptions: snapshot.subscriptions, episodes: snapshot.episodes,
+                               state: snapshot.state, now: now)
+    }
+
     func viewDraftCount(_ draft: PodListDomain.View) -> Int {
         if draft.filter.played == .inProgress { _ = progressVersion.value }
         return cache.draftCount.withLock { cached in
@@ -827,8 +842,13 @@ public final class LibraryModel: Sendable {
         row(id, entry: entry, cursor: cursor, ordinal: ordinal, livePlaylistID: nil)
     }
 
-    private func row(_ id: String, entry: Entry?, cursor: String?, ordinal: Int?, livePlaylistID: String?) -> EpisodeRow {
-        let episode = episodesByID[id]
+    func row(_ id: String, detail: EpisodeDetail?) -> EpisodeRow {
+        row(id, entry: nil, cursor: nil, ordinal: nil, livePlaylistID: nil, detail: detail)
+    }
+
+    private func row(_ id: String, entry: Entry?, cursor: String?, ordinal: Int?, livePlaylistID: String?,
+                     detail: EpisodeDetail? = nil) -> EpisodeRow {
+        let episode = detail?.episode ?? episodesByID[id]
         let subscription = episode.flatMap { subscription($0.subscriptionId) }
         let source = entry == nil || livePlaylistID != nil ? positions.withLock { $0[id] } : nil
         let position = entry?.position

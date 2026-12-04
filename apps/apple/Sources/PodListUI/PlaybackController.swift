@@ -26,6 +26,7 @@ public final class PlaybackController {
     public private(set) var display: PlaybackDisplay? {
         didSet {
             hasDisplay = display != nil
+            if displayedEpisodeID != display?.episodeID { displayedEpisodeID = display?.episodeID }
             metadata = display?.metadata
             if oldValue?.chapters != display?.chapters {
                 chapterRows = ChapterRow.rows(display?.chapters ?? [])
@@ -35,6 +36,7 @@ public final class PlaybackController {
     // Stored projections keep presence and metadata readers independent of position ticks.
     public private(set) var sleepMinutes: Double?
     public private(set) var hasDisplay = false
+    private(set) var displayedEpisodeID: String?
     public private(set) var metadata: PlaybackDisplay.Metadata?
     private(set) var chapterRows: [ChapterRow] = []
     public private(set) var error: String? { didSet { announcements.error(error) } }

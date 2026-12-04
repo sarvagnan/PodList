@@ -244,7 +244,7 @@ public actor LocalDatabase {
             var remaining = try Dictionary(uniqueKeysWithValues: (before[table] ?? []).map { (try key($0), $0) })
             for row in after[table] ?? [] {
                 guard let previous = remaining.removeValue(forKey: try key(row)) else {
-                    storage.trackDownloadImpact(table: table, old: nil, new: row)
+                    storage.trackStateImpact(table: table, old: nil, new: row)
                     try storage.insert(table, row)
                     continue
                 }
@@ -255,12 +255,12 @@ public actor LocalDatabase {
                     return old != new
                 }.sorted()
                 guard !changed.isEmpty else { continue }
-                storage.trackDownloadImpact(table: table, old: previous, new: row)
+                storage.trackStateImpact(table: table, old: previous, new: row)
                 let assignments = changed.map { "\($0) = ?" }.joined(separator: ", ")
                 try storage.execute("UPDATE \(table) SET \(assignments) WHERE \(predicate)", changed.map { row[$0]! } + columns.map { row[$0]! })
             }
             for row in remaining.values {
-                storage.trackDownloadImpact(table: table, old: row, new: nil)
+                storage.trackStateImpact(table: table, old: row, new: nil)
                 try storage.execute("DELETE FROM \(table) WHERE \(predicate)", columns.map { row[$0]! })
             }
         }
@@ -488,7 +488,13 @@ public actor LocalDatabase {
     /// The builder sees current State, including edits arriving while UI work was queued.
     public func reversibleEdit(at: Int64, validateNames: Bool = true,
                                build: @Sendable (State) throws -> [Change]) throws -> [Change] {
-        try applyReversibleEdit(at: at, validateNames: validateNames, reversing: false, build: build).inverse
+        try reversibleEditWithRevision(at: at, validateNames: validateNames, build: build).inverse
+    }
+
+    package func reversibleEditWithRevision(at: Int64, validateNames: Bool = true,
+                                            build: @Sendable (State) throws -> [Change]) throws -> (inverse: [Change], revision: Int64) {
+        let inverse = try applyReversibleEdit(at: at, validateNames: validateNames, reversing: false, build: build).inverse
+        return (inverse, libraryRevision())
     }
 
     public struct ReversedEdit: Sendable {
