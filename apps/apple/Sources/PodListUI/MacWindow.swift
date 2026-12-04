@@ -223,7 +223,7 @@ public struct PodListWindow: SwiftUI.View {
         .onChange(of: app.library?.snapshotIdentity) { _, _ in
             if let library = app.library { reconcileSelection(library) }
         }
-        .onChange(of: list.idSet) { _, _ in
+        .onChange(of: list.idSet, initial: true) { _, _ in
             // An In Progress View can gain or lose a row without a structural edit.
             reconcileSelection(library)
         }
@@ -875,7 +875,7 @@ public struct PodListWindow: SwiftUI.View {
         let interval = PerformanceSignposts.begin("WindowReconcileSelection")
         defer { PerformanceSignposts.end("WindowReconcileSelection", interval) }
         guard deletedPlaylistBehindSettings(in: library) == nil else { return }
-        let context = currentContext.reconciled(in: library)
+        let context = currentContext.reconciled(in: library, searchProjection: window.displayedSearch(in: library))
         guard context != currentContext else { return }
         window.restore(context)
     }

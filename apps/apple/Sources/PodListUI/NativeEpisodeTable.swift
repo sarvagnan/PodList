@@ -1,5 +1,6 @@
 #if os(macOS)
 import AppKit
+import PodListData
 import SwiftUI
 
 /// Both sources publish reference-identity snapshots. Selection and scroll use
@@ -300,6 +301,8 @@ struct NativeEpisodeTable: NSViewRepresentable {
 
         func tableViewSelectionDidChange(_ notification: Notification) {
             guard !applyingSelection, let table = notification.object as? NSTableView, let configuration else { return }
+            let interval = PerformanceSignposts.begin("NativeEpisodeSelectionChange")
+            defer { PerformanceSignposts.end("NativeEpisodeSelectionChange", interval) }
             let selection = selectedIDs(in: table)
             appliedSelection = selection
             configuration.selection = selection
@@ -317,6 +320,8 @@ struct NativeEpisodeTable: NSViewRepresentable {
 
         func menu(in table: NSTableView, at event: NSEvent) -> NSMenu? {
             guard let configuration else { return nil }
+            let interval = PerformanceSignposts.begin("NativeEpisodeMenuBuild")
+            defer { PerformanceSignposts.end("NativeEpisodeMenuBuild", interval) }
             let index = table.row(at: table.convert(event.locationInWindow, from: nil))
             guard configuration.rows.ids.indices.contains(index) else { return nil }
             let ids = table.selectedRowIndexes.contains(index) ? selectedIDs(in: table) : [configuration.rows.ids[index]]

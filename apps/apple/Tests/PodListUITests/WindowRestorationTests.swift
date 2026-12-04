@@ -424,3 +424,26 @@ private func restorationLibrary(ready: Bool = true) -> LibraryModel {
     recorder.flush()
     #expect(recorded == [290])
 }
+
+
+@MainActor @Test func searchRestorationReusesTheDisplayedMembershipAndAnchorIndex() throws {
+    let library = restorationLibrary()
+    let window = WindowModel()
+    let context = WindowContext(destination: .search, search: "Beta", selection: ["a", "b"],
+                                scrollAnchor: .init(id: "a", index: 3))
+    window.restore(context.reconciled(in: library))
+    #expect(window.selection == ["a", "b"] && window.scrollAnchor == context.scrollAnchor)
+    #expect(window.displayedSearch(in: library) == nil)
+
+    let rows = window.episodeList(in: library)
+    let displayed = try #require(window.displayedSearch(in: library))
+    #expect(rows === displayed)
+    let restored = context.reconciled(in: library, searchProjection: displayed)
+    #expect(restored.selection == ["b"])
+    #expect(restored.scrollAnchor == RowAnchor(id: "b", index: 0))
+
+    let linked = WindowModel()
+    #expect(linked.open(.episode("a"), in: library))
+    #expect(linked.displayedSearch(in: library) == nil)
+    #expect(linked.scrollAnchor?.id == "a")
+}

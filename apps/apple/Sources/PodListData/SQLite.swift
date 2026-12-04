@@ -1,4 +1,5 @@
 import Foundation
+import PodListDomain
 import SQLite3
 
 public enum SQLValue: Equatable, Sendable {
@@ -17,13 +18,17 @@ public struct DatabaseFailure: Error, Sendable, CustomStringConvertible {
     public init(description: String) { self.description = description }
 }
 
-/// Owned exclusively by LocalDatabase's actor. Never escapes its isolation boundary.
+/// Connection use is confined to an actor or one maintenance task.
 final class SQLite {
     private var connection: OpaquePointer?
     private var depth = 0
+    private(set) var checkpoints: WALCheckpoint?
+    var statementTimings: [String: Duration]?
+    private var statements: [String: OpaquePointer] = [:]
 
-    init(path: String) throws {
-        let status = sqlite3_open_v2(path, &connection, SQLITE_OPEN_READWRITE | SQLITE_OPEN_CREATE | SQLITE_OPEN_FULLMUTEX, nil)
+    init(path: String, readOnly: Bool = false, create: Bool = true) throws {
+        let mode = readOnly ? SQLITE_OPEN_READONLY : SQLITE_OPEN_READWRITE | (create ? SQLITE_OPEN_CREATE : 0)
+        let status = sqlite3_open_v2(path, &connection, mode | SQLITE_OPEN_FULLMUTEX, nil)
         guard status == SQLITE_OK else {
             let error = failure()
             sqlite3_close(connection)
@@ -31,15 +36,106 @@ final class SQLite {
             throw error
         }
         sqlite3_busy_timeout(connection, 2_000)
+        do { try registerSearchFunctions() }
+        catch {
+            sqlite3_close(connection)
+            connection = nil
+            throw error
+        }
     }
-    deinit { sqlite3_close(connection) }
+
+    private typealias ScalarFunction = @convention(c) (OpaquePointer?, Int32, UnsafeMutablePointer<OpaquePointer?>?) -> Void
+    private static let transient = unsafeBitCast(-1, to: sqlite3_destructor_type.self)
+
+    private func registerSearchFunctions() throws {
+        try register("podlist_fold") { context, _, values in
+            guard let input = SQLite.textArgument(values) else { sqlite3_result_null(context); return }
+            SQLite.resultText(Mentions.fold(input), context: context)
+        }
+        try register("podlist_store_folded_notes") { context, _, values in
+            guard let input = SQLite.textArgument(values) else { sqlite3_result_null(context); return }
+            let folded = Mentions.fold(input)
+            // Keep short notes plain. Pack the folded copy when both values
+            // together would likely spill out of a 4 KiB SQLite page.
+            if input.utf8.count + folded.utf8.count >= 3_800 {
+                let bytes = Data(folded.utf8) as NSData
+                if let packed = try? bytes.compressed(using: .lzfse), packed.length < bytes.length {
+                    sqlite3_result_blob(context, packed.bytes, Int32(packed.length), SQLite.transient)
+                    return
+                }
+            }
+            SQLite.resultText(folded, context: context)
+        }
+        try register("podlist_unpack_folded_notes") { context, _, values in
+            guard let value = values?[0], let bytes = sqlite3_value_blob(value) else {
+                sqlite3_result_null(context)
+                return
+            }
+            let packed = NSData(bytes: bytes, length: Int(sqlite3_value_bytes(value)))
+            guard let plain = try? packed.decompressed(using: .lzfse) else {
+                sqlite3_result_error(context, "Invalid packed Episode notes", -1)
+                return
+            }
+            SQLite.resultText(String(decoding: plain as Data, as: UTF8.self), context: context)
+        }
+    }
+
+    private func register(_ name: String, _ function: ScalarFunction) throws {
+        guard sqlite3_create_function_v2(connection, name, 1, SQLITE_UTF8 | SQLITE_DETERMINISTIC,
+                                         nil, function, nil, nil, nil) == SQLITE_OK else { throw failure() }
+    }
+
+    private static func textArgument(_ values: UnsafeMutablePointer<OpaquePointer?>?) -> String? {
+        guard let value = values?[0], let bytes = sqlite3_value_text(value) else { return nil }
+        return String(decoding: UnsafeBufferPointer(start: bytes, count: Int(sqlite3_value_bytes(value))), as: UTF8.self)
+    }
+
+    private static func resultText(_ text: String, context: OpaquePointer?) {
+        text.withCString { sqlite3_result_text(context, $0, Int32(text.utf8.count), transient) }
+    }
+
+    func usePassiveCheckpoints(path: String) {
+        let checkpointer = WALCheckpoint(path: path)
+        self.checkpoints = checkpointer
+        // Registering the hook replaces the default checkpoint on this connection.
+        sqlite3_wal_hook(connection, { context, _, _, frames in
+            if frames >= 1_000, let context {
+                Unmanaged<WALCheckpoint>.fromOpaque(context).takeUnretainedValue().schedule()
+            }
+            return SQLITE_OK
+        }, Unmanaged.passUnretained(checkpointer).toOpaque())
+    }
+
+    deinit {
+        for statement in statements.values { sqlite3_finalize(statement) }
+        sqlite3_close(connection)
+    }
     private func failure() -> DatabaseFailure {
         DatabaseFailure(description: connection.map { String(cString: sqlite3_errmsg($0)) } ?? "SQLite is closed")
     }
-    func query(_ sql: String, _ params: [SQLValue] = []) throws -> [Row] {
-        var statement: OpaquePointer?
-        guard sqlite3_prepare_v2(connection, sql, -1, &statement, nil) == SQLITE_OK, let statement else { throw failure() }
-        defer { sqlite3_finalize(statement) }
+    private func withStatement<T>(_ sql: String, _ params: [SQLValue], _ body: (OpaquePointer) throws -> T) throws -> T {
+        let started = statementTimings == nil ? nil : ContinuousClock.now
+        defer {
+            if let started { statementTimings?[sql, default: .zero] += started.duration(to: .now) }
+        }
+        let statement: OpaquePointer
+        if let prepared = statements[sql] {
+            statement = prepared
+        } else {
+            var prepared: OpaquePointer?
+            guard sqlite3_prepare_v2(connection, sql, -1, &prepared, nil) == SQLITE_OK, let prepared else { throw failure() }
+            // Bound the cache, including statements with dynamically sized IN clauses.
+            if statements.count >= 128, let key = statements.keys.first,
+               let evicted = statements.removeValue(forKey: key) {
+                sqlite3_finalize(evicted)
+            }
+            statements[sql] = prepared
+            statement = prepared
+        }
+        defer {
+            sqlite3_reset(statement)
+            sqlite3_clear_bindings(statement)
+        }
         guard sqlite3_bind_parameter_count(statement) == params.count else { throw DatabaseFailure(description: "SQLite parameter count mismatch") }
         for (index, value) in params.enumerated() {
             let i = Int32(index + 1)
@@ -54,11 +150,34 @@ final class SQLite {
             }
             guard status == SQLITE_OK else { throw failure() }
         }
-        var rows: [Row] = []
-        while true {
-            let status = sqlite3_step(statement)
-            if status == SQLITE_DONE { return rows }
-            guard status == SQLITE_ROW else { throw failure() }
+        return try body(statement)
+    }
+
+    func read<T>(_ sql: String, _ params: [SQLValue] = [], map: (SQLiteColumns) throws -> T) throws -> [T] {
+        try withStatement(sql, params) { statement in
+            var rows: [T] = []
+            while true {
+                let status = sqlite3_step(statement)
+                if status == SQLITE_DONE { return rows }
+                if status == SQLITE_INTERRUPT { throw CancellationError() }
+                guard status == SQLITE_ROW else { throw failure() }
+                rows.append(try map(SQLiteColumns(statement: statement)))
+            }
+        }
+    }
+
+    func cancellable<T>(_ body: () throws -> T) throws -> T {
+        try Task.checkCancellation()
+        sqlite3_progress_handler(connection, 1024, { _ in Task.isCancelled ? 1 : 0 }, nil)
+        defer { sqlite3_progress_handler(connection, 0, nil, nil) }
+        let result = try body()
+        try Task.checkCancellation()
+        return result
+    }
+
+    func query(_ sql: String, _ params: [SQLValue] = []) throws -> [Row] {
+        try read(sql, params) { columns in
+            let statement = columns.statement
             var row: Row = [:]
             for i in 0..<sqlite3_column_count(statement) {
                 let name = String(cString: sqlite3_column_name(statement, i))
@@ -66,21 +185,39 @@ final class SQLite {
                 case SQLITE_INTEGER: row[name] = .integer(sqlite3_column_int64(statement, i))
                 case SQLITE_FLOAT: row[name] = .real(sqlite3_column_double(statement, i))
                 case SQLITE_TEXT:
-                    let count = Int(sqlite3_column_bytes(statement, i))
-                    row[name] = .text(String(decoding: UnsafeBufferPointer(start: sqlite3_column_text(statement, i), count: count), as: UTF8.self))
+                    row[name] = .text(columns.text(i)!)
                 case SQLITE_BLOB:
                     row[name] = .blob(Data(bytes: sqlite3_column_blob(statement, i), count: Int(sqlite3_column_bytes(statement, i))))
                 default: row[name] = .null
                 }
             }
-            rows.append(row)
+            return row
         }
     }
-    func execute(_ sql: String, _ params: [SQLValue] = []) throws { _ = try query(sql, params) }
-    func transaction<T>(_ body: () throws -> T) throws -> T {
+    func execute(_ sql: String, _ params: [SQLValue] = []) throws {
+        try withStatement(sql, params) { statement in
+            while true {
+                let status = sqlite3_step(statement)
+                if status == SQLITE_DONE { return }
+                if status == SQLITE_INTERRUPT { throw CancellationError() }
+                guard status == SQLITE_ROW else { throw failure() }
+            }
+        }
+    }
+    struct ChangeStamp: Equatable, Sendable {
+        let otherWriters: Int64
+        let localChanges: Int64
+    }
+
+    func changeStamp() throws -> ChangeStamp {
+        let otherWriters = try read("PRAGMA data_version") { $0.int(0)! }.first!
+        return ChangeStamp(otherWriters: otherWriters, localChanges: sqlite3_total_changes64(connection))
+    }
+
+    func transaction<T>(readOnly: Bool = false, _ body: () throws -> T) throws -> T {
         let outer = depth == 0
         let savepoint = "apple_nested_\(depth)"
-        try execute(outer ? "BEGIN IMMEDIATE" : "SAVEPOINT \(savepoint)")
+        try execute(outer ? (readOnly ? "BEGIN" : "BEGIN IMMEDIATE") : "SAVEPOINT \(savepoint)")
         depth += 1
         defer { depth -= 1 }
         do {
@@ -105,4 +242,34 @@ extension SQLValue {
     static func optional(_ value: String?) -> SQLValue { value.map(Self.text) ?? .null }
     static func optional(_ value: Int64?) -> SQLValue { value.map(Self.integer) ?? .null }
     static func optional(_ value: Double?) -> SQLValue { value.map(Self.real) ?? .null }
+}
+
+struct SQLiteColumns {
+    fileprivate let statement: OpaquePointer
+
+    func text(_ index: Int32) -> String? {
+        guard let bytes = sqlite3_column_text(statement, index) else { return nil }
+        return String(decoding: UnsafeBufferPointer(start: bytes, count: Int(sqlite3_column_bytes(statement, index))), as: UTF8.self)
+    }
+
+    func int(_ index: Int32) -> Int64? {
+        sqlite3_column_type(statement, index) == SQLITE_NULL ? nil : sqlite3_column_int64(statement, index)
+    }
+
+    func double(_ index: Int32) -> Double? {
+        sqlite3_column_type(statement, index) == SQLITE_NULL ? nil : sqlite3_column_double(statement, index)
+    }
+}
+
+actor CatalogueReader {
+    let storage: SQLite
+
+    init(path: String) throws {
+        storage = try SQLite(path: path, readOnly: true)
+        try storage.execute("PRAGMA cache_size = -16384")
+    }
+
+    func query(_ compiled: CompiledQuery) throws -> [Row] {
+        try storage.cancellable { try storage.query(compiled.sql, compiled.params) }
+    }
 }

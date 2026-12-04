@@ -4,6 +4,17 @@ import PodListDomain
 import struct PodListDomain.Operation
 @testable import PodListData
 
+private extension LocalDatabase {
+    func bringOverSnapshot(downloads: [BringOverDownload] = []) throws -> BringOverSnapshot {
+        // Build legacy transfer fixtures for compatibility tests.
+        let library = try readLibrary()
+        return BringOverSnapshot(device: try installation(), subscriptions: library.subscriptions, episodes: library.episodes,
+            state: library.state, operations: try query("SELECT operation FROM local_operation ORDER BY seq").map {
+                try ProtocolJSON.decode(Operation.self, from: $0["operation"]!.string!)
+            }, downloads: downloads)
+    }
+}
+
 private func transferSubscription(_ id: String, removed: Bool = false) -> Subscription {
     Subscription(id: id, feedUrl: "https://publisher.example/\(id)", title: "Podcast \(id)", author: nil, description: nil,
         artwork: nil, subscribedAt: 1, unsubscribedAt: removed ? 2 : nil, playedThreshold: nil, playbackSettings: .init())
@@ -286,4 +297,29 @@ private extension BringOverServer {
         var episode = transferEpisode("server-only", sub: "server-s1"); episode.id = "server-only"
         episodes.append(episode)
     }
+}
+
+
+@Test func bringOverOffersAndPreviewsWithoutReadingEpisodePayloadsThenStagesPerSubscription() async throws {
+    let (source, expected) = try await transferSource()
+    let dest = try LocalDatabase(path: ":memory:")
+    try await dest.ensureState()
+    try await dest.upsertLibrary(subscriptions: [transferSubscription("s1")], episodes: [transferEpisode("e1", sub: "s1")])
+    let baseline = try await BringOverPreview(source: expected, destination: dest.readLibrary())
+
+    try await source.execute("UPDATE episode SET chapters = 'invalid JSON' WHERE id = 'e2'")
+    #expect(try await source.hasBringOverData(downloads: []))
+    #expect(try await dest.bringOverPreview(from: source, downloads: []) == baseline)
+    // Acceptance can fail after staging one Subscription. The next attempt starts clean.
+    await #expect(throws: (any Error).self) { try await dest.beginBringOver(from: source, downloads: []) }
+    #expect(try await dest.bringOverJob() == nil)
+    #expect(try await dest.query("SELECT 1 FROM bring_over_episodes").isEmpty)
+    try await source.execute("UPDATE episode SET chapters = '[]' WHERE id = 'e2'")
+
+    try await dest.beginBringOver(from: source, downloads: [])
+    let manifest = try await dest.savedBringOverSnapshot()
+    #expect(manifest.episodes.isEmpty && manifest.operations == expected.operations)
+    #expect(try await dest.stagedBringOverEpisodes("s1") == expected.episodes.filter { $0.subscriptionId == "s1" })
+    #expect(try await dest.stagedBringOverEpisodes("s2") == expected.episodes.filter { $0.subscriptionId == "s2" })
+    #expect(try await dest.bringOverJob() != nil)
 }

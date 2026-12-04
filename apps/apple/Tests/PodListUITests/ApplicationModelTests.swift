@@ -1,4 +1,5 @@
 import Foundation
+import Synchronization
 import Testing
 import PodListData
 import PodListDomain
@@ -90,6 +91,65 @@ private actor FakeTransport: SyncTransport {
         }
     }
 }
+
+#if os(macOS)
+@MainActor @Test func idleMaintenanceAndRefreshKeepLibraryAndNativeEpisodeRows() async throws {
+    let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+    try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+    defer { try? FileManager.default.removeItem(at: directory) }
+    let file = directory.appendingPathComponent("library.sqlite")
+    let db = try LocalDatabase(path: file.path)
+    let transport = FakeTransport()
+    let app = ApplicationModel(store: MemoryConnectionStore(), automaticSync: false,
+                               databaseFactory: { _ in db }, transportFactory: { _ in transport })
+    app.serverInput = "https://example.com"
+    await app.connect()
+    let library = try #require(app.library)
+    try #require(library.snapshot.isReady)
+    let browse = WindowModel()
+    browse.navigate(to: .view("all"))
+    let original = browse.episodeList(in: library)
+    try #require(!original.rows.isEmpty)
+    let coordinator = NativeEpisodeTable.Coordinator()
+    let scroll = NativeEpisodeScrollView(podcast: false)
+    coordinator.attach(to: scroll)
+    #expect(coordinator.apply(nativeTableFixture(original), to: scroll))
+    var publications = 0
+    app.libraryChanged = { _, _ in publications += 1 }
+    defer { app.libraryChanged = nil }
+
+    #expect(try await db.indexPendingEpisodes() == 2)
+    try await db.prepareSpotlightRebuild()
+    _ = try await db.seedSpotlightRebuildChunk()
+    let changes = try await db.spotlightChanges()
+    try #require(!changes.isEmpty)
+    try await db.commitSpotlightCheckpoint("fixture", through: changes.last?.sequence)
+    try await db.setMeta("lastCatalogueOptimize", "0")
+    await app.sync()
+    #expect(try await db.getMeta("lastCatalogueOptimize") != "0")
+    // Exceed the WAL hook's 1,000-page threshold without changing the Library.
+    try await db.setMeta("checkpointFixture", String(repeating: "x", count: 5_000_000))
+    await db.waitForPassiveCheckpoints()
+    #expect((try file.resourceValues(forKeys: [.fileSizeKey]).fileSize ?? 0) > 5_000_000)
+    #expect(publications == 0)
+    await app.reloadLocal()
+
+    let refreshed = try #require(app.library)
+    #expect(publications == 0)
+    #expect(refreshed === library)
+    #expect(!coordinator.apply(nativeTableFixture(browse.episodeList(in: refreshed)), to: scroll))
+
+    var changed = episode()
+    changed.title = "Updated Alpha"
+    try await db.upsertLibrary(subscriptions: [], episodes: [changed])
+    await app.reloadLocal()
+    let updated = try #require(app.library)
+    #expect(publications == 1)
+    #expect(updated.row("a").title == "Updated Alpha")
+    #expect(coordinator.apply(nativeTableFixture(browse.episodeList(in: updated)), to: scroll))
+    await app.shutdownPlayback()
+}
+#endif
 
 @MainActor @Test func playlistSettingsRenameUndoesAndRedoesAcrossSyncedLibraryDestinations() async throws {
     let id = "settings-commute"
@@ -478,4 +538,24 @@ private actor FakeTransport: SyncTransport {
     #expect(editing.importPaused)
     #expect(editing.notice == notice)
     #expect(announcements == ["Refreshing All Feeds…", notice])
+}
+
+
+@MainActor @Test func libraryOpenRunsFactoryOffMainActorWhileConnecting() async throws {
+    let db = try LocalDatabase(path: ":memory:", standalone: true)
+    let entered = Mutex(false)
+    let release = DispatchSemaphore(value: 0)
+    let app = ApplicationModel(store: MemoryConnectionStore(), automaticSync: false, databaseFactory: { _ in
+        #expect(!Thread.isMainThread)
+        entered.withLock { $0 = true }
+        _ = release.wait(timeout: .now() + 10)
+        return db
+    })
+    let opening = Task { await app.startStandalone() }
+    while !entered.withLock({ $0 }) { await Task.yield() }
+    #expect(app.connecting && app.library == nil)
+    release.signal()
+    await opening.value
+    #expect(app.library != nil && !app.connecting)
+    app.disconnect()
 }

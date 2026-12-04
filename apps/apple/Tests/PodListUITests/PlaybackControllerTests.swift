@@ -26,7 +26,7 @@ private final class FakePlayerClock: Sendable {
         let windowBodies: Int
     }
 
-    func measure(fullReload: Bool) async throws -> Counts {
+    func measure(catalogueRead: Bool) async throws -> Counts {
         let db = try LocalDatabase(path: ":memory:")
         let at = Int64(Date().timeIntervalSince1970 * 1_000)
         let groups = [("field", 5), ("build", 4), ("market", 6)]
@@ -73,7 +73,7 @@ private final class FakePlayerClock: Sendable {
         audio.duration = 2_000
         // Drive the same controller and durable report through both refresh paths.
         let player = PlaybackController(database: db, origin: nil, audio: audio, clock: clock.clock, systemIntegration: false, changed: {
-            if fullReload { await app.reloadLocal() }
+            if catalogueRead { await app.reloadLocal() }
             else { await app.reloadLocalState() }
         })
         player.play()
@@ -131,11 +131,11 @@ private final class FakePlayerClock: Sendable {
         return counts
     }
 
-    let before = try await measure(fullReload: true)
-    let after = try await measure(fullReload: false)
-    print("Demo-sized playback report, full reload: \(before); in place: \(after)")
-    #expect(before.models == 1 && before.caches == 6 && before.windowBodies > 0)
-    #expect(after == Counts(models: 0, caches: 0, windowBodies: 0))
+    let catalogue = try await measure(catalogueRead: true)
+    let state = try await measure(catalogueRead: false)
+    print("Demo-sized playback report, catalogue read: \(catalogue), State read: \(state)")
+    #expect(catalogue == Counts(models: 0, caches: 0, windowBodies: 0))
+    #expect(state == Counts(models: 0, caches: 0, windowBodies: 0))
 }
 #endif
 @MainActor private final class FakeAudio: PlayerAudio {
@@ -690,5 +690,20 @@ private final class FakePlayerClock: Sendable {
     // A shared editing action starts audio internally; its editor donates the Episode action.
     try await player.performUserEdit(reload: true, start: true) {}
     #expect(received == [.play, .play])
+    await player.shutdown()
+}
+
+
+@MainActor @Test func playbackRefreshReadsOnlyTheCurrentAndTargetEpisodes() async throws {
+    let (db, player, _, _) = try await playbackFixture()
+    var changed = episode(title: "Updated title", duration: 100)
+    changed.subscriptionId = "s"
+    try await db.upsertLibrary(subscriptions: [], episodes: [changed])
+    try await db.execute("UPDATE episode SET chapters = 'invalid JSON' WHERE id = 'b'")
+    player.refresh()
+    await player.settle()
+    #expect(player.display?.episodeID == "a")
+    #expect(player.display?.title == "Updated title")
+    #expect(player.error == nil)
     await player.shutdown()
 }

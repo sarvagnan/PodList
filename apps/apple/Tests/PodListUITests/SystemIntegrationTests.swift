@@ -27,22 +27,28 @@ import PodListDomain
     }
 }
 
-@Test func spotlightProjectionKeepsOnlyLibraryObjectsAndTracksRenames() {
+@Test func spotlightProjectionKeepsOnlyLibraryObjectsAndTracksRenames() async throws {
     var state = State.initial()
     state.playlists = [Playlist(id: "p", name: "Commute", isDefault: false, clearOnPlayed: false, entries: [], cursor: nil, history: [], timeline: [])]
     let active = subscription(), removed = subscription("gone", removed: true)
     let orphan = episode("orphan", subscriptionID: "gone")
     state.episodeStates[orphan.id] = EpisodeState(episodeId: orphan.id, played: nil, starred: true)
-    let library = LibraryModel(snapshot: LibrarySnapshot(state: state, subscriptions: [active, removed],
-                                                        episodes: [episode(), orphan, episode("discarded", subscriptionID: "gone")]), deviceID: "d")
-    let records = SpotlightRecord.library(library)
-    #expect(Set(records.map(\.id)) == Set([PodListLink.episode("a").url.absoluteString, PodListLink.episode("orphan").url.absoluteString,
-                                          PodListLink.podcast(active.feedUrl).url.absoluteString, PodListLink.playlist("p").url.absoluteString]))
-    #expect(records.first { $0.link == .episode("a") }?.podcast == "Science")
-    #expect(records.first { $0.link == .episode("a") }?.published == Date(timeIntervalSince1970: 0.1))
-    state.playlists[0].name = "Evening"
-    let renamed = LibraryModel(snapshot: LibrarySnapshot(state: state, subscriptions: [], episodes: []), deviceID: "d")
-    #expect(SpotlightRecord.library(renamed).first?.title == "Evening")
+    let db = try LocalDatabase(path: ":memory:", standalone: true)
+    try await db.saveState(state)
+    try await db.upsertLibrary(subscriptions: [active, removed], episodes: [episode(), orphan, episode("discarded", subscriptionID: "gone")])
+    let batch = try await db.spotlightChanges()
+    let records = batch.filter { $0.record != nil }
+    #expect(Set(records.map { $0.link.url.absoluteString }) == Set([PodListLink.episode("a").url.absoluteString,
+        PodListLink.episode("orphan").url.absoluteString, PodListLink.podcast(active.feedUrl).url.absoluteString,
+        PodListLink.playlist("p").url.absoluteString]))
+    #expect(records.first { $0.link == .episode("a") }?.record?.podcast == "Science")
+    #expect(records.first { $0.link == .episode("a") }?.record?.published == 100)
+    try await db.commitSpotlightCheckpoint("test", through: batch.last?.sequence)
+    try await db.record(.renamePlaylist(playlistId: "p", name: "Evening"), at: 1)
+    let updated = try await db.spotlightChanges()
+    #expect(updated.count == 1)
+    #expect(updated.first?.record?.title == "Evening")
+    let renamed = LibraryModel(snapshot: LibrarySnapshot(state: try await db.loadState(), subscriptions: [], episodes: []), deviceID: "d")
     #expect(!PodListLink.episode("a").exists(in: renamed))
     #expect(!PodListLink.podcast(active.feedUrl).exists(in: renamed))
     #expect(PodListLink.playlist("p").exists(in: renamed))
@@ -97,4 +103,19 @@ import PodListDomain
         #expect(!window.open(link, in: library))
         #expect(window.destination == .subscription("s"))
     }
+}
+
+
+@Test func spotlightDeletionSurvivesRelaunchUntilTheMatchingRequestIsAcknowledged() throws {
+    let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+    defer { try? FileManager.default.removeItem(at: directory) }
+    let first = SpotlightJournal(directory: directory)
+    let interrupted = try first.enqueue(.deletion)
+    let second = SpotlightJournal(directory: directory)
+    #expect(try second.pending(.deletion) == interrupted)
+    let later = try second.enqueue(.deletion)
+    try first.acknowledge(.deletion, token: interrupted)
+    #expect(try SpotlightJournal(directory: directory).pending(.deletion) == later)
+    try second.acknowledge(.deletion, token: later)
+    #expect(try first.pending(.deletion) == nil)
 }

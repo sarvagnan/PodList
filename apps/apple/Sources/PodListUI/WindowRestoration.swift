@@ -49,15 +49,15 @@ struct WindowContext: Codable, Equatable {
         return value
     }
 
-    func reconciled(in library: LibraryModel) -> Self {
+    func reconciled(in library: LibraryModel, searchProjection: EpisodeListProjection? = nil) -> Self {
         // Server State and catalogue arrive independently. Empty partial reads are not deletions.
         guard library.snapshot.isReady else { return self }
         var result = self
         result.paneWidths = paneWidths?.reconciled
         switch destination {
-        case let .playlist(id) where !library.state.playlists.contains(where: { $0.id == id }):
+        case let .playlist(id) where library.playlist(id) == nil:
             result.destination = .subscriptions
-        case let .view(id) where !library.state.views.contains(where: { $0.id == id }):
+        case let .view(id) where library.savedView(id) == nil:
             result.destination = .views
         case let .subscription(id) where !library.subscriptions.contains(where: { $0.id == id }):
             result.destination = .subscriptions
@@ -74,10 +74,20 @@ struct WindowContext: Codable, Equatable {
             // The publisher page reconciles local IDs and publisher GUIDs after its feed read.
             return result
         }
+        if result.destination == .search {
+            result.timelineSelection = nil
+            // Restore the saved target immediately. Once Search renders, reuse its
+            // membership and ordinals for selection and a missing-anchor fallback.
+            if let searchProjection {
+                result.selection.formIntersection(searchProjection.idSet)
+                result.scrollAnchor = result.scrollAnchor?.reconciled(with: searchProjection.ids, indices: searchProjection.index)
+            }
+            return result
+        }
         var episodeRows: [EpisodeRow] = []
         let ids: Set<String>
         if case let .playlist(id) = result.destination,
-           let playlist = library.state.playlists.first(where: { $0.id == id }) {
+           let playlist = library.playlist(id) {
             switch result.playlistTab {
             case .entries:
                 episodeRows = library.rows(for: result.destination, search: result.search)
@@ -104,7 +114,7 @@ struct WindowContext: Codable, Equatable {
         case .views: scrollIDs = library.savedViews(search: result.search).map(\.id)
         case .trash: scrollIDs = library.trash(search: result.search).map { $0.playlist.id }
         case let .playlist(id) where result.playlistTab == .timeline:
-            scrollIDs = library.state.playlists.first { $0.id == id }.map { TimelinePresentation.events($0, now: library.now).map(\.id) } ?? []
+            scrollIDs = library.playlist(id).map { TimelinePresentation.events($0, now: library.now).map(\.id) } ?? []
         case let .playlist(id) where result.playlistTab == .history:
             scrollIDs = library.state.playlists.first { $0.id == id }?.history.reversed().map(\.episodeId) ?? []
         default: scrollIDs = episodeRows.map(\.id)
@@ -144,9 +154,10 @@ extension WindowModel {
 struct RowAnchor: Codable, Equatable {
     var id: String
     var index: Int
-    func reconciled(with ids: [String]) -> Self? {
+    func reconciled(with ids: [String], indices: [String: Int]? = nil) -> Self? {
         guard !ids.isEmpty else { return nil }
-        if let index = ids.firstIndex(of: id) { return Self(id: id, index: index) }
+        let resolved = if let indices { indices[id] } else { ids.firstIndex(of: id) }
+        if let resolved { return Self(id: id, index: resolved) }
         let index = min(max(0, self.index), ids.count - 1)
         return Self(id: ids[index], index: index)
     }

@@ -410,3 +410,18 @@ private func expectSameUserEdits(_ actual: State, _ expected: State) {
     #expect(spoken == [FailureOperation.automationStart.message, FailureOperation.automationStart.message])
     #expect(try Data(contentsOf: socket) == Data("ordinary file".utf8))
 }
+
+
+@MainActor @Test func automationPagesLocalChangesWithoutReadingOrRepublishingTheLibrary() async throws {
+    let (db, app) = try await automationFixture()
+    defer { app.disconnect() }
+    let original = try #require(app.library)
+    try await db.upsertLibrary(subscriptions: [], episodes: [episode("fresh", title: "Fresh pick")])
+    try await db.execute("UPDATE episode SET chapters = 'invalid JSON' WHERE id = 'a'")
+    let search = try await app.actions.perform("search_episodes", arguments: ["text": "fresh", "limit": 1])
+    #expect(search["total"] == 1)
+    #expect(search["episodes"]?.array?.first?["id"] == "fresh")
+    let resolved = try await app.actions.resolveEpisodes(["fresh", "pending", "missing"])
+    #expect(resolved.map(\.id) == ["fresh", "pending"])
+    #expect(app.library === original)
+}
