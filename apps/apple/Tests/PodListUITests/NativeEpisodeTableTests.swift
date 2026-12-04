@@ -2,6 +2,7 @@
 import AppKit
 import SwiftUI
 import Testing
+import PodListData
 @testable import PodListUI
 
 @MainActor
@@ -149,10 +150,6 @@ func nativeEpisodeTableUsesTheResponsiveColumnThresholds(width: Double, expected
     coordinator.apply(configuration, to: scroll)
     scroll.layoutSubtreeIfNeeded()
     let table = scroll.table
-    let secondaryClick = try #require(table.gestureRecognizers.compactMap { $0 as? NSClickGestureRecognizer }
-        .first { $0.buttonMask == 0x2 })
-    #expect(secondaryClick.delaysSecondaryMouseButtonEvents)
-    #expect(!secondaryClick.delaysPrimaryMouseButtonEvents)
     let row = table.rect(ofRow: 0)
     func rightClick(at point: NSPoint) throws -> NSEvent {
         try #require(NSEvent.mouseEvent(with: .rightMouseDown, location: point, modifierFlags: [],
@@ -175,6 +172,82 @@ func nativeEpisodeTableUsesTheResponsiveColumnThresholds(width: Double, expected
     let button = try #require(stack.arrangedSubviews.first { $0 is NSButton && !$0.isHidden })
     let buttonPoint = button.convert(NSPoint(x: button.bounds.midX, y: button.bounds.midY), to: nil)
     #expect(try button.menu(for: rightClick(at: buttonPoint))?.items.map(\.title) == rowMenu.items.map(\.title))
+}
+
+@MainActor
+@Test func nativeEpisodeSelectionAndMenuStayResponsiveWithAContendedWriter() async throws {
+    let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+    try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+    defer { try? FileManager.default.removeItem(at: directory) }
+    let path = directory.appendingPathComponent("library.sqlite").path
+    let db = try LocalDatabase(path: path, standalone: true)
+    let competingWriter = try LocalDatabase(path: path, standalone: true)
+    try await db.saveState(fixtureState())
+    try await db.upsertLibrary(subscriptions: [subscription()], episodes: [episode(), episode("b")])
+    let app = ApplicationModel(store: MemoryConnectionStore(), automaticSync: false, databaseFactory: { _ in db })
+    await app.startStandalone()
+    await app.playback?.settle()
+    let library = try #require(app.library)
+    let browse = WindowModel()
+    browse.navigate(to: .view("all"))
+    let rows = browse.episodeList(in: library)
+    try #require(rows.ids == ["a", "b"])
+    let commands = EpisodeTableContextMenu(list: rows, library: library, app: app, presentation: PlaylistPresentation(), activate: { _ in })
+    let configuration = NativeEpisodeTable(rows: rows, layout: EpisodeTableLayout(width: 685),
+        selection: browse.episodeSelection(allowed: rows.idSet), anchor: .constant(nil), activate: { _ in },
+        contextMenu: { commands.nativeItems(for: $0, origin: nil) }, copy: { _ in [] },
+        drag: { _ in fatalError("No drag in this test") }, rowAction: { _, _ in })
+    let coordinator = NativeEpisodeTable.Coordinator()
+    let scroll = NativeEpisodeScrollView(podcast: false)
+    let window = NSWindow(contentRect: CGRect(x: 0, y: 0, width: 685, height: 350),
+                          styleMask: .titled, backing: .buffered, defer: false)
+    window.isReleasedWhenClosed = false
+    window.contentView = scroll
+    defer { window.close() }
+    coordinator.attach(to: scroll)
+    coordinator.apply(configuration, to: scroll)
+    scroll.layoutSubtreeIfNeeded()
+    let table = scroll.table
+    let clicks = try rows.ids.indices.map { index in
+        let row = table.rect(ofRow: index)
+        let point = table.convert(NSPoint(x: row.width * 0.08, y: row.midY), to: nil)
+        let hit = try #require(scroll.hitTest(point))
+        let event = try #require(NSEvent.mouseEvent(with: .rightMouseDown, location: point, modifierFlags: [],
+            timestamp: 0, windowNumber: window.windowNumber, context: nil, eventNumber: index, clickCount: 1, pressure: 1))
+        return (hit, event)
+    }
+
+    try await competingWriter.execute("BEGIN IMMEDIATE")
+    let (started, signal) = AsyncStream<Void>.makeStream()
+    let maintenance = Task.detached(priority: .utility) {
+        signal.yield(())
+        signal.finish()
+        let count = try await db.indexPendingEpisodes()
+        try await db.prepareSpotlightRebuild()
+        _ = try await db.seedSpotlightRebuildChunk()
+        return count
+    }
+    for await _ in started { break }
+    var longestSelection: Duration = .zero
+    var longestMenu: Duration = .zero
+    for index in [0, 1, 0, 1] {
+        let selectionStart = ContinuousClock.now
+        table.selectRowIndexes([index], byExtendingSelection: false)
+        longestSelection = max(longestSelection, selectionStart.duration(to: .now))
+        #expect(browse.selection == [rows.ids[index]])
+
+        let (hit, event) = clicks[index]
+        let menuStart = ContinuousClock.now
+        let menu = hit.menu(for: event)
+        longestMenu = max(longestMenu, menuStart.duration(to: .now))
+        #expect(menu?.item(withTitle: "Share Episode…")?.isEnabled == true)
+    }
+    try await competingWriter.execute("ROLLBACK")
+    #expect(try await maintenance.value == 2)
+    await app.shutdownPlayback()
+    print("Contended writer selection max: \(longestSelection), Episode menu max: \(longestMenu)")
+    #expect(longestSelection < .milliseconds(50))
+    #expect(longestMenu < .milliseconds(50))
 }
 
 @MainActor

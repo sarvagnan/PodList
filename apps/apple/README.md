@@ -72,7 +72,7 @@ Filter Points of Interest by subsystem `app.podlist` and category `Performance`.
 | Publication | `LibraryPageCommitted`, `UpdateLibrary`, `UpdateLibraryRead`, `UpdateLibraryCompare`, `LibraryModelInit`, `UpdateLibraryPublish`, `UpdateLibraryReconcile`, `ScheduleDownloadRules` |
 | Playback and downloads | `PlaybackRefresh` (enqueue), `PlaybackRefreshState` (queued work), `DownloadApply` |
 | Spotlight | `SpotlightApply`, `SpotlightBuildRecords`, `SpotlightDiff`, `SpotlightBuildItems`, `SpotlightIndexCall` |
-| Window | `WindowListProjectionBuild`, `WindowReconcileSelection`, `LibrarySidebarBuild` |
+| Window | `WindowListProjectionBuild`, `WindowReconcileSelection`, `LibrarySidebarBuild`, `NativeEpisodeSelectionChange`, `NativeEpisodeMenuBuild` |
 
 ## Run the Mac app
 
