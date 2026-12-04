@@ -674,6 +674,9 @@ final class PodListUITour: XCTestCase {
         assertPopUpNames(["Downloads on This Mac"])
         try capture("25-download-rules", expectsSheet: true)
         try dismissSheet("Cancel")
+
+        // Playing in Now Playing records listening time and replaces the empty state.
+        try checkEmptyListeningStats()
         try navigate("Default")
         try firstEpisodePoint().click()
         XCTAssertTrue(episodeRows.matching(NSPredicate(format: "selected == true")).firstMatch.exists,
@@ -783,26 +786,9 @@ final class PodListUITour: XCTestCase {
         XCTAssertEqual(XCTWaiter.wait(for: [XCTNSPredicateExpectation(predicate: compactAutomation, object: nil)], timeout: 10), .completed,
                        "Automation must shrink again when MCP configuration disappears")
         settings.typeKey("w", modifierFlags: .command)
+        XCTAssertTrue(settings.waitForNonExistence(timeout: 10))
         try ready(library)
 
-        let stats = app.windows.matching(NSPredicate(format: "title == %@", "Listening Stats")).firstMatch
-        try menuCommand("Window", "Listening Stats", until: stats)
-        XCTAssertFalse(stats.scrollViews.staticTexts["Listening Stats"].exists, "The title bar already names the window")
-        XCTAssertFalse(stats.staticTexts.matching(NSPredicate(format: "label CONTAINS %@", "0:00 listened")).firstMatch.exists,
-                       "Sub-minute listening must use visible seconds rather than round to zero")
-        try ready(stats.buttons["Open Active Playlist"])
-        try capture("31-listening-stats", in: stats)
-        let statsHeading = text("No Listening Time Yet", in: stats)
-        let activeEntry = text("The long life of a shipping container", in: episodeList)
-        try navigate("Trash")
-        try ready(text("Trash is empty"))
-        try click(statsHeading)
-        try menuCommand("Controls", "Open Active Playlist", until: activeEntry, retryFocus: statsHeading)
-        try click(library.buttons["_XCUI:CloseWindow"])
-        XCTAssertTrue(library.waitForNonExistence(timeout: 10))
-        try click(statsHeading)
-        try menuCommand("Controls", "Open Active Playlist", until: activeEntry, retryFocus: statsHeading)
-        try click(stats.buttons["_XCUI:CloseWindow"])
         app.typeKey(",", modifierFlags: .command)
         try ready(settings)
         try click(settingsTab("General", in: settings))
@@ -895,6 +881,29 @@ final class PodListUITour: XCTestCase {
             try checkFeedRefreshProgress()
             try checkDisconnectedSettingsAddress(reconnectTo: origin)
         }
+    }
+
+    private func checkEmptyListeningStats() throws {
+        let stats = app.windows.matching(NSPredicate(format: "title == %@", "Listening Stats")).firstMatch
+        try menuCommand("Window", "Listening Stats", until: stats)
+        XCTAssertFalse(stats.scrollViews.staticTexts["Listening Stats"].exists, "The title bar already names the window")
+        XCTAssertFalse(text("0:00 listened", in: stats).exists, "Sub-minute listening must display seconds")
+        let statsHeading = text("No Listening Time Yet", in: stats)
+        try ready(statsHeading)
+        try ready(stats.buttons["Open Active Playlist"])
+        try capture("31-listening-stats", in: stats)
+
+        let activeEntry = text("The long life of a shipping container", in: episodeList)
+        try navigate("Trash")
+        try ready(text("Trash is empty"))
+        try click(statsHeading)
+        try menuCommand("Controls", "Open Active Playlist", until: activeEntry, retryFocus: statsHeading)
+        try click(library.buttons["_XCUI:CloseWindow"])
+        XCTAssertTrue(library.waitForNonExistence(timeout: 10))
+        try click(statsHeading)
+        try menuCommand("Controls", "Open Active Playlist", until: activeEntry, retryFocus: statsHeading)
+        try click(stats.buttons["_XCUI:CloseWindow"])
+        XCTAssertTrue(stats.waitForNonExistence(timeout: 10))
     }
 
     private func assertValue(_ expected: String, of element: XCUIElement, file: StaticString = #filePath, line: UInt = #line) {
@@ -1080,6 +1089,7 @@ final class PodListUITour: XCTestCase {
         try menuCommand("Window", "Listening Stats", until: stats)
         let populated = text("Time Listened", in: stats)
         try ready(populated)
+        XCTAssertFalse(text("0:00 listened", in: stats).exists, "Sub-minute listening must display seconds")
         try menuCommand("Controls", "Open Active Playlist", until: text(title, in: episodeList), retryFocus: populated)
         try menuCommand("Window", "Listening Stats", until: stats)
         stats.typeKey("w", modifierFlags: .command)
@@ -1099,9 +1109,14 @@ final class PodListUITour: XCTestCase {
         try click(playerBar.buttons["Up Next"])
         try waitForNowPlayingToExpand()
         let queue = nowPlayingSheet.descendants(matching: .any).matching(identifier: "nowPlaying.queue").firstMatch
-        let upNext = queue.descendants(matching: .tableRow).firstMatch
+        let upNext = episodeRows(in: queue).firstMatch
         try ready(upNext)
-        let upcomingTitle = upNext.staticTexts.firstMatch.label
+        // Artwork and Podcast metadata are also static text in the row.
+        let playPrefix = "Play from Here: "
+        let playUpcoming = upNext.buttons.matching(NSPredicate(format: "label BEGINSWITH %@", playPrefix)).firstMatch
+        try ready(playUpcoming)
+        let upcomingTitle = String(playUpcoming.label.dropFirst(playPrefix.count))
+        XCTAssertFalse(upcomingTitle.isEmpty)
         XCTAssertNotEqual(coveredTitle, upcomingTitle)
         try click(upNext)
         try menuCommand("Episode", "Remove from Playlist", waitForEnabled: true)
@@ -2359,7 +2374,11 @@ final class PodListUITour: XCTestCase {
             XCUIElement.ElementType.table.rawValue, XCUIElement.ElementType.outline.rawValue)).firstMatch
     }
     private var episodeRows: XCUIElementQuery {
-        episodeList.descendants(matching: .any).matching(NSPredicate(format: "elementType == %d OR elementType == %d",
+        episodeRows(in: episodeList)
+    }
+
+    private func episodeRows(in list: XCUIElement) -> XCUIElementQuery {
+        list.descendants(matching: .any).matching(NSPredicate(format: "elementType == %d OR elementType == %d",
             XCUIElement.ElementType.tableRow.rawValue, XCUIElement.ElementType.outlineRow.rawValue))
     }
 
