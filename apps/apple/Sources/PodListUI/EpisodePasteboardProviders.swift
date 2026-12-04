@@ -38,6 +38,26 @@ extension EpisodeStore {
             return provider
         }
     }
+
+    @MainActor func pasteboardProviders(snapshot: StoreEpisodeSelectionSnapshot, generation: UInt64) -> [NSItemProvider] {
+        let provider = NSItemProvider()
+        provider.registerDataRepresentation(forTypeIdentifier: UTType.utf8PlainText.identifier, visibility: .all) { completion in
+            let task = Task {
+                do {
+                    let ids = try await snapshot.resolve(using: self, generation: generation)
+                    let summaries = try await summaries(ids: ids, generation: generation).value
+                    let contents = summaries.map {
+                        SelectionCopyContent(title: $0.title, url: ShareLinks.web($0.shareURL)).text
+                    }
+                    completion(Data(contents.joined(separator: "\n").utf8), nil)
+                } catch { completion(nil, error) }
+            }
+            let progress = Progress(totalUnitCount: 1)
+            progress.cancellationHandler = { task.cancel() }
+            return progress
+        }
+        return [provider]
+    }
 }
 
 struct StoredEpisodeDrag: Sendable {

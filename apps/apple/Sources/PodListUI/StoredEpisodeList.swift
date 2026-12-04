@@ -36,10 +36,10 @@ struct StoreEpisodeRequest: Equatable {
         if case let .playlist(id) = destination, playlistTab == .history {
             return .init(database: database, view: nil, search: "", historyID: id, isTrashed: isTrashed)
         }
-        if case let .playlist(id) = destination, playlistTab == .entries, !isTrashed, textScale <= 1 {
+        if case let .playlist(id) = destination, playlistTab == .entries, !isTrashed {
             return .init(database: database, view: nil, search: search, playlistID: id)
         }
-        guard storeViews, !podcastPage, textScale <= 1 else { return nil }
+        guard storeViews, !podcastPage else { return nil }
         switch destination {
         case let .view(id):
             return library.savedView(id).map { .init(database: database, view: $0, search: search) }
@@ -74,6 +74,7 @@ struct StoredEpisodeList: SwiftUI.View {
     let editView: () -> Void
     let addPodcasts: () -> Void
 
+    @Environment(\.macTextScale) private var textScale
     @State private var viewDescription: (input: ViewDescription.Input, text: String)?
     private var descriptionInput: ViewDescription.Input? {
         guard case let .view(id) = window.destination else { return nil }
@@ -104,8 +105,13 @@ struct StoredEpisodeList: SwiftUI.View {
                     }
                 }
             } else {
-                EpisodeTableViewport { layout in
-                    NativeEpisodeTable(rows: rows, layout: layout, selection: window.listBinding(\.selection),
+                Group {
+                    if textScale > 1 {
+                        StoredReadingList(rows: rows, window: window, activate: activate, menu: menu, rowAction: perform(id:action:),
+                                          showsRowActions: app.editing != nil)
+                    } else {
+                        EpisodeTableViewport { layout in
+                            NativeEpisodeTable(rows: rows, layout: layout, selection: window.listBinding(\.selection),
                         anchor: window.listBinding(\.scrollAnchor), activate: { activate(rows.menuSelection($0).ids) }, contextMenu: menu,
                         rowAction: perform, showsRowActions: app.editing != nil,
                         isDownloaded: { [app] in app.downloadStatuses[$0]?.phase == .stored },
@@ -114,7 +120,9 @@ struct StoredEpisodeList: SwiftUI.View {
                         },
                         dragStoredRow: { [library] source in EpisodePasteboardProvider.drag(source, library: library) },
                         activateStoredRows: activate)
-                        .scrollEdgeEffectHidden(for: .top)
+                                .scrollEdgeEffectHidden(for: .top)
+                        }
+                    }
                 }
                 #if DEBUG || PODLIST_UI_TOUR
                 .tourResponse(tourStep(view))

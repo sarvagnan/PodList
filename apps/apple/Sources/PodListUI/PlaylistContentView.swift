@@ -72,7 +72,17 @@ struct PlaylistContentView: SwiftUI.View {
                     Button("Find Episodes") { window.navigate(to: .search) }
                 }
             } else {
-                if rows.displayedCount > 0 {
+                if rows.displayedCount > 0, textScale > 1 {
+                    StoredReadingList(rows: rows, window: window, activate: playFromHere,
+                        menu: { storedEntryMenu(rows.menuSelection($0)) },
+                        rowAction: { id, action in
+                            if action == .play { playFromHere([id]) }
+                            else { presentation.present(.add([id], false), from: origin) }
+                        }, playlistID: playlist.id, remove: removeEntries,
+                        drop: { values, index in
+                            _ = drop(values, before: rows.id(at: index), optionCopy: NSEvent.modifierFlags.contains(.option))
+                        })
+                } else if rows.displayedCount > 0 {
                     EpisodeTableViewport { layout in
                         NativeEpisodeTable(rows: rows, layout: layout, playlist: true,
                             selection: window.listBinding(\.selection), anchor: window.listBinding(\.scrollAnchor),
@@ -366,6 +376,10 @@ struct PlaylistContentView: SwiftUI.View {
                         }.disabled(editing.busy).accessibilityIdentifier("playlist.history.play")
                     }
                 }
+            } else if textScale > 1 {
+                StoredReadingList(rows: rows, window: window, activate: playHistory,
+                    menu: { historyMenu(rows.menuSelection($0)) }, rowAction: { _, _ in }, showsRowActions: false)
+                    .accessibilityLabel("Playlist History")
             } else {
                 EpisodeTableViewport { layout in
                     NativeEpisodeTable(rows: rows, layout: layout, history: true,

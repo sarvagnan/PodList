@@ -12,6 +12,11 @@ struct MacRowScroll: NSViewRepresentable {
     var select: ((String) -> Void)?
     var reselect: ((String) -> Void)?
     var activate: ((Set<String>) -> Void)?
+    var countRows: (() -> Int)?
+    var idAtRow: ((Int) -> String?)?
+    var indexOfRow: ((String) -> Int?)?
+    var activateNative: (() -> Bool)?
+    var type: ((String, TimeInterval) -> Void)?
 
     func makeNSView(context: Context) -> Probe { Probe() }
     func updateNSView(_ view: Probe, context: Context) {
@@ -19,6 +24,8 @@ struct MacRowScroll: NSViewRepresentable {
         view.ids = ids; view.anchor = anchor
         view.titles = titles; view.selection = selection; view.select = select
         view.reselect = reselect; view.activate = activate
+        view.directCount = countRows; view.directID = idAtRow; view.directIndex = indexOfRow
+        view.activateNativeSelection = activateNative; view.typeSelect = type
         view.changed = { anchor = $0 }
         view.scheduleUpdate()
     }

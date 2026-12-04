@@ -232,6 +232,7 @@ final class StoreEpisodeRows: NativeEpisodeRows {
         }
         generation &+= 1
         let generation = generation
+        if self.database !== database { intent = nil }
         self.query = query
         entryIDs = nil
         self.store = database.episodeStore
@@ -245,7 +246,6 @@ final class StoreEpisodeRows: NativeEpisodeRows {
         refreshTask?.cancel()
         fillTask?.cancel()
         selectionTask?.cancel()
-        intent = nil
         minimumRevision = 0
         revision = 0
         orderReadPending = true
@@ -554,6 +554,30 @@ final class StoreEpisodeRows: NativeEpisodeRows {
         summaries.fill(result, generation: generation)
     }
 
+    func readingID(at index: Int) -> String? { id(at: index) }
+
+    func readingRows(_ range: Range<Int>) async -> [Int: StoredReadingRow]? {
+        guard let store, let query, range.lowerBound >= 0, range.upperBound <= count else { return nil }
+        let physical = Array(order[range])
+        let version = orderVersion
+        guard let result = try? await store.summaries(query, rowIDs: physical, generation: generation),
+              acceptsMetadata(result), orderVersion == version else { return nil }
+        let rendered = await Self.renderReadingRows(result.value, order: physical, start: range.lowerBound, edits: intent?.edits ?? [:])
+        guard acceptsMetadata(result), orderVersion == version else { return nil }
+        // Preserve the command snapshot for rows the reading layout has materialized.
+        summaries.fill(result, generation: generation)
+        return rendered
+    }
+
+    @concurrent private static func renderReadingRows(_ values: [EpisodeSummary], order: [Int64], start: Int,
+                                                      edits: [String: EpisodeListFactEdit])
+        async -> [Int: StoredReadingRow] {
+        let byRowID = Dictionary(uniqueKeysWithValues: values.map { ($0.rowID, $0) })
+        return Dictionary(uniqueKeysWithValues: order.enumerated().compactMap { offset, rowID in
+            byRowID[rowID].map { (start + offset, StoredReadingRow($0, edit: edits[$0.id])) }
+        })
+    }
+
     func pinPlaying(_ id: String?) {
         guard id != playingID else { return }
         playingID = id
@@ -849,7 +873,6 @@ private struct StoreEpisodeRow: NativeEpisodeRow {
     var actionID: String { id }
     var title: String { summary?.title ?? "Loading Episode…" }
     var tablePublished: Int64? { summary?.finishedAt ?? summary?.published }
-    var finishedAt: Int64? { summary?.finishedAt }
     var durationText: String { summary?.duration.map(Presentation.time) ?? "—" }
     var badge: EpisodeBadge {
         EpisodeBadge(played: edits?.played ?? (summary?.played == true), starred: edits?.starred ?? (summary?.starred == true),

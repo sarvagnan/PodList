@@ -384,6 +384,13 @@ struct PodcastPageScreen: SwiftUI.View {
                                   description: search.isEmpty ? "The publisher has no Episodes available yet. Try again later." : "Try another Search.") {
                     if !search.isEmpty { Button("Clear Search") { search = "" } }
                 }
+            } else if readingLayout {
+                StoredReadingList(rows: rows, window: window, activate: activateStored,
+                    menu: { storedMenu(rows.menuSelection($0)) }, rowAction: { id, action in
+                        if action == .play { activateStored([id]) }
+                        else { addPresentation.present(.add([id], false), from: origin) }
+                    }, showsRowActions: app.editing != nil)
+                    .accessibilityLabel("Podcast Episodes")
             } else {
                 EpisodeTableViewport { layout in
                     NativeEpisodeTable(rows: rows, layout: layout, podcast: true,
