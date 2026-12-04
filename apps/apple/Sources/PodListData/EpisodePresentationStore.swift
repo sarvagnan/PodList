@@ -5,37 +5,48 @@ import PodListDomain
 package struct EpisodeSummaryCache {
     package enum Pin: Hashable { case visible, selected, playing, playlist }
 
-    private var summaries: [String: EpisodeSummary] = [:]
+    private var summaries: [String: (value: EpisodeSummary, revision: Int64)] = [:]
+    private var invalidated: [String: Int64] = [:]
     private var pinned: [Pin: Set<String>] = [:]
-    private var revision: Int64 = 0
+    private var resetRevision: Int64 = 0
 
     package init() {}
 
-    package subscript(_ id: String) -> EpisodeSummary? { summaries[id] }
+    package subscript(_ id: String) -> EpisodeSummary? { summaries[id]?.value }
 
     package mutating func pin(_ ids: Set<String>, for reason: Pin) {
         let previous = pinned.updateValue(ids, forKey: reason) ?? []
         for id in previous.subtracting(ids) where !pinned.values.contains(where: { $0.contains(id) }) {
             summaries[id] = nil
+            invalidated[id] = nil
         }
     }
 
     package mutating func fill(_ result: EpisodeQueryResult<[EpisodeSummary]>, generation: UInt64) {
-        guard result.isCurrent(generation: generation, since: revision) else { return }
-        revision = result.revision
-        for summary in result.value where pinned.values.contains(where: { $0.contains(summary.id) }) {
-            summaries[summary.id] = summary
+        guard result.isCurrent(generation: generation, since: resetRevision) else { return }
+        for summary in result.value where isPinned(summary.id) {
+            let id = summary.id
+            guard result.revision >= max(invalidated[id] ?? 0, summaries[id]?.revision ?? 0) else { continue }
+            summaries[id] = (summary, result.revision)
         }
     }
 
     package mutating func invalidate(ids: Set<String>? = nil, through revision: Int64) {
-        guard revision >= self.revision else { return }
-        self.revision = revision
+        guard revision >= resetRevision else { return }
         if let ids {
-            for id in ids { summaries[id] = nil }
+            for id in ids where isPinned(id) {
+                invalidated[id] = max(invalidated[id] ?? 0, revision)
+                if let cached = summaries[id], cached.revision < revision { summaries[id] = nil }
+            }
         } else {
-            summaries.removeAll()
+            resetRevision = revision
+            summaries = summaries.filter { $0.value.revision >= revision }
+            invalidated = invalidated.filter { $0.value > revision }
         }
+    }
+
+    private func isPinned(_ id: String) -> Bool {
+        pinned.values.contains { $0.contains(id) }
     }
 }
 

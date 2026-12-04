@@ -63,7 +63,7 @@ package struct EpisodeSummary: Equatable, Sendable {
 
     static let columns = """
         e.title, s.title, e.published, e.duration, COALESCE(NULLIF(e.artwork_url, ''), s.artwork_url),
-        COALESCE(NULLIF(e.website_url, ''), e.audio_url), e.chapters <> '[]' OR e.chapters_url IS NOT NULL
+        e.website_url, e.audio_url, e.chapters <> '[]' OR e.chapters_url IS NOT NULL
         """
 
     init(_ row: SQLiteColumns) {
@@ -74,8 +74,8 @@ package struct EpisodeSummary: Equatable, Sendable {
         published = row.int(4)
         duration = row.double(5)
         artworkURL = row.text(6)
-        shareURL = row.text(7)
-        hasChapters = row.int(8) == 1
+        shareURL = WebLinks.episode(page: row.text(7), enclosure: row.text(8))?.absoluteString
+        hasChapters = row.int(9) == 1
     }
 }
 

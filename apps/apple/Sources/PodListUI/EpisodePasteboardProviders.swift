@@ -14,7 +14,7 @@ extension EpisodeStore {
                     do {
                         let summary = try await summaries(ids: [id], generation: 0).value.first
                         let text = SelectionCopyContent(title: summary?.title ?? "Episode details pending sync",
-                                                        url: summary?.shareURL.flatMap(URL.init(string:))).text
+                                                        url: ShareLinks.web(summary?.shareURL)).text
                         completion(Data(text.utf8), nil)
                     } catch { completion(nil, error) }
                 }
@@ -26,7 +26,7 @@ extension EpisodeStore {
                 let task = Task {
                     do {
                         let summary = try await summaries(ids: [id], generation: 0).value.first
-                        guard let url = summary?.shareURL.flatMap(URL.init(string:)) else { throw CocoaError(.fileNoSuchFile) }
+                        guard let url = ShareLinks.web(summary?.shareURL) else { throw CocoaError(.fileNoSuchFile) }
                         completion(Data(url.absoluteString.utf8), nil)
                     } catch { completion(nil, error) }
                 }

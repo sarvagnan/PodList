@@ -12,6 +12,7 @@ package struct OptimisticLibraryState {
     }
 
     private var base: EpisodeQueryResult<State>
+    private var deferred: EpisodeQueryResult<State>?
     private var pending: [PendingEdit] = []
 
     package init(snapshot: EpisodeQueryResult<State>) { base = snapshot }
@@ -30,16 +31,30 @@ package struct OptimisticLibraryState {
 
     package mutating func committed(_ id: UUID, revision: Int64) {
         guard let index = pending.firstIndex(where: { $0.id == id }) else { return }
-        if revision <= base.revision { pending.remove(at: index) }
-        else { pending[index].revision = revision }
+        pending[index].revision = revision
+        advance()
     }
 
-    package mutating func failed(_ id: UUID) { pending.removeAll { $0.id == id } }
+    package mutating func failed(_ id: UUID) {
+        pending.removeAll { $0.id == id }
+        advance()
+    }
 
     package mutating func reconcile(_ snapshot: EpisodeQueryResult<State>) {
-        guard snapshot.isCurrent(generation: base.generation, since: base.revision) else { return }
-        base = snapshot
-        pending.removeAll { $0.revision.map { $0 <= snapshot.revision } == true }
+        guard snapshot.isCurrent(generation: base.generation, since: deferred?.revision ?? base.revision) else { return }
+        deferred = snapshot
+        advance()
+    }
+
+    private mutating func advance() {
+        // Until the receipt arrives, a snapshot might already include a pending
+        // edit. Holding the latest snapshot avoids applying that edit twice.
+        if let deferred, pending.allSatisfy({ $0.revision != nil }) {
+            base = deferred
+            self.deferred = nil
+        }
+        let revision = base.revision
+        pending.removeAll { $0.revision.map { $0 <= revision } == true }
     }
 }
 

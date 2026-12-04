@@ -37,3 +37,10 @@ package final class SpotlightJournal: Sendable {
         catch let error as CocoaError where error.code == .fileReadNoSuchFile { return nil }
     }
 }
+
+
+package enum SpotlightRetry {
+    package static func delay(after failures: Int) -> Duration {
+        .seconds(min(60, 1 << min(6, max(0, failures))))
+    }
+}
