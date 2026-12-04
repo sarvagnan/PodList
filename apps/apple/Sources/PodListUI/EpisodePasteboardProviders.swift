@@ -57,14 +57,16 @@ final class EpisodePasteboardProvider: NSObject, NSPasteboardItemDataProvider {
     private let source: StoredEpisodeDrag?
     private let library: LibraryModel
     private let drag: Bool
+    private let sourcePlaylistID: String?
 
     private init(id: String?, summary: EpisodeSummary?, library: LibraryModel, drag: Bool,
-                 source: StoredEpisodeDrag? = nil) {
+                 source: StoredEpisodeDrag? = nil, sourcePlaylistID: String? = nil) {
         self.id = id
         self.summary = summary
         self.library = library
         self.drag = drag
         self.source = source
+        self.sourcePlaylistID = sourcePlaylistID
     }
 
     static func copy(ids: [String], rows: StoreEpisodeRows, library: LibraryModel) {
@@ -77,8 +79,9 @@ final class EpisodePasteboardProvider: NSObject, NSPasteboardItemDataProvider {
         pasteboard.writeObjects(items)
     }
 
-    static func drag(_ source: StoredEpisodeDrag, library: LibraryModel) -> NSPasteboardItem {
-        dragProvider(source, library: library).item()
+    static func drag(_ source: StoredEpisodeDrag, library: LibraryModel, playlistID: String? = nil) -> NSPasteboardItem {
+        EpisodePasteboardProvider(id: source.id, summary: source.summary, library: library, drag: true,
+                                  source: source, sourcePlaylistID: playlistID).item()
     }
 
     static func dragProvider(_ source: StoredEpisodeDrag, library: LibraryModel) -> EpisodePasteboardProvider {
@@ -107,7 +110,7 @@ final class EpisodePasteboardProvider: NSObject, NSPasteboardItemDataProvider {
             if let url { item.setData(url.dataRepresentation, forType: .URL) }
         case .init(UTType.podListEpisode.identifier):
             let transfer = EpisodeTransfer(episodes: [DraggedEpisode(episodeID: id, title: title)],
-                                           sourcePlaylistID: nil, title: title, shareURL: url)
+                                           sourcePlaylistID: sourcePlaylistID, title: title, shareURL: url)
             if let data = try? transfer.encoded() { item.setData(data, forType: type) }
         default:
             break

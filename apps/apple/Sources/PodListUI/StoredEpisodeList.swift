@@ -10,13 +10,18 @@ struct StoreEpisodeRequest: Equatable {
     let database: LocalDatabase
     let view: PodListDomain.View?
     let search: String
+    var playlistID: String? = nil
 
     static func == (lhs: Self, rhs: Self) -> Bool {
-        lhs.database === rhs.database && lhs.view == rhs.view && lhs.search == rhs.search
+        lhs.database === rhs.database && lhs.view == rhs.view && lhs.search == rhs.search && lhs.playlistID == rhs.playlistID
     }
 
     static func make(database: LocalDatabase, destination: Destination?, search: String, podcastPage: Bool,
-                     textScale: Double, library: LibraryModel, storeViews: Bool = true) -> Self? {
+                     textScale: Double, library: LibraryModel, storeViews: Bool = true, playlistTab: PlaylistTab = .entries,
+                     isTrashed: Bool = false) -> Self? {
+        if case let .playlist(id) = destination, playlistTab == .entries, !isTrashed, textScale <= 1 {
+            return .init(database: database, view: nil, search: search, playlistID: id)
+        }
         guard storeViews, !podcastPage, textScale <= 1 else { return nil }
         switch destination {
         case let .view(id):
@@ -29,6 +34,7 @@ struct StoreEpisodeRequest: Equatable {
     }
 
     func query(now: Int64) -> EpisodeListQuery {
+        if let playlistID { return .playlist(playlistID, search: search) }
         if let view { return .view(view, now: now, search: search) }
         return .search(search)
     }

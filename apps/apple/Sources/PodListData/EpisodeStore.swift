@@ -7,6 +7,11 @@ package enum EpisodeListQuery: Equatable, Sendable {
     case search(String)
     case playlist(String, search: String? = nil)
 
+    package var usesEntryIdentity: Bool {
+        if case .playlist = self { return true }
+        return false
+    }
+
     var ids: CompiledQuery { ids(edits: nil) }
 
     func ids(edits: String?) -> CompiledQuery {
@@ -77,17 +82,21 @@ package struct EpisodeSummary: Equatable, Sendable {
     package let starred: Bool
     package let inProgress: Bool
 
+    package let entryOrdinal: Int?
+    package let entryPosition: Double?
+    package let isCursor: Bool
+
     package var isPlaceholder: Bool { published == nil }
 
-    static let columns = """
+    static func columns(episodeID: String = "e.id") -> String { """
         e.title, s.title, e.published, e.duration, COALESCE(NULLIF(e.artwork_url, ''), s.artwork_url),
         e.website_url, e.audio_url, e.chapters <> '[]' OR e.chapters_url IS NOT NULL,
-        EXISTS (SELECT 1 FROM episode_state st WHERE st.episode_id = e.id AND st.played_at IS NOT NULL),
-        EXISTS (SELECT 1 FROM episode_state st WHERE st.episode_id = e.id AND st.starred = 1),
+        EXISTS (SELECT 1 FROM episode_state st WHERE st.episode_id = \(episodeID) AND st.played_at IS NOT NULL),
+        EXISTS (SELECT 1 FROM episode_state st WHERE st.episode_id = \(episodeID) AND st.starred = 1),
         EXISTS (SELECT 1 FROM entry_index x WHERE x.episode_id = e.id AND x.position > 0)
-        """
+        """ }
 
-    init(_ row: SQLiteColumns) {
+    init(_ row: SQLiteColumns, entry: Bool = false) {
         rowID = row.int(0)!
         id = row.text(1)!
         title = row.text(2) ?? "Episode details pending sync"
@@ -99,7 +108,10 @@ package struct EpisodeSummary: Equatable, Sendable {
         hasChapters = row.int(9) == 1
         played = row.int(10) == 1
         starred = row.int(11) == 1
-        inProgress = row.int(12) == 1
+        inProgress = (entry ? (row.double(14) ?? 0) > 0 : row.int(12) == 1)
+        entryOrdinal = entry ? row.int(13).map(Int.init) : nil
+        entryPosition = entry ? row.double(14) : nil
+        isCursor = entry && row.int(15) == 1
     }
 }
 
@@ -191,6 +203,20 @@ package struct EpisodeStore: Sendable {
         }
     }
 
+    /// Entry rowids can be reused after a deletion. Read their IDs in the
+    /// same snapshot as the order so outstanding commands keep their targets.
+    package func entryOrder(_ list: EpisodeListQuery, generation: UInt64)
+        async throws -> EpisodeQueryResult<[EpisodeRowIdentity]> {
+        try await tagged(generation) { db in
+            let query = list.numbered
+            return try db.read("""
+                \(query.sql)
+                SELECT n.row_id, \(list.episodeID) FROM numbered n
+                JOIN (\(list.source)) ON \(list.rowID) = n.row_id ORDER BY n.position
+                """, query.params) { .init(rowID: $0.int(0)!, id: $0.text(1)!) }
+        }
+    }
+
     package func identities(rowIDs: [Int64], generation: UInt64) async throws -> EpisodeQueryResult<[EpisodeRowIdentity]> {
         try await identities(column: "rowid", values: rowIDs, generation: generation)
     }
@@ -250,9 +276,9 @@ package struct EpisodeStore: Sendable {
                 let batch = ids[start..<min(start + 200, ids.count)]
                 result += try db.read("""
                     WITH requested(id) AS (VALUES \(batch.map { _ in "(?)" }.joined(separator: ",")))
-                    SELECT e.rowid, e.id, \(EpisodeSummary.columns)
+                    SELECT e.rowid, e.id, \(EpisodeSummary.columns())
                     FROM requested r JOIN episode e ON e.id = r.id JOIN subscription s ON s.id = e.subscription_id
-                    """, batch.map(SQLValue.text), map: EpisodeSummary.init)
+                    """, batch.map(SQLValue.text), map: { EpisodeSummary($0) })
             }
             return result
         }
@@ -343,16 +369,19 @@ package struct EpisodeStore: Sendable {
     }
     /// Search the published order so a newer commit cannot turn an ordinal
     /// into the identity of a different Episode before the table catches up.
-    package func nextTitle(prefix: String, fallback: String, after position: Int?, rowIDs: [Int64], generation: UInt64)
+    package func nextTitle(prefix: String, fallback: String, after position: Int?, rowIDs: [Int64], list: EpisodeListQuery? = nil, generation: UInt64)
         async throws -> EpisodeQueryResult<(position: Int, usedFallback: Bool)?> {
         try await tagged(generation) { db in
             let ordered = try ProtocolJSON.encode(rowIDs)
+            let source = list?.source ?? "episode e"
+            let rowID = list?.rowID ?? "e.rowid"
+            let title = "COALESCE(e.title_folded, 'episode details pending sync')"
             func match(_ prefix: String, after position: Int?) throws -> Int? {
                 let folded = Mentions.fold(prefix)
                 guard !folded.isEmpty else { return nil }
                 let after: Int
                 if let position, rowIDs.indices.contains(position),
-                   try db.read("SELECT instr(title_folded, ?) FROM episode WHERE rowid = ?",
+                   try db.read("SELECT instr(\(title), ?) FROM \(source) WHERE \(rowID) = ?",
                                [.text(folded), .integer(rowIDs[position])], map: { $0.int(0) }).first == 1 {
                     after = position
                 } else {
@@ -360,8 +389,8 @@ package struct EpisodeStore: Sendable {
                 }
                 return try db.read("""
                     SELECT requested.key FROM json_each(?) AS requested
-                    JOIN episode e ON e.rowid = requested.value
-                    WHERE instr(e.title_folded, ?) = 1
+                    JOIN (\(source)) ON \(rowID) = requested.value
+                    WHERE instr(\(title), ?) = 1
                     ORDER BY requested.key <= ?, requested.key LIMIT 1
                     """, [.text(ordered), .text(folded), .integer(Int64(after))]) { Int($0.int(0)!) }.first
             }
@@ -446,10 +475,13 @@ extension SQLite {
                 scope = ""
                 params = batch.map(SQLValue.integer)
             }
+            let entryColumns = list.usesEntryIdentity
+                ? ", x.ordinal + 1, x.position, x.episode_id = (SELECT json_extract(p.doc, '$.cursor') FROM playlist p WHERE p.id = x.playlist_id)"
+                : ""
             let found = try read("""
-                SELECT \(list.rowID), \(list.episodeID), \(EpisodeSummary.columns)
+                SELECT \(list.rowID), \(list.episodeID), \(EpisodeSummary.columns(episodeID: list.episodeID))\(entryColumns)
                 FROM \(list.source) WHERE \(scope)\(list.rowID) IN (\(placeholders))
-                """, params, map: EpisodeSummary.init)
+                """, params, map: { EpisodeSummary($0, entry: list.usesEntryIdentity) })
             for summary in found { rows[summary.rowID] = summary }
         }
         return rowIDs.compactMap { rows[$0] }

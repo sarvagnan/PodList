@@ -26,6 +26,51 @@ private struct StoreFixtureRandom {
 }
 
 @MainActor
+@Test(arguments: [UInt64(7), 19, 73])
+func playlistStoreParity(seed: UInt64) async throws {
+    var random = StoreFixtureRandom(seed: seed)
+    let episodes = (0..<85).map { index in
+        episode("e-\(index)", title: ["Night", "Rain", "Ámber"][random.next(3)],
+                published: Int64(random.next(10)), duration: [nil, 80, 150][random.next(3)])
+    }
+    var state = State.initial()
+    var entries = (0..<100).map { Entry(episodeId: "e-\($0)", position: Double(random.next(40)), positionAt: 0) }
+    for index in entries.indices { entries.swapAt(index, index + random.next(entries.count - index)) }
+    state.playlists[0].entries = entries
+    state.playlists[0].cursor = entries[3].episodeId
+    let db = try LocalDatabase(path: ":memory:", standalone: true)
+    try await db.saveState(state)
+    try await db.upsertLibrary(subscriptions: [subscription()], episodes: episodes)
+    let library = LibraryModel(snapshot: try await db.readLibrary(), deviceID: "test", now: 0)
+    let id = state.playlists[0].id
+    for search in ["", "rain", "pending sync", "absent"] {
+        let expected = library.rows(for: .playlist(id), search: search)
+        let store = db.episodeStore
+        let query = EpisodeListQuery.playlist(id, search: search)
+        let result = try await store.rows(query, range: 0..<100, generation: 1)
+        #expect(result.value.map(\.id) == expected.map(\.id))
+        #expect(result.value.map(\.title) == expected.map(\.title))
+        #expect(result.value.map(\.entryOrdinal) == expected.map(\.ordinal))
+        #expect(result.value.map(\.entryPosition) == expected.map(\.position))
+        #expect(result.value.map(\.isCursor) == expected.map(\.isCursor))
+        #expect(result.value.map(\.isPlaceholder) == expected.map { $0.episode == nil })
+        #expect(try await store.count(query, generation: 1).value == expected.count)
+
+        let window = WindowModel()
+        window.navigate(to: .playlist(id))
+        window.search = search
+        let rows = StoreEpisodeRows()
+        let task = Task { await rows.run(query, database: db, window: window) }
+        defer { task.cancel() }
+        try await until { rows.totalCount == expected.count }
+        rows.selectAll()
+        await rows.waitForSelection()
+        #expect(rows.selection.ids == expected.map(\.id))
+        #expect(window.selection == Set(expected.map(\.id)))
+    }
+}
+
+@MainActor
 @Test(arguments: [UInt64(3), 17, 53])
 func storedEpisodeRowsMatchTheInMemoryLibraryAndViews(seed: UInt64) async throws {
     var random = StoreFixtureRandom(seed: seed)

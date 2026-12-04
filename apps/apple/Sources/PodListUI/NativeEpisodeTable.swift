@@ -2,6 +2,7 @@
 import AppKit
 import PodListData
 import SwiftUI
+import UniformTypeIdentifiers
 
 /// Both sources publish reference-identity snapshots. Selection and scroll use
 /// the lookup index already built alongside each projection.
@@ -39,10 +40,13 @@ protocol NativeEpisodeRow {
     var title: String { get }
     var tablePublished: Int64? { get }
     var durationText: String { get }
+    var positionText: String { get }
     var badge: EpisodeBadge { get }
     var ordinal: Int? { get }
     var isCursor: Bool { get }
 }
+
+extension NativeEpisodeRow { var positionText: String { "—" } }
 
 extension EpisodeRow: NativeEpisodeRow {
     var actionID: String { id }
@@ -99,6 +103,7 @@ struct NativeEpisodeTable: NSViewRepresentable {
     let rows: any NativeEpisodeRows
     let layout: EpisodeTableLayout
     var podcast = false
+    var playlist = false
     @Binding var selection: Set<String>
     @Binding var anchor: RowAnchor?
     let activate: (Set<String>) -> Void
@@ -113,6 +118,10 @@ struct NativeEpisodeTable: NSViewRepresentable {
     var copyStoredRows: (([String]) -> Void)?
     var dragStoredRow: ((StoredEpisodeDrag) -> (any NSPasteboardWriting)?)?
     var activateStoredRows: (([String]) -> Void)?
+    var removeStoredRows: (([String]) -> Void)?
+    var dropStoredRows: (([EpisodeTransfer], Int, Bool) -> Bool)?
+    var accessibilityLabel: String?
+
     @Environment(\.libraryPlaybackBarInset) private var playbackInset
     @Environment(\.accessibilityShowButtonShapes) private var showButtonShapes
 
@@ -176,6 +185,18 @@ struct NativeEpisodeTable: NSViewRepresentable {
             let reload = previous?.rows !== next.rows
             let table = scroll.table
             configuration = next
+            if reload || previous?.playlist != next.playlist {
+                table.tableColumns[0].title = next.playlist ? "Entry" : "Episode"
+                table.tableColumns[1].title = next.playlist ? "Position" : "Published"
+            }
+            table.setAccessibilityLabel(next.accessibilityLabel)
+            if next.dropStoredRows != nil {
+                table.registerForDraggedTypes([.init(UTType.podListEpisode.identifier)])
+                table.setDraggingSourceOperationMask([.move, .copy], forLocal: true)
+            } else {
+                table.unregisterDraggedTypes()
+                table.setDraggingSourceOperationMask(.copy, forLocal: true)
+            }
             applyingSelection = true
             scrolling.updatingRows = true
             defer {
@@ -198,7 +219,7 @@ struct NativeEpisodeTable: NSViewRepresentable {
                 observeStoredRows(next.rows as? StoreEpisodeRows, in: table)
                 table.reloadData()
             }
-            updateColumns(in: table, layout: next.layout, podcast: next.podcast)
+            updateColumns(in: table, layout: next.layout, podcast: next.podcast, playlist: next.playlist)
             if reload || next.selection != appliedSelection {
                 appliedSelection = next.selection
                 let indices = (next.rows as? StoreEpisodeRows)?.selectedIndexes ?? next.rows.indexes(for: appliedSelection)
@@ -311,7 +332,7 @@ struct NativeEpisodeTable: NSViewRepresentable {
             }
         }
 
-        private func updateColumns(in table: NativeEpisodeNSTableView, layout: EpisodeTableLayout, podcast: Bool) {
+        private func updateColumns(in table: NativeEpisodeNSTableView, layout: EpisodeTableLayout, podcast: Bool, playlist: Bool) {
             guard appliedWidth != layout.width else { return }
             appliedWidth = layout.width
             applyingColumns = true
@@ -319,7 +340,14 @@ struct NativeEpisodeTable: NSViewRepresentable {
             let visible = NativeEpisodeColumn.visible(in: layout)
             for (kind, column) in zip(NativeEpisodeColumn.allCases, table.tableColumns) {
                 column.isHidden = !visible.contains(kind)
-                let limits = kind.limits(in: layout, podcast: podcast)
+                let limits = if playlist {
+                    switch kind {
+                    case .episode: layout.playlistTitle
+                    case .published: EpisodeTableLayout.position
+                    case .length: EpisodeTableLayout.length
+                    case .state: EpisodeTableLayout.state
+                    }
+                } else { kind.limits(in: layout, podcast: podcast) }
                 // Relax old bounds before resizing. Tightening either bound
                 // first can silently clamp the width and skip AppKit's resize.
                 if limits.minimum < column.minWidth { column.minWidth = limits.minimum }
@@ -392,7 +420,7 @@ struct NativeEpisodeTable: NSViewRepresentable {
                 }
             } else {
                 switch kind {
-                case .published: cell.present(published(episode.tablePublished))
+                case .published: cell.present(configuration.playlist ? episode.positionText : published(episode.tablePublished))
                 case .length: cell.present(episode.durationText)
                 case .state: cell.observeBadge(episode.badge)
                 case .episode: break
@@ -519,6 +547,30 @@ struct NativeEpisodeTable: NSViewRepresentable {
             pasteboard.writeObjects(items.map { $0.pasteboardItem() })
         }
 
+        func deleteSelection(in table: NSTableView) -> Bool {
+            guard let rows = configuration?.rows as? StoreEpisodeRows,
+                  let remove = configuration?.removeStoredRows else { return false }
+            resolveSelectionCommand(in: table, rows: rows, perform: remove)
+            return true
+        }
+
+        func tableView(_ tableView: NSTableView, validateDrop info: any NSDraggingInfo,
+                       proposedRow row: Int, proposedDropOperation dropOperation: NSTableView.DropOperation) -> NSDragOperation {
+            guard configuration?.dropStoredRows != nil else { return [] }
+            tableView.setDropRow(max(0, row), dropOperation: .above)
+            return info.draggingSource as? NSTableView === tableView && !NSEvent.modifierFlags.contains(.option) ? .move : .copy
+        }
+
+        func tableView(_ tableView: NSTableView, acceptDrop info: any NSDraggingInfo, row: Int,
+                       dropOperation: NSTableView.DropOperation) -> Bool {
+            guard let drop = configuration?.dropStoredRows else { return false }
+            let type = NSPasteboard.PasteboardType(UTType.podListEpisode.identifier)
+            let values = (info.draggingPasteboard.pasteboardItems ?? []).compactMap {
+                $0.data(forType: type).flatMap { try? EpisodeTransfer.decoded($0) }
+            }
+            return !values.isEmpty && drop(values, row, NSEvent.modifierFlags.contains(.option))
+        }
+
         func interacted() { configuration?.interacted?() }
         func selectAllStoredRows() -> Bool {
             guard let rows = configuration?.rows as? StoreEpisodeRows else { return false }
@@ -622,6 +674,11 @@ final class NativeEpisodeNSTableView: NSTableView {
     override func mouseDown(with event: NSEvent) {
         coordinator?.interacted()
         super.mouseDown(with: event)
+    }
+
+    override func keyDown(with event: NSEvent) {
+        if (event.keyCode == 51 || event.keyCode == 117), coordinator?.deleteSelection(in: self) == true { return }
+        super.keyDown(with: event)
     }
 
     @objc func copy(_ sender: Any?) { coordinator?.copy(in: self) }

@@ -163,7 +163,8 @@ public struct PodListWindow: SwiftUI.View {
         let deletedPlaylist = deletedPlaylistBehindSettings(in: library)
         let storeRequest = app.database.flatMap {
             StoreEpisodeRequest.make(database: $0, destination: window.destination, search: window.search,
-                                     podcastPage: window.isPodcastPage, textScale: textScale, library: library, storeViews: app.storeViews)
+                                     podcastPage: window.isPodcastPage, textScale: textScale, library: library, storeViews: app.storeViews,
+                                     playlistTab: window.playlistTab, isTrashed: deletedPlaylist != nil)
         }
         let sidebarInput = SidebarCounts.Input(library: library, database: app.storeViews ? app.database : nil)
         let stored = storeRequest == nil ? nil : storeRows
@@ -544,7 +545,7 @@ public struct PodListWindow: SwiftUI.View {
             }
         case let .playlist(id):
             if let playlist = deletedPlaylist ?? library.playlist(id), let editing = app.editing {
-                PlaylistContentView(playlist: playlist, library: library, list: list, isTrashed: deletedPlaylist != nil,
+                PlaylistContentView(playlist: playlist, library: library, list: list, stored: stored, isTrashed: deletedPlaylist != nil,
                                     window: window, app: app, editing: editing, presentation: playlistPresentation)
             }
         case let .subscription(id):
@@ -901,7 +902,7 @@ public struct PodListWindow: SwiftUI.View {
     private func usesStore(for context: WindowContext, in library: LibraryModel) -> Bool {
         guard let database = app.database else { return false }
         return StoreEpisodeRequest.make(database: database, destination: context.destination, search: context.search,
-            podcastPage: context.podcastFeed != nil, textScale: textScale, library: library, storeViews: app.storeViews) != nil
+            podcastPage: context.podcastFeed != nil, textScale: textScale, library: library, storeViews: app.storeViews, playlistTab: context.playlistTab) != nil
     }
 
     private func restoreContext(in library: LibraryModel) {
