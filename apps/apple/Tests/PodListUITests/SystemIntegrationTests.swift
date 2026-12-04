@@ -119,3 +119,9 @@ import PodListDomain
     try second.acknowledge(.deletion, token: later)
     #expect(try first.pending(.deletion) == nil)
 }
+
+
+@Test func spotlightRetryBackoffIsBounded() {
+    #expect([0, 1, 2, 5, 6, 100].map(SpotlightRetry.delay) == [.seconds(1), .seconds(2), .seconds(4),
+        .seconds(32), .seconds(60), .seconds(60)])
+}

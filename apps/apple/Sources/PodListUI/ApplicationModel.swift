@@ -133,6 +133,7 @@ public final class ApplicationModel {
     }
     @ObservationIgnored private var downloads: DownloadStore?
     @ObservationIgnored private var cleanupTask: Task<Void, Never>?
+    @ObservationIgnored private var lastDownloadPlan: (session: UUID, revision: Int64)?
     @ObservationIgnored private var ruleTask: Task<Void, Never>?
     @ObservationIgnored private var episodeSearchTask: Task<Void, Never>?
 
@@ -162,7 +163,7 @@ public final class ApplicationModel {
     nonisolated public static func openDatabase(_ id: String) throws -> LocalDatabase {
         let directory = try ApplicationStorage.directory()
         try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
-        return try LocalDatabase(path: directory.appendingPathComponent(id + ".sqlite").path, standalone: id == "standalone")
+        return try LocalDatabase.open(path: directory.appendingPathComponent(id + ".sqlite").path, standalone: id == "standalone")
     }
 
     private func loadDatabase(_ id: String) async throws -> LocalDatabase {
@@ -685,6 +686,7 @@ public final class ApplicationModel {
     private enum LibraryRead {
         case catalogue
         case state(includeSubscriptions: Bool)
+        case episodePresentation(id: String, publisherLinks: Bool)
     }
 
     private enum CatalogueRefresh {
@@ -702,12 +704,29 @@ public final class ApplicationModel {
         do {
             let interval = PerformanceSignposts.begin("UpdateLibraryRead")
             defer { PerformanceSignposts.end("UpdateLibraryRead", interval) }
-            snapshot = try await database.readLibrary()
+            snapshot = try await database.readLibrary(reusing: library?.snapshot)
         }
         if let reused = PerformanceSignposts.measure("UpdateLibraryCompare", { library?.reusingCatalogue(for: snapshot) }) {
             return .state(reused)
         }
         return .replacement(await buildLibrary(snapshot, deviceID: deviceID))
+    }
+
+    @concurrent private nonisolated static func readEpisodePresentation(id: String, publisherLinks: Bool,
+            store: EpisodeStore, snapshot: LibrarySnapshot, deviceID: String) async throws -> LibraryModel? {
+        guard let update = try await store.presentationUpdate(for: id, publisherLinks: publisherLinks),
+              let index = snapshot.episodes.firstIndex(where: { $0.id == id }) else { return nil }
+        var episodeLinks = snapshot.episodeLinks
+        var podcastLinks = snapshot.podcastLinks
+        for link in update.episodeLinks { episodeLinks[link.id] = link.url }
+        if let link = update.podcastLink { podcastLinks[link.id] = link.url }
+        guard snapshot.episodes[index].chapters != update.chapters || episodeLinks != snapshot.episodeLinks ||
+              podcastLinks != snapshot.podcastLinks else { return nil }
+        var episodes = snapshot.episodes
+        episodes[index].chapters = update.chapters
+        return await buildLibrary(LibrarySnapshot(state: snapshot.state, subscriptions: snapshot.subscriptions,
+            episodes: episodes, episodeLinks: episodeLinks, podcastLinks: podcastLinks, isReady: snapshot.isReady),
+            deviceID: deviceID)
     }
 
     @ObservationIgnored private var libraryRead: Task<Void, any Error>?
@@ -723,7 +742,14 @@ public final class ApplicationModel {
         let task = Task { @MainActor [weak self] in
             _ = await previous?.result
             guard let self, self.generation == token else { return }
-            if case let .state(includeSubscriptions) = kind, let library = self.library {
+            if case let .episodePresentation(id, publisherLinks) = kind {
+                guard let library = self.library,
+                      let updated = try await Self.readEpisodePresentation(id: id, publisherLinks: publisherLinks,
+                          store: database.episodeStore, snapshot: library.snapshot, deviceID: self.deviceID),
+                      self.generation == token else { return }
+                self.library = updated
+                return
+            } else if case let .state(includeSubscriptions) = kind, let library = self.library {
                 let snapshot = try await database.readLocalState(in: library.snapshot, includeSubscriptions: includeSubscriptions)
                 guard self.generation == token else { return }
                 guard library.applyLocalState(snapshot) else { return }
@@ -759,17 +785,20 @@ public final class ApplicationModel {
         _ = await editing?.edit([change], name: name, reload: true)
     }
     public func resolveEpisodeDetails(_ id: String) async {
-        guard let database, let library, let episode = library.row(id).episode else { return }
+        guard let database else { return }
         let token = generation
-        var readPublisherMetadata = false
-        if library.snapshot.episodeLinks[id] == nil, let sub = library.snapshot.subscriptions.first(where: { $0.id == episode.subscriptionId }) {
-            readPublisherMetadata = (try? await libraryEditing?.source.readPodcast(sub.feedUrl)) != nil
-        }
-        let chapters = try? await ChapterResolver.resolve(episodeID: id, origin: origin.flatMap(URL.init(string:)), database: database)
-        guard token == generation else { return }
-        // The resolver also caches the fetch date. That alone does not change the Library UI.
-        guard readPublisherMetadata || chapters.map({ $0 != episode.chapters }) == true else { return }
-        await reloadLocal(); playback?.refresh()
+        let store = database.episodeStore
+        guard let source = try? await store.publisherSource(for: id), generation == token else { return }
+        let readPublisherMetadata: Bool
+        if source.websiteURL == nil {
+            readPublisherMetadata = (try? await libraryEditing?.source.readPodcast(source.feedURL)) != nil
+        } else { readPublisherMetadata = false }
+        guard generation == token else { return }
+        _ = try? await ChapterResolver.resolve(episodeID: id, origin: origin.flatMap(URL.init(string:)), database: database)
+        guard generation == token else { return }
+        do { try await updateLibrary(.episodePresentation(id: id, publisherLinks: readPublisherMetadata)) }
+        catch { syncError = ConnectionValidation.message(for: error) }
+        if generation == token { playback?.refresh() }
     }
     public func setDownloadRule(subscription: String, mode: DownloadMode, cap: Int64?) {
         Task { _ = await setDownloadRules(subscriptions: [subscription], mode: mode, cap: cap) }
@@ -785,15 +814,32 @@ public final class ApplicationModel {
     private func scheduleRules() {
         let interval = PerformanceSignposts.begin("ScheduleDownloadRules")
         defer { PerformanceSignposts.end("ScheduleDownloadRules", interval) }
-        guard let downloads, let library else { return }
+        guard let downloads, let database, let library else { return }
+        let store = database.episodeStore
+        let deviceID = library.deviceID
         let origin = origin.flatMap(URL.init(string:))
+        let token = generation
         ruleTask?.cancel()
         ruleTask = Task { [weak self] in
             do {
                 try await Task.sleep(for: .seconds(1))
-                try await downloads.apply(snapshot: library.snapshot, deviceID: library.deviceID, origin: origin, now: Int64(Date().timeIntervalSince1970 * 1000))
-                if case .rules? = self?.downloadRetry { self?.downloadError = nil; self?.downloadRetry = nil }
+                guard let self, self.generation == token else { return }
+                // A refresh can cancel the debounce. Once applying a plan, keep it
+                // queued and advance its revision only after the files are reconciled.
+                self.ruleTask = nil
+                let previous = self.lastDownloadPlan.flatMap { $0.session == token ? $0.revision : nil }
+                let scope = try await database.downloadScope(since: previous)
+                if scope.subscriptions?.isEmpty != true {
+                    try await downloads.apply(store: store, subscriptions: scope.subscriptions, deviceID: deviceID,
+                                              origin: origin, now: Int64(Date().timeIntervalSince1970 * 1000))
+                }
+                guard self.generation == token else { return }
+                self.lastDownloadPlan = (token, max(scope.revision, self.lastDownloadPlan.flatMap {
+                    $0.session == token ? $0.revision : nil
+                } ?? 0))
+                if case .rules? = self.downloadRetry { self.downloadError = nil; self.downloadRetry = nil }
             } catch is CancellationError {} catch {
+                guard self?.generation == token else { return }
                 self?.downloadRetry = .rules
                 self?.downloadError = LibraryMessages.failure(error, operation: .downloadRules)
             }

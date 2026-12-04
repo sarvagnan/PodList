@@ -18,6 +18,10 @@ package struct SpotlightChange: Sendable {
 }
 
 extension LocalDatabase {
+    package func spotlightChanges(limit: Int64 = 200) async throws -> [SpotlightChange] {
+        try await episodeStore.spotlightChanges(limit: limit)
+    }
+
     package func spotlightCheckpoint() throws -> String? { try getMeta("spotlightCheckpoint") }
 
     package func requestSpotlightRepair() throws { try setMeta("spotlightRepair", "true") }
@@ -43,6 +47,8 @@ extension LocalDatabase {
             guard let raw = try getMeta("spotlightRebuildKind"), let kind = SpotlightChange.Kind(rawValue: raw) else {
                 return false
             }
+            storage.suppressSpotlightWakeup = true
+            defer { storage.suppressSpotlightWakeup = false }
             let after = try getMeta("spotlightRebuildAfter").flatMap(Int64.init)
             let table: String
             let source: String
@@ -102,8 +108,21 @@ extension LocalDatabase {
         }
     }
 
-    package func spotlightChanges(limit: Int64 = 200) throws -> [SpotlightChange] {
-        try storage.transaction(readOnly: true) {
+    package func commitSpotlightCheckpoint(_ checkpoint: String, through sequence: Int64?) throws {
+        try storage.transaction {
+            try setMeta("spotlightCheckpoint", checkpoint)
+            if let sequence {
+                // A write arriving during Core Spotlight indexing replaces the pending row
+                // with a new sequence so that this acknowledgement cannot remove it.
+                try storage.execute("DELETE FROM spotlight_pending WHERE seq <= ?", [.integer(sequence)])
+            }
+        }
+    }
+}
+
+extension EpisodeStore {
+    package func spotlightChanges(limit: Int64 = 200) async throws -> [SpotlightChange] {
+        try await read { storage in
             let changes = try storage.read("SELECT seq, kind, id FROM spotlight_pending ORDER BY seq LIMIT ?", [.integer(limit)]) {
                 ($0.int(0)!, SpotlightChange.Kind(rawValue: $0.text(1)!)!, $0.text(2)!)
             }
@@ -135,14 +154,4 @@ extension LocalDatabase {
         }
     }
 
-    package func commitSpotlightCheckpoint(_ checkpoint: String, through sequence: Int64?) throws {
-        try storage.transaction {
-            try setMeta("spotlightCheckpoint", checkpoint)
-            if let sequence {
-                // A write arriving during Core Spotlight indexing replaces the pending row
-                // with a new sequence so that this acknowledgement cannot remove it.
-                try storage.execute("DELETE FROM spotlight_pending WHERE seq <= ?", [.integer(sequence)])
-            }
-        }
-    }
 }

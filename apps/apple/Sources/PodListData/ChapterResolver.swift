@@ -5,9 +5,16 @@ public enum ChapterResolver {
     /// Both paths use the Episode cache. Failed publisher reads remain retryable after going online.
     public static func resolve(episodeID: String, origin: URL?, database: LocalDatabase, stored: URL? = nil,
                                transport: (any SyncTransport)? = nil, publisher: any PublisherReader = PublisherHTTP()) async throws -> [Chapter] {
-        let row = try await database.query("SELECT chapters, chapters_url, chapters_fetched_at, audio_url FROM episode WHERE id = ?", [.text(episodeID)]).first
-        let cached = try row?["chapters"]?.string.map { try ProtocolJSON.decode([Chapter].self, from: $0) } ?? []
-        if row?["chapters_fetched_at"]?.int != nil { return cached }
+        let row = try await database.episodeStore.read { db in
+            try db.read("""
+                SELECT chapters, chapters_url, chapters_fetched_at, audio_url
+                FROM episode WHERE id = ?
+                """, [.text(episodeID)]) {
+                    (chapters: $0.text(0)!, chaptersURL: $0.text(1), fetched: $0.int(2), audioURL: $0.text(3)!)
+                }.first
+        }
+        let cached = try row.map { try ProtocolJSON.decode([Chapter].self, from: $0.chapters) } ?? []
+        if row?.fetched != nil { return cached }
         var chapters: [Chapter] = [], failed = false
         let transport = try transport ?? origin.map { try HttpTransport(address: ServerAddress($0.absoluteString, allowInsecureLocalhost: true)) }
         if let transport {
@@ -15,7 +22,7 @@ public enum ChapterResolver {
             let encoded = episodeID.addingPercentEncoding(withAllowedCharacters: allowed) ?? ""
             do { chapters = try ProtocolJSON.decode([Chapter].self, from: await transport.request(method: "GET", path: "/api/episodes/\(encoded)/chapters", body: nil)) }
             catch { failed = true }
-        } else if let raw = row?["chapters_url"]?.string, let url = URL(string: raw) {
+        } else if let raw = row?.chaptersURL, let url = URL(string: raw) {
             do { chapters = try publisherChapters(await publisher.read(url)) }
             catch { failed = true }
         }
@@ -26,7 +33,7 @@ public enum ChapterResolver {
                 chapters = ID3Chapters.parse(try handle.read(upToCount: ID3Chapters.probeBytes) ?? Data())
             } catch { failed = true }
         }
-        if chapters.isEmpty, transport == nil, let raw = row?["audio_url"]?.string, let url = URL(string: raw) {
+        if chapters.isEmpty, transport == nil, let raw = row?.audioURL, let url = URL(string: raw) {
             do { chapters = ID3Chapters.parse(try await publisher.readPrefix(url, bytes: ID3Chapters.probeBytes)) }
             catch { failed = true }
         }
@@ -35,7 +42,7 @@ public enum ChapterResolver {
         if !failed || !chapters.isEmpty {
             try await database.execute("UPDATE episode SET chapters = ?, chapters_fetched_at = ? WHERE id = ? AND chapters_url IS ? AND audio_url IS ?", [
                 .text(try ProtocolJSON.encode(chapters)), failed ? .null : .integer(Int64(Date().timeIntervalSince1970 * 1000)), .text(episodeID),
-                .optional(row?["chapters_url"]?.string), .optional(row?["audio_url"]?.string)])
+                .optional(row?.chaptersURL), .optional(row?.audioURL)])
         }
         return chapters
     }

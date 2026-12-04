@@ -23,7 +23,30 @@ final class SQLite {
     private var connection: OpaquePointer?
     private var depth = 0
     private(set) var checkpoints: WALCheckpoint?
+    private(set) var libraryJournal: LibraryChangeJournal?
+    var writerReservation: LibraryWriter?
+    private var pendingLibraryChanges: LibraryChanges?
+    private var catalogueInserts: [Int64] = []
+    private var externalVersion: Int64?
+    private var resetChangesOnCommit = false
+    private var revisionWrites: Int64 = 0
+    var suppressSpotlightWakeup = false
+    var episodeCounts: [String: CachedEpisodeCount] = [:]
+    var lastStatementChanges: Int32 { sqlite3_changes(connection) }
+
     var statementTimings: [String: Duration]?
+    var catalogueTimings: [String: Duration]?
+
+    func catalogueTimingStart() -> ContinuousClock.Instant? {
+        catalogueTimings == nil ? nil : .now
+    }
+
+    func recordCatalogueTime(_ phase: String, since start: inout ContinuousClock.Instant?) {
+        guard let began = start else { return }
+        let now = ContinuousClock.now
+        catalogueTimings?[phase, default: .zero] += began.duration(to: now)
+        start = now
+    }
     private var statements: [String: OpaquePointer] = [:]
 
     init(path: String, readOnly: Bool = false, create: Bool = true) throws {
@@ -41,6 +64,114 @@ final class SQLite {
             sqlite3_close(connection)
             connection = nil
             throw error
+        }
+    }
+
+    func startLibraryJournal() throws {
+        libraryJournal = LibraryChangeJournal(revision: try libraryRevision())
+        externalVersion = try dataVersion()
+        sqlite3_update_hook(connection, { context, operation, database, table, rowID in
+            guard let context, let database, let table, strcmp(database, "main") == 0 else { return }
+            Unmanaged<SQLite>.fromOpaque(context).takeUnretainedValue()
+                .captureLibraryChange(operation, table: table, rowID: rowID)
+        }, Unmanaged.passUnretained(self).toOpaque())
+    }
+
+    func libraryRevision() throws -> Int64 {
+        try read("SELECT revision FROM library_revision WHERE singleton = 1") { $0.int(0)! }.first!
+    }
+
+    func markCataloguePage(complete: Bool) {
+        pendingLibraryChanges?.cataloguePage = true
+        pendingLibraryChanges?.catalogueComplete = complete
+    }
+
+    func markStatePartChanged(_ table: String) { pendingLibraryChanges?.stateParts.insert(table) }
+
+    func markDownloadScopeReset() { pendingLibraryChanges?.downloadScopeReset = true }
+    func markDownloadStateResolved() { pendingLibraryChanges?.downloadStateResolved = true }
+
+    func trackDownloadImpact(table: String, old: Row?, new: Row?) {
+        switch table {
+        case "entry_index" where old == nil || new == nil,
+             "episode_state" where (old?["played_at"]?.int != nil) != (new?["played_at"]?.int != nil)
+                || old?["starred"]?.int != new?["starred"]?.int:
+            if let id = (new ?? old)?["episode_id"]?.string { pendingLibraryChanges?.downloadEpisodeIDs.insert(id) }
+        case "download_rule":
+            if let id = (new ?? old)?["subscription_id"]?.string { pendingLibraryChanges?.downloadSubscriptionIDs.insert(id) }
+        default: break
+        }
+    }
+
+    func hasCurrentLibraryJournal() throws -> Bool {
+        try dataVersion() == externalVersion
+    }
+
+    func refreshExternalChanges() throws {
+        let version = try dataVersion()
+        guard version != externalVersion, let journal = libraryJournal else { return }
+        let revision = try libraryRevision()
+        if revision > journal.revision {
+            // A different PodList process already journaled this commit. Adopting
+            // it without another write prevents observers waking each other.
+            externalVersion = version
+            journal.reset(to: revision)
+        } else {
+            try transaction { resetChangesOnCommit = true }
+        }
+    }
+
+    private func dataVersion() throws -> Int64 {
+        try read("PRAGMA data_version") { $0.int(0)! }.first!
+    }
+
+    func markEpisodeNotesChanged(_ id: String) throws {
+        if let rowID = try read("SELECT rowid FROM episode WHERE id = ?", [.text(id)], map: { $0.int(0)! }).first,
+           pendingLibraryChanges?.insertedEpisodes.contains(rowID) == false {
+            pendingLibraryChanges?.updatedEpisodes.insert(rowID)
+        }
+    }
+
+    private static let stateParts = Set(StateIndex.tables)
+
+    private func captureLibraryChange(_ operation: Int32, table: UnsafePointer<CChar>, rowID: Int64) {
+        guard pendingLibraryChanges != nil else { return }
+        if strcmp(table, "episode") == 0 {
+            switch operation {
+            case SQLITE_INSERT:
+                if pendingLibraryChanges?.cataloguePage == true {
+                    catalogueInserts.append(rowID)
+                } else {
+                    pendingLibraryChanges?.deletedEpisodes.remove(rowID)
+                    pendingLibraryChanges?.insertedEpisodes.insert(rowID)
+                }
+            case SQLITE_UPDATE:
+                if pendingLibraryChanges?.insertedEpisodes.contains(rowID) == false {
+                    pendingLibraryChanges?.updatedEpisodes.insert(rowID)
+                }
+            case SQLITE_DELETE:
+                pendingLibraryChanges?.insertedEpisodes.formUnion(catalogueInserts)
+                catalogueInserts.removeAll(keepingCapacity: true)
+                pendingLibraryChanges?.updatedEpisodes.remove(rowID)
+                if pendingLibraryChanges?.insertedEpisodes.remove(rowID) == nil {
+                    pendingLibraryChanges?.deletedEpisodes.insert(rowID)
+                }
+            default: break
+            }
+        } else if strcmp(table, "episode_notes") == 0 {
+            // The notes upsert reports description changes separately. Search maintenance
+            // writes folded text in this table without changing any logical Episode data.
+            return
+        } else if strcmp(table, "subscription") == 0 {
+            pendingLibraryChanges?.subscriptions.insert(rowID)
+        } else if strcmp(table, "spotlight_pending") == 0 {
+            if operation != SQLITE_DELETE, !suppressSpotlightWakeup { pendingLibraryChanges?.spotlightChanged = true }
+        } else {
+            switch String(cString: table) {
+            case let part where Self.stateParts.contains(part):
+                pendingLibraryChanges?.stateParts.insert(part)
+            default: break
+            }
         }
     }
 
@@ -194,6 +325,18 @@ final class SQLite {
             return row
         }
     }
+    /// Execute caller SQL with the same journal as typed mutations.
+    func withJournal<T>(_ sql: String, _ params: [SQLValue], _ body: () throws -> T) throws -> T {
+        if depth > 0 { return try body() }
+        let readonly = try withStatement(sql, params) { sqlite3_stmt_readonly($0) != 0 }
+        if readonly { return try body() }
+        return try transaction {
+            pendingLibraryChanges?.catalogueNeedsReload = true
+            pendingLibraryChanges?.downloadScopeReset = true
+            return try body()
+        }
+    }
+
     func execute(_ sql: String, _ params: [SQLValue] = []) throws {
         try withStatement(sql, params) { statement in
             while true {
@@ -204,27 +347,80 @@ final class SQLite {
             }
         }
     }
+    func cacheSpills() -> Int {
+        var current: Int32 = 0
+        var highWater: Int32 = 0
+        sqlite3_db_status(connection, SQLITE_DBSTATUS_CACHE_SPILL, &current, &highWater, 0)
+        return Int(current)
+    }
+
     struct ChangeStamp: Equatable, Sendable {
         let otherWriters: Int64
         let localChanges: Int64
     }
 
     func changeStamp() throws -> ChangeStamp {
-        let otherWriters = try read("PRAGMA data_version") { $0.int(0)! }.first!
-        return ChangeStamp(otherWriters: otherWriters, localChanges: sqlite3_total_changes64(connection))
+        let otherWriters = try dataVersion()
+        // A capture can read its stamp inside its own transaction. The revision
+        // row written at COMMIT does not modify the captured Library.
+        return ChangeStamp(otherWriters: otherWriters, localChanges: sqlite3_total_changes64(connection) - revisionWrites)
     }
 
     func transaction<T>(readOnly: Bool = false, _ body: () throws -> T) throws -> T {
         let outer = depth == 0
         let savepoint = "apple_nested_\(depth)"
+        var timing = outer ? catalogueTimingStart() : nil
         try execute(outer ? (readOnly ? "BEGIN" : "BEGIN IMMEDIATE") : "SAVEPOINT \(savepoint)")
+        recordCatalogueTime("begin", since: &timing)
+        let previousChanges = outer ? nil : pendingLibraryChanges
+        let priorCatalogueInsertCount = catalogueInserts.count
+        if outer, !readOnly, libraryJournal != nil {
+            pendingLibraryChanges = LibraryChanges(revision: 0)
+        }
         depth += 1
-        defer { depth -= 1 }
+        defer {
+            depth -= 1
+            if outer {
+                pendingLibraryChanges = nil
+                catalogueInserts.removeAll(keepingCapacity: true)
+                resetChangesOnCommit = false
+            }
+        }
         do {
             let result = try body()
-            try execute(outer ? "COMMIT" : "RELEASE SAVEPOINT \(savepoint)")
+            if outer, var changes = pendingLibraryChanges {
+                timing = catalogueTimingStart()
+                let version = try dataVersion()
+                let reset = resetChangesOnCommit || version != externalVersion
+                changes.insertedEpisodes.formUnion(catalogueInserts)
+                changes.updatedEpisodes.subtract(changes.insertedEpisodes)
+                changes.revision = try read("""
+                    UPDATE library_revision SET revision = revision + 1,
+                        catalogue = CASE WHEN ? THEN revision + 1 ELSE catalogue END,
+                        episode_state = CASE WHEN ? THEN revision + 1 ELSE episode_state END,
+                        entries = CASE WHEN ? THEN revision + 1 ELSE entries END
+                    WHERE singleton = 1 RETURNING revision
+                    """, [.integer(reset || changes.catalogueNeedsReload || !changes.insertedEpisodes.isEmpty || !changes.updatedEpisodes.isEmpty ||
+                                    !changes.deletedEpisodes.isEmpty || !changes.subscriptions.isEmpty ? 1 : 0),
+                           .integer(reset || changes.catalogueNeedsReload || changes.stateParts.contains("episode_state") ? 1 : 0),
+                           .integer(reset || changes.catalogueNeedsReload || changes.stateParts.contains("entry_index") ? 1 : 0)]) { $0.int(0)! }.first!
+                revisionWrites += 1
+                recordCatalogueTime("revision", since: &timing)
+                try execute("COMMIT")
+                recordCatalogueTime("commit", since: &timing)
+                externalVersion = version
+                if reset { libraryJournal?.reset(to: changes.revision) }
+                else { libraryJournal?.publish(changes) }
+                recordCatalogueTime("publish", since: &timing)
+            } else {
+                try execute(outer ? "COMMIT" : "RELEASE SAVEPOINT \(savepoint)")
+            }
             return result
         } catch {
+            pendingLibraryChanges = previousChanges
+            if !outer, catalogueInserts.count > priorCatalogueInsertCount {
+                catalogueInserts.removeLast(catalogueInserts.count - priorCatalogueInsertCount)
+            }
             if outer { try? execute("ROLLBACK") }
             else { try? execute("ROLLBACK TO SAVEPOINT \(savepoint)"); try? execute("RELEASE SAVEPOINT \(savepoint)") }
             throw error
@@ -233,7 +429,11 @@ final class SQLite {
     func insert(_ table: String, _ row: Row, upsert: Bool = false) throws {
         let columns = row.keys.sorted()
         var sql = "INSERT INTO \(table) (\(columns.joined(separator: ", "))) VALUES (\(columns.map { _ in "?" }.joined(separator: ", ")))"
-        if upsert { sql += " ON CONFLICT (id) DO UPDATE SET " + columns.filter { $0 != "id" }.map { "\($0) = excluded.\($0)" }.joined(separator: ", ") }
+        if upsert {
+            let fields = columns.filter { $0 != "id" }
+            sql += " ON CONFLICT (id) DO UPDATE SET " + fields.map { "\($0) = excluded.\($0)" }.joined(separator: ", ")
+            sql += " WHERE " + fields.map { "\(table).\($0) IS NOT excluded.\($0)" }.joined(separator: " OR ")
+        }
         try execute(sql, columns.map { row[$0]! })
     }
 }

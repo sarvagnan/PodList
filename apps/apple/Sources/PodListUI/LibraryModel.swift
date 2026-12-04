@@ -463,8 +463,10 @@ public final class LibraryModel: Sendable {
               before.episodes == snapshot.episodes, before.episodeLinks == snapshot.episodeLinks,
               before.podcastLinks == snapshot.podcastLinks else { return nil }
         // Retain the published storage so the duplicate catalogue can be freed off the main actor.
-        return LibrarySnapshot(state: snapshot.state, subscriptions: before.subscriptions, episodes: before.episodes,
+        var reused = LibrarySnapshot(state: snapshot.state, subscriptions: before.subscriptions, episodes: before.episodes,
             episodeLinks: before.episodeLinks, podcastLinks: before.podcastLinks, isReady: before.isReady)
+        reused.catalogueVersion = snapshot.catalogueVersion
+        return reused
     }
 
     /// Apply a local State read to the existing catalogue. Return whether any
@@ -474,7 +476,10 @@ public final class LibraryModel: Sendable {
         let before = current.withLock { $0 }
         let previous = projection.unobserved
         let viewExpired = previous.nextViewExpiry.map { Double(now) > $0 } ?? false
-        if !viewExpired, before.state == snapshot.state, before.subscriptions == snapshot.subscriptions { return false }
+        if !viewExpired, before.state == snapshot.state, before.subscriptions == snapshot.subscriptions {
+            current.withLock { $0.catalogueVersion = snapshot.catalogueVersion }
+            return false
+        }
 
         let playback = before.subscriptions == snapshot.subscriptions && !viewExpired
             ? PositionChanges(from: before.state, to: snapshot.state) : nil

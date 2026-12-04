@@ -43,7 +43,7 @@ public final class AutomationActions {
         guard let app else { throw AutomationFailure("PodList is not running.") }
         await app.start()
         guard let database = app.database else { throw AutomationFailure("Open a Library in PodList first.") }
-        return try await database.automationEpisodes(identifiers)
+        return try await database.episodeStore.automationEpisodes(identifiers)
     }
 
     public func performUndoable(_ name: String, arguments: JSONValue = [:], undoManager: UndoManager?) async throws -> JSONValue {
@@ -64,12 +64,12 @@ public final class AutomationActions {
             return editing
         }
         func checkEpisodes(_ ids: [String]) async throws {
-            guard try await database.automationEpisodes(ids).count == ids.count else {
+            guard try await database.episodeStore.automationEpisodes(ids).count == ids.count else {
                 throw AutomationFailure("An Episode is unavailable. Search or list Episodes again.")
             }
         }
         func checkPlaylist(_ id: String) async throws {
-            guard try await database.automationPlaylistName(id) != nil else {
+            guard try await database.episodeStore.automationPlaylistName(id) != nil else {
                 throw AutomationFailure("Playlist unavailable. List Playlists again.")
             }
         }
@@ -77,13 +77,13 @@ public final class AutomationActions {
         let now = Int64(Date().timeIntervalSince1970 * 1000)
         switch name {
         case "list_views":
-            let page = try await database.automationViewList(offset: offset, limit: limit, now: now)
+            let page = try await database.episodeStore.automationViewList(offset: offset, limit: limit, now: now)
             let values: [JSONValue] = zip(page.views, page.counts).map { view, count in
                 ["id": .string(view.id), "name": .string(view.name), "count": .number(Double(count))]
             }
             return Self.page(values, total: page.total, offset: offset, limit: limit, key: "views")
         case "list_playlists":
-            let page = try await database.automationPlaylistList(offset: offset, limit: limit)
+            let page = try await database.episodeStore.automationPlaylistList(offset: offset, limit: limit)
             let values: [JSONValue] = page.playlists.map {
                 ["id": .string($0.id), "name": .string($0.name), "count": .number(Double($0.count)), "active": .bool($0.active)]
             }
@@ -91,17 +91,16 @@ public final class AutomationActions {
         case "list_episodes", "search_episodes":
             let page: AutomationPage
             if name == "search_episodes" {
-                page = try await database.automationPage(filter: .init(text: arguments["text"]!.string!), sort: .publishedDesc,
+                page = try await database.episodeStore.automationPage(filter: .init(text: arguments["text"]!.string!), sort: .publishedDesc,
                                                          viewLimit: nil, now: now, offset: offset, limit: limit)
             } else if let id = arguments["view_id"]?.string, arguments["playlist_id"] == nil {
-                guard let view = try await database.automationView(id) else {
+                guard let result = try await database.episodeStore.automationPage(viewID: id, now: now, offset: offset, limit: limit) else {
                     throw AutomationFailure("View unavailable. List Views again.")
                 }
-                page = try await database.automationPage(filter: view.filter, sort: view.sort, viewLimit: view.limit,
-                                                         now: now, offset: offset, limit: limit)
+                page = result
             } else if let id = arguments["playlist_id"]?.string, arguments["view_id"] == nil {
                 try await checkPlaylist(id)
-                page = try await database.automationPage(playlistID: id, offset: offset, limit: limit)
+                page = try await database.episodeStore.automationPage(playlistID: id, offset: offset, limit: limit)
             } else { throw AutomationFailure("Supply exactly one of view_id or playlist_id.") }
             return Self.page(page.episodes.map(Self.episode), total: page.total, offset: offset, limit: limit, key: "episodes")
         case "now_playing":
@@ -127,7 +126,7 @@ public final class AutomationActions {
                 throw AutomationFailure("The Episode is not in that Playlist.")
             }
             try await checkPlaylist(target)
-            guard try await database.automationPlaylistContains(target, episodeID: id) else {
+            guard try await database.episodeStore.automationPlaylistContains(target, episodeID: id) else {
                 throw AutomationFailure("The Episode is not in that Playlist.")
             }
             guard await editor.playFromHere(playlistID: target, episodeID: id, undoManager: undoManager) else { throw AutomationFailure(editor.error ?? "Could not play the Entry. Retry.") }
@@ -164,7 +163,7 @@ public final class AutomationActions {
 
     private static func nowPlaying(_ player: PlaybackController?, database: LocalDatabase) async throws -> JSONValue {
         let id = try await database.activePlaylistID()
-        let name = try await database.automationPlaylistName(id)
+        let name = try await database.episodeStore.automationPlaylistName(id)
         let display = player?.display
         return ["episode_id": display.map { .string($0.episodeID) } ?? .null,
                 "title": display.map { .string($0.title) } ?? .null, "podcast": display.map { .string($0.podcast) } ?? .null,

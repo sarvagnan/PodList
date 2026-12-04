@@ -24,6 +24,7 @@ public actor DownloadStore {
     private let manifestURL: URL
     private var manifest: DownloadManifest
     private var running: [String: (UUID, Task<Void, Never>)] = [:]
+    private var planTask: Task<Void, any Error>?
     private var started = false
     private var suspended = false
     private let changed: @Sendable ([String: DownloadStatus]) -> Void
@@ -98,25 +99,58 @@ public actor DownloadStore {
         suspended = true; running.values.forEach { $0.1.cancel() }; running = [:]
         await transport.shutdown()
     }
-    public func apply(snapshot: LibrarySnapshot, deviceID: String, origin: URL?, now: Int64) throws {
+    package func apply(store: EpisodeStore, subscriptions: Set<String>? = nil, deviceID: String,
+                       origin: URL?, now: Int64) async throws {
+        let previous = planTask
+        let task = Task {
+            _ = await previous?.result
+            try Task.checkCancellation()
+            try await applyPlan(store: store, subscriptions: subscriptions, deviceID: deviceID, origin: origin, now: now)
+        }
+        // Serialize both planning and application. A partial plan cannot cancel a
+        // full reconciliation, and disjoint scopes each get applied.
+        planTask = task
+        try await withTaskCancellationHandler { try await task.value } onCancel: { task.cancel() }
+    }
+
+    private func applyPlan(store: EpisodeStore, subscriptions: Set<String>?, deviceID: String,
+                           origin: URL?, now: Int64) async throws {
+        guard !suspended else { return }
         let interval = PerformanceSignposts.begin("DownloadApply")
         defer { PerformanceSignposts.end("DownloadApply", interval) }
-        let entries = Set(snapshot.state.playlists.flatMap(\.entries).map(\.episodeId))
-        let facts = snapshot.episodes.map { episode in
-            DownloadEpisode(id: episode.id, subscriptionId: episode.subscriptionId, published: episode.published,
-                entry: entries.contains(episode.id), played: snapshot.state.episodeStates[episode.id]?.played != nil,
-                starred: snapshot.state.episodeStates[episode.id]?.starred == true)
+        let storedIDs = manifest.statuses.compactMap { $0.value.phase == .stored ? $0.key : nil }
+        let (batches, orphans) = try await store.downloadRows(deviceID: deviceID, storedIDs: storedIDs,
+            subscriptions: subscriptions, legacySince: manifest.legacySince, now: now)
+        try Task.checkCancellation()
+        guard !suspended else { return }
+        let oldLegacy = manifest.legacySince
+        var legacy = subscriptions == nil ? [:] : oldLegacy
+        let plans = batches.map { batch in
+            let stored = batch.storedIDs.compactMap { id -> StoredDownload? in
+                guard let status = manifest.statuses[id], status.phase == .stored else { return nil }
+                return StoredDownload(episodeId: id, manual: status.manual)
+            }
+            let plan = DownloadPlanner.plan(deviceId: deviceID, rules: batch.rule.map { [$0] } ?? [],
+                episodes: batch.episodes, stored: stored, legacySince: oldLegacy, now: now)
+            legacy[batch.subscriptionID] = plan.legacySince[batch.subscriptionID]
+            return (plan, batch.audioURLs)
         }
-        let plan = DownloadPlanner.plan(deviceId: deviceID, rules: snapshot.state.downloadRules, episodes: facts,
-            stored: manifest.statuses.filter { $0.value.phase == .stored }.map { StoredDownload(episodeId: $0.key, manual: $0.value.manual) },
-            legacySince: manifest.legacySince, now: now)
-        manifest.legacySince = plan.legacySince
-        for id in plan.discard { try remove(id) }
-        for id in plan.fetch where manifest.statuses[id] == nil {
-            let episode = snapshot.episodes.first { $0.id == id }
-            try request(id, sources: PlaybackPolicy.sources(stored: nil, host: episode.flatMap { URL(string: $0.audioUrl) }, proxy: origin.map { AudioSource.proxy($0, episodeID: id) }), manual: false)
+        if oldLegacy != legacy {
+            manifest.legacySince = legacy
+            do { try publish() }
+            catch { manifest.legacySince = oldLegacy; throw error }
         }
-        try publish()
+        for id in orphans where manifest.statuses[id]?.phase == .stored && manifest.statuses[id]?.manual == false {
+            try remove(id)
+        }
+        for (plan, audioURLs) in plans {
+            for id in plan.discard { try remove(id) }
+            for id in plan.fetch where manifest.statuses[id] == nil {
+                let host = audioURLs[id].flatMap { URL(string: $0) }
+                try request(id, sources: PlaybackPolicy.sources(stored: nil, host: host,
+                    proxy: origin.map { AudioSource.proxy($0, episodeID: id) }), manual: false)
+            }
+        }
     }
     private func publish() throws {
         try JSONEncoder().encode(manifest).write(to: manifestURL, options: .atomic)

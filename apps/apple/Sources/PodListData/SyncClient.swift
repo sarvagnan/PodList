@@ -64,6 +64,7 @@ public struct SyncCompatibilityFailure: Error, Codable, Sendable, Equatable {
 package enum SyncMeasurement: Sendable {
     case registration(Duration)
     case state(Duration)
+    case library(Duration)
     case page(Page)
 
     package struct Page: Sendable {
@@ -75,6 +76,7 @@ package enum SyncMeasurement: Sendable {
         package let decode: Duration
         package let filter: Duration
         package let upsert: Duration
+        package let writerPhases: [String: Duration]
         package let callback: Duration
     }
 }
@@ -185,8 +187,21 @@ public actor SyncClient {
         if let started { measurement?(.state(started.duration(to: .now))) }
     }
     private func syncLibrary() async throws {
+        do { try await syncLibraryPages() }
+        catch {
+            await db.finishCatalogueChanges()
+            throw error
+        }
+        await db.finishCatalogueChanges()
+    }
+
+    private func syncLibraryPages() async throws {
         let interval = PerformanceSignposts.begin("SyncLibrary")
-        defer { PerformanceSignposts.end("SyncLibrary", interval) }
+        let begun = measurement == nil ? nil : ContinuousClock.now
+        defer {
+            PerformanceSignposts.end("SyncLibrary", interval)
+            if let begun { measurement?(.library(begun.duration(to: .now))) }
+        }
         // Rows already mirrored as an older reader may now carry publisher links.
         let progress = try await db.catalogueProgress()
         var cursor = progress.cursor
@@ -239,11 +254,13 @@ public actor SyncClient {
                 }
             }
             let filtered = measure == nil ? nil : ContinuousClock.now
+            let writerPhases: [String: Duration]
             do {
                 let interval = PerformanceSignposts.begin("CatalogueUpsert")
                 defer { PerformanceSignposts.end("CatalogueUpsert", interval) }
-                try await db.commitCataloguePage(subscriptions: subscriptions, episodes: ready, cursor: waiting.isEmpty ? page.cursor : nil,
-                                                 complete: !page.more && waiting.isEmpty, reset: progress.reset)
+                writerPhases = try await db.commitCataloguePage(subscriptions: subscriptions, episodes: ready,
+                    cursor: waiting.isEmpty ? page.cursor : nil, complete: !page.more && waiting.isEmpty,
+                    reset: progress.reset, measured: measure != nil)
             }
             let upserted = measure == nil ? nil : ContinuousClock.now
             do {
@@ -255,7 +272,7 @@ public actor SyncClient {
                 measure(.page(.init(since: cursor, cursor: page.cursor, episodesReceived: page.episodes.count,
                     episodesUpserted: ready.count, request: started.duration(to: requested),
                     decode: requested.duration(to: decoded), filter: decoded.duration(to: filtered),
-                    upsert: filtered.duration(to: upserted), callback: upserted.duration(to: .now))))
+                    upsert: filtered.duration(to: upserted), writerPhases: writerPhases, callback: upserted.duration(to: .now))))
             }
             cursor = page.cursor
             if !page.more { break }

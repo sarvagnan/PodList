@@ -261,18 +261,20 @@ private func episode() -> Episode {
         return try await db.installation().id
     }
     let id = try await firstRun()
-    let db = try LocalDatabase(path: path.path)
-    try await SyncClient(db: db, transport: transport).sync()
-    #expect(try await db.installation().id == id)
-    #expect(try await db.getMeta("catalogueCursor") == "44")
+    do {
+        let db = try LocalDatabase(path: path.path)
+        try await SyncClient(db: db, transport: transport).sync()
+        #expect(try await db.installation().id == id)
+        #expect(try await db.getMeta("catalogueCursor") == "44")
+    }
     let reopened = try LocalDatabase(path: path.path)
     #expect(try await reopened.initialCatalogueComplete())
     let view = View(id: "v", name: "All", filter: .init(), sort: .publishedDesc, limit: nil)
-    #expect(try await db.evaluate(view, now: 10).compactMap { $0["id"]?.string } == ["e"])
+    #expect(try await reopened.evaluate(view, now: 10).compactMap { $0["id"]?.string } == ["e"])
     try await reopened.resetCatalogueProgress()
-    #expect(try await db.initialCatalogueComplete() == false)
-    #expect(try await db.getMeta("catalogueCursor") == nil)
-    #expect(try await db.evaluate(view, now: 10).compactMap { $0["id"]?.string } == ["e"])
+    #expect(try await reopened.initialCatalogueComplete() == false)
+    #expect(try await reopened.getMeta("catalogueCursor") == nil)
+    #expect(try await reopened.evaluate(view, now: 10).compactMap { $0["id"]?.string } == ["e"])
     await transport.assertFinished()
 }
 
@@ -420,17 +422,18 @@ private func episode() -> Episode {
     try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: false)
     defer { try? FileManager.default.removeItem(at: directory) }
     let path = directory.appendingPathComponent("library.sqlite").path
-    let db = try LocalDatabase(path: path, standalone: true)
-    try await db.ensureState()
+    var db: LocalDatabase? = try LocalDatabase(path: path, standalone: true)
+    try await db!.ensureState()
     var sub = subscription()
     sub.unsubscribedAt = nil
-    try await db.upsertLibrary(subscriptions: [sub], episodes: [episode()])
-    let batch = try await db.spotlightChanges()
+    try await db!.upsertLibrary(subscriptions: [sub], episodes: [episode()])
+    let batch = try await db!.spotlightChanges()
     #expect(batch.count == 3)
-    #expect(try await db.spotlightChanges(limit: 1).count == 1)
+    #expect(try await db!.spotlightChanges(limit: 1).count == 1)
     #expect(batch.first { $0.kind == .episode }?.record?.podcast == "Podcast")
-    try await db.record(.setStar(episodeId: "e", starred: true), at: 1)
-    try await db.commitSpotlightCheckpoint("first", through: batch.last?.sequence)
+    try await db!.record(.setStar(episodeId: "e", starred: true), at: 1)
+    try await db!.commitSpotlightCheckpoint("first", through: batch.last?.sequence)
+    db = nil
     let reopened = try LocalDatabase(path: path, standalone: true)
     #expect(try await reopened.spotlightCheckpoint() == "first")
     #expect(try await reopened.spotlightChanges().map(\.id) == ["e"])
@@ -488,31 +491,33 @@ private func episode() -> Episode {
     try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: false)
     defer { try? FileManager.default.removeItem(at: directory) }
     let path = directory.appendingPathComponent("library.sqlite").path
-    let db = try LocalDatabase(path: path, standalone: true)
-    try await db.ensureState()
+    var db: LocalDatabase? = try LocalDatabase(path: path, standalone: true)
+    try await db!.ensureState()
     var sub = subscription()
     sub.unsubscribedAt = nil
     var other = episode()
     other.id = "second"
     other.guid = "second"
-    try await db.upsertLibrary(subscriptions: [sub], episodes: [episode(), other])
+    try await db!.upsertLibrary(subscriptions: [sub], episodes: [episode(), other])
 
-    let first = try await db.spotlightChanges()
-    try await db.requeueSpotlightItems([(.episode, "e")])
-    try await db.commitSpotlightCheckpoint("journaled", through: first.last?.sequence)
-    let requeued = try #require(try await db.spotlightChanges().first)
+    let first = try await db!.spotlightChanges()
+    try await db!.requeueSpotlightItems([(.episode, "e")])
+    try await db!.commitSpotlightCheckpoint("journaled", through: first.last?.sequence)
+    let requeued = try #require(try await db!.spotlightChanges().first)
     #expect(requeued.id == "e" && requeued.sequence > (first.last?.sequence ?? 0))
-    try await db.commitSpotlightCheckpoint("repaired", through: requeued.sequence)
-    try await db.requestSpotlightRepair()
+    try await db!.commitSpotlightCheckpoint("repaired", through: requeued.sequence)
+    try await db!.requestSpotlightRepair()
 
-    let reopened = try LocalDatabase(path: path, standalone: true)
-    #expect(try await reopened.spotlightRepairRequested())
-    try await reopened.prepareSpotlightRebuild()
-    #expect(try await reopened.spotlightChanges().isEmpty)
-    #expect(try await reopened.seedSpotlightRebuildChunk(limit: 1))
-    #expect(try await reopened.spotlightChanges().map(\.id) == ["e"])
-    try await reopened.record(.addEntry(playlistId: defaultPlaylistId, episodeId: "e", placement: .last), at: 2)
-    try await reopened.record(.reportPosition(playlistId: defaultPlaylistId, episodeId: "e", position: 3, listenedAt: 4), at: 4)
+    db = nil
+    var reopened: LocalDatabase? = try LocalDatabase(path: path, standalone: true)
+    #expect(try await reopened!.spotlightRepairRequested())
+    try await reopened!.prepareSpotlightRebuild()
+    #expect(try await reopened!.spotlightChanges().isEmpty)
+    #expect(try await reopened!.seedSpotlightRebuildChunk(limit: 1))
+    #expect(try await reopened!.spotlightChanges().map(\.id) == ["e"])
+    try await reopened!.record(.addEntry(playlistId: defaultPlaylistId, episodeId: "e", placement: .last), at: 2)
+    try await reopened!.record(.reportPosition(playlistId: defaultPlaylistId, episodeId: "e", position: 3, listenedAt: 4), at: 4)
+    reopened = nil
     let resumed = try LocalDatabase(path: path, standalone: true)
     #expect(try await resumed.seedSpotlightRebuildChunk(limit: 1))
     #expect(try await resumed.spotlightChanges().map(\.id) == ["e", "second"])
@@ -525,11 +530,14 @@ private func episode() -> Episode {
     defer { try? FileManager.default.removeItem(at: directory) }
     let path = directory.appendingPathComponent("library.sqlite").path
     let db = try LocalDatabase(path: path)
-    let other = try LocalDatabase(path: path)
+    let other = try SQLite(path: path)
     try await db.upsertLibrary(subscriptions: [], episodes: [], cursor: 5)
     let progress = try await db.catalogueProgress()
     #expect(progress.cursor == 5)
-    try await other.resetCatalogueProgress()
+    try other.transaction {
+        try other.execute("DELETE FROM sync_meta WHERE key IN ('catalogueCursor', 'catalogueReaderV6', 'initialCatalogueComplete')")
+        try other.execute("INSERT INTO sync_meta(key, value) VALUES ('catalogueReset', 'external-reset')")
+    }
 
     await #expect(throws: CancellationError.self) {
         try await db.commitCataloguePage(subscriptions: [subscription()], episodes: [episode()], cursor: 8,

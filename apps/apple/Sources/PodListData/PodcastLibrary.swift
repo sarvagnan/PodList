@@ -299,11 +299,18 @@ public actor PodcastLibrary {
 
 extension LocalDatabase {
     func cachePublisherLinks(_ feed: String, parsed: ParsedFeed, preserveMissing: Bool = false) throws {
-        if !preserveMissing || parsed.link != nil {
-            try execute("UPDATE subscription SET website_url = ? WHERE feed_url = ?", [.optional(parsed.link), .text(feed)])
-        }
-        for episode in parsed.episodes where !preserveMissing || episode.link != nil {
-            try execute("UPDATE episode SET website_url = ? WHERE subscription_id IN (SELECT id FROM subscription WHERE feed_url = ?) AND guid = ?", [.optional(episode.link), .text(feed), .text(episode.guid)])
+        try storage.transaction {
+            if !preserveMissing || parsed.link != nil {
+                try storage.execute("UPDATE subscription SET website_url = ?1 WHERE feed_url = ?2 AND website_url IS NOT ?1",
+                                    [.optional(parsed.link), .text(feed)])
+            }
+            for episode in parsed.episodes where !preserveMissing || episode.link != nil {
+                try storage.execute("""
+                    UPDATE episode SET website_url = ?1
+                    WHERE subscription_id IN (SELECT id FROM subscription WHERE feed_url = ?2)
+                        AND guid = ?3 AND website_url IS NOT ?1
+                    """, [.optional(episode.link), .text(feed), .text(episode.guid)])
+            }
         }
     }
     /// One actor turn preserves feed/guid identities when Subscribe overlaps a one-Episode import.
@@ -342,7 +349,8 @@ extension LocalDatabase {
                 if let episode = episodes[e.guid] {
                     let old = byID[episode.id]
                     let reset = old?.chaptersURL != e.chaptersUrl || old?.episode.audioUpdatedAt != episode.audioUpdatedAt
-                    try execute("UPDATE episode SET chapters_url = ?, chapters_fetched_at = CASE WHEN ? THEN NULL ELSE chapters_fetched_at END WHERE id = ?", [.optional(e.chaptersUrl), .integer(reset ? 1 : 0), .text(episode.id)])
+                    guard reset else { continue }
+                    try storage.execute("UPDATE episode SET chapters_url = ?, chapters_fetched_at = CASE WHEN ? THEN NULL ELSE chapters_fetched_at END WHERE id = ? AND (chapters_url IS NOT ?1 OR (?2 AND chapters_fetched_at IS NOT NULL))", [.optional(e.chaptersUrl), .integer(reset ? 1 : 0), .text(episode.id)])
                 }
             }
             try cachePublisherLinks(feed, parsed: parsed)
