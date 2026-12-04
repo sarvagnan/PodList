@@ -145,7 +145,9 @@ struct NativeEpisodeTable: NSViewRepresentable {
         private var dateStyle: Date.FormatStyle?
         private var storeObservation: UUID?
         private var typeQueue: Task<Void, Never>?
-        private var copySequence = 0
+        #if DEBUG
+        var beforeSelectionCommandRead: (() async -> Void)?
+        #endif
         private var typeGeneration: UInt64?
 
         func attach(to scroll: NativeEpisodeScrollView) {
@@ -457,6 +459,7 @@ struct NativeEpisodeTable: NSViewRepresentable {
         }
 
         private func resolveSelectionCommand(in table: NSTableView, rows: StoreEpisodeRows,
+                                             requiresCurrentList: Bool = true,
                                              perform: @escaping ([String]) -> Void) {
             let snapshot = rows.selectionSnapshot(in: table.selectedRowIndexes)
             if let ids = snapshot.knownIDs {
@@ -465,9 +468,16 @@ struct NativeEpisodeTable: NSViewRepresentable {
             }
             guard let store = rows.store else { return }
             let generation = rows.generation
+            #if DEBUG
+            let beforeRead = beforeSelectionCommandRead
+            #endif
             Task { [weak rows] in
+                #if DEBUG
+                await beforeRead?()
+                #endif
                 guard let ids = try? await snapshot.resolve(using: store, generation: generation),
-                      rows?.generation == generation, !ids.isEmpty else { return }
+                      !requiresCurrentList || rows?.generation == generation,
+                      !ids.isEmpty else { return }
                 perform(ids)
             }
         }
@@ -493,11 +503,12 @@ struct NativeEpisodeTable: NSViewRepresentable {
         }
 
         func copy(in table: NSTableView) {
-            copySequence &+= 1
             if let rows = configuration?.rows as? StoreEpisodeRows, let copy = configuration?.copyStoredRows {
-                let request = copySequence
-                resolveSelectionCommand(in: table, rows: rows) { [weak self] ids in
-                    guard self?.copySequence == request else { return }
+                // Search can replace the native table while a Copy resolves.
+                // Its row source keeps the sequence across table replacements.
+                let request = rows.beginCopy()
+                resolveSelectionCommand(in: table, rows: rows, requiresCurrentList: false) { ids in
+                    guard rows.copySequence == request else { return }
                     copy(ids)
                 }
                 return
@@ -560,6 +571,9 @@ final class NativeEpisodeScrollView: NSScrollView {
 
 final class NativeEpisodeNSTableView: NSTableView {
     weak var coordinator: NativeEpisodeTable.Coordinator?
+    #if DEBUG
+    var presentMouseDownMenu: ((NSMenu, NSPoint) -> Void)?
+    #endif
 
     init() {
         super.init(frame: .zero)
@@ -588,6 +602,22 @@ final class NativeEpisodeNSTableView: NSTableView {
     required init?(coder: NSCoder) { nil }
 
     override func menu(for event: NSEvent) -> NSMenu? { coordinator?.menu(in: self, at: event) }
+
+    override func rightMouseDown(with event: NSEvent) {
+        guard let menu = menu(for: event) else {
+            super.rightMouseDown(with: event)
+            return
+        }
+        let point = convert(event.locationInWindow, from: nil)
+        #if DEBUG
+        if let presentMouseDownMenu {
+            presentMouseDownMenu(menu, point)
+            return
+        }
+        #endif
+        // A positioned popup avoids tracking the secondary-button press through its release.
+        menu.popUp(positioning: nil, at: point, in: self)
+    }
 
     override func mouseDown(with event: NSEvent) {
         coordinator?.interacted()

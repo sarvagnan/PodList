@@ -36,7 +36,8 @@ func randomizedStoreMatchesViewRulesAndPlaylistSearch(seed: UInt64) async throws
     let subs = (0..<3).map(subscription)
     let episodes = (0..<64).map {
         episode($0, subscription: random.next(3), title: ["Ámber", "Beta", "A 50% update", "Waves"][random.next(4)],
-                notes: ["", "Sea garden", "Ebb and flow", "Waves 50%"][random.next(4)], published: Int64(random.next(9)),
+                notes: ["", "Sea garden", "Ebb and flow", "Waves 50%"][random.next(4)],
+                published: Int64(random.next(9)) - ($0 % 4 == 0 ? 86_400_000 : 0),
                 duration: [nil, 10, 20, 30][random.next(4)])
     }
     let byID = Dictionary(uniqueKeysWithValues: episodes.map { ($0.id, $0) })
@@ -76,7 +77,8 @@ func randomizedStoreMatchesViewRulesAndPlaylistSearch(seed: UInt64) async throws
             let expected = ViewRules.evaluate(view, subscriptions: subs, episodes: episodes, state: state, now: 6)
             let list = EpisodeListQuery.view(view, now: 6)
             #expect(try await store.selectAll(list, generation: 1).value == expected.map(\.id))
-            #expect(try await store.count(list, generation: 1).value == expected.count)
+            let legacyCount = ViewRules.count(view, subscriptions: subs, episodes: episodes, state: state, now: 6)
+            #expect(try await store.count(list, generation: 1).value == legacyCount)
             let query = "amber sea"
             let searched = expected.filter { episode in
                 containsWords(query, fields: [episode.title, episode.description,

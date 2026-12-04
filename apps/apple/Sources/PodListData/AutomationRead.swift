@@ -49,7 +49,8 @@ extension EpisodeStore {
                                     [.integer(Int64(limit)), .integer(Int64(offset))]) {
                 try ProtocolJSON.decode(View.self, from: $0.text(0)!)
             }
-            let counts = try views.map { try db.episodeCount(.view($0, now: now)) }
+            try db.advanceEpisodeCounts(history: database.publishedRevision)
+            let counts = try views.map { try db.episodeCounts.count(.init($0), now: now, in: db) }
             let total = try db.read("SELECT count(*) FROM view") { Int($0.int(0)!) }.first!
             return (views, counts, total)
         }
@@ -90,7 +91,7 @@ extension EpisodeStore {
         async throws -> AutomationPage {
         try await read { db in
             let view = View(id: "", name: "", filter: filter, sort: sort, limit: viewLimit)
-            return try db.automationPage(view: view, now: now, offset: offset, limit: limit)
+            return try db.automationPage(view: view, now: now, offset: offset, limit: limit, history: database.publishedRevision)
         }
     }
 
@@ -99,7 +100,7 @@ extension EpisodeStore {
             guard let view = try db.read("SELECT doc FROM view WHERE id = ?", [.text(viewID)], map: {
                 try ProtocolJSON.decode(View.self, from: $0.text(0)!)
             }).first else { return nil }
-            return try db.automationPage(view: view, now: now, offset: offset, limit: limit)
+            return try db.automationPage(view: view, now: now, offset: offset, limit: limit, history: database.publishedRevision)
         }
     }
 
@@ -111,16 +112,18 @@ extension EpisodeStore {
                 LEFT JOIN episode_state st ON st.episode_id = x.episode_id
                 WHERE x.playlist_id = ? ORDER BY x.ordinal LIMIT ? OFFSET ?
                 """, [.text(playlistID), .integer(Int64(limit)), .integer(Int64(offset))], map: AutomationEpisode.init)
-            return try AutomationPage(episodes: rows, total: db.episodeCount(.playlist(playlistID)))
+            try db.advanceEpisodeCounts(history: database.publishedRevision)
+            return try AutomationPage(episodes: rows, total: db.episodeCounts.count(.playlist(playlistID), now: 0, in: db))
         }
     }
 }
 
 private extension SQLite {
-    func automationPage(view: View, now: Int64, offset: Int, limit: Int) throws -> AutomationPage {
+    func automationPage(view: View, now: Int64, offset: Int, limit: Int, history: PublishedLibraryRevision) throws -> AutomationPage {
         let page = ViewQuery.compile(view, now: now, mode: .page(offset: offset, limit: limit))
         let rows = try read(page.sql, page.params, map: AutomationEpisode.init)
-        return try AutomationPage(episodes: rows, total: episodeCount(.view(view, now: now)))
+        try advanceEpisodeCounts(history: history)
+        return try AutomationPage(episodes: rows, total: episodeCounts.count(.init(view), now: now, in: self))
     }
 
     func automationEpisodes(_ ids: [String]) throws -> [AutomationEpisode] {

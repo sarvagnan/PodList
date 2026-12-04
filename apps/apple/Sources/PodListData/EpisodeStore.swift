@@ -4,6 +4,7 @@ import PodListDomain
 
 package enum EpisodeListQuery: Equatable, Sendable {
     case view(View, now: Int64, search: String? = nil)
+    case search(String)
     case playlist(String, search: String? = nil)
 
     var ids: CompiledQuery { ids(edits: nil) }
@@ -15,6 +16,9 @@ package enum EpisodeListQuery: Equatable, Sendable {
                 return ViewQuery.searchWithin(view, text: search, now: now, edits: edits)
             }
             return ViewQuery.compile(filter: view.filter, sort: view.sort, limit: view.limit, now: now, mode: .ids, edits: edits)
+        case let .search(text):
+            return ViewQuery.compile(filter: .init(text: text), sort: .publishedDesc, limit: nil,
+                                     now: 0, mode: .ids, edits: edits)
         case let .playlist(id, search):
             return ViewQuery.playlistIDs(id, search: search)
         }
@@ -22,7 +26,7 @@ package enum EpisodeListQuery: Equatable, Sendable {
 
     var source: String {
         switch self {
-        case .view:
+        case .view, .search:
             "episode e JOIN subscription s ON s.id = e.subscription_id"
         case .playlist:
             """
@@ -33,11 +37,11 @@ package enum EpisodeListQuery: Equatable, Sendable {
     }
 
     var rowID: String {
-        switch self { case .view: "e.rowid"; case .playlist: "x.rowid" }
+        switch self { case .view, .search: "e.rowid"; case .playlist: "x.rowid" }
     }
 
     var episodeID: String {
-        switch self { case .view: "e.id"; case .playlist: "x.episode_id" }
+        switch self { case .view, .search: "e.id"; case .playlist: "x.episode_id" }
     }
 }
 
@@ -140,6 +144,7 @@ package struct EpisodeRowIdentity: Sendable {
 package struct EpisodeStore: Sendable {
     let database: LocalDatabase
     let reader: CatalogueReader?
+    let countReader: CatalogueReader?
 
     package var publishedRevision: Int64 { database.publishedRevision.value }
     #if os(macOS)
@@ -151,22 +156,30 @@ package struct EpisodeStore: Sendable {
         return try await database.readEpisodes(operation)
     }
 
-    func tagged<T: Sendable>(_ generation: UInt64, _ operation: @Sendable (SQLite) throws -> T)
+    func tagged<T: Sendable>(_ generation: UInt64, count: Bool = false, _ operation: @Sendable (SQLite) throws -> T)
         async throws -> EpisodeQueryResult<T> {
-        try await read { db in
+        let query: @Sendable (SQLite) throws -> EpisodeQueryResult<T> = { db in
             let stamp = try db.read("SELECT revision, episode_lists FROM library_revision WHERE singleton = 1") {
                 ($0.int(0)!, $0.int(1)!)
             }.first!
             return try EpisodeQueryResult(revision: stamp.0, generation: generation, value: operation(db),
                                           episodeListRevision: stamp.1)
         }
+        if count, let countReader { return try await countReader.read(query) }
+        return try await read(query)
     }
 
     /// Publish this result before requesting the full order in a cancellable task.
     package func firstScreen(_ list: EpisodeListQuery, size: Int, generation: UInt64) async throws
         -> EpisodeQueryResult<[EpisodeSummary]> {
         try await tagged(generation) { db in
-            let ids = try db.episodeRowIDs(list, range: 0..<min(500, max(0, size)))
+            let size = min(500, max(0, size))
+            if case let .search(text) = list, !text.isEmpty, size > 0 {
+                let screen = ViewQuery.searchScreen(text, size: size)
+                let ids = try db.read(screen.sql, screen.params) { $0.int(0)! }
+                if ids.count == size { return try db.episodeSummaries(list, rowIDs: ids) }
+            }
+            let ids = try db.episodeRowIDs(list, range: 0..<size)
             return try db.episodeSummaries(list, rowIDs: ids)
         }
     }
@@ -282,7 +295,16 @@ package struct EpisodeStore: Sendable {
     }
 
     package func count(_ list: EpisodeListQuery, generation: UInt64) async throws -> EpisodeQueryResult<Int> {
-        try await tagged(generation) { try $0.episodeCount(list) }
+        if let request = EpisodeCountRequest(list) {
+            let now: Int64 = if case let .view(_, now, _) = list { now } else { 0 }
+            let counts = try await self.counts([request], now: now, generation: generation)
+            return .init(revision: counts.revision, generation: generation, value: counts.value[request.id]!,
+                         episodeListRevision: counts.episodeListRevision)
+        }
+        return try await tagged(generation, count: true) { db in
+            let query = list.ids
+            return try db.read("SELECT count(*) FROM (\(query.sql))", query.params) { Int($0.int(0)!) }.first!
+        }
     }
 
     package func selectAll(_ list: EpisodeListQuery, generation: UInt64) async throws -> EpisodeQueryResult<[String]> {
@@ -389,7 +411,7 @@ extension EpisodeListQuery {
 }
 
 extension LocalDatabase {
-    nonisolated package var episodeStore: EpisodeStore { EpisodeStore(database: self, reader: reader) }
+    nonisolated package var episodeStore: EpisodeStore { EpisodeStore(database: self, reader: reader, countReader: countReader) }
 
     fileprivate func readEpisodes<T: Sendable>(_ operation: @Sendable (SQLite) throws -> T) throws -> T {
         try storage.transaction(readOnly: true) { try storage.cancellable { try operation(storage) } }
@@ -445,34 +467,4 @@ extension SQLite {
             """, params, map: EpisodeStore.selectionSummary).first!
     }
 
-    func episodeCount(_ list: EpisodeListQuery) throws -> Int {
-        if case let .view(view, now, text) = list, text == nil || text?.isEmpty == true {
-            let stamp = try read("SELECT catalogue, episode_state, entries FROM library_revision") {
-                [$0.int(0)!, $0.int(1)!, $0.int(2)!]
-            }.first!
-            let time: Int64? = if case .lastDays = view.filter.published { now } else { nil }
-            if let cached = episodeCounts[view.id], cached.filter == view.filter, cached.limit == view.limit,
-               cached.time == time, cached.stamp == stamp {
-                return cached.count
-            }
-            let query = ViewQuery.compile(view, now: now, mode: .count)
-            let count = try read(query.sql, query.params) { Int($0.int(0)!) }.first!
-            if episodeCounts.count >= 128 { episodeCounts.removeAll(keepingCapacity: true) }
-            episodeCounts[view.id] = CachedEpisodeCount(filter: view.filter, limit: view.limit, time: time, stamp: stamp, count: count)
-            return count
-        }
-        if case let .playlist(id, search) = list, search.map(Mentions.words)?.isEmpty != false {
-            return try read("SELECT count(*) FROM entry_index WHERE playlist_id = ?", [.text(id)]) { Int($0.int(0)!) }.first!
-        }
-        let query = list.ids
-        return try read("SELECT count(*) FROM (\(query.sql))", query.params) { Int($0.int(0)!) }.first!
-    }
-}
-
-struct CachedEpisodeCount {
-    let filter: ViewFilter
-    let limit: Int64?
-    let time: Int64?
-    let stamp: [Int64]
-    let count: Int
 }

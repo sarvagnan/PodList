@@ -83,9 +83,11 @@ final class StoreEpisodeRows: NativeEpisodeRows {
     @ObservationIgnored private(set) var query: EpisodeListQuery?
     @ObservationIgnored private(set) var store: EpisodeStore?
     @ObservationIgnored private(set) var generation: UInt64 = 0
+    @ObservationIgnored private(set) var copySequence = 0
     @ObservationIgnored private(set) var revision: Int64 = 0
     @ObservationIgnored private var minimumRevision: Int64 = 0
     @ObservationIgnored private weak var window: WindowModel?
+    @ObservationIgnored private weak var database: LocalDatabase?
     @ObservationIgnored private var origin: WindowModel.RestorationOrigin?
     @ObservationIgnored private var refreshTask: Task<Void, Never>?
     @ObservationIgnored private var fillTask: Task<Void, Never>?
@@ -106,6 +108,8 @@ final class StoreEpisodeRows: NativeEpisodeRows {
     @ObservationIgnored var beforeSelectionRead: (() async -> Void)?
     @ObservationIgnored var beforeOrderRead: (() async -> Void)?
     @ObservationIgnored var beforeViewportRead: (() async -> Void)?
+    @ObservationIgnored var beforeChangeSubscription: (() async -> Void)?
+    @ObservationIgnored var changeSubscriptionReady: (() -> Void)?
     func waitForViewport() async { await fillTask?.value }
     func waitForOrder() async { await refreshTask?.value }
     #endif
@@ -148,6 +152,7 @@ final class StoreEpisodeRows: NativeEpisodeRows {
         selectionTask?.cancel()
         playingTask?.cancel()
         window = nil
+        database = nil
         origin = nil
         query = nil
         store = nil
@@ -201,11 +206,20 @@ final class StoreEpisodeRows: NativeEpisodeRows {
 
     func run(_ query: EpisodeListQuery, database: LocalDatabase, window: WindowModel,
              ready: Bool = true, nextViewExpiry: Double? = nil) async {
+        let pendingSelection: StoreEpisodeSelectionSnapshot?
+        if case .search = self.query, case .search = query, self.window === window, self.database === database,
+           origin?.list == window.restorationOrigin.list, window.selection == boundSelection, selectionPending,
+           case let .physical(snapshot) = selectionTarget {
+            pendingSelection = snapshot
+        } else {
+            pendingSelection = nil
+        }
         generation &+= 1
         let generation = generation
         self.query = query
         self.store = database.episodeStore
         self.window = window
+        self.database = database
         self.ready = ready
         self.nextViewExpiry = nextViewExpiry
         now = nil
@@ -220,8 +234,8 @@ final class StoreEpisodeRows: NativeEpisodeRows {
         openingRevision = 0
         episodeListRevision = nil
         boundSelection = window.selection
-        selectionTarget = .ids(boundSelection)
-        selectionPending = !boundSelection.isEmpty
+        selectionTarget = pendingSelection.map(SelectionTarget.physical) ?? .ids(boundSelection)
+        selectionPending = pendingSelection != nil || !boundSelection.isEmpty
         resolvedIDs = []
         selectionByIndex = [:]
         selectionPositions = [:]
@@ -248,14 +262,20 @@ final class StoreEpisodeRows: NativeEpisodeRows {
                 playingTask?.cancel()
             }
         }
+        #if DEBUG
+        await beforeChangeSubscription?()
+        #endif
         let subscription = await database.subscribeToLibraryChanges()
-        var cursor = subscription.revision
-        // The reader may have opened its first snapshot before subscription.
+        // Subscription can see a committed page before the publication fence
+        // allows a full order. Keep that page in the feed unless we opened on it.
+        var cursor = max(revision, min(subscription.revision, database.episodeStore.publishedRevision))
         if current(generation), revision < cursor {
-            if !loaded { openingRevision = max(openingRevision, cursor) }
             minimumRevision = cursor
             refresh(firstScreen: !loaded)
         }
+        #if DEBUG
+        changeSubscriptionReady?()
+        #endif
         for await _ in subscription.updates {
             guard current(generation) else { return }
             let batch = await database.libraryChanges(since: cursor, publishedOnly: true)
@@ -531,6 +551,11 @@ final class StoreEpisodeRows: NativeEpisodeRows {
     func selectionSnapshot(in indexes: IndexSet) -> StoreEpisodeSelectionSnapshot {
         if selectionPending, case let .physical(snapshot) = selectionTarget { return snapshot }
         return snapshot(at: indexes)
+    }
+
+    func beginCopy() -> Int {
+        copySequence &+= 1
+        return copySequence
     }
 
     private func snapshot(at indexes: IndexSet) -> StoreEpisodeSelectionSnapshot {

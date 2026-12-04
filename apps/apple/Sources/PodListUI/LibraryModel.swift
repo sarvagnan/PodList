@@ -394,10 +394,9 @@ public final class LibraryModel: Sendable {
         let downloadRulesBySubscriptionID: [String: DownloadRule]
         let subscriptions: [Subscription]
         let trash: [TrashedPlaylist]
-        let sidebar = Mutex<[SidebarSection]?>(nil)
+        let sidebarOutline: [SidebarSection]
+        let sidebarCountRequests: [EpisodeCountRequest]
         let views = Mutex<[String: [Episode]]>([:])
-        let viewCounts = Mutex<[String: Int]>([:])
-        let draftCount = Mutex<(filter: ViewFilter, limit: Int64?, count: Int)?>(nil)
         let libraryEpisodes = Mutex<[Episode]?>(nil)
         let unfilteredRows = Mutex<[Destination: [EpisodeRow]]>([:])
         let subscriptionLists = Mutex<(locale: Locale, all: SubscriptionListProjection, filtered: (String, SubscriptionListProjection)?)?>(nil)
@@ -423,6 +422,22 @@ public final class LibraryModel: Sendable {
             subscriptions = snapshot.subscriptions.filter { $0.unsubscribedAt == nil }
             subscribedFeeds = Set(subscriptions.map(\.feedUrl))
             trash = PlaylistRules.availableTrash(snapshot.state, at: now)
+            let state = snapshot.state
+            sidebarOutline = [
+                SidebarSection(name: "Views", items: [
+                    SidebarItem(destination: .views, name: "All Views", count: state.views.count)
+                ] + state.views.map { SidebarItem(destination: .view($0.id), name: $0.name, count: 0) }),
+                SidebarSection(name: "Playlists", items: state.playlists.map {
+                    SidebarItem(destination: .playlist($0.id), name: $0.name, count: 0,
+                                active: $0.id == state.activePlaylistId, clearOnPlayed: $0.clearOnPlayed)
+                } + [SidebarItem(destination: .trash, name: "Trash", count: trash.count)]),
+                SidebarSection(name: "Library", items: [
+                    SidebarItem(destination: .subscriptions, name: "Subscriptions", count: subscriptions.count),
+                    SidebarItem(destination: .search, name: "Search", count: 0)
+                ])
+            ]
+            let requests = state.views.map(EpisodeCountRequest.init) + state.playlists.map { .playlist($0.id) }
+            sidebarCountRequests = requests
             let days = Set(snapshot.state.views.compactMap { view -> Int64? in
                 if case let .lastDays(days) = view.filter.published { return days }
                 return nil
@@ -587,15 +602,10 @@ public final class LibraryModel: Sendable {
             cache.views.withLock { cached in
                 for id in cache.inProgressViewIDs { cached.removeValue(forKey: id) }
             }
-            cache.viewCounts.withLock { cached in
-                for id in cache.inProgressViewIDs { cached.removeValue(forKey: id) }
-            }
             cache.unfilteredRows.withLock { cached in
                 for id in cache.inProgressViewIDs { cached.removeValue(forKey: .view(id)) }
             }
-            cache.sidebar.withLock { $0 = nil }
         }
-        cache.draftCount.withLock { if $0?.filter.played == .inProgress { $0 = nil } }
         progressVersion.set(progressVersion.unobserved &+ 1)
     }
 
@@ -671,23 +681,33 @@ public final class LibraryModel: Sendable {
     }
     var listeningStatsRevision: Int { statsVersion.value }
 
+    var sidebarOutline: [SidebarSection] { cache.sidebarOutline }
+    var sidebarCountRequests: [EpisodeCountRequest] { cache.sidebarCountRequests }
+    var legacySidebarProgress: Int? { cache.inProgressViewIDs.isEmpty ? nil : progressVersion.value }
+
     public var sidebar: [SidebarSection] {
-        if !cache.inProgressViewIDs.isEmpty { _ = progressVersion.value }
-        return cache.sidebar.withLock { cached in
-            if let cached { return cached }
-            let interval = PerformanceSignposts.begin("LibrarySidebarBuild")
-            defer { PerformanceSignposts.end("LibrarySidebarBuild", interval) }
-            let sections = [SidebarSection(name: "Views", items: [
-                SidebarItem(destination: .views, name: "All Views", count: state.views.count)
-            ] + state.views.map {
-                SidebarItem(destination: .view($0.id), name: $0.name, count: viewCount($0))
-            }), SidebarSection(name: "Playlists", items: state.playlists.map {
-                SidebarItem(destination: .playlist($0.id), name: $0.name, count: $0.entries.count, active: $0.id == state.activePlaylistId, clearOnPlayed: $0.clearOnPlayed)
-            } + [SidebarItem(destination: .trash, name: "Trash", count: trash.count)]),
-            SidebarSection(name: "Library", items: [SidebarItem(destination: .subscriptions, name: "Subscriptions", count: subscriptions.count),
-                                                   SidebarItem(destination: .search, name: "Search", count: 0)])]
-            cached = sections
-            return sections
+        _ = legacySidebarProgress
+        let snapshot = snapshot
+        let now = now
+        let views = Dictionary(snapshot.state.views.map { ($0.id, $0) }, uniquingKeysWith: { first, _ in first })
+        let playlists = Dictionary(snapshot.state.playlists.map { ($0.id, $0.entries.count) }, uniquingKeysWith: { first, _ in first })
+        return sidebarOutline.map { section in
+            SidebarSection(name: section.name, items: section.items.map { item in
+                let count: Int
+                switch item.destination {
+                case let .view(id):
+                    count = views[id].map {
+                        ViewRules.count($0, subscriptions: snapshot.subscriptions, episodes: snapshot.episodes,
+                                        state: snapshot.state, now: now)
+                    } ?? 0
+                case let .playlist(id):
+                    count = playlists[id] ?? 0
+                default:
+                    return item
+                }
+                return SidebarItem(destination: item.destination, name: item.name, count: count,
+                                   active: item.active, clearOnPlayed: item.clearOnPlayed)
+            })
         }
     }
     public func title(_ destination: Destination?) -> String {
@@ -718,31 +738,13 @@ public final class LibraryModel: Sendable {
             return episodes
         }
     }
-    private func viewCount(_ view: PodListDomain.View) -> Int {
-        let cache = cache
-        return cache.viewCounts.withLock { counts in
-            if let count = counts[view.id] { return count }
-            let snapshot = snapshot
-            let count = cache.views.withLock { $0[view.id]?.count }
-                ?? ViewRules.count(view, subscriptions: snapshot.subscriptions, episodes: snapshot.episodes,
-                                   state: snapshot.state, now: cache.now)
-            counts[view.id] = count
-            return count
-        }
+    func viewDraftCount(_ draft: PodListDomain.View) -> Int {
+        let snapshot = snapshot
+        return ViewRules.count(draft, subscriptions: snapshot.subscriptions, episodes: snapshot.episodes, state: snapshot.state, now: now)
     }
 
-    #if DEBUG
-    func cachedViewCounts() -> [String: Int] { cache.viewCounts.withLock { $0 } }
-    #endif
-
-    func viewDraftCount(_ draft: PodListDomain.View) -> Int {
-        if draft.filter.played == .inProgress { _ = progressVersion.value }
-        return cache.draftCount.withLock { cached in
-            if let cached, cached.filter == draft.filter, cached.limit == draft.limit { return cached.count }
-            let count = ViewRules.count(draft, subscriptions: snapshot.subscriptions, episodes: snapshot.episodes, state: state, now: now)
-            cached = (draft.filter, draft.limit, count)
-            return count
-        }
+    func legacyDraftProgress(_ filter: ViewFilter) -> Int? {
+        filter.played == .inProgress ? progressVersion.value : nil
     }
     private func evaluate(_ view: PodListDomain.View) -> [Episode] {
         ViewRules.evaluate(view, subscriptions: snapshot.subscriptions, episodes: snapshot.episodes, state: state, now: now)
@@ -771,7 +773,7 @@ public final class LibraryModel: Sendable {
             cached[destination] = rows
             return rows
         }
-        return matchingSearch(rows, search: search)
+        return matchingSearch(rows, search: search, literalSubstring: destination == .search)
     }
 
     /// The Settings sheet can preview a Playlist from Trash using the same Entry projection.
@@ -779,7 +781,7 @@ public final class LibraryModel: Sendable {
         matchingSearch(makePlaylistRows(playlist, isTrashed: true), search: search)
     }
 
-    private func matchingSearch(_ rows: [EpisodeRow], search: String) -> [EpisodeRow] {
+    private func matchingSearch(_ rows: [EpisodeRow], search: String, literalSubstring: Bool = false) -> [EpisodeRow] {
         guard !search.isEmpty, !rows.isEmpty else { return rows }
         let words = Mentions.words(search)
         guard !words.isEmpty else { return rows }
@@ -791,6 +793,10 @@ public final class LibraryModel: Sendable {
                 } else {
                     fields = [row.title, row.podcast, row.episode?.description ?? ""].map(Mentions.fold)
                     cached[row.id] = fields
+                }
+                if literalSubstring {
+                    // Global Search follows the same folded substring rule as a saved View.
+                    return words.allSatisfy { word in fields.contains { $0.range(of: word, options: .literal) != nil } }
                 }
                 return words.allSatisfy { word in fields.contains { $0.contains(word) } }
             }

@@ -273,6 +273,106 @@ func nativeEpisodeSelectionAndMenuStayResponsiveWithAContendedWriter(stored: Boo
     #expect(longestMenu < .milliseconds(50))
 }
 
+#if DEBUG
+@MainActor
+private final class ContextTrackingProbe: NSObject {
+    private let marker: String
+    private weak var menu: NSMenu?
+    private(set) var began = false
+
+    init(marker: String) { self.marker = marker }
+
+    @objc func willTrack(_ notification: Notification) {
+        guard let menu = notification.object as? NSMenu, menu.item(withTitle: marker) != nil else { return }
+        began = true
+        self.menu = menu
+        let timeout = Timer(timeInterval: 0.2, target: self, selector: #selector(endTracking), userInfo: nil, repeats: false)
+        RunLoop.main.add(timeout, forMode: .eventTracking)
+    }
+
+    @objc private func endTracking() { menu?.cancelTrackingWithoutAnimation() }
+}
+
+@MainActor
+@Test func storedEpisodeMenuUsesPositionedPresentationOnMouseDownDuringOrderRefresh() async throws {
+    let db = try await fixtureDatabase()
+    let app = ApplicationModel(store: MemoryConnectionStore(), automaticSync: false, databaseFactory: { _ in db })
+    await app.startStandalone()
+    await app.playback?.settle()
+    let library = try #require(app.library)
+    let browse = WindowModel()
+    browse.navigate(to: .view("all"))
+    let view = try #require(library.savedView("all"))
+    let rows = StoreEpisodeRows()
+    let task = Task { await rows.run(.view(view, now: library.now), database: db, window: browse) }
+    var pendingOrder: CheckedContinuation<Void, Never>?
+    defer {
+        task.cancel()
+        pendingOrder?.resume()
+    }
+    func waitFor(_ condition: () -> Bool) async throws {
+        let deadline = ContinuousClock.now + .seconds(5)
+        while !condition(), ContinuousClock.now < deadline { try await Task.sleep(for: .milliseconds(2)) }
+        try #require(condition())
+    }
+    try await waitFor { rows.totalCount != nil && rows.id(at: 0) != nil }
+    let first = try #require(rows.id(at: 0))
+    let presentation = PlaylistPresentation()
+    let marker = "Episode mouse-down tracking test"
+    let configuration = NativeEpisodeTable(rows: rows, layout: EpisodeTableLayout(width: 685),
+        selection: browse.listBinding(\.selection), anchor: .constant(nil), activate: { _ in },
+        contextMenu: { targets in
+            #expect(targets == [first])
+            let actions = EpisodeMenuActions(ids: [first], library: library, editing: app.editing, presentation: presentation,
+                app: app, origin: nil, storedSelection: rows.menuSelection(targets), lazyChapters: true)
+            return .init(items: actions.items + [.button(marker) {}])
+        }, rowAction: { _, _ in })
+    let coordinator = NativeEpisodeTable.Coordinator()
+    let scroll = NativeEpisodeScrollView(podcast: false)
+    let window = NSWindow(contentRect: CGRect(x: 0, y: 0, width: 685, height: 350),
+                          styleMask: .titled, backing: .buffered, defer: false)
+    window.isReleasedWhenClosed = false
+    window.contentView = scroll
+    coordinator.attach(to: scroll)
+    defer {
+        coordinator.detach()
+        window.close()
+    }
+    coordinator.apply(configuration, to: scroll)
+    scroll.layoutSubtreeIfNeeded()
+    let table = scroll.table
+    table.selectRowIndexes([0], byExtendingSelection: false)
+    try await waitFor { browse.selection == [first] }
+
+    rows.beforeOrderRead = { await withCheckedContinuation { pendingOrder = $0 } }
+    try await db.upsertLibrary(subscriptions: [], episodes: [episode("new-menu-test", published: 1)])
+    try await waitFor { pendingOrder != nil }
+
+    // Bound AppKit's nested tracking loop if the implicit contextual path runs.
+    let observer = ContextTrackingProbe(marker: marker)
+    NotificationCenter.default.addObserver(observer, selector: #selector(ContextTrackingProbe.willTrack),
+        name: NSMenu.didBeginTrackingNotification, object: nil)
+    defer { NotificationCenter.default.removeObserver(observer) }
+    var positions: [NSPoint] = []
+    table.presentMouseDownMenu = { menu, point in
+        #expect(menu.item(withTitle: "Share Episode…")?.isEnabled == true)
+        #expect(pendingOrder != nil)
+        positions.append(point)
+    }
+    let frame = table.rect(ofRow: 0)
+    let rowPoint = NSPoint(x: frame.width * 0.08, y: frame.midY)
+    let point = table.convert(rowPoint, to: nil)
+    let hit = try #require(scroll.hitTest(point))
+    let down = try #require(NSEvent.mouseEvent(with: .rightMouseDown, location: point, modifierFlags: [],
+        timestamp: ProcessInfo.processInfo.systemUptime, windowNumber: window.windowNumber,
+        context: nil, eventNumber: 1, clickCount: 1, pressure: 1))
+    hit.rightMouseDown(with: down)
+    #expect(positions == [rowPoint], "The row press must present the menu at the click position before any release")
+    #expect(!observer.began, "The original secondary-button event must not drive native context tracking")
+    #expect(browse.selection == [first])
+}
+#endif
+
 @MainActor
 @Test func nativeEpisodeTableRestoresAnchorBelowTheStickyHeaderAfterReload() async throws {
     let library = try await fixtureModel()
