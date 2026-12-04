@@ -59,7 +59,7 @@ cd apps/apple
 swift run --disable-sandbox -c release BenchUpsert 90000 normal index-notes
 ```
 
-In sandboxes that block Release dSYM generation, add `--build-system native` to the command. The benchmark generates 500-Episode pages with synthetic show notes of about 2.3 KB per Episode. It excludes fixture generation, HTTP, and decoding from the timed writes. JSON includes per-page and per-statement timings, first-screen query timings, and checkpointed file and live-page sizes. The `index-notes` variant also reports the time, batch latency, and space required to drain the pending Episode search index without the app's idle delay. Use `no-ascending-published` or `no-duration` to measure the corresponding covering indexes, and `inline-checkpoint` to measure SQLite's default checkpoint path.
+In sandboxes that block Release dSYM generation, add `--build-system native` to the command. The benchmark generates 500-Episode pages with synthetic show notes of about 2.3 KB per Episode. It excludes fixture generation, HTTP, and decoding from the timed writes. JSON includes per-page and per-statement timings, first-screen query timings, and checkpointed file and live-page sizes. The `index-notes` variant also reports the time, batch latency, and space required to drain the pending Episode search index without the app's idle delay. Use `no-ascending-published` or `no-duration` to measure the corresponding covering indexes, and `inline-checkpoint` to measure SQLite's default checkpoint path. `checkpoint-after-ingest` defers checkpoints until after the timed writes to isolate their effect.
 
 ### Instruments interval names
 

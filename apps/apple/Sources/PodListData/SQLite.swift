@@ -167,20 +167,13 @@ final class SQLite {
     func usePassiveCheckpoints(path: String) {
         let checkpointer = WALCheckpoint(path: path)
         self.checkpoints = checkpointer
-        // Registering the hook replaces SQLite's inline checkpoint.
+        // Registering the hook replaces the default checkpoint on this connection.
         sqlite3_wal_hook(connection, { context, _, _, frames in
-            if let context {
-                Unmanaged<SQLite>.fromOpaque(context).takeUnretainedValue().scheduleCheckpoint(frames: frames)
+            if frames >= 1_000, let context {
+                Unmanaged<WALCheckpoint>.fromOpaque(context).takeUnretainedValue().schedule()
             }
             return SQLITE_OK
-        }, Unmanaged.passUnretained(self).toOpaque())
-    }
-
-    private func scheduleCheckpoint(frames: Int32) {
-        // During catalogue ingest, amortize passive checkpoint I/O across several pages.
-        // Keep the regular threshold for playback, other edits and the final page.
-        let ingesting = pendingLibraryChanges?.cataloguePage == true && pendingLibraryChanges?.catalogueComplete == false
-        if frames >= (ingesting ? 4_096 : 1_000) { checkpoints?.schedule() }
+        }, Unmanaged.passUnretained(checkpointer).toOpaque())
     }
 
     deinit {

@@ -16,7 +16,7 @@ private let notesWords = """
     """.split(separator: " ").map(String.init)
 
 private enum Variant: String {
-    case inlineCheckpoint = "inline-checkpoint"
+    case inlineCheckpoint = "inline-checkpoint", checkpointAfterIngest = "checkpoint-after-ingest"
     case normal, indexNotes = "index-notes"
     case noAscendingPublished = "no-ascending-published", noDuration = "no-duration"
 }
@@ -81,11 +81,12 @@ private func episode(_ index: Int, subscription: String) -> Episode {
 
 private func prepare(_ variant: Variant, db: LocalDatabase) async throws {
     let removed: [String] = switch variant {
-    case .normal, .indexNotes, .inlineCheckpoint: []
+    case .normal, .indexNotes, .inlineCheckpoint, .checkpointAfterIngest: []
     case .noAscendingPublished: ["episode_published_asc", "episode_subscription_published_asc"]
     case .noDuration: ["episode_duration_asc", "episode_duration_desc"]
     }
     if variant == .inlineCheckpoint { try await db.execute("PRAGMA wal_autocheckpoint = 1000") }
+    if variant == .checkpointAfterIngest { try await db.execute("PRAGMA wal_autocheckpoint = 0") }
     for name in removed { try await db.execute("DROP INDEX IF EXISTS \(name)") }
 }
 
@@ -190,7 +191,7 @@ private func sizes(db: LocalDatabase, file: URL) async throws -> (file: Int, liv
 do {
     let arguments = CommandLine.arguments.dropFirst()
     guard let argument = arguments.first, let count = Int(argument), count > 0 else {
-        throw DatabaseFailure(description: "Usage: BenchUpsert <episode-count> [normal|index-notes|no-ascending-published|no-duration|inline-checkpoint ...]")
+        throw DatabaseFailure(description: "Usage: BenchUpsert <episode-count> [normal|index-notes|no-ascending-published|no-duration|inline-checkpoint|checkpoint-after-ingest ...]")
     }
     let options = arguments.dropFirst()
     let variants = try options.map { option in
