@@ -50,3 +50,32 @@ extension SQLite {
         return Dictionary(uniqueKeysWithValues: rows)
     }
 }
+
+package struct EpisodeRewind: Equatable, Sendable {
+    package let preview: RewindPreview
+    package let titles: [String: String]
+}
+
+extension EpisodeStore {
+    package func rewind(playlistID: String, target: Int64, now: Int64)
+        async throws -> EpisodeQueryResult<EpisodeRewind?> {
+        try await tagged(0) { db in
+            guard let playlist = try db.activityPlaylist(playlistID, trashed: false),
+                  TimelineRules.pointAt(playlist, to: target) != nil else { return nil }
+            let finished = Set(playlist.history.lazy.filter { $0.finishedAt > target }.map(\.episodeId))
+            let rows = try db.read("""
+                SELECT st.episode_id, st.played_source, st.starred
+                FROM json_each(?) requested JOIN episode_state st ON st.episode_id = requested.value
+                """, [.text(try ProtocolJSON.encode(Array(finished)))]) { row -> EpisodeState in
+                    let played = try row.text(1).map { try ProtocolJSON.decode(Played.self, from: $0) }
+                    return .init(episodeId: row.text(0)!, played: played, starred: row.int(2) == 1)
+                }
+            var state = State.initial()
+            state.playlists = [playlist]
+            state.episodeStates = Dictionary(uniqueKeysWithValues: rows.map { ($0.episodeId, $0) })
+            guard let preview = TimelinePresentation.preview(state, playlistID: playlistID, to: target, at: now) else { return nil }
+            let ids = Set(preview.unplayed + preview.restored + [preview.cursor].compactMap { $0 })
+            return .init(preview: preview, titles: try db.activityTitles(ids))
+        }
+    }
+}

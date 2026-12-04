@@ -290,10 +290,6 @@ func fixtureModel() async throws -> LibraryModel {
     #expect(next !== timeline)
     #expect(next.rows.map(\.event) == TimelinePresentation.events(state.playlists[0], now: now + 1))
     #expect(next.rows.first(where: { $0.tag == "finished/a/101" })?.id == timeline.byTag["finished/a/101"]?.id)
-    #expect(library.rewindPreview(playlistID: "default", target: 100)
-            == TimelinePresentation.preview(state, playlistID: "default", to: 100, at: now + 60))
-    #expect(library.rewindPreview(playlistID: "default", target: 99) == nil)
-    #expect(library.rewindPreview(playlistID: "default", target: 100)?.cursor == "a")
     state.playlists[0].history = [HistoryItem(episodeId: "a", finishedAt: Int64.max)]
     state.playlists[0].timeline = []
     let future = LibraryModel(snapshot: .init(state: state, subscriptions: [], episodes: []), deviceID: "this")

@@ -67,7 +67,7 @@ func historyMatchesPlaylistRules(seed: UInt64) async throws {
 
 @MainActor
 @Test(arguments: [UInt64(13), 31, 97])
-func timelineMatchesPlaylistRules(seed: UInt64) async throws {
+func timelineAndRewindMatchPlaylistRules(seed: UInt64) async throws {
     let now: Int64 = 10_000_000
     var random = ActivityFixtureRandom(seed: seed)
     var state = State.initial()
@@ -96,6 +96,15 @@ func timelineMatchesPlaylistRules(seed: UInt64) async throws {
     #expect(rendered.ids == legacyTimeline.ids)
     #expect(rendered.rows.map(\.title) == legacyTimeline.rows.map(\.title))
     #expect(rendered.rows.map(\.canRewind) == legacyTimeline.rows.map(\.canRewind))
+    for event in timeline.events.prefix(20) {
+        let result = try await store.rewind(playlistID: id, target: event.moment, now: now).value
+        #expect(result?.preview == TimelinePresentation.preview(state, playlistID: id, to: event.moment, at: now))
+        if let result {
+            for (id, title) in result.titles {
+                #expect(title == library.episodeTitle(id))
+            }
+        }
+    }
 }
 
 @MainActor private func waitForStage4c(_ predicate: () -> Bool, sourceLocation: SourceLocation = #_sourceLocation) async throws {

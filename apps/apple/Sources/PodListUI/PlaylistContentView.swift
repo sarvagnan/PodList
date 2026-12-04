@@ -2,6 +2,7 @@
 import SwiftUI
 import AppKit
 import PodListDomain
+import PodListData
 
 struct PlaylistContentView: SwiftUI.View {
     let playlist: Playlist
@@ -55,7 +56,7 @@ struct PlaylistContentView: SwiftUI.View {
             if ready, !isTrashed, let activity { window.reconcileTimeline(ids: activity.ids) }
         }
         .sheet(item: $rewindTarget) { event in
-            RewindSheet(playlistID: playlist.id, target: event.moment, library: library, editing: editing) {
+            RewindSheet(playlistID: playlist.id, target: event.moment, database: app.database, editing: editing) {
                 rewindTarget = nil; window.showPlaylistTab(.entries)
             }
         }
@@ -505,43 +506,90 @@ struct RewindSheet: SwiftUI.View {
     @Environment(\.libraryEditOrigin) private var origin
     let playlistID: String
     let target: Int64
-    let library: LibraryModel
+    let database: LocalDatabase?
     let editing: PlaylistEditingModel
     let done: () -> Void
     @Environment(\.dismiss) private var dismiss
     @State private var problem: String?
+    @State private var preview: RewindDisplay?
+    @State private var loaded = false
     var body: some SwiftUI.View {
-        let preview = library.rewindPreview(playlistID: playlistID, target: target)
         PodListSheet(title: "Rewind Playlist", width: 520, actionTitle: "Rewind",
                      actionEnabled: !editing.busy && preview != nil, cancel: { dismiss() }, action: rewind) {
-            Text(Presentation.timelineDate(target))
+            Text(preview?.date ?? "")
             if let preview {
                 VStack(alignment: .leading, spacing: 12) {
                     Text("Goes back to").macContentFont(.headline)
-                    Text("\(preview.cursor.map { library.episodeTitle($0) } ?? "No Current Entry") · \(Presentation.time(preview.position))")
+                    Text(preview.cursor)
                     Text("Unplayed again").macContentFont(.headline)
-                    Text(titles(preview.unplayed))
+                    Text(preview.unplayed)
                     Text("Back in the Playlist").macContentFont(.headline)
-                    Text(titles(preview.restored))
+                    Text(preview.restored)
                     Text("Kept").macContentFont(.headline)
                     Text("Later adds, reorders and manual Played marks stay. Positions gained since this moment are reset. The permanent Listening Log is kept. Rewind can be undone.")
                 }.frame(maxWidth: .infinity, alignment: .leading)
-            } else { Text("This moment is no longer available.") }
+            } else if loaded { Text("This moment is no longer available.") }
+            else { ProgressView("Preparing Rewind…") }
         } status: {
             if let problem { FailureFeedback(message: problem, announcements: editing.announcements, retryTitle: "Retry Rewinding Playlist", retry: rewind) }
         }.interactiveDismissDisabled(editing.busy)
+        .task { await load() }
         .focusedSceneValue(\.podListPanelActions, MenuActionContext(actions: [
             .cancel: { dismiss() },
             .rewind: !editing.busy && preview != nil ? { rewind() } : nil
         ].compactMapValues { $0 }))
     }
     private func rewind() {
-        guard !editing.busy, library.rewindPreview(playlistID: playlistID, target: target) != nil else { return }
+        guard !editing.busy, preview != nil else { return }
         EditOrigin.start(origin) {
             if await editing.rewind(playlistID, to: target) { done() }
             else { problem = editing.error ?? "Could not rewind. Try again." }
         }
     }
-    private func titles(_ ids: [String]) -> String { ids.isEmpty ? "None" : ids.map { library.episodeTitle($0) }.joined(separator: "\n") }
+    private func load() async {
+        guard let database else { loaded = true; return }
+        let store = database.episodeStore
+        async let subscription = database.subscribeToLibraryChanges()
+        var applied: Int64 = -1
+        func refresh() async {
+            let now = Int64(Date().timeIntervalSince1970 * 1000)
+            guard let result = try? await store.rewind(playlistID: playlistID, target: target, now: now),
+                  !Task.isCancelled, result.revision <= store.publishedRevision else { return }
+            preview = await RewindDisplay.prepare(result.value, target: target)
+            loaded = true
+            applied = result.revision
+        }
+        await refresh()
+        let feed = await subscription
+        if applied < min(feed.revision, store.publishedRevision) { await refresh() }
+        for await _ in feed.updates {
+            guard !Task.isCancelled else { return }
+            switch await database.libraryChanges(since: max(0, applied), publishedOnly: true) {
+            case .reset:
+                await refresh()
+            case let .changes(_, changes):
+                if applied < 0 || changes.contains(where: { $0.affectsEpisodeRows || $0.stateParts.contains("playlist") }) {
+                    await refresh()
+                }
+            }
+        }
+    }
+
+    private struct RewindDisplay: Sendable {
+        let date: String
+        let cursor: String
+        let unplayed: String
+        let restored: String
+
+        @concurrent static func prepare(_ result: EpisodeRewind?, target: Int64) async -> Self? {
+            guard let result else { return nil }
+            func title(_ id: String) -> String { result.titles[id] ?? "Episode details pending sync" }
+            func titles(_ ids: [String]) -> String { ids.isEmpty ? "None" : ids.map(title).joined(separator: "\n") }
+            let preview = result.preview
+            let cursor = preview.cursor.map(title) ?? "No Current Entry"
+            return .init(date: Presentation.timelineDate(target), cursor: "\(cursor) · \(Presentation.time(preview.position))",
+                         unplayed: titles(preview.unplayed), restored: titles(preview.restored))
+        }
+    }
 }
 #endif

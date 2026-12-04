@@ -404,7 +404,6 @@ public final class LibraryModel: Sendable {
         let subscriptionLists = Mutex<(locale: Locale, all: SubscriptionListProjection, filtered: (String, SubscriptionListProjection)?)?>(nil)
         let history = Mutex<[PlaylistActivityKey: PlaylistHistoryProjection]>([:])
         let timeline = Mutex<[PlaylistActivityKey: PlaylistTimelineProjection]>([:])
-        let rewind = Mutex<(playlistID: String, target: Int64, preview: RewindPreview?)?>(nil)
         let entries = Mutex<[String: PlaylistEntryLookup]>([:])
 
         init(_ snapshot: LibrarySnapshot, deviceID: String, now: Int64) {
@@ -531,7 +530,6 @@ public final class LibraryModel: Sendable {
             if changedViewMembership { invalidateProgressViews(cache: previous) }
             for playlistID in playback.timelines {
                 _ = previous.timeline.withLock { $0.removeValue(forKey: PlaylistActivityKey(id: playlistID, isTrashed: false)) }
-                previous.rewind.withLock { if $0?.playlistID == playlistID { $0 = nil } }
                 let version = timelineVersion(playlistID)
                 version.set(version.unobserved &+ 1)
             }
@@ -669,16 +667,6 @@ public final class LibraryModel: Sendable {
             let timeline = PlaylistTimelineProjection(playlist, library: self, at: time)
             cached[key] = timeline
             return timeline
-        }
-    }
-    func rewindPreview(playlistID: String, target: Int64) -> RewindPreview? {
-        _ = timelineVersion(playlistID).value
-        return cache.rewind.withLock { cached in
-            if let cached, cached.playlistID == playlistID, cached.target == target { return cached.preview }
-            // The simulation's timestamp is stored in the simulated Entries only.
-            let preview = TimelinePresentation.preview(state, playlistID: playlistID, to: target, at: now)
-            cached = (playlistID, target, preview)
-            return preview
         }
     }
     var listeningStatsRevision: Int { statsVersion.value }
