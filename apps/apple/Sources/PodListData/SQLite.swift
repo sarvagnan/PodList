@@ -31,7 +31,7 @@ final class SQLite {
     private var resetChangesOnCommit = false
     private var revisionWrites: Int64 = 0
     var suppressSpotlightWakeup = false
-    var episodeCounts: [String: CachedEpisodeCount] = [:]
+    var episodeCounts = EpisodeCountCache()
     var lastStatementChanges: Int32 { sqlite3_changes(connection) }
 
     var statementTimings: [String: Duration]?
@@ -77,6 +77,7 @@ final class SQLite {
             Unmanaged<SQLite>.fromOpaque(context).takeUnretainedValue()
                 .captureLibraryChange(operation, table: table, rowID: rowID)
         }, Unmanaged.passUnretained(self).toOpaque())
+        try startEpisodeCountTracking()
     }
 
     func libraryRevision() throws -> Int64 {
@@ -97,11 +98,24 @@ final class SQLite {
         switch table {
         case "entry_index":
             let crossedZero = ((old?["position"]?.double ?? 0) > 0) != ((new?["position"]?.double ?? 0) > 0)
+            let changedMembership = old == nil || new == nil
+            if let id = (new ?? old)?["episode_id"]?.string {
+                if crossedZero { pendingLibraryChanges?.countChanges.progress.insert(id) }
+                if changedMembership, let playlist = (new ?? old)?["playlist_id"]?.string {
+                    pendingLibraryChanges?.countChanges.entries.insert(id)
+                    pendingLibraryChanges?.countChanges.playlists.insert(playlist)
+                }
+            }
             if old == nil || new == nil || crossedZero { pendingLibraryChanges?.episodeListFactsChanged = true }
         case "episode_state":
-            if (old?["played_at"]?.int != nil) != (new?["played_at"]?.int != nil) ||
-                (old?["starred"]?.int == 1) != (new?["starred"]?.int == 1) {
+            let played = (old?["played_at"]?.int != nil) != (new?["played_at"]?.int != nil)
+            let starred = (old?["starred"]?.int == 1) != (new?["starred"]?.int == 1)
+            if played || starred {
                 pendingLibraryChanges?.episodeListFactsChanged = true
+                if let id = (new ?? old)?["episode_id"]?.string {
+                    if played { pendingLibraryChanges?.countChanges.played.insert(id) }
+                    if starred { pendingLibraryChanges?.countChanges.starred.insert(id) }
+                }
             }
         default: break
         }
@@ -114,6 +128,50 @@ final class SQLite {
             if let id = (new ?? old)?["subscription_id"]?.string { pendingLibraryChanges?.downloadSubscriptionIDs.insert(id) }
         default: break
         }
+    }
+
+    /// Only fields used by COUNT predicates contribute to this part of the feed.
+    /// The triggers are private to this writer connection, including bulk upserts.
+    private func startEpisodeCountTracking() throws {
+        let context = Unmanaged.passUnretained(self).toOpaque()
+        let status = sqlite3_create_function_v2(connection, "podlist_count_impact", 2, SQLITE_UTF8, context, { ctx, _, args in
+            guard let context = sqlite3_user_data(ctx), let args, let id = SQLite.textArgument(args) else { return }
+            let db = Unmanaged<SQLite>.fromOpaque(context).takeUnretainedValue()
+            let impact = EpisodeCountFields(rawValue: Int(sqlite3_value_int(args[1])))
+            db.pendingLibraryChanges?.countChanges.catalogue[id, default: []].formUnion(impact)
+        }, nil, nil, nil)
+        guard status == SQLITE_OK else { throw failure() }
+
+        let fields = EpisodeCountFields.self
+        try execute("""
+            CREATE TEMP TRIGGER count_episode_update AFTER UPDATE OF subscription_id, title_folded, published, duration ON episode
+            WHEN old.subscription_id IS NOT new.subscription_id OR old.title_folded IS NOT new.title_folded
+                 OR old.published IS NOT new.published OR old.duration IS NOT new.duration
+            BEGIN
+                SELECT podlist_count_impact(old.subscription_id, \(fields.membership.rawValue))
+                WHERE old.subscription_id IS NOT new.subscription_id;
+                SELECT podlist_count_impact(new.subscription_id, CASE WHEN old.subscription_id IS NOT new.subscription_id
+                    THEN \(fields.membership.rawValue) ELSE
+                    (old.title_folded IS NOT new.title_folded) * \(fields.text.rawValue) +
+                    (old.published IS NOT new.published) * \(fields.date.rawValue) +
+                    (old.duration IS NOT new.duration) * \(fields.duration.rawValue) END);
+            END
+            """)
+        try execute("""
+            CREATE TEMP TRIGGER count_subscription_update AFTER UPDATE OF title_folded, unsubscribed_at ON subscription
+            WHEN old.title_folded IS NOT new.title_folded OR (old.unsubscribed_at IS NULL) != (new.unsubscribed_at IS NULL)
+            BEGIN
+                SELECT podlist_count_impact(new.id, CASE WHEN (old.unsubscribed_at IS NULL) != (new.unsubscribed_at IS NULL)
+                    THEN \(fields.membership.rawValue) ELSE \(fields.text.rawValue) END);
+            END
+            """)
+        try execute("""
+            CREATE TEMP TRIGGER count_notes_update AFTER UPDATE OF description ON episode_notes
+            WHEN old.description IS NOT new.description
+            BEGIN
+                SELECT podlist_count_impact(subscription_id, \(fields.text.rawValue)) FROM episode WHERE id = new.episode_id;
+            END
+            """)
     }
 
     func hasCurrentLibraryJournal() throws -> Bool {

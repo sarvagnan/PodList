@@ -1,5 +1,6 @@
 #if os(macOS)
 import SwiftUI
+import PodListData
 import PodListDomain
 
 struct ViewEditorScreen: SwiftUI.View {
@@ -43,7 +44,8 @@ struct ViewEditorScreen: SwiftUI.View {
                      actionTitle: creating ? "Create View" : "Save", actionEnabled: canFinish, floating: true,
                      cancelEnabled: !saving,
                      cancel: cancel, action: finish) {
-            Text(CountText.format(library.viewDraftCount(draft), .matchingEpisode)).monospacedDigit()
+            DraftEpisodeCountLabel(library: library, draft: draft,
+                database: app.storeViews && app.libraryEditing === editor ? app.database : nil)
             Form {
                 Section {
                     LabeledContent("Name") {
@@ -274,6 +276,64 @@ struct ViewEditorScreen: SwiftUI.View {
         saving = true
         editor.discardViewDraft(draft.id, in: windowID, creating: creating)
         finished(nil)
+    }
+}
+
+private struct DraftEpisodeCountLabel: SwiftUI.View {
+    let library: LibraryModel
+    let draft: PodListDomain.View
+    let database: LocalDatabase?
+    @State private var result: (Input, String)?
+
+    private struct Input: Equatable {
+        let database: LocalDatabase?
+        let filter: ViewFilter
+        let limit: Int64?
+        let clock: Int64?
+        let legacySnapshot: LibraryProjectionIdentity?
+        let legacyProgress: Int?
+
+        static func == (lhs: Self, rhs: Self) -> Bool {
+            lhs.database === rhs.database && lhs.filter == rhs.filter && lhs.limit == rhs.limit &&
+            lhs.clock == rhs.clock && lhs.legacySnapshot == rhs.legacySnapshot && lhs.legacyProgress == rhs.legacyProgress
+        }
+    }
+
+    var body: some SwiftUI.View {
+        let input = Input(database: database, filter: draft.filter, limit: draft.limit,
+                          clock: EpisodeCountRequest(draft).usesClock ? library.now : nil,
+                          legacySnapshot: database == nil ? library.snapshotIdentity : nil,
+                          legacyProgress: database == nil ? library.legacyDraftProgress(draft.filter) : nil)
+        let text = if let (request, text) = result, request == input { text } else { "Counting matching Episodes…" }
+        Text(text)
+            .monospacedDigit()
+            .task(id: input) {
+                do {
+                    try await Task.sleep(for: .milliseconds(150))
+                    try Task.checkCancellation()
+                    if let database = input.database {
+                        let store = database.episodeStore
+                        await observeEpisodeCounts(in: database) { minimum, opening in
+                            guard !Task.isCancelled else { return nil }
+                            do {
+                                let now = input.clock == nil ? 0 : Int64(Date().timeIntervalSince1970 * 1000)
+                                let count = try await store.draftCount(filter: input.filter, limit: input.limit, now: now, generation: 0)
+                                guard !Task.isCancelled, count.revision >= minimum,
+                                      store.countResultIsPublished(count, opening: opening) else { return nil }
+                                result = (input, CountText.format(count.value, .matchingEpisode))
+                                return count.revision
+                            } catch { return nil }
+                        }
+                    } else {
+                        let count = await Self.legacyCount(draft, library: library)
+                        if !Task.isCancelled { result = (input, CountText.format(count, .matchingEpisode)) }
+                    }
+                } catch { }
+            }
+    }
+
+    @concurrent private static func legacyCount(_ draft: PodListDomain.View, library: LibraryModel) async -> Int {
+        library.viewDraftCount(draft)
     }
 }
 #endif

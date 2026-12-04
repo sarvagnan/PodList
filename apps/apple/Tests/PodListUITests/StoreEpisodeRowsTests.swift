@@ -31,9 +31,11 @@ func storedEpisodeRowsMatchTheInMemoryLibraryAndViews(seed: UInt64) async throws
     var random = StoreFixtureRandom(seed: seed)
     let subs = [subscription(), subscription("t", title: "Talk"), subscription("removed", removed: true)]
     let episodes = (0..<96).map { index in
-        episode("e\(index)", subscriptionID: subs[random.next(subs.count)].id,
+        var result = episode("e\(index)", subscriptionID: subs[random.next(subs.count)].id,
                 title: ["Ámber", "Amber Sun", "Beta", "Sea"][random.next(4)],
                 published: Int64(random.next(20)), duration: [nil, 20, 100][random.next(3)])
+        result.description = ["Notes about waves", "Craft", "50% _ \\", "Sea Change"][random.next(4)]
+        return result
     }
     var state = State.initial()
     for episode in episodes {
@@ -59,18 +61,25 @@ func storedEpisodeRowsMatchTheInMemoryLibraryAndViews(seed: UInt64) async throws
     let source = StoreEpisodeRows()
 
     let destinations: [Destination] = [.search] + state.views.map { .view($0.id) }
+    while try await db.indexPendingEpisodes() != 0 {}
+    var pending = episodes[0]
+    pending.description += " midnight waves"
+    try await db.upsertLibrary(subscriptions: [], episodes: [pending])
+    let searchLibrary = LibraryModel(snapshot: try await db.readLibrary(), deviceID: "test", now: 20)
     for destination in destinations {
         window.navigate(to: destination)
-        for search in destination == .search ? [""] : ["", "am notes"] {
+        for search in destination == .search ? ["", "am notes", "midnight waves", "50%", "_ \\", "a", "WÁVES", "  \u{feff}  "] : ["", "am notes"] {
             window.search = search
             window.selection = []
             let request = try #require(StoreEpisodeRequest.make(database: db, destination: destination, search: search,
                 podcastPage: false, textScale: 1, library: library))
-            if case .view = destination {
-                #expect(StoreEpisodeRequest.make(database: db, destination: destination, search: search,
-                    podcastPage: false, textScale: 1, library: library, storeViews: false) == nil)
+            #expect(StoreEpisodeRequest.make(database: db, destination: destination, search: search,
+                podcastPage: false, textScale: 1, library: library, storeViews: false) == nil)
+            let expected = window.episodeList(in: searchLibrary)
+            if destination == .search {
+                let screen = try await db.episodeStore.firstScreen(request.query(now: library.now), size: 8, generation: 1)
+                #expect(screen.value.map(\.id) == Array(expected.ids.prefix(8)))
             }
-            let expected = window.episodeList(in: library)
             let previousGeneration = source.generation
             let task = Task { await source.run(request.query(now: library.now), database: db, window: window) }
             defer { task.cancel() }
@@ -83,7 +92,7 @@ func storedEpisodeRowsMatchTheInMemoryLibraryAndViews(seed: UInt64) async throws
             #expect(source.selection.ids == expected.ids)
             #expect(window.selection == expected.idSet)
             if !expected.ids.isEmpty {
-                let legacy = EpisodeSelectionSummary(ids: expected.ids, library: library)
+                let legacy = EpisodeSelectionSummary(ids: expected.ids, library: searchLibrary)
                 let facts = try #require(source.selection.facts)
                 #expect(facts.count == expected.ids.count)
                 #expect(facts.duration == legacy.knownLength)
@@ -659,26 +668,6 @@ private func reviewDatabaseDirectory() throws -> URL {
     rows.syncActivityChanged(false)
     await rows.waitForOrder()
     #expect(rows.totalCount == 0)
-}
-
-@MainActor
-@Test func progressInvalidationKeepsScalarCountsForUnchangedViews() throws {
-    let all = reviewFixtureView()
-    let progress = PodListDomain.View(id: "progress", name: "In Progress", filter: .init(played: .inProgress),
-                                     sort: .publishedDesc, limit: nil)
-    var state = State.initial()
-    state.views = [all, progress]
-    state.playlists[0].entries = [.init(episodeId: "a", position: 0, positionAt: 0)]
-    let subs = [subscription()]
-    let episodes = [episode(), episode("b")]
-    let library = LibraryModel(snapshot: .init(state: state, subscriptions: subs, episodes: episodes), deviceID: "test", now: 0)
-    _ = library.sidebar
-    #expect(library.cachedViewCounts() == ["review": 2, "progress": 0])
-    state.playlists[0].entries[0].position = 20
-    #expect(!library.applyLocalState(.init(state: state, subscriptions: subs, episodes: episodes), at: 1))
-    #expect(library.cachedViewCounts() == ["review": 2])
-    #expect(library.sidebar.flatMap(\.items).first { $0.destination == .view("progress") }?.count == 1)
-    #expect(library.cachedViewCounts() == ["review": 2, "progress": 1])
 }
 
 @Test func savedViewDescriptionTracksOnlyItsReferencedSubscriptionNames() throws {

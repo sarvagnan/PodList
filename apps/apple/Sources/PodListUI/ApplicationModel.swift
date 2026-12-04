@@ -96,6 +96,7 @@ public final class ApplicationModel {
     @ObservationIgnored package var libraryChanged: (@MainActor (LocalDatabase?, Bool) -> Void)?
     #if DEBUG
     @ObservationIgnored var libraryWindowBodyEvaluated: (() -> Void)?
+    @ObservationIgnored var sidebarRowBodyEvaluated: ((Destination) -> Void)?
     @ObservationIgnored var beforeInstallingEditor: (() async -> Void)?
     #endif
     public private(set) var library: LibraryModel? {
@@ -142,6 +143,7 @@ public final class ApplicationModel {
     @ObservationIgnored private let databaseFactory: @Sendable (String) throws -> LocalDatabase
     @ObservationIgnored private let transportFactory: @Sendable (ServerAddress) -> any SyncTransport
     @ObservationIgnored package private(set) var database: LocalDatabase?
+    @ObservationIgnored var storeViews = true
     @ObservationIgnored private var client: SyncClient?
     @ObservationIgnored private var deviceID = ""
     @ObservationIgnored private var generation = UUID()

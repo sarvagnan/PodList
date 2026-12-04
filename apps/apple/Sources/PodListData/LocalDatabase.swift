@@ -7,6 +7,7 @@ public actor LocalDatabase {
     let storage: SQLite
     let standalone: Bool
     let reader: CatalogueReader?
+    let countReader: CatalogueReader?
     nonisolated let publishedRevision: PublishedLibraryRevision
     #if os(macOS)
     nonisolated let pasteboardLookup: EpisodePasteboardLookup?
@@ -39,6 +40,9 @@ public actor LocalDatabase {
         }
         self.storage = storage
         self.reader = path == ":memory:" || path.isEmpty ? nil : try CatalogueReader(path: path)
+        // Sidebar and draft COUNTs can scan a large catalogue. Keep the
+        // viewport reader available while a count is in flight.
+        self.countReader = self.reader == nil ? nil : try CatalogueReader(path: path)
         self.standalone = standalone
         let publishedRevision = PublishedLibraryRevision(try storage.libraryRevision())
         self.publishedRevision = publishedRevision

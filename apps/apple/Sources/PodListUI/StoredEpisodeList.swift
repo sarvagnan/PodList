@@ -8,7 +8,7 @@ import SwiftUI
 /// changes are consumed by the row source through the revisioned feed.
 struct StoreEpisodeRequest: Equatable {
     let database: LocalDatabase
-    let view: PodListDomain.View
+    let view: PodListDomain.View?
     let search: String
 
     static func == (lhs: Self, rhs: Self) -> Bool {
@@ -17,20 +17,20 @@ struct StoreEpisodeRequest: Equatable {
 
     static func make(database: LocalDatabase, destination: Destination?, search: String, podcastPage: Bool,
                      textScale: Double, library: LibraryModel, storeViews: Bool = true) -> Self? {
-        guard !podcastPage, textScale <= 1 else { return nil }
+        guard storeViews, !podcastPage, textScale <= 1 else { return nil }
         switch destination {
-        case let .view(id) where storeViews:
+        case let .view(id):
             return library.savedView(id).map { .init(database: database, view: $0, search: search) }
-        case .search where search.isEmpty:
-            let view = PodListDomain.View(id: "library", name: "Library", filter: .init(), sort: .publishedDesc, limit: nil)
-            return .init(database: database, view: view, search: search)
+        case .search:
+            return .init(database: database, view: nil, search: search)
         default:
             return nil
         }
     }
 
     func query(now: Int64) -> EpisodeListQuery {
-        .view(view, now: now, search: search)
+        if let view { return .view(view, now: now, search: search) }
+        return .search(search)
     }
 }
 

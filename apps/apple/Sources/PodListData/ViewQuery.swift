@@ -141,16 +141,13 @@ public enum ViewQuery {
     static func searchPredicate(_ text: String, useSearchIndex: Bool = true, placeholders: Bool = false) -> CompiledQuery {
         var conditions: [String] = []
         var params: [SQLValue] = []
-        // SQLite compares bytes. Preserve distinctions Swift String equality may fold.
-        var seen = Set<Data>()
-        let words = Mentions.words(text).filter { seen.insert(Data($0.utf8)).inserted }
+        let words = searchWords(text)
         if useSearchIndex {
             // A few necessary trigrams narrow the candidate set even for a long query.
-            var indexed: [String] = []
-            for word in words.lazy.filter({ $0.unicodeScalars.count >= 3 }).prefix(8) {
-                let trigram = String(word.unicodeScalars.prefix(3)).replacingOccurrences(of: "\"", with: "\"\"")
-                indexed.append("""
-                candidate.id IN (
+            let trigrams = searchTrigrams(words)
+            let indexed = trigrams.map { _ in
+                """
+                SELECT episode_id FROM (
                     SELECT n.episode_id FROM episode_search
                     JOIN episode_notes n ON n.search_id = episode_search.rowid WHERE episode_search MATCH ?
                     UNION ALL
@@ -158,9 +155,9 @@ public enum ViewQuery {
                     JOIN subscription sp ON sp.rowid = subscription_search.rowid
                     JOIN episode ep ON ep.subscription_id = sp.id WHERE subscription_search MATCH ?
                 )
-                """)
-                params += Array(repeating: .text("\"\(trigram)\""), count: 2)
+                """
             }
+            params += trigrams.flatMap { [$0, $0] }
             if !indexed.isEmpty {
                 // Pending rows may have missing or stale tokens. The exact
                 // predicate below checks them using the current folded text.
@@ -168,7 +165,7 @@ public enum ViewQuery {
                 (\(placeholders ? "e.id IS NULL OR " : "")e.id IN (
                     SELECT episode_id FROM episode_notes WHERE search_pending = 1
                     UNION ALL
-                    SELECT candidate.id FROM episode candidate WHERE \(indexed.joined(separator: "\nAND "))
+                    SELECT episode_id FROM (\(indexed.joined(separator: "\nINTERSECT ")))
                 ))
                 """)
             }
@@ -193,6 +190,47 @@ public enum ViewQuery {
             }
         }
         return CompiledQuery(sql: conditions.isEmpty ? "1" : conditions.joined(separator: "\nAND "), params: params)
+    }
+
+    private static func searchWords(_ text: String) -> [String] {
+        // SQLite compares bytes. Preserve distinctions Swift String equality may fold.
+        var seen = Set<Data>()
+        return Mentions.words(text).filter { seen.insert(Data($0.utf8)).inserted }
+    }
+
+    private static func searchTrigrams(_ words: [String]) -> [SQLValue] {
+        words.lazy.filter { $0.unicodeScalars.count >= 3 }.prefix(8).map { word in
+            let trigram = String(word.unicodeScalars.prefix(3)).replacingOccurrences(of: "\"", with: "\"\"")
+            return .text("\"\(trigram)\"")
+        }
+    }
+
+    /// For dense queries, verify only the first screen of exact matches in a
+    /// bounded prefix of publication order. A sparse query uses the full FTS
+    /// candidate set to find matches earlier in the catalogue.
+    static func searchScreen(_ text: String, size: Int) -> CompiledQuery {
+        let exact = searchPredicate(text, useSearchIndex: false)
+        let trigrams = searchTrigrams(searchWords(text))
+        let checks = trigrams.map { _ in
+            """
+            (EXISTS (SELECT 1 FROM episode_search WHERE episode_search.rowid = m.search_id AND episode_search MATCH ?)
+             OR EXISTS (SELECT 1 FROM subscription_search WHERE subscription_search.rowid = m.podcast_rowid
+                        AND subscription_search MATCH ?))
+            """
+        }
+        let candidates = checks.isEmpty ? "1" : "m.search_pending = 1 OR (\(checks.joined(separator: " AND ")))"
+        return .init(sql: """
+            WITH recent AS MATERIALIZED (
+                SELECT rowid FROM episode ORDER BY published DESC, id LIMIT ?
+            ), matched AS MATERIALIZED (
+                SELECT e.rowid, e.id, e.published, s.rowid AS podcast_rowid, n.search_id, n.search_pending
+                FROM recent r JOIN episode e ON e.rowid = r.rowid JOIN subscription s ON s.id = e.subscription_id
+                LEFT JOIN episode_state st ON st.episode_id = e.id LEFT JOIN episode_notes n ON n.episode_id = e.id
+                WHERE \(eligible) AND (\(exact.sql)) ORDER BY e.published DESC, e.id LIMIT ?
+            )
+            SELECT m.rowid FROM matched m WHERE \(candidates) ORDER BY m.published DESC, m.id
+            """, params: [.integer(Int64(max(128, size * 3)))] + exact.params + [.integer(Int64(size))] +
+                trigrams.flatMap { [$0, $0] })
     }
 
     /// This ordering happens again after the search, so LIMIT belongs only to the base View.

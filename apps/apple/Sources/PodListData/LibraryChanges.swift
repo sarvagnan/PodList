@@ -15,6 +15,13 @@ package struct LibraryChanges: Sendable, Equatable {
     var downloadSubscriptionIDs: Set<String> = []
     var downloadStateResolved = false
     var episodeListFactsChanged = false
+    var countChanges = EpisodeCountChanges()
+
+    package var affectsEpisodeCounts: Bool {
+        catalogueNeedsReload || !insertedEpisodes.isEmpty || !deletedEpisodes.isEmpty ||
+            !countChanges.isEmpty || !downloadStateResolved &&
+            (stateParts.contains("episode_state") || stateParts.contains("entry_index"))
+    }
 
     package var affectsEpisodeListFacts: Bool {
         downloadScopeReset || episodeListFactsChanged ||
@@ -41,18 +48,38 @@ package struct LibraryChangeSubscription: Sendable {
 
 final class PublishedLibraryRevision: Sendable {
     private let revision: Atomic<Int64>
+    private let history: Mutex<[LibraryChanges]> = Mutex([])
 
     init(_ revision: Int64) { self.revision = Atomic(revision) }
     var value: Int64 { revision.load(ordering: .acquiring) }
     func publish(_ through: Int64) { revision.store(through, ordering: .releasing) }
+
+    func record(_ change: LibraryChanges) {
+        history.withLock { history in
+            if history.last?.revision != change.revision - 1 { history.removeAll(keepingCapacity: true) }
+            history.append(change)
+            if history.count > 64 { history.removeFirst() }
+        }
+    }
+
+    func resetHistory() { history.withLock { $0.removeAll(keepingCapacity: true) } }
+
+    /// Readers ask through their SQLite snapshot, which can include committed
+    /// pages that have not yet produced a sidebar wake-up.
+    func changes(since previous: Int64, through: Int64) -> LibraryChangeBatch {
+        guard previous != through else { return .changes(through: through, []) }
+        return history.withLock { history in
+            guard previous < through, let first = history.first, let last = history.last,
+                  previous >= first.revision - 1, through <= last.revision else { return .reset(to: through) }
+            return .changes(through: through, history.filter { $0.revision > previous && $0.revision <= through })
+        }
+    }
 }
 
 /// Confined to the SQLite writer's actor, including its synchronous update hook.
 final class LibraryChangeJournal {
-    private let capacity = 64
     private(set) var revision: Int64
     private let publishedRevision: PublishedLibraryRevision
-    private var history: [LibraryChanges] = []
     private var listeners: [UUID: AsyncStream<Void>.Continuation] = [:]
     private var syncWakeupPending = false
     private(set) var wakeups = 0
@@ -82,15 +109,13 @@ final class LibraryChangeJournal {
 
     func reset(to revision: Int64) {
         self.revision = revision
-        history.removeAll(keepingCapacity: true)
+        publishedRevision.resetHistory()
         flush()
     }
 
     func publish(_ changes: LibraryChanges) {
-        if changes.revision != revision + 1 { history.removeAll(keepingCapacity: true) }
         revision = changes.revision
-        history.append(changes)
-        if history.count > capacity { history.removeFirst() }
+        publishedRevision.record(changes)
         if changes.cataloguePage && !changes.catalogueComplete {
             syncWakeupPending = true
         } else {
@@ -106,10 +131,7 @@ final class LibraryChangeJournal {
         let through = publishedOnly ? publishedRevision.value : revision
         // A newly opened list can read a partial catalogue before the next wake-up.
         if previous >= through, previous <= revision { return .changes(through: previous, []) }
-        guard previous <= through, previous >= (history.first?.revision ?? revision + 1) - 1 else {
-            return .reset(to: through)
-        }
-        return .changes(through: through, history.filter { $0.revision > previous && $0.revision <= through })
+        return publishedRevision.changes(since: previous, through: through)
     }
 }
 

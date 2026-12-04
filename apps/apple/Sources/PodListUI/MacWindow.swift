@@ -7,6 +7,7 @@ public struct PodListWindow: SwiftUI.View {
     @Bindable private var app: ApplicationModel
     @State private var window = WindowModel()
     @State private var storeRows = StoreEpisodeRows()
+    @State private var sidebarCounts = SidebarCounts()
     @State private var linkError: String?
     @State private var playlistPresentation = PlaylistPresentation()
     @FocusState private var viewsFocused: Bool
@@ -149,8 +150,9 @@ public struct PodListWindow: SwiftUI.View {
         let deletedPlaylist = deletedPlaylistBehindSettings(in: library)
         let storeRequest = app.database.flatMap {
             StoreEpisodeRequest.make(database: $0, destination: window.destination, search: window.search,
-                                     podcastPage: window.isPodcastPage, textScale: textScale, library: library)
+                                     podcastPage: window.isPodcastPage, textScale: textScale, library: library, storeViews: app.storeViews)
         }
+        let sidebarInput = SidebarCounts.Input(library: library, database: app.storeViews ? app.database : nil)
         let stored = storeRequest == nil ? nil : storeRows
         let list = window.isPodcastPage || stored != nil ? EpisodeListProjection.empty
             : window.episodeList(in: library, trashedPlaylist: deletedPlaylist)
@@ -227,6 +229,7 @@ public struct PodListWindow: SwiftUI.View {
         .background(LibraryPlaybackSpaceHost(toggle: .init(controller: app.playback, library: library)))
         .focusedSceneValue(\.podListOpenPlaylist, { window.navigate(to: .playlist(library.state.activePlaylistId)) })
         .focusedSceneValue(\.podListNowPlaying, { openWindow(id: "now-playing") })
+        .task(id: sidebarInput) { await sidebarCounts.run(sidebarInput, library: library) }
         .task(id: storeRequest) {
             guard let storeRequest else { storeRows.deactivate(); return }
             await storeRows.run(storeRequest.query(now: library.now), database: storeRequest.database,
@@ -263,7 +266,7 @@ public struct PodListWindow: SwiftUI.View {
     }
 
     private func librarySidebar(_ library: LibraryModel, playbackInset: CGFloat) -> some SwiftUI.View {
-        let sidebar = library.sidebar
+        let sidebar = library.sidebarOutline
         return List(selection: Binding(get: { podcastFeed == nil ? window.sidebarSelection : .subscriptions }, set: {
             if $0 == nil {
                 if !sidebarVisible || deletedPlaylistBehindSettings(in: library) != nil { return }
@@ -275,56 +278,10 @@ public struct PodListWindow: SwiftUI.View {
             }
             window.navigate(to: $0)
         })) {
-            ForEach(sidebar) { section in
-                Section(isExpanded: Binding(get: {
-                    !window.collapsedSidebarSections.contains(section.id)
-                }, set: { expanded in
-                    if expanded { window.collapsedSidebarSections.remove(section.id) }
-                    else { window.collapsedSidebarSections.insert(section.id) }
-                })) {
-                    if section.name == "Views" {
-                        sidebarCommand("New View…", help: "Create a view") { newView() }
-                    }
-                    if section.name == "Playlists" {
-                        sidebarCommand("New Playlist…", help: "Create a playlist") { playlistPresentation.present(.newPlaylist, from: editOrigin(in: library)) }
-                    }
-                    if section.name == "Library" {
-                        sidebarCommand("Add Podcasts…", help: "Find and add podcasts") { openWindow(id: "add-podcasts") }
-                    }
-                    if section.items.isEmpty {
-                        Text("No \(section.name)").foregroundStyle(MacReadableSecondaryStyle())
-                    }
-                    ForEach(section.items) { item in
-                        HStack(spacing: 8) {
-                            Label { Text(item.name) } icon: {
-                                Image(systemName: symbol(item.destination)).foregroundStyle(MacRowAccentStyle())
-                            }
-                                .lineLimit(nil).fixedSize(horizontal: false, vertical: true)
-                            Spacer(minLength: 4)
-                            if item.active {
-                                Image(systemName: "speaker.wave.2.fill")
-                                    .foregroundStyle(MacRowAccentStyle()).accessibilityLabel("Active Playlist").help("Active playlist")
-                            }
-                            if item.destination != .search {
-                                Text(item.count, format: .number).foregroundStyle(MacReadableSecondaryStyle(isSelected: window.sidebarSelection == item.destination)).monospacedDigit()
-                            }
-                        }
-                        .contentShape(Rectangle())
-                        .tag(item.destination)
-                        .simultaneousGesture(TapGesture().onEnded {
-                            // The parent is already selected on a Podcast page; a click
-                            // must still open the Subscriptions list.
-                            if item.destination == .subscriptions, isPodcastPage {
-                                window.navigate(to: .subscriptions)
-                            }
-                        })
-                        .modifier(PlaylistEpisodeDropTarget(destination: item.destination, app: app, window: window))
-                        .accessibilityElement(children: .combine)
-                        .accessibilityIdentifier("sidebar.\(item.name)")
-                        .accessibilityLabel("\(item.name)\(item.destination == .search ? "" : ", \(item.count)")\(item.active ? ", Active Playlist" : "")\(item.clearOnPlayed.map { $0 ? ", Clear on Played on" : ", Clear on Played off" } ?? "")")
-                    }
-                } header: { MacSidebarSectionHeader(section.name) }
-            }
+            MacSidebarSections(counts: sidebarCounts, app: app, window: window, isPodcastPage: isPodcastPage,
+                newView: { newView() },
+                newPlaylist: { playlistPresentation.present(.newPlaylist, from: editOrigin(in: library)) },
+                addPodcasts: { openWindow(id: "add-podcasts") })
         }
         .contextMenu(forSelectionType: Destination.self) { targets in
             if let destination = targets.first { sidebarActions(destination, library: library) }
@@ -533,7 +490,7 @@ public struct PodListWindow: SwiftUI.View {
                         HStack(spacing: 10) {
                             Label(view.name, systemImage: "line.3.horizontal.decrease")
                             Spacer()
-                            Text(CountText.format(library.viewEpisodes(view).count, .episode)).foregroundStyle(MacReadableSecondaryStyle(isSelected: window.selection.contains(view.id)))
+                            SavedViewCountLabel(counts: sidebarCounts, id: view.id, selected: window.selection.contains(view.id))
                         }.frame(minHeight: 44).padding(.vertical, 4)
                             .accessibilityElement(children: .combine)
                             .tag(view.id)
@@ -677,10 +634,6 @@ public struct PodListWindow: SwiftUI.View {
                 SubscriptionSettingsScreen(subscription: subscription, library: library, app: app, editor: editor)
             }
         }
-    }
-
-    private func sidebarCommand(_ title: String, help: String, action: @escaping () -> Void) -> some SwiftUI.View {
-        SidebarCommandButton(title: title, help: help, action: action)
     }
 
     @ViewBuilder private func sidebarActions(_ destination: Destination, library: LibraryModel) -> some SwiftUI.View {
@@ -930,7 +883,7 @@ public struct PodListWindow: SwiftUI.View {
     private func usesStore(for context: WindowContext, in library: LibraryModel) -> Bool {
         guard let database = app.database else { return false }
         return StoreEpisodeRequest.make(database: database, destination: context.destination, search: context.search,
-            podcastPage: context.podcastFeed != nil, textScale: textScale, library: library) != nil
+            podcastPage: context.podcastFeed != nil, textScale: textScale, library: library, storeViews: app.storeViews) != nil
     }
 
     private func restoreContext(in library: LibraryModel) {
@@ -1036,14 +989,88 @@ public struct PodListWindow: SwiftUI.View {
         guard let entries = library.playlistEntries(id), !entries.playlist.entries.isEmpty else { return false }
         return entries.playlist.cursor.flatMap(entries.index(of:)) == nil
     }
-    private func symbol(_ destination: Destination) -> String {
-        switch destination {
-        case .view, .views: "line.3.horizontal.decrease"
-        case .playlist: "music.note.list"
-        case .subscriptions, .subscription: "rectangle.stack"
-        case .search: "magnifyingglass"
-        case .trash: "trash"
+}
+
+private struct MacSidebarSections: SwiftUI.View {
+    let counts: SidebarCounts
+    let app: ApplicationModel
+    let window: WindowModel
+    let isPodcastPage: Bool
+    let newView: () -> Void
+    let newPlaylist: () -> Void
+    let addPodcasts: () -> Void
+
+    var body: some SwiftUI.View {
+        ForEach(counts.sections) { section in
+            Section(isExpanded: Binding(get: {
+                !window.collapsedSidebarSections.contains(section.id)
+            }, set: { expanded in
+                if expanded { window.collapsedSidebarSections.remove(section.id) }
+                else { window.collapsedSidebarSections.insert(section.id) }
+            })) {
+                switch section.name {
+                case "Views": sidebarCommand("New View…", help: "Create a view", action: newView)
+                case "Playlists": sidebarCommand("New Playlist…", help: "Create a playlist", action: newPlaylist)
+                case "Library": sidebarCommand("Add Podcasts…", help: "Find and add podcasts", action: addPodcasts)
+                default: EmptyView()
+                }
+                if section.rows.isEmpty {
+                    Text("No \(section.name)").foregroundStyle(MacReadableSecondaryStyle())
+                }
+                ForEach(section.rows) { row in
+                    MacSidebarRow(row: row, app: app, window: window)
+                        .tag(row.id)
+                        .simultaneousGesture(TapGesture().onEnded {
+                            // A click on the selected parent still opens the Subscriptions list.
+                            if row.id == .subscriptions, isPodcastPage { window.navigate(to: .subscriptions) }
+                        })
+                        .modifier(PlaylistEpisodeDropTarget(destination: row.id, app: app, window: window))
+                }
+            } header: { MacSidebarSectionHeader(section.name) }
         }
+    }
+
+    private func sidebarCommand(_ title: String, help: String, action: @escaping () -> Void) -> some SwiftUI.View {
+        SidebarCommandButton(title: title, help: help, action: action)
+    }
+}
+
+private struct MacSidebarRow: SwiftUI.View {
+    let row: SidebarCounts.Row
+    let app: ApplicationModel
+    let window: WindowModel
+
+    var body: some SwiftUI.View {
+        let item = row.item
+        #if DEBUG
+        let _ = app.sidebarRowBodyEvaluated?(row.id)
+        #endif
+        let count = row.count == nil ? item.count : row.count?.value?.number
+        let accessibilityLabel = if let count, row.includesCount {
+            Text("\(item.name), \(count)\(row.accessibilitySuffix)")
+        } else {
+            Text("\(item.name)\(row.accessibilitySuffix)")
+        }
+        HStack(spacing: 8) {
+            Label { Text(item.name) } icon: {
+                Image(systemName: row.symbol).foregroundStyle(MacRowAccentStyle())
+            }
+            .lineLimit(nil).fixedSize(horizontal: false, vertical: true)
+            Spacer(minLength: 4)
+            if item.active {
+                Image(systemName: "speaker.wave.2.fill")
+                    .foregroundStyle(MacRowAccentStyle()).accessibilityLabel("Active Playlist").help("Active playlist")
+            }
+            if let count, row.includesCount {
+                Text(count, format: .number)
+                    .foregroundStyle(MacReadableSecondaryStyle(isSelected: window.sidebarSelection == item.destination))
+                    .monospacedDigit()
+            }
+        }
+        .contentShape(Rectangle())
+        .accessibilityElement(children: .combine)
+        .accessibilityIdentifier("sidebar.\(item.name)")
+        .accessibilityLabel(accessibilityLabel)
     }
 }
 
