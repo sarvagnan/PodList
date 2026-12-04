@@ -36,6 +36,8 @@ struct NowPlayingDetails: SwiftUI.View {
                 }
             }
         }
+        .frame(minWidth: 0, maxWidth: .infinity, minHeight: 0, maxHeight: .infinity)
+        .clipped()
         .accessibilityIdentifier("nowPlaying.details")
         .task(id: input) {
             guard let id = input.episodeID else { details = nil; return }
@@ -63,6 +65,7 @@ struct NowPlayingDetails: SwiftUI.View {
                         VStack(alignment: .leading, spacing: 0) {
                             ForEach(details.notes.sections) { section in
                                 Text(section.text).lineSpacing(3).textSelection(.enabled)
+                                    .modifier(NowPlayingLayoutBounds(region: section.id == details.notes.sections.last?.id ? .lastNote : nil))
                                     .id(section.id)
                             }
                         }
@@ -110,6 +113,7 @@ private struct NowPlayingDetailActions: SwiftUI.View {
             Button("Add to a Playlist", systemImage: "text.line.last.and.arrowtriangle.forward") {
                 presentation.present(.add([episodeID], false), from: origin)
             }.disabled(!canAdd)
+                .modifier(NowPlayingLayoutBounds(region: .add))
         }
     }
 }

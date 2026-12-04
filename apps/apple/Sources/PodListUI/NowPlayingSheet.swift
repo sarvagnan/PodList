@@ -230,31 +230,44 @@ struct NowPlayingSurface: SwiftUI.View {
     }
 }
 
-private struct NowPlayingLayoutBounds: ViewModifier {
+struct NowPlayingLayoutBounds: ViewModifier {
     enum Region: String {
         case bar = "nowPlaying.layout.bar"
         case sections = "nowPlaying.layout.sections"
+        case add = "nowPlaying.layout.add"
+        case lastNote = "nowPlaying.layout.lastNote"
     }
 
-    let region: Region
-    #if DEBUG && !PODLIST_UI_TOUR
+    let region: Region?
+    #if DEBUG
     @Environment(\.nowPlayingLayoutProbes) private var enabled
     #endif
 
     func body(content: Content) -> some SwiftUI.View {
-        #if PODLIST_UI_TOUR
-        content.background { probe }
-        #elseif DEBUG
-        if enabled { content.background { probe } } else { content }
+        #if DEBUG || PODLIST_UI_TOUR
+        if let region, exposes(region) {
+            content.background {
+                NowPlayingLayoutProbe(identifier: region.rawValue)
+                    .frame(maxWidth: .infinity, maxHeight: .infinity)
+            }
+        } else {
+            content
+        }
         #else
         content
         #endif
     }
 
     #if DEBUG || PODLIST_UI_TOUR
-    private var probe: some SwiftUI.View {
-        NowPlayingLayoutProbe(identifier: region.rawValue)
-            .frame(maxWidth: .infinity, maxHeight: .infinity)
+    private func exposes(_ region: Region) -> Bool {
+        #if PODLIST_UI_TOUR
+        if region == .bar || region == .sections { return true }
+        #endif
+        #if DEBUG
+        return enabled
+        #else
+        return false
+        #endif
     }
     #endif
 }
@@ -266,7 +279,7 @@ extension EnvironmentValues {
 #endif
 
 #if DEBUG || PODLIST_UI_TOUR
-/// An AX leaf with the actual layout frame, independent of the bounds of accessible children.
+/// Reports layout in the AX value without placing a full-size accessibility element over the pane.
 struct NowPlayingLayoutProbe: NSViewRepresentable {
     let identifier: String
 
@@ -286,8 +299,26 @@ struct NowPlayingLayoutProbe: NSViewRepresentable {
 
         override func hitTest(_ point: NSPoint) -> NSView? { nil }
 
-        override func accessibilityFrame() -> NSRect {
+        override func accessibilityHitTest(_ point: NSPoint) -> Any? { nil }
+
+        var layoutFrame: NSRect {
             window?.convertToScreen(convert(bounds, to: nil)) ?? .zero
+        }
+
+        override func accessibilityFrame() -> NSRect {
+            let frame = layoutFrame
+            guard !frame.isEmpty else { return .zero }
+            // Keep a discoverable leaf in the surface's inset for AX snapshots.
+            return NSRect(x: frame.minX + min(8, max(0, frame.width - 1)),
+                          y: frame.maxY - min(8, frame.height),
+                          width: min(1, frame.width), height: min(1, frame.height))
+        }
+
+        override func accessibilityValue() -> Any? {
+            guard let window else { return nil }
+            let frame = layoutFrame
+            // Window-relative, top down, so the tour can add the XCUI window origin.
+            return "\(frame.minX - window.frame.minX),\(window.frame.maxY - frame.maxY),\(frame.width),\(frame.height)"
         }
     }
 }
@@ -323,10 +354,12 @@ private struct NowPlayingSheet: SwiftUI.View {
                     }
                 }
                 .padding(.horizontal, 20).padding(.top, 16)
-                .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
+                .frame(minWidth: 0, maxWidth: .infinity, minHeight: 0, maxHeight: .infinity, alignment: .topLeading)
+                .clipped()
                 Divider()
                 NowPlayingQueue(library: library, app: app, controller: controller, focus: focus, openPlaylist: openPlaylist)
-                    .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
+                    .frame(minWidth: 0, maxWidth: .infinity, minHeight: 0, maxHeight: .infinity, alignment: .topLeading)
+                    .clipped()
             }
         }
         .accessibilityElement(children: .contain)

@@ -956,7 +956,7 @@ func nowPlayingAddPreservesTheCurrentEpisodeAndDetails(placement: Placement) asy
     try #require(window.toolbar != nil)
     let collapsed = probes(in: host.view)
     try #require(collapsed.count == 1)
-    let collapsedBar = collapsed[0].accessibilityFrame()
+    let collapsedBar = collapsed[0].layoutFrame
     #expect(abs(window.frame.minY - collapsedBar.minY) <= 1)
 
     model.nowPlaying.open()
@@ -964,14 +964,130 @@ func nowPlayingAddPreservesTheCurrentEpisodeAndDetails(placement: Placement) asy
     let expanded = probes(in: host.view)
     let bars = expanded.filter { $0.accessibilityIdentifier() == "nowPlaying.layout.bar" }
     try #require(bars.count == 1)
-    let bar = bars[0].accessibilityFrame()
-    let sections = try #require(expanded.first { $0.accessibilityIdentifier() == "nowPlaying.layout.sections" }).accessibilityFrame()
+    let barProbe = bars[0]
+    let sectionsProbe = try #require(expanded.first { $0.accessibilityIdentifier() == "nowPlaying.layout.sections" })
+
+    func measuredFrame(_ probe: NowPlayingLayoutProbe.Marker) throws -> CGRect {
+        let value = try #require(probe.accessibilityValue() as? String)
+        let numbers = value.split(separator: ",").compactMap { Double($0) }
+        try #require(numbers.count == 4)
+        let frame = CGRect(x: window.frame.minX + numbers[0], y: window.frame.maxY - numbers[1] - numbers[3],
+                           width: numbers[2], height: numbers[3])
+        #expect(frame == probe.layoutFrame)
+        #expect(probe.accessibilityFrame().size == CGSize(width: 1, height: 1))
+        return frame
+    }
+
+    let bar = try measuredFrame(barProbe)
+    let sections = try measuredFrame(sectionsProbe)
     let contentTop = window.convertToScreen(window.contentLayoutRect).maxY
     #expect(abs(bar.height - collapsedBar.height) <= 1)
     #expect(abs(bar.minY - sections.maxY) <= 1, "Bar \(bar), sections \(sections)")
     #expect(abs(bar.minX - sections.minX) <= 1 && abs(bar.maxX - sections.maxX) <= 1)
     #expect(abs((contentTop - bar.maxY) - 8) <= 1, "Bar \(bar), content top \(contentTop)")
     #expect(abs(window.frame.minY - sections.minY) <= 1)
+    await app.shutdownPlayback()
+}
+#endif
+
+#if os(macOS) && DEBUG
+@MainActor @Test func nowPlayingHostedScrollPanesKeepTheirVisibleContentReachable() async throws {
+    let (db, player, _, _) = try await playbackFixture()
+    var first = episode(duration: 100)
+    first.description = String(repeating: "<p>Show notes with enough text to scroll through the viewport.</p>", count: 70)
+        + "<p id='end'>0:42</p>"
+    let finalNote = try #require(PlaybackShowNotes.document(first.description, duration: first.duration).sections.last)
+    try #require(finalNote.text.runs.contains { $0.link?.lastPathComponent == "42" })
+    first.chapters = (0..<40).map { Chapter(start: Double($0 * 2), title: "Chapter \($0 + 1)", artwork: nil, url: nil) }
+    let upcoming = (0..<30).map { episode("queue-\($0)", title: "Upcoming \($0)", duration: 100) }
+    var state = try await db.loadState()
+    state.playlists[0].entries.append(contentsOf: upcoming.map { .init(episodeId: $0.id, position: 0, positionAt: 0) })
+    try await db.saveState(state)
+    try await db.upsertLibrary(subscriptions: [], episodes: [first] + upcoming)
+    player.refresh(); await player.settle()
+
+    let app = ApplicationModel(store: MemoryConnectionStore(), automaticSync: false, databaseFactory: { _ in db })
+    await app.startStandalone()
+    await app.playback?.shutdown()
+    app.installPlaybackForTesting(player)
+    let model = WindowModel()
+    let host = NSHostingController(rootView: PodListWindow(app: app, initialDestination: .playlist(defaultPlaylistId), window: model)
+        .environment(\.scenePhase, .inactive).environment(\.nowPlayingLayoutProbes, true))
+    let window = NSWindow(contentViewController: host)
+    window.isReleasedWhenClosed = false
+    window.setFrame(NSRect(origin: window.frame.origin, size: NSSize(width: 1180, height: 760)), display: false)
+    defer { window.close() }
+
+    func layout() async throws {
+        for _ in 0..<12 {
+            window.contentView?.superview?.layoutSubtreeIfNeeded()
+            try await Task.sleep(for: .milliseconds(45))
+        }
+    }
+
+    func allViews(_ view: NSView) -> [NSView] { [view] + view.subviews.flatMap(allViews) }
+    func marker(_ id: String) throws -> NowPlayingLayoutProbe.Marker {
+        try #require(allViews(host.view).compactMap { $0 as? NowPlayingLayoutProbe.Marker }
+            .first { $0.accessibilityIdentifier() == id })
+    }
+
+    func bounds(of view: NSView) -> CGRect {
+        window.convertToScreen(view.convert(view.bounds, to: nil))
+    }
+
+    func hit(at point: NSPoint) throws -> NSView {
+        let root = try #require(window.contentView)
+        let superview = try #require(root.superview)
+        let pointInSuperview = superview.convert(window.convertPoint(fromScreen: point), from: nil)
+        return try #require(root.hitTest(pointInSuperview))
+    }
+
+    func midpoint(_ rect: CGRect) -> NSPoint { NSPoint(x: rect.midX, y: rect.midY) }
+
+    func viewports(in pane: CGRect) -> [NSScrollView] {
+        allViews(host.view).compactMap { $0 as? NSScrollView }.filter {
+            let viewport = bounds(of: $0.contentView)
+            return !viewport.isEmpty && pane.insetBy(dx: -1, dy: -1).contains(viewport)
+        }
+    }
+
+    try await layout()
+    model.nowPlaying.open(.details)
+    try await layout()
+    let sheet = try marker("nowPlaying.layout.sections")
+    let sheetBounds = bounds(of: sheet)
+    let add = try marker("nowPlaying.layout.add")
+    let end = try marker("nowPlaying.layout.lastNote")
+    let scrolls = viewports(in: sheetBounds)
+    let details = try #require(scrolls.first { bounds(of: $0).midX < sheetBounds.midX })
+    let queue = try #require(scrolls.first { bounds(of: $0).midX > sheetBounds.midX })
+    #expect(bounds(of: details.contentView).contains(bounds(of: add)))
+    let addPoint = midpoint(bounds(of: add))
+    #expect(sheet.accessibilityHitTest(addPoint) == nil, "The geometry marker must not cover Add in accessibility hit testing")
+    #expect(try hit(at: addPoint).isDescendant(of: details))
+
+    let document = try #require(details.documentView)
+    #expect(!bounds(of: details.contentView).intersects(bounds(of: end)), "The last show-notes link starts below the fold")
+    let bottom = document.convert(end.bounds, from: end)
+    #expect(document.scrollToVisible(bottom))
+    details.reflectScrolledClipView(details.contentView)
+    try await layout()
+    #expect(bounds(of: details.contentView).contains(bounds(of: end)))
+    #expect(try hit(at: midpoint(bounds(of: end))).isDescendant(of: details))
+    #expect(sheet.accessibilityHitTest(midpoint(bounds(of: end))) == nil)
+
+    let queueViewport = bounds(of: queue.contentView)
+    #expect(queue.contentView.documentRect.height > queueViewport.height)
+    #expect(try hit(at: midpoint(queueViewport)).isDescendant(of: queue))
+    #expect(sheet.accessibilityHitTest(midpoint(queueViewport)) == nil)
+
+    model.nowPlaying.open(.chapters)
+    try await layout()
+    let chapters = try #require(viewports(in: sheetBounds).first { bounds(of: $0).midX < sheetBounds.midX })
+    let chapterViewport = bounds(of: chapters.contentView)
+    #expect(chapters.contentView.documentRect.height > chapterViewport.height)
+    #expect(try hit(at: midpoint(chapterViewport)).isDescendant(of: chapters))
+    #expect(sheet.accessibilityHitTest(midpoint(chapterViewport)) == nil)
     await app.shutdownPlayback()
 }
 #endif

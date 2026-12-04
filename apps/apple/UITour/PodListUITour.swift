@@ -916,6 +916,14 @@ final class PodListUITour: XCTestCase {
         let barLayoutCount: Int
         let sectionsLayoutCount: Int
 
+        static func layoutFrame(of node: XCUIElementSnapshot?, in window: CGRect) -> CGRect {
+            guard let value = node?.value as? String else { return .null }
+            let numbers = value.split(separator: ",").compactMap { Double($0) }
+            guard numbers.count == 4, numbers.allSatisfy(\.isFinite), numbers[2] > 0, numbers[3] > 0 else { return .null }
+            return CGRect(x: window.minX + numbers[0], y: window.minY + numbers[1],
+                          width: numbers[2], height: numbers[3])
+        }
+
         var meetsTheToolbarAndSections: Bool {
             guard playerCount == 1, barLayoutCount == 1, sectionsLayoutCount == 1,
                 [library, toolbar, bar, sections].allSatisfy({ !$0.isEmpty && !$0.isInfinite
@@ -946,7 +954,8 @@ final class PodListUITour: XCTestCase {
             let sectionsAX = nodes.first { $0.identifier == "nowPlaying.sheet" }
             let frames = NowPlayingFrames(
                 library: snapshot.frame, toolbar: nodes.first { $0.elementType == .toolbar }?.frame ?? .null,
-                bar: barLayout.first?.frame ?? .null, sections: sectionsLayout.first?.frame ?? .null,
+                bar: NowPlayingFrames.layoutFrame(of: barLayout.first, in: snapshot.frame),
+                sections: NowPlayingFrames.layoutFrame(of: sectionsLayout.first, in: snapshot.frame),
                 barAX: bars.first?.frame ?? .null, sectionsAX: sectionsAX?.frame ?? .null,
                 playerCount: bars.count, barLayoutCount: barLayout.count, sectionsLayoutCount: sectionsLayout.count)
             lastFrames = frames
