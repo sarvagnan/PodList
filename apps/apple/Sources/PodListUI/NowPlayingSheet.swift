@@ -207,6 +207,7 @@ struct NowPlayingSurface: SwiftUI.View {
                 NowPlayingSheet(presentation: presentation, controller: controller, library: library, app: app,
                                 playlistPresentation: playlistPresentation, openPlaylist: openPlaylist, focus: focus)
                     .frame(height: max(0, height - barHeight))
+                    .modifier(NowPlayingLayoutBounds(region: .sections))
                     .allowsHitTesting(isOpen)
                     .accessibilityHidden(!isOpen)
                     .transition(.identity)
@@ -219,6 +220,7 @@ struct NowPlayingSurface: SwiftUI.View {
         return PlayerBar(controller: controller, queue: queueSummary, toggleNowPlaying: { presentation.toggle() }, openNowPlaying: { presentation.open() },
             openChapters: { presentation.open(.chapters, from: .chapter) },
             openQueue: { presentation.open(from: .queue) }, close: close, focus: focus)
+            .modifier(NowPlayingLayoutBounds(region: .bar))
             .onGeometryChange(for: CGFloat.self) {
                 EpisodeTableLayout.viewportDimension($0.size.height)
             } action: { height in
@@ -227,6 +229,69 @@ struct NowPlayingSurface: SwiftUI.View {
             }
     }
 }
+
+private struct NowPlayingLayoutBounds: ViewModifier {
+    enum Region: String {
+        case bar = "nowPlaying.layout.bar"
+        case sections = "nowPlaying.layout.sections"
+    }
+
+    let region: Region
+    #if DEBUG && !PODLIST_UI_TOUR
+    @Environment(\.nowPlayingLayoutProbes) private var enabled
+    #endif
+
+    func body(content: Content) -> some SwiftUI.View {
+        #if PODLIST_UI_TOUR
+        content.background { probe }
+        #elseif DEBUG
+        if enabled { content.background { probe } } else { content }
+        #else
+        content
+        #endif
+    }
+
+    #if DEBUG || PODLIST_UI_TOUR
+    private var probe: some SwiftUI.View {
+        NowPlayingLayoutProbe(identifier: region.rawValue)
+            .frame(maxWidth: .infinity, maxHeight: .infinity)
+    }
+    #endif
+}
+
+#if DEBUG
+extension EnvironmentValues {
+    @Entry var nowPlayingLayoutProbes = false
+}
+#endif
+
+#if DEBUG || PODLIST_UI_TOUR
+/// An AX leaf with the actual layout frame, independent of the bounds of accessible children.
+struct NowPlayingLayoutProbe: NSViewRepresentable {
+    let identifier: String
+
+    func makeNSView(context: Context) -> Marker { Marker(identifier: identifier) }
+    func updateNSView(_ view: Marker, context: Context) {}
+
+    final class Marker: NSView {
+        init(identifier: String) {
+            super.init(frame: .zero)
+            setAccessibilityElement(true)
+            setAccessibilityRole(.staticText)
+            setAccessibilityIdentifier(identifier)
+            setAccessibilityLabel(identifier)
+        }
+
+        required init?(coder: NSCoder) { fatalError("init(coder:) has not been implemented") }
+
+        override func hitTest(_ point: NSPoint) -> NSView? { nil }
+
+        override func accessibilityFrame() -> NSRect {
+            window?.convertToScreen(convert(bounds, to: nil)) ?? .zero
+        }
+    }
+}
+#endif
 
 private struct NowPlayingSheet: SwiftUI.View {
     @Bindable var presentation: NowPlayingPresentation

@@ -923,3 +923,55 @@ func nowPlayingAddPreservesTheCurrentEpisodeAndDetails(placement: Placement) asy
     await player.shutdown()
 }
 #endif
+
+#if os(macOS) && DEBUG
+@MainActor @Test func nowPlayingLayoutTouchesTheSectionsBelowTheToolbarAfterOpening() async throws {
+    let (db, player, _, _) = try await playbackFixture()
+    let app = ApplicationModel(store: MemoryConnectionStore(), automaticSync: false, databaseFactory: { _ in db })
+    await app.startStandalone()
+    await app.playback?.shutdown()
+    app.installPlaybackForTesting(player)
+    let model = WindowModel()
+    let host = NSHostingController(rootView: PodListWindow(app: app, initialDestination: .playlist(defaultPlaylistId), window: model)
+        .environment(\.scenePhase, .inactive).environment(\.nowPlayingLayoutProbes, true))
+    let window = NSWindow(contentViewController: host)
+    window.isReleasedWhenClosed = false
+    // The VM capture records the window frame, which includes its toolbar.
+    window.setFrame(NSRect(origin: window.frame.origin, size: NSSize(width: 1180, height: 760)), display: false)
+    defer { window.close() }
+
+    func layout() async throws {
+        for _ in 0..<12 {
+            window.contentView?.superview?.layoutSubtreeIfNeeded()
+            try await Task.sleep(for: .milliseconds(45))
+        }
+    }
+
+    func probes(in view: NSView) -> [NowPlayingLayoutProbe.Marker] {
+        if let marker = view as? NowPlayingLayoutProbe.Marker { return [marker] }
+        return view.subviews.flatMap(probes)
+    }
+
+    try await layout()
+    try #require(window.toolbar != nil)
+    let collapsed = probes(in: host.view)
+    try #require(collapsed.count == 1)
+    let collapsedBar = collapsed[0].accessibilityFrame()
+    #expect(abs(window.frame.minY - collapsedBar.minY) <= 1)
+
+    model.nowPlaying.open()
+    try await layout()
+    let expanded = probes(in: host.view)
+    let bars = expanded.filter { $0.accessibilityIdentifier() == "nowPlaying.layout.bar" }
+    try #require(bars.count == 1)
+    let bar = bars[0].accessibilityFrame()
+    let sections = try #require(expanded.first { $0.accessibilityIdentifier() == "nowPlaying.layout.sections" }).accessibilityFrame()
+    let contentTop = window.convertToScreen(window.contentLayoutRect).maxY
+    #expect(abs(bar.height - collapsedBar.height) <= 1)
+    #expect(abs(bar.minY - sections.maxY) <= 1, "Bar \(bar), sections \(sections)")
+    #expect(abs(bar.minX - sections.minX) <= 1 && abs(bar.maxX - sections.maxX) <= 1)
+    #expect(abs((contentTop - bar.maxY) - 8) <= 1, "Bar \(bar), content top \(contentTop)")
+    #expect(abs(window.frame.minY - sections.minY) <= 1)
+    await app.shutdownPlayback()
+}
+#endif

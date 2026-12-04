@@ -905,17 +905,75 @@ final class PodListUITour: XCTestCase {
         try waitForNowPlayingToExpand()
     }
 
+    private struct NowPlayingFrames {
+        let library: CGRect
+        let toolbar: CGRect
+        let bar: CGRect
+        let sections: CGRect
+        let barAX: CGRect
+        let sectionsAX: CGRect
+        let playerCount: Int
+        let barLayoutCount: Int
+        let sectionsLayoutCount: Int
+
+        var meetsTheToolbarAndSections: Bool {
+            guard playerCount == 1, barLayoutCount == 1, sectionsLayoutCount == 1,
+                [library, toolbar, bar, sections].allSatisfy({ !$0.isEmpty && !$0.isInfinite
+                && $0.minX.isFinite && $0.minY.isFinite && $0.maxX.isFinite && $0.maxY.isFinite }) else { return false }
+            let toolbarGap = bar.minY - toolbar.maxY
+            let seam = sections.minY - bar.maxY
+            let window = library.insetBy(dx: -2, dy: -2)
+            // The surface has an eight-point top inset. Allow two points for pixel rounding.
+            return (0...10).contains(toolbarGap) && abs(seam) <= 2
+                && abs(bar.minX - sections.minX) <= 2 && abs(bar.maxX - sections.maxX) <= 2
+                && window.contains(bar) && window.contains(sections)
+        }
+    }
+
     private func waitForNowPlayingToExpand() throws {
         try ready(nowPlayingClose)
         try ready(nowPlayingSheet)
-        let reachedToolbar = NSPredicate { _, _ in
-            let bar = self.playerBar.frame
-            let sections = self.nowPlayingSheet.frame
-            return bar.minY < self.library.frame.minY + 120 && abs(bar.maxY - sections.minY) <= 2
+        let window = library
+        var lastFrames: NowPlayingFrames?
+        let reachedToolbar = NSPredicate { [self] _, _ in
+            guard let snapshot = try? window.snapshot() else { return false }
+            let nodes = descendants(snapshot)
+            let bars = nodes.filter { $0.identifier == "library.player" }
+            // Semantic group frames can differ from layout. Take both layout
+            // leaves from the same snapshot so they describe one animation frame.
+            let barLayout = nodes.filter { $0.identifier == "nowPlaying.layout.bar" }
+            let sectionsLayout = nodes.filter { $0.identifier == "nowPlaying.layout.sections" }
+            let sectionsAX = nodes.first { $0.identifier == "nowPlaying.sheet" }
+            let frames = NowPlayingFrames(
+                library: snapshot.frame, toolbar: nodes.first { $0.elementType == .toolbar }?.frame ?? .null,
+                bar: barLayout.first?.frame ?? .null, sections: sectionsLayout.first?.frame ?? .null,
+                barAX: bars.first?.frame ?? .null, sectionsAX: sectionsAX?.frame ?? .null,
+                playerCount: bars.count, barLayoutCount: barLayout.count, sectionsLayoutCount: sectionsLayout.count)
+            lastFrames = frames
+            return frames.meetsTheToolbarAndSections
         }
-        XCTAssertEqual(XCTWaiter.wait(for: [XCTNSPredicateExpectation(predicate: reachedToolbar, object: nil)], timeout: 10), .completed)
-        XCTAssertEqual(library.descendants(matching: .any).matching(identifier: "library.player").count, 1,
-                       "The single playback bar must meet the sections directly below the toolbar")
+        let result = XCTWaiter.wait(for: [XCTNSPredicateExpectation(predicate: reachedToolbar, object: nil)], timeout: 10)
+        guard result != .completed else { return }
+
+        let screenshot = XCTAttachment(screenshot: window.exists ? window.screenshot() : app.screenshot())
+        screenshot.name = appearance + "--now-playing-geometry-failure.png"
+        screenshot.lifetime = .keepAlways
+        add(screenshot)
+        let report = lastFrames.map { frames in
+            """
+            library=\(frames.library)
+            toolbar=\(frames.toolbar)
+            playerBar=\(frames.bar)
+            nowPlayingSheet=\(frames.sections)
+            playerBarAX=\(frames.barAX)
+            nowPlayingSheetAX=\(frames.sectionsAX)
+            toolbarGap=\(frames.bar.minY - frames.toolbar.maxY)
+            sectionGap=\(frames.sections.minY - frames.bar.maxY)
+            playerCount=\(frames.playerCount) barLayoutCount=\(frames.barLayoutCount) sectionsLayoutCount=\(frames.sectionsLayoutCount)
+            """
+        } ?? "The Library accessibility snapshot was unavailable."
+        attach(report, name: appearance + "--now-playing-geometry-failure.txt")
+        XCTFail("The single player bar and sections must meet just below the toolbar.\n\(report)")
     }
 
     private func waitForNowPlayingToClose() throws {
