@@ -219,7 +219,7 @@ enum EpisodeDrop {
 
 }
 
-struct EpisodeDropSlot: Identifiable {
+struct EpisodeDropSlot: Identifiable, Equatable, Sendable {
     var id = "episode-drop/" + UUID().uuidString
     let reference: DraggedEpisode
     let title: String
@@ -237,40 +237,40 @@ struct PendingEpisodeDrop: Identifiable {
     let selected: @MainActor ([String]) -> Void
 }
 
-final class PlaylistDropRows {
-    let rows: [PlaylistDropRow]
-    let physicalIDs: [String?]
-    let failedIDs: [String]
-
-    init(_ entries: [EpisodeRow], batches: [PendingEpisodeDrop], playlistID: String) {
-        let matching = batches.filter { $0.playlistID == playlistID }
-        rows = PlaylistDropRow.rows(entries, batches: matching, playlistID: playlistID)
-        physicalIDs = rows.map { $0.entry?.id }
-        failedIDs = matching.flatMap(\.slots).filter { $0.failure != nil && !$0.committed }.map(\.id)
-    }
+struct PlaylistDropBatch: Equatable, Sendable {
+    let beforeID: String?
+    let slots: [EpisodeDropSlot]
 }
 
-/// A failed slot stays before its next successful sibling after partial completion.
-struct PlaylistDropRow: Identifiable {
-    let id: String
-    let entry: EpisodeRow?
-    let placeholder: EpisodeDropSlot?
+struct PlaylistInlineRows: Sendable {
+    let order: [Int64]
+    let ids: [String]
+    let slots: [Int64: EpisodeDropSlot]
 
-    static func rows(_ entries: [EpisodeRow], batches: [PendingEpisodeDrop], playlistID: String) -> [Self] {
-        var rows = entries.map { Self(id: $0.id, entry: $0, placeholder: nil) }
-        for batch in batches where batch.playlistID == playlistID {
-            for (index, slot) in batch.slots.enumerated().reversed() {
-                if let resolved = slot.resolvedID ?? slot.reference.episodeID, rows.contains(where: { $0.entry?.id == resolved }) { continue }
+    init(entries: [EpisodeRowIdentity], batches: [PlaylistDropBatch]) {
+        var order = entries.map(\.rowID)
+        var ids = entries.map(\.id)
+        var slots: [Int64: EpisodeDropSlot] = [:]
+        let existing = batches.isEmpty ? [] : Set(ids)
+        for batch in batches {
+            var anchor = batch.beforeID
+            for slot in batch.slots.reversed() {
+                if let resolved = slot.resolvedID ?? slot.reference.episodeID, existing.contains(resolved) {
+                    anchor = resolved
+                    continue
+                }
                 guard !slot.committed else { continue }
-                let next = batch.slots.dropFirst(index + 1).compactMap { sibling in
-                    rows.first { $0.id == sibling.id || (sibling.resolvedID != nil && $0.entry?.id == sibling.resolvedID) }?.id
-                }.first
-                let anchor = next ?? batch.beforeID
-                let boundary = rows.firstIndex { $0.id == anchor } ?? rows.count
-                rows.insert(Self(id: slot.id, entry: nil, placeholder: slot), at: boundary)
+                let index = anchor.flatMap { ids.firstIndex(of: $0) } ?? ids.count
+                let rowID = -Int64(slots.count + 1)
+                slots[rowID] = slot
+                order.insert(rowID, at: index)
+                ids.insert(slot.id, at: index)
+                anchor = slot.id
             }
         }
-        return rows
+        self.order = order
+        self.ids = ids
+        self.slots = slots
     }
 }
 

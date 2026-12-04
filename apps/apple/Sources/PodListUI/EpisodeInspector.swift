@@ -118,8 +118,8 @@ struct EpisodeInspector: SwiftUI.View {
                     Text(podcastPreview.title).macContentFont(.title2).bold().fixedSize(horizontal: false, vertical: true)
                     Text(podcastPreview.podcast).macContentFont(.headline).foregroundStyle(MacReadableSecondaryStyle())
                     VStack(alignment: .leading, spacing: 8) {
-                        LabeledContent("Published", value: podcastPreview.published.formatted(date: .abbreviated, time: .omitted))
-                        LabeledContent("Length", value: podcastPreview.duration.map(Presentation.time) ?? "—")
+                        LabeledContent("Published", value: podcastPreview.dateText)
+                        LabeledContent("Length", value: podcastPreview.durationText)
                     }.macContentFont(.subheadline).labeledContentStyle(InspectorLabeledContentStyle())
                     Divider()
                     InspectorShowNotes(description: podcastPreview.notes)
@@ -290,7 +290,7 @@ private struct InspectorEpisodeDetail: SwiftUI.View {
     }
 }
 
-private struct InspectorArtwork: SwiftUI.View {
+struct InspectorArtwork: SwiftUI.View {
     let row: EpisodeRow
     let app: ApplicationModel
     let loadsArtwork: Bool
@@ -309,10 +309,18 @@ private struct InspectorArtwork: SwiftUI.View {
         ArtworkView(url: loadsArtwork ? resolvedArtwork : nil, title: row.podcast, size: size)
     }
 
+    static func artworkPosition(for row: EpisodeRow, playback: PlaybackDisplay?) -> Double {
+        if let playback, playback.episodeID == row.id,
+           row.badge.playlistID == nil || row.badge.playlistID == playback.playlistID {
+            return playback.position
+        }
+        return row.position ?? 0
+    }
+
     private var resolvedArtwork: URL? {
         guard let chapters = row.episode?.chapters, !chapters.isEmpty else { return row.artworkURL }
         let playback = app.playback?.display
-        let position = playback?.episodeID == row.id ? playback?.position ?? 0 : row.position ?? 0
+        let position = Self.artworkPosition(for: row, playback: playback)
         return PlaybackPolicy.chapterIndex(chapters, position: position)
             .flatMap { chapters[$0].artwork }.flatMap { URL(string: $0.url) } ?? row.artworkURL
     }

@@ -3,7 +3,7 @@ import PodListDomain
 
 /// Owned by a window or table coordinator for synchronous presentation.
 package struct EpisodeSummaryCache {
-    package enum Pin: Hashable { case visible, selected, playing, playlist }
+    package enum Pin: Hashable { case visible, selected, playing, playlist, reading(Int) }
 
     private var summaries: [String: (value: EpisodeSummary, revision: Int64)] = [:]
     private var invalidated: [String: Int64] = [:]
@@ -15,7 +15,7 @@ package struct EpisodeSummaryCache {
     package subscript(_ id: String) -> EpisodeSummary? { summaries[id]?.value }
 
     package mutating func pin(_ ids: Set<String>, for reason: Pin) {
-        let previous = pinned.updateValue(ids, forKey: reason) ?? []
+        let previous = (ids.isEmpty ? pinned.removeValue(forKey: reason) : pinned.updateValue(ids, forKey: reason)) ?? []
         for id in previous.subtracting(ids) where !pinned.values.contains(where: { $0.contains(id) }) {
             summaries[id] = nil
             invalidated[id] = nil

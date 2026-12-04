@@ -8,55 +8,83 @@ extension EpisodeStore {
     /// Item providers request off-screen metadata only when a destination asks for data.
     /// AppKit's synchronous table methods can use the pinned cache for on-screen items.
     @MainActor func pasteboardProviders(ids: [String]) -> [NSItemProvider] {
-        ids.map { id in
-            let provider = NSItemProvider()
-            provider.registerDataRepresentation(forTypeIdentifier: UTType.utf8PlainText.identifier, visibility: .all) { completion in
-                let task = Task {
-                    do {
-                        let summary = try await summaries(ids: [id], generation: 0).value.first
-                        let text = SelectionCopyContent(title: summary?.title ?? "Episode details pending sync",
-                                                        url: ShareLinks.web(summary?.shareURL)).text
-                        completion(Data(text.utf8), nil)
-                    } catch { completion(nil, error) }
-                }
-                let progress = Progress(totalUnitCount: 1)
-                progress.cancellationHandler = { task.cancel() }
-                return progress
-            }
-            provider.registerDataRepresentation(forTypeIdentifier: UTType.url.identifier, visibility: .all) { completion in
-                let task = Task {
-                    do {
-                        let summary = try await summaries(ids: [id], generation: 0).value.first
-                        guard let url = ShareLinks.web(summary?.shareURL) else { throw CocoaError(.fileNoSuchFile) }
-                        completion(Data(url.absoluteString.utf8), nil)
-                    } catch { completion(nil, error) }
-                }
-                let progress = Progress(totalUnitCount: 1)
-                progress.cancellationHandler = { task.cancel() }
-                return progress
-            }
-            return provider
-        }
+        ids.map { id in pasteboardProvider { id } }
     }
 
     @MainActor func pasteboardProviders(snapshot: StoreEpisodeSelectionSnapshot, generation: UInt64) -> [NSItemProvider] {
-        let provider = NSItemProvider()
-        provider.registerDataRepresentation(forTypeIdentifier: UTType.utf8PlainText.identifier, visibility: .all) { completion in
-            let task = Task {
-                do {
-                    let ids = try await snapshot.resolve(using: self, generation: generation)
-                    let summaries = try await summaries(ids: ids, generation: generation).value
-                    let contents = summaries.map {
-                        SelectionCopyContent(title: $0.title, url: ShareLinks.web($0.shareURL)).text
-                    }
-                    completion(Data(contents.joined(separator: "\n").utf8), nil)
-                } catch { completion(nil, error) }
+        if let ids = snapshot.knownIDs { return pasteboardProviders(ids: ids) }
+        return snapshot.indexes.subtracting(snapshot.ignoredIndexes).compactMap { index in
+            if let entryIDs = snapshot.entryIDs, entryIDs.indices.contains(index) {
+                let id = entryIDs[index]
+                return pasteboardProvider { id }
             }
-            let progress = Progress(totalUnitCount: 1)
-            progress.cancellationHandler = { task.cancel() }
-            return progress
+            guard snapshot.order.indices.contains(index) else { return nil }
+            let rowID = snapshot.order[index]
+            return pasteboardProvider {
+                try await identities(rowIDs: [rowID], generation: generation).value.first?.id
+            }
         }
-        return [provider]
+    }
+
+    @MainActor private func pasteboardProvider(resolve: @escaping @Sendable () async throws -> String?) -> NSItemProvider {
+        let provider = NSItemProvider()
+        for type in [UTType.utf8PlainText, .url] {
+            provider.registerDataRepresentation(forTypeIdentifier: type.identifier, visibility: .all) { completion in
+                let task = Task {
+                    do {
+                        guard let id = try await resolve() else { throw CocoaError(.fileNoSuchFile) }
+                        let summary = try await summaries(ids: [id], generation: 0).value.first
+                        let url = ShareLinks.web(summary?.shareURL)
+                        if type == .url {
+                            guard let url else { throw CocoaError(.fileNoSuchFile) }
+                            completion(Data(url.absoluteString.utf8), nil)
+                        } else {
+                            let text = SelectionCopyContent(title: summary?.title ?? "Episode details pending sync", url: url).text
+                            completion(Data(text.utf8), nil)
+                        }
+                    } catch { completion(nil, error) }
+                }
+                let progress = Progress(totalUnitCount: 1)
+                progress.cancellationHandler = { task.cancel() }
+                return progress
+            }
+        }
+        return provider
+    }
+
+    @MainActor func readingDrag(snapshot: StoreEpisodeSelectionSnapshot, generation: UInt64,
+                                 playlistID: String?) -> NSItemProvider {
+        let provider = NSItemProvider()
+        for type in [UTType.podListEpisode, .utf8PlainText, .url] {
+            provider.registerDataRepresentation(forTypeIdentifier: type.identifier, visibility: .all) { completion in
+                let task = Task {
+                    do {
+                        let ids = try await snapshot.resolve(using: self, generation: generation)
+                        let metadata = try await summaries(ids: ids, generation: generation).value
+                        let found = Dictionary(metadata.map { ($0.id, $0) }, uniquingKeysWith: { first, _ in first })
+                        let references = ids.map { id in
+                            DraggedEpisode(episodeID: id, title: found[id]?.title ?? "Episode details pending sync")
+                        }
+                        guard let first = references.first else { throw CocoaError(.fileNoSuchFile) }
+                        let title = first.title ?? "Episode"
+                        let url = first.episodeID.flatMap { ShareLinks.web(found[$0]?.shareURL) }
+                        switch type {
+                        case .utf8PlainText: completion(Data(title.utf8), nil)
+                        case .url:
+                            guard let url else { throw CocoaError(.fileNoSuchFile) }
+                            completion(url.dataRepresentation, nil)
+                        default:
+                            let transfer = EpisodeTransfer(episodes: references, sourcePlaylistID: playlistID, title: title, shareURL: url)
+                            completion(try transfer.encoded(), nil)
+                        }
+                    } catch { completion(nil, error) }
+                }
+                let progress = Progress(totalUnitCount: 1)
+                progress.cancellationHandler = { task.cancel() }
+                return progress
+            }
+        }
+        return provider
     }
 }
 

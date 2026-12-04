@@ -10,6 +10,8 @@ struct PodcastEpisodePreview: Equatable {
     let published: Date
     let duration: Double?
     let notes: String
+    var dateText = ""
+    var durationText = "—"
 }
 
 final class PodcastPublisherFeed: Sendable {
@@ -32,6 +34,20 @@ struct PodcastPageEpisode: Identifiable, Sendable {
     let duration: Double?
     let localID: String?
     let badge: EpisodeBadge
+    let dateText: String
+    let durationText: String
+
+    init(guid: String, title: String, description: String, published: Int64, duration: Double?, localID: String?, badge: EpisodeBadge) {
+        self.guid = guid
+        self.title = title
+        self.description = description
+        self.published = published
+        self.duration = duration
+        self.localID = localID
+        self.badge = badge
+        dateText = Date(timeIntervalSince1970: Double(published) / 1000).formatted(date: .abbreviated, time: .omitted)
+        durationText = duration.map(Presentation.time) ?? "—"
+    }
     var stateText: String { badge.text }
     var playbackMark: EpisodePlaybackMark? { badge.mark }
     var id: String { localID ?? guid }
@@ -58,7 +74,7 @@ final class PodcastPageRows: Sendable {
         indices = Dictionary(ids.enumerated().map { ($0.element, $0.offset) }, uniquingKeysWith: { first, _ in first })
         previews = Dictionary(episodes.lazy.filter { $0.localID == nil }.map {
             ($0.id, PodcastEpisodePreview(title: $0.title, podcast: title, artworkURL: artworkURL,
-                published: Date(timeIntervalSince1970: Double($0.published) / 1000), duration: $0.duration, notes: $0.description))
+                published: Date(timeIntervalSince1970: Double($0.published) / 1000), duration: $0.duration, notes: $0.description, dateText: $0.dateText, durationText: $0.durationText))
         }, uniquingKeysWith: { first, _ in first })
     }
 
@@ -124,5 +140,33 @@ extension PodcastPageRows {
             return words.allSatisfy { title.contains($0) || notes.contains($0) }
         }
         return Self(matching, title: header.title, artworkURL: header.artworkURL)
+    }
+}
+
+struct PodcastPageSelection: Sendable {
+    let episodes: [PodcastPageEpisode]
+    let rows: [EpisodeRow]
+    let preview: PodcastEpisodePreview?
+    let ids: Set<String>
+    let episodeIDs: [String]
+    let commandIDs: [String]
+    let inspectorIDs: [String]
+    let hasRemote: Bool
+    static let empty = Self(episodes: [], rows: [], preview: nil, ids: [],
+                            episodeIDs: [], commandIDs: [], inspectorIDs: [], hasRemote: false)
+
+    @concurrent static func prepare(_ list: PodcastPageRows, ids: Set<String>, library: LibraryModel) async -> Self {
+        let episodes = list.selectedEpisodes(ids)
+        let rows = episodes.compactMap { episode -> EpisodeRow? in
+            guard let id = episode.localID else { return nil }
+            let row = library.row(id)
+            return row.episode == nil ? nil : row
+        }
+        let preview = ids.count == 1 ? ids.first.flatMap { list.previews[$0] } : nil
+        let commandIDs = rows.map(\.id)
+        return .init(episodes: episodes, rows: rows, preview: preview, ids: ids,
+                     episodeIDs: episodes.map(\.id), commandIDs: commandIDs,
+                     inspectorIDs: commandIDs + ids.subtracting(Set(commandIDs)).sorted(),
+                     hasRemote: episodes.contains { $0.localID == nil })
     }
 }

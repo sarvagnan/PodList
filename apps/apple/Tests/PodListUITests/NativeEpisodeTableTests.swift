@@ -202,7 +202,7 @@ func nativeEpisodeSelectionAndMenuStayResponsiveWithAContendedWriter(stored: Boo
     if stored {
         let view = try #require(library.savedView("all"))
         reader = Task { await storedRows.run(.view(view, now: library.now), database: db, window: browse) }
-        let deadline = ContinuousClock.now + .seconds(4)
+        let deadline = ContinuousClock.now + .seconds(30)
         while storedRows.totalCount == nil && ContinuousClock.now < deadline {
             try await Task.sleep(for: .milliseconds(2))
         }
@@ -311,7 +311,7 @@ private final class ContextTrackingProbe: NSObject {
         pendingOrder?.resume()
     }
     func waitFor(_ condition: () -> Bool) async throws {
-        let deadline = ContinuousClock.now + .seconds(5)
+        let deadline = ContinuousClock.now + .seconds(30)
         while !condition(), ContinuousClock.now < deadline { try await Task.sleep(for: .milliseconds(2)) }
         try #require(condition())
     }

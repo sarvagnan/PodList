@@ -156,6 +156,11 @@ public struct PodListWindow: SwiftUI.View {
         if case .playlist = window.destination { return !isPodcastPage }; return false
     }
 
+    private struct StoreTaskIdentity: Equatable {
+        let request: StoreEpisodeRequest?
+        let origin: WindowModel.RestorationOrigin
+    }
+
     private func connected(_ library: LibraryModel) -> some SwiftUI.View {
         let showsEpisodeInspector = window.supportsEpisodeInspector
         let origin = editOrigin(in: library)
@@ -246,7 +251,7 @@ public struct PodListWindow: SwiftUI.View {
             if hasDisplay != true { window.nowPlaying.close() }
         }
         .task(id: sidebarInput) { await sidebarCounts.run(sidebarInput, library: library, clock: app.episodeCountClock) }
-        .task(id: storeRequest) {
+        .task(id: StoreTaskIdentity(request: storeRequest, origin: window.restorationOrigin)) {
             guard let storeRequest else { storeRows.deactivate(); return }
             await storeRows.run(storeRequest.query(now: library.now), database: storeRequest.database,
                                 window: window, ready: library.snapshot.isReady,
@@ -573,6 +578,9 @@ public struct PodListWindow: SwiftUI.View {
         return PodcastPageScreen(feedURL: feed, app: app, editor: editor, library: library, stored: stored, window: window,
             selection: window.listBinding(\.selection), search: window.listBinding(\.search),
             scrollAnchor: window.listBinding(\.scrollAnchor),
+            selectedPublisher: { selected in
+                if window.listID == list { podcastEpisodes.selection = selected }
+            },
             displayed: { episodes in
                 guard window.listID == list, podcastEpisodes.list !== episodes else { return }
                 podcastEpisodes.list = episodes
@@ -961,6 +969,7 @@ private struct LibrarySearchShortcut: SwiftUI.View {
 @MainActor @Observable
 private final class PodcastEpisodeSelectionSource {
     var list: PodcastPageRows?
+    var selection: PodcastPageSelection?
 }
 
 @MainActor
@@ -978,9 +987,11 @@ private struct LibraryEpisodeSelection {
         let hasInspectorSelection: Bool
         let preview: PodcastEpisodePreview?
         var stored: StoreEpisodeRows.Selection? = nil
+        var preparedInspectorIDs: [String]? = nil
 
         var inspectorIDs: [String] {
             if let stored { return stored.ids }
+            if let preparedInspectorIDs { return preparedInspectorIDs }
             let rowIDs = rows.map(\.id)
             return rowIDs + ids.subtracting(Set(rowIDs)).sorted()
         }
@@ -990,27 +1001,19 @@ private struct LibraryEpisodeSelection {
         let storedSelection = stored?.selection
         if let stored, let selection = storedSelection, deletedPlaylist == nil,
            stored.matches(window), podcastEpisodes.list == nil || !window.isPodcastPage {
-            let rows = selection.ids.count == 1 && selection.detail != nil
-                ? selection.ids.first.map { [library.row($0, detail: selection.detail)] } ?? [] : []
+            let rows = selection.ids.count == 1 && (selection.detail != nil || selection.playlistID != nil)
+                ? selection.ids.first.map { [library.row($0, detail: selection.detail, entry: selection.summary,
+                                                         playlistID: selection.playlistID)] } ?? [] : []
             return Selected(ids: [], rows: rows, commandIDs: selection.ids,
                             hasInspectorSelection: !selection.ids.isEmpty, preview: nil, stored: selection)
         }
         let ids = window.selection
-        let rows = ids.isEmpty ? [] : matchingRows(ids)
-        let previews = window.isPodcastPage && !ids.isEmpty ? podcastEpisodes.list?.previews ?? [:] : [:]
-        return Selected(ids: ids, rows: rows, commandIDs: deletedPlaylist == nil ? rows.map(\.id) : [],
-                        hasInspectorSelection: !rows.isEmpty || ids.contains { previews[$0] != nil },
-                        preview: ids.count == 1 ? ids.first.flatMap { previews[$0] } : nil)
-    }
-
-    private func matchingRows(_ selection: Set<String>) -> [EpisodeRow] {
-        if window.isPodcastPage {
-            return podcastEpisodes.list?.selectedEpisodes(selection).compactMap {
-                let row = library.row($0.id)
-                return row.episode == nil ? nil : row
-            } ?? []
-        }
-        return []
+        let prepared = window.isPodcastPage ? podcastEpisodes.selection : nil
+        let selection = prepared?.ids == ids ? prepared : nil
+        let rows = selection?.rows ?? []
+        return Selected(ids: ids, rows: rows, commandIDs: selection?.commandIDs ?? [],
+                        hasInspectorSelection: !rows.isEmpty || selection?.preview != nil, preview: selection?.preview,
+                        preparedInspectorIDs: selection?.inspectorIDs)
     }
 }
 

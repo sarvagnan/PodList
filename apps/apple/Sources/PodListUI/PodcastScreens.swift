@@ -111,12 +111,23 @@ struct PodcastPageScreen: SwiftUI.View {
     var selection: Binding<Set<String>> = .constant([])
     @Binding var search: String
     @Binding var scrollAnchor: RowAnchor?
+    var selectedPublisher: ((PodcastPageSelection?) -> Void)? = nil
     let displayed: (PodcastPageRows?) -> Void
     @Environment(\.macTextScale) private var textScale
     @State private var publisher: PodcastPublisherFeed?
     @State private var header = PodcastPageHeader(title: "Podcast", artworkURL: nil, author: "", description: "")
     @State private var publisherRows: PodcastPageRows?
     @State private var publisherRowsReady = false
+    @State private var coverageReady = false
+    @State private var preparedSelection = PodcastPageSelection.empty
+    #if DEBUG
+    var beforePublisherMerge: (() async -> Void)? = nil
+    #endif
+
+    private struct SelectionInput: Equatable {
+        let list: ObjectIdentifier
+        let ids: Set<String>
+    }
     private struct PublisherInput: Equatable {
         let header: PodcastPageHeader.Input
         let search: String
@@ -168,8 +179,9 @@ struct PodcastPageScreen: SwiftUI.View {
         let episodes = list.episodes
         let ids = list.ids
         let visibleIDs = list.idSet
-        let previews = list.previews
-        let selected = list.selectedEpisodes(selection.wrappedValue)
+        let selectedIDs = selection.wrappedValue
+        let selected = preparedSelection.ids == selectedIDs ? preparedSelection : .empty
+        let selectionInput = SelectionInput(list: ObjectIdentifier(list), ids: selectedIDs)
         let pageTextScale = settings.pageTextScale ?? textScale
         let readingLayout = pageTextScale > 1
         let userSelection = Binding(get: { selection.wrappedValue }, set: { ids in
@@ -228,7 +240,7 @@ struct PodcastPageScreen: SwiftUI.View {
                         List(selection: userSelection) {
                             ForEach(episodes) { episode in
                                 MacReadingRow(isSelected: selection.wrappedValue.contains(episode.id)) { podcastEpisodeTitle(episode, podcast: page.title) } metadata: {
-                                    "Published \(Date(timeIntervalSince1970: Double(episode.published) / 1000).formatted(date: .abbreviated, time: .omitted)) · Length \(episode.duration.map(Presentation.time) ?? "—") · \(episode.stateText)"
+                                    "Published \(episode.dateText) · Length \(episode.durationText) · \(episode.stateText)"
                                 }.episodeDragSource(episode.id).tag(episode.id)
                             }
                         }
@@ -236,7 +248,7 @@ struct PodcastPageScreen: SwiftUI.View {
                         .dragContainer(for: EpisodeTransfer.self, itemID: \.dragID) { (ids: [String]) in
                             list.selectedEpisodes(Set(ids)).map(dragPayload)
                         }
-                        .dragContainerSelection(selected.map(\.id))
+                        .dragContainerSelection(selected.episodeIDs)
                         .typeSelectingRows(list.keyboardRows, physicalIDs: list.physicalIDs,
                             selection: userSelection, anchor: $scrollAnchor,
                             reselect: { userSelection.wrappedValue = [$0] }, activate: activate)
@@ -246,7 +258,7 @@ struct PodcastPageScreen: SwiftUI.View {
                                 EpisodeMenuItems(items: menu.items).disabled(!menu.enabled)
                             }
                         } primaryAction: { activate($0) }
-                        .onCopyCommand(perform: userSelection.wrappedValue.isDisjoint(with: visibleIDs) ? nil : {
+                        .onCopyCommand(perform: selected.episodes.isEmpty ? nil : {
                             list.selectedEpisodes(userSelection.wrappedValue).map {
                                 SelectionCopyContent(title: $0.title, url: copyURL(for: $0)).itemProvider()
                             }
@@ -276,15 +288,27 @@ struct PodcastPageScreen: SwiftUI.View {
         .environment(\.macTextScale, pageTextScale)
         .focusedSceneValue(\.podListPodcast, podcastCommands)
         .focusedSceneValue(\.podListRemoteEpisode, remoteEpisodeActions(selected))
-        .focusedSceneValue(\.podListEpisodeDetails, selected.first.map { _ in
+        .focusedSceneValue(\.podListEpisodeDetails, selected.episodes.first.map { _ in
             { userSelection.wrappedValue = selection.wrappedValue }
         })
         .modifier(PlaylistSheetHost(presentation: addPresentation, app: app, created: { _ in }))
         .coordinateSpace(name: "podcastPage")
         .task(id: feedURL) { control.reset(); await read() }
-        .onChange(of: loading || publisherRows != nil, initial: true) { _, publisherOwnsSelection in
+        .onChange(of: loading || !coverageReady || publisherRows != nil, initial: true) { _, publisherOwnsSelection in
             if let window, window.isPodcastPage {
                 self.stored?.setPublisherSelection(publisherOwnsSelection, for: window.listID)
+            }
+        }
+        .task(id: selectionInput) {
+            guard publisherRows != nil else {
+                preparedSelection = .empty
+                selectedPublisher?(nil)
+                return
+            }
+            let prepared = await PodcastPageSelection.prepare(list, ids: selectedIDs, library: library)
+            if !Task.isCancelled {
+                preparedSelection = prepared
+                selectedPublisher?(prepared)
             }
         }
         .task(id: publisherInput) {
@@ -315,14 +339,12 @@ struct PodcastPageScreen: SwiftUI.View {
             }
         }
         .onChange(of: search) { _, text in control.reset(); editor.setDraft(text, field: "podcast.\(feedURL).search") }
-        .onChange(of: ids, initial: true) { _, ids in
+        .onChange(of: ObjectIdentifier(list), initial: true) { _, _ in
             if stored == nil, library.snapshot.isReady, publisherRowsReady, !loading {
                 selection.wrappedValue.formIntersection(visibleIDs)
                 scrollAnchor = scrollAnchor?.reconciled(with: ids)
             }
-            if publisherRows != nil { displayed(list) }
         }
-        .onChange(of: previews) { _, _ in if publisherRows != nil { displayed(list) } }
         .onChange(of: loading) { _, loading in
             if stored == nil, library.snapshot.isReady, publisherRowsReady, !loading {
                 selection.wrappedValue.formIntersection(visibleIDs)
@@ -335,7 +357,7 @@ struct PodcastPageScreen: SwiftUI.View {
                 scrollAnchor = scrollAnchor?.reconciled(with: ids)
             }
         }
-        .onDisappear { control.reset(); displayed(nil) }
+        .onDisappear { control.reset(); displayed(nil); selectedPublisher?(nil) }
         .onReceive(NotificationCenter.default.publisher(for: NSApplication.willResignActiveNotification)) { _ in control.reset() }
         .sheet(isPresented: $downloadRules) {
             if let subscription { BulkDownloadRuleSheet(ids: [subscription.id], app: app) }
@@ -354,6 +376,7 @@ struct PodcastPageScreen: SwiftUI.View {
                 guard let coverage = try? await store.containsPublisherEpisodes(subscriptionID: subscriptionID, guids: publisher.guids),
                       coverage.revision <= store.publishedRevision, !Task.isCancelled else { return -1 }
                 if coverage.value {
+                    coverageReady = true
                     publisherRows = nil
                     displayed(nil)
                     return coverage.revision
@@ -365,11 +388,15 @@ struct PodcastPageScreen: SwiftUI.View {
         } else {
             result = nil
         }
+        #if DEBUG
+        await beforePublisherMerge?()
+        #endif
         let next = await PodcastPageRows.publisherRows(publisher, catalogue: result?.value ?? [], subscribed: subscribed,
                                                        search: query, header: header, library: library)
         guard !Task.isCancelled else { return -1 }
         publisherRowsReady = true
         publisherRows = next
+        coverageReady = true
         displayed(next)
         return result?.revision ?? 0
     }
@@ -475,8 +502,8 @@ struct PodcastPageScreen: SwiftUI.View {
         let url = episode.localID.flatMap { library.episodeShareURL($0) } ?? ShareLinks.episode(page: published?.link, enclosure: published?.audioUrl)
         return EpisodeTransfer(episodes: [reference], sourcePlaylistID: nil, title: episode.title, shareURL: url)
     }
-    private func remoteEpisodeActions(_ selected: [PodcastPageEpisode]) -> EpisodeMenuOverrides? {
-        guard let episode = selected.first, selected.contains(where: { $0.localID == nil }),
+    private func remoteEpisodeActions(_ selected: PodcastPageSelection) -> EpisodeMenuOverrides? {
+        guard let episode = selected.episodes.first, selected.hasRemote,
               !bringing.contains(episode.guid), !editor.busy, !editor.edits.busy else { return nil }
         return EpisodeMenuOverrides(play: { bring(episode, play: true) }, add: { bring(episode, play: false) })
     }
@@ -527,12 +554,12 @@ struct PodcastPageScreen: SwiftUI.View {
         Task { await read() }
     }
     private func read() async {
-        loading = true; error = nil
+        loading = true; coverageReady = false; error = nil
         do {
             let feed = try await editor.source.readPodcast(feedURL)
             publisher = await Self.preparePublisher(feed)
         }
-        catch { self.error = LibraryMessages.failure(error) }
+        catch { self.error = LibraryMessages.failure(error); coverageReady = publisher == nil }
         loading = false
     }
     @concurrent private static func preparePublisher(_ feed: ParsedFeed) async -> PodcastPublisherFeed {

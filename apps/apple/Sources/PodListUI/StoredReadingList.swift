@@ -4,7 +4,7 @@ import PodListData
 import PodListDomain
 import SwiftUI
 
-struct StoredReadingRow: Sendable {
+struct StoredReadingRow: Equatable, Sendable {
     let id: String
     let title: String
     let podcast: String
@@ -36,16 +36,19 @@ struct StoredReadingRow: Sendable {
 }
 
 @MainActor @Observable
-private final class ReadingEpisodePage {
+final class ReadingEpisodePage {
     var values: [Int: StoredReadingRow] = [:]
+    var revision = 0
+    @ObservationIgnored var request = 0
     @ObservationIgnored var task: Task<Void, Never>?
 }
 
 @MainActor @Observable
-private final class ReadingEpisodePages {
+final class ReadingEpisodePages {
     private static let pageSize = 40
     private(set) var version = 0
     private(set) var selection = Set<Int>()
+    @ObservationIgnored private var selectedIndexes = IndexSet()
     @ObservationIgnored private var pages: [Int: ReadingEpisodePage] = [:]
     @ObservationIgnored private var typing = RowTypeSelection()
     @ObservationIgnored private var typeTask: Task<Void, Never>?
@@ -58,48 +61,81 @@ private final class ReadingEpisodePages {
         return value
     }
 
-    func show(_ index: Int, page: ReadingEpisodePage, rows: StoreEpisodeRows) {
-        guard page.task == nil, page.values.isEmpty else { return }
+    func show(_ index: Int, page: ReadingEpisodePage, rows: StoreEpisodeRows, refresh: Bool = false) {
+        guard refresh || page.values.isEmpty else { return }
+        if let task = page.task {
+            guard refresh else { return }
+            task.cancel()
+        }
         let start = index / Self.pageSize * Self.pageSize
         let end = min(rows.count, start + Self.pageSize)
         guard start < end else { return }
         let version = version
+        page.request &+= 1
+        let request = page.request
         page.task = Task { [weak self, weak page] in
             guard let page else { return }
-            defer { page.task = nil }
-            guard let content = await rows.readingRows(start..<end), self?.version == version else { return }
-            page.values = content
+            defer { if page.request == request { page.task = nil } }
+            guard let content = await rows.readingRows(start..<end), !Task.isCancelled, self?.version == version else { return }
+            if page.values != content { page.values = content }
             if let self, pages.count > 12 {
                 let farthest = pages.keys.max { abs($0 - start / Self.pageSize) < abs($1 - start / Self.pageSize) }
-                if let farthest { pages.removeValue(forKey: farthest)?.task?.cancel() }
+                if let farthest {
+                    pages.removeValue(forKey: farthest)?.task?.cancel()
+                    rows.releaseReadingPage(start: farthest * Self.pageSize)
+                }
             }
         }
     }
 
     func apply(_ update: StoreEpisodeRows.Update, rows: StoreEpisodeRows) {
-        selection = Set(rows.selectedIndexes)
+        if selectedIndexes != rows.selectedIndexes {
+            selectedIndexes = rows.selectedIndexes
+            selection = Set(selectedIndexes)
+        }
         switch update {
-        case .order:
-            for page in pages.values { page.task?.cancel(); page.values = [:] }
-            pages.removeAll(keepingCapacity: true)
+        case .order(let changes):
+            if let changes, changes.removed.isEmpty && changes.inserted.isEmpty { return }
+            let firstChange = [changes?.removed.first, changes?.inserted.first].compactMap { $0 }.min() ?? 0
+            for (index, page) in pages where (index + 1) * Self.pageSize > firstChange {
+                page.task?.cancel()
+                page.request &+= 1
+                page.task = nil
+                page.values = [:]
+                rows.releaseReadingPage(start: index * Self.pageSize)
+            }
             version &+= 1
-        case .selection, .cells:
+        case .cells(let cells):
+            for (index, page) in pages {
+                let start = index * Self.pageSize
+                if cells.intersects(integersIn: start..<start + Self.pageSize) {
+                    page.revision &+= 1
+                    show(start, page: page, rows: rows, refresh: true)
+                }
+            }
+        case .selection:
             break
         }
     }
 
     func select(_ indexes: Set<Int>, rows: StoreEpisodeRows) {
-        rows.select(IndexSet(indexes))
+        let physical = IndexSet(indexes)
+        selectedIndexes = physical
         selection = indexes
+        rows.select(physical)
     }
 
     func type(_ text: String, at time: TimeInterval, rows: StoreEpisodeRows, anchor: Binding<RowAnchor?>) {
-        let input = typing.input(text, at: time)
+        let generation = rows.generation
         let preceding = typeTask
         typeTask = Task { [weak self] in
             await preceding?.value
-            guard let self, !Task.isCancelled,
-                  let match = await rows.revealTitle(input.prefix, fallback: text, cycling: input.cycling) else { return }
+            guard let self, !Task.isCancelled, rows.generation == generation else { return }
+            let input = typing.input(text, at: time)
+            guard let match = await rows.revealTitle(input.prefix, fallback: text, cycling: input.cycling) else {
+                typing.useFallback(text)
+                return
+            }
             if match.usedFallback { typing.useFallback(text) }
             select([match.position], rows: rows)
             let start = match.position / Self.pageSize * Self.pageSize
@@ -118,18 +154,25 @@ struct StoredReadingList: SwiftUI.View {
     let menu: (Set<String>) -> EpisodeTableContextMenu.Presentation?
     let rowAction: (String, NativeEpisodeTable.RowAction) -> Void
     var showsRowActions = true
+    var isDownloaded: ((String) -> Bool)? = nil
     var playlistID: String?
     var remove: (([String]) -> Void)?
     var drop: (([EpisodeTransfer], Int) -> Void)?
+    var dropSlotView: ((EpisodeDropSlot) -> AnyView)?
+    var dropSlotMenu: ((EpisodeDropSlot) -> EpisodeTableContextMenu.Presentation?)?
+    var deleteCommand: (() -> Void)?
     @State private var pages = ReadingEpisodePages()
 
     var body: some SwiftUI.View {
         let selection = Binding(get: { pages.selection }, set: { pages.select($0, rows: rows) })
         let anchor = window.listBinding(\.scrollAnchor)
+        let allowAnchor = rows.canRestoreReadingAnchor
         List(selection: selection) {
             ForEach(0..<rows.displayedCount, id: \.self) { index in
                 ReadingEpisodeCell(index: index, version: pages.version, pages: pages, rows: rows,
-                    selected: pages.selection.contains(index), playlist: playlistID != nil, rowAction: showsRowActions ? rowAction : nil)
+                    selected: pages.selection.contains(index), playlist: playlistID != nil,
+                    rowAction: showsRowActions ? rowAction : nil, isDownloaded: isDownloaded,
+                    drag: { dragProvider(at: index) }, dropSlotView: dropSlotView)
                     .tag(index)
             }
             .dropDestination(for: EpisodeTransfer.self) { values, index in drop?(values, index) }
@@ -138,26 +181,22 @@ struct StoredReadingList: SwiftUI.View {
         .contextMenu(forSelectionType: Int.self) { _ in
             EmptyView()
         } primaryAction: { resolve($0, perform: activate) }
-        .onDeleteCommand(perform: remove.map { remove in { resolve(pages.selection, perform: remove) } })
+        .onDeleteCommand(perform: deleteCommand ?? remove.map { remove in { resolve(pages.selection, perform: remove) } })
         .onCopyCommand {
             snapshotProviders(IndexSet(pages.selection))
         }
-        .dragContainerSelection(rows.selection.ids)
-        .dragContainer(for: EpisodeTransfer.self, itemID: \.dragID) { (ids: [String]) in
-            ids.map { id in
-                let summary = rows.summary(for: id)
-                return EpisodeTransfer(episodes: [DraggedEpisode(episodeID: id, title: summary?.title ?? "Episode")],
-                                       sourcePlaylistID: playlistID, title: summary?.title ?? "Episode",
-                                       shareURL: ShareLinks.web(summary?.shareURL))
-            }
-        }
         .background(MacRowScroll(ids: [], anchor: anchor,
             countRows: { rows.count },
-            idAtRow: { index in rows.readingID(at: index) ?? pages.page(index).values[index]?.id },
-            indexOfRow: { id in rows.index(of: id) ?? (anchor.wrappedValue?.id == id ? anchor.wrappedValue?.index : nil) },
+            idAtRow: { index in
+                guard rows.dropSlot(at: index) == nil else { return nil }
+                return rows.readingID(at: index) ?? pages.page(index).values[index]?.id
+            },
+            indexOfRow: { id in rows.canRestoreReadingAnchor ? rows.index(of: id) : nil },
             activateNative: { resolve(pages.selection, perform: activate); return !pages.selection.isEmpty },
             type: { text, time in pages.type(text, at: time, rows: rows, anchor: anchor) },
+            allowAnchor: { allowAnchor }, selectAll: rows.selectAll,
             menuAtRow: { index, selected in
+                if let slot = rows.dropSlot(at: index) { return dropSlotMenu?(slot) }
                 guard let id = rows.readingID(at: index) ?? pages.page(index).values[index]?.id else { return nil }
                 return menu(rows.menuIDs(clicked: id, row: index, selected: selected))
             }))
@@ -174,12 +213,14 @@ struct StoredReadingList: SwiftUI.View {
     }
 
     private func resolve(_ indexes: Set<Int>, perform: @escaping ([String]) -> Void) {
-        guard let store = rows.store else { return }
-        let generation = rows.generation
-        let snapshot = rows.selectionSnapshot(in: IndexSet(indexes))
-        Task {
-            if let ids = try? await snapshot.resolve(using: store, generation: generation), !ids.isEmpty { perform(ids) }
-        }
+        rows.performSelection(in: IndexSet(indexes), perform: perform)
+    }
+
+    private func dragProvider(at index: Int) -> NSItemProvider {
+        guard let store = rows.store else { return NSItemProvider() }
+        let snapshot = pages.selection.contains(index)
+            ? rows.selectionSnapshot(in: IndexSet(pages.selection)) : rows.snapshotForRow(at: index)
+        return store.readingDrag(snapshot: snapshot, generation: rows.generation, playlistID: playlistID)
     }
 
     private func snapshotProviders(_ indexes: IndexSet) -> [NSItemProvider] {
@@ -200,16 +241,25 @@ private struct ReadingEpisodeCell: SwiftUI.View {
     let selected: Bool
     let playlist: Bool
     let rowAction: ((String, NativeEpisodeTable.RowAction) -> Void)?
+    let isDownloaded: ((String) -> Bool)?
+    let drag: () -> NSItemProvider
+    let dropSlotView: ((EpisodeDropSlot) -> AnyView)?
 
     var body: some SwiftUI.View {
         let page = pages.page(index)
+        let revision = page.revision
         Group {
-            if let item = page.values[index] {
+            if let slot = rows.dropSlot(at: index), let content = dropSlotView?(slot) {
+                content.selectionDisabled(slot.failure == nil)
+            } else if let item = page.values[index] {
                 MacReadingRow(isSelected: selected) {
                     HStack {
                         if let ordinal = item.ordinal { Text(ordinal).monospacedDigit() }
                         MacEpisodeRowTitle(title: item.title, podcast: item.podcast, isSelected: selected, isCurrentEntry: item.cursor)
                         Spacer()
+                        if isDownloaded?(item.id) == true {
+                            ReadingDownloadedMark().frame(width: 14, height: 14)
+                        }
                         if let rowAction {
                             if !playlist {
                                 Button { rowAction(item.id, .add) } label: {
@@ -222,12 +272,25 @@ private struct ReadingEpisodeCell: SwiftUI.View {
                         }
                     }.labelStyle(.iconOnly).buttonStyle(.borderless).macRowActions(isSelected: selected)
                 } metadata: { item.metadata }
-                .episodeDragSource(item.id)
+                .onDrag(drag)
             } else {
                 Text("Loading Episode…").foregroundStyle(.secondary).frame(minHeight: 44)
             }
         }
-        .task(id: version) { pages.show(index, page: page, rows: rows) }
+        .task(id: [version, revision]) { pages.show(index, page: page, rows: rows) }
     }
+}
+private struct ReadingDownloadedMark: NSViewRepresentable {
+    func makeNSView(context: Context) -> NSImageView {
+        let view = NSImageView()
+        view.image = NSImage(systemSymbolName: "arrow.down.circle.fill", accessibilityDescription: "Downloaded")
+        view.imageScaling = .scaleProportionallyUpOrDown
+        view.setAccessibilityElement(true)
+        view.setAccessibilityRole(.image)
+        view.setAccessibilityLabel("Downloaded")
+        return view
+    }
+
+    func updateNSView(_ view: NSImageView, context: Context) {}
 }
 #endif

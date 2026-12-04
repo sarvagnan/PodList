@@ -70,11 +70,11 @@ struct PlaylistContentView: SwiftUI.View {
     }
 
     private func storedEntries(_ rows: StoreEpisodeRows) -> some SwiftUI.View {
-        let dropSlots = app.libraryEditing?.playlistDropSlots(playlist.id) ?? []
+        let dropBatches = isTrashed ? [] : app.libraryEditing?.playlistDropBatches(playlist.id) ?? []
         return VStack(spacing: 0) {
             if !rows.matches(window) || !rows.loaded {
                 ProgressView("Loading Entries…").frame(maxWidth: .infinity, maxHeight: .infinity)
-            } else if rows.displayedCount == 0 && dropSlots.isEmpty {
+            } else if rows.displayedCount == 0 && dropBatches.isEmpty {
                 PodListEmptyState("No Entries", systemImage: "music.note.list",
                                   description: "Add Episodes to build this Playlist.") {
                     Button("Find Episodes") { window.navigate(to: .search) }
@@ -86,10 +86,11 @@ struct PlaylistContentView: SwiftUI.View {
                         rowAction: { id, action in
                             if action == .play { playFromHere([id]) }
                             else { presentation.present(.add([id], false), from: origin) }
-                        }, playlistID: playlist.id, remove: removeEntries,
+                        }, playlistID: playlist.id, remove: { _ in removeSelection(rows) },
                         drop: { values, index in
-                            _ = drop(values, before: rows.id(at: index), optionCopy: NSEvent.modifierFlags.contains(.option))
-                        })
+                            _ = drop(values, before: rows.boundaryID(at: index), optionCopy: NSEvent.modifierFlags.contains(.option))
+                        }, dropSlotView: { AnyView(placeholder($0)) }, dropSlotMenu: dropSlotMenu,
+                        deleteCommand: { removeSelection(rows) })
                 } else if rows.displayedCount > 0 {
                     EpisodeTableViewport { layout in
                         NativeEpisodeTable(rows: rows, layout: layout, playlist: true,
@@ -104,15 +105,46 @@ struct PlaylistContentView: SwiftUI.View {
                             dragStoredRow: { EpisodePasteboardProvider.drag($0, library: library, playlistID: playlist.id) },
                             activateStoredRows: activateEntries, removeStoredRows: removeEntries,
                             dropStoredRows: { values, index, copy in
-                                drop(values, before: rows.id(at: index), optionCopy: copy)
-                            }, accessibilityLabel: "Playlist Entries in order; drag to reorder or use Move Up and Move Down in the Episode menu")
+                                drop(values, before: rows.boundaryID(at: index), optionCopy: copy)
+                            }, accessibilityLabel: "Playlist Entries in order; drag to reorder or use Move Up and Move Down in the Episode menu",
+                            dropSlotView: { AnyView(placeholder($0)) }, dropSlotMenu: dropSlotMenu,
+                            deleteCommand: { removeSelection(rows) })
                     }
                 }
-                ForEach(dropSlots) { slot in placeholder(slot) }
             }
         }
         .modifier(PlaylistEpisodeDropTarget(destination: .playlist(playlist.id), app: app, window: window, allowsReorder: true))
-        .focusedSceneValue(\.podListRemovePlaylistSelection, rows.selection.ids.isEmpty ? nil : { removeEntries(rows.selection.ids) })
+        .onChange(of: dropBatches, initial: true) { _, batches in rows.setDropBatches(batches, playlistID: playlist.id) }
+        .focusedSceneValue(\.podListRemovePlaylistSelection, canRemove(rows) ? { removeSelection(rows) } : nil)
+        .focusedValue(\.podListSelectedDropRetry, retrySelection(rows))
+    }
+
+    private func canRemove(_ rows: StoreEpisodeRows) -> Bool {
+        !isTrashed && !editing.busy && app.libraryEditing?.busy != true && app.libraryEditing?.episodeDrop == nil &&
+            rows.hasSelectionCommand
+    }
+
+    private func removeSelection(_ rows: StoreEpisodeRows) {
+        guard canRemove(rows) else { return }
+        let slots = rows.dropIDs(in: rows.selectedIndexes)
+        rows.performSelection(in: rows.selectedIndexes, perform: removeEntries)
+        if let editor = app.libraryEditing {
+            for id in slots { EpisodeDrop.remove(id, editor: editor) }
+        }
+    }
+
+    private func retrySelection(_ rows: StoreEpisodeRows) -> (() -> Void)? {
+        guard !isTrashed, let editor = app.libraryEditing,
+              let retry = EpisodeDrop.selectedRetry(selection: window.selection, playlistID: playlist.id, editor: editor) else { return nil }
+        return { EditOrigin.start(origin) { await retry() } }
+    }
+
+    private func dropSlotMenu(_ slot: EpisodeDropSlot) -> EpisodeTableContextMenu.Presentation? {
+        guard !isTrashed, slot.failure != nil, let editor = app.libraryEditing else { return nil }
+        return .init(items: [
+            .button("Retry Adding Episode") { EditOrigin.start(origin) { await EpisodeDrop.retry(slot.id, editor: editor) } },
+            .button("Remove Failed Drop") { EpisodeDrop.remove(slot.id, editor: editor) }
+        ], enabled: editor.episodeDrop == nil && !editor.busy)
     }
 
     private func activateEntries(_ ids: [String]) {
@@ -181,7 +213,6 @@ struct PlaylistContentView: SwiftUI.View {
             }
             return true
         }
-        let boundary = id.flatMap { entryLookup?.index(of: $0) } ?? playlist.entries.count
         // An Episode can occur only once in a Playlist. Option-copying its
         // existing Entry therefore keeps it in place and selects it.
         if optionCopy {
@@ -190,7 +221,7 @@ struct PlaylistContentView: SwiftUI.View {
                 window.scrollAnchor = RowAnchor(id: first, index: stored.index(of: first) ?? 0)
             }
         } else {
-            EditOrigin.start(origin) { await editing.move(ids, playlistID: playlist.id, to: boundary) }
+            EditOrigin.start(origin) { await editing.move(ids, playlistID: playlist.id, before: id) }
         }
         return true
     }
@@ -257,7 +288,7 @@ struct PlaylistContentView: SwiftUI.View {
                         rowAction: { index, _ in
                             let row = activity.rows[index]
                             if !isTrashed, row.canRewind { rewindTarget = row.event }
-                        }, accessibilityLabel: "Listening Timeline")
+                        }, showsRowActions: !isTrashed, accessibilityLabel: "Listening Timeline")
                 }
             } else {
                 let selection = window.listBinding(\.timelineSelection)
@@ -357,6 +388,8 @@ struct RewindSheet: SwiftUI.View {
     @State private var problem: String?
     @State private var preview: RewindDisplay?
     @State private var loaded = false
+    @State private var reloadPreview = 0
+    @State private var notice: String?
     var body: some SwiftUI.View {
         PodListSheet(title: "Rewind Playlist", width: 520, actionTitle: "Rewind",
                      actionEnabled: !editing.busy && preview != nil, cancel: { dismiss() }, action: rewind) {
@@ -375,19 +408,30 @@ struct RewindSheet: SwiftUI.View {
             } else if loaded { Text("This moment is no longer available.") }
             else { ProgressView("Preparing Rewind…") }
         } status: {
+            if let notice { Text(notice).foregroundStyle(MacReadableSecondaryStyle()) }
             if let problem { FailureFeedback(message: problem, announcements: editing.announcements, retryTitle: "Retry Rewinding Playlist", retry: rewind) }
         }.interactiveDismissDisabled(editing.busy)
-        .task { await load() }
+        .task(id: reloadPreview) { await load() }
         .focusedSceneValue(\.podListPanelActions, MenuActionContext(actions: [
             .cancel: { dismiss() },
             .rewind: !editing.busy && preview != nil ? { rewind() } : nil
         ].compactMapValues { $0 }))
     }
     private func rewind() {
-        guard !editing.busy, preview != nil else { return }
+        guard !editing.busy, let expected = preview?.effects else { return }
         EditOrigin.start(origin) {
-            if await editing.rewind(playlistID, to: target) { done() }
-            else { problem = editing.error ?? "Could not rewind. Try again." }
+            switch await editing.rewind(playlistID, to: target, confirming: expected) {
+            case .committed:
+                done()
+            case .changed:
+                problem = nil
+                notice = "This moment’s effects changed. Review the updated preview before rewinding."
+                preview = nil
+                loaded = false
+                reloadPreview &+= 1
+            case .failed:
+                problem = editing.error ?? "Could not rewind. Try again."
+            }
         }
     }
     private func load() async {
@@ -399,7 +443,9 @@ struct RewindSheet: SwiftUI.View {
             let now = Int64(Date().timeIntervalSince1970 * 1000)
             guard let result = try? await store.rewind(playlistID: playlistID, target: target, now: now),
                   !Task.isCancelled, result.revision <= store.publishedRevision else { return }
-            preview = await RewindDisplay.prepare(result.value, target: target)
+            let display = await RewindDisplay.prepare(result.value, target: target)
+            guard !Task.isCancelled else { return }
+            preview = display
             loaded = true
             applied = result.revision
         }
@@ -420,6 +466,7 @@ struct RewindSheet: SwiftUI.View {
     }
 
     private struct RewindDisplay: Sendable {
+        let effects: RewindPreview
         let date: String
         let cursor: String
         let unplayed: String
@@ -431,7 +478,7 @@ struct RewindSheet: SwiftUI.View {
             func titles(_ ids: [String]) -> String { ids.isEmpty ? "None" : ids.map(title).joined(separator: "\n") }
             let preview = result.preview
             let cursor = preview.cursor.map(title) ?? "No Current Entry"
-            return .init(date: Presentation.timelineDate(target), cursor: "\(cursor) · \(Presentation.time(preview.position))",
+            return .init(effects: preview, date: Presentation.timelineDate(target), cursor: "\(cursor) · \(Presentation.time(preview.position))",
                          unplayed: titles(preview.unplayed), restored: titles(preview.restored))
         }
     }

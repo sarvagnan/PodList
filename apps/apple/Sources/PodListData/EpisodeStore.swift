@@ -435,29 +435,44 @@ package struct EpisodeStore: Sendable {
     }
     /// Search the published order so a newer commit cannot turn an ordinal
     /// into the identity of a different Episode before the table catches up.
-    package func nextTitle(prefix: String, fallback: String, after position: Int?, rowIDs: [Int64], list: EpisodeListQuery? = nil, generation: UInt64)
+    package func nextTitle(prefix: String, fallback: String, after position: Int?, rowIDs: [Int64], list: EpisodeListQuery? = nil, episodeIDs: [String]? = nil, generation: UInt64)
         async throws -> EpisodeQueryResult<(position: Int, usedFallback: Bool)?> {
         try await tagged(generation) { db in
-            let ordered = try ProtocolJSON.encode(rowIDs)
+            let ordered: String
+            if let episodeIDs {
+                let ids: [String?] = episodeIDs.enumerated().map { index, id in rowIDs[index] < 0 ? nil : id }
+                ordered = try ProtocolJSON.encode(ids)
+            } else { ordered = try ProtocolJSON.encode(rowIDs) }
             let source = list?.source ?? "episode e"
-            let params = list?.sourceParams ?? []
+            let params = episodeIDs == nil ? list?.sourceParams ?? [] : []
             let rowID = list?.rowID ?? "e.rowid"
             let title = "COALESCE(e.title_folded, 'episode details pending sync')"
+            let titles: String
+            if episodeIDs != nil {
+                titles = "LEFT JOIN episode e ON e.id = requested.value"
+            } else if list?.isHistory == true {
+                // Materialize the Playlist once. SQLite can index these keys,
+                // unlike a second virtual json_each table in a nested loop.
+                titles = "JOIN (SELECT \(rowID) AS key, \(title) AS text FROM \(source) LIMIT -1) e ON e.key = requested.value"
+            } else {
+                titles = "JOIN (\(source)) ON \(rowID) = requested.value"
+            }
+            let field = episodeIDs == nil && list?.isHistory == true ? "e.text" : title
             func match(_ prefix: String, after position: Int?) throws -> Int? {
                 let folded = Mentions.fold(prefix)
                 guard !folded.isEmpty else { return nil }
                 let after: Int
                 if let position, rowIDs.indices.contains(position),
-                   try db.read("SELECT instr(\(title), ?) FROM \(source) WHERE \(rowID) = ?",
-                               [.text(folded)] + params + [.integer(rowIDs[position])], map: { $0.int(0) }).first == 1 {
+                   try db.read("""
+                       SELECT instr(\(field), ?) FROM json_each(?) AS requested \(titles) WHERE requested.value IS NOT NULL AND requested.key = ?
+                       """, [.text(folded), .text(ordered)] + params + [.integer(Int64(position))], map: { $0.int(0) }).first == 1 {
                     after = position
                 } else {
                     after = -1
                 }
                 return try db.read("""
-                    SELECT requested.key FROM json_each(?) AS requested
-                    JOIN (\(source)) ON \(rowID) = requested.value
-                    WHERE instr(\(title), ?) = 1
+                    SELECT requested.key FROM json_each(?) AS requested \(titles)
+                    WHERE requested.value IS NOT NULL AND instr(\(field), ?) = 1
                     ORDER BY requested.key <= ?, requested.key LIMIT 1
                     """, [.text(ordered)] + params + [.text(folded), .integer(Int64(after))]) { Int($0.int(0)!) }.first
             }

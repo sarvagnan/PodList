@@ -815,8 +815,10 @@ public final class LibraryModel: Sendable {
         row(id, entry: entry, cursor: cursor, ordinal: ordinal, livePlaylistID: nil)
     }
 
-    func row(_ id: String, detail: EpisodeDetail?) -> EpisodeRow {
-        row(id, entry: nil, cursor: nil, ordinal: nil, livePlaylistID: nil, detail: detail)
+    func row(_ id: String, detail: EpisodeDetail?, entry summary: EpisodeSummary? = nil, playlistID: String? = nil) -> EpisodeRow {
+        let entry = summary?.entryPosition.map { Entry(episodeId: id, position: $0, positionAt: 0) }
+        return row(id, entry: entry, cursor: summary?.isCursor == true ? id : nil,
+                   ordinal: summary?.entryOrdinal, livePlaylistID: playlistID, detail: detail)
     }
 
     private func row(_ id: String, entry: Entry?, cursor: String?, ordinal: Int?, livePlaylistID: String?,

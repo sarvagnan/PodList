@@ -14,9 +14,10 @@ struct StoreEpisodeRequest: Equatable {
     var historyID: String? = nil
     var subscriptionID: String? = nil
     var isTrashed = false
+    var listID: WindowModel.ListID? = nil
 
     static func == (lhs: Self, rhs: Self) -> Bool {
-        lhs.database === rhs.database && lhs.view == rhs.view && lhs.search == rhs.search && lhs.playlistID == rhs.playlistID &&
+        lhs.database === rhs.database && lhs.listID == rhs.listID && lhs.view == rhs.view && lhs.search == rhs.search && lhs.playlistID == rhs.playlistID &&
             lhs.historyID == rhs.historyID && lhs.isTrashed == rhs.isTrashed && lhs.subscriptionID == rhs.subscriptionID
     }
 
@@ -29,7 +30,8 @@ struct StoreEpisodeRequest: Equatable {
             else if case let .subscription(id) = destination { subscription = library.subscription(id) }
             else { subscription = nil }
             if let subscription, subscription.unsubscribedAt == nil {
-                return .init(database: database, view: nil, search: search, subscriptionID: subscription.id)
+                return .init(database: database, view: nil, search: search, subscriptionID: subscription.id,
+                             listID: podcastFeed.map(WindowModel.ListID.podcast) ?? .destination(destination))
             }
             return nil
         }
@@ -109,7 +111,8 @@ struct StoredEpisodeList: SwiftUI.View {
                 Group {
                     if textScale > 1 {
                         StoredReadingList(rows: rows, window: window, activate: activate, menu: menu, rowAction: perform(id:action:),
-                                          showsRowActions: app.editing != nil)
+                                          showsRowActions: app.editing != nil,
+                                          isDownloaded: { app.downloadStatuses[$0]?.phase == .stored })
                     } else {
                         EpisodeTableViewport { layout in
                             NativeEpisodeTable(rows: rows, layout: layout, selection: window.listBinding(\.selection),

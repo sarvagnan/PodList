@@ -64,30 +64,17 @@ public final class LibraryEditingModel {
     var groupsDroppedImport = false
     #if os(macOS)
     var pendingEpisodeDrops: [PendingEpisodeDrop] = [] {
-        didSet { displayedDropRows = nil; dropSlots = Self.groupDropSlots(pendingEpisodeDrops) }
-    }
-    private var dropSlots: [String: [EpisodeDropSlot]] = [:]
-    func playlistDropSlots(_ id: String) -> [EpisodeDropSlot] { dropSlots[id] ?? [] }
-
-    private static func groupDropSlots(_ drops: [PendingEpisodeDrop]) -> [String: [EpisodeDropSlot]] {
-        var groups: [String: [EpisodeDropSlot]] = [:]
-        for drop in drops {
-            groups[drop.playlistID, default: []].append(contentsOf: drop.slots.filter { !$0.committed })
+        didSet {
+            var groups: [String: [PlaylistDropBatch]] = [:]
+            for drop in pendingEpisodeDrops {
+                groups[drop.playlistID, default: []].append(.init(beforeID: drop.beforeID, slots: drop.slots))
+            }
+            dropBatches = groups
         }
-        return groups
     }
+    private var dropBatches: [String: [PlaylistDropBatch]] = [:]
+    func playlistDropBatches(_ id: String) -> [PlaylistDropBatch] { dropBatches[id] ?? [] }
 
-    @ObservationIgnored private var displayedDropRows: (list: EpisodeListProjection, playlistID: String, projection: PlaylistDropRows)?
-    func playlistDropRows(_ list: EpisodeListProjection, playlistID: String) -> PlaylistDropRows {
-        // Keep the view's dependency on the source array even when the projection is already cached.
-        let batches = pendingEpisodeDrops
-        if let cached = displayedDropRows, cached.list === list, cached.playlistID == playlistID {
-            return cached.projection
-        }
-        let projection = PlaylistDropRows(list.rows, batches: batches, playlistID: playlistID)
-        displayedDropRows = (list, playlistID, projection)
-        return projection
-    }
     var episodeDrop: EpisodeDropProgress?
     var failedEpisodeDrop: FailedEpisodeDrop?
     let podcastDiscovery = PodcastDiscoveryModel()

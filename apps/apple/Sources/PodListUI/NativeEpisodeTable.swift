@@ -57,7 +57,6 @@ extension EpisodeRow: NativeEpisodeRow {
 extension PodcastPageEpisode: NativeEpisodeRow {
     var actionID: String { guid }
     var tablePublished: Int64? { published }
-    var durationText: String { duration.map(Presentation.time) ?? "—" }
     var ordinal: Int? { nil }
     var isCursor: Bool { false }
 }
@@ -142,6 +141,9 @@ struct NativeEpisodeTable: NSViewRepresentable {
     var removeStoredRows: (([String]) -> Void)?
     var dropStoredRows: (([EpisodeTransfer], Int, Bool) -> Bool)?
     var accessibilityLabel: String?
+    var dropSlotView: ((EpisodeDropSlot) -> AnyView)?
+    var dropSlotMenu: ((EpisodeDropSlot) -> EpisodeTableContextMenu.Presentation?)?
+    var deleteCommand: (() -> Void)?
 
     @Environment(\.libraryPlaybackBarInset) private var playbackInset
     @Environment(\.accessibilityShowButtonShapes) private var showButtonShapes
@@ -272,8 +274,9 @@ struct NativeEpisodeTable: NSViewRepresentable {
         }
 
         private func observeStoredRows(_ rows: StoreEpisodeRows?, in table: NativeEpisodeNSTableView) {
+            scrolling.allowAnchor = rows.map { rows in { [weak rows] in rows?.canRestoreReadingAnchor == true } }
             scrolling.directCount = rows.map { rows in { [weak rows] in rows?.count ?? 0 } }
-            scrolling.directID = rows.map { rows in { [weak rows] index in rows?.id(at: index) } }
+            scrolling.directID = rows.map { rows in { [weak rows] index in rows?.anchorID(at: index) } }
             scrolling.visibleRowsChanged = rows.map { rows in { [weak rows] range in rows?.loadRows(range) } }
             scrolling.activateNativeSelection = rows.map { _ in
                 { [weak self, weak table] in
@@ -427,6 +430,16 @@ struct NativeEpisodeTable: NSViewRepresentable {
             let reuseID = NSUserInterfaceItemIdentifier("EpisodeRow")
             let view = tableView.makeView(withIdentifier: reuseID, owner: self) as? NativeEpisodeRowView ?? NativeEpisodeRowView()
             view.identifier = reuseID
+            if let configuration, configuration.timeline, configuration.showsRowActions, (0..<configuration.rows.count).contains(row),
+               let timeline = configuration.rows.episode(at: row) as? TimelineEpisodeRow, timeline.event.canRewind {
+                view.setAccessibilityCustomActions([NSAccessibilityCustomAction(name: "Rewind to Here…") { [weak self, weak view, weak tableView] in
+                    guard let self, let view, let tableView, let latest = self.configuration else { return false }
+                    let index = tableView.row(for: view)
+                    guard (0..<latest.rows.count).contains(index) else { return false }
+                    latest.rowAction(index, .play)
+                    return true
+                }])
+            } else { view.setAccessibilityCustomActions(nil) }
             return view
         }
 
@@ -434,6 +447,10 @@ struct NativeEpisodeTable: NSViewRepresentable {
             guard let configuration, let tableColumn,
                   let kind = NativeEpisodeColumn(rawValue: tableColumn.identifier.rawValue),
                   (0..<configuration.rows.count).contains(row) else { return nil }
+            if let rows = configuration.rows as? StoreEpisodeRows, let slot = rows.dropSlot(at: row) {
+                guard kind == .episode, let content = configuration.dropSlotView?(slot) else { return nil }
+                return NSHostingView(rootView: content)
+            }
             let episode = configuration.rows.episode(at: row)
             let cell = tableView.makeView(withIdentifier: kind.identifier, owner: self) as? NativeEpisodeCell
                 ?? (kind == .episode ? NativeEpisodeTitleCell()
@@ -471,7 +488,7 @@ struct NativeEpisodeTable: NSViewRepresentable {
         private func updateActions(in cell: NativeEpisodeTitleCell, row: Int, using configuration: NativeEpisodeTable) {
             guard (0..<configuration.rows.count).contains(row) else { return }
             let episode = configuration.rows.episode(at: row)
-            let visible = (episode as? TimelineEpisodeRow).map { $0.event.canRewind && cell.rowSelected }
+            let visible = (episode as? TimelineEpisodeRow).map { configuration.showsRowActions && $0.event.canRewind && cell.rowSelected }
                 ?? configuration.showsRowActions
             cell.setActions(visible: visible,
                             enabled: configuration.rows.id(at: row) != nil &&
@@ -502,6 +519,11 @@ struct NativeEpisodeTable: NSViewRepresentable {
             let text = Date(timeIntervalSince1970: Double(timestamp) / 1000).formatted(style)
             dates.setObject(text as NSString, forKey: key)
             return text
+        }
+
+        func tableView(_ tableView: NSTableView, shouldSelectRow row: Int) -> Bool {
+            guard let rows = configuration?.rows as? StoreEpisodeRows, let slot = rows.dropSlot(at: row) else { return true }
+            return slot.failure != nil
         }
 
         func tableViewSelectionDidChange(_ notification: Notification) {
@@ -547,25 +569,13 @@ struct NativeEpisodeTable: NSViewRepresentable {
         private func resolveSelectionCommand(in table: NSTableView, rows: StoreEpisodeRows,
                                              requiresCurrentList: Bool = true,
                                              perform: @escaping ([String]) -> Void) {
-            let snapshot = rows.selectionSnapshot(in: table.selectedRowIndexes)
-            if let ids = snapshot.knownIDs {
-                if !ids.isEmpty { perform(ids) }
-                return
-            }
-            guard let store = rows.store else { return }
-            let generation = rows.generation
             #if DEBUG
             let beforeRead = beforeSelectionCommandRead
+            #else
+            let beforeRead: (() async -> Void)? = nil
             #endif
-            Task { [weak rows] in
-                #if DEBUG
-                await beforeRead?()
-                #endif
-                guard let ids = try? await snapshot.resolve(using: store, generation: generation),
-                      !requiresCurrentList || rows?.generation == generation,
-                      !ids.isEmpty else { return }
-                perform(ids)
-            }
+            rows.performSelection(in: table.selectedRowIndexes, requiresCurrentList: requiresCurrentList,
+                                  beforeRead: beforeRead, perform: perform)
         }
 
         func menu(in table: NSTableView, at event: NSEvent) -> NSMenu? {
@@ -576,6 +586,9 @@ struct NativeEpisodeTable: NSViewRepresentable {
             guard (0..<configuration.rows.count).contains(index), let id = configuration.rows.id(at: index) else { return nil }
             let ids: Set<String>
             if let rows = configuration.rows as? StoreEpisodeRows {
+                if let slot = rows.dropSlot(at: index) {
+                    return configuration.dropSlotMenu?(slot)?.nativeMenu(anchor: table.rowView(atRow: index, makeIfNecessary: false) ?? table)
+                }
                 ids = rows.menuIDs(clicked: id, row: index, selected: table.selectedRowIndexes)
             } else {
                 ids = table.selectedRowIndexes.contains(index) ? selectedIDs(in: table) : [id]
@@ -606,6 +619,7 @@ struct NativeEpisodeTable: NSViewRepresentable {
         }
 
         func deleteSelection(in table: NSTableView) -> Bool {
+            if let delete = configuration?.deleteCommand { delete(); return true }
             guard let rows = configuration?.rows as? StoreEpisodeRows,
                   let remove = configuration?.removeStoredRows else { return false }
             resolveSelectionCommand(in: table, rows: rows, perform: remove)
