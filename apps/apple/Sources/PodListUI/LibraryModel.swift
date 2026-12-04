@@ -402,8 +402,6 @@ public final class LibraryModel: Sendable {
         let libraryEpisodes = Mutex<[Episode]?>(nil)
         let unfilteredRows = Mutex<[Destination: [EpisodeRow]]>([:])
         let subscriptionLists = Mutex<(locale: Locale, all: SubscriptionListProjection, filtered: (String, SubscriptionListProjection)?)?>(nil)
-        let history = Mutex<[PlaylistActivityKey: PlaylistHistoryProjection]>([:])
-        let timeline = Mutex<[PlaylistActivityKey: PlaylistTimelineProjection]>([:])
         let entries = Mutex<[String: PlaylistEntryLookup]>([:])
 
         init(_ snapshot: LibrarySnapshot, deviceID: String, now: Int64) {
@@ -450,18 +448,12 @@ public final class LibraryModel: Sendable {
         }
     }
 
-    private struct PlaylistActivityKey: Hashable {
-        let id: String
-        let isTrashed: Bool
-    }
-
     public let deviceID: String
     private let episodesByID: [String: Episode]
     private let current: Mutex<LibrarySnapshot>
     private let projection: LibraryValue<SnapshotCache>
     private var cache: SnapshotCache { projection.value }
     private let positions: Mutex<[String: EpisodePosition]>
-    private let timelineVersions = Mutex<[String: LibraryValue<Int>]>([:])
     private let statsVersion = LibraryValue(0)
     private let progressVersion = LibraryValue(0)
     private let searchFields = Mutex<[String: [String]]>([:])
@@ -528,11 +520,6 @@ public final class LibraryModel: Sendable {
                 }
             }
             if changedViewMembership { invalidateProgressViews(cache: previous) }
-            for playlistID in playback.timelines {
-                _ = previous.timeline.withLock { $0.removeValue(forKey: PlaylistActivityKey(id: playlistID, isTrashed: false)) }
-                let version = timelineVersion(playlistID)
-                version.set(version.unobserved &+ 1)
-            }
             if before.state.listeningLog != snapshot.state.listeningLog {
                 statsVersion.set(statsVersion.unobserved &+ 1)
             }
@@ -554,7 +541,6 @@ public final class LibraryModel: Sendable {
 
     private struct PositionChanges {
         var positions: [String: [String: Double]] = [:]
-        var timelines: [String] = []
 
         init?(from before: State, to after: State) {
             var comparable = after
@@ -573,7 +559,6 @@ public final class LibraryModel: Sendable {
                         positions[entry.episodeId, default: [:]][new.id] = entry.position
                     }
                 }
-                if old.timeline != new.timeline { timelines.append(new.id) }
             }
         }
     }
@@ -586,15 +571,6 @@ public final class LibraryModel: Sendable {
             }
         }
         return positions
-    }
-
-    private func timelineVersion(_ id: String) -> LibraryValue<Int> {
-        timelineVersions.withLock { versions in
-            if let version = versions[id] { return version }
-            let version = LibraryValue(0)
-            versions[id] = version
-            return version
-        }
     }
 
     @MainActor private func invalidateProgressViews(cache: SnapshotCache) {
@@ -647,27 +623,6 @@ public final class LibraryModel: Sendable {
     func downloadRule(_ subscriptionID: String) -> DownloadRule? { cache.downloadRulesBySubscriptionID[subscriptionID] }
     func trash(search: String) -> [TrashedPlaylist] {
         search.isEmpty ? trash : trash.filter { $0.playlist.name.localizedStandardContains(search) }
-    }
-    func playlistHistory(_ id: String, isTrashed: Bool) -> PlaylistHistoryProjection {
-        let key = PlaylistActivityKey(id: id, isTrashed: isTrashed)
-        return cache.history.withLock { cached in
-            if let history = cached[key] { return history }
-            let playlist = isTrashed ? trash.first { $0.playlist.id == id }?.playlist : playlist(id)
-            let history = PlaylistHistoryProjection(playlist?.history ?? [], library: self)
-            cached[key] = history
-            return history
-        }
-    }
-    func playlistTimeline(_ id: String, isTrashed: Bool, at time: Int64 = Int64(Date().timeIntervalSince1970 * 1000)) -> PlaylistTimelineProjection {
-        let key = PlaylistActivityKey(id: id, isTrashed: isTrashed)
-        if !isTrashed { _ = timelineVersion(id).value }
-        return cache.timeline.withLock { cached in
-            if let timeline = cached[key], timeline.isCurrent(at: time) { return timeline }
-            let playlist = isTrashed ? trash.first { $0.playlist.id == id }?.playlist : playlist(id)
-            let timeline = PlaylistTimelineProjection(playlist, library: self, at: time)
-            cached[key] = timeline
-            return timeline
-        }
     }
     var listeningStatsRevision: Int { statsVersion.value }
 

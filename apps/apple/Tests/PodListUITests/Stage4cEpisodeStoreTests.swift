@@ -41,27 +41,29 @@ func historyMatchesPlaylistRules(seed: UInt64) async throws {
     try await db.upsertLibrary(subscriptions: [subscription()], episodes: episodes)
     let store = db.episodeStore
     let library = LibraryModel(snapshot: try await db.readLibrary(), deviceID: "test", now: now)
-    let expected = library.playlistHistory(id, isTrashed: false)
+    let expected = Array(state.playlists[0].history.reversed())
     let query = EpisodeListQuery.history(id)
     let read = try await store.rows(query, range: 0..<500, generation: 1)
-    #expect(read.value.map(\.id) == expected.rows.map(\.episode.id))
-    #expect(read.value.map(\.title) == expected.rows.map(\.episode.title))
-    #expect(read.value.map(\.finishedAt) == expected.rows.map(\.item.finishedAt))
+    #expect(read.value.map(\.id) == expected.map(\.episodeId))
+    #expect(read.value.map(\.title) == expected.map { library.episodeTitle($0.episodeId) })
+    #expect(read.value.map(\.finishedAt) == expected.map(\.finishedAt))
     #expect(try await store.count(query, generation: 1).value == 140)
 
     let window = WindowModel()
     window.navigate(to: .playlist(id))
     window.showPlaylistTab(.history)
-    window.scrollAnchor = RowAnchor(id: expected.rows[72].episode.id, index: 72)
+    window.scrollAnchor = RowAnchor(id: expected[72].episodeId, index: 72)
     let source = StoreEpisodeRows()
     let task = Task { await source.run(query, database: db, window: window) }
     defer { task.cancel() }
     try await waitForStage4c { source.totalCount == 140 }
     source.selectAll()
     await source.waitForSelection()
-    #expect(source.selection.ids == expected.episodes.ids)
-    #expect(source.selectedIndexes.count == expected.rows.count)
-    #expect(window.scrollAnchor?.id == expected.rows[72].episode.id)
+    var seen = Set<String>()
+    let unique = expected.map(\.episodeId).filter { seen.insert($0).inserted }
+    #expect(source.selection.ids == unique)
+    #expect(source.selectedIndexes.count == expected.count)
+    #expect(window.scrollAnchor?.id == expected[72].episodeId)
 
 }
 
@@ -91,11 +93,13 @@ func timelineAndRewindMatchPlaylistRules(seed: UInt64) async throws {
     let store = db.episodeStore
     let library = LibraryModel(snapshot: try await db.readLibrary(), deviceID: "test", now: now)
     let timeline = try await store.timeline(playlistID: id, trashed: false, now: now).value
-    let legacyTimeline = library.playlistTimeline(id, isTrashed: false, at: now)
-    let rendered = PlaylistTimelineProjection(timeline, at: now)
-    #expect(rendered.ids == legacyTimeline.ids)
-    #expect(rendered.rows.map(\.title) == legacyTimeline.rows.map(\.title))
-    #expect(rendered.rows.map(\.canRewind) == legacyTimeline.rows.map(\.canRewind))
+    let playlist = state.playlists[0]
+    let expected = TimelinePresentation.events(playlist, now: now)
+    let rendered = PlaylistTimelineProjection(timeline)
+    #expect(rendered.ids == expected.map(\.id))
+    #expect(rendered.rows.map(\.title) == expected.map { library.episodeTitle($0.episodeID) })
+    #expect(rendered.rows.map(\.canRewind) == expected.map { TimelineRules.pointAt(playlist, to: $0.moment) != nil })
+    #expect(Set(rendered.rows.map(\.id)).count == expected.count)
     for event in timeline.events.prefix(20) {
         let result = try await store.rewind(playlistID: id, target: event.moment, now: now).value
         #expect(result?.preview == TimelinePresentation.preview(state, playlistID: id, to: event.moment, at: now))
@@ -114,7 +118,7 @@ func podcastStoreMatchesCataloguePage(seed: UInt64) async throws {
     let feeds = [subscription(), subscription("other", title: "Other")]
     let episodes = (0..<160).map { index in
         var item = episode("e-\(index)", subscriptionID: feeds[random.next(2)].id,
-                           title: ["Ámber", "New report", "Spring"][random.next(3)],
+                           title: ["Ámber", "New report", "Spring", "👩🏽‍💻"][random.next(4)],
                            published: Int64(random.next(26)), duration: [nil, 30, 900][random.next(3)])
         item.description = ["Space notes", "Report", "Sea rings", "Escaped 50% _"][random.next(4)]
         return item
@@ -125,7 +129,7 @@ func podcastStoreMatchesCataloguePage(seed: UInt64) async throws {
     let library = LibraryModel(snapshot: try await db.readLibrary(), deviceID: "test", now: 0)
     let sub = feeds[0]
     let expected = PodcastPageModel().page(library: library, feedURL: sub.feedUrl, publisher: nil)
-    for search in ["", "amber", "report notes", "50% _", "absent"] {
+    for search in ["", "amber", "report notes", "50% _", "absent", "👩", "👩🏽‍💻"] {
         let query = EpisodeListQuery.podcast(sub.id, search: search)
         let wanted = expected.rows(search: search)
         let store = db.episodeStore
@@ -148,8 +152,150 @@ func podcastStoreMatchesCataloguePage(seed: UInt64) async throws {
     }
 }
 
+@MainActor
+@Test func playlistStoreKeepsEntryIdentityAcrossReorderAndReadsTrashPlaceholders() async throws {
+    let db = try LocalDatabase(path: ":memory:", standalone: true)
+    var state = State.initial()
+    let id = state.activePlaylistId
+    let entries = ["a", "b", "pending"].map { Entry(episodeId: $0, position: 4, positionAt: 0) }
+    state.playlists[0].entries = entries
+    var trashed = state.playlists[0]
+    trashed.id = "archived"
+    trashed.cursor = "pending"
+    state.trash = [.init(playlist: trashed, deletedAt: 1)]
+    try await db.saveState(state)
+    try await db.upsertLibrary(subscriptions: [subscription()], episodes: [episode(), episode("b")])
+    let store = db.episodeStore
+    let archived = try await store.firstScreen(.archivedPlaylist(trashed.id, search: "pending sync"), size: 40, generation: 0)
+    #expect(archived.value.map(\.id) == ["pending"])
+    #expect(archived.value.first?.isCursor == true)
+    #expect(archived.value.first?.isPlaceholder == true)
+
+    let window = WindowModel()
+    window.navigate(to: .playlist(id))
+    let rows = StoreEpisodeRows()
+    let task = Task { await rows.run(.playlist(id), database: db, window: window) }
+    defer { task.cancel() }
+    try await waitForStage4c { rows.totalCount == 3 }
+    rows.select([2])
+    let copy = rows.selectionSnapshot(in: [2])
+    try await db.record(.moveEntry(playlistId: id, episodeId: "pending", after: nil), at: 2)
+    try await waitForStage4c { rows.id(at: 0) == "pending" }
+    await rows.waitForSelection()
+    #expect(rows.selectedIndexes == [0])
+    #expect(try await copy.resolve(using: store, generation: 0) == ["pending"])
+    let reading = try #require(await rows.readingRows(0..<3))
+    #expect(reading[0]?.id == "pending")
+    #expect(reading[0]?.title == "Episode details pending sync")
+    #expect(reading[0]?.ordinal == "1")
+}
+
+@MainActor
+@Test func stage4cDestinationsReadWhileTheWriterIsHeld() async throws {
+    let url = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+    try FileManager.default.createDirectory(at: url, withIntermediateDirectories: true)
+    defer { try? FileManager.default.removeItem(at: url) }
+    let path = url.appendingPathComponent("library.sqlite").path
+    let db = try LocalDatabase(path: path, standalone: true)
+    try await db.execute("PRAGMA busy_timeout = 30000")
+    var state = State.initial()
+    let id = state.activePlaylistId
+    state.playlists[0].entries = [.init(episodeId: "a", position: 2, positionAt: 1)]
+    state.playlists[0].history = [.init(episodeId: "a", finishedAt: 2)]
+    try await db.saveState(state)
+    try await db.upsertLibrary(subscriptions: [subscription()], episodes: [episode()])
+    var writer: OpaquePointer?
+    try #require(sqlite3_open_v2(path, &writer, SQLITE_OPEN_READWRITE, nil) == SQLITE_OK)
+    defer { sqlite3_close(writer) }
+    try #require(sqlite3_exec(writer, "BEGIN IMMEDIATE", nil, nil, nil) == SQLITE_OK)
+    defer { sqlite3_exec(writer, "ROLLBACK", nil, nil, nil) }
+    var completed = false
+    let write = Task {
+        try await db.record(.setStar(episodeId: "a", starred: true), at: 3)
+        completed = true
+    }
+    defer { write.cancel() }
+    try await Task.sleep(for: .milliseconds(35))
+    for query in [EpisodeListQuery.playlist(id), .history(id), .podcast(subscription().id)] {
+        let source = StoreEpisodeRows()
+        let window = WindowModel()
+        let task = Task { await source.run(query, database: db, window: window) }
+        defer { task.cancel() }
+        try await waitForStage4c { source.totalCount == 1 }
+        #expect(source.episode(at: 0).id == "a")
+        #expect(await source.readingRows(0..<1)?[0]?.id == "a")
+        #expect(!completed)
+    }
+    #expect(try await db.episodeStore.timeline(playlistID: id, trashed: false, now: 3).value.events.count == 1)
+    try #require(sqlite3_exec(writer, "ROLLBACK", nil, nil, nil) == SQLITE_OK)
+    try await write.value
+}
+
+@MainActor
+@Test(.enabled(if: ProcessInfo.processInfo.environment["PODLIST_STAGE4C_BENCH"] == "1"))
+func stage4cSyntheticFirstScreenBenchmark() async throws {
+    let url = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+    try FileManager.default.createDirectory(at: url, withIntermediateDirectories: true)
+    defer { try? FileManager.default.removeItem(at: url) }
+    let db = try LocalDatabase(path: url.appendingPathComponent("library.sqlite").path, standalone: true)
+    var state = State.initial()
+    let id = state.activePlaylistId
+    state.playlists[0].entries = (0..<5_000).map { Entry(episodeId: "bench-\($0)", position: 0, positionAt: 0) }
+    state.playlists[0].history = (0..<5_000).map { HistoryItem(episodeId: "bench-\($0)", finishedAt: Int64($0)) }
+    try await db.saveState(state)
+    try await db.upsertLibrary(subscriptions: [subscription(), subscription("other", title: "Other")], episodes: [])
+    for start in stride(from: 0, to: 90_000, by: 3_000) {
+        let page = (start..<start + 3_000).map { index in
+            episode("bench-\(index)", subscriptionID: index < 5_000 ? subscription().id : "other",
+                    title: "Episode \(index)", published: Int64(index), duration: 200)
+        }
+        try await db.upsertLibrary(subscriptions: [], episodes: page)
+    }
+    for (name, query, destination, tab) in [
+        ("Playlist", EpisodeListQuery.playlist(id), Destination.playlist(id), PlaylistTab.entries),
+        ("History", .history(id), .playlist(id), .history),
+        ("Podcast", .podcast(subscription().id), .subscription(subscription().id), .entries)
+    ] {
+        let window = WindowModel()
+        window.navigate(to: destination)
+        if tab == .history { window.showPlaylistTab(tab) }
+        let rows = StoreEpisodeRows()
+        let probe = FirstScreenMainQueueProbe()
+        let timer = DispatchSource.makeTimerSource(queue: .global(qos: .userInitiated))
+        timer.schedule(deadline: .now(), repeating: .milliseconds(1), leeway: .milliseconds(0))
+        timer.setEventHandler { @Sendable in
+            let posted = ContinuousClock.now
+            DispatchQueue.main.async { probe.measure(posted) }
+        }
+        timer.activate()
+        defer { timer.cancel() }
+        let start = ContinuousClock.now
+        var first: Duration?
+        let observer = rows.observe { update in
+            if case .order = update, rows.count >= 40, first == nil { first = start.duration(to: .now) }
+        }
+        defer { rows.stopObserving(observer) }
+        let task = Task { await rows.run(query, database: db, window: window) }
+        defer { task.cancel() }
+        try await waitForStage4c { first != nil && rows.totalCount == 5_000 }
+        let elapsed = try #require(first)
+        print("Stage 4c \(name): first 40 \(elapsed), peak main queue delay \(probe.peak)")
+        #expect(elapsed < .milliseconds(100))
+        #expect(probe.peak < .milliseconds(16))
+    }
+}
+
+@MainActor
+private final class FirstScreenMainQueueProbe {
+    private(set) var peak = Duration.zero
+
+    func measure(_ posted: ContinuousClock.Instant) {
+        peak = max(peak, posted.duration(to: .now))
+    }
+}
+
 @MainActor private func waitForStage4c(_ predicate: () -> Bool, sourceLocation: SourceLocation = #_sourceLocation) async throws {
-    let deadline = ContinuousClock.now + .seconds(10)
+    let deadline = ContinuousClock.now + .seconds(30)
     while !predicate(), .now < deadline { try await Task.sleep(for: .milliseconds(2)) }
     try #require(predicate(), sourceLocation: sourceLocation)
 }

@@ -31,7 +31,7 @@ final class StoredPlaylistTimeline {
             let now = Int64(Date().timeIntervalSince1970 * 1000)
             guard let read = try? await store.timeline(playlistID: input.id, trashed: input.trashed, now: now),
                   read.revision <= store.publishedRevision, read.revision >= applied else { return }
-            let next = await Self.prepare(read.value, at: now)
+            let next = await Self.prepare(read.value)
             guard current == generation, !Task.isCancelled, read.revision >= applied else { return }
             applied = read.revision
             projection = next
@@ -64,8 +64,8 @@ final class StoredPlaylistTimeline {
         }
     }
 
-    @concurrent private static func prepare(_ snapshot: EpisodeTimeline, at time: Int64) async -> PlaylistTimelineProjection {
-        PlaylistTimelineProjection(snapshot, at: time)
+    @concurrent private static func prepare(_ snapshot: EpisodeTimeline) async -> PlaylistTimelineProjection {
+        PlaylistTimelineProjection(snapshot)
     }
 }
 #endif

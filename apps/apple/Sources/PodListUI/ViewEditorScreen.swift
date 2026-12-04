@@ -45,7 +45,7 @@ struct ViewEditorScreen: SwiftUI.View {
                      cancelEnabled: !saving,
                      cancel: cancel, action: finish) {
             DraftEpisodeCountLabel(library: library, draft: draft,
-                database: app.storeViews && app.libraryEditing === editor ? app.database : nil,
+                database: app.libraryEditing === editor ? app.database : nil,
                 clock: app.episodeCountClock)
             Form {
                 Section {

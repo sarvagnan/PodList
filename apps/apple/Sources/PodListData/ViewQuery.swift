@@ -198,6 +198,22 @@ public enum ViewQuery {
         return CompiledQuery(sql: conditions.isEmpty ? "1" : conditions.joined(separator: "\nAND "), params: params)
     }
 
+    /// Playlist entry search and Podcast page search historically match whole
+    /// Swift grapheme clusters in their folded fields.
+    static func destinationSearch(_ text: String, includePodcast: Bool) -> CompiledQuery {
+        let words = Mentions.words(text)
+        guard !words.isEmpty else { return .init(sql: "1", params: []) }
+        let fields = ["podlist_contains(COALESCE(e.title_folded, 'episode details pending sync'), terms.column1)",
+                      "EXISTS (SELECT 1 FROM episode_notes n WHERE n.episode_id = e.id AND podlist_contains((\(foldedNotes)), terms.column1))"]
+        let podcast = includePodcast ? ["podlist_contains(COALESCE(s.title_folded, 'podcast details pending sync'), terms.column1)"] : []
+        let bindings = words.map { _ in "(?)" }.joined(separator: ",")
+        return .init(sql: """
+            NOT EXISTS (
+                SELECT 1 FROM (VALUES \(bindings)) terms WHERE NOT (\((fields + podcast).joined(separator: " OR ")))
+            )
+            """, params: words.map(SQLValue.text))
+    }
+
     private static func searchWords(_ text: String) -> [String] {
         // SQLite compares bytes. Preserve distinctions Swift String equality may fold.
         var seen = Set<Data>()
@@ -254,13 +270,14 @@ public enum ViewQuery {
     }
 
     static func playlistIDs(_ id: String, search text: String?, useSearchIndex: Bool = true,
-                            includeEpisodeID: Bool = false) -> CompiledQuery {
+                            includeEpisodeID: Bool = false, graphemeMatch: Bool = false) -> CompiledQuery {
         let identity = includeEpisodeID ? ", x.episode_id" : ""
         guard let text, !Mentions.words(text).isEmpty else {
             return CompiledQuery(sql: "SELECT x.rowid AS row_id\(identity) FROM entry_index x WHERE x.playlist_id = ? ORDER BY x.ordinal",
                                  params: [.text(id)])
         }
-        let search = searchPredicate(text, useSearchIndex: useSearchIndex, placeholders: true)
+        let search = graphemeMatch ? destinationSearch(text, includePodcast: true)
+            : searchPredicate(text, useSearchIndex: useSearchIndex, placeholders: true)
         return CompiledQuery(sql: """
             SELECT x.rowid AS row_id\(identity) FROM entry_index x
             LEFT JOIN episode e ON e.id = x.episode_id LEFT JOIN subscription s ON s.id = e.subscription_id

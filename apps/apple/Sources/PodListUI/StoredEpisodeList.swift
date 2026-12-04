@@ -21,7 +21,7 @@ struct StoreEpisodeRequest: Equatable {
     }
 
     static func make(database: LocalDatabase, destination: Destination?, search: String, podcastPage: Bool,
-                     textScale: Double, library: LibraryModel, storeViews: Bool = true, playlistTab: PlaylistTab = .entries,
+                     library: LibraryModel, playlistTab: PlaylistTab = .entries,
                      isTrashed: Bool = false, podcastFeed: String? = nil) -> Self? {
         if podcastPage || Self.isSubscription(destination) {
             let subscription: Subscription?
@@ -36,10 +36,9 @@ struct StoreEpisodeRequest: Equatable {
         if case let .playlist(id) = destination, playlistTab == .history {
             return .init(database: database, view: nil, search: "", historyID: id, isTrashed: isTrashed)
         }
-        if case let .playlist(id) = destination, playlistTab == .entries, !isTrashed {
-            return .init(database: database, view: nil, search: search, playlistID: id)
+        if case let .playlist(id) = destination, playlistTab == .entries {
+            return .init(database: database, view: nil, search: search, playlistID: id, isTrashed: isTrashed)
         }
-        guard storeViews, !podcastPage else { return nil }
         switch destination {
         case let .view(id):
             return library.savedView(id).map { .init(database: database, view: $0, search: search) }
@@ -58,7 +57,9 @@ struct StoreEpisodeRequest: Equatable {
     func query(now: Int64) -> EpisodeListQuery {
         if let subscriptionID { return .podcast(subscriptionID, search: search) }
         if let historyID { return .history(historyID, trashed: isTrashed) }
-        if let playlistID { return .playlist(playlistID, search: search) }
+        if let playlistID {
+            return isTrashed ? .archivedPlaylist(playlistID, search: search) : .playlist(playlistID, search: search)
+        }
         if let view { return .view(view, now: now, search: search) }
         return .search(search)
     }

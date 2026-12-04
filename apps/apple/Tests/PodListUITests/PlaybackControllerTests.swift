@@ -123,9 +123,7 @@ func offscreenPositionReportKeepsLibraryWindowAndCaches(destination: Destination
         browse.navigate(to: .playlist(defaultPlaylistId))
         let list = browse.episodeList(in: before)
         let entries = before.playlistEntries(defaultPlaylistId)
-        let history = before.playlistHistory(defaultPlaylistId, isTrashed: false)
         let groupsCache = before.subscriptionList(search: "")
-        let otherTimeline = before.playlistTimeline("commute", isTrashed: false, at: at)
         bodies = 0
         listBodies.removeAll()
 
@@ -140,9 +138,7 @@ func offscreenPositionReportKeepsLibraryWindowAndCaches(destination: Destination
             snapshotCache != after.snapshotIdentity,
             list !== browse.episodeList(in: after),
             entries !== after.playlistEntries(defaultPlaylistId),
-            history !== after.playlistHistory(defaultPlaylistId, isTrashed: false),
             groupsCache !== after.subscriptionList(search: ""),
-            otherTimeline !== after.playlistTimeline("commute", isTrashed: false, at: at),
         ].filter { $0 }.count
         let counts = Counts(models: before === after ? 0 : 1, caches: rebuilt, windowBodies: bodies,
                             nowPlayingListBodies: listBodies.values.reduce(0, +))

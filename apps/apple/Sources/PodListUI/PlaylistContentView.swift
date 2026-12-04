@@ -7,9 +7,7 @@ import PodListData
 struct PlaylistContentView: SwiftUI.View {
     let playlist: Playlist
     let library: LibraryModel
-    let list: EpisodeListProjection
     let stored: StoreEpisodeRows?
-    private var rows: [EpisodeRow] { list.rows }
     let isTrashed: Bool
     @Bindable var window: WindowModel
     let app: ApplicationModel
@@ -17,9 +15,9 @@ struct PlaylistContentView: SwiftUI.View {
     @Bindable var presentation: PlaylistPresentation
     @Environment(\.libraryEditOrigin) private var origin
     @Environment(\.macTextScale) private var textScale
-    @State private var optionCopy = false
     @State private var rewindTarget: TimelineEvent?
     @State private var storedTimeline = StoredPlaylistTimeline()
+    @State private var entryLookup: PlaylistEntryLookup?
 
     var body: some SwiftUI.View {
         let timelineInput = window.playlistTab == .timeline ? app.database.map {
@@ -32,7 +30,7 @@ struct PlaylistContentView: SwiftUI.View {
                 Group {
                     switch window.playlistTab {
                     case .entries:
-                        if let stored { storedEntries(stored) } else { entries }
+                        if let stored { storedEntries(stored) }
                     case .history:
                         if let stored { storedHistory(stored) }
                     case .timeline:
@@ -46,8 +44,14 @@ struct PlaylistContentView: SwiftUI.View {
         .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)
         .disabled(isTrashed)
         .focusedSceneValue(\.podListPlaylist, isTrashed ? nil : PlaylistCommandContext(
-            playlist: playlist, entries: library.playlistEntries(playlist.id), presentation: presentation, window: window))
+            playlist: playlist, entries: entryLookup, presentation: presentation, window: window))
         .focusedSceneValue(\.podListRewind, rewindAction(activity))
+        .task(id: library.snapshotIdentity) {
+            if !isTrashed {
+                let lookup = await Self.prepareEntries(playlist.id, library: library)
+                if !Task.isCancelled { entryLookup = lookup }
+            }
+        }
         .task(id: timelineInput) { if let timelineInput { await storedTimeline.run(timelineInput) } }
         .onChange(of: activity?.ids, initial: true) { _, ids in
             if !isTrashed, library.snapshot.isReady, let ids { window.reconcileTimeline(ids: ids) }
@@ -61,8 +65,12 @@ struct PlaylistContentView: SwiftUI.View {
             }
         }
     }
+    @concurrent private static func prepareEntries(_ id: String, library: LibraryModel) async -> PlaylistEntryLookup? {
+        library.playlistEntries(id)
+    }
+
     private func storedEntries(_ rows: StoreEpisodeRows) -> some SwiftUI.View {
-        let dropSlots = displayedRows.rows.compactMap(\.placeholder)
+        let dropSlots = app.libraryEditing?.playlistDropSlots(playlist.id) ?? []
         return VStack(spacing: 0) {
             if !rows.matches(window) || !rows.loaded {
                 ProgressView("Loading Entries…").frame(maxWidth: .infinity, maxHeight: .infinity)
@@ -73,7 +81,7 @@ struct PlaylistContentView: SwiftUI.View {
                 }
             } else {
                 if rows.displayedCount > 0, textScale > 1 {
-                    StoredReadingList(rows: rows, window: window, activate: playFromHere,
+                    StoredReadingList(rows: rows, window: window, activate: activateEntries,
                         menu: { storedEntryMenu(rows.menuSelection($0)) },
                         rowAction: { id, action in
                             if action == .play { playFromHere([id]) }
@@ -86,7 +94,7 @@ struct PlaylistContentView: SwiftUI.View {
                     EpisodeTableViewport { layout in
                         NativeEpisodeTable(rows: rows, layout: layout, playlist: true,
                             selection: window.listBinding(\.selection), anchor: window.listBinding(\.scrollAnchor),
-                            activate: { playFromHere(rows.menuSelection($0).ids) },
+                            activate: { activateEntries(rows.menuSelection($0).ids) },
                             contextMenu: { storedEntryMenu(rows.menuSelection($0)) },
                             rowAction: { index, action in
                                 if action == .play, let id = rows.id(at: index) { playFromHere([id]) }
@@ -94,7 +102,7 @@ struct PlaylistContentView: SwiftUI.View {
                             },
                             copyStoredRows: { EpisodePasteboardProvider.copy(ids: $0, rows: rows, library: library) },
                             dragStoredRow: { EpisodePasteboardProvider.drag($0, library: library, playlistID: playlist.id) },
-                            activateStoredRows: playFromHere, removeStoredRows: removeEntries,
+                            activateStoredRows: activateEntries, removeStoredRows: removeEntries,
                             dropStoredRows: { values, index, copy in
                                 drop(values, before: rows.id(at: index), optionCopy: copy)
                             }, accessibilityLabel: "Playlist Entries in order; drag to reorder or use Move Up and Move Down in the Episode menu")
@@ -105,6 +113,11 @@ struct PlaylistContentView: SwiftUI.View {
         }
         .modifier(PlaylistEpisodeDropTarget(destination: .playlist(playlist.id), app: app, window: window, allowsReorder: true))
         .focusedSceneValue(\.podListRemovePlaylistSelection, rows.selection.ids.isEmpty ? nil : { removeEntries(rows.selection.ids) })
+    }
+
+    private func activateEntries(_ ids: [String]) {
+        guard !isTrashed, !editing.busy, let id = ids.first else { return }
+        EditOrigin.start(origin) { await editing.add([id], to: playlist.id, placement: .now) }
     }
 
     private func playFromHere(_ ids: [String]) {
@@ -121,7 +134,7 @@ struct PlaylistContentView: SwiftUI.View {
     private func storedEntryMenu(_ selection: StoreEpisodeRows.Selection) -> EpisodeTableContextMenu.Presentation? {
         guard !isTrashed, let first = selection.ids.first else { return nil }
         let ids = Set(selection.ids)
-        let entries = library.playlistEntries(playlist.id)
+        let entries = entryLookup
         let base = EpisodeMenuActions(ids: selection.ids, library: library, editing: editing,
             presentation: presentation, app: app, origin: origin, storedSelection: selection, lazyChapters: true)
         return .init(items: base.items + [
@@ -137,149 +150,6 @@ struct PlaylistContentView: SwiftUI.View {
         ], enabled: !editing.busy)
     }
 
-    private var displayedRows: PlaylistDropRows {
-        app.libraryEditing?.playlistDropRows(list, playlistID: playlist.id) ?? PlaylistDropRows(rows, batches: [], playlistID: playlist.id)
-    }
-    private var entrySelection: Binding<Set<String>> {
-        window.episodeSelection(allowed: list.idSet.union(failedDropIDs))
-    }
-    private var entries: some SwiftUI.View {
-        let displayed = displayedRows
-        return Group {
-            if displayed.rows.isEmpty {
-                // Removing the last Entry can also remove the player inset. Let the
-                // empty state own the viewport while the native outline is removed.
-                PodListEmptyState("No Entries", systemImage: "music.note.list",
-                                  description: "Add Episodes to build this Playlist.") {
-                    Button("Find Episodes") { window.navigate(to: .search) }
-                }
-                .frame(maxWidth: .infinity, maxHeight: .infinity)
-            } else {
-                entryTable(displayed)
-            }
-        }
-        .onChange(of: displayed.failedIDs) { previous, current in
-            window.selection.subtract(Set(previous).subtracting(current))
-        }
-        .modifier(PlaylistEpisodeDropTarget(destination: .playlist(playlist.id), app: app, window: window, allowsReorder: true))
-        .focusedSceneValue(\.podListRemovePlaylistSelection, removeSelection)
-    }
-
-    private func entryTable(_ projection: PlaylistDropRows) -> some SwiftUI.View {
-        let displayedRows = projection.rows
-        let selection = entrySelection
-        let activate: (Set<String>) -> Void = { selected in
-            EpisodeRowActivation(orderedIDs: list.ids, selection: selected, entriesPlaylistID: playlist.id)?.start(using: editing, origin: origin)
-        }
-        return VStack(spacing: 0) {
-            Group {
-                if textScale > 1 {
-                    List(selection: selection) {
-                        ForEach(displayedRows) { item in
-                            if let row = item.entry {
-                                MacReadingRow(isSelected: window.selection.contains(row.id)) { entryTitle(row) } metadata: {
-                                    "Position \(row.positionText) · Length \(row.durationText) · \(row.stateText)"
-                                }
-                                .episodeDragSource(row.id).tag(item.id)
-                            } else if let slot = item.placeholder {
-                                placeholder(slot).tag(item.id).selectionDisabled(slot.failure == nil)
-                            }
-                        }
-                        .dropDestination(for: EpisodeTransfer.self) { values, index in
-                            _ = drop(values, at: index)
-                        }
-                    }
-                    .playbackBarScrollClearance()
-                } else {
-                    EpisodeTableViewport { layout in
-                        Table(of: PlaylistDropRow.self, selection: selection) {
-                            TableColumn("Entry") { (item: PlaylistDropRow) in
-                                if let row = item.entry {
-                                    entryTitle(row, state: layout.playbackMark(for: row.playbackMark)).episodeDragSource(row.id)
-                                }
-                                else if let slot = item.placeholder { placeholder(slot) }
-                            }.width(layout.playlistTitle)
-                            if layout.showsDateOrPosition {
-                                TableColumn("Position") { item in
-                                    EntryPositionCell(row: item.entry).episodeDragSource(item.entry?.id)
-                                }.width(EpisodeTableLayout.position)
-                            }
-                            if layout.showsLength {
-                                TableColumn("Length") { item in
-                                    Text(item.entry?.durationText ?? "—").monospacedDigit().episodeDragSource(item.entry?.id)
-                                }.width(EpisodeTableLayout.length)
-                            }
-                            if layout.showsState {
-                                TableColumn("State") { item in
-                                    Text(item.entry?.stateText ?? "").fixedSize(horizontal: false, vertical: true).episodeDragSource(item.entry?.id)
-                                }.width(EpisodeTableLayout.state)
-                            }
-                        } rows: {
-                            ForEach(displayedRows) { TableRow($0) }
-                                .dropDestination(for: EpisodeTransfer.self) { index, values in
-                                    _ = drop(values, at: index)
-                                }
-                        }
-                        .tableStyle(.inset)
-                        .playbackBarScrollClearance()
-                    }
-                }
-            }
-            .dragContainer(for: EpisodeTransfer.self, itemID: \.dragID) { (ids: [String]) in
-                ordered(Set(ids)).map { EpisodeTransfer.local($0, sourcePlaylistID: playlist.id, library: library) }
-            }
-            .dragContainerSelection(ordered(selection.wrappedValue))
-            .typeSelectingRows(list.keyboardRows, physicalIDs: projection.physicalIDs,
-                selection: selection, anchor: window.listBinding(\.scrollAnchor),
-                reselect: { selection.wrappedValue = [$0] }, activate: activate)
-            .dragConfiguration(DragConfiguration(allowMove: true))
-            .onDragSessionUpdated { session in
-                switch session.phase {
-                case .initial, .active: PlaylistDragSession.sourceID = playlist.id
-                case .ended, .dataTransferCompleted: PlaylistDragSession.sourceID = nil
-                @unknown default: break
-                }
-            }
-            .onDropSessionUpdated { session in
-                // Keep the last drag modifier through asynchronous payload decoding.
-                if session.phase == .entering || session.phase == .active {
-                    optionCopy = NSEvent.modifierFlags.contains(.option)
-                }
-            }
-            .alternatingRowBackgrounds(.disabled)
-            .contextMenu(forSelectionType: String.self) { selection in
-                entryActions(ordered(selection))
-            } primaryAction: { activate($0) }
-            .onCopyCommand(perform: window.selection.isEmpty ? nil : {
-                SelectionCopyContent.episodeProviders(ids: ordered(window.selection), library: library)
-            })
-            .onDeleteCommand(perform: removeSelection)
-            .focusedValue(\.podListSelectedDropRetry, retrySelection)
-            .accessibilityLabel("Playlist Entries in order; drag to reorder or use Move Up and Move Down in the Episode menu")
-
-        }
-    }
-    private var failedDropIDs: [String] {
-        displayedRows.failedIDs
-    }
-    private var retrySelection: (() -> Void)? {
-        guard !isTrashed, let editor = app.libraryEditing,
-              let retry = EpisodeDrop.selectedRetry(selection: entrySelection.wrappedValue, playlistID: playlist.id, editor: editor) else { return nil }
-        return { EditOrigin.start(origin) { await retry() } }
-    }
-    private var removeSelection: (() -> Void)? {
-        let entries = ordered(window.selection)
-        let failures = failedDropIDs.filter { window.selection.contains($0) }
-        guard !isTrashed, !editing.busy, app.libraryEditing?.busy != true, app.libraryEditing?.episodeDrop == nil,
-              !entries.isEmpty || !failures.isEmpty else { return nil }
-        return {
-            if let editor = app.libraryEditing {
-                for id in failures { EpisodeDrop.remove(id, editor: editor) }
-            }
-            window.selection.subtract(failures)
-            if !entries.isEmpty { EditOrigin.start(origin) { await editing.remove(entries, playlistID: playlist.id) } }
-        }
-    }
     private func placeholder(_ slot: EpisodeDropSlot) -> some SwiftUI.View {
         HStack(spacing: 8) {
             if slot.failure == nil { ProgressView().controlSize(.small).accessibilityHidden(true) }
@@ -299,39 +169,6 @@ struct PlaylistContentView: SwiftUI.View {
         .disabled(app.libraryEditing?.episodeDrop != nil && slot.failure != nil)
         .accessibilityElement(children: .contain)
     }
-    private func entryTitle(_ row: EpisodeRow, state: EpisodePlaybackMark? = nil) -> some SwiftUI.View {
-        let selected = window.selection.contains(row.id)
-        return HStack(spacing: 8) {
-            if let ordinal = row.ordinal { Text(ordinal, format: .number).monospacedDigit().foregroundStyle(MacReadableSecondaryStyle(isSelected: selected)) }
-            MacEpisodeRowTitle(title: row.title, podcast: row.podcast, isSelected: selected, isCurrentEntry: row.isCursor)
-            Spacer(minLength: 4)
-            if let state { MacEpisodeStateMark(state: state, isSelected: selected) }
-            Button { EditOrigin.start(origin) { await editing.playFromHere(playlistID: playlist.id, episodeID: row.id) } } label: {
-                MacIconLabel(title: "Play from Here", systemImage: "play.fill")
-            }
-                .labelStyle(.iconOnly).buttonStyle(.borderless).foregroundStyle(MacRowActionStyle()).help("Play from here").accessibilityLabel("Play from Here: \(row.title)")
-        }.macRowActions(isSelected: selected).accessibilityElement(children: .contain)
-    }
-    @ViewBuilder private func entryActions(_ ids: [String]) -> some SwiftUI.View {
-        if !ids.isEmpty {
-            let selected = Set(ids)
-            let entries = library.playlistEntries(playlist.id)
-            EpisodeActionItems(ids: ids, library: library, editing: editing, presentation: presentation, app: app)
-            Divider()
-            Button("Play from Here") { EditOrigin.start(origin) { await editing.playFromHere(playlistID: playlist.id, episodeID: ids.first) } }
-            Button("Move Up") { EditOrigin.start(origin) { await editing.move(selected, playlistID: playlist.id, down: false) } }
-                .disabled(editing.busy || entries?.canMove(selected, down: false) != true)
-            Button("Move Down") { EditOrigin.start(origin) { await editing.move(selected, playlistID: playlist.id, down: true) } }
-                .disabled(editing.busy || entries?.canMove(selected, down: true) != true)
-            Button("Remove from Playlist") { EditOrigin.start(origin) { await editing.remove(ids, playlistID: playlist.id) } }
-        }
-    }
-    private func ordered(_ selection: Set<String>) -> [String] { list.selectedRows(selection).map(\.id) }
-    private func drop(_ values: [EpisodeTransfer], at index: Int) -> Bool {
-        let rows = displayedRows.rows
-        let boundary = rows.dropFirst(min(max(0, index), rows.count)).lazy.compactMap { $0.entry?.id }.first
-        return drop(values, before: boundary, optionCopy: optionCopy)
-    }
     private func drop(_ values: [EpisodeTransfer], before id: String?, optionCopy: Bool) -> Bool {
         guard !editing.busy, app.libraryEditing?.busy != true, app.libraryEditing?.episodeDrop == nil else { return false }
         guard let ids = EpisodeDrop.reorderIDs(values, in: playlist) else {
@@ -344,15 +181,13 @@ struct PlaylistContentView: SwiftUI.View {
             }
             return true
         }
-        let boundary = id.flatMap { id in playlist.entries.firstIndex { $0.episodeId == id } } ?? playlist.entries.count
+        let boundary = id.flatMap { entryLookup?.index(of: $0) } ?? playlist.entries.count
         // An Episode can occur only once in a Playlist. Option-copying its
         // existing Entry therefore keeps it in place and selects it.
         if optionCopy {
             window.selection = ids
             if let stored, let first = values.first?.episodes.first?.episodeID {
                 window.scrollAnchor = RowAnchor(id: first, index: stored.index(of: first) ?? 0)
-            } else if let first = rows.first(where: { ids.contains($0.id) }) {
-                window.scrollAnchor = RowAnchor(id: first.id, index: 0)
             }
         } else {
             EditOrigin.start(origin) { await editing.move(ids, playlistID: playlist.id, to: boundary) }
@@ -473,11 +308,6 @@ struct PlaylistContentView: SwiftUI.View {
         return { rewindTarget = row.event }
     }
 
-}
-
-private struct EntryPositionCell: SwiftUI.View {
-    let row: EpisodeRow?
-    var body: some SwiftUI.View { Text(row?.positionText ?? "—").monospacedDigit() }
 }
 
 /// One intrinsically sized control, independent of the current section.

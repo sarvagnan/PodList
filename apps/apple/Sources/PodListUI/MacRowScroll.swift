@@ -17,6 +17,7 @@ struct MacRowScroll: NSViewRepresentable {
     var indexOfRow: ((String) -> Int?)?
     var activateNative: (() -> Bool)?
     var type: ((String, TimeInterval) -> Void)?
+    var menuAtRow: ((Int, IndexSet) -> EpisodeTableContextMenu.Presentation?)?
 
     func makeNSView(context: Context) -> Probe { Probe() }
     func updateNSView(_ view: Probe, context: Context) {
@@ -26,6 +27,7 @@ struct MacRowScroll: NSViewRepresentable {
         view.reselect = reselect; view.activate = activate
         view.directCount = countRows; view.directID = idAtRow; view.directIndex = indexOfRow
         view.activateNativeSelection = activateNative; view.typeSelect = type
+        view.menuAtRow = menuAtRow
         view.changed = { anchor = $0 }
         view.scheduleUpdate()
     }
@@ -48,6 +50,7 @@ struct MacRowScroll: NSViewRepresentable {
         var directID: ((Int) -> String?)?
         var visibleRowsChanged: ((Range<Int>) -> Void)?
         var typeSelect: ((String, TimeInterval) -> Void)?
+        var menuAtRow: ((Int, IndexSet) -> EpisodeTableContextMenu.Presentation?)?
         var updatingRows = false
         private var inputMonitor: Any?
         private weak var table: NSTableView?
@@ -99,9 +102,12 @@ struct MacRowScroll: NSViewRepresentable {
             let clip = scrollView.contentView
             if table !== found {
                 stopObserving(); table = found; applied = nil
-                inputMonitor = NSEvent.addLocalMonitorForEvents(matching: [.keyDown, .leftMouseDown]) { [weak self] event in
+                inputMonitor = NSEvent.addLocalMonitorForEvents(matching: [.keyDown, .leftMouseDown, .rightMouseDown]) { [weak self] event in
                     guard let self else { return event }
                     if event.type == .keyDown { return self.handleKey(event) }
+                    if event.type == .rightMouseDown || event.modifierFlags.contains(.control) {
+                        return self.presentMenu(event) ? nil : event
+                    }
                     self.handleMouseDown(event)
                     return event
                 }
@@ -129,6 +135,22 @@ struct MacRowScroll: NSViewRepresentable {
             if visibleRowsChanged != nil { capture() }
         }
         func restoreAfterReload() { applied = nil; scheduleUpdate() }
+        private func presentMenu(_ event: NSEvent) -> Bool {
+            guard let menuAtRow, let table, let window = table.window,
+                  event.windowNumber == window.windowNumber, table.numberOfRows == rowCount,
+                  let content = window.contentView else { return false }
+            let point = table.convert(event.locationInWindow, from: nil)
+            let viewPoint = content.superview?.convert(event.locationInWindow, from: nil) ?? event.locationInWindow
+            guard table.visibleRect.contains(point), let hit = content.hitTest(viewPoint),
+                  hit === table || hit.isDescendant(of: table) else { return false }
+            let row = table.row(at: point)
+            guard row >= 0, let presentation = menuAtRow(row, table.selectedRowIndexes),
+                  let menu = presentation.nativeMenu(anchor: table.rowView(atRow: row, makeIfNecessary: false) ?? table)
+            else { return false }
+            menu.popUp(positioning: nil, at: point, in: table)
+            return true
+        }
+
         func handleMouseDown(_ event: NSEvent) {
             guard let reselect, let table, let window = table.window,
                   event.windowNumber == window.windowNumber, event.clickCount == 1 else { return }

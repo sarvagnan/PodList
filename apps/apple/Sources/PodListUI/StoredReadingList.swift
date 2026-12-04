@@ -135,11 +135,8 @@ struct StoredReadingList: SwiftUI.View {
             .dropDestination(for: EpisodeTransfer.self) { values, index in drop?(values, index) }
         }
         .playbackBarScrollClearance()
-        .contextMenu(forSelectionType: Int.self) { indexes in
-            if let clicked = indexes.first, let id = rows.readingID(at: clicked) ?? pages.page(clicked).values[clicked]?.id,
-               let content = menu(rows.menuIDs(clicked: id, row: clicked, selected: IndexSet(indexes))) {
-                EpisodeMenuItems(items: content.items).disabled(!content.enabled)
-            }
+        .contextMenu(forSelectionType: Int.self) { _ in
+            EmptyView()
         } primaryAction: { resolve($0, perform: activate) }
         .onDeleteCommand(perform: remove.map { remove in { resolve(pages.selection, perform: remove) } })
         .onCopyCommand {
@@ -159,7 +156,11 @@ struct StoredReadingList: SwiftUI.View {
             idAtRow: { index in rows.readingID(at: index) ?? pages.page(index).values[index]?.id },
             indexOfRow: { id in rows.index(of: id) ?? (anchor.wrappedValue?.id == id ? anchor.wrappedValue?.index : nil) },
             activateNative: { resolve(pages.selection, perform: activate); return !pages.selection.isEmpty },
-            type: { text, time in pages.type(text, at: time, rows: rows, anchor: anchor) }))
+            type: { text, time in pages.type(text, at: time, rows: rows, anchor: anchor) },
+            menuAtRow: { index, selected in
+                guard let id = rows.readingID(at: index) ?? pages.page(index).values[index]?.id else { return nil }
+                return menu(rows.menuIDs(clicked: id, row: index, selected: selected))
+            }))
         .onChange(of: window.selection, initial: true) { _, ids in rows.syncSelection(ids) }
         .task(id: rows.generation) {
             pages.apply(.order(nil), rows: rows)

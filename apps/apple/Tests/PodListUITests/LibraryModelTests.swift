@@ -69,27 +69,21 @@ func fixtureModel() async throws -> LibraryModel {
     #expect(progressList.ids == ["a"])
     let identity = library.snapshotIdentity
     let entries = library.playlistEntries(defaultPlaylistId)
-    let history = library.playlistHistory(defaultPlaylistId, isTrashed: false)
-    let timeline = library.playlistTimeline(defaultPlaylistId, isTrashed: false, at: 1_000)
     let statsRevision = library.listeningStatsRevision
     let groups = library.subscriptionList(search: "")
     let podcast = PodcastPageModel().page(library: library, feedURL: subscription().feedUrl, publisher: nil)
     let podcastRows = podcast.rows(search: "")
     let unchanged = try #require(list.rows.first { $0.id == "a" })
     let reported = try #require(list.rows.first { $0.id == "b" })
-    let quiet = Mutex(false), changed = Mutex(false), timelineChanged = Mutex(false), statsChanged = Mutex(false)
+    let quiet = Mutex(false), changed = Mutex(false), statsChanged = Mutex(false)
     withObservationTracking {
         _ = unchanged.position
         _ = unchanged.stateText
         _ = library.snapshotIdentity
-        _ = library.playlistHistory(defaultPlaylistId, isTrashed: false)
     } onChange: { quiet.withLock { $0 = true } }
     withObservationTracking {
         _ = reported.position
     } onChange: { changed.withLock { $0 = true } }
-    withObservationTracking {
-        _ = library.playlistTimeline(defaultPlaylistId, isTrashed: false, at: 1_000)
-    } onChange: { timelineChanged.withLock { $0 = true } }
     withObservationTracking {
         _ = library.listeningStatsRevision
     } onChange: { statsChanged.withLock { $0 = true } }
@@ -101,14 +95,12 @@ func fixtureModel() async throws -> LibraryModel {
     #expect(playlistWindow.episodeList(in: library) === list)
     #expect(progressWindow.episodeList(in: library).ids == ["b", "a"])
     #expect(library.playlistEntries(defaultPlaylistId) === entries)
-    #expect(library.playlistHistory(defaultPlaylistId, isTrashed: false) === history)
     #expect(library.subscriptionList(search: "") === groups)
     #expect(podcast.rows(search: "") === podcastRows)
     #expect(podcastRows.episodes.first { $0.id == "b" }?.playbackMark == .inProgress)
-    #expect(library.playlistTimeline(defaultPlaylistId, isTrashed: false, at: 16_000) !== timeline)
     #expect(library.listeningStatsRevision != statsRevision)
     #expect(!quiet.withLock { $0 })
-    #expect(changed.withLock { $0 } && timelineChanged.withLock { $0 } && statsChanged.withLock { $0 })
+    #expect(changed.withLock { $0 } && statsChanged.withLock { $0 })
     #expect(reported.position == 15 && reported.playbackMark == .inProgress)
     #expect(unchanged.position == 65 && library.memberships("b").first?.position == 15)
 }
@@ -262,38 +254,6 @@ func fixtureModel() async throws -> LibraryModel {
     #expect(model.rows(for: .playlist(playlist.id)).isEmpty)
     #expect(!model.sidebar.flatMap(\.items).contains { $0.destination == .playlist(playlist.id) })
     #expect(WindowContext(destination: .playlist(playlist.id)).reconciled(in: model).destination == .subscriptions)
-}
-
-@Test func playlistActivityReusesSnapshotRowsAndExpiresAtTheRetentionBoundary() throws {
-    var state = fixtureState()
-    let now = TimelineRules.retentionMillis + 100
-    let finish = HistoryItem(episodeId: "a", finishedAt: 101)
-    state.playlists[0].history = [finish, finish, HistoryItem(episodeId: "b", finishedAt: 103)]
-    state.playlists[0].timeline = [
-        TimelinePoint(at: 100, episodeId: "a", position: 10),
-        TimelinePoint(at: 102, episodeId: "b", position: 20)
-    ]
-    let library = LibraryModel(snapshot: .init(state: state, subscriptions: [subscription()],
-                                               episodes: [episode(), episode("b")]), deviceID: "this", now: now)
-    let history = library.playlistHistory("default", isTrashed: false)
-    #expect(history === library.playlistHistory("default", isTrashed: false))
-    #expect(history.rows.map(\.episode.id) == ["b", "a", "a"])
-    #expect(Set(history.rows.map(\.id)).count == 3)
-    #expect(history.episodes.selectedRows(["a", "b"]).map(\.id) == ["b", "a"])
-
-    let timeline = library.playlistTimeline("default", isTrashed: false, at: now)
-    #expect(timeline === library.playlistTimeline("default", isTrashed: false, at: now))
-    #expect(timeline.rows.map(\.event) == TimelinePresentation.events(state.playlists[0], now: now))
-    #expect(Set(timeline.rows.map(\.id)).count == timeline.rows.count)
-    #expect(timeline.rows.allSatisfy { $0.canRewind == (TimelineRules.pointAt(state.playlists[0], to: $0.event.moment) != nil) })
-    let next = library.playlistTimeline("default", isTrashed: false, at: now + 1)
-    #expect(next !== timeline)
-    #expect(next.rows.map(\.event) == TimelinePresentation.events(state.playlists[0], now: now + 1))
-    #expect(next.rows.first(where: { $0.tag == "finished/a/101" })?.id == timeline.byTag["finished/a/101"]?.id)
-    state.playlists[0].history = [HistoryItem(episodeId: "a", finishedAt: Int64.max)]
-    state.playlists[0].timeline = []
-    let future = LibraryModel(snapshot: .init(state: state, subscriptions: [], episodes: []), deviceID: "this")
-    #expect(future.playlistTimeline("default", isTrashed: false, at: now).rows.first?.event.at == Int64.max)
 }
 
 @Test func playlistEntryIndexRetainsOrderAndFollowsTheSnapshotCursor() throws {

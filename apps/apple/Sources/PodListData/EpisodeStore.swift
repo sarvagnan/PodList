@@ -7,11 +7,12 @@ package enum EpisodeListQuery: Equatable, Sendable {
     case search(String)
     case playlist(String, search: String? = nil)
     case history(String, trashed: Bool = false)
+    case archivedPlaylist(String, search: String?)
     case podcast(String, search: String = "")
 
     package var usesEntryIdentity: Bool {
         switch self {
-        case .playlist, .history: true
+        case .playlist, .archivedPlaylist, .history: true
         default: false
         }
     }
@@ -40,24 +41,25 @@ package enum EpisodeListQuery: Equatable, Sendable {
             return ViewQuery.compile(filter: .init(text: text), sort: .publishedDesc, limit: nil,
                                      now: 0, mode: .ids, edits: edits)
         case let .playlist(id, search):
-            return ViewQuery.playlistIDs(id, search: search, includeEpisodeID: includeEpisodeID)
+            return ViewQuery.playlistIDs(id, search: search, includeEpisodeID: includeEpisodeID, graphemeMatch: true)
         case .history:
             return .init(sql: "SELECT \(rowID) AS row_id\(identity) FROM \(playlistRecords) ORDER BY h.key DESC", params: sourceParams)
+        case let .archivedPlaylist(_, search):
+            let predicate = ViewQuery.destinationSearch(search ?? "", includePodcast: true)
+            return .init(sql: "SELECT h.key AS row_id\(identity) FROM \(source) WHERE (\(predicate.sql)) ORDER BY h.key",
+                         params: sourceParams + predicate.params)
         case let .podcast(id, search):
-            let words = Mentions.words(search)
-            let matches = words.map { _ in
-                "(instr(e.title_folded, ?) > 0 OR EXISTS (SELECT 1 FROM episode_notes n WHERE n.episode_id = e.id AND instr((\(ViewQuery.foldedNotes)), ?) > 0))"
-            }
-            let predicate = (["e.subscription_id = ?"] + matches).joined(separator: " AND ")
+            let predicate = ViewQuery.destinationSearch(search, includePodcast: false)
             return .init(sql: """
-                SELECT e.rowid AS row_id FROM episode e WHERE \(predicate) ORDER BY e.published DESC, e.id
-                """, params: [.text(id)] + words.flatMap { [.text($0), .text($0)] })
+                SELECT e.rowid AS row_id FROM episode e WHERE e.subscription_id = ? AND (\(predicate.sql))
+                ORDER BY e.published DESC, e.id
+                """, params: [.text(id)] + predicate.params)
         }
     }
 
     fileprivate var playlistDocument: String {
         switch self {
-        case .history(_, trashed: true):
+        case .archivedPlaylist, .history(_, trashed: true):
             "SELECT t.value -> '$.playlist' FROM setting, json_each(setting.value) t WHERE setting.key = 'trash' AND t.value ->> '$.playlist.id' = ?"
         default:
             "SELECT doc FROM playlist WHERE id = ?"
@@ -70,7 +72,7 @@ package enum EpisodeListQuery: Equatable, Sendable {
 
     fileprivate var sourceParams: [SQLValue] {
         switch self {
-        case let .history(id, _): [.text(id)]
+        case let .history(id, _), let .archivedPlaylist(id, _): [.text(id)]
         default: []
         }
     }
@@ -79,7 +81,7 @@ package enum EpisodeListQuery: Equatable, Sendable {
         switch self {
         case .view, .search, .podcast:
             "episode e JOIN subscription s ON s.id = e.subscription_id"
-        case .history:
+        case .history, .archivedPlaylist:
             "\(playlistRecords) LEFT JOIN episode e ON e.id = \(episodeID) LEFT JOIN subscription s ON s.id = e.subscription_id"
         case .playlist:
             """
@@ -90,11 +92,11 @@ package enum EpisodeListQuery: Equatable, Sendable {
     }
 
     var rowID: String {
-        switch self { case .view, .search, .podcast: "e.rowid"; case .playlist: "x.rowid"; case .history: "h.key" }
+        switch self { case .view, .search, .podcast: "e.rowid"; case .playlist: "x.rowid"; case .history, .archivedPlaylist: "h.key" }
     }
 
     var episodeID: String {
-        switch self { case .view, .search, .podcast: "e.id"; case .playlist: "x.episode_id"; case .history: "(h.value ->> '$.episodeId')" }
+        switch self { case .view, .search, .podcast: "e.id"; case .playlist: "x.episode_id"; case .history, .archivedPlaylist: "(h.value ->> '$.episodeId')" }
     }
 }
 
@@ -527,37 +529,43 @@ extension SQLite {
     }
 
     fileprivate func episodeSummaries(_ list: EpisodeListQuery, rowIDs: [Int64]) throws -> [EpisodeSummary] {
+        guard !rowIDs.isEmpty else { return [] }
+        let scope: String
+        let scopeParams: [SQLValue]
+        let columns: String
+        let columnParams: [SQLValue]
+        let entry: Bool
+        let history = list.isHistory
+        switch list {
+        case let .playlist(id, _):
+            scope = "x.playlist_id = ? AND "
+            scopeParams = [.text(id)]
+            let cursor = try read("SELECT doc ->> '$.cursor' FROM playlist WHERE id = ?", [.text(id)]) { $0.text(0) }.first ?? nil
+            columns = ", x.ordinal + 1, x.position, x.episode_id = ?"
+            columnParams = [.optional(cursor)]
+            entry = true
+        case .archivedPlaylist:
+            scope = ""
+            scopeParams = []
+            let cursor = try read("SELECT (\(list.playlistDocument)) ->> '$.cursor'", list.sourceParams) { $0.text(0) }.first ?? nil
+            columns = ", h.key + 1, h.value ->> '$.position', \(list.episodeID) = ?"
+            columnParams = [.optional(cursor)]
+            entry = true
+        default:
+            scope = ""
+            scopeParams = []
+            columns = history ? ", h.value ->> '$.finishedAt'" : ""
+            columnParams = []
+            entry = false
+        }
         var rows: [Int64: EpisodeSummary] = [:]
         for start in stride(from: 0, to: rowIDs.count, by: 200) {
             let batch = rowIDs[start..<min(start + 200, rowIDs.count)]
             let placeholders = batch.map { _ in "?" }.joined(separator: ",")
-            let scope: String
-            let params: [SQLValue]
-            if case let .playlist(id, _) = list {
-                scope = "x.playlist_id = ? AND "
-                params = [.text(id)] + batch.map(SQLValue.integer)
-            } else {
-                scope = ""
-                params = batch.map(SQLValue.integer)
-            }
-            let extra: String
-            let entry: Bool
-            let history: Bool
-            switch list {
-            case .playlist:
-                extra = ", x.ordinal + 1, x.position, x.episode_id = (SELECT json_extract(p.doc, '$.cursor') FROM playlist p WHERE p.id = x.playlist_id)"
-                entry = true; history = false
-            case .history:
-                extra = ", h.value ->> '$.finishedAt'"
-                entry = false; history = true
-            default:
-                extra = ""
-                entry = false; history = false
-            }
             let found = try read("""
-                SELECT \(list.rowID), \(list.episodeID), \(EpisodeSummary.columns(episodeID: list.episodeID))\(extra)
+                SELECT \(list.rowID), \(list.episodeID), \(EpisodeSummary.columns(episodeID: list.episodeID))\(columns)
                 FROM \(list.source) WHERE \(scope)\(list.rowID) IN (\(placeholders))
-                """, list.sourceParams + params,
+                """, columnParams + list.sourceParams + scopeParams + batch.map(SQLValue.integer),
                 map: { EpisodeSummary($0, entry: entry, history: history) })
             for summary in found { rows[summary.rowID] = summary }
         }

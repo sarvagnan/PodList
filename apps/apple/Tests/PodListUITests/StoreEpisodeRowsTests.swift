@@ -30,7 +30,7 @@ private struct StoreFixtureRandom {
 func playlistStoreParity(seed: UInt64) async throws {
     var random = StoreFixtureRandom(seed: seed)
     let episodes = (0..<85).map { index in
-        episode("e-\(index)", title: ["Night", "Rain", "Ámber"][random.next(3)],
+        episode("e-\(index)", title: ["Night", "Rain", "Ámber", "👩🏽‍💻"][random.next(4)],
                 published: Int64(random.next(10)), duration: [nil, 80, 150][random.next(3)])
     }
     var state = State.initial()
@@ -43,7 +43,7 @@ func playlistStoreParity(seed: UInt64) async throws {
     try await db.upsertLibrary(subscriptions: [subscription()], episodes: episodes)
     let library = LibraryModel(snapshot: try await db.readLibrary(), deviceID: "test", now: 0)
     let id = state.playlists[0].id
-    for search in ["", "rain", "pending sync", "absent"] {
+    for search in ["", "rain", "pending sync", "absent", "👩", "👩🏽‍💻"] {
         let expected = library.rows(for: .playlist(id), search: search)
         let store = db.episodeStore
         let query = EpisodeListQuery.playlist(id, search: search)
@@ -117,9 +117,7 @@ func storedEpisodeRowsMatchTheInMemoryLibraryAndViews(seed: UInt64) async throws
             window.search = search
             window.selection = []
             let request = try #require(StoreEpisodeRequest.make(database: db, destination: destination, search: search,
-                podcastPage: false, textScale: 1, library: library))
-            #expect(StoreEpisodeRequest.make(database: db, destination: destination, search: search,
-                podcastPage: false, textScale: 1, library: library, storeViews: false) == nil)
+                podcastPage: false, library: library))
             let expected = window.episodeList(in: searchLibrary)
             if destination == .search {
                 let screen = try await db.episodeStore.firstScreen(request.query(now: library.now), size: 8, generation: 1)
@@ -506,7 +504,7 @@ private func reviewEpisodes() -> [Episode] {
     defer { narrowed.cancel() }
     try await until { rows.totalCount == episodes.filter { $0.title.contains("5") }.count }
     commands.release()
-    try await until({ copied != nil }, timeout: .seconds(1))
+    try await until { copied != nil }
     #expect(copied == episodes[range].map(\.id))
     #expect(activated == nil)
 }

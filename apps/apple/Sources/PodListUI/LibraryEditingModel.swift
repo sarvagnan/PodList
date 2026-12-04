@@ -64,8 +64,19 @@ public final class LibraryEditingModel {
     var groupsDroppedImport = false
     #if os(macOS)
     var pendingEpisodeDrops: [PendingEpisodeDrop] = [] {
-        didSet { displayedDropRows = nil }
+        didSet { displayedDropRows = nil; dropSlots = Self.groupDropSlots(pendingEpisodeDrops) }
     }
+    private var dropSlots: [String: [EpisodeDropSlot]] = [:]
+    func playlistDropSlots(_ id: String) -> [EpisodeDropSlot] { dropSlots[id] ?? [] }
+
+    private static func groupDropSlots(_ drops: [PendingEpisodeDrop]) -> [String: [EpisodeDropSlot]] {
+        var groups: [String: [EpisodeDropSlot]] = [:]
+        for drop in drops {
+            groups[drop.playlistID, default: []].append(contentsOf: drop.slots.filter { !$0.committed })
+        }
+        return groups
+    }
+
     @ObservationIgnored private var displayedDropRows: (list: EpisodeListProjection, playlistID: String, projection: PlaylistDropRows)?
     func playlistDropRows(_ list: EpisodeListProjection, playlistID: String) -> PlaylistDropRows {
         // Keep the view's dependency on the source array even when the projection is already cached.

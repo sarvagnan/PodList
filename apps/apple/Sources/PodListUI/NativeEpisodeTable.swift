@@ -1,6 +1,7 @@
 #if os(macOS)
 import AppKit
 import PodListData
+import PodListDomain
 import SwiftUI
 import UniformTypeIdentifiers
 
@@ -171,6 +172,7 @@ struct NativeEpisodeTable: NSViewRepresentable {
         private var applyingColumns = false
         private var userWidths: [NativeEpisodeColumn: CGFloat] = [:]
         private let dates = NSCache<NSNumber, NSString>()
+        private let historyDates = NSCache<NSNumber, NSString>()
         private var dateStyle: Date.FormatStyle?
         private var storeObservation: UUID?
         private var typeQueue: Task<Void, Never>?
@@ -180,6 +182,7 @@ struct NativeEpisodeTable: NSViewRepresentable {
         private var typeGeneration: UInt64?
 
         func attach(to scroll: NativeEpisodeScrollView) {
+            historyDates.countLimit = 512
             let table = scroll.table
             table.coordinator = self
             table.dataSource = self
@@ -436,7 +439,10 @@ struct NativeEpisodeTable: NSViewRepresentable {
                 ?? (kind == .episode ? NativeEpisodeTitleCell()
                     : NativeEpisodeCell(column: kind, wraps: configuration.podcast && kind == .state))
             if let title = cell as? NativeEpisodeTitleCell {
-                title.present(episode, podcast: configuration.rows.podcastName(at: row),
+                let podcast = configuration.rows.podcastName(at: row)
+                let subtitle = configuration.history && !configuration.layout.showsDateOrPosition
+                    ? "\(podcast) · Finished \(finished(episode.tablePublished))" : podcast
+                title.present(episode, podcast: subtitle,
                               podcastPage: configuration.podcast, inPlaylist: configuration.playlist, showsPlaybackMark: !configuration.layout.showsState,
                               isDownloaded: configuration.isDownloaded)
                 title.rowSelected = tableView.selectedRowIndexes.contains(row)
@@ -452,7 +458,8 @@ struct NativeEpisodeTable: NSViewRepresentable {
                 switch kind {
                 case .published:
                     cell.present((episode as? TimelineEpisodeRow)?.event.dateText ??
-                                 (configuration.playlist ? episode.positionText : published(episode.tablePublished)))
+                                 (configuration.playlist ? episode.positionText
+                                     : configuration.history ? finished(episode.tablePublished) : published(episode.tablePublished)))
                 case .length: cell.present(episode.durationText)
                 case .state: cell.observeBadge(episode.badge)
                 case .episode: break
@@ -470,6 +477,15 @@ struct NativeEpisodeTable: NSViewRepresentable {
                             enabled: configuration.rows.id(at: row) != nil &&
                                 !configuration.disabledRowIDs.contains(configuration.rows.episode(at: row).actionID),
                             showBorders: configuration.showButtonShapes, inPlaylist: configuration.playlist || configuration.timeline)
+        }
+
+        private func finished(_ timestamp: Int64?) -> String {
+            guard let timestamp else { return "—" }
+            let key = NSNumber(value: timestamp)
+            if let value = historyDates.object(forKey: key) { return value as String }
+            let value = Presentation.timelineDate(timestamp)
+            historyDates.setObject(value as NSString, forKey: key)
+            return value
         }
 
         private func published(_ timestamp: Int64?) -> String {
