@@ -316,6 +316,9 @@ public enum SharedSchema {
             "INSERT INTO library_revision VALUES (1, 0, 0, 0, 0)",
             "CREATE INDEX episode_played ON episode_state (episode_id) WHERE played_at IS NOT NULL",
         ]),
+        Migration(id: 10, name: "fetched_episode_chapters", statements: [
+            "CREATE INDEX episode_chapters_fetched ON episode (id) WHERE chapters_fetched_at IS NOT NULL",
+        ]),
     ]
     public static let deviceMigrations: [Migration] = [
         Migration(id: 1, name: "device_feeds", statements: [

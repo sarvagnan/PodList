@@ -75,12 +75,18 @@ public struct RestoredEntries: Equatable, Sendable {
     public let playlistID: String
     public let episodeIDs: [String]
 
+    init(_ entries: RestoredPlaylistEntries) {
+        playlistID = entries.playlistID
+        episodeIDs = entries.episodeIDs
+    }
+
+    init(playlistID: String, episodeIDs: [String]) {
+        self.playlistID = playlistID
+        self.episodeIDs = episodeIDs
+    }
+
     static func between(_ before: State, and after: State) -> [Self] {
-        after.playlists.compactMap { playlist in
-            let previous = Set(before.playlists.first { $0.id == playlist.id }?.entries.map(\.episodeId) ?? [])
-            let ids = playlist.entries.map(\.episodeId).filter { !previous.contains($0) }
-            return ids.isEmpty ? nil : Self(playlistID: playlist.id, episodeIDs: ids)
-        }
+        RestoredPlaylistEntries.between(before, and: after).map(Self.init)
     }
 }
 
@@ -267,10 +273,9 @@ public final class PlaylistEditingModel {
                 #endif
                 // Compare the committed states, including external Undo steps and
                 // Clear on Played side effects. Failed reversals never reveal content.
-                let before = restored == nil ? nil : try? await self.database.loadState()
+                let before = restored == nil || step.action == nil ? nil : try? await self.database.loadState()
                 let feedback = "\(redo ? "Redone" : "Undone"): \(step.name)"
-                var alreadyRestoredIDs = Set<String>()
-                var committedRevision: Int64?
+                var restoredByUndo: [RestoredEntries]?
                 let action: @MainActor () async throws -> Void = {
                     if let external = step.action, let inverse = step.inverseAction {
                         try await external()
@@ -278,10 +283,9 @@ public final class PlaylistEditingModel {
                         self.status = feedback
                         return
                     }
-                    let result = try await self.database.reverseEdit(step.changes, at: Self.now)
+                    let result = try await self.database.reverseEdit(step.changes, at: Self.now, collectRestoredEntries: restored != nil)
                     self.history.completeReverse(with: NamedEdit(id: step.id, name: step.name, changes: result.inverse, reload: step.reload, origin: step.origin), redo: redo)
-                    committedRevision = result.revision
-                    alreadyRestoredIDs = Set(result.alreadyRestoredPlaylists.map(\.id))
+                    restoredByUndo = result.restoredEntries.map(RestoredEntries.init)
                     var messages = [feedback]
                     if !result.restoredPlaylistNames.isEmpty {
                         let names = result.restoredPlaylistNames.map { "“\($0)”" }.joined(separator: ", ")
@@ -293,18 +297,15 @@ public final class PlaylistEditingModel {
                 if step.action != nil { try await action() }
                 else if let player = player() { try await player.performUserEdit(reload: step.reload, action: action) }
                 else { try await action() }
-                let after: State?
-                if before == nil { after = nil }
-                else if let committedRevision {
-                    let snapshot = try? await self.database.episodeStore.state()
-                    after = snapshot.flatMap { $0.revision >= committedRevision ? $0.value : nil }
-                } else { after = try? await self.database.loadState() }
+                let externalRestoration: [RestoredEntries]?
+                if let before, let after = try? await self.database.loadState() {
+                    externalRestoration = RestoredEntries.between(before, and: after)
+                } else {
+                    externalRestoration = nil
+                }
                 await (step.changesCatalogue ? externalChanged : changed)()
                 if step.changesCatalogue { player()?.refresh() }
-                if !self.ended, let before, let after {
-                    // Sync may have restored the Playlist after the first snapshot.
-                    restored?(RestoredEntries.between(before, and: after).filter { !alreadyRestoredIDs.contains($0.playlistID) })
-                }
+                if !self.ended, let entries = restoredByUndo ?? externalRestoration { restored?(entries) }
                 #if PODLIST_UI_TOUR
                 TourEditHistoryTrace.record("\(trace) result=success changes=\(step.changes.count)")
                 #endif

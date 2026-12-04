@@ -125,18 +125,19 @@ private func normalize(_ sql: String) -> String {
 @Test func durableEditsAndIndependentCursors() async throws {
     let path = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString + ".sqlite")
     defer { try? FileManager.default.removeItem(at: path) }
-    let db = try LocalDatabase(path: path.path)
-    let initial = try await db.ensureState()
-    try await db.saveConfirmed(initial, cursor: 7)
-    try await db.upsertLibrary(subscriptions: [], episodes: [], cursor: 17)
-    let first = try await db.record(.addEntry(playlistId: defaultPlaylistId, episodeId: "a", placement: .last), at: 100, id: "stable-id")
+    var db: LocalDatabase? = try LocalDatabase(path: path.path)
+    let initial = try await db!.ensureState()
+    try await db!.saveConfirmed(initial, cursor: 7)
+    try await db!.upsertLibrary(subscriptions: [], episodes: [], cursor: 17)
+    let first = try await db!.record(.addEntry(playlistId: defaultPlaylistId, episodeId: "a", placement: .last), at: 100, id: "stable-id")
     #expect(first.sequence == 0)
-    #expect(try await db.outbox() == [first])
-    #expect(try await db.confirmedState() == initial)
-    let state = try await db.loadState()
-    await #expect(throws: DatabaseFailure.self) { try await db.record(.setStar(episodeId: "b", starred: true), at: 200, id: "stable-id") }
-    #expect(try await db.loadState() == state)
-    #expect(try await db.getMeta("sequence") == "1")
+    #expect(try await db!.outbox() == [first])
+    #expect(try await db!.confirmedState() == initial)
+    let state = try await db!.loadState()
+    await #expect(throws: DatabaseFailure.self) { try await db!.record(.setStar(episodeId: "b", starred: true), at: 200, id: "stable-id") }
+    #expect(try await db!.loadState() == state)
+    #expect(try await db!.getMeta("sequence") == "1")
+    db = nil
     let reopened = try LocalDatabase(path: path.path)
     #expect(try await reopened.installation().id == first.deviceId)
     #expect(try await reopened.outbox() == [first])
@@ -148,7 +149,7 @@ private func normalize(_ sql: String) -> String {
     #expect(try await reopened.outbox() == [first, second])
     #expect(try await reopened.loadState().episodeStates["a"]?.starred == true)
     #expect(try await reopened.confirmedState()?.episodeStates.isEmpty == true)
-    #expect(try await reopened.query("SELECT count(*) AS n FROM apple_migration").first?["n"] == .integer(16))
+    #expect(try await reopened.query("SELECT count(*) AS n FROM apple_migration").first?["n"] == .integer(17))
     let columns = try await reopened.query("PRAGMA table_info(episode)").compactMap { $0["name"]?.string }
     #expect(columns.contains("chapters_url"))
     #expect(columns.contains("chapters_fetched_at"))
@@ -338,16 +339,16 @@ private func searchView(_ text: String) -> View {
     try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: false)
     defer { try? FileManager.default.removeItem(at: directory) }
     let path = directory.appendingPathComponent("library.sqlite").path
-    let db = try LocalDatabase(path: path)
+    var db: LocalDatabase? = try LocalDatabase(path: path)
     var (sub, first) = searchFixture()
     sub.title = "Science club"
     first.title = "Acoustic recordings"
     first.description = "Une étude \u{0}suffix"
     var second = first
     second.id = "b"; second.guid = "b"; second.title = "Weather"; second.description = "faint thunders"
-    try await db.upsertLibrary(subscriptions: [sub], episodes: [first, second])
-    #expect(try await db.query("SELECT description_folded FROM episode_notes").allSatisfy { $0["description_folded"] == .text("") })
-    #expect(try await db.query("SELECT rowid FROM episode_search WHERE episode_search MATCH 'etu'").isEmpty)
+    try await db!.upsertLibrary(subscriptions: [sub], episodes: [first, second])
+    #expect(try await db!.query("SELECT description_folded FROM episode_notes").allSatisfy { $0["description_folded"] == .text("") })
+    #expect(try await db!.query("SELECT rowid FROM episode_search WHERE episode_search MATCH 'etu'").isEmpty)
 
     func check(_ db: LocalDatabase, _ text: String, _ ids: [String]) async throws {
         let view = searchView(text)
@@ -355,15 +356,16 @@ private func searchView(_ text: String) -> View {
         #expect(try await db.query(exact.sql, exact.params).compactMap { $0["id"]?.string } == ids)
         #expect(try await db.evaluate(view, now: 0).compactMap { $0["id"]?.string } == ids)
     }
-    try await check(db, "ÉTUDE suffix Acoust Science", ["a"])
-    #expect(try await db.indexPendingEpisodes(limit: 1) == 1)
-    try await check(db, "ÉTUDE suffix Acoust Science", ["a"])
-    try await check(db, "thunders", ["b"])
-    #expect(try await db.query("SELECT rowid FROM episode_search WHERE episode_search MATCH 'etu'").count == 1)
+    try await check(db!, "ÉTUDE suffix Acoust Science", ["a"])
+    #expect(try await db!.indexPendingEpisodes(limit: 1) == 1)
+    try await check(db!, "ÉTUDE suffix Acoust Science", ["a"])
+    try await check(db!, "thunders", ["b"])
+    #expect(try await db!.query("SELECT rowid FROM episode_search WHERE episode_search MATCH 'etu'").count == 1)
 
     first.title = "Broadcast record"
     first.description = "A completely different sound"
-    try await db.upsertLibrary(subscriptions: [], episodes: [first])
+    try await db!.upsertLibrary(subscriptions: [], episodes: [first])
+    db = nil
     let reopened = try LocalDatabase(path: path)
     try await check(reopened, "étude", [])
     try await check(reopened, "broadcast different", ["a"])
@@ -418,13 +420,14 @@ private func searchView(_ text: String) -> View {
     try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: false)
     defer { try? FileManager.default.removeItem(at: directory) }
     let file = directory.appendingPathComponent("library.sqlite")
-    let db = try LocalDatabase(path: file.path)
-    try await db.execute("CREATE TABLE checkpoint_probe (bytes BLOB)")
-    try await db.execute("INSERT INTO checkpoint_probe VALUES (zeroblob(5242880))")
-    await db.waitForPassiveCheckpoints()
+    var db: LocalDatabase? = try LocalDatabase(path: file.path)
+    try await db!.execute("CREATE TABLE checkpoint_probe (bytes BLOB)")
+    try await db!.execute("INSERT INTO checkpoint_probe VALUES (zeroblob(5242880))")
+    await db!.waitForPassiveCheckpoints()
 
     let mainFile = try FileManager.default.attributesOfItem(atPath: file.path)
     #expect(((mainFile[.size] as? NSNumber)?.intValue ?? 0) >= 5_242_880)
+    db = nil
     let reopened = try LocalDatabase(path: file.path)
     #expect(try await reopened.query("SELECT length(bytes) AS n FROM checkpoint_probe").first?["n"] == .integer(5_242_880))
 }

@@ -1,5 +1,6 @@
 #if os(macOS)
 import AppKit
+import SQLite3
 import SwiftUI
 import Testing
 import PodListData
@@ -181,7 +182,9 @@ func nativeEpisodeTableUsesTheResponsiveColumnThresholds(width: Double, expected
     defer { try? FileManager.default.removeItem(at: directory) }
     let path = directory.appendingPathComponent("library.sqlite").path
     let db = try LocalDatabase(path: path, standalone: true)
-    let competingWriter = try LocalDatabase(path: path, standalone: true)
+    var rawWriter: OpaquePointer?
+    try #require(sqlite3_open_v2(path, &rawWriter, SQLITE_OPEN_READWRITE, nil) == SQLITE_OK)
+    defer { sqlite3_close(rawWriter) }
     try await db.saveState(fixtureState())
     try await db.upsertLibrary(subscriptions: [subscription()], episodes: [episode(), episode("b")])
     let app = ApplicationModel(store: MemoryConnectionStore(), automaticSync: false, databaseFactory: { _ in db })
@@ -217,7 +220,7 @@ func nativeEpisodeTableUsesTheResponsiveColumnThresholds(width: Double, expected
         return (hit, event)
     }
 
-    try await competingWriter.execute("BEGIN IMMEDIATE")
+    try #require(sqlite3_exec(rawWriter, "BEGIN IMMEDIATE", nil, nil, nil) == SQLITE_OK)
     let (started, signal) = AsyncStream<Void>.makeStream()
     let maintenance = Task.detached(priority: .utility) {
         signal.yield(())
@@ -242,7 +245,7 @@ func nativeEpisodeTableUsesTheResponsiveColumnThresholds(width: Double, expected
         longestMenu = max(longestMenu, menuStart.duration(to: .now))
         #expect(menu?.item(withTitle: "Share Episode…")?.isEnabled == true)
     }
-    try await competingWriter.execute("ROLLBACK")
+    try #require(sqlite3_exec(rawWriter, "ROLLBACK", nil, nil, nil) == SQLITE_OK)
     #expect(try await maintenance.value == 2)
     await app.shutdownPlayback()
     print("Contended writer selection max: \(longestSelection), Episode menu max: \(longestMenu)")

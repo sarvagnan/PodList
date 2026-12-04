@@ -10,6 +10,11 @@ package struct LibraryChanges: Sendable, Equatable {
     package var catalogueComplete = false
     package var cataloguePage = false
     package var spotlightChanged = false
+    var downloadEpisodeIDs: Set<String> = []
+    var downloadSubscriptionIDs: Set<String> = []
+    var downloadStateResolved = false
+    var downloadScopeReset = false
+    var catalogueNeedsReload = false
 }
 
 package enum LibraryChangeBatch: Sendable {
@@ -30,6 +35,8 @@ final class LibraryChangeJournal {
     private var history: [LibraryChanges] = []
     private var listeners: [UUID: AsyncStream<Void>.Continuation] = [:]
     private var syncWakeupPending = false
+    private(set) var wakeups = 0
+    var hasListeners: Bool { !listeners.isEmpty }
 
     init(revision: Int64) { self.revision = revision }
 
@@ -45,22 +52,30 @@ final class LibraryChangeJournal {
 
     func flush() {
         syncWakeupPending = false
+        if !listeners.isEmpty { wakeups += 1 }
         for listener in listeners.values { listener.yield(()) }
     }
 
-    /// Return true when the writer should schedule a deferred sync wake-up.
-    func publish(_ changes: LibraryChanges) -> Bool {
+    func reset(to revision: Int64) {
+        self.revision = revision
+        history.removeAll(keepingCapacity: true)
+        flush()
+    }
+
+    func publish(_ changes: LibraryChanges) {
         if changes.revision != revision + 1 { history.removeAll(keepingCapacity: true) }
         revision = changes.revision
         history.append(changes)
         if history.count > capacity { history.removeFirst() }
-        if !changes.cataloguePage || changes.catalogueComplete {
+        if changes.cataloguePage && !changes.catalogueComplete {
+            syncWakeupPending = true
+        } else {
             flush()
-            return false
         }
-        guard !syncWakeupPending, !listeners.isEmpty else { return false }
-        syncWakeupPending = true
-        return true
+    }
+
+    func finishCatalogue() {
+        if syncWakeupPending { flush() }
     }
 
     func changes(since previous: Int64) -> LibraryChangeBatch {
@@ -78,27 +93,27 @@ extension LocalDatabase {
         continuation.onTermination = { [weak self] _ in
             Task { await self?.removeLibrarySubscriber(id) }
         }
+        refreshExternalLibraryChanges()
         let journal = storage.libraryJournal!
         journal.subscribe(id: id, continuation: continuation)
+        watchExternalLibraryChanges()
         return LibraryChangeSubscription(revision: journal.revision, updates: updates)
     }
 
     package func libraryChanges(since revision: Int64) -> LibraryChangeBatch {
-        storage.libraryJournal!.changes(since: revision)
+        refreshExternalLibraryChanges()
+        return storage.libraryJournal!.changes(since: revision)
     }
 
     package func libraryRevision() -> Int64 { storage.libraryJournal!.revision }
 
-    private func removeLibrarySubscriber(_ id: UUID) { storage.libraryJournal?.remove(id) }
-
-    func scheduleLibraryWakeup() {
-        guard storage.needsLibraryWakeup else { return }
-        storage.needsLibraryWakeup = false
-        Task { [weak self] in
-            try? await Task.sleep(for: .milliseconds(50))
-            await self?.flushLibraryWakeup()
-        }
+    private func removeLibrarySubscriber(_ id: UUID) {
+        guard let journal = storage.libraryJournal else { return }
+        journal.remove(id)
+        if !journal.hasListeners { stopWatchingExternalLibraryChanges() }
     }
 
-    private func flushLibraryWakeup() { storage.libraryJournal?.flush() }
+    func changeWakeupCount() -> Int { storage.libraryJournal?.wakeups ?? 0 }
+
+    func finishCatalogueChanges() { storage.libraryJournal?.finishCatalogue() }
 }

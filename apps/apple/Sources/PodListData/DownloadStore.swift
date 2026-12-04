@@ -24,7 +24,7 @@ public actor DownloadStore {
     private let manifestURL: URL
     private var manifest: DownloadManifest
     private var running: [String: (UUID, Task<Void, Never>)] = [:]
-    private var planGeneration = 0
+    private var planTask: Task<Void, any Error>?
     private var started = false
     private var suspended = false
     private let changed: @Sendable ([String: DownloadStatus]) -> Void
@@ -101,15 +101,28 @@ public actor DownloadStore {
     }
     package func apply(store: EpisodeStore, subscriptions: Set<String>? = nil, deviceID: String,
                        origin: URL?, now: Int64) async throws {
+        let previous = planTask
+        let task = Task {
+            _ = await previous?.result
+            try Task.checkCancellation()
+            try await applyPlan(store: store, subscriptions: subscriptions, deviceID: deviceID, origin: origin, now: now)
+        }
+        // Serialize both planning and application. A partial plan cannot cancel a
+        // full reconciliation, and disjoint scopes each get applied.
+        planTask = task
+        try await withTaskCancellationHandler { try await task.value } onCancel: { task.cancel() }
+    }
+
+    private func applyPlan(store: EpisodeStore, subscriptions: Set<String>?, deviceID: String,
+                           origin: URL?, now: Int64) async throws {
+        guard !suspended else { return }
         let interval = PerformanceSignposts.begin("DownloadApply")
         defer { PerformanceSignposts.end("DownloadApply", interval) }
-        planGeneration += 1
-        let generation = planGeneration
         let storedIDs = manifest.statuses.compactMap { $0.value.phase == .stored ? $0.key : nil }
-        let batches = try await store.downloadRows(deviceID: deviceID, storedIDs: storedIDs,
-                                                   subscriptions: subscriptions, legacySince: manifest.legacySince, now: now)
+        let (batches, orphans) = try await store.downloadRows(deviceID: deviceID, storedIDs: storedIDs,
+            subscriptions: subscriptions, legacySince: manifest.legacySince, now: now)
         try Task.checkCancellation()
-        guard generation == planGeneration, !suspended else { return }
+        guard !suspended else { return }
         let oldLegacy = manifest.legacySince
         var legacy = subscriptions == nil ? [:] : oldLegacy
         let plans = batches.map { batch in
@@ -126,6 +139,9 @@ public actor DownloadStore {
             manifest.legacySince = legacy
             do { try publish() }
             catch { manifest.legacySince = oldLegacy; throw error }
+        }
+        for id in orphans where manifest.statuses[id]?.phase == .stored && manifest.statuses[id]?.manual == false {
+            try remove(id)
         }
         for (plan, audioURLs) in plans {
             for id in plan.discard { try remove(id) }

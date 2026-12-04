@@ -133,6 +133,7 @@ public final class ApplicationModel {
     }
     @ObservationIgnored private var downloads: DownloadStore?
     @ObservationIgnored private var cleanupTask: Task<Void, Never>?
+    @ObservationIgnored private var lastDownloadPlan: (session: UUID, revision: Int64)?
     @ObservationIgnored private var ruleTask: Task<Void, Never>?
     @ObservationIgnored private var episodeSearchTask: Task<Void, Never>?
 
@@ -162,7 +163,7 @@ public final class ApplicationModel {
     nonisolated public static func openDatabase(_ id: String) throws -> LocalDatabase {
         let directory = try ApplicationStorage.directory()
         try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
-        return try LocalDatabase(path: directory.appendingPathComponent(id + ".sqlite").path, standalone: id == "standalone")
+        return try LocalDatabase.open(path: directory.appendingPathComponent(id + ".sqlite").path, standalone: id == "standalone")
     }
 
     private func loadDatabase(_ id: String) async throws -> LocalDatabase {
@@ -703,7 +704,7 @@ public final class ApplicationModel {
         do {
             let interval = PerformanceSignposts.begin("UpdateLibraryRead")
             defer { PerformanceSignposts.end("UpdateLibraryRead", interval) }
-            snapshot = try await database.readLibrary()
+            snapshot = try await database.readLibrary(reusing: library?.snapshot)
         }
         if let reused = PerformanceSignposts.measure("UpdateLibraryCompare", { library?.reusingCatalogue(for: snapshot) }) {
             return .state(reused)
@@ -817,13 +818,28 @@ public final class ApplicationModel {
         let store = database.episodeStore
         let deviceID = library.deviceID
         let origin = origin.flatMap(URL.init(string:))
+        let token = generation
         ruleTask?.cancel()
         ruleTask = Task { [weak self] in
             do {
                 try await Task.sleep(for: .seconds(1))
-                try await downloads.apply(store: store, deviceID: deviceID, origin: origin, now: Int64(Date().timeIntervalSince1970 * 1000))
-                if case .rules? = self?.downloadRetry { self?.downloadError = nil; self?.downloadRetry = nil }
+                guard let self, self.generation == token else { return }
+                // A refresh can cancel the debounce. Once applying a plan, keep it
+                // queued and advance its revision only after the files are reconciled.
+                self.ruleTask = nil
+                let previous = self.lastDownloadPlan.flatMap { $0.session == token ? $0.revision : nil }
+                let scope = try await database.downloadScope(since: previous)
+                if scope.subscriptions?.isEmpty != true {
+                    try await downloads.apply(store: store, subscriptions: scope.subscriptions, deviceID: deviceID,
+                                              origin: origin, now: Int64(Date().timeIntervalSince1970 * 1000))
+                }
+                guard self.generation == token else { return }
+                self.lastDownloadPlan = (token, max(scope.revision, self.lastDownloadPlan.flatMap {
+                    $0.session == token ? $0.revision : nil
+                } ?? 0))
+                if case .rules? = self.downloadRetry { self.downloadError = nil; self.downloadRetry = nil }
             } catch is CancellationError {} catch {
+                guard self?.generation == token else { return }
                 self?.downloadRetry = .rules
                 self?.downloadError = LibraryMessages.failure(error, operation: .downloadRules)
             }

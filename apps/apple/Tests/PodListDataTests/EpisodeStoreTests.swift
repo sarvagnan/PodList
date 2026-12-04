@@ -206,3 +206,183 @@ func randomizedStoreMatchesViewRulesAndPlaylistSearch(seed: UInt64) async throws
     #expect(overlay.state.episodeStates[e.id]?.played == nil)
     #expect(try await store.count(unplayed, generation: 1).value == 1)
 }
+
+@Test func replacingStateReportsTablesThatBecomeEmpty() async throws {
+    let db = try LocalDatabase(path: ":memory:", standalone: true)
+    var state = State.initial()
+    state.views = [.init(id: "view", name: "Saved", filter: .init(), sort: .publishedDesc, limit: nil)]
+    state.downloadRules = [.init(subscriptionId: "s0", deviceId: "d", mode: .onEntry, keepAtMost: nil, since: nil)]
+    try await db.saveState(state)
+    let before = await db.libraryRevision()
+    try await db.saveState(.initial())
+    guard case let .changes(_, changes) = await db.libraryChanges(since: before) else {
+        Issue.record("Expected an incremental change batch"); return
+    }
+    #expect(changes.count == 1)
+    #expect(changes.first?.stateParts.isSuperset(of: ["view", "download_rule"]) == true)
+}
+
+@Test func rawSQLWithCommentsAndCTEsJoinsTheJournal() async throws {
+    let db = try LocalDatabase(path: ":memory:")
+    try await db.upsertLibrary(subscriptions: [subscription(0)], episodes: [episode(1)])
+    let before = await db.libraryRevision()
+    try await db.execute("-- from the publisher\nWITH label(value) AS (VALUES ('New')) UPDATE episode SET title = (SELECT value FROM label)")
+    let rows = try await db.query("/* another write */ UPDATE episode SET title = 'Returned' RETURNING title")
+    #expect(rows.first?["title"] == .text("Returned"))
+    guard case let .changes(_, changes) = await db.libraryChanges(since: before) else {
+        Issue.record("Expected a change batch"); return
+    }
+    #expect(changes.count == 2 && changes.allSatisfy { $0.updatedEpisodes.count == 1 })
+}
+
+@Test func earlyCommittedSnapshotDoesNotDoubleListening() async throws {
+    let db = try LocalDatabase(path: ":memory:", standalone: true)
+    try await db.ensureState()
+    let store = db.episodeStore
+    let initial = try await store.state()
+    var overlay = OptimisticLibraryState(snapshot: initial)
+    let changes: [Change] = [
+        .addEntry(playlistId: defaultPlaylistId, episodeId: "e", placement: .last),
+        .reportPosition(playlistId: defaultPlaylistId, episodeId: "e", position: 5, listenedAt: 5,
+                        listening: [.init(day: "2026-01-01", subscriptionId: "s0", seconds: 5)])
+    ]
+    let id = overlay.apply(changes, at: 5)
+    let optimistic = overlay.state
+    let revision = try await store.commit(changes, at: 5)
+    let committed = try await store.state()
+    #expect(committed.value.listeningLog?["2026-01-01"]?["s0"] == 5)
+    overlay.reconcile(committed)
+    #expect(overlay.state == optimistic)
+    overlay.committed(id, revision: revision)
+    #expect(overlay.state == committed.value)
+}
+
+@Test func summaryInvalidationTracksEachIDAndShareURLFallsBackToAudio() async throws {
+    let db = try LocalDatabase(path: ":memory:")
+    var a = episode(1)
+    a.websiteUrl = "file:///private/example"
+    let b = episode(2)
+    try await db.upsertLibrary(subscriptions: [subscription(0)], episodes: [a, b])
+    let store = db.episodeStore
+    let first = try await store.summaries(ids: [a.id, b.id], generation: 1)
+    #expect(first.value.first(where: { $0.id == a.id })?.shareURL == a.audioUrl)
+    var cache = EpisodeSummaryCache()
+    cache.pin([a.id, b.id], for: .visible)
+    cache.fill(first, generation: 1)
+    a.title = "Changed"
+    try await db.upsertLibrary(subscriptions: [], episodes: [a])
+    let invalidate = await db.libraryRevision()
+    var nextB = b
+    nextB.title = "New B"
+    try await db.upsertLibrary(subscriptions: [], episodes: [nextB])
+    cache.fill(try await store.summaries(ids: [b.id], generation: 1), generation: 1)
+    cache.invalidate(ids: [a.id], through: invalidate)
+    cache.fill(first, generation: 1)
+    #expect(cache[a.id] == nil)
+    #expect(cache[b.id]?.title == "New B")
+}
+
+@Test(.timeLimit(.minutes(1)))
+func singleWriterAndExternalCommitWakeAndResetSubscriber() async throws {
+    let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+    try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: false)
+    defer { try? FileManager.default.removeItem(at: directory) }
+    let path = directory.appendingPathComponent("library.sqlite").path
+    let db = try LocalDatabase.open(path: path)
+    let alias = directory.appendingPathComponent("alias.sqlite")
+    try FileManager.default.createSymbolicLink(at: alias, withDestinationURL: URL(fileURLWithPath: path))
+    #expect(try LocalDatabase.open(path: alias.path) === db)
+    #expect(throws: DatabaseFailure.self) { try LocalDatabase(path: path) }
+    try await db.upsertLibrary(subscriptions: [subscription(0)], episodes: [episode(1)])
+    let subscription = await db.subscribeToLibraryChanges()
+    let external = try SQLite(path: path)
+    try external.execute("UPDATE episode SET title = 'External' WHERE id = 'e1'")
+    var updates = subscription.updates.makeAsyncIterator()
+    let start = ContinuousClock.now
+    #expect(await updates.next() != nil)
+    #expect(start.duration(to: .now) < .seconds(10))
+    guard case let .reset(to: revision) = await db.libraryChanges(since: subscription.revision) else {
+        Issue.record("Expected a reset after another SQLite connection committed"); return
+    }
+    #expect(revision > subscription.revision)
+    #expect(try await db.episodeStore.detail("e1").value?.episode.title == "External")
+}
+
+@Test func legacyCatalogueBatchesWakeOnceAndIncrementalSnapshotMatchesFullRead() async throws {
+    let db = try LocalDatabase(path: ":memory:")
+    try await db.ensureState()
+    let subscriptionHandle = await db.subscribeToLibraryChanges()
+    let baseline = try await db.readLibrary()
+    try await db.commitCataloguePage(subscriptions: [subscription(0)], episodes: [episode(1, published: 3)],
+                                     cursor: nil, complete: false, reset: nil)
+    try await db.commitCataloguePage(subscriptions: [], episodes: [episode(2, published: 1)],
+                                     cursor: 2, complete: false, reset: nil)
+    #expect(await db.changeWakeupCount() == 0)
+    var changed = episode(1, notes: "new notes", published: 0)
+    changed.websiteUrl = "https://example.test/page"
+    try await db.commitCataloguePage(subscriptions: [], episodes: [changed, episode(3, published: 2)],
+                                     cursor: 3, complete: true, reset: nil)
+    #expect(await db.changeWakeupCount() == 1)
+    guard case let .changes(_, changes) = await db.libraryChanges(since: subscriptionHandle.revision) else {
+        Issue.record("Expected legacy and final pages in the change batch"); return
+    }
+    #expect(changes.count == 3 && changes.allSatisfy(\.cataloguePage))
+    let incremental = try await db.readLibrary(reusing: baseline)
+    #expect(incremental == (try await db.readLibrary()))
+    #expect(incremental.episodes.map(\.id) == ["e3", "e2", "e1"])
+    try await db.execute("DELETE FROM episode WHERE id = 'e2'")
+    let afterDelete = try await db.readLibrary(reusing: incremental)
+    #expect(afterDelete == (try await db.readLibrary()))
+}
+
+@Test func undoReceiptCapturesOnlyEntriesRestoredInItsTransaction() async throws {
+    let db = try LocalDatabase(path: ":memory:", standalone: true)
+    try await db.ensureState()
+    let undo = try await db.reverseEdit([.addEntry(playlistId: defaultPlaylistId, episodeId: "restored", placement: .last)], at: 1)
+    try await db.record(.addEntry(playlistId: defaultPlaylistId, episodeId: "from-sync", placement: .last), at: 2)
+    #expect(undo.restoredEntries.flatMap(\.episodeIDs) == ["restored"])
+    #expect(await db.libraryRevision() > undo.revision)
+}
+
+
+@Test func podcastRefreshSkipsUnchangedChapterURLStatements() async throws {
+    let db = try LocalDatabase(path: ":memory:", standalone: true)
+    let item = ParsedEpisode(guid: "item", title: "Episode", description: "", published: 0, duration: nil,
+        audioUrl: "https://example.test/audio", artworkUrl: nil, chaptersUrl: "https://example.test/chapters", link: nil)
+    let feed = ParsedFeed(title: "Podcast", author: nil, description: nil, artworkUrl: nil, episodes: [item], link: nil)
+    let address = "https://example.test/feed"
+    _ = try await db.storePodcast(address, parsed: feed, subscribe: true, guid: nil)
+    await db.startStatementTiming()
+    _ = try await db.storePodcast(address, parsed: feed, subscribe: true, guid: nil)
+    let timings = await db.finishStatementTiming()
+    #expect(!timings.keys.contains { $0.hasPrefix("UPDATE episode SET chapters_url") })
+}
+
+@Test func downloadScopeUsesMembershipChangesAndDeduplicatesEntriesAcrossPlaylists() async throws {
+    let db = try LocalDatabase(path: ":memory:", standalone: true)
+    var state = State.initial()
+    var other = state.playlists[0]
+    other.id = "other"
+    other.isDefault = false
+    other.name = "Other"
+    state.playlists.append(other)
+    try await db.saveState(state)
+    try await db.upsertLibrary(subscriptions: [subscription(0), subscription(1)], episodes: [episode(1), episode(2, subscription: 1)])
+    try await db.recordAll([
+        .setDownloadRule(rule: .init(subscriptionId: "s0", deviceId: "device", mode: .onEntry, keepAtMost: nil, since: nil)),
+        .setDownloadRule(rule: .init(subscriptionId: "s1", deviceId: "device", mode: .onEntry, keepAtMost: nil, since: nil))
+    ], at: 1)
+    let beforeEntry = await db.libraryRevision()
+    try await db.recordAll([
+        .addEntry(playlistId: defaultPlaylistId, episodeId: "e1", placement: .last),
+        .addEntry(playlistId: "other", episodeId: "e1", placement: .last)
+    ], at: 2)
+    let scope = try await db.downloadScope(since: beforeEntry)
+    #expect(scope.subscriptions == ["s0"])
+    let plan = try await db.episodeStore.downloadRows(deviceID: "device", storedIDs: [],
+        subscriptions: scope.subscriptions, legacySince: [:], now: 2)
+    #expect(plan.batches.map(\.subscriptionID) == ["s0"])
+    #expect(plan.batches.flatMap(\.episodes).map(\.id) == ["e1"])
+    try await db.record(.reportPosition(playlistId: defaultPlaylistId, episodeId: "e1", position: 10, listenedAt: 3), at: 3)
+    #expect(try await db.downloadScope(since: scope.revision).subscriptions == [])
+}

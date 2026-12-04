@@ -9,6 +9,16 @@ public struct LibrarySnapshot: Equatable, Sendable {
     public let episodes: [Episode]
     public let episodeLinks: [String: String]
     public let podcastLinks: [String: String]
+    package struct CatalogueVersion: Sendable {
+        let database: UUID
+        let revision: Int64
+    }
+    package var catalogueVersion: CatalogueVersion?
+
+    public static func == (lhs: Self, rhs: Self) -> Bool {
+        lhs.isReady == rhs.isReady && lhs.state == rhs.state && lhs.subscriptions == rhs.subscriptions &&
+        lhs.episodes == rhs.episodes && lhs.episodeLinks == rhs.episodeLinks && lhs.podcastLinks == rhs.podcastLinks
+    }
 
     public init(state: State, subscriptions: [Subscription], episodes: [Episode], episodeLinks: [String: String] = [:], podcastLinks: [String: String] = [:], isReady: Bool = true) {
         self.isReady = isReady
@@ -17,16 +27,82 @@ public struct LibrarySnapshot: Equatable, Sendable {
 }
 
 extension LocalDatabase {
-    /// No suspension between reads: all three collections belong to the same actor turn.
-    public func readLibrary() throws -> LibrarySnapshot {
+    /// Reuse the previous catalogue when the journal can account for every changed row.
+    public func readLibrary(reusing previous: LibrarySnapshot? = nil) throws -> LibrarySnapshot {
         let interval = PerformanceSignposts.begin("DatabaseReadLibrary")
         defer { PerformanceSignposts.end("DatabaseReadLibrary", interval) }
-        let subscriptions = try readSubscriptions()
-        let records = try episodeRecords()
-        let episodes = records.map(\.episode)
-        let episodeLinks = records.reduce(into: [String: String]()) { $0[$1.episode.id] = $1.website }
-        let podcastLinks = try query("SELECT id, website_url FROM subscription WHERE website_url IS NOT NULL").reduce(into: [String: String]()) { $0[$1["id"]!.string!] = $1["website_url"]!.string! }
-        return LibrarySnapshot(state: try loadState(), subscriptions: subscriptions, episodes: episodes, episodeLinks: episodeLinks, podcastLinks: podcastLinks, isReady: try initialCatalogueComplete() && (standalone || getMeta("userCursor") != nil))
+        return try storage.transaction(readOnly: true) {
+            let catalogue: (episodes: [Episode], links: [String: String])
+            if let previous, let updated = try updateCatalogue(previous) {
+                catalogue = updated
+            } else {
+                let records = try episodeRecords()
+                catalogue = (records.map(\.episode), records.reduce(into: [String: String]()) {
+                    $0[$1.episode.id] = $1.website
+                })
+            }
+            let podcastLinks = try storage.read("SELECT id, website_url FROM subscription WHERE website_url IS NOT NULL") {
+                ($0.text(0)!, $0.text(1)!)
+            }
+            var snapshot = LibrarySnapshot(state: try loadState(), subscriptions: try readSubscriptions(),
+                episodes: catalogue.episodes, episodeLinks: catalogue.links, podcastLinks: Dictionary(uniqueKeysWithValues: podcastLinks),
+                isReady: try initialCatalogueComplete() && (standalone || getMeta("userCursor") != nil))
+            if try storage.hasCurrentLibraryJournal() {
+                snapshot.catalogueVersion = .init(database: snapshotIdentity, revision: libraryRevision())
+            }
+            return snapshot
+        }
+    }
+
+    private func updateCatalogue(_ previous: LibrarySnapshot) throws -> (episodes: [Episode], links: [String: String])? {
+        guard let version = previous.catalogueVersion, version.database == snapshotIdentity,
+              try storage.hasCurrentLibraryJournal(), let journal = storage.libraryJournal,
+              case let .changes(_, changes) = journal.changes(since: version.revision) else { return nil }
+        var inserted = Set<Int64>()
+        var updated = Set<Int64>()
+        for change in changes {
+            // Deletions do not carry the prior string identity. Refresh the catalogue in that case.
+            guard !change.catalogueNeedsReload, change.deletedEpisodes.isEmpty else { return nil }
+            inserted.formUnion(change.insertedEpisodes)
+            updated.formUnion(change.updatedEpisodes)
+        }
+        let touched = Array(inserted.union(updated))
+        guard !touched.isEmpty else { return (previous.episodes, previous.episodeLinks) }
+        var records: [(episode: Episode, website: String?, chaptersURL: String?)] = []
+        for start in stride(from: 0, to: touched.count, by: 500) {
+            let batch = touched[start..<min(start + 500, touched.count)]
+            let placeholders = batch.map { _ in "?" }.joined(separator: ",")
+            records += try episodeRecords(where: "e.rowid IN (\(placeholders))", params: batch.map(SQLValue.integer))
+        }
+        guard records.count == touched.count,
+              records.allSatisfy({ $0.episode.id.utf8.allSatisfy { $0 < 128 } }) else { return nil }
+        func earlier(_ left: Episode, _ right: Episode) -> Bool {
+            if left.published != right.published { return left.published > right.published }
+            return left.id.utf8.lexicographicallyPrecedes(right.id.utf8)
+        }
+        let refreshed = records.map(\.episode).sorted(by: earlier)
+        let identities = Set(refreshed.map(\.id))
+        var links = previous.episodeLinks
+        for record in records { links[record.episode.id] = record.website }
+        var episodes: [Episode] = []
+        episodes.reserveCapacity(previous.episodes.count + inserted.count)
+        var next = 0
+        var replaced = 0
+        for old in previous.episodes {
+            if identities.contains(old.id) {
+                replaced += 1
+                continue
+            }
+            while next < refreshed.count, earlier(refreshed[next], old) {
+                episodes.append(refreshed[next])
+                next += 1
+            }
+            episodes.append(old)
+        }
+        // A raw SQL update can rename a string identity while retaining its rowid.
+        guard replaced == updated.subtracting(inserted).count else { return nil }
+        episodes.append(contentsOf: refreshed[next...])
+        return (episodes, links)
     }
 
     /// Local operations can change State and subscription playback overrides.
@@ -45,9 +121,10 @@ extension LocalDatabase {
         } else {
             subscriptions = library.subscriptions
         }
-        return LibrarySnapshot(state: try loadState(), subscriptions: subscriptions,
-                               episodes: library.episodes, episodeLinks: library.episodeLinks,
-                               podcastLinks: library.podcastLinks, isReady: library.isReady)
+        var snapshot = LibrarySnapshot(state: try loadState(), subscriptions: subscriptions,
+            episodes: library.episodes, episodeLinks: library.episodeLinks, podcastLinks: library.podcastLinks, isReady: library.isReady)
+        snapshot.catalogueVersion = library.catalogueVersion
+        return snapshot
     }
 
     public func readSubscription(id: String) throws -> Subscription? {

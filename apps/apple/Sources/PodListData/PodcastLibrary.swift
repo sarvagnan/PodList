@@ -349,7 +349,8 @@ extension LocalDatabase {
                 if let episode = episodes[e.guid] {
                     let old = byID[episode.id]
                     let reset = old?.chaptersURL != e.chaptersUrl || old?.episode.audioUpdatedAt != episode.audioUpdatedAt
-                    try execute("UPDATE episode SET chapters_url = ?, chapters_fetched_at = CASE WHEN ? THEN NULL ELSE chapters_fetched_at END WHERE id = ? AND (chapters_url IS NOT ?1 OR (?2 AND chapters_fetched_at IS NOT NULL))", [.optional(e.chaptersUrl), .integer(reset ? 1 : 0), .text(episode.id)])
+                    guard reset else { continue }
+                    try storage.execute("UPDATE episode SET chapters_url = ?, chapters_fetched_at = CASE WHEN ? THEN NULL ELSE chapters_fetched_at END WHERE id = ? AND (chapters_url IS NOT ?1 OR (?2 AND chapters_fetched_at IS NOT NULL))", [.optional(e.chaptersUrl), .integer(reset ? 1 : 0), .text(episode.id)])
                 }
             }
             try cachePublisherLinks(feed, parsed: parsed)

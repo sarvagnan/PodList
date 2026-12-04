@@ -7,12 +7,18 @@ public actor LocalDatabase {
     let storage: SQLite
     let standalone: Bool
     let reader: CatalogueReader?
+    private var externalChangeObserver: Task<Void, Never>?
+    let snapshotIdentity = UUID()
 
     public init(path: String, standalone: Bool = false) throws {
+        let canonical = LibraryWriter.canonicalPath(path)
+        let reservation = try canonical.map(LibraryWriter.init(path:))
+        let path = canonical ?? path
         let storage = try SQLite(path: path)
+        storage.writerReservation = reservation
         try storage.execute("PRAGMA journal_mode = WAL")
         try storage.execute("PRAGMA synchronous = NORMAL")
-        try storage.execute("PRAGMA cache_size = -32768")
+        try storage.execute("PRAGMA cache_size = -65536")
         try storage.execute("PRAGMA foreign_keys = ON")
         try storage.execute("CREATE TABLE IF NOT EXISTS apple_migration (scope TEXT NOT NULL, id INTEGER NOT NULL, name TEXT NOT NULL, PRIMARY KEY (scope, id))")
         for (scope, migrations) in [("shared", SharedSchema.migrations), ("client", SharedSchema.clientMigrations), ("device", SharedSchema.deviceMigrations), ("apple", SharedSchema.appleMigrations)] {
@@ -111,15 +117,39 @@ public actor LocalDatabase {
     }
 
     public func execute(_ sql: String, _ params: [SQLValue] = []) throws {
-        let keyword = sql.split(whereSeparator: \.isWhitespace).first?.uppercased()
-        switch keyword {
-        case "INSERT", "UPDATE", "DELETE", "REPLACE":
-            try storage.transaction { try storage.execute(sql, params) }
-        default:
-            try storage.execute(sql, params)
+        try storage.withJournal(sql, params) { try storage.execute(sql, params) }
+    }
+
+    public func query(_ sql: String, _ params: [SQLValue] = []) throws -> [Row] {
+        try storage.withJournal(sql, params) { try storage.query(sql, params) }
+    }
+
+    package func setAutomaticCheckpointPages(_ pages: Int) throws {
+        try storage.execute("PRAGMA wal_autocheckpoint = \(max(0, pages))")
+    }
+
+    package func truncateCheckpoint() throws { try storage.execute("PRAGMA wal_checkpoint(TRUNCATE)") }
+
+    deinit { externalChangeObserver?.cancel() }
+
+    func watchExternalLibraryChanges() {
+        guard reader != nil, externalChangeObserver == nil else { return }
+        externalChangeObserver = Task { [weak self] in
+            while !Task.isCancelled {
+                do { try await Task.sleep(for: .milliseconds(500)) }
+                catch { return }
+                guard let self else { return }
+                await self.refreshExternalLibraryChanges()
+            }
         }
     }
-    public func query(_ sql: String, _ params: [SQLValue] = []) throws -> [Row] { try storage.query(sql, params) }
+
+    func stopWatchingExternalLibraryChanges() {
+        externalChangeObserver?.cancel()
+        externalChangeObserver = nil
+    }
+
+    func refreshExternalLibraryChanges() { try? storage.refreshExternalChanges() }
 
     public func initialCatalogueComplete() throws -> Bool {
         if standalone { return true }
@@ -133,6 +163,7 @@ public actor LocalDatabase {
                     'catalogueCursor', 'catalogueReaderV6', 'initialCatalogueComplete', 'lastCatalogueOptimize'
                 )
                 """)
+            storage.markDownloadScopeReset()
             try setMeta("catalogueReset", UUID().uuidString)
         }
     }
@@ -144,11 +175,19 @@ public actor LocalDatabase {
         }
     }
 
+    @discardableResult
     func commitCataloguePage(subscriptions: [Subscription], episodes: [Episode], cursor: Int64?,
-                             complete: Bool, reset: String?) throws {
-        try writeLibrary(subscriptions: subscriptions, episodes: episodes, cursor: cursor, catalogueComplete: complete) {
+                             complete: Bool, reset: String?, measured: Bool = false) throws -> [String: Duration] {
+        let started: ContinuousClock.Instant? = measured ? .now : nil
+        if measured { storage.catalogueTimings = [:] }
+        defer { storage.catalogueTimings = nil }
+        try writeLibrary(subscriptions: subscriptions, episodes: episodes, cursor: cursor, catalogueComplete: complete, fromSync: true) {
             guard try getMeta("catalogueReset") == reset else { throw CancellationError() }
         }
+        guard let started else { return [:] }
+        var timing = storage.catalogueTimings ?? [:]
+        timing["writer"] = started.duration(to: .now)
+        return timing
     }
 
     private func optimizeCatalogue() throws {
@@ -173,10 +212,12 @@ public actor LocalDatabase {
     }
 
     private func replaceState(_ state: State) throws {
+        storage.markDownloadScopeReset()
         try ProtocolValidation.validateDownloadRules(state)
         let rows = try StateIndex.stateToRows(state)
         for table in StateIndex.tables {
             try storage.execute("DELETE FROM \(table)")
+            if storage.lastStatementChanges > 0 { storage.markStatePartChanged(table) }
             for row in rows[table] ?? [] { try storage.insert(table, row) }
         }
     }
@@ -189,6 +230,7 @@ public actor LocalDatabase {
     /// The caller holds the transaction that read these rows and updates the operation log.
     private func writeStateChanges(_ state: State, from before: StateRows) throws {
         try ProtocolValidation.validateDownloadRules(state)
+        storage.markDownloadStateResolved()
         let after = try StateIndex.stateToRows(state)
         for (table, columns) in StateIndex.tableKeys {
             func key(_ row: Row) throws -> [Data] {
@@ -202,6 +244,7 @@ public actor LocalDatabase {
             var remaining = try Dictionary(uniqueKeysWithValues: (before[table] ?? []).map { (try key($0), $0) })
             for row in after[table] ?? [] {
                 guard let previous = remaining.removeValue(forKey: try key(row)) else {
+                    storage.trackDownloadImpact(table: table, old: nil, new: row)
                     try storage.insert(table, row)
                     continue
                 }
@@ -212,10 +255,12 @@ public actor LocalDatabase {
                     return old != new
                 }.sorted()
                 guard !changed.isEmpty else { continue }
+                storage.trackDownloadImpact(table: table, old: previous, new: row)
                 let assignments = changed.map { "\($0) = ?" }.joined(separator: ", ")
                 try storage.execute("UPDATE \(table) SET \(assignments) WHERE \(predicate)", changed.map { row[$0]! } + columns.map { row[$0]! })
             }
             for row in remaining.values {
+                storage.trackDownloadImpact(table: table, old: row, new: nil)
                 try storage.execute("DELETE FROM \(table) WHERE \(predicate)", columns.map { row[$0]! })
             }
         }
@@ -237,6 +282,8 @@ public actor LocalDatabase {
         if let checkpoints = storage.checkpoints { await checkpoints.finishCurrentWork() }
     }
 
+    package func writerCacheSpills() -> Int { storage.cacheSpills() }
+
     package func startStatementTiming() { storage.statementTimings = [:] }
 
     package func finishStatementTiming() -> [String: Duration] {
@@ -246,25 +293,24 @@ public actor LocalDatabase {
 
     public func upsertLibrary(subscriptions: [Subscription], episodes: [Episode], cursor: Int64? = nil,
                               catalogueComplete: Bool = false) throws {
-        try writeLibrary(subscriptions: subscriptions, episodes: episodes, cursor: cursor, catalogueComplete: catalogueComplete)
+        try writeLibrary(subscriptions: subscriptions, episodes: episodes, cursor: cursor, catalogueComplete: catalogueComplete, fromSync: cursor != nil)
     }
 
     private func writeLibrary(subscriptions: [Subscription], episodes: [Episode], cursor: Int64?,
-                              catalogueComplete: Bool, validate: () throws -> Void = {}) throws {
+                              catalogueComplete: Bool, fromSync: Bool, validate: () throws -> Void = {}) throws {
         let interval = PerformanceSignposts.begin("DatabaseUpsertLibrary")
-        defer {
-            PerformanceSignposts.end("DatabaseUpsertLibrary", interval)
-            scheduleLibraryWakeup()
-        }
+        defer { PerformanceSignposts.end("DatabaseUpsertLibrary", interval) }
         try storage.transaction {
+            var timing = storage.catalogueTimingStart()
             try validate()
-            if cursor != nil { storage.markCataloguePage(complete: catalogueComplete) }
+            if fromSync { storage.markCataloguePage(complete: catalogueComplete) }
             // The first Spotlight rebuild will enumerate these rows after sync.
             // A reset of a previously indexed Library still needs incremental changes.
-            let firstCatalogue = if cursor != nil, !standalone {
+            let firstCatalogue = if fromSync, !standalone {
                 try !initialCatalogueComplete() && spotlightCheckpoint() == nil && getMeta("spotlightRebuildKind") == nil
             } else { false }
             if firstCatalogue { try setMeta("spotlightBulkCatalogue", "true") }
+            storage.recordCatalogueTime("prepare", since: &timing)
             for s in subscriptions {
                 var row: Row = [
                     "id": .text(s.id), "feed_url": .text(s.feedUrl), "title": .text(s.title), "title_folded": .text(Mentions.fold(s.title)),
@@ -275,9 +321,11 @@ public actor LocalDatabase {
                 if let websiteUrl = s.websiteUrl { row["website_url"] = .optional(websiteUrl) }
                 try storage.insert("subscription", row, upsert: true)
             }
+            storage.recordCatalogueTime("subscriptions", since: &timing)
             // Only rows with fetched chapters need a lookup. Fetch them in batches
             // before binding the per-Episode statements.
             var cached = try standalone ? [:] : cachedChapters(for: episodes.map(\.id))
+            storage.recordCatalogueTime("chapterLookup", since: &timing)
             for e in episodes {
                 let previous = cached[e.id]
                 let chapters: String
@@ -321,14 +369,18 @@ public actor LocalDatabase {
                     """, [.text(e.id), .text(e.description)])
                 if !metadataChanged, storage.lastStatementChanges > 0 { try storage.markEpisodeNotesChanged(e.id) }
             }
+            storage.recordCatalogueTime("episodes", since: &timing)
             if firstCatalogue { try storage.execute("DELETE FROM sync_meta WHERE key = 'spotlightBulkCatalogue'") }
             if let cursor {
                 try setMeta("catalogueCursor", String(cursor))
                 try setMeta("catalogueReaderV6", "true")
                 if catalogueComplete { try setMeta("initialCatalogueComplete", "true") }
             }
+            storage.recordCatalogueTime("cursor", since: &timing)
         }
+        var timing = storage.catalogueTimingStart()
         if catalogueComplete { try? optimizeCatalogue() }
+        storage.recordCatalogueTime("optimize", since: &timing)
     }
 
     private struct CachedChapters {
@@ -343,7 +395,7 @@ public actor LocalDatabase {
             let batch = ids[start..<min(start + 500, ids.count)]
             let placeholders = batch.map { _ in "?" }.joined(separator: ",")
             let rows = try storage.read("""
-                SELECT id, audio_url, audio_updated_at, chapters FROM episode
+                SELECT id, audio_url, audio_updated_at, chapters FROM episode INDEXED BY episode_chapters_fetched
                 WHERE id IN (\(placeholders)) AND chapters_fetched_at IS NOT NULL
                 """, batch.map(SQLValue.text)) { row in
                     (row.text(0)!, CachedChapters(audioURL: row.text(1)!, audioUpdatedAt: row.int(2), chapters: row.text(3)!))
@@ -357,7 +409,7 @@ public actor LocalDatabase {
         try storage.query("SELECT value FROM sync_meta WHERE key = ?", [.text(key)]).first?["value"]?.string
     }
     public func setMeta(_ key: String, _ value: String) throws {
-        try storage.execute("INSERT INTO sync_meta (key, value) VALUES (?, ?) ON CONFLICT (key) DO UPDATE SET value = excluded.value", [.text(key), .text(value)])
+        try storage.execute("INSERT INTO sync_meta (key, value) VALUES (?, ?) ON CONFLICT (key) DO UPDATE SET value = excluded.value WHERE sync_meta.value IS NOT excluded.value", [.text(key), .text(value)])
     }
     public func installation() throws -> Device {
         try storage.transaction {
@@ -444,22 +496,26 @@ public actor LocalDatabase {
         public let restoredPlaylistNames: [String]
         public let alreadyRestoredPlaylists: [Playlist]
         package let revision: Int64
+        package let restoredEntries: [RestoredPlaylistEntries]
     }
 
     public enum RestoreFailure: Error { case noLongerInTrash }
 
     /// Apply a history step against current State and capture its opposite step.
-    public func reverseEdit(_ changes: [Change], at: Int64) throws -> ReversedEdit {
-        let result = try applyReversibleEdit(at: at, validateNames: true, reversing: true) { _ in changes }
+    public func reverseEdit(_ changes: [Change], at: Int64, collectRestoredEntries: Bool = true) throws -> ReversedEdit {
+        let result = try applyReversibleEdit(at: at, validateNames: true, reversing: true, collectRestoredEntries: collectRestoredEntries) { _ in changes }
         return ReversedEdit(inverse: result.inverse, restoredPlaylistNames: result.restoredPlaylistNames,
-                            alreadyRestoredPlaylists: result.alreadyRestoredPlaylists, revision: libraryRevision())
+                            alreadyRestoredPlaylists: result.alreadyRestoredPlaylists, revision: libraryRevision(),
+                            restoredEntries: result.restoredEntries)
     }
 
     private func applyReversibleEdit(at: Int64, validateNames: Bool, reversing: Bool,
-                                     build: @Sendable (State) throws -> [Change])
-        throws -> (inverse: [Change], restoredPlaylistNames: [String], alreadyRestoredPlaylists: [Playlist]) {
+                                     collectRestoredEntries: Bool = false, build: @Sendable (State) throws -> [Change])
+        throws -> (inverse: [Change], restoredPlaylistNames: [String], alreadyRestoredPlaylists: [Playlist],
+                   restoredEntries: [RestoredPlaylistEntries]) {
         try storage.transaction {
-            let changes = try build(loadState())
+            let original = try loadState()
+            let changes = try build(original)
             var inverse: [Change] = []
             var restoredIDs = Set<String>()
             var alreadyRestored: [Playlist] = []
@@ -511,8 +567,13 @@ public actor LocalDatabase {
                 } else if !deletedLater { inverse = EditUndo.inverse(before, change: requested, at: at) + inverse }
                 try recordAll(expanded, at: at)
             }
-            let restoredNames = restoredIDs.isEmpty ? [] : try loadState().playlists.filter { restoredIDs.contains($0.id) }.map(\.name)
-            return (inverse, restoredNames, alreadyRestored)
+            let final = try collectRestoredEntries || !restoredIDs.isEmpty ? loadState() : nil
+            let restoredNames = final?.playlists.filter { restoredIDs.contains($0.id) }.map(\.name) ?? []
+            let alreadyRestoredIDs = Set(alreadyRestored.map(\.id))
+            let entries = collectRestoredEntries ? final.map {
+                RestoredPlaylistEntries.between(original, and: $0).filter { !alreadyRestoredIDs.contains($0.playlistID) }
+            } ?? [] : []
+            return (inverse, restoredNames, alreadyRestored, entries)
         }
     }
 

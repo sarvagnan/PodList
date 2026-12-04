@@ -153,10 +153,42 @@ private actor HeldAudioTransport: AudioDownloadTransport {
     #expect(await store.stored("unrelated") != nil)
     try await store.request("manual", sources: [URL(string: "https://host/manual")!], manual: true)
     await store.settle()
+    let beforeRules = await db.libraryRevision()
     try await db.record(.setDownloadRule(rule: .init(subscriptionId: "s", deviceId: "mac", mode: .never, keepAtMost: nil, since: nil)), at: 300)
     try await db.record(.setDownloadRule(rule: .init(subscriptionId: other.id, deviceId: "mac", mode: .never, keepAtMost: nil, since: nil)), at: 300)
     try await store.apply(store: db.episodeStore, subscriptions: [subscription.id], deviceID: "mac", origin: origin, now: 300)
     #expect(await store.stored("e") == nil)
     #expect(await store.stored("unrelated") != nil)
+    #expect(try await db.downloadScope(since: beforeRules).subscriptions == [subscription.id, other.id])
+    async let first: Void = store.apply(store: db.episodeStore, subscriptions: [subscription.id],
+                                      deviceID: "mac", origin: origin, now: 301)
+    async let second: Void = store.apply(store: db.episodeStore, subscriptions: [other.id],
+                                       deviceID: "mac", origin: origin, now: 301)
+    _ = try await (first, second)
+    #expect(await store.stored("unrelated") == nil)
+    #expect(await store.stored("manual") != nil)
+}
+
+
+@Test func orphanedDownloadsAreDiscardedOnlyByACompleteFullPlan() async throws {
+    let directory = temporaryAudioDirectory()
+    defer { try? FileManager.default.removeItem(at: directory) }
+    let store = try DownloadStore(directory: directory, identifier: UUID().uuidString, transport: FakeAudioTransport())
+    try await store.start()
+    let audio = URL(string: "https://example.test/audio")!
+    try await store.request("orphan", sources: [audio], manual: false)
+    try await store.request("manual", sources: [audio])
+    await store.settle()
+    let db = try LocalDatabase(path: ":memory:")
+    try await db.ensureState()
+    try await store.apply(store: db.episodeStore, deviceID: "d", origin: nil, now: 1)
+    #expect(await store.stored("orphan") != nil)
+    try await db.upsertLibrary(subscriptions: [], episodes: [], cursor: 0, catalogueComplete: true)
+    try await store.apply(store: db.episodeStore, subscriptions: ["other"], deviceID: "d", origin: nil, now: 2)
+    #expect(await store.stored("orphan") != nil)
+    async let full: Void = store.apply(store: db.episodeStore, deviceID: "d", origin: nil, now: 3)
+    async let partial: Void = store.apply(store: db.episodeStore, subscriptions: ["other"], deviceID: "d", origin: nil, now: 3)
+    _ = try await (full, partial)
+    #expect(await store.stored("orphan") == nil)
     #expect(await store.stored("manual") != nil)
 }

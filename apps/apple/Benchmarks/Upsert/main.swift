@@ -44,6 +44,7 @@ private struct Report: Encodable {
     let averageNotesBytes: Double
     let backgroundIndex: IndexReport?
     let upsertSeconds: Double
+    let writerCacheSpills: Int
     let pages: [PageTiming]
     let sqlSeconds: [String: Double]
     let listMedianSeconds: [String: Double]
@@ -85,8 +86,8 @@ private func prepare(_ variant: Variant, db: LocalDatabase) async throws {
     case .noAscendingPublished: ["episode_published_asc", "episode_subscription_published_asc"]
     case .noDuration: ["episode_duration_asc", "episode_duration_desc"]
     }
-    if variant == .inlineCheckpoint { try await db.execute("PRAGMA wal_autocheckpoint = 1000") }
-    if variant == .checkpointAfterIngest { try await db.execute("PRAGMA wal_autocheckpoint = 0") }
+    if variant == .inlineCheckpoint { try await db.setAutomaticCheckpointPages(1000) }
+    if variant == .checkpointAfterIngest { try await db.setAutomaticCheckpointPages(0) }
     for name in removed { try await db.execute("DROP INDEX IF EXISTS \(name)") }
 }
 
@@ -128,6 +129,7 @@ private func run(count: Int, variant: Variant) async throws -> Report {
     try await prepare(variant, db: db)
     try await db.ensureState()
     var timings: [String: Double] = [:]
+    let cacheSpillsBefore = await db.writerCacheSpills()
     var pages: [PageTiming] = []
     var notesBytes = 0
     for start in stride(from: 0, to: count, by: pageSize) {
@@ -144,6 +146,7 @@ private func run(count: Int, variant: Variant) async throws -> Report {
         for (statement, timing) in pageSQL { timings[statement, default: 0] += timing }
         pages.append(PageTiming(firstEpisode: start, episodeCount: episodes.count, seconds: elapsed, sqlSeconds: pageSQL))
     }
+    let cacheSpills = await db.writerCacheSpills() - cacheSpillsBefore
     let countRead = try await db.query("SELECT count(*) AS n FROM episode").first?["n"]?.int
     guard countRead == Int64(count) else { throw DatabaseFailure(description: "Unexpected Episode count: \(countRead ?? -1)") }
     let listTimings = try await measureLists(db: db)
@@ -171,13 +174,14 @@ private func run(count: Int, variant: Variant) async throws -> Report {
             fileBytes: final.file, liveBytes: final.live, searchBytes: final.search)
     } else { backgroundIndex = nil }
     return Report(variant: variant.rawValue, episodes: count, averageNotesBytes: Double(notesBytes) / Double(count),
-                  backgroundIndex: backgroundIndex, upsertSeconds: pages.reduce(0) { $0 + $1.seconds }, pages: pages, sqlSeconds: timings, listMedianSeconds: listTimings, fullLibraryReadSeconds: readTime,
+                  backgroundIndex: backgroundIndex, upsertSeconds: pages.reduce(0) { $0 + $1.seconds },
+                  writerCacheSpills: cacheSpills, pages: pages, sqlSeconds: timings, listMedianSeconds: listTimings, fullLibraryReadSeconds: readTime,
                   fileBytes: size.file, liveBytes: size.live, searchBytes: size.search)
 }
 
 private func sizes(db: LocalDatabase, file: URL) async throws -> (file: Int, live: Int64, search: Int64?) {
     await db.waitForPassiveCheckpoints()
-    try await db.execute("PRAGMA wal_checkpoint(TRUNCATE)")
+    try await db.truncateCheckpoint()
     let pages = try await db.query("PRAGMA page_count").first?["page_count"]?.int ?? 0
     let free = try await db.query("PRAGMA freelist_count").first?["freelist_count"]?.int ?? 0
     let pageSize = try await db.query("PRAGMA page_size").first?["page_size"]?.int ?? 0
