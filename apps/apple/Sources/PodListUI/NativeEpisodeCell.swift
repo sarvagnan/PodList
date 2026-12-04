@@ -26,6 +26,11 @@ final class NativeEpisodeRowView: NSTableRowView {
 
     override func mouseEntered(with event: NSEvent) { titleCell?.rowHovered = true }
     override func mouseExited(with event: NSEvent) { titleCell?.rowHovered = false }
+
+    // AppKit can ask the hit view for its menu before consulting the table.
+    override func menu(for event: NSEvent) -> NSMenu? {
+        (enclosingScrollView?.documentView as? NativeEpisodeNSTableView)?.menu(for: event)
+    }
 }
 
 class NativeEpisodeCell: NSTableCellView {
@@ -285,6 +290,10 @@ final class NativeEpisodeTitleCell: NativeEpisodeCell {
 
 private final class NativeEpisodeActionButton: NSButton {
     var showBorder = false { didSet { if oldValue != showBorder { needsDisplay = true } } }
+
+    override func menu(for event: NSEvent) -> NSMenu? {
+        (enclosingScrollView?.documentView as? NativeEpisodeNSTableView)?.menu(for: event)
+    }
 
     override func draw(_ dirtyRect: NSRect) {
         super.draw(dirtyRect)

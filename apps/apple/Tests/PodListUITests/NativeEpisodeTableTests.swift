@@ -126,6 +126,54 @@ func nativeEpisodeTableUsesTheResponsiveColumnThresholds(width: Double, expected
 }
 
 @MainActor
+@Test func nativeEpisodeContextMenuOffersShareForTheSelectedCatalogueEpisode() async throws {
+    let db = try await fixtureDatabase()
+    let app = ApplicationModel(store: MemoryConnectionStore(), automaticSync: false, databaseFactory: { _ in db })
+    await app.startStandalone()
+    let library = try #require(app.library)
+    let rows = EpisodeListProjection([library.row("a"), library.row("b")])
+    let presentation = PlaylistPresentation()
+    let commands = EpisodeTableContextMenu(list: rows, library: library, app: app, presentation: presentation, activate: { _ in })
+    let configuration = NativeEpisodeTable(rows: rows, layout: EpisodeTableLayout(width: 685),
+        selection: .constant(["a"]), anchor: .constant(nil), activate: { _ in },
+        contextMenu: { commands.nativeItems(for: $0, origin: nil) }, copy: { _ in [] },
+        drag: { _ in fatalError("No drag in this test") }, rowAction: { _, _ in })
+    let coordinator = NativeEpisodeTable.Coordinator()
+    let scroll = NativeEpisodeScrollView(podcast: false)
+    let window = NSWindow(contentRect: CGRect(x: 0, y: 0, width: 685, height: 350),
+                          styleMask: .titled, backing: .buffered, defer: false)
+    window.isReleasedWhenClosed = false
+    window.contentView = scroll
+    defer { window.close() }
+    coordinator.attach(to: scroll)
+    coordinator.apply(configuration, to: scroll)
+    scroll.layoutSubtreeIfNeeded()
+    let table = scroll.table
+    let row = table.rect(ofRow: 0)
+    func rightClick(at point: NSPoint) throws -> NSEvent {
+        try #require(NSEvent.mouseEvent(with: .rightMouseDown, location: point, modifierFlags: [],
+                                       timestamp: 0, windowNumber: window.windowNumber, context: nil,
+                                       eventNumber: 0, clickCount: 1, pressure: 1))
+    }
+    #expect(library.episodeShareURL("a")?.absoluteString == "https://example.com/a.mp3")
+    let point = table.convert(NSPoint(x: row.width * 0.08, y: row.midY), to: nil)
+    let hit = try #require(scroll.hitTest(point))
+    let rowMenu = try #require(hit.menu(for: rightClick(at: point)), "A right-click on the Episode row must offer Share Episode…")
+    for title in ["Share Episode…", "Copy Link", "Copy PodList Link", "Play Now", "Play Next in Default", "Play Last in Default",
+                  "Add to a Playlist…", "Download", "Star", "Mark Played"] {
+        #expect(rowMenu.item(withTitle: title)?.isEnabled == true, "\(title)")
+    }
+    #expect(rowMenu.item(withTitle: "Resume in Playlist")?.submenu?.items.isEmpty == false)
+    #expect(rowMenu.item(withTitle: "Play Chapter")?.submenu?.item(withTitle: "Start")?.isEnabled == true)
+
+    let cell = try #require(table.view(atColumn: 0, row: 0, makeIfNecessary: false))
+    let stack = try #require(cell.subviews.first as? NSStackView)
+    let button = try #require(stack.arrangedSubviews.first { $0 is NSButton && !$0.isHidden })
+    let buttonPoint = button.convert(NSPoint(x: button.bounds.midX, y: button.bounds.midY), to: nil)
+    #expect(try button.menu(for: rightClick(at: buttonPoint))?.items.map(\.title) == rowMenu.items.map(\.title))
+}
+
+@MainActor
 @Test func nativeEpisodeTableRestoresAnchorBelowTheStickyHeaderAfterReload() async throws {
     let library = try await fixtureModel()
     let rows = (0..<30).map { library.row(String($0)) }
