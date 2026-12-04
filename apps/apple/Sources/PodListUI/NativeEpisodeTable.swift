@@ -104,6 +104,7 @@ struct NativeEpisodeTable: NSViewRepresentable {
     let layout: EpisodeTableLayout
     var podcast = false
     var playlist = false
+    var history = false
     @Binding var selection: Set<String>
     @Binding var anchor: RowAnchor?
     let activate: (Set<String>) -> Void
@@ -185,9 +186,9 @@ struct NativeEpisodeTable: NSViewRepresentable {
             let reload = previous?.rows !== next.rows
             let table = scroll.table
             configuration = next
-            if reload || previous?.playlist != next.playlist {
+            if reload || previous?.playlist != next.playlist || previous?.history != next.history {
                 table.tableColumns[0].title = next.playlist ? "Entry" : "Episode"
-                table.tableColumns[1].title = next.playlist ? "Position" : "Published"
+                table.tableColumns[1].title = next.playlist ? "Position" : next.history ? "Finished" : "Published"
             }
             table.setAccessibilityLabel(next.accessibilityLabel)
             if next.dropStoredRows != nil {

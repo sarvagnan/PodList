@@ -253,14 +253,16 @@ public enum ViewQuery {
             """, params: base.params + search.params)
     }
 
-    static func playlistIDs(_ id: String, search text: String?, useSearchIndex: Bool = true) -> CompiledQuery {
+    static func playlistIDs(_ id: String, search text: String?, useSearchIndex: Bool = true,
+                            includeEpisodeID: Bool = false) -> CompiledQuery {
+        let identity = includeEpisodeID ? ", x.episode_id" : ""
         guard let text, !Mentions.words(text).isEmpty else {
-            return CompiledQuery(sql: "SELECT rowid AS row_id FROM entry_index WHERE playlist_id = ? ORDER BY ordinal",
+            return CompiledQuery(sql: "SELECT x.rowid AS row_id\(identity) FROM entry_index x WHERE x.playlist_id = ? ORDER BY x.ordinal",
                                  params: [.text(id)])
         }
         let search = searchPredicate(text, useSearchIndex: useSearchIndex, placeholders: true)
         return CompiledQuery(sql: """
-            SELECT x.rowid AS row_id FROM entry_index x
+            SELECT x.rowid AS row_id\(identity) FROM entry_index x
             LEFT JOIN episode e ON e.id = x.episode_id LEFT JOIN subscription s ON s.id = e.subscription_id
             WHERE x.playlist_id = ? AND (\(search.sql)) ORDER BY x.ordinal
             """, params: [.text(id)] + search.params)

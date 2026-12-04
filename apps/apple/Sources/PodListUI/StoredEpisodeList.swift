@@ -11,14 +11,20 @@ struct StoreEpisodeRequest: Equatable {
     let view: PodListDomain.View?
     let search: String
     var playlistID: String? = nil
+    var historyID: String? = nil
+    var isTrashed = false
 
     static func == (lhs: Self, rhs: Self) -> Bool {
-        lhs.database === rhs.database && lhs.view == rhs.view && lhs.search == rhs.search && lhs.playlistID == rhs.playlistID
+        lhs.database === rhs.database && lhs.view == rhs.view && lhs.search == rhs.search && lhs.playlistID == rhs.playlistID &&
+            lhs.historyID == rhs.historyID && lhs.isTrashed == rhs.isTrashed
     }
 
     static func make(database: LocalDatabase, destination: Destination?, search: String, podcastPage: Bool,
                      textScale: Double, library: LibraryModel, storeViews: Bool = true, playlistTab: PlaylistTab = .entries,
                      isTrashed: Bool = false) -> Self? {
+        if case let .playlist(id) = destination, playlistTab == .history {
+            return .init(database: database, view: nil, search: "", historyID: id, isTrashed: isTrashed)
+        }
         if case let .playlist(id) = destination, playlistTab == .entries, !isTrashed, textScale <= 1 {
             return .init(database: database, view: nil, search: search, playlistID: id)
         }
@@ -34,6 +40,7 @@ struct StoreEpisodeRequest: Equatable {
     }
 
     func query(now: Int64) -> EpisodeListQuery {
+        if let historyID { return .history(historyID, trashed: isTrashed) }
         if let playlistID { return .playlist(playlistID, search: search) }
         if let view { return .view(view, now: now, search: search) }
         return .search(search)

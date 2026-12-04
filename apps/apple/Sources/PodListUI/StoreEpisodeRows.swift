@@ -53,7 +53,13 @@ struct StoreEpisodeSelectionSnapshot: Sendable {
 
     @concurrent func resolve(using store: EpisodeStore, generation: UInt64) async throws -> [String] {
         if let knownIDs { return knownIDs }
-        if let entryIDs { return indexes.compactMap { entryIDs.indices.contains($0) ? entryIDs[$0] : nil } }
+        if let entryIDs {
+            var seen = Set<String>()
+            return indexes.compactMap { index in
+                guard entryIDs.indices.contains(index), seen.insert(entryIDs[index]).inserted else { return nil }
+                return entryIDs[index]
+            }
+        }
         let rowIDs = await rowIDs()
         let result = try await store.identities(rowIDs: rowIDs, generation: generation)
         let ids = Dictionary(uniqueKeysWithValues: result.value.map { ($0.rowID, $0.id) })
@@ -371,7 +377,7 @@ final class StoreEpisodeRows: NativeEpisodeRows {
             do {
                 if firstScreen && screenPending && edits.isEmpty {
                     let screen = try await store.firstScreen(effectiveQuery, size: 40, generation: generation)
-                    guard accepts(screen), !effectiveQuery.usesEntryIdentity || screen.revision <= store.publishedRevision else { return }
+                    guard accepts(screen), !effectiveQuery.requiresPublishedRevision || screen.revision <= store.publishedRevision else { return }
                     // A fresh destination may open the partial catalogue that
                     // already exists. Further refreshes use the published fence.
                     openingRevision = max(openingRevision, screen.revision)
@@ -482,13 +488,13 @@ final class StoreEpisodeRows: NativeEpisodeRows {
 
     private func acceptsOrder<T>(_ result: EpisodeQueryResult<T>) -> Bool {
         let published = store?.publishedRevision ?? 0
-        return accepts(result) && (query?.usesEntryIdentity == true ? result.revision <= published
+        return accepts(result) && (query?.requiresPublishedRevision == true ? result.revision <= published
             : result.episodeListRevision <= max(openingRevision, published))
     }
 
     private func acceptsMetadata<T>(_ result: EpisodeQueryResult<T>) -> Bool {
         current(result.generation) && result.episodeListRevision == episodeListRevision &&
-            (query?.usesEntryIdentity != true || (result.revision >= revision && result.revision <= (store?.publishedRevision ?? 0)))
+            (query?.requiresPublishedRevision != true || (result.revision >= revision && result.revision <= (store?.publishedRevision ?? 0)))
     }
 
     private func publishOrder(_ rows: [Int64], change: EpisodeRowChange?, loaded: Bool = true) {
@@ -540,7 +546,7 @@ final class StoreEpisodeRows: NativeEpisodeRows {
         visibleSummaries = Dictionary(uniqueKeysWithValues: result.value.map { ($0.rowID, $0) })
         var positions: [String: Int] = [:]
         for index in range {
-            if let id = visibleIDs[order[index]] { positions[id] = index }
+            if let id = visibleIDs[order[index]], positions[id] == nil { positions[id] = index }
         }
         visiblePositions = positions
         summaries.pin(Set(positions.keys), for: .visible)
@@ -604,7 +610,7 @@ final class StoreEpisodeRows: NativeEpisodeRows {
     private func snapshot(at indexes: IndexSet) -> StoreEpisodeSelectionSnapshot {
         let known = indexes.count <= 40 ? indexes.compactMap(id(at:)) : []
         return StoreEpisodeSelectionSnapshot(order: order, indexes: indexes,
-                                             knownIDs: known.count == indexes.count ? known : nil, entryIDs: entryIDs)
+                                             knownIDs: known.count == indexes.count && Set(known).count == known.count ? known : nil, entryIDs: entryIDs)
     }
 
     func dragSnapshot(at index: Int) -> StoredEpisodeDrag? {
@@ -621,7 +627,7 @@ final class StoreEpisodeRows: NativeEpisodeRows {
         selectedIndexes = indexes
         selectionTarget = .physical(snapshot)
         selectionPending = true
-        if let ids = snapshot.knownIDs {
+        if let ids = snapshot.knownIDs, query?.isHistory != true {
             let entries = zip(indexes, ids).map { index, id in
                 (index, EpisodeRowIdentity(rowID: order[index], id: id))
             }
@@ -719,10 +725,11 @@ final class StoreEpisodeRows: NativeEpisodeRows {
 
         init(_ entries: [(Int, EpisodeRowIdentity)]) {
             byIndex = Dictionary(uniqueKeysWithValues: entries)
-            positions = Dictionary(uniqueKeysWithValues: entries.map { ($0.1.id, $0.0) })
+            positions = Dictionary(entries.map { ($0.1.id, $0.0) }, uniquingKeysWith: { first, _ in first })
             indexes = IndexSet(entries.map(\.0))
-            ids = entries.map(\.1.id)
-            idSet = Set(ids)
+            var seen = Set<String>()
+            ids = entries.compactMap { seen.insert($0.1.id).inserted ? $0.1.id : nil }
+            idSet = seen
         }
     }
 
@@ -830,7 +837,8 @@ private struct StoreEpisodeRow: NativeEpisodeRow {
     var id: String { summary?.id ?? "" }
     var actionID: String { id }
     var title: String { summary?.title ?? "Loading Episode…" }
-    var tablePublished: Int64? { summary?.published }
+    var tablePublished: Int64? { summary?.finishedAt ?? summary?.published }
+    var finishedAt: Int64? { summary?.finishedAt }
     var durationText: String { summary?.duration.map(Presentation.time) ?? "—" }
     var badge: EpisodeBadge {
         EpisodeBadge(played: edits?.played ?? (summary?.played == true), starred: edits?.starred ?? (summary?.starred == true),

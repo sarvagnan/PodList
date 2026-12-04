@@ -28,7 +28,8 @@ struct PlaylistContentView: SwiftUI.View {
                     switch window.playlistTab {
                     case .entries:
                         if let stored { storedEntries(stored) } else { entries }
-                    case .history: history
+                    case .history:
+                        if let stored { storedHistory(stored) }
                     case .timeline: if let activity { timeline(activity) }
                     }
                 }
@@ -337,15 +338,11 @@ struct PlaylistContentView: SwiftUI.View {
         }
         return true
     }
-    private var history: some SwiftUI.View {
-        let history = library.playlistHistory(playlist.id, isTrashed: isTrashed)
-        let ids = history.episodes.ids
-        let selection = window.episodeSelection(allowed: history.episodes.idSet)
-        let activate: (Set<String>) -> Void = { selected in
-            EpisodeRowActivation(orderedIDs: ids, selection: selected)?.start(using: editing, origin: origin)
-        }
-        return Group {
-            if history.rows.isEmpty {
+    private func storedHistory(_ rows: StoreEpisodeRows) -> some SwiftUI.View {
+        Group {
+            if !rows.matches(window) || !rows.loaded {
+                ProgressView("Loading History…").frame(maxWidth: .infinity, maxHeight: .infinity)
+            } else if rows.displayedCount == 0 {
                 PodListEmptyState("No History", systemImage: "clock",
                                   description: "Play an Entry to begin. Entries finished through this Playlist’s playback appear here. Manual Played marks do not create History.") {
                     if playlist.entries.isEmpty {
@@ -359,28 +356,29 @@ struct PlaylistContentView: SwiftUI.View {
                     }
                 }
             } else {
-                List(history.rows, selection: selection) { item in
-                    let row = item.episode
-                    VStack(alignment: .leading, spacing: 4) {
-                        Text(row.title).macContentFont(.headline)
-                        Text("\(row.podcast) · Finished \(date(item.item.finishedAt))").foregroundStyle(MacReadableSecondaryStyle(isSelected: window.selection.contains(row.id)))
-                    }.tag(row.id)
+                EpisodeTableViewport { layout in
+                    NativeEpisodeTable(rows: rows, layout: layout, history: true,
+                        selection: window.listBinding(\.selection), anchor: window.listBinding(\.scrollAnchor),
+                        activate: { playHistory(rows.menuSelection($0).ids) },
+                        contextMenu: { historyMenu(rows.menuSelection($0)) }, rowAction: { _, _ in }, showsRowActions: false,
+                        copyStoredRows: { EpisodePasteboardProvider.copy(ids: $0, rows: rows, library: library) },
+                        activateStoredRows: playHistory, accessibilityLabel: "Playlist History")
                 }
-                .playbackBarScrollClearance()
-                .typeSelectingRows(history.keyboardRows, physicalIDs: history.physicalIDs,
-                    selection: selection, anchor: window.listBinding(\.scrollAnchor),
-                    reselect: { selection.wrappedValue = [$0] }, activate: activate)
-                .contextMenu(forSelectionType: String.self) { selected in
-                    EpisodeActionItems(ids: ids.filter { selected.contains($0) }, library: library, editing: editing, presentation: presentation, app: app)
-                        .disabled(editing.busy)
-                } primaryAction: { activate($0) }
-                .onCopyCommand(perform: selection.wrappedValue.isEmpty ? nil : {
-                    SelectionCopyContent.episodeProviders(ids: ids.filter { selection.wrappedValue.contains($0) }, library: library)
-                })
-                .accessibilityLabel("Playlist History")
             }
         }
     }
+
+    private func historyMenu(_ selected: StoreEpisodeRows.Selection) -> EpisodeTableContextMenu.Presentation {
+        let menu = EpisodeMenuActions(ids: selected.ids, library: library, editing: editing,
+            presentation: presentation, app: app, origin: origin, storedSelection: selected, lazyChapters: true)
+        return .init(items: menu.items, enabled: !editing.busy)
+    }
+
+    private func playHistory(_ ids: [String]) {
+        guard !editing.busy, !ids.isEmpty else { return }
+        EditOrigin.start(origin) { await editing.add(ids, placement: .now) }
+    }
+
     private func timeline(_ activity: PlaylistTimelineProjection) -> some SwiftUI.View {
         Group {
             if activity.rows.isEmpty {
