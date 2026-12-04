@@ -110,10 +110,49 @@ private struct NowPlayingDetailActions: SwiftUI.View {
             Button(controller.wantsPlayback ? "Pause" : "Play", systemImage: controller.wantsPlayback ? "pause.fill" : "play.fill") {
                 controller.toggle()
             }
-            Button("Add to a Playlist", systemImage: "text.line.last.and.arrowtriangle.forward") {
-                presentation.present(.add([episodeID], false), from: origin)
-            }.disabled(!canAdd)
-                .modifier(NowPlayingLayoutBounds(region: .add))
+            NowPlayingAddToPlaylistButton(episodeID: episodeID, presentation: presentation, origin: origin, enabled: canAdd)
+        }
+    }
+}
+
+/// The native scroll container can resolve a window-level AX hit without reaching
+/// a SwiftUI button inside it. An AppKit button supplies its own hit target.
+private struct NowPlayingAddToPlaylistButton: NSViewRepresentable {
+    private static let title = "Add to a Playlist"
+    let episodeID: String
+    let presentation: PlaylistPresentation
+    let origin: EditOrigin?
+    let enabled: Bool
+
+    func makeCoordinator() -> Coordinator { Coordinator() }
+
+    func makeNSView(context: Context) -> NSButton {
+        let button = NSButton(title: Self.title, target: context.coordinator, action: #selector(Coordinator.add))
+        button.bezelStyle = .rounded
+        button.image = NSImage(systemSymbolName: "text.line.last.and.arrowtriangle.forward", accessibilityDescription: Self.title)
+        button.imagePosition = .imageLeading
+        button.setAccessibilityLabel(Self.title)
+        return button
+    }
+
+    func updateNSView(_ button: NSButton, context: Context) {
+        button.isEnabled = enabled
+        let size = NSFont.systemFontSize * context.environment.macTextScale
+        if button.font?.pointSize != size { button.font = .systemFont(ofSize: size) }
+        context.coordinator.selection = (episodeID, presentation, origin)
+    }
+
+    func sizeThatFits(_ proposal: ProposedViewSize, nsView: NSButton, context: Context) -> CGSize? {
+        let size = nsView.intrinsicContentSize
+        return CGSize(width: min(proposal.width ?? size.width, size.width), height: size.height)
+    }
+
+    @MainActor final class Coordinator: NSObject {
+        var selection: (episodeID: String, presentation: PlaylistPresentation, origin: EditOrigin?)?
+
+        @objc func add() {
+            guard let selection else { return }
+            selection.presentation.present(.add([selection.episodeID], false), from: selection.origin)
         }
     }
 }

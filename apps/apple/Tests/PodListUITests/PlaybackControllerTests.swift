@@ -1015,8 +1015,16 @@ func nowPlayingAddPreservesTheCurrentEpisodeAndDetails(placement: Placement) asy
         .environment(\.scenePhase, .inactive).environment(\.nowPlayingLayoutProbes, true))
     let window = NSWindow(contentViewController: host)
     window.isReleasedWhenClosed = false
-    window.setFrame(NSRect(origin: window.frame.origin, size: NSSize(width: 1180, height: 760)), display: false)
+    let display = try #require(NSScreen.main)
+    window.setFrame(NSRect(origin: display.frame.origin, size: NSSize(width: 1180, height: 760)), display: false)
+    // Build a real window AX tree without displaying the test window.
+    window.alphaValue = 0
+    window.orderBack(nil)
     defer { window.close() }
+    let enhancedAX = NSAccessibility.Attribute(rawValue: "AXEnhancedUserInterface")
+    let previouslyEnhanced = NSApp.accessibilityAttributeValue(enhancedAX) as? Bool ?? false
+    NSApp.accessibilitySetValue(true, forAttribute: enhancedAX)
+    defer { NSApp.accessibilitySetValue(previouslyEnhanced, forAttribute: enhancedAX) }
 
     func layout() async throws {
         for _ in 0..<12 {
@@ -1044,6 +1052,20 @@ func nowPlayingAddPreservesTheCurrentEpisodeAndDetails(placement: Placement) asy
 
     func midpoint(_ rect: CGRect) -> NSPoint { NSPoint(x: rect.midX, y: rect.midY) }
 
+    func accessibleElement(in element: AnyObject, where matches: (AnyObject) -> Bool) -> AnyObject? {
+        if matches(element) { return element }
+        for child in element.accessibilityChildren?() ?? [] {
+            if let result = accessibleElement(in: child as AnyObject, where: matches) { return result }
+        }
+        return nil
+    }
+
+    func expectAccessibilityHit(at point: NSPoint, label: String) {
+        let hit = window.accessibilityHitTest(point) as? any NSAccessibilityProtocol
+        #expect(hit?.accessibilityLabel() == label,
+                "Window accessibility hit at \(point) returned \(String(describing: hit))")
+    }
+
     func viewports(in pane: CGRect) -> [NSScrollView] {
         allViews(host.view).compactMap { $0 as? NSScrollView }.filter {
             let viewport = bounds(of: $0.contentView)
@@ -1052,17 +1074,31 @@ func nowPlayingAddPreservesTheCurrentEpisodeAndDetails(placement: Placement) asy
     }
 
     try await layout()
+    try #require(accessibleElement(in: window) { $0 is NSSplitView } != nil)
+    try #require(allViews(host.view).contains { $0 is NSOutlineView })
+    #expect(model.destination == .playlist(defaultPlaylistId))
     model.nowPlaying.open(.details)
     try await layout()
+    #expect(accessibleElement(in: window) { $0 is NSSplitView } == nil,
+            "The covered split view and native columns must leave the window's AX tree")
     let sheet = try marker("nowPlaying.layout.sections")
     let sheetBounds = bounds(of: sheet)
-    let add = try marker("nowPlaying.layout.add")
     let end = try marker("nowPlaying.layout.lastNote")
     let scrolls = viewports(in: sheetBounds)
     let details = try #require(scrolls.first { bounds(of: $0).midX < sheetBounds.midX })
     let queue = try #require(scrolls.first { bounds(of: $0).midX > sheetBounds.midX })
-    #expect(bounds(of: details.contentView).contains(bounds(of: add)))
-    let addPoint = midpoint(bounds(of: add))
+    let detailsAX = try #require(accessibleElement(in: window) { $0.accessibilityIdentifier?() == "nowPlaying.details" })
+    let addAX = try #require(accessibleElement(in: detailsAX) {
+        $0.accessibilityLabel?() == "Add to a Playlist" || $0.accessibilityTitle?() == "Add to a Playlist"
+    })
+    let addFrame = try #require(addAX.accessibilityFrame?())
+    #expect(bounds(of: details.contentView).contains(addFrame))
+    let addPoint = midpoint(addFrame)
+    expectAccessibilityHit(at: addPoint, label: "Add to a Playlist")
+    let picker = try #require(accessibleElement(in: window) { $0.accessibilityIdentifier?() == "nowPlaying.section" })
+    let detailsSegment = try #require(accessibleElement(in: picker) { $0.accessibilityLabel?() == "Details" })
+    let segmentFrame = try #require(detailsSegment.accessibilityFrame?())
+    expectAccessibilityHit(at: midpoint(segmentFrame), label: "Details")
     #expect(sheet.accessibilityHitTest(addPoint) == nil, "The geometry marker must not cover Add in accessibility hit testing")
     #expect(try hit(at: addPoint).isDescendant(of: details))
 
@@ -1088,6 +1124,10 @@ func nowPlayingAddPreservesTheCurrentEpisodeAndDetails(placement: Placement) asy
     #expect(chapters.contentView.documentRect.height > chapterViewport.height)
     #expect(try hit(at: midpoint(chapterViewport)).isDescendant(of: chapters))
     #expect(sheet.accessibilityHitTest(midpoint(chapterViewport)) == nil)
+
+    model.nowPlaying.close()
+    try await layout()
+    #expect(accessibleElement(in: window) { $0 is NSSplitView } != nil)
     await app.shutdownPlayback()
 }
 #endif

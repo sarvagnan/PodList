@@ -181,6 +181,8 @@ public struct PodListWindow: SwiftUI.View {
             libraryDetail(library, list: list, stored: stored, deletedPlaylist: deletedPlaylist, origin: origin,
                           episodeSelection: episodeSelection, inspectorState: inspectorState, followUp: followUp)
         }
+        // Hiding each column's SwiftUI content leaves the native split group in the AX tree.
+        .modifier(NowPlayingBrowsingContent(presentation: window.nowPlaying))
         .modifier(PlaybackSeekHost(app: app))
         .overlay(alignment: .bottom) {
             if let playback = app.playback, playback.hasDisplay {

@@ -234,7 +234,6 @@ struct NowPlayingLayoutBounds: ViewModifier {
     enum Region: String {
         case bar = "nowPlaying.layout.bar"
         case sections = "nowPlaying.layout.sections"
-        case add = "nowPlaying.layout.add"
         case lastNote = "nowPlaying.layout.lastNote"
     }
 
