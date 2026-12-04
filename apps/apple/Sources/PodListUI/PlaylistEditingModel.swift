@@ -270,6 +270,7 @@ public final class PlaylistEditingModel {
                 let before = restored == nil ? nil : try? await self.database.loadState()
                 let feedback = "\(redo ? "Redone" : "Undone"): \(step.name)"
                 var alreadyRestoredIDs = Set<String>()
+                var committedRevision: Int64?
                 let action: @MainActor () async throws -> Void = {
                     if let external = step.action, let inverse = step.inverseAction {
                         try await external()
@@ -279,6 +280,7 @@ public final class PlaylistEditingModel {
                     }
                     let result = try await self.database.reverseEdit(step.changes, at: Self.now)
                     self.history.completeReverse(with: NamedEdit(id: step.id, name: step.name, changes: result.inverse, reload: step.reload, origin: step.origin), redo: redo)
+                    committedRevision = result.revision
                     alreadyRestoredIDs = Set(result.alreadyRestoredPlaylists.map(\.id))
                     var messages = [feedback]
                     if !result.restoredPlaylistNames.isEmpty {
@@ -291,7 +293,12 @@ public final class PlaylistEditingModel {
                 if step.action != nil { try await action() }
                 else if let player = player() { try await player.performUserEdit(reload: step.reload, action: action) }
                 else { try await action() }
-                let after = before == nil ? nil : try? await self.database.loadState()
+                let after: State?
+                if before == nil { after = nil }
+                else if let committedRevision {
+                    let snapshot = try? await self.database.episodeStore.state()
+                    after = snapshot.flatMap { $0.revision >= committedRevision ? $0.value : nil }
+                } else { after = try? await self.database.loadState() }
                 await (step.changesCatalogue ? externalChanged : changed)()
                 if step.changesCatalogue { player()?.refresh() }
                 if !self.ended, let before, let after {

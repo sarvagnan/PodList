@@ -17,8 +17,13 @@ func sqliteView(_ example: JSON) async throws {
     let actual = try await db.evaluate(view, now: now).compactMap { $0["id"]?.string }
     let exact = ViewQuery.compile(view, now: now, useSearchIndex: false)
     let like = try await db.query(exact.sql, exact.params).compactMap { $0["id"]?.string }
-    let page = try await db.automationPage(filter: view.filter, sort: view.sort, viewLimit: view.limit,
+    let page = try await db.episodeStore.automationPage(filter: view.filter, sort: view.sort, viewLimit: view.limit,
                                            now: now, offset: 1, limit: 2)
+    let list = EpisodeListQuery.view(view, now: now)
+    let ids = try await db.episodeStore.order(list, generation: 1)
+    let summaries = try await db.episodeStore.summaries(list, rowIDs: ids.value, generation: 1)
+    #expect(summaries.value.map(\.id) == expected)
+    #expect(try await db.episodeStore.count(list, generation: 1).value == expected.count)
     #expect(actual == expected)
     #expect(like == expected)
     #expect(page.total == expected.count)
@@ -143,7 +148,7 @@ private func normalize(_ sql: String) -> String {
     #expect(try await reopened.outbox() == [first, second])
     #expect(try await reopened.loadState().episodeStates["a"]?.starred == true)
     #expect(try await reopened.confirmedState()?.episodeStates.isEmpty == true)
-    #expect(try await reopened.query("SELECT count(*) AS n FROM apple_migration").first?["n"] == .integer(15))
+    #expect(try await reopened.query("SELECT count(*) AS n FROM apple_migration").first?["n"] == .integer(16))
     let columns = try await reopened.query("PRAGMA table_info(episode)").compactMap { $0["name"]?.string }
     #expect(columns.contains("chapters_url"))
     #expect(columns.contains("chapters_fetched_at"))
@@ -311,7 +316,7 @@ private func normalize(_ sql: String) -> String {
         #expect(text.utf8.count <= 8_192)
         let view = searchView(text)
         #expect(try await db.evaluate(view, now: 0).compactMap { $0["id"]?.string } == ["a"])
-        let page = try await db.automationPage(filter: view.filter, sort: view.sort, viewLimit: nil, now: 0, offset: 0, limit: 1)
+        let page = try await db.episodeStore.automationPage(filter: view.filter, sort: view.sort, viewLimit: nil, now: 0, offset: 0, limit: 1)
         #expect(page.total == 1 && page.episodes.map(\.id) == ["a"])
     }
 }
@@ -377,10 +382,10 @@ private func searchView(_ text: String) -> View {
     let db = try LocalDatabase(path: ":memory:")
     let (sub, original) = searchFixture()
     try await db.upsertLibrary(subscriptions: [sub], episodes: [original], cursor: 1, catalogueComplete: true)
-    #expect(try await db.spotlightChanges().allSatisfy { $0.kind != .episode })
+    #expect(try await db.episodeStore.spotlightChanges().allSatisfy { $0.kind != .episode })
     try await db.prepareSpotlightRebuild()
     while try await db.seedSpotlightRebuildChunk() {}
-    let batch = try await db.spotlightChanges()
+    let batch = try await db.episodeStore.spotlightChanges()
     #expect(batch.contains { $0.kind == .episode && $0.id == original.id })
     try await db.commitSpotlightCheckpoint("indexed", through: batch.last?.sequence)
 
@@ -388,7 +393,7 @@ private func searchView(_ text: String) -> View {
     var changed = original
     changed.title = "New title"
     try await db.upsertLibrary(subscriptions: [], episodes: [changed], cursor: 1, catalogueComplete: true)
-    #expect(try await db.spotlightChanges().contains { $0.kind == .episode && $0.record?.title == changed.title })
+    #expect(try await db.episodeStore.spotlightChanges().contains { $0.kind == .episode && $0.record?.title == changed.title })
 }
 
 

@@ -123,7 +123,14 @@ extension LocalDatabase {
 
     func episodeRecords(where predicate: String = "1", params: [SQLValue] = [], includeNotes: Bool = true)
         throws -> [(episode: Episode, website: String?, chaptersURL: String?)] {
-        try storage.read("""
+        try storage.episodeRecords(where: predicate, params: params, includeNotes: includeNotes)
+    }
+}
+
+extension SQLite {
+    func episodeRecords(where predicate: String = "1", params: [SQLValue] = [], includeNotes: Bool = true)
+        throws -> [(episode: Episode, website: String?, chaptersURL: String?)] {
+        try read("""
             SELECT e.id, e.subscription_id, e.guid, e.title, \(includeNotes ? "n.description" : "NULL"),
                 e.published, e.duration, e.audio_url, e.artwork_url, e.chapters, e.audio_updated_at, e.website_url, e.chapters_url
             FROM episode e \(includeNotes ? "LEFT JOIN episode_notes n ON n.episode_id = e.id" : "")

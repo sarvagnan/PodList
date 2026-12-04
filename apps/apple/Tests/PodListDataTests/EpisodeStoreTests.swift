@@ -1,0 +1,208 @@
+import Foundation
+import Testing
+import PodListDomain
+@testable import PodListData
+
+private func subscription(_ n: Int) -> Subscription {
+    Subscription(id: "s\(n)", feedUrl: "https://example.test/feed/\(n)", title: n == 0 ? "Ámber Podcast" : "Blue Podcast",
+                 author: nil, description: nil, artwork: .init(url: "https://example.test/art"), subscribedAt: 0,
+                 unsubscribedAt: n == 2 ? 1 : nil, playedThreshold: nil, playbackSettings: .init())
+}
+
+private func episode(_ n: Int, subscription: Int = 0, title: String = "Amber", notes: String = "", published: Int64 = 0,
+                     duration: Double? = nil) -> Episode {
+    Episode(id: "e\(n)", subscriptionId: "s\(subscription)", guid: "g\(n)", title: title, description: notes,
+            published: published, duration: duration, audioUrl: "https://example.test/audio/\(n)", artwork: nil,
+            chapters: [], audioUpdatedAt: nil)
+}
+
+private struct FixtureRandom {
+    var state: UInt64
+
+    mutating func next(_ upper: Int) -> Int {
+        state = state &* 6_364_136_223_846_793_005 &+ 1
+        return Int((state >> 32) % UInt64(upper))
+    }
+}
+
+private func containsWords(_ text: String, fields: [String]) -> Bool {
+    let folded = fields.map(Mentions.fold)
+    return Mentions.words(text).allSatisfy { word in folded.contains { $0.contains(word) } }
+}
+
+@Test(arguments: [UInt64(3), 17, 31, 53])
+func randomizedStoreMatchesViewRulesAndPlaylistSearch(seed: UInt64) async throws {
+    var random = FixtureRandom(state: seed)
+    let subs = (0..<3).map(subscription)
+    let episodes = (0..<64).map {
+        episode($0, subscription: random.next(3), title: ["Ámber", "Beta", "A 50% update", "Waves"][random.next(4)],
+                notes: ["", "Sea garden", "Ebb and flow", "Waves 50%"][random.next(4)], published: Int64(random.next(9)),
+                duration: [nil, 10, 20, 30][random.next(4)])
+    }
+    let byID = Dictionary(uniqueKeysWithValues: episodes.map { ($0.id, $0) })
+    var state = State.initial()
+    var other = state.playlists[0]
+    other.id = "other"
+    other.isDefault = false
+    other.name = "Other"
+    state.playlists.append(other)
+    for episode in episodes {
+        let played = random.next(4) == 0 ? Played(at: 1, source: .user) : nil
+        let starred = random.next(4) == 0
+        state.episodeStates[episode.id] = EpisodeState(episodeId: episode.id, played: played, starred: starred)
+        for i in state.playlists.indices where random.next(4) == 0 {
+            state.playlists[i].entries.append(.init(episodeId: episode.id, position: Double(random.next(3)), positionAt: 0))
+        }
+    }
+    state.playlists[0].entries.insert(.init(episodeId: "missing", position: 2, positionAt: 0), at: 0)
+    let db = try LocalDatabase(path: ":memory:")
+    try await db.upsertLibrary(subscriptions: subs, episodes: episodes)
+    try await db.saveState(state)
+    let store = db.episodeStore
+    // Exercise both the pending-row fallback and the indexed path.
+    for indexed in [false, true] {
+        if indexed { while try await db.indexPendingEpisodes() != 0 {} }
+        for attempt in 0..<36 {
+            let played = ([nil] + PlayedFilter.allCases.map(Optional.some))[attempt % 4]
+            let filter = ViewFilter(
+                published: [nil, .between(from: 2, to: 5), .lastDays(days: 1)][random.next(3)],
+                podcasts: [nil, .init(mode: .include, subscriptionIds: ["s0", "s2"]),
+                           .init(mode: .exclude, subscriptionIds: ["s1"])][random.next(3)],
+                text: [nil, "garden", "WAVES BLUE", "50%", "am"][random.next(5)], played: played,
+                starred: [nil, nil, true, false][random.next(4)], notInAnyPlaylist: [nil, true][random.next(2)],
+                minDuration: [nil, nil, 10][random.next(3)], maxDuration: [nil, nil, 20][random.next(3)])
+            let view = View(id: "fixture", name: "Fixture", filter: filter, sort: ViewSort.allCases[attempt / 4 % 4],
+                            limit: [nil, -1, 0, 4, 16][random.next(5)])
+            let expected = ViewRules.evaluate(view, subscriptions: subs, episodes: episodes, state: state, now: 6)
+            let list = EpisodeListQuery.view(view, now: 6)
+            #expect(try await store.selectAll(list, generation: 1).value == expected.map(\.id))
+            #expect(try await store.count(list, generation: 1).value == expected.count)
+            let query = "amber sea"
+            let searched = expected.filter { episode in
+                containsWords(query, fields: [episode.title, episode.description,
+                    subs.first { $0.id == episode.subscriptionId }!.title])
+            }
+            let within = EpisodeListQuery.view(view, now: 6, search: query)
+            #expect(try await store.selectAll(within, generation: 2).value == searched.map(\.id))
+            #expect(try await store.count(within, generation: 2).value == searched.count)
+        }
+        let playlist = state.playlists[0]
+        for query in ["", "garden", "blue waves", "pending", "50%"] {
+            let expected = playlist.entries.map(\.episodeId).filter { id in
+                guard let ep = byID[id] else {
+                    return containsWords(query, fields: ["Episode details pending sync", "Podcast details pending sync"])
+                }
+                return containsWords(query, fields: [ep.title, ep.description, subs.first { $0.id == ep.subscriptionId }!.title])
+            }
+            let list = EpisodeListQuery.playlist(playlist.id, search: query)
+            #expect(try await store.selectAll(list, generation: 1).value == expected)
+            #expect(try await store.count(list, generation: 1).value == expected.count)
+        }
+    }
+}
+
+@Test func viewportPositionsSelectionAndPinnedSummaries() async throws {
+    let db = try LocalDatabase(path: ":memory:")
+    let a = episode(1, title: "Ámber", notes: "Show notes", published: 3, duration: 30)
+    let b = episode(2, title: "Beta", published: 2, duration: 20)
+    let c = episode(3, title: "A32", published: 1)
+    try await db.upsertLibrary(subscriptions: [subscription(0)], episodes: [c, b, a])
+    let list = EpisodeListQuery.view(.init(id: "v", name: "View", filter: .init(), sort: .publishedDesc, limit: nil), now: 3)
+    let store = db.episodeStore
+    let viewport = try await store.firstScreen(list, size: 2, generation: 7)
+    #expect(viewport.value.map(\.id) == [a.id, b.id])
+    #expect(viewport.value.first?.artworkURL == "https://example.test/art")
+    #expect(viewport.value.first?.shareURL == a.audioUrl)
+    let order = try await store.order(list, generation: 7)
+    #expect(viewport.value.map(\.rowID) == Array(order.value.prefix(2)))
+    #expect(try await store.rows(list, range: 1..<5, generation: 7).value.map(\.id) == [b.id, c.id])
+    #expect(try await store.position(of: c.id, in: list, generation: 7).value == 2)
+    #expect(try await store.position(of: "unknown", in: list, generation: 7).value == nil)
+    #expect(try await store.restorationAnchor(id: b.id, fallback: 10, in: list, generation: 7).value == .init(id: b.id, position: 1))
+    #expect(try await store.restorationAnchor(id: "missing", fallback: 10, in: list, generation: 7).value == .init(id: c.id, position: 2))
+    #expect(try await store.restorationAnchor(id: "missing", fallback: 0, in: list, generation: 7).value == .init(id: a.id, position: 0))
+    #expect(try await store.selectionSummary([a.id, c.id, "unknown"], in: list, generation: 7).value == .init(count: 2, duration: 30))
+    #expect(try await store.selectionSummary(nil, in: list, generation: 7).value == .init(count: 3, duration: 50))
+    #expect(try await store.detail(a.id).value?.episode.description == "Show notes")
+    #expect(try await store.chapters(for: a.id, generation: 7).value.isEmpty)
+    #expect(try await store.nextTitle(prefix: "a", after: nil, in: list, generation: 7).value == 0)
+    #expect(try await store.nextTitle(prefix: "A", after: 0, in: list, generation: 7).value == 2)
+    #expect(try await store.nextTitle(prefix: "a", after: 2, in: list, generation: 7).value == 0)
+
+    var cache = EpisodeSummaryCache()
+    cache.pin([a.id, b.id], for: .visible)
+    cache.pin([b.id], for: .playing)
+    cache.fill(viewport, generation: 7)
+    cache.pin([], for: .visible)
+    #expect(cache[a.id] == nil)
+    #expect(cache[b.id]?.title == "Beta")
+    cache.invalidate(ids: [b.id], through: viewport.revision + 1)
+    cache.fill(viewport, generation: 7)
+    #expect(cache[b.id] == nil)
+}
+
+@Test func committedChangeFeedReportsActualWritesAndResetsLaggingReaders() async throws {
+    let db = try LocalDatabase(path: ":memory:")
+    try await db.ensureState()
+    let store = db.episodeStore
+    let list = EpisodeListQuery.view(.init(id: "v", name: "View", filter: .init(), sort: .publishedDesc, limit: 1), now: 0)
+    let initial = try await store.snapshotAndSubscribe(list, firstScreenSize: 1, generation: 1)
+    var updates = initial.subscription.updates.makeAsyncIterator()
+    let e = episode(1)
+    try await db.upsertLibrary(subscriptions: [subscription(0)], episodes: [e])
+    #expect(await updates.next() != nil)
+    let inserted = try #require(try await store.firstScreen(list, size: 1, generation: 1).value.first)
+    try await db.upsertLibrary(subscriptions: [subscription(0)], episodes: [e])
+    var changed = e
+    changed.description = "Only the notes changed"
+    try await db.upsertLibrary(subscriptions: [subscription(0)], episodes: [changed], cursor: 2, catalogueComplete: true)
+    let batch = await db.libraryChanges(since: initial.snapshot.revision)
+    guard case let .changes(through: latest, changes) = batch else { Issue.record("Expected the committed changes"); return }
+    #expect(changes.count == 3)
+    #expect(changes[0].insertedEpisodes == [inserted.rowID])
+    #expect(changes[0].subscriptions.count == 1)
+    #expect(changes[1].insertedEpisodes.isEmpty && changes[1].updatedEpisodes.isEmpty && changes[1].subscriptions.isEmpty)
+    #expect(changes[2].updatedEpisodes == [inserted.rowID])
+    #expect(changes[2].catalogueComplete)
+    #expect(!initial.snapshot.isCurrent(generation: 1, since: latest))
+    #expect(!initial.snapshot.isCurrent(generation: 2, since: initial.snapshot.revision))
+
+    let invalid = episode(2, subscription: 8)
+    await #expect(throws: DatabaseFailure.self) {
+        try await db.upsertLibrary(subscriptions: [], episodes: [episode(3), invalid])
+    }
+    #expect(await db.libraryRevision() == latest)
+    #expect(try await store.detail("e3").value == nil)
+    for _ in 0..<65 { try await db.upsertLibrary(subscriptions: [], episodes: []) }
+    guard case let .reset(to: reset) = await db.libraryChanges(since: latest) else {
+        Issue.record("Expected a reset when the change history no longer covered the reader"); return
+    }
+    #expect(reset == latest + 65)
+}
+
+@Test func optimisticStateReconcilesAtCommitRevisionAndUndoRestoresMembership() async throws {
+    let db = try LocalDatabase(path: ":memory:", standalone: true)
+    try await db.ensureState()
+    let e = episode(1)
+    try await db.upsertLibrary(subscriptions: [subscription(0)], episodes: [e])
+    let store = db.episodeStore
+    let unplayed = EpisodeListQuery.view(.init(id: "v", name: "Unplayed", filter: .init(played: .unplayed), sort: .publishedDesc, limit: 1), now: 0)
+    #expect(try await store.count(unplayed, generation: 1).value == 1)
+    let before = try await store.state(generation: 1)
+    var overlay = OptimisticLibraryState(snapshot: before)
+    let changes: [Change] = [.markPlayed(episodeId: e.id, source: .user)]
+    let id = overlay.apply(changes, at: 1)
+    #expect(overlay.state.episodeStates[e.id]?.played?.at == 1)
+    let revision = try await store.commit(changes, at: 1)
+    overlay.committed(id, revision: revision)
+    overlay.reconcile(before)
+    #expect(overlay.state.episodeStates[e.id]?.played?.at == 1)
+    overlay.reconcile(try await store.state(generation: 1))
+    #expect(try await store.count(unplayed, generation: 1).value == 0)
+    let undo = try await db.reverseEdit([.markUnplayed(episodeId: e.id)], at: 2)
+    let after = try await store.state(generation: 1)
+    #expect(after.revision >= undo.revision)
+    overlay.reconcile(after)
+    #expect(overlay.state.episodeStates[e.id]?.played == nil)
+    #expect(try await store.count(unplayed, generation: 1).value == 1)
+}

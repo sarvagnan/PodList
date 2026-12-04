@@ -12,7 +12,7 @@ enum IntentDonations {
 
     private static func submit(_ action: ActionDonation, database: LocalDatabase) async throws {
         func episodes(_ ids: [String]) async throws -> [EpisodeEntity] {
-            let rows = try await database.automationEpisodes(ids)
+            let rows = try await database.episodeStore.automationEpisodes(ids)
             let byID = Dictionary(rows.map { ($0.id, $0) }, uniquingKeysWith: { first, _ in first })
             return ids.map { id in
                 EpisodeEntity(id: id, title: byID[id]?.title ?? "Episode details pending sync",
@@ -20,7 +20,7 @@ enum IntentDonations {
             }
         }
         func playlist(_ id: String) async throws -> PlaylistEntity? {
-            try await database.automationPlaylistName(id).map { PlaylistEntity(id: id, name: $0) }
+            try await database.episodeStore.automationPlaylistName(id).map { PlaylistEntity(id: id, name: $0) }
         }
         func submit(_ intent: some AppIntent) {
             // Suggestions are best effort and never affect the user's successful action.

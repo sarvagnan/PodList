@@ -132,19 +132,31 @@ private actor HeldAudioTransport: AudioDownloadTransport {
     try await store.start()
     let episode = Episode(id: "e", subscriptionId: "s", guid: "e", title: "Episode", description: "", published: 150, duration: 100,
         audioUrl: "https://host/audio", artwork: nil, chapters: [], audioUpdatedAt: nil)
-    var state = State.initial()
-    state.downloadRules = [.init(subscriptionId: "s", deviceId: "mac", mode: .allNew, keepAtMost: 1, since: 100)]
+    let db = try LocalDatabase(path: ":memory:", standalone: true)
+    try await db.ensureState()
+    let subscription = Subscription(id: "s", feedUrl: "https://host/feed", title: "Podcast", author: nil,
+        description: nil, artwork: nil, subscribedAt: 100, unsubscribedAt: nil, playedThreshold: nil, playbackSettings: .init())
+    let rule = DownloadRule(subscriptionId: "s", deviceId: "mac", mode: .allNew, keepAtMost: 1, since: 100)
+    var other = subscription
+    other.id = "other"; other.feedUrl = "https://host/other"
+    var unrelated = episode
+    unrelated.id = "unrelated"; unrelated.subscriptionId = other.id
+    let otherRule = DownloadRule(subscriptionId: other.id, deviceId: "mac", mode: .allNew, keepAtMost: 1, since: 100)
+    try await db.recordAll([.setDownloadRule(rule: rule), .setDownloadRule(rule: otherRule)], at: 100)
     let origin = URL(string: "https://server")!
-    try await store.apply(snapshot: .init(state: state, subscriptions: [], episodes: []), deviceID: "mac", origin: origin, now: 200)
+    try await store.apply(store: db.episodeStore, deviceID: "mac", origin: origin, now: 200)
     #expect(await transport.requests.isEmpty)
-    // No State change: receiving an Episode alone is sufficient to plan its download.
-    try await store.apply(snapshot: .init(state: state, subscriptions: [], episodes: [episode]), deviceID: "mac", origin: origin, now: 200)
+    try await db.upsertLibrary(subscriptions: [subscription, other], episodes: [episode, unrelated])
+    try await store.apply(store: db.episodeStore, deviceID: "mac", origin: origin, now: 200)
     await store.settle()
     #expect(await store.stored("e") != nil)
+    #expect(await store.stored("unrelated") != nil)
     try await store.request("manual", sources: [URL(string: "https://host/manual")!], manual: true)
     await store.settle()
-    state.downloadRules = []
-    try await store.apply(snapshot: .init(state: state, subscriptions: [], episodes: [episode]), deviceID: "mac", origin: origin, now: 300)
+    try await db.record(.setDownloadRule(rule: .init(subscriptionId: "s", deviceId: "mac", mode: .never, keepAtMost: nil, since: nil)), at: 300)
+    try await db.record(.setDownloadRule(rule: .init(subscriptionId: other.id, deviceId: "mac", mode: .never, keepAtMost: nil, since: nil)), at: 300)
+    try await store.apply(store: db.episodeStore, subscriptions: [subscription.id], deviceID: "mac", origin: origin, now: 300)
     #expect(await store.stored("e") == nil)
+    #expect(await store.stored("unrelated") != nil)
     #expect(await store.stored("manual") != nil)
 }

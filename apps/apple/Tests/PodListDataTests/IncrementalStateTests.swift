@@ -136,13 +136,13 @@ func incrementalWritesMatchFullReplacement(_ name: String) async throws {
                                            listenedAt: listenedAt, listening: [listening])
         try await db.record(report, at: listenedAt)
         let writes = try await totalWrites() - before
-        // One Playlist, one Entry index row, one listening log, one outbox row and the sequence.
-        #expect(writes == 5, Comment(rawValue: "position report \(sample)"))
+        // One Playlist, one Entry index row, one listening log, one outbox row, the sequence and the revision.
+        #expect(writes == 6, Comment(rawValue: "position report \(sample)"))
     }
 
     let sent = try await db.outbox()
     let beforeConfirmation = try await totalWrites()
     try await db.commitPull(.init(cursor: 1, snapshot: nil, operations: sent), sent: sent)
-    // Confirming the locally visible State only writes the acknowledgements and sync metadata.
-    #expect(try await totalWrites() - beforeConfirmation == Int64(sent.count) + 3)
+    // Confirming locally visible State writes acknowledgements, sync metadata and the revision.
+    #expect(try await totalWrites() - beforeConfirmation == Int64(sent.count) + 4)
 }

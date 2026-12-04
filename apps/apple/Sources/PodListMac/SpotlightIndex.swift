@@ -50,6 +50,7 @@ actor SpotlightIndex {
     private let journal: SpotlightJournal
     private let domain = "app.podlist.library"
     private let logger = Logger(subsystem: "app.podlist", category: "Spotlight")
+    private var changeObserver: Task<Void, Never>?
     private var worker: Task<Void, Never>?
     private var needsUpdate = false
     private var lastRequest = 0
@@ -66,7 +67,34 @@ actor SpotlightIndex {
     func update(_ database: LocalDatabase?, ready: Bool, request: Int) {
         guard request > lastRequest else { return }
         lastRequest = request
+        guard current.database !== database || current.ready != ready else { return }
         current = Request(database: database, ready: ready)
+        changeObserver?.cancel()
+        changeObserver = nil
+        if let database, ready {
+            changeObserver = Task { [weak self] in
+                let subscription = await database.subscribeToLibraryChanges()
+                var revision = subscription.revision
+                // Drain once after subscribing so a write during connection cannot be missed.
+                await self?.scheduleUpdate(for: database)
+                for await _ in subscription.updates {
+                    guard !Task.isCancelled else { return }
+                    switch await database.libraryChanges(since: revision) {
+                    case let .reset(to: next):
+                        revision = next
+                        await self?.scheduleUpdate(for: database)
+                    case let .changes(through: next, changes):
+                        revision = next
+                        if changes.contains(where: \.spotlightChanged) { await self?.scheduleUpdate(for: database) }
+                    }
+                }
+            }
+        }
+        scheduleUpdate()
+    }
+
+    private func scheduleUpdate(for database: LocalDatabase) {
+        guard current.database === database, current.ready else { return }
         scheduleUpdate()
     }
 
@@ -182,7 +210,7 @@ actor SpotlightIndex {
 
         while !needsUpdate {
             let more = try await database.seedSpotlightRebuildChunk()
-            let changes = try await database.spotlightChanges()
+            let changes = try await database.episodeStore.spotlightChanges()
             if changes.isEmpty {
                 if !more { return }
                 await Task.yield()

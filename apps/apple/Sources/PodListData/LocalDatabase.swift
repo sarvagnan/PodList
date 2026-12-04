@@ -57,6 +57,7 @@ public actor LocalDatabase {
                 try storage.execute("UPDATE sync_meta SET value = ? WHERE key = 'confirmedState'", [.text(try ProtocolJSON.encode(confirmed))])
             }
         }
+        try storage.startLibraryJournal()
         if path != ":memory:", !path.isEmpty { storage.usePassiveCheckpoints(path: path) }
     }
 
@@ -109,7 +110,15 @@ public actor LocalDatabase {
         }
     }
 
-    public func execute(_ sql: String, _ params: [SQLValue] = []) throws { try storage.execute(sql, params) }
+    public func execute(_ sql: String, _ params: [SQLValue] = []) throws {
+        let keyword = sql.split(whereSeparator: \.isWhitespace).first?.uppercased()
+        switch keyword {
+        case "INSERT", "UPDATE", "DELETE", "REPLACE":
+            try storage.transaction { try storage.execute(sql, params) }
+        default:
+            try storage.execute(sql, params)
+        }
+    }
     public func query(_ sql: String, _ params: [SQLValue] = []) throws -> [Row] { try storage.query(sql, params) }
 
     public func initialCatalogueComplete() throws -> Bool {
@@ -173,11 +182,7 @@ public actor LocalDatabase {
     }
     public func saveState(_ state: State) throws { try storage.transaction { try replaceState(state) } }
     private func readStateRows(includingEntryIndex: Bool = true) throws -> StateRows {
-        var rows: StateRows = [:]
-        for table in StateIndex.tables where includingEntryIndex || table != "entry_index" {
-            rows[table] = try storage.query("SELECT * FROM \(table) ORDER BY rowid")
-        }
-        return rows
+        try storage.stateRows(includingEntryIndex: includingEntryIndex)
     }
     public func loadState() throws -> State { try StateIndex.rowsToState(readStateRows(includingEntryIndex: false)) }
 
@@ -247,9 +252,13 @@ public actor LocalDatabase {
     private func writeLibrary(subscriptions: [Subscription], episodes: [Episode], cursor: Int64?,
                               catalogueComplete: Bool, validate: () throws -> Void = {}) throws {
         let interval = PerformanceSignposts.begin("DatabaseUpsertLibrary")
-        defer { PerformanceSignposts.end("DatabaseUpsertLibrary", interval) }
+        defer {
+            PerformanceSignposts.end("DatabaseUpsertLibrary", interval)
+            scheduleLibraryWakeup()
+        }
         try storage.transaction {
             try validate()
+            if cursor != nil { storage.markCataloguePage(complete: catalogueComplete) }
             // The first Spotlight rebuild will enumerate these rows after sync.
             // A reset of a previously indexed Library still needs incremental changes.
             let firstCatalogue = if cursor != nil, !standalone {
@@ -289,20 +298,28 @@ public actor LocalDatabase {
                         title_folded = excluded.title_folded, published = excluded.published, duration = excluded.duration,
                         description = '', description_folded = '',
                         audio_url = excluded.audio_url, artwork_url = excluded.artwork_url, chapters = excluded.chapters,
-                        audio_updated_at = excluded.audio_updated_at, website_url = CASE WHEN ? THEN excluded.website_url ELSE episode.website_url END,
+                        audio_updated_at = excluded.audio_updated_at, website_url = CASE WHEN ?13 THEN excluded.website_url ELSE episode.website_url END,
                         chapters_fetched_at = CASE WHEN episode.audio_url = excluded.audio_url
                             AND episode.audio_updated_at IS excluded.audio_updated_at THEN episode.chapters_fetched_at END
+                    WHERE episode.subscription_id IS NOT excluded.subscription_id OR episode.guid IS NOT excluded.guid
+                        OR episode.title IS NOT excluded.title OR episode.title_folded IS NOT excluded.title_folded
+                        OR episode.published IS NOT excluded.published OR episode.duration IS NOT excluded.duration
+                        OR episode.audio_url IS NOT excluded.audio_url OR episode.artwork_url IS NOT excluded.artwork_url
+                        OR episode.chapters IS NOT excluded.chapters OR episode.audio_updated_at IS NOT excluded.audio_updated_at
+                        OR (?13 AND episode.website_url IS NOT excluded.website_url)
                     """, [
                         .text(e.id), .text(e.subscriptionId), .text(e.guid), .text(e.title), .text(title),
                         .integer(e.published), .optional(e.duration), .text(e.audioUrl), .optional(e.artwork?.url),
                         .text(chapters), .optional(e.audioUpdatedAt), .optional(e.websiteUrl ?? nil), .integer(e.websiteUrl == nil ? 0 : 1)
                     ])
+                let metadataChanged = storage.lastStatementChanges > 0
                 try storage.execute("""
                     INSERT INTO episode_notes (episode_id, title_folded, description, description_folded) VALUES (?, '', ?, '')
                     ON CONFLICT(episode_id) DO UPDATE SET title_folded = '',
                         description = excluded.description, description_folded = '', search_pending = 1
                     WHERE episode_notes.description IS NOT excluded.description
                     """, [.text(e.id), .text(e.description)])
+                if !metadataChanged, storage.lastStatementChanges > 0 { try storage.markEpisodeNotesChanged(e.id) }
             }
             if firstCatalogue { try storage.execute("DELETE FROM sync_meta WHERE key = 'spotlightBulkCatalogue'") }
             if let cursor {
@@ -426,17 +443,21 @@ public actor LocalDatabase {
         public let inverse: [Change]
         public let restoredPlaylistNames: [String]
         public let alreadyRestoredPlaylists: [Playlist]
+        package let revision: Int64
     }
 
     public enum RestoreFailure: Error { case noLongerInTrash }
 
     /// Apply a history step against current State and capture its opposite step.
     public func reverseEdit(_ changes: [Change], at: Int64) throws -> ReversedEdit {
-        try applyReversibleEdit(at: at, validateNames: true, reversing: true) { _ in changes }
+        let result = try applyReversibleEdit(at: at, validateNames: true, reversing: true) { _ in changes }
+        return ReversedEdit(inverse: result.inverse, restoredPlaylistNames: result.restoredPlaylistNames,
+                            alreadyRestoredPlaylists: result.alreadyRestoredPlaylists, revision: libraryRevision())
     }
 
     private func applyReversibleEdit(at: Int64, validateNames: Bool, reversing: Bool,
-                                     build: @Sendable (State) throws -> [Change]) throws -> ReversedEdit {
+                                     build: @Sendable (State) throws -> [Change])
+        throws -> (inverse: [Change], restoredPlaylistNames: [String], alreadyRestoredPlaylists: [Playlist]) {
         try storage.transaction {
             let changes = try build(loadState())
             var inverse: [Change] = []
@@ -491,13 +512,16 @@ public actor LocalDatabase {
                 try recordAll(expanded, at: at)
             }
             let restoredNames = restoredIDs.isEmpty ? [] : try loadState().playlists.filter { restoredIDs.contains($0.id) }.map(\.name)
-            return ReversedEdit(inverse: inverse, restoredPlaylistNames: restoredNames, alreadyRestoredPlaylists: alreadyRestored)
+            return (inverse, restoredNames, alreadyRestored)
         }
     }
 
     private func applySubscriptionMetadata(_ change: Change) throws {
         if case let .setSubscriptionOverrides(id, settings, threshold) = change {
-            try storage.execute("UPDATE subscription SET playback_settings = ?, played_threshold = ? WHERE id = ?", [.text(try ProtocolJSON.encode(settings)), .optional(threshold), .text(id)])
+            try storage.execute("""
+                UPDATE subscription SET playback_settings = ?1, played_threshold = ?2
+                WHERE id = ?3 AND (playback_settings IS NOT ?1 OR played_threshold IS NOT ?2)
+                """, [.text(try ProtocolJSON.encode(settings)), .optional(threshold), .text(id)])
         }
     }
 
@@ -525,5 +549,16 @@ public actor LocalDatabase {
             try setMeta("userCursor", String(page.cursor))
             try writeStateChanges(StateRules.replay(replayed.state, operations: outbox()).state, from: readStateRows())
         }
+    }
+}
+
+
+extension SQLite {
+    func stateRows(includingEntryIndex: Bool) throws -> StateRows {
+        var rows: StateRows = [:]
+        for table in StateIndex.tables where includingEntryIndex || table != "entry_index" {
+            rows[table] = try query("SELECT * FROM \(table) ORDER BY rowid")
+        }
+        return rows
     }
 }
