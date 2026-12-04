@@ -87,7 +87,7 @@ import Testing
     try await db.upsertLibrary(subscriptions: [renamed], episodes: [])
     try await refresh(8)
     try await db.record(.setStar(episodeId: "e", starred: false), at: 7)
-    try await refresh(8, changing: [.view("starred"): 0])
+    try await refresh(1, changing: [.view("starred"): 0])
     try await db.record(.removeEntry(playlistId: defaultPlaylistId, episodeId: "e"), at: 8)
     try await refresh(9, changing: [
         .view("all"): 1, .view("played"): 0, .view("text"): 0, .view("length"): 0,

@@ -25,7 +25,7 @@ public enum ViewQuery {
     }
 
     static func compile(filter: ViewFilter, sort: ViewSort, limit: Int64?, now: Int64, useSearchIndex: Bool = true,
-                        mode: Mode, edits: String?) -> CompiledQuery {
+                        mode: Mode, edits: String?, includingEarliestPublished: Bool = false) -> CompiledQuery {
         let played = edits == nil ? "st.played_at IS NOT NULL" : "COALESCE(local.played, st.played_at IS NOT NULL)"
         let starred = edits == nil ? "COALESCE(st.starred, 0)" : "COALESCE(local.starred, st.starred, 0)"
         let entryCondition = edits == nil ? "" : """
@@ -87,7 +87,7 @@ public enum ViewQuery {
             source = "episode e JOIN subscription s ON s.id = e.subscription_id LEFT JOIN episode_state st ON st.episode_id = e.id"
         }
         let columns: String = switch mode {
-        case .count: "1"
+        case .count: includingEarliestPublished ? "e.published" : "1"
         case .ids: "e.rowid AS row_id"
         case .page: """
             e.id, e.title, s.title,
@@ -107,8 +107,14 @@ public enum ViewQuery {
         """
         switch mode {
         case .count:
-            if let limit { sql += "\nLIMIT ?"; params.append(.integer(limit)) }
-            sql = "SELECT count(*) AS count FROM (\(sql))"
+            if let limit {
+                // The oldest row among the newest limited results is the
+                // first expiry that can reduce a clamped relative-date count.
+                if includingEarliestPublished, limit > 0 { sql += "\nORDER BY e.published DESC" }
+                sql += "\nLIMIT ?"; params.append(.integer(limit))
+            }
+            let expiry = includingEarliestPublished ? ", min(published)" : ""
+            sql = "SELECT count(*) AS count\(expiry) FROM (\(sql))"
         case .episodes, .ids:
             sql += "\nORDER BY \(order)"
             if let limit { sql += "\nLIMIT ?"; params.append(.integer(limit)) }

@@ -29,19 +29,43 @@ package enum EpisodeCountRequest: Equatable, Sendable {
         }
     }
 
-    package var usesClock: Bool {
-        if case let .view(_, filter, _) = self, case .lastDays = filter.published { return true }
-        return false
+    private var lookback: Double? {
+        if case let .view(_, filter, _) = self, case let .lastDays(days) = filter.published {
+            return Double(days) * 86_400_000
+        }
+        return nil
     }
 
-    func sql(now: Int64) -> CompiledQuery {
+    fileprivate var isRelativeDate: Bool { lookback != nil }
+
+    func read(in db: SQLite, now: Int64) throws -> EpisodeCountValue {
+        let lookback = lookback
+        let query: CompiledQuery
         switch self {
         case let .view(_, filter, limit):
-            ViewQuery.compile(filter: filter, sort: .publishedDesc, limit: limit, now: now, mode: .count)
+            query = ViewQuery.compile(filter: filter, sort: .publishedDesc, limit: limit, now: now,
+                                      mode: .count, edits: nil, includingEarliestPublished: lookback != nil)
         case let .playlist(id):
-            .init(sql: "SELECT count(*) FROM entry_index WHERE playlist_id = ?", params: [.text(id)])
+            query = .init(sql: "SELECT count(*) FROM entry_index WHERE playlist_id = ?", params: [.text(id)])
         }
+        return try db.read(query.sql, query.params) { row in
+            // Last Days includes the endpoint. Recount one millisecond after it.
+            let refreshAt = lookback.flatMap { interval in
+                row.double(1).flatMap { Int64(exactly: $0 + interval + 1) }
+            }
+            return EpisodeCountValue(count: Int(row.int(0)!), refreshAt: refreshAt.flatMap { $0 > now ? $0 : nil })
+        }.first!
     }
+}
+
+package struct EpisodeCountValue: Sendable {
+    package let count: Int
+    package let refreshAt: Int64?
+}
+
+package struct EpisodeCountBatch: Sendable {
+    package let counts: [EpisodeCountID: Int]
+    package let refreshAt: Int64?
 }
 
 struct EpisodeCountFields: OptionSet, Sendable, Equatable {
@@ -59,13 +83,13 @@ struct EpisodeCountFields: OptionSet, Sendable, Equatable {
 struct EpisodeCountChanges: Sendable, Equatable {
     var catalogue: [String: EpisodeCountFields] = [:]
     var played: Set<String> = []
-    var starred: Set<String> = []
-    var entries: Set<String> = []
+    var starredBefore: [String: Bool] = [:]
+    var entryDeltas: [String: Int] = [:]
     var progress: Set<String> = []
     var playlists: Set<String> = []
 
     var isEmpty: Bool {
-        catalogue.isEmpty && played.isEmpty && starred.isEmpty && entries.isEmpty && progress.isEmpty && playlists.isEmpty
+        catalogue.isEmpty && played.isEmpty && starredBefore.isEmpty && entryDeltas.isEmpty && progress.isEmpty && playlists.isEmpty
     }
 }
 
@@ -79,6 +103,8 @@ private struct EpisodeCountImpact {
     init(_ changes: [LibraryChanges], in db: SQLite) throws {
         var inserts = Set<Int64>()
         var facts: [String: EpisodeCountFields] = [:]
+        var starredBefore: [String: Bool] = [:]
+        var entryDeltas: [String: Int] = [:]
         for change in changes where change.affectsEpisodeCounts {
             unknownCatalogue = unknownCatalogue || change.catalogueNeedsReload || !change.deletedEpisodes.isEmpty
             unknownFacts = unknownFacts || !change.downloadStateResolved && change.stateParts.contains("episode_state")
@@ -87,8 +113,14 @@ private struct EpisodeCountImpact {
             let scope = change.countChanges
             for (id, fields) in scope.catalogue { podcasts[id, default: []].formUnion(fields) }
             for id in scope.played { facts[id, default: []].insert(.played) }
-            for id in scope.starred { facts[id, default: []].insert(.starred) }
-            for id in scope.entries { facts[id, default: []].insert(.entries) }
+            for (id, before) in scope.starredBefore {
+                facts[id, default: []].insert(.starred)
+                if starredBefore[id] == nil { starredBefore[id] = before }
+            }
+            for (id, delta) in scope.entryDeltas {
+                facts[id, default: []].insert(.entries)
+                entryDeltas[id, default: 0] += delta
+            }
             for id in scope.progress { facts[id, default: []].insert(.progress) }
             playlists.formUnion(scope.playlists)
         }
@@ -100,18 +132,27 @@ private struct EpisodeCountImpact {
             for id in changed { podcasts[id, default: []].insert(.membership) }
         }
         if !facts.isEmpty, !unknownCatalogue {
+            let eligibilityFields: EpisodeCountFields = [.starred, .entries]
+            let eligibility = "s.unsubscribed_at IS NOT NULL AND (ids.value & \(eligibilityFields.rawValue)) <> 0"
             let scope = try db.read("""
-                SELECT ids.key, e.subscription_id, s.unsubscribed_at IS NOT NULL
+                SELECT ids.key, e.subscription_id,
+                    CASE WHEN \(eligibility) THEN
+                        (SELECT count(*) FROM entry_index x WHERE x.episode_id = e.id) END,
+                    CASE WHEN \(eligibility) THEN EXISTS (
+                        SELECT 1 FROM episode_state st WHERE st.episode_id = e.id AND st.starred = 1
+                    ) END
                 FROM json_each(?) ids JOIN episode e ON e.id = ids.key
                 JOIN subscription s ON s.id = e.subscription_id
                 """, [.text(try ProtocolJSON.encode(facts.mapValues(\.rawValue)))]) {
-                    ($0.text(0)!, $0.text(1)!, $0.int(2) == 1)
+                    ($0.text(0)!, $0.text(1)!, $0.int(2), $0.int(3) == 1)
                 }
-            for (episode, podcast, unsubscribed) in scope {
-                let fields = facts[episode]!
-                podcasts[podcast, default: []].formUnion(fields)
-                // A starred Episode or an Entry can keep an unsubscribed Episode eligible.
-                if unsubscribed, !fields.isDisjoint(with: [.starred, .entries]) {
+            for (episode, podcast, entries, starred) in scope {
+                podcasts[podcast, default: []].formUnion(facts[episode]!)
+                guard let entries else { continue }
+                // Reconstruct eligibility at the start of the batch from the
+                // first star value and the net change in playlist memberships.
+                let wasKept = (starredBefore[episode] ?? starred) || entries - Int64(entryDeltas[episode] ?? 0) > 0
+                if wasKept != (starred || entries > 0) {
                     podcasts[podcast, default: []].insert(.membership)
                 }
             }
@@ -146,9 +187,8 @@ private struct EpisodeCountImpact {
 struct EpisodeCountCache {
     private struct Entry {
         let request: EpisodeCountRequest
-        let count: Int
         let now: Int64
-        let expiresAt: Double
+        let value: EpisodeCountValue
     }
 
     private var entries: [EpisodeCountID: Entry] = [:]
@@ -170,54 +210,53 @@ struct EpisodeCountCache {
     }
 
     mutating func count(_ request: EpisodeCountRequest, now: Int64, in db: SQLite) throws -> Int {
+        try timedCount(request, now: now, in: db).count
+    }
+
+    mutating func timedCount(_ request: EpisodeCountRequest, now: Int64, in db: SQLite) throws -> EpisodeCountValue {
         if let entry = entries[request.id], entry.request == request,
-           !request.usesClock || now >= entry.now && Double(now) <= entry.expiresAt {
-            return entry.count
+           !request.isRelativeDate || now >= entry.now && (entry.value.refreshAt.map { now < $0 } ?? true) {
+            return entry.value
         }
-        let query = request.sql(now: now)
-        let count = try db.read(query.sql, query.params) { Int($0.int(0)!) }.first!
+        let value = try request.read(in: db, now: now)
         #if DEBUG
         queries += 1
         #endif
-        let expiresAt: Double
-        if case let .view(_, filter, _) = request, case let .lastDays(days) = filter.published {
-            // An index seek finds the first possible expiry without evaluating
-            // the View a second time. Other predicates may give it a later expiry.
-            let interval = Double(days) * 86_400_000
-            let since = Double(now) - interval
-            let next = try db.read("""
-                SELECT published FROM episode WHERE published >= ? ORDER BY published LIMIT 1
-                """, [.real(since)]) { Double($0.int(0)!) }.first
-            expiresAt = next.map { $0 + interval } ?? .infinity
-        } else {
-            expiresAt = .infinity
-        }
         if entries.count >= 256, entries[request.id] == nil, let evicted = entries.keys.first {
             entries.removeValue(forKey: evicted)
         }
-        entries[request.id] = .init(request: request, count: count, now: now, expiresAt: expiresAt)
-        return count
+        entries[request.id] = .init(request: request, now: now, value: value)
+        return value
     }
 }
 
 extension EpisodeStore {
     package func counts(_ requests: [EpisodeCountRequest], now: Int64, generation: UInt64)
         async throws -> EpisodeQueryResult<[EpisodeCountID: Int]> {
+        let result = try await timedCounts(requests, now: now, generation: generation)
+        return .init(revision: result.revision, generation: generation, value: result.value.counts,
+                     episodeListRevision: result.episodeListRevision)
+    }
+
+    package func timedCounts(_ requests: [EpisodeCountRequest], now: Int64, generation: UInt64)
+        async throws -> EpisodeQueryResult<EpisodeCountBatch> {
         try await tagged(generation, count: true) { db in
             try db.advanceEpisodeCounts(history: database.publishedRevision)
-            var result: [EpisodeCountID: Int] = [:]
+            var counts: [EpisodeCountID: Int] = [:]
+            var refreshAt: Int64?
             for request in requests {
-                result[request.id] = try db.episodeCounts.count(request, now: now, in: db)
+                let value = try db.episodeCounts.timedCount(request, now: now, in: db)
+                counts[request.id] = value.count
+                if let next = value.refreshAt { refreshAt = min(refreshAt ?? next, next) }
             }
-            return result
+            return EpisodeCountBatch(counts: counts, refreshAt: refreshAt)
         }
     }
 
     package func draftCount(filter: ViewFilter, limit: Int64?, now: Int64, generation: UInt64)
-        async throws -> EpisodeQueryResult<Int> {
-        let query = ViewQuery.compile(filter: filter, sort: .publishedDesc, limit: limit, now: now, mode: .count)
+        async throws -> EpisodeQueryResult<EpisodeCountValue> {
         return try await tagged(generation, count: true) { db in
-            try db.read(query.sql, query.params) { Int($0.int(0)!) }.first!
+            try EpisodeCountRequest.view("", filter: filter, limit: limit).read(in: db, now: now)
         }
     }
 

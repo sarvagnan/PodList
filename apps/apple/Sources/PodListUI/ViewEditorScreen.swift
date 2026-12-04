@@ -45,7 +45,8 @@ struct ViewEditorScreen: SwiftUI.View {
                      cancelEnabled: !saving,
                      cancel: cancel, action: finish) {
             DraftEpisodeCountLabel(library: library, draft: draft,
-                database: app.storeViews && app.libraryEditing === editor ? app.database : nil)
+                database: app.storeViews && app.libraryEditing === editor ? app.database : nil,
+                clock: app.episodeCountClock)
             Form {
                 Section {
                     LabeledContent("Name") {
@@ -283,25 +284,24 @@ private struct DraftEpisodeCountLabel: SwiftUI.View {
     let library: LibraryModel
     let draft: PodListDomain.View
     let database: LocalDatabase?
+    let clock: EpisodeCountClock
     @State private var result: (Input, String)?
 
     private struct Input: Equatable {
         let database: LocalDatabase?
         let filter: ViewFilter
         let limit: Int64?
-        let clock: Int64?
         let legacySnapshot: LibraryProjectionIdentity?
         let legacyProgress: Int?
 
         static func == (lhs: Self, rhs: Self) -> Bool {
             lhs.database === rhs.database && lhs.filter == rhs.filter && lhs.limit == rhs.limit &&
-            lhs.clock == rhs.clock && lhs.legacySnapshot == rhs.legacySnapshot && lhs.legacyProgress == rhs.legacyProgress
+            lhs.legacySnapshot == rhs.legacySnapshot && lhs.legacyProgress == rhs.legacyProgress
         }
     }
 
     var body: some SwiftUI.View {
         let input = Input(database: database, filter: draft.filter, limit: draft.limit,
-                          clock: EpisodeCountRequest(draft).usesClock ? library.now : nil,
                           legacySnapshot: database == nil ? library.snapshotIdentity : nil,
                           legacyProgress: database == nil ? library.legacyDraftProgress(draft.filter) : nil)
         let text = if let (request, text) = result, request == input { text } else { "Counting matching Episodes…" }
@@ -312,21 +312,14 @@ private struct DraftEpisodeCountLabel: SwiftUI.View {
                     try await Task.sleep(for: .milliseconds(150))
                     try Task.checkCancellation()
                     if let database = input.database {
-                        let store = database.episodeStore
-                        await observeEpisodeCounts(in: database) { minimum, opening in
-                            guard !Task.isCancelled else { return nil }
-                            do {
-                                let now = input.clock == nil ? 0 : Int64(Date().timeIntervalSince1970 * 1000)
-                                let count = try await store.draftCount(filter: input.filter, limit: input.limit, now: now, generation: 0)
-                                guard !Task.isCancelled, count.revision >= minimum,
-                                      store.countResultIsPublished(count, opening: opening) else { return nil }
-                                result = (input, CountText.format(count.value, .matchingEpisode))
-                                return count.revision
-                            } catch { return nil }
+                        await observeDraftEpisodeCount(in: database, filter: input.filter, limit: input.limit, clock: clock) { count in
+                            let text = await Self.countText(count)
+                            if !Task.isCancelled { result = (input, text) }
                         }
                     } else {
                         let count = await Self.legacyCount(draft, library: library)
-                        if !Task.isCancelled { result = (input, CountText.format(count, .matchingEpisode)) }
+                        let text = await Self.countText(count)
+                        if !Task.isCancelled { result = (input, text) }
                     }
                 } catch { }
             }
@@ -334,6 +327,10 @@ private struct DraftEpisodeCountLabel: SwiftUI.View {
 
     @concurrent private static func legacyCount(_ draft: PodListDomain.View, library: LibraryModel) async -> Int {
         library.viewDraftCount(draft)
+    }
+
+    @concurrent private static func countText(_ count: Int) async -> String {
+        CountText.format(count, .matchingEpisode)
     }
 }
 #endif

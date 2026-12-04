@@ -144,6 +144,9 @@ public final class ApplicationModel {
     @ObservationIgnored private let transportFactory: @Sendable (ServerAddress) -> any SyncTransport
     @ObservationIgnored package private(set) var database: LocalDatabase?
     @ObservationIgnored var storeViews = true
+    #if os(macOS)
+    @ObservationIgnored var episodeCountClock = EpisodeCountClock.system
+    #endif
     @ObservationIgnored private var client: SyncClient?
     @ObservationIgnored private var deviceID = ""
     @ObservationIgnored private var generation = UUID()

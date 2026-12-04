@@ -1,9 +1,10 @@
 #if os(macOS)
 import AppKit
-import PodListData
+@testable import PodListData
 import PodListDomain
 import SQLite3
 import SwiftUI
+import Synchronization
 import Testing
 @testable import PodListUI
 
@@ -16,6 +17,109 @@ import Testing
 }
 
 #if DEBUG
+@MainActor
+@Test func countObserverRetriesWhenAnArtworkOnlyPagePublishes() async throws {
+    let db = try LocalDatabase(path: ":memory:", standalone: true)
+    try await db.saveState(.initial())
+    let original = episode()
+    try await db.upsertLibrary(subscriptions: [subscription()], episodes: [original])
+    let store = db.episodeStore
+    let request = EpisodeCountRequest.view("starred", filter: .init(starred: true), limit: nil)
+    var displayed: Int?
+    var waiting: CheckedContinuation<Void, Never>?
+    var rejected = false
+    let task = Task {
+        await observeEpisodeCounts(in: db) { minimum, opening in
+            if opening != nil, !rejected {
+                await withCheckedContinuation { waiting = $0 }
+            }
+            guard let result = try? await store.counts([request], now: 0, generation: 0),
+                  result.revision >= minimum else { return nil }
+            guard store.countResultIsPublished(result, opening: opening) else {
+                rejected = true
+                return nil
+            }
+            displayed = result.value[request.id]
+            return (result.revision, nil)
+        }
+    }
+    defer { task.cancel(); waiting?.resume() }
+    try await waitForStage4b { displayed == 0 }
+    try await db.record(.setStar(episodeId: original.id, starred: true), at: 1)
+    try await waitForStage4b { waiting != nil }
+    let published = store.publishedRevision
+    var updated = original
+    updated.artwork = .init(url: "https://example.test/art.png")
+    try await db.upsertLibrary(subscriptions: [], episodes: [updated], cursor: 1)
+    #expect(store.publishedRevision == published)
+    waiting?.resume()
+    waiting = nil
+    try await waitForStage4b { rejected }
+    #expect(displayed == 0)
+    await db.finishCatalogueChanges()
+    guard case let .changes(_, changes) = await db.libraryChanges(since: published) else {
+        Issue.record("Expected the artwork-only change")
+        return
+    }
+    #expect(changes.count == 1 && changes.allSatisfy { !$0.affectsEpisodeCounts })
+    try await waitForStage4b({ displayed == 1 }, timeout: .seconds(1))
+}
+
+private final class CountTestClock: Sendable {
+    let now: Mutex<Int64>
+    let scheduled = Mutex<[Int64]>([])
+
+    init(_ now: Int64) { self.now = Mutex(now) }
+
+    var clock: EpisodeCountClock {
+        EpisodeCountClock(now: { self.now.withLock { $0 } }, sleepUntil: { deadline in
+            self.scheduled.withLock { $0.append(deadline) }
+            while self.now.withLock({ $0 }) < deadline { try await Task.sleep(for: .milliseconds(1)) }
+        })
+    }
+
+    func advance(to time: Int64) { now.withLock { $0 = time } }
+}
+
+@MainActor
+@Test func relativeSidebarAndDraftCountsExpireWithoutADatabaseWrite() async throws {
+    let db = try LocalDatabase(path: ":memory:", standalone: true)
+    let now: Int64 = 90_000_000
+    let view = PodListDomain.View(id: "today", name: "Today",
+        filter: .init(published: .lastDays(days: 1), text: "garden"), sort: .publishedDesc, limit: 1)
+    var state = State.initial()
+    state.views = [view]
+    try await db.saveState(state)
+    try await db.upsertLibrary(subscriptions: [subscription()], episodes: [
+        episode("unrelated", title: "Ocean", published: now - 86_400_000),
+        episode("older", title: "Garden", published: now - 86_400_000 + 100),
+        episode("newer", title: "Garden", published: now - 86_400_000 + 200)
+    ])
+    let library = LibraryModel(snapshot: try await db.readLibrary(), deviceID: "test", now: now)
+    let initialRevision = await db.libraryRevision()
+    let sidebar = SidebarCounts()
+    let input = SidebarCounts.Input(library: library, database: db)
+    let clock = CountTestClock(now)
+    var draft: Int?
+    let sidebarTask = Task { await sidebar.run(input, library: library, clock: clock.clock) }
+    let draftTask = Task {
+        await observeDraftEpisodeCount(in: db, filter: view.filter, limit: view.limit, clock: clock.clock) { draft = $0 }
+    }
+    defer { sidebarTask.cancel(); draftTask.cancel() }
+
+    try await waitForStage4b {
+        sidebar.value(for: .view(view.id)).unobserved?.number == 1 && draft == 1 &&
+            clock.scheduled.withLock { $0.count == 2 }
+    }
+    #expect(clock.scheduled.withLock { $0 } == [now + 201, now + 201])
+    clock.advance(to: now + 200)
+    #expect(sidebar.value(for: .view(view.id)).unobserved?.number == 1)
+    #expect(draft == 1)
+    clock.advance(to: now + 201)
+    try await waitForStage4b { sidebar.value(for: .view(view.id)).unobserved?.number == 0 && draft == 0 }
+    #expect(await db.libraryRevision() == initialRevision)
+}
+
 @MainActor
 @Test func aStoreCountChangeReevaluatesOnlyItsSidebarRow() async throws {
     let db = try LocalDatabase(path: ":memory:", standalone: true)
@@ -108,7 +212,7 @@ import Testing
     let searchTask = Task { await rows.run(.search("garden"), database: db, window: window) }
     defer { searchTask.cancel() }
     let draft = try await db.episodeStore.draftCount(filter: view.filter, limit: view.limit, now: 0, generation: 4)
-    #expect(draft.value == 1 && draft.generation == 4)
+    #expect(draft.value.count == 1 && draft.generation == 4)
     try await waitForStage4b({ sidebar.value(for: .view(view.id)).unobserved?.number == 1 && rows.id(at: 0) == "a" },
                             timeout: .seconds(10))
     #expect(!writeFinished)
@@ -143,6 +247,7 @@ private final class MainQueueProbe {
     defer { try? FileManager.default.removeItem(at: directory) }
     let db = try LocalDatabase(path: directory.appendingPathComponent("library.sqlite").path, standalone: true)
 
+    let now = EpisodeCountClock.system.now()
     var state = State.initial()
     for (id, filter) in [
         ("all", ViewFilter()), ("unplayed", .init(played: .unplayed)), ("progress", .init(played: .inProgress)),
@@ -156,7 +261,7 @@ private final class MainQueueProbe {
     try await db.upsertLibrary(subscriptions: (0..<300).map { subscription("s\($0)") }, episodes: [])
     for start in stride(from: 0, to: 90_000, by: 500) {
         let page = (start..<start + 500).map { id in
-            var result = episode("e\(id)", subscriptionID: "s\(id % 300)", title: "Episode \(id)", published: Int64(id),
+            var result = episode("e\(id)", subscriptionID: "s\(id % 300)", title: "Episode \(id)", published: now - 90_000 + Int64(id),
                                  duration: Double(id % 8_000))
             result.description = id % 337 == 0 ? "Seasonal garden report" : "Regular weekly discussion"
             return result
@@ -165,9 +270,9 @@ private final class MainQueueProbe {
     }
     while try await db.indexPendingEpisodes() != 0 {}
     try await db.upsertLibrary(subscriptions: [], episodes: [
-        episode("pending", subscriptionID: "s0", title: "Garden pending", published: 90_002)
+        episode("pending", subscriptionID: "s0", title: "Garden pending", published: now)
     ])
-    let library = LibraryModel(snapshot: try await db.readLibrary(), deviceID: "test", now: 90_002)
+    let library = LibraryModel(snapshot: try await db.readLibrary(), deviceID: "test", now: now)
     let sidebar = SidebarCounts()
     let probe = MainQueueProbe()
     // Post from a background queue so timer wake-up jitter does not count as

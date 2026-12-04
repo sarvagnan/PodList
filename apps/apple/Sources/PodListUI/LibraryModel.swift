@@ -396,7 +396,6 @@ public final class LibraryModel: Sendable {
         let trash: [TrashedPlaylist]
         let sidebarOutline: [SidebarSection]
         let sidebarCountRequests: [EpisodeCountRequest]
-        let sidebarCountNow: Int64
         let views = Mutex<[String: [Episode]]>([:])
         let libraryEpisodes = Mutex<[Episode]?>(nil)
         let unfilteredRows = Mutex<[Destination: [EpisodeRow]]>([:])
@@ -439,7 +438,6 @@ public final class LibraryModel: Sendable {
             ]
             let requests = state.views.map(EpisodeCountRequest.init) + state.playlists.map { .playlist($0.id) }
             sidebarCountRequests = requests
-            sidebarCountNow = requests.contains(where: \.usesClock) ? now : 0
             let days = Set(snapshot.state.views.compactMap { view -> Int64? in
                 if case let .lastDays(days) = view.filter.published { return days }
                 return nil
@@ -685,7 +683,6 @@ public final class LibraryModel: Sendable {
 
     var sidebarOutline: [SidebarSection] { cache.sidebarOutline }
     var sidebarCountRequests: [EpisodeCountRequest] { cache.sidebarCountRequests }
-    var sidebarCountNow: Int64 { cache.sidebarCountNow }
     var legacySidebarProgress: Int? { cache.inProgressViewIDs.isEmpty ? nil : progressVersion.value }
 
     public var sidebar: [SidebarSection] {
@@ -776,7 +773,7 @@ public final class LibraryModel: Sendable {
             cached[destination] = rows
             return rows
         }
-        return matchingSearch(rows, search: search)
+        return matchingSearch(rows, search: search, literalSubstring: destination == .search)
     }
 
     /// The Settings sheet can preview a Playlist from Trash using the same Entry projection.
@@ -784,7 +781,7 @@ public final class LibraryModel: Sendable {
         matchingSearch(makePlaylistRows(playlist, isTrashed: true), search: search)
     }
 
-    private func matchingSearch(_ rows: [EpisodeRow], search: String) -> [EpisodeRow] {
+    private func matchingSearch(_ rows: [EpisodeRow], search: String, literalSubstring: Bool = false) -> [EpisodeRow] {
         guard !search.isEmpty, !rows.isEmpty else { return rows }
         let words = Mentions.words(search)
         guard !words.isEmpty else { return rows }
@@ -796,6 +793,10 @@ public final class LibraryModel: Sendable {
                 } else {
                     fields = [row.title, row.podcast, row.episode?.description ?? ""].map(Mentions.fold)
                     cached[row.id] = fields
+                }
+                if literalSubstring {
+                    // Global Search follows the same folded substring rule as a saved View.
+                    return words.allSatisfy { word in fields.contains { $0.range(of: word, options: .literal) != nil } }
                 }
                 return words.allSatisfy { word in fields.contains { $0.contains(word) } }
             }

@@ -229,7 +229,7 @@ public struct PodListWindow: SwiftUI.View {
         .background(LibraryPlaybackSpaceHost(toggle: .init(controller: app.playback, library: library)))
         .focusedSceneValue(\.podListOpenPlaylist, { window.navigate(to: .playlist(library.state.activePlaylistId)) })
         .focusedSceneValue(\.podListNowPlaying, { openWindow(id: "now-playing") })
-        .task(id: sidebarInput) { await sidebarCounts.run(sidebarInput, library: library) }
+        .task(id: sidebarInput) { await sidebarCounts.run(sidebarInput, library: library, clock: app.episodeCountClock) }
         .task(id: storeRequest) {
             guard let storeRequest else { storeRows.deactivate(); return }
             await storeRows.run(storeRequest.query(now: library.now), database: storeRequest.database,

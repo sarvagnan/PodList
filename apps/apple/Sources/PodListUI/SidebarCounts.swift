@@ -4,28 +4,88 @@ import PodListData
 import PodListDomain
 import SwiftUI
 
+struct EpisodeCountClock: Sendable {
+    let now: @Sendable () -> Int64
+    let sleepUntil: @Sendable (Int64) async throws -> Void
+
+    static let system = Self(now: wallTime, sleepUntil: { deadline in
+        while true {
+            let remaining = Double(deadline) - Double(wallTime())
+            guard remaining > 0 else { return }
+            try await Task.sleep(for: .milliseconds(Int64(min(remaining, 86_400_000))))
+        }
+    })
+
+    private static func wallTime() -> Int64 { Int64(Date().timeIntervalSince1970 * 1000) }
+}
+
 /// The first read is independent of the writer. Catch up after subscribing so
 /// a commit between that read and subscription cannot leave the counts stale.
 @MainActor
-func observeEpisodeCounts(in database: LocalDatabase, refresh: @MainActor (Int64, Int64?) async -> Int64?) async {
+func observeEpisodeCounts(in database: LocalDatabase, clock: EpisodeCountClock = .system,
+                          refresh: @MainActor (Int64, Int64?) async -> (revision: Int64, refreshAt: Int64?)?) async {
     let first = await refresh(0, nil)
     guard !Task.isCancelled else { return }
-    let subscription = await database.subscribeToLibraryChanges()
-    let store = database.episodeStore
-    // A subscription can be created while a newly committed page still awaits
-    // publication. Leave that page in the feed unless the first read saw it.
-    var cursor = max(first ?? 0, min(subscription.revision, store.publishedRevision))
-    if first.map({ $0 < cursor }) ?? true { _ = await refresh(cursor, first ?? 0) }
-    for await _ in subscription.updates {
-        guard !Task.isCancelled else { return }
-        switch await database.libraryChanges(since: cursor, publishedOnly: true) {
-        case let .reset(to: revision):
-            cursor = revision
-            _ = await refresh(cursor, first ?? 0)
-        case let .changes(through, changes):
-            cursor = through
-            if changes.contains(where: \.affectsEpisodeCounts) { _ = await refresh(cursor, first ?? 0) }
+    let opening = first?.revision ?? 0
+    var cursor = opening
+    var pending = first == nil
+    let (wakes, wake) = AsyncStream<Void>.makeStream(bufferingPolicy: .bufferingNewest(1))
+    let feed = Task {
+        let subscription = await database.subscribeToLibraryChanges()
+        @MainActor func drainChanges() async {
+            let batch = await database.libraryChanges(since: cursor, publishedOnly: true)
+            guard !Task.isCancelled else { return }
+            switch batch {
+            case let .reset(to: revision):
+                cursor = revision
+                pending = true
+            case let .changes(through, changes):
+                cursor = through
+                pending = pending || changes.contains(where: \.affectsEpisodeCounts)
+            }
+            wake.yield()
         }
+        await drainChanges()
+        for await _ in subscription.updates { await drainChanges() }
+    }
+    func schedule(_ refreshAt: Int64?) -> Task<Void, Never>? {
+        guard let refreshAt else { return nil }
+        return Task {
+            do {
+                try await clock.sleepUntil(refreshAt)
+                if !Task.isCancelled { wake.yield() }
+            } catch { }
+        }
+    }
+    var refreshAt = first?.refreshAt
+    var timer = schedule(refreshAt)
+    defer { feed.cancel(); timer?.cancel(); wake.finish() }
+    for await _ in wakes {
+        guard !Task.isCancelled else { return }
+        guard pending || refreshAt.map({ clock.now() >= $0 }) == true else { continue }
+        pending = false
+        if let result = await refresh(cursor, opening) {
+            refreshAt = result.refreshAt
+            timer?.cancel()
+            timer = schedule(refreshAt)
+        } else {
+            // The read may have seen an unpublished page. Retry on its
+            // publication even when that page itself has no count changes.
+            pending = true
+        }
+    }
+}
+
+@MainActor
+func observeDraftEpisodeCount(in database: LocalDatabase, filter: ViewFilter, limit: Int64?,
+                              clock: EpisodeCountClock, publish: @MainActor (Int) async -> Void) async {
+    let store = database.episodeStore
+    await observeEpisodeCounts(in: database, clock: clock) { minimum, opening in
+        guard !Task.isCancelled,
+              let result = try? await store.draftCount(filter: filter, limit: limit, now: clock.now(), generation: 0),
+              !Task.isCancelled, result.revision >= minimum, store.countResultIsPublished(result, opening: opening) else { return nil }
+        await publish(result.value.count)
+        return (result.revision, result.value.refreshAt)
     }
 }
 
@@ -89,7 +149,6 @@ final class SidebarCounts {
         let database: LocalDatabase?
         let outline: [SidebarSection]
         let requests: [EpisodeCountRequest]
-        let now: Int64
         let legacySnapshot: LibraryProjectionIdentity?
         let legacyProgress: Int?
 
@@ -97,14 +156,13 @@ final class SidebarCounts {
             self.database = database
             outline = library.sidebarOutline
             requests = library.sidebarCountRequests
-            now = library.sidebarCountNow
             legacySnapshot = database == nil ? library.snapshotIdentity : nil
             legacyProgress = database == nil ? library.legacySidebarProgress : nil
         }
 
         static func == (lhs: Self, rhs: Self) -> Bool {
             lhs.database === rhs.database && lhs.outline == rhs.outline && lhs.requests == rhs.requests &&
-            lhs.now == rhs.now && lhs.legacySnapshot == rhs.legacySnapshot && lhs.legacyProgress == rhs.legacyProgress
+            lhs.legacySnapshot == rhs.legacySnapshot && lhs.legacyProgress == rhs.legacyProgress
         }
     }
 
@@ -121,7 +179,7 @@ final class SidebarCounts {
         return count
     }
 
-    func run(_ input: Input, library: LibraryModel) async {
+    func run(_ input: Input, library: LibraryModel, clock: EpisodeCountClock = .system) async {
         guard !Task.isCancelled else { return }
         generation &+= 1
         let generation = generation
@@ -140,15 +198,15 @@ final class SidebarCounts {
         sources = sources.filter { next[$0.key] != nil }
         if let database {
             let store = database.episodeStore
-            await observeEpisodeCounts(in: database) { minimum, opening in
+            await observeEpisodeCounts(in: database, clock: clock) { minimum, opening in
                 guard !Task.isCancelled, self.generation == generation else { return nil }
                 do {
-                    let result = try await store.counts(input.requests, now: input.now, generation: generation)
+                    let result = try await store.timedCounts(input.requests, now: clock.now(), generation: generation)
                     guard !Task.isCancelled, self.generation == generation,
                           result.isCurrent(generation: generation, since: minimum),
                           store.countResultIsPublished(result, opening: opening) else { return nil }
-                    await self.apply(result.value, generation: generation)
-                    return result.revision
+                    await self.apply(result.value.counts, generation: generation)
+                    return (result.revision, result.value.refreshAt)
                 } catch {
                     return nil
                 }

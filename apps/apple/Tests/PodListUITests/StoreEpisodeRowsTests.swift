@@ -1,6 +1,6 @@
 #if os(macOS)
 import AppKit
-import PodListData
+@testable import PodListData
 import PodListDomain
 import SQLite3
 import SwiftUI
@@ -333,6 +333,137 @@ private func reviewFixtureView(_ filter: ViewFilter = .init()) -> PodListDomain.
 
 private func reviewEpisodes() -> [Episode] {
     (0..<84).map { episode("row-\($0)", title: "Title \($0)", published: Int64(84 - $0)) }
+}
+
+@MainActor
+@Test func globalSearchMatchesTheDocumentedFoldedSubstringsInPendingAndIndexedRows() async throws {
+    let db = try LocalDatabase(path: ":memory:", standalone: true)
+    try await db.saveState(.initial())
+    var indexed = episode("indexed", title: "abc 🧑🏾", published: 2)
+    indexed.description = "abc が"
+    try await db.upsertLibrary(subscriptions: [subscription()], episodes: [indexed])
+    while try await db.indexPendingEpisodes() != 0 {}
+    var pending = episode("pending", title: "abc 🧑🏾", published: 1)
+    pending.description = "abc か\u{3099}"
+    try await db.upsertLibrary(subscriptions: [], episodes: [pending])
+    let library = LibraryModel(snapshot: try await db.readLibrary(), deviceID: "test", now: 0)
+    let expected = ["indexed", "pending"]
+    for query in ["🧑", "か", "abc 🧑", "abc か"] {
+        let legacy = library.rows(for: .search, search: query).map(\.id)
+        let store = try await db.episodeStore.selectAll(.search(query), generation: 0).value
+        let first = try await db.episodeStore.firstScreen(.search(query), size: 2, generation: 0).value
+        #expect(store == expected)
+        #expect(legacy == store)
+        #expect(first.map(\.id) == expected)
+    }
+}
+
+@MainActor
+@Test func searchOpeningCompletesWhenTheUnpublishedPageFlushes() async throws {
+    let db = try LocalDatabase(path: ":memory:", standalone: true)
+    try await db.saveState(.initial())
+    try await db.upsertLibrary(subscriptions: [subscription()], episodes: reviewEpisodes())
+    let window = WindowModel()
+    window.navigate(to: .search)
+    window.search = "title"
+    let rows = StoreEpisodeRows()
+    let registration = StoreReadBarrier()
+    let order = StoreReadBarrier()
+    rows.beforeChangeSubscription = registration.hold
+    rows.beforeOrderRead = order.hold
+    var subscribed = false
+    rows.changeSubscriptionReady = { subscribed = true }
+    let task = Task { await rows.run(.search("title"), database: db, window: window) }
+    defer { task.cancel(); registration.release(); order.release() }
+    try await until { rows.count == 40 && order.entries == 1 && registration.entries == 1 }
+    try await db.upsertLibrary(subscriptions: [], episodes: [episode("extra", title: "Title Extra", published: 90)], cursor: 1)
+    #expect(db.episodeStore.publishedRevision == rows.revision)
+    registration.release()
+    try await until { subscribed }
+    order.release()
+    await rows.waitForOrder()
+    #expect(rows.totalCount == nil)
+    // Cancellation and network failure flush the final partial page without another commit.
+    await db.finishCatalogueChanges()
+    try await until({ rows.totalCount == 85 }, timeout: .seconds(1))
+}
+
+@MainActor
+@Test func narrowingSearchKeepsThePendingPhysicalSelection() async throws {
+    let db = try LocalDatabase(path: ":memory:", standalone: true)
+    try await db.saveState(.initial())
+    var episodes = reviewEpisodes()
+    for index in [0] + Array(50..<60) { episodes[index].title += " Keep" }
+    try await db.upsertLibrary(subscriptions: [subscription()], episodes: episodes)
+    let window = WindowModel()
+    window.navigate(to: .search)
+    window.search = "title"
+    let rows = StoreEpisodeRows()
+    let first = Task { await rows.run(.search("title"), database: db, window: window) }
+    defer { first.cancel() }
+    try await until { rows.totalCount == 84 }
+    rows.select([0])
+    await rows.waitForSelection()
+    try #require(window.selection == ["row-0"])
+
+    let barrier = StoreReadBarrier()
+    rows.beforeSelectionRead = barrier.hold
+    defer { barrier.release() }
+    rows.select(IndexSet(integersIn: 45..<65))
+    try await until { barrier.entries == 1 }
+    window.search = "keep"
+    first.cancel()
+    let narrowed = Task { await rows.run(.search("keep"), database: db, window: window) }
+    defer { narrowed.cancel() }
+    try await until { rows.totalCount == 11 }
+    barrier.release()
+    await rows.waitForSelection()
+    let expected = (50..<60).map { "row-\($0)" }
+    #expect(rows.selection.ids == expected)
+    #expect(window.selection == Set(expected))
+    #expect(rows.selectedIndexes == IndexSet(integersIn: 1..<11))
+}
+
+@MainActor
+@Test func searchCopyFinishesAgainstTheCapturedOrderAfterTheQueryChanges() async throws {
+    let db = try LocalDatabase(path: ":memory:", standalone: true)
+    try await db.saveState(.initial())
+    let episodes = reviewEpisodes()
+    try await db.upsertLibrary(subscriptions: [subscription()], episodes: episodes)
+    let window = WindowModel()
+    window.navigate(to: .search)
+    window.search = "title"
+    let rows = StoreEpisodeRows()
+    let first = Task { await rows.run(.search("title"), database: db, window: window) }
+    defer { first.cancel() }
+    try await until { rows.totalCount == 84 }
+    let scroll = NativeEpisodeScrollView(podcast: false)
+    let coordinator = NativeEpisodeTable.Coordinator()
+    coordinator.attach(to: scroll)
+    defer { coordinator.detach() }
+    var copied: [String]?
+    var activated: [String]?
+    coordinator.apply(.init(rows: rows, layout: .init(width: 685), selection: window.listBinding(\.selection),
+        anchor: .constant(nil), activate: { _ in }, contextMenu: { _ in nil }, rowAction: { _, _ in },
+        copyStoredRows: { copied = $0 }, activateStoredRows: { activated = $0 }), to: scroll)
+
+    let commands = StoreReadBarrier()
+    coordinator.beforeSelectionCommandRead = commands.hold
+    defer { commands.release() }
+    let range = 35..<80
+    scroll.table.selectRowIndexes(IndexSet(integersIn: range), byExtendingSelection: false)
+    coordinator.copy(in: scroll.table)
+    coordinator.activateSelection(in: scroll.table)
+    try await until { commands.entries == 2 }
+    window.search = "title 5"
+    first.cancel()
+    let narrowed = Task { await rows.run(.search("title 5"), database: db, window: window) }
+    defer { narrowed.cancel() }
+    try await until { rows.totalCount == episodes.filter { $0.title.contains("5") }.count }
+    commands.release()
+    try await until({ copied != nil }, timeout: .seconds(1))
+    #expect(copied == episodes[range].map(\.id))
+    #expect(activated == nil)
 }
 
 @MainActor

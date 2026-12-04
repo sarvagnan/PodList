@@ -102,7 +102,7 @@ final class SQLite {
             if let id = (new ?? old)?["episode_id"]?.string {
                 if crossedZero { pendingLibraryChanges?.countChanges.progress.insert(id) }
                 if changedMembership, let playlist = (new ?? old)?["playlist_id"]?.string {
-                    pendingLibraryChanges?.countChanges.entries.insert(id)
+                    pendingLibraryChanges?.countChanges.entryDeltas[id, default: 0] += old == nil ? 1 : -1
                     pendingLibraryChanges?.countChanges.playlists.insert(playlist)
                 }
             }
@@ -114,7 +114,9 @@ final class SQLite {
                 pendingLibraryChanges?.episodeListFactsChanged = true
                 if let id = (new ?? old)?["episode_id"]?.string {
                     if played { pendingLibraryChanges?.countChanges.played.insert(id) }
-                    if starred { pendingLibraryChanges?.countChanges.starred.insert(id) }
+                    if starred, pendingLibraryChanges?.countChanges.starredBefore[id] == nil {
+                        pendingLibraryChanges?.countChanges.starredBefore[id] = old?["starred"]?.int == 1
+                    }
                 }
             }
         default: break
