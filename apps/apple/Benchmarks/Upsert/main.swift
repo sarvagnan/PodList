@@ -25,6 +25,7 @@ private struct PageTiming: Encodable {
     let firstEpisode: Int
     let episodeCount: Int
     let seconds: Double
+    let sqlSeconds: [String: Double]
 }
 
 private struct IndexReport: Encodable {
@@ -125,7 +126,7 @@ private func run(count: Int, variant: Variant) async throws -> Report {
     let db = try LocalDatabase(path: file.path)
     try await prepare(variant, db: db)
     try await db.ensureState()
-    await db.startStatementTiming()
+    var timings: [String: Double] = [:]
     var pages: [PageTiming] = []
     var notesBytes = 0
     for start in stride(from: 0, to: count, by: pageSize) {
@@ -133,12 +134,15 @@ private func run(count: Int, variant: Variant) async throws -> Report {
         let subscriptions = (start / episodesPerFeed ... (end - 1) / episodesPerFeed).map(subscription)
         let episodes = (start..<end).map { episode($0, subscription: "synthetic-feed-\($0 / episodesPerFeed)") }
         notesBytes += episodes.reduce(0) { $0 + $1.description.utf8.count }
+        await db.startStatementTiming()
         let began = ContinuousClock.now
         try await db.upsertLibrary(subscriptions: subscriptions, episodes: episodes, cursor: Int64(end), catalogueComplete: end == count)
-        pages.append(PageTiming(firstEpisode: start, episodeCount: episodes.count, seconds: seconds(began.duration(to: .now))))
+        let elapsed = seconds(began.duration(to: .now))
+        let statements = await db.finishStatementTiming()
+        let pageSQL = statements.reduce(into: [String: Double]()) { $0[label($1.key), default: 0] += seconds($1.value) }
+        for (statement, timing) in pageSQL { timings[statement, default: 0] += timing }
+        pages.append(PageTiming(firstEpisode: start, episodeCount: episodes.count, seconds: elapsed, sqlSeconds: pageSQL))
     }
-    let statements = await db.finishStatementTiming()
-    let timings = statements.reduce(into: [String: Double]()) { $0[label($1.key), default: 0] += seconds($1.value) }
     let countRead = try await db.query("SELECT count(*) AS n FROM episode").first?["n"]?.int
     guard countRead == Int64(count) else { throw DatabaseFailure(description: "Unexpected Episode count: \(countRead ?? -1)") }
     let listTimings = try await measureLists(db: db)
