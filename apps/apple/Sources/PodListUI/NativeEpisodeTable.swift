@@ -73,6 +73,24 @@ extension PodcastPageRows: ProjectedEpisodeRows {
     func podcastName(at index: Int) -> String { podcastTitle }
 }
 
+extension PlaylistTimelineProjection: ProjectedEpisodeRows {
+    var rowIndices: [String: Int] { index }
+    func episode(at index: Int) -> any NativeEpisodeRow { TimelineEpisodeRow(event: rows[index]) }
+    func podcastName(at index: Int) -> String { rows[index].eventText }
+}
+
+private struct TimelineEpisodeRow: NativeEpisodeRow {
+    let event: PlaylistTimelineRow
+    var id: String { event.tag }
+    var actionID: String { id }
+    var title: String { event.title }
+    var tablePublished: Int64? { event.event.at }
+    var durationText: String { "—" }
+    var badge: EpisodeBadge { EpisodeBadge() }
+    var ordinal: Int? { nil }
+    var isCursor: Bool { false }
+}
+
 enum NativeEpisodeColumn: String, CaseIterable {
     case episode = "Episode", published = "Published", length = "Length", state = "State"
 
@@ -105,6 +123,7 @@ struct NativeEpisodeTable: NSViewRepresentable {
     var podcast = false
     var playlist = false
     var history = false
+    var timeline = false
     @Binding var selection: Set<String>
     @Binding var anchor: RowAnchor?
     let activate: (Set<String>) -> Void
@@ -186,9 +205,10 @@ struct NativeEpisodeTable: NSViewRepresentable {
             let reload = previous?.rows !== next.rows
             let table = scroll.table
             configuration = next
-            if reload || previous?.playlist != next.playlist || previous?.history != next.history {
+            if reload || previous?.playlist != next.playlist || previous?.history != next.history || previous?.timeline != next.timeline {
                 table.tableColumns[0].title = next.playlist ? "Entry" : "Episode"
-                table.tableColumns[1].title = next.playlist ? "Position" : next.history ? "Finished" : "Published"
+                table.tableColumns[1].title = next.playlist ? "Position" : next.history ? "Finished" : next.timeline ? "Date" : "Published"
+                table.allowsMultipleSelection = !next.timeline
             }
             table.setAccessibilityLabel(next.accessibilityLabel)
             if next.dropStoredRows != nil {
@@ -220,7 +240,7 @@ struct NativeEpisodeTable: NSViewRepresentable {
                 observeStoredRows(next.rows as? StoreEpisodeRows, in: table)
                 table.reloadData()
             }
-            updateColumns(in: table, layout: next.layout, podcast: next.podcast, playlist: next.playlist)
+            updateColumns(in: table, layout: next.layout, podcast: next.podcast, playlist: next.playlist, timeline: next.timeline)
             if reload || next.selection != appliedSelection {
                 appliedSelection = next.selection
                 let indices = (next.rows as? StoreEpisodeRows)?.selectedIndexes ?? next.rows.indexes(for: appliedSelection)
@@ -333,15 +353,23 @@ struct NativeEpisodeTable: NSViewRepresentable {
             }
         }
 
-        private func updateColumns(in table: NativeEpisodeNSTableView, layout: EpisodeTableLayout, podcast: Bool, playlist: Bool) {
+        private func updateColumns(in table: NativeEpisodeNSTableView, layout: EpisodeTableLayout, podcast: Bool, playlist: Bool, timeline: Bool) {
             guard appliedWidth != layout.width else { return }
             appliedWidth = layout.width
             applyingColumns = true
             defer { applyingColumns = false }
-            let visible = NativeEpisodeColumn.visible(in: layout)
+            let visible: [NativeEpisodeColumn] = timeline ? [.episode, .published] : NativeEpisodeColumn.visible(in: layout)
             for (kind, column) in zip(NativeEpisodeColumn.allCases, table.tableColumns) {
                 column.isHidden = !visible.contains(kind)
-                let limits = if playlist {
+                let limits = if timeline {
+                    switch kind {
+                    case .episode: EpisodeTableLayout.ColumnWidth(
+                        minimum: EpisodeTableLayout.minimumTitleWidth,
+                        ideal: max(EpisodeTableLayout.minimumTitleWidth, layout.width - 210),
+                        maximum: max(EpisodeTableLayout.minimumTitleWidth, layout.width - 120))
+                    default: EpisodeTableLayout.ColumnWidth(minimum: 100, ideal: 150, maximum: 240)
+                    }
+                } else if playlist {
                     switch kind {
                     case .episode: layout.playlistTitle
                     case .published: EpisodeTableLayout.position
@@ -409,9 +437,10 @@ struct NativeEpisodeTable: NSViewRepresentable {
                     : NativeEpisodeCell(column: kind, wraps: configuration.podcast && kind == .state))
             if let title = cell as? NativeEpisodeTitleCell {
                 title.present(episode, podcast: configuration.rows.podcastName(at: row),
-                              podcastPage: configuration.podcast, showsPlaybackMark: !configuration.layout.showsState,
+                              podcastPage: configuration.podcast, inPlaylist: configuration.playlist, showsPlaybackMark: !configuration.layout.showsState,
                               isDownloaded: configuration.isDownloaded)
                 title.rowSelected = tableView.selectedRowIndexes.contains(row)
+                if let timeline = episode as? TimelineEpisodeRow { title.presentRewind(timeline.event.rewindText) }
                 updateActions(in: title, row: row, using: configuration)
                 title.perform = { [weak self, weak cell, weak tableView] action in
                     guard let self, let cell, let tableView, let latest = self.configuration else { return }
@@ -421,7 +450,9 @@ struct NativeEpisodeTable: NSViewRepresentable {
                 }
             } else {
                 switch kind {
-                case .published: cell.present(configuration.playlist ? episode.positionText : published(episode.tablePublished))
+                case .published:
+                    cell.present((episode as? TimelineEpisodeRow)?.event.dateText ??
+                                 (configuration.playlist ? episode.positionText : published(episode.tablePublished)))
                 case .length: cell.present(episode.durationText)
                 case .state: cell.observeBadge(episode.badge)
                 case .episode: break
@@ -432,10 +463,13 @@ struct NativeEpisodeTable: NSViewRepresentable {
 
         private func updateActions(in cell: NativeEpisodeTitleCell, row: Int, using configuration: NativeEpisodeTable) {
             guard (0..<configuration.rows.count).contains(row) else { return }
-            cell.setActions(visible: configuration.showsRowActions,
+            let episode = configuration.rows.episode(at: row)
+            let visible = (episode as? TimelineEpisodeRow).map { $0.event.canRewind && cell.rowSelected }
+                ?? configuration.showsRowActions
+            cell.setActions(visible: visible,
                             enabled: configuration.rows.id(at: row) != nil &&
                                 !configuration.disabledRowIDs.contains(configuration.rows.episode(at: row).actionID),
-                            showBorders: configuration.showButtonShapes)
+                            showBorders: configuration.showButtonShapes, inPlaylist: configuration.playlist || configuration.timeline)
         }
 
         private func published(_ timestamp: Int64?) -> String {
@@ -461,6 +495,13 @@ struct NativeEpisodeTable: NSViewRepresentable {
             if let rows = configuration.rows as? StoreEpisodeRows {
                 rows.select(table.selectedRowIndexes)
                 return
+            }
+            if configuration.timeline {
+                table.enumerateAvailableRowViews { row, index in
+                    guard let cell = row.view(atColumn: 0) as? NativeEpisodeTitleCell else { return }
+                    cell.rowSelected = table.selectedRowIndexes.contains(index)
+                    self.updateActions(in: cell, row: index, using: configuration)
+                }
             }
             let selection = selectedIDs(in: table)
             appliedSelection = selection

@@ -900,6 +900,7 @@ public struct PodListWindow: SwiftUI.View {
     }
 
     private func usesStore(for context: WindowContext, in library: LibraryModel) -> Bool {
+        if case .playlist = context.destination, context.playlistTab == .timeline { return app.database != nil }
         guard let database = app.database else { return false }
         return StoreEpisodeRequest.make(database: database, destination: context.destination, search: context.search,
             podcastPage: context.podcastFeed != nil, textScale: textScale, library: library, storeViews: app.storeViews, playlistTab: context.playlistTab) != nil

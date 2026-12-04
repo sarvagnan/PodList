@@ -18,9 +18,13 @@ struct PlaylistContentView: SwiftUI.View {
     @Environment(\.macTextScale) private var textScale
     @State private var optionCopy = false
     @State private var rewindTarget: TimelineEvent?
+    @State private var storedTimeline = StoredPlaylistTimeline()
 
     var body: some SwiftUI.View {
-        let activity = window.playlistTab == .timeline ? library.playlistTimeline(playlist.id, isTrashed: isTrashed) : nil
+        let timelineInput = window.playlistTab == .timeline ? app.database.map {
+            StoredPlaylistTimeline.Input(database: $0, id: playlist.id, trashed: isTrashed)
+        } : nil
+        let activity = timelineInput == nil ? nil : storedTimeline.projection
         VStack(spacing: 0) {
             GeometryReader { geometry in
                 let size = EpisodeTableLayout.viewportSize(geometry.size)
@@ -30,7 +34,9 @@ struct PlaylistContentView: SwiftUI.View {
                         if let stored { storedEntries(stored) } else { entries }
                     case .history:
                         if let stored { storedHistory(stored) }
-                    case .timeline: if let activity { timeline(activity) }
+                    case .timeline:
+                        if let activity { timeline(activity) }
+                        else { ProgressView("Loading Timeline…").frame(maxWidth: .infinity, maxHeight: .infinity) }
                     }
                 }
                 .frame(width: size.width, height: size.height)
@@ -41,8 +47,12 @@ struct PlaylistContentView: SwiftUI.View {
         .focusedSceneValue(\.podListPlaylist, isTrashed ? nil : PlaylistCommandContext(
             playlist: playlist, entries: library.playlistEntries(playlist.id), presentation: presentation, window: window))
         .focusedSceneValue(\.podListRewind, rewindAction(activity))
-        .onChange(of: activity?.ids) { _, ids in
-            if !isTrashed, let ids { window.reconcileTimeline(ids: ids) }
+        .task(id: timelineInput) { if let timelineInput { await storedTimeline.run(timelineInput) } }
+        .onChange(of: activity?.ids, initial: true) { _, ids in
+            if !isTrashed, library.snapshot.isReady, let ids { window.reconcileTimeline(ids: ids) }
+        }
+        .onChange(of: library.snapshot.isReady) { _, ready in
+            if ready, !isTrashed, let activity { window.reconcileTimeline(ids: activity.ids) }
         }
         .sheet(item: $rewindTarget) { event in
             RewindSheet(playlistID: playlist.id, target: event.moment, library: library, editing: editing) {
@@ -383,6 +393,22 @@ struct PlaylistContentView: SwiftUI.View {
         Group {
             if activity.rows.isEmpty {
                 PodListEmptyState("No Listening Timeline", systemImage: "clock.arrow.circlepath", description: "Listening and deliberate edits are kept here for 30 days. Play an Entry to begin.")
+            } else if textScale <= 1 {
+                let selected = window.listBinding(\.timelineSelection)
+                EpisodeTableViewport { layout in
+                    NativeEpisodeTable(rows: activity, layout: layout, timeline: true,
+                        selection: Binding(get: { selected.wrappedValue.map { [$0] } ?? [] },
+                                           set: { selected.wrappedValue = $0.first }),
+                        anchor: window.listBinding(\.scrollAnchor), activate: { _ in },
+                        contextMenu: { ids in
+                            guard !isTrashed, let id = ids.first, let row = activity.byTag[id], row.canRewind else { return nil }
+                            return .init(items: [.button("Rewind to Here…") { rewindTarget = row.event }], enabled: !editing.busy)
+                        },
+                        rowAction: { index, _ in
+                            let row = activity.rows[index]
+                            if !isTrashed, row.canRewind { rewindTarget = row.event }
+                        }, accessibilityLabel: "Listening Timeline")
+                }
             } else {
                 let selection = window.listBinding(\.timelineSelection)
                 List(activity.rows, selection: selection) { row in
@@ -392,14 +418,14 @@ struct PlaylistContentView: SwiftUI.View {
                     HStack {
                         VStack(alignment: .leading, spacing: 4) {
                             Text(row.title).macContentFont(.headline)
-                            Text(date(event.at)).foregroundStyle(MacReadableSecondaryStyle(isSelected: selected))
-                            Text(eventLabel(event)).macContentFont(.subheadline).foregroundStyle(MacReadableSecondaryStyle(isSelected: selected))
+                            Text(row.dateText).foregroundStyle(MacReadableSecondaryStyle(isSelected: selected))
+                            Text(row.eventText).macContentFont(.subheadline).foregroundStyle(MacReadableSecondaryStyle(isSelected: selected))
                         }
                         Spacer()
                         if selected, canRewind {
                             Button("Rewind to Here…") { rewindTarget = event }
                                 .buttonStyle(.borderless).foregroundStyle(MacRowAccentStyle())
-                                .accessibilityLabel("Rewind to \(date(event.moment))…")
+                                .accessibilityLabel(row.rewindText)
                                 .accessibilityIdentifier("timeline.rewind")
                                 .help("Preview rewinding this playlist to this moment")
                         }
@@ -431,19 +457,7 @@ struct PlaylistContentView: SwiftUI.View {
               let row = activity.byTag[id], row.canRewind else { return nil }
         return { rewindTarget = row.event }
     }
-    private func eventLabel(_ event: TimelineEvent) -> String {
-        switch event.kind {
-        case "listened":
-            let from = Presentation.time(event.from), to = Presentation.time(event.to)
-            return "Listened at \(from == to ? from : "\(from)–\(to)")\(event.end != event.at ? " · Until \(date(event.end))" : "")"
-        case "finished": return "Finished"
-        case "added": return "Added to Playlist"
-        case "removed": return "Removed from Playlist"
-        case "moved": return "Moved in Playlist"
-        default: return "Marked Played"
-        }
-    }
-    private func date(_ at: Int64) -> String { Presentation.timelineDate(at) }
+
 }
 
 private struct EntryPositionCell: SwiftUI.View {

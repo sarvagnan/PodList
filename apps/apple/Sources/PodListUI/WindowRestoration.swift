@@ -75,8 +75,10 @@ struct WindowContext: Codable, Equatable {
             return result
         }
         if storeBacked, result.destination == destination {
-            result.timelineSelection = nil
-            return result
+            switch destination {
+            case .playlist, .view, .search: return result
+            default: break
+            }
         }
         if result.destination == .search {
             result.timelineSelection = nil

@@ -65,6 +65,39 @@ func historyMatchesPlaylistRules(seed: UInt64) async throws {
 
 }
 
+@MainActor
+@Test(arguments: [UInt64(13), 31, 97])
+func timelineMatchesPlaylistRules(seed: UInt64) async throws {
+    let now: Int64 = 10_000_000
+    var random = ActivityFixtureRandom(seed: seed)
+    var state = State.initial()
+    let id = state.activePlaylistId
+    let episodes = (0..<64).map { episode("e-\($0)", title: "Episode \($0)", published: Int64($0)) }
+    let ids = (0..<70).map { "e-\($0)" }
+    state.playlists[0].history = (0..<140).map {
+        .init(episodeId: ids[random.next(ids.count)], finishedAt: now - 140 + Int64($0 / 2))
+    }
+    state.playlists[0].timeline = (0..<80).map {
+        .init(at: now - 200 + Int64($0), episodeId: ids[random.next(ids.count)], position: Double(random.next(400)))
+    }
+    state.playlists[0].entries = ids.prefix(28).map { .init(episodeId: $0, position: 2, positionAt: now) }
+    for episode in episodes where random.next(2) == 0 {
+        state.episodeStates[episode.id] = .init(episodeId: episode.id,
+            played: .init(at: now, source: random.next(2) == 0 ? .user : .playback(playlistId: id)), starred: false)
+    }
+    let db = try LocalDatabase(path: ":memory:", standalone: true)
+    try await db.saveState(state)
+    try await db.upsertLibrary(subscriptions: [subscription()], episodes: episodes)
+    let store = db.episodeStore
+    let library = LibraryModel(snapshot: try await db.readLibrary(), deviceID: "test", now: now)
+    let timeline = try await store.timeline(playlistID: id, trashed: false, now: now).value
+    let legacyTimeline = library.playlistTimeline(id, isTrashed: false, at: now)
+    let rendered = PlaylistTimelineProjection(timeline, at: now)
+    #expect(rendered.ids == legacyTimeline.ids)
+    #expect(rendered.rows.map(\.title) == legacyTimeline.rows.map(\.title))
+    #expect(rendered.rows.map(\.canRewind) == legacyTimeline.rows.map(\.canRewind))
+}
+
 @MainActor private func waitForStage4c(_ predicate: () -> Bool, sourceLocation: SourceLocation = #_sourceLocation) async throws {
     let deadline = ContinuousClock.now + .seconds(10)
     while !predicate(), .now < deadline { try await Task.sleep(for: .milliseconds(2)) }
