@@ -185,6 +185,8 @@ public final class PlaylistEditingModel {
         await performEdit(name: name, message: message, reload: reload, start: start, undoManager: undoManager, build: build)
     }
 
+    private struct StalePlaylistEntry: Error {}
+
     private func performEdit(name: String, message: String?, reload: Bool, start: Bool, undoManager: UndoManager?,
                              factChanges: [Change] = [], build: @escaping @Sendable (State) throws -> [Change]) async -> Bool {
         guard !busy, !ended else { return false }
@@ -209,6 +211,8 @@ public final class PlaylistEditingModel {
             else { try await action() }
             await changed()
             return true
+        } catch is StalePlaylistEntry {
+            return false
         } catch {
             if !facts.isEmpty { for observer in episodeFactObservers.values { observer(intent, [:], nil) } }
             self.error = LibraryMessages.failure(error, operation: .playlistEdit)
@@ -377,7 +381,8 @@ public final class PlaylistEditingModel {
     }
     func settleIntentUndo() async { await intentUndoTask?.value }
     @discardableResult
-    public func add(_ ids: [String], to target: String? = nil, newName: String? = nil, placement: Placement, undoManager: UndoManager? = nil) async -> String? {
+    public func add(_ ids: [String], to target: String? = nil, newName: String? = nil, placement: Placement, undoManager: UndoManager? = nil,
+                    preserveActiveCursor: Bool = false) async -> String? {
         guard !ids.isEmpty else { return nil }
         let newID = UUID().uuidString
         let succeeded = await edit(name: placement == .now ? "Play Now" : placement == .next ? "Play Next" : "Play Last", start: placement == .now, undoManager: undoManager) { state in
@@ -392,7 +397,9 @@ public final class PlaylistEditingModel {
                 guard let existing = state.playlists.first(where: { $0.id == id }) else { throw DatabaseFailure(description: "Playlist unavailable.") }
                 playlist = existing
             }
-            changes += EpisodeActions.addMany(ids, playlist: playlist, placement: placement)
+            let preservesCursor = preserveActiveCursor && placement != .now && id == state.activePlaylistId
+            let additions = preservesCursor ? ids.filter { $0 != playlist.cursor } : ids
+            changes += EpisodeActions.addMany(additions, playlist: playlist, placement: placement)
             if placement == .now { changes.append(.setActivePlaylist(playlistId: id)) }
             return changes
         }
@@ -510,14 +517,50 @@ public final class PlaylistEditingModel {
     }
     @discardableResult
     public func playFromHere(playlistID: String, episodeID: String?, undoManager: UndoManager? = nil) async -> Bool {
-        let succeeded = await edit([.setActivePlaylist(playlistId: playlistID), .setCursor(playlistId: playlistID, episodeId: episodeID)], name: "Play from Here", reload: true, start: episodeID != nil, undoManager: undoManager)
+        await playFromHere(playlistID: playlistID, episodeID: episodeID, requiresActivePlaylist: false, undoManager: undoManager)
+    }
+
+    @discardableResult
+    func playFromQueue(playlistID: String, episodeID: String) async -> Bool {
+        await playFromHere(playlistID: playlistID, episodeID: episodeID, requiresActivePlaylist: true, undoManager: nil)
+    }
+
+    private func playFromHere(playlistID: String, episodeID: String?, requiresActivePlaylist: Bool,
+                              undoManager: UndoManager?) async -> Bool {
+        let succeeded = await edit(name: "Play from Here", reload: true, start: episodeID != nil, undoManager: undoManager) { state in
+            guard !requiresActivePlaylist || state.activePlaylistId == playlistID,
+                  let playlist = state.playlists.first(where: { $0.id == playlistID }),
+                  episodeID.map({ id in playlist.entries.contains { $0.episodeId == id } }) ?? true else {
+                throw StalePlaylistEntry()
+            }
+            return [.setActivePlaylist(playlistId: playlistID), .setCursor(playlistId: playlistID, episodeId: episodeID)]
+        }
         if succeeded, let episodeID { donate(.playInPlaylist(episodeID, playlist: playlistID)) }
         return succeeded
     }
-    @discardableResult
-    private func edit(_ changes: [Change], name: String, reload: Bool, start: Bool, undoManager: UndoManager? = nil) async -> Bool {
-        await edit(name: name, reload: reload, start: start, undoManager: undoManager) { _ in changes }
+
+    func removeFromQueue(playlistID: String, episodeID: String) async {
+        await edit(name: "Remove from Playlist", reload: true) { state in
+            guard state.activePlaylistId == playlistID,
+                  state.playlists.first(where: { $0.id == playlistID })?.entries.contains(where: { $0.episodeId == episodeID }) == true else {
+                throw StalePlaylistEntry()
+            }
+            return [.removeEntry(playlistId: playlistID, episodeId: episodeID)]
+        }
     }
+    func moveInQueue(playlistID: String, episodeID: String, loaded: PlaybackQueueTarget?, down: Bool) async {
+        await edit(name: down ? "Move Down" : "Move Up") { state in
+            guard state.activePlaylistId == playlistID,
+                  let list = state.playlists.first(where: { $0.id == playlistID }) else { return [] }
+            let entries = PlaylistEntryLookup(list)
+            guard let index = entries.index(of: episodeID) else { return [] }
+            let first = PlaybackQueueTarget.firstUpcoming(in: list, loaded: loaded, indexOf: entries.index(of:))
+            let adjacent = index + (down ? 1 : -1)
+            guard index >= first, adjacent >= first, list.entries.indices.contains(adjacent) else { return [] }
+            return EpisodeActions.move([episodeID], in: list, to: down ? adjacent + 1 : adjacent)
+        }
+    }
+
     public func rewind(_ id: String, to: Int64) async -> Bool {
         await edit([.rewind(playlistId: id, to: to)], name: "Rewind", reload: true)
     }

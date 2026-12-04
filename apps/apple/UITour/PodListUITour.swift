@@ -675,13 +675,21 @@ final class PodListUITour: XCTestCase {
         try capture("25-download-rules", expectsSheet: true)
         try dismissSheet("Cancel")
         try navigate("Default")
+        try firstEpisodePoint().click()
+        XCTAssertTrue(episodeRows.matching(NSPredicate(format: "selected == true")).firstMatch.exists,
+                      "A collapsed player must let an Episode row receive mouse input")
+        try navigate("Subscriptions")
+        try ready(library.buttons["Open Market Hours, Subscription"])
+        try navigate("Default")
         try openNowPlaying()
+        XCTAssertFalse(library.outlines["Sidebar"].exists, "Covered browsing content must leave the accessibility tree")
         XCTAssertFalse(library.sheets.firstMatch.exists)
         XCTAssertFalse(app.windows["Now Playing"].exists, "Now Playing belongs to Library")
-        for name in ["Play", "Playback Speed", "Sleep Timer"] {
+        for name in ["Open Now Playing", "Back 15 Seconds", "Play", "Forward 30 Seconds", "Playback Speed", "Sleep Timer", "Up Next"] {
             let control = playerBar.buttons[name]
             try ready(control)
-            XCTAssertTrue(library.frame.contains(control.frame), "Playback controls must fit above the sheet content")
+            XCTAssertTrue(control.isHittable && library.frame.contains(control.frame),
+                          "Playback controls must remain hittable above the sections")
         }
 
         let speed = playerBar.buttons["Playback Speed"]
@@ -703,12 +711,32 @@ final class PodListUITour: XCTestCase {
         try ready(addFromDetails)
         try ready(text("Show Notes", in: nowPlayingSheet))
         try capture("26-now-playing-details")
+        let detailsTitle = nowPlayingSheet.staticTexts["nowPlaying.episodeTitle"]
+        try ready(detailsTitle)
+        let currentTitle = detailsTitle.label
         try click(addFromDetails)
         try sheet("to a Playlist")
-        try dismissSheet("Cancel")
+        let addPicker = library.sheets.firstMatch.popUpButtons.firstMatch
+        try click(addPicker)
+        let workshop = addPicker.menuItems["Workshop"].firstMatch
+        try click(workshop.exists ? workshop : app.menuItems["Workshop"].firstMatch)
+        try dismissSheet("Add") // Add places the Episode last, without starting playback.
         try ready(addFromDetails)
-        try click(nowPlayingClose)
+        XCTAssertEqual(detailsTitle.label, currentTitle, "Finishing Add must keep the same Episode and Details")
+        try ready(text(currentTitle, in: playerBar))
+
+        let position = playerBar.sliders["Position"]
+        try click(playerBar.buttons["Play"])
+        try ready(playerBar.buttons["Pause"])
+        playerBar.coordinate(withNormalizedOffset: .zero).withOffset(CGVector(dx: 10, dy: 8)).click()
         try waitForNowPlayingToClose()
+        try ready(playerBar.buttons["Pause"])
+        let afterClose = try XCTUnwrap(syncSeconds(position))
+        let advanced = NSPredicate { _, _ in (self.syncSeconds(position) ?? 0) > afterClose }
+        XCTAssertEqual(XCTWaiter.wait(for: [XCTNSPredicateExpectation(predicate: advanced, object: nil)], timeout: 10), .completed,
+                       "Dismissing by the bar background must leave playback advancing")
+        try click(playerBar.buttons["Pause"])
+        try menuCommand("Edit", "Undo Play Last", waitForEnabled: true)
         try openNowPlaying()
         library.typeKey(.escape, modifierFlags: [])
         try waitForNowPlayingToClose()
@@ -859,6 +887,7 @@ final class PodListUITour: XCTestCase {
         try assertClearSearchTarget(windowWidth: 760)
         try captureHalfDisplay()
         if style == "Light" {
+            try checkNowPlayingAcrossLibraryWindows()
             try checkNowPlayingFollowUps()
             try checkFeedRefreshProgress()
             try checkDisconnectedSettingsAddress(reconnectTo: origin)
@@ -880,9 +909,13 @@ final class PodListUITour: XCTestCase {
         try ready(nowPlayingClose)
         try ready(nowPlayingSheet)
         let reachedToolbar = NSPredicate { _, _ in
-            self.playerBar.frame.minY < self.library.frame.minY + 120
+            let bar = self.playerBar.frame
+            let sections = self.nowPlayingSheet.frame
+            return bar.minY < self.library.frame.minY + 120 && abs(bar.maxY - sections.minY) <= 2
         }
         XCTAssertEqual(XCTWaiter.wait(for: [XCTNSPredicateExpectation(predicate: reachedToolbar, object: nil)], timeout: 10), .completed)
+        XCTAssertEqual(library.descendants(matching: .any).matching(identifier: "library.player").count, 1,
+                       "The single playback bar must meet the sections directly below the toolbar")
     }
 
     private func waitForNowPlayingToClose() throws {
@@ -911,6 +944,35 @@ final class PodListUITour: XCTestCase {
         try capture("now-playing-chapters")
         try click(nowPlayingClose)
         try waitForNowPlayingToClose()
+    }
+
+    private func checkNowPlayingAcrossLibraryWindows() throws {
+        let firstID = library.identifier
+        let first = app.windows[firstID]
+        let firstBar = first.descendants(matching: .any).matching(identifier: "library.player").firstMatch
+        let firstClose = first.buttons["nowPlaying.close"]
+        let firstSection = first.descendants(matching: .any).matching(identifier: "nowPlaying.section").firstMatch
+        try menuCommand("Controls", "Now Playing", until: firstClose, waitForEnabled: true)
+        XCTAssertTrue(waitForFocus(in: firstSection), "Controls must focus the sheet's section selector")
+
+        app.typeKey("n", modifierFlags: .command)
+        let second = app.windows.matching(NSPredicate(format: "identifier BEGINSWITH %@ AND identifier != %@",
+                                                      "library-AppWindow-", firstID)).firstMatch
+        try ready(second)
+        XCTAssertFalse(second.buttons["nowPlaying.close"].exists)
+        let secondBar = second.descendants(matching: .any).matching(identifier: "library.player").firstMatch
+        try click(secondBar.buttons["Up Next"])
+        XCTAssertTrue(waitForFocus(in: second.buttons["nowPlaying.switchPlaylist"]), "The queue button must focus Up Next")
+        second.typeKey(.escape, modifierFlags: [])
+        XCTAssertTrue(second.buttons["nowPlaying.close"].waitForNonExistence(timeout: 10))
+        XCTAssertTrue(waitForFocus(in: secondBar.buttons["Up Next"]), "Escape must return focus to the queue button")
+        XCTAssertTrue(firstClose.exists, "The first Library still owns its open sheet")
+
+        second.typeKey("w", modifierFlags: .command)
+        XCTAssertTrue(second.waitForNonExistence(timeout: 10))
+        try click(firstClose)
+        XCTAssertTrue(firstClose.waitForNonExistence(timeout: 10))
+        XCTAssertTrue(waitForFocus(in: firstBar.buttons["Open Now Playing"]), "Controls uses Artwork as its return target")
     }
 
     private func checkNowPlayingFollowUps() throws {
@@ -958,6 +1020,26 @@ final class PodListUITour: XCTestCase {
         try menuCommand("Controls", "Now Playing", until: nowPlayingClose, waitForEnabled: true)
         try click(button("Open Active Playlist", in: nowPlayingSheet))
         try waitForNowPlayingToClose()
+
+        // Keep an Entry selected behind the sheet and choose a different one in Up Next.
+        try firstEpisodePoint().click()
+        let covered = episodeRows.matching(NSPredicate(format: "selected == true")).firstMatch
+        let coveredTitle = title
+        try ready(text(coveredTitle, in: covered))
+        try click(playerBar.buttons["Up Next"])
+        try waitForNowPlayingToExpand()
+        let queue = nowPlayingSheet.descendants(matching: .any).matching(identifier: "nowPlaying.queue").firstMatch
+        let upNext = queue.descendants(matching: .tableRow).firstMatch
+        try ready(upNext)
+        let upcomingTitle = upNext.staticTexts.firstMatch.label
+        XCTAssertNotEqual(coveredTitle, upcomingTitle)
+        try click(upNext)
+        try menuCommand("Episode", "Remove from Playlist", waitForEnabled: true)
+        XCTAssertTrue(text(upcomingTitle, in: queue).waitForNonExistence(timeout: 10))
+        try click(nowPlayingClose)
+        try waitForNowPlayingToClose()
+        try ready(text(coveredTitle, in: episodeList))
+        try menuCommand("Edit", "Undo Remove from Playlist", until: text(upcomingTitle, in: episodeList), waitForEnabled: true)
 
         try firstEpisodePoint().click()
         let entryCount = episodeRows.count

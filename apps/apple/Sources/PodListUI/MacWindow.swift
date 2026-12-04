@@ -176,6 +176,7 @@ public struct PodListWindow: SwiftUI.View {
         let followUp = window.followUpActions(in: library) { app.library }
         return NavigationSplitView(columnVisibility: sidebarPresentation) {
             librarySidebar(library, playbackInset: playbackInset)
+                .modifier(NowPlayingBrowsingContent(presentation: window.nowPlaying))
         } detail: {
             libraryDetail(library, list: list, stored: stored, deletedPlaylist: deletedPlaylist, origin: origin,
                           episodeSelection: episodeSelection, inspectorState: inspectorState, followUp: followUp)
@@ -194,7 +195,7 @@ public struct PodListWindow: SwiftUI.View {
         .onDrop(of: LibraryWindowDropTarget.types, delegate: LibraryWindowDropTarget(available: app.libraryEditing != nil && app.libraryEditing?.busy == false) { batch in
             await app.libraryEditing?.selectLibraryDrops(batch)
         })
-        .modifier(PlaylistSheetHost(presentation: playlistPresentation, app: app, created: { window.navigate(to: .playlist($0)) }))
+        .modifier(PlaylistSheetHost(presentation: playlistPresentation, app: app, nowPlaying: window.nowPlaying, created: { window.navigate(to: .playlist($0)) }))
         .modifier(LibraryCommandFocus(app: app, selection: episodeSelection, inspector: inspectorState,
             presentation: playlistPresentation, origin: origin, sidebarVisible: sidebarVisible, locale: locale,
             availableMenuActions: { windowMenuAvailability(followUp: followUp) },
@@ -238,6 +239,7 @@ public struct PodListWindow: SwiftUI.View {
         .background(LibraryNavigationHost(navigation: app.libraryNavigation, model: window, openPodcast: window.beginPodcastPage, openLink: openLink))
         .background(LibraryPlaybackSpaceHost(toggle: .init(controller: app.playback, library: library)))
         .focusedSceneValue(\.podListOpenPlaylist, openActivePlaylist)
+        .focusedSceneValue(\.podListNowPlayingPresentation, window.nowPlaying)
         .focusedSceneValue(\.podListNowPlaying, { window.nowPlaying.open() })
         .onChange(of: app.playback?.hasDisplay) { _, hasDisplay in
             if hasDisplay != true { window.nowPlaying.close() }
@@ -361,6 +363,7 @@ public struct PodListWindow: SwiftUI.View {
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)
         .macContentFont(.body)
+        .modifier(NowPlayingBrowsingContent(presentation: window.nowPlaying))
         .navigationTitle(title)
         .modifier(LibraryDetailSubtitle(text: {
             let summaryText = Self.subtitle(summary: isPodcastPage ? "" : summary(library, rowCount: stored?.totalCount ?? list.rows.count),
@@ -1262,7 +1265,7 @@ private struct EpisodeToolbar: ToolbarContent {
         let resolved = selection.resolve()
         EpisodeActionButtons(ids: resolved.commandIDs, library: selection.library, editing: editing,
                              presentation: presentation, app: app, origin: origin, playlist: playlist, editView: editView,
-                             storedSelection: resolved.stored)
+                             storedSelection: resolved.stored, covered: selection.window.nowPlaying.isOpen)
     }
 }
 
@@ -1292,6 +1295,7 @@ private struct EpisodeInspectorHost: ViewModifier {
         let resolved = selection.resolve()
         return content.inspector(isPresented: inspector.presentation(resolved.hasInspectorSelection)) {
             makeInspector(resolved)
+                .modifier(NowPlayingBrowsingContent(presentation: window.nowPlaying))
                 .inspectorColumnWidth(min: PaneWidths.inspectorMinimum,
                                       ideal: window.initialPaneWidths.inspector, max: PaneWidths.inspectorMaximum)
                 .onGeometryChange(for: Double.self) { $0.size.width } action: { width in

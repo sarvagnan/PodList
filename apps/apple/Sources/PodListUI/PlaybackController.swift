@@ -49,6 +49,7 @@ public final class PlaybackController {
         didSet {
             hasDisplay = display != nil
             displayedEpisodeID = display?.episodeID
+            queueTarget = display.map { PlaybackQueueTarget(playlistID: $0.playlistID, episodeID: $0.episodeID) }
             metadata = display?.metadata
             if oldValue?.podcast != display?.podcast {
                 artworkInitials = display.map { Presentation.initials($0.podcast) } ?? ""
@@ -58,6 +59,7 @@ public final class PlaybackController {
             if oldValue?.speed != display?.speed { speedTitle = "\(displaySpeed.formatted())×" }
             if oldValue?.chapters != display?.chapters {
                 chapterRows = ChapterRow.rows(display?.chapters ?? [])
+                chapterSelection = chapterRows.map { LibraryValue($0.index == chapterIndex) }
             }
             if let display {
                 chapterNavigation = PlaybackChapterNavigation(
@@ -85,7 +87,15 @@ public final class PlaybackController {
     public private(set) var metadata: PlaybackDisplay.Metadata?
     private(set) var artworkInitials = ""
     private(set) var chapterRows: [ChapterRow] = []
-    private(set) var chapterIndex: Int?
+    private(set) var chapterSelection: [LibraryValue<Bool>] = []
+    private(set) var chapterIndex: Int? {
+        didSet {
+            guard oldValue != chapterIndex else { return }
+            if let oldValue, chapterSelection.indices.contains(oldValue) { chapterSelection[oldValue].set(false) }
+            if let chapterIndex, chapterSelection.indices.contains(chapterIndex) { chapterSelection[chapterIndex].set(true) }
+        }
+    }
+    private(set) var queueTarget: PlaybackQueueTarget?
     private(set) var chapterNavigation = PlaybackChapterNavigation()
     private(set) var seekDuration: Double?
     private(set) var positionText = PlaybackPositionText(position: 0, duration: nil)
@@ -145,8 +155,16 @@ public final class PlaybackController {
         timerTask = Task { [weak self] in
             while !Task.isCancelled {
                 do { try await Task.sleep(for: .seconds(0.5)) } catch { return }
-                self?.enqueue { try await $0.checkBoundary(audioEnded: false); try await $0.checkLoading(); $0.publish() }
+                self?.pollPlaybackClock()
             }
+        }
+    }
+
+    func pollPlaybackClock() {
+        enqueue {
+            try await $0.checkBoundary(audioEnded: false)
+            try await $0.checkLoading()
+            $0.publish()
         }
     }
     private func enqueue(_ action: @escaping @MainActor (PlaybackController) async throws -> Void) {
@@ -231,7 +249,7 @@ public final class PlaybackController {
     public func chapter(_ delta: Int) {
         enqueue { controller in
             let chapters = controller.episode?.chapters ?? []
-            let position = controller.position
+            let position = controller.prepared && controller.audio.isPlaying ? controller.audio.position : controller.position
             guard let target = PlayerControlPolicy.chapterTarget(chapters,
                 index: PlaybackPolicy.chapterIndex(chapters, position: position), position: position,
                 next: delta > 0) else { return }
@@ -364,6 +382,7 @@ public final class PlaybackController {
         if !force && PlaybackPolicy.holdLoaded(playing: wantsPlayback, finished: session?.finished == true, ended: ended) { return }
         let fresh: PlaybackRead
         if let supplied { fresh = supplied } else { fresh = try await db.readPlayback() }
+        expireSleepWithoutEntry()
         globalSettings = fresh.settings
         guard let entry = fresh.entry else {
             try await event(.flush); audio.stop(); prepared = false; wantsPlayback = false
@@ -472,7 +491,14 @@ public final class PlaybackController {
     private func checkLoading() async throws {
         if wantsPlayback, let loadingAt, clock.uptime() - loadingAt >= 10 { try await fallback() }
     }
+    private func expireSleepWithoutEntry() {
+        guard episodeID == nil || ended, case let .until(deadline) = sleep, clock.uptime() >= deadline else { return }
+        sleep = nil
+        sleepMinutes = nil
+    }
+
     private func checkBoundary(audioEnded: Bool) async throws {
+        expireSleepWithoutEntry()
         let timedSleep: Bool = if case .until = sleep { true } else { false }
         guard episodeID != nil, !ended, wantsPlayback || timedSleep else { return }
         let decision = PlaybackPolicy.boundary(position: position, duration: duration, skipOutro: wantsPlayback ? settings.skipOutro : 0, ended: audioEnded, sleep: sleep, uptime: clock.uptime())

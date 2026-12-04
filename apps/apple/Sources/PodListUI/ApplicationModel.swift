@@ -96,6 +96,7 @@ public final class ApplicationModel {
     @ObservationIgnored package var libraryChanged: (@MainActor (LocalDatabase?, Bool) -> Void)?
     #if DEBUG
     enum NowPlayingList { case chapters, upNext }
+    @ObservationIgnored var nowPlayingChapterRowEvaluated: ((Int) -> Void)?
     @ObservationIgnored var nowPlayingListBodyEvaluated: ((NowPlayingList) -> Void)?
     @ObservationIgnored var libraryWindowBodyEvaluated: (() -> Void)?
     @ObservationIgnored var sidebarRowBodyEvaluated: ((Destination) -> Void)?

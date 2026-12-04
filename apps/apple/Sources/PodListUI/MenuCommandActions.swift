@@ -147,6 +147,7 @@ struct MenuActionItems: SwiftUI.View {
     @FocusedValue(\.podListPlayerActions) private var player
     @FocusedValue(\.podListRecoveryActions) private var recovery
     @FocusedValue(\.podListSelectedDropRetry) private var selectedDropRetry
+    @FocusedValue(\.podListNowPlayingPresentation) private var nowPlayingPresentation
     var body: some SwiftUI.View {
         let items = menu.items
         let persistent = items.contains(where: PersistentMenuActions.owns) ? app.map(PersistentMenuActions.context) : nil
@@ -157,7 +158,7 @@ struct MenuActionItems: SwiftUI.View {
         }
     }
     private func isEnabled(_ item: MenuAction, persistent: MenuActionContext?) -> Bool {
-        if item == .retrySelectedEpisodeDrop { return selectedDropRetry != nil }
+        if item == .retrySelectedEpisodeDrop { return nowPlayingPresentation?.isOpen != true && selectedDropRetry != nil }
         if let persistent, PersistentMenuActions.owns(item) { return persistent.enabledActions.contains(item) }
         return [recovery, discovery, searchView, imports, settings, player, window]
             .contains { $0?.enabledActions.contains(item) == true }
@@ -167,7 +168,7 @@ struct MenuActionItems: SwiftUI.View {
             .compactMap { $0 }.first { $0[.retry] != nil }?.retryTitle ?? MenuAction.retry.rawValue
     }
     private func action(_ item: MenuAction) -> (() -> Void)? {
-        if item == .retrySelectedEpisodeDrop { return selectedDropRetry }
+        if item == .retrySelectedEpisodeDrop { return nowPlayingPresentation?.isOpen == true ? nil : selectedDropRetry }
         if let app, PersistentMenuActions.owns(item) { return PersistentMenuActions.context(app)[item] }
         return recovery?[item] ?? discovery?[item] ?? searchView?[item] ?? imports?[item] ?? settings?[item] ?? player?[item] ?? window?[item]
     }

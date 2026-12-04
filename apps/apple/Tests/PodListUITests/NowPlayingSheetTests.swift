@@ -2,6 +2,7 @@
 import Testing
 import SwiftUI
 import PodListData
+import PodListDomain
 @testable import PodListUI
 
 @MainActor @Test func nowPlayingPresentationBelongsToItsLibraryWindow() {
@@ -37,6 +38,82 @@ import PodListData
     }
     #expect(ids == ["episode"] && preferNew)
     #expect(window.nowPlaying.isOpen && window.nowPlaying.tab == .details)
+}
+
+@MainActor @Test func collapsedPlayerEscapeHostPassesThroughSidebarAndEpisodeRowClicks() {
+    let root = NSView(frame: NSRect(x: 0, y: 0, width: 760, height: 500))
+    let sidebar = NSButton(frame: NSRect(x: 15, y: 390, width: 130, height: 30))
+    let row = NSButton(frame: NSRect(x: 200, y: 350, width: 480, height: 30))
+    root.addSubview(sidebar)
+    root.addSubview(row)
+    let escape = NowPlayingEscapeHost.Host(presentation: NowPlayingPresentation())
+    escape.frame = root.bounds
+    root.addSubview(escape)
+    for target in [sidebar, row] {
+        let hit = root.hitTest(NSPoint(x: target.frame.midX, y: target.frame.midY))
+        #expect(hit === target || hit?.isDescendant(of: target) == true)
+    }
+}
+
+@MainActor @Test func twoLibraryWindowsRouteFocusToTheSectionAndBackToTheirOwnOpener() {
+    let first = WindowModel().nowPlaying, second = WindowModel().nowPlaying
+    first.open() // Controls
+    #expect(first.focusRequest?.target == .section && second.focusRequest == nil)
+    second.open(from: .queue)
+    #expect(second.focusRequest?.target == .upNext)
+    first.open(.details)
+    first.close()
+    #expect(first.focusRequest?.target == .artwork && second.isOpen)
+    #expect(second.escape(inKeyWindow: true, hasAttachedSheet: false))
+    #expect(second.focusRequest?.target == .queue)
+    first.open(.chapters, from: .chapter)
+    first.close()
+    #expect(first.focusRequest?.target == .chapter)
+}
+
+@MainActor @Test func episodeCommandsUseTheSelectedUpcomingEntryInsteadOfTheCoveredSelection() async throws {
+    let db = try await fixtureDatabase()
+    var state = State.initial()
+    state.playlists[0].entries = ["a", "b", "c"].map { Entry(episodeId: $0, position: 0, positionAt: 0) }
+    state.playlists[0].cursor = "a"
+    try await db.saveState(state)
+    let drafts = PlaylistDrafts(scope: UUID().uuidString, defaults: UserDefaults(suiteName: UUID().uuidString)!)
+    let editor = PlaylistEditingModel(database: db, drafts: drafts)
+    let window = WindowModel()
+    window.selection = ["a"]
+    window.nowPlaying.open()
+    var coveredActionCount = 0
+    let queue = NowPlayingQueueCommand(playlistID: defaultPlaylistId, episodeID: "b", canMoveUp: false, canMoveDown: true,
+                                       loaded: .init(playlistID: defaultPlaylistId, episodeID: "a"), origin: nil)
+    let open = NowPlayingQueueCommandScope(isOpen: window.nowPlaying.isOpen, librarySelection: { coveredActionCount += 1 },
+                                          queueSelection: queue)
+    #expect(open.visibleLibrarySelection == nil)
+    let command = try #require(open.visibleQueueSelection)
+    await command.play(editor)?.value
+    #expect(try await db.loadState().playlists[0].cursor == "b")
+    await command.remove(editor)?.value
+    #expect(try await db.loadState().playlists[0].entries.map(\.episodeId) == ["a", "c"])
+    #expect(window.selection == ["a"] && coveredActionCount == 0)
+    let unselected = NowPlayingQueueCommandScope(isOpen: true, librarySelection: { coveredActionCount += 1 }, queueSelection: nil)
+    #expect(unselected.visibleLibrarySelection == nil && unselected.visibleQueueSelection == nil)
+}
+
+@Test func showNotesActivateFragmentsAndResourcesInsideDetails() throws {
+    let base = try #require(URL(string: "https://example.org/episode"))
+    let document = PlaybackShowNotes.document("""
+        <p><a href="#resources">Skip to resources</a></p>
+        <h2 id="resources">Resources</h2><a href="/guide">Guide</a>
+        """, duration: 60, base: base)
+    let links = document.sections.flatMap { $0.text.runs.compactMap(\.link) }
+    try #require(links.count == 2)
+    var scrolled = [String](), resources = [URL]()
+    #expect(document.activate(links[0], seek: { _ in Issue.record("Expected a document anchor") },
+                              scroll: { scrolled.append($0) }, resource: { resources.append($0) }))
+    #expect(scrolled == ["resources"] && resources.isEmpty)
+    #expect(document.sections.contains { $0.id == "resources" && String($0.text.characters).contains("Resources") })
+    #expect(document.activate(links[1], seek: { _ in Issue.record("Expected a linked resource") },
+                              scroll: { scrolled.append($0) }, resource: { resources.append($0) }))
+    #expect(resources.map(\.absoluteString) == ["https://example.org/guide"])
 }
 
 @MainActor @Test func playlistToolbarKeepsOneRowAcrossSectionsAndAppearancesWithoutAScreen() throws {

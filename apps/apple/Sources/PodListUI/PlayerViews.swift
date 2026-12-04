@@ -54,6 +54,7 @@ struct PlayerBar: SwiftUI.View {
     let openChapters: () -> Void
     let openQueue: () -> Void
     var close: (() -> Void)?
+    var focus: NowPlayingFocusBindings?
     @Environment(\.macTextScale) private var textScale
 
     var body: some SwiftUI.View {
@@ -105,6 +106,7 @@ struct PlayerBar: SwiftUI.View {
             Button(action: openNowPlaying) { ArtworkView(url: value.artwork, title: value.podcast, size: 48, initials: controller.artworkInitials) }
                 .buttonStyle(.plain).modifier(MacButtonShape(cornerRadius: 8))
                 .help("Open Now Playing").accessibilityLabel("Open Now Playing")
+                .modifier(NowPlayingFocusModifier(bindings: focus, target: .artwork))
             TransportControls(controller: controller)
         }
     }
@@ -113,7 +115,7 @@ struct PlayerBar: SwiftUI.View {
         VStack(spacing: 3) {
             ZStack {
                 Color.clear
-                PlayerChapterControls(controller: controller, openChapters: openChapters)
+                PlayerChapterControls(controller: controller, openChapters: openChapters, focus: focus)
             }
             .frame(height: 18 * textScale)
             Text(controller.metadata?.title ?? "").macContentFont(.headline).lineLimit(1)
@@ -142,6 +144,7 @@ struct PlayerBar: SwiftUI.View {
             .buttonStyle(.plain).modifier(MacButtonShape(cornerRadius: 6, outset: 5))
             .accessibilityLabel("Up Next").accessibilityValue(queue?.accessibilityValue ?? "")
             .help("Show Up Next")
+            .modifier(NowPlayingFocusModifier(bindings: focus, target: .queue))
         }
     }
 }
@@ -149,6 +152,7 @@ struct PlayerBar: SwiftUI.View {
 private struct PlayerChapterControls: SwiftUI.View {
     let controller: PlaybackController
     let openChapters: () -> Void
+    let focus: NowPlayingFocusBindings?
 
     var body: some SwiftUI.View {
         if !controller.chapterRows.isEmpty {
@@ -162,6 +166,7 @@ private struct PlayerChapterControls: SwiftUI.View {
                     Text(chapter.title).fontWeight(.semibold).lineLimit(1)
                 }
                 .accessibilityIdentifier("player.chapter")
+                .modifier(NowPlayingFocusModifier(bindings: focus, target: .chapter))
                 .help("Open Chapters")
                 Button { controller.chapter(1) } label: {
                     MacIconLabel(title: "Next Chapter", systemImage: "forward.end.fill")

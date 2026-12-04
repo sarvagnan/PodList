@@ -3,20 +3,75 @@ import AppKit
 import SwiftUI
 import PodListDomain
 
+enum NowPlayingFocusTarget: Hashable {
+    case artwork, chapter, queue, section, upNext
+}
+
+@MainActor struct NowPlayingFocusBindings {
+    let keyboard: FocusState<NowPlayingFocusTarget?>.Binding
+    let voiceOver: AccessibilityFocusState<NowPlayingFocusTarget?>.Binding
+    let request: NowPlayingPresentation.FocusRequest?
+
+    func modifier(_ target: NowPlayingFocusTarget, enabled: Bool = true) -> some ViewModifier {
+        NowPlayingFocusModifier(bindings: self, target: target, enabled: enabled)
+    }
+}
+
+struct NowPlayingFocusModifier: ViewModifier {
+    let bindings: NowPlayingFocusBindings?
+    let target: NowPlayingFocusTarget
+    var enabled = true
+
+    func body(content: Content) -> some SwiftUI.View {
+        if let bindings {
+            content.focused(bindings.keyboard, equals: target)
+                .accessibilityFocused(bindings.voiceOver, equals: target)
+                .task(id: enabled ? bindings.request : nil) {
+                    guard enabled, bindings.request?.target == target else { return }
+                    // The target itself owns delivery when it joins the focus tree.
+                    await Task.yield()
+                    guard !Task.isCancelled else { return }
+                    bindings.keyboard.wrappedValue = target
+                    bindings.voiceOver.wrappedValue = target
+                }
+        } else {
+            content
+        }
+    }
+}
+
 @MainActor @Observable
 final class NowPlayingPresentation {
     enum Tab: String, CaseIterable { case chapters = "Chapters", details = "Details" }
 
-    private(set) var isOpen = false
-    var tab: Tab = .chapters
-
-    func open(_ tab: Tab? = nil) {
-        if let tab { self.tab = tab }
-        isOpen = true
+    struct FocusRequest: Equatable {
+        let target: NowPlayingFocusTarget
+        let revision: Int
     }
 
-    func close() { isOpen = false }
+    private(set) var isOpen = false
+    private(set) var focusRequest: FocusRequest?
+    @ObservationIgnored private var opener: NowPlayingFocusTarget = .artwork
+    var tab: Tab = .chapters
+
+    func open(_ tab: Tab? = nil, from source: NowPlayingFocusTarget = .artwork) {
+        if let tab { self.tab = tab }
+        if !isOpen { opener = source }
+        isOpen = true
+        requestFocus(source == .queue ? .upNext : .section)
+    }
+
+    func close() {
+        guard isOpen else { return }
+        isOpen = false
+        requestFocus(opener)
+    }
+
     func toggle() { isOpen ? close() : open() }
+
+    private func requestFocus(_ target: NowPlayingFocusTarget) {
+        focusRequest = FocusRequest(target: target, revision: (focusRequest?.revision ?? 0) + 1)
+    }
 
     @discardableResult
     func escape(inKeyWindow: Bool, hasAttachedSheet: Bool) -> Bool {
@@ -26,8 +81,27 @@ final class NowPlayingPresentation {
     }
 }
 
+private struct NowPlayingPresentationKey: FocusedValueKey {
+    typealias Value = NowPlayingPresentation
+}
+
+extension FocusedValues {
+    var podListNowPlayingPresentation: NowPlayingPresentation? {
+        get { self[NowPlayingPresentationKey.self] }
+        set { self[NowPlayingPresentationKey.self] = newValue }
+    }
+}
+
+struct NowPlayingBrowsingContent: ViewModifier {
+    let presentation: NowPlayingPresentation
+
+    func body(content: Content) -> some SwiftUI.View {
+        content.accessibilityHidden(presentation.isOpen).allowsHitTesting(!presentation.isOpen)
+    }
+}
+
 /// Escape belongs to the owning Library even when focus is on its underlying table.
-private struct NowPlayingEscapeHost: NSViewRepresentable {
+struct NowPlayingEscapeHost: NSViewRepresentable {
     let presentation: NowPlayingPresentation
 
     func makeNSView(context: Context) -> Host { Host(presentation: presentation) }
@@ -43,6 +117,8 @@ private struct NowPlayingEscapeHost: NSViewRepresentable {
         }
 
         required init?(coder: NSCoder) { fatalError("init(coder:) has not been implemented") }
+
+        override func hitTest(_ point: NSPoint) -> NSView? { nil }
 
         override func viewDidMoveToWindow() {
             super.viewDidMoveToWindow()
@@ -74,12 +150,22 @@ struct NowPlayingSurface: SwiftUI.View {
     @State private var barHeight: CGFloat = 96
     @State private var retainingContents = false
     @State private var queueSummary: PlaybackQueueSummary?
+    @FocusState private var keyboardFocus: NowPlayingFocusTarget?
+    @AccessibilityFocusState(for: .voiceOver) private var voiceOverFocus: NowPlayingFocusTarget?
+    private var focus: NowPlayingFocusBindings {
+        var request = presentation.focusRequest
+        if let pending = request, pending.target == .chapter, controller.chapterRows.isEmpty {
+            request = .init(target: .artwork, revision: pending.revision)
+        }
+        return .init(keyboard: $keyboardFocus, voiceOver: $voiceOverFocus, request: request)
+    }
 
     private let margin: CGFloat = 8
     private let motionDuration = 0.38
 
     var body: some SwiftUI.View {
         let isOpen = presentation.isOpen
+        let queueInput = NowPlayingQueueInput(identity: library.snapshotIdentity, loaded: controller.queueTarget)
         GeometryReader { geometry in
             surface(height: max(barHeight, geometry.size.height - margin), isOpen: isOpen)
                 .padding(.horizontal, margin)
@@ -88,8 +174,8 @@ struct NowPlayingSurface: SwiftUI.View {
         .background(NowPlayingEscapeHost(presentation: presentation))
         .environment(\.libraryPlaybackBarInset, nil)
         .macContentFont(.body)
-        .task(id: library.snapshotIdentity) {
-            let summary = await PlaybackQueueSummary.prepare(library)
+        .task(id: queueInput) {
+            let summary = await PlaybackQueueSummary.prepare(library, loaded: queueInput.loaded)
             if !Task.isCancelled { queueSummary = summary }
         }
         .task(id: isOpen) {
@@ -109,6 +195,7 @@ struct NowPlayingSurface: SwiftUI.View {
             .frame(height: isOpen ? height : barHeight, alignment: .top)
             .background { shape.fill(Material.regular) }
             .clipShape(shape)
+            .contentShape(shape)
             .shadow(color: .black.opacity(0.20), radius: 10, y: 2)
             .animation(animation, value: isOpen)
     }
@@ -118,7 +205,7 @@ struct NowPlayingSurface: SwiftUI.View {
             header(isOpen: isOpen)
             if isOpen || retainingContents {
                 NowPlayingSheet(presentation: presentation, controller: controller, library: library, app: app,
-                                playlistPresentation: playlistPresentation, openPlaylist: openPlaylist)
+                                playlistPresentation: playlistPresentation, openPlaylist: openPlaylist, focus: focus)
                     .frame(height: max(0, height - barHeight))
                     .allowsHitTesting(isOpen)
                     .accessibilityHidden(!isOpen)
@@ -130,7 +217,8 @@ struct NowPlayingSurface: SwiftUI.View {
     private func header(isOpen: Bool) -> some SwiftUI.View {
         let close: (() -> Void)? = isOpen ? { presentation.close() } : nil
         return PlayerBar(controller: controller, queue: queueSummary, toggleNowPlaying: { presentation.toggle() }, openNowPlaying: { presentation.open() },
-            openChapters: { presentation.open(.chapters) }, openQueue: { presentation.open() }, close: close)
+            openChapters: { presentation.open(.chapters, from: .chapter) },
+            openQueue: { presentation.open(from: .queue) }, close: close, focus: focus)
             .onGeometryChange(for: CGFloat.self) {
                 EpisodeTableLayout.viewportDimension($0.size.height)
             } action: { height in
@@ -147,6 +235,7 @@ private struct NowPlayingSheet: SwiftUI.View {
     let app: ApplicationModel
     let playlistPresentation: PlaylistPresentation
     let openPlaylist: () -> Void
+    let focus: NowPlayingFocusBindings
 
     var body: some SwiftUI.View {
         VStack(spacing: 0) {
@@ -157,7 +246,9 @@ private struct NowPlayingSheet: SwiftUI.View {
                         ForEach(NowPlayingPresentation.Tab.allCases, id: \.self) { Text($0.rawValue).tag($0) }
                     }
                     .pickerStyle(.segmented).labelsHidden()
+                    .accessibilityLabel("Now Playing Section")
                     .accessibilityIdentifier("nowPlaying.section")
+                    .modifier(focus.modifier(.section))
                     switch presentation.tab {
                     case .chapters:
                         NowPlayingChapters(controller: controller, library: library, app: app)
@@ -169,7 +260,7 @@ private struct NowPlayingSheet: SwiftUI.View {
                 .padding(.horizontal, 20).padding(.top, 16)
                 .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
                 Divider()
-                NowPlayingQueue(library: library, app: app, openPlaylist: openPlaylist)
+                NowPlayingQueue(library: library, app: app, controller: controller, focus: focus, openPlaylist: openPlaylist)
                     .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
             }
         }
@@ -186,13 +277,14 @@ private struct NowPlayingSheet: SwiftUI.View {
     }
 }
 
-private struct NowPlayingChapters: SwiftUI.View {
+struct NowPlayingChapters: SwiftUI.View {
     struct Row: Identifiable, Sendable {
         let chapter: ChapterRow
         let artwork: URL?
         let podcast: String
         let initials: String
         let time: String
+        let selection: LibraryValue<Bool>
         var id: ChapterRow.ID { chapter.id }
     }
 
@@ -212,6 +304,7 @@ private struct NowPlayingChapters: SwiftUI.View {
         let _ = app.nowPlayingListBodyEvaluated?(.chapters)
         #endif
         let chapters = controller.chapterRows
+        let selections = controller.chapterSelection
         let input = Input(episodeID: controller.displayedEpisodeID, library: library.snapshotIdentity,
                           chapters: chapters)
         Group {
@@ -221,7 +314,7 @@ private struct NowPlayingChapters: SwiftUI.View {
                 ScrollView {
                     LazyVStack(spacing: 0) {
                         ForEach(prepared.rows) { row in
-                            NowPlayingChapterRow(row: row, controller: controller)
+                            NowPlayingChapterRow(row: row, controller: controller, app: app)
                             Divider()
                         }
                     }
@@ -233,18 +326,18 @@ private struct NowPlayingChapters: SwiftUI.View {
             }
         }
         .task(id: input) {
-            let rows = await Self.prepare(chapters, episodeID: input.episodeID, library: library)
+            let rows = await Self.prepare(chapters, selections: selections, episodeID: input.episodeID, library: library)
             if !Task.isCancelled { prepared = (input, rows) }
         }
     }
 
-    @concurrent private static func prepare(_ chapters: [ChapterRow], episodeID: String?, library: LibraryModel) async -> [Row] {
+    @concurrent private static func prepare(_ chapters: [ChapterRow], selections: [LibraryValue<Bool>], episodeID: String?, library: LibraryModel) async -> [Row] {
         let episode = episodeID.map { library.row($0) }
         let podcast = episode?.podcast ?? ""
         let initials = Presentation.initials(podcast)
-        return chapters.map {
-            Row(chapter: $0, artwork: $0.chapter.artwork.flatMap { URL(string: $0.url) } ?? episode?.artworkURL,
-                podcast: podcast, initials: initials, time: Presentation.time($0.chapter.start))
+        return zip(chapters, selections).map { chapter, selection in
+            Row(chapter: chapter, artwork: chapter.chapter.artwork.flatMap { URL(string: $0.url) } ?? episode?.artworkURL,
+                podcast: podcast, initials: initials, time: Presentation.time(chapter.chapter.start), selection: selection)
         }
     }
 }
@@ -253,8 +346,13 @@ private struct NowPlayingChapterRow: SwiftUI.View {
     let row: NowPlayingChapters.Row
     let controller: PlaybackController
 
+    let app: ApplicationModel
+
     var body: some SwiftUI.View {
-        let active = controller.chapterIndex == row.chapter.index
+        #if DEBUG
+        let _ = app.nowPlayingChapterRowEvaluated?(row.chapter.index)
+        #endif
+        let active = row.selection.value
         Button { controller.seek(row.chapter.chapter.start) } label: {
             HStack(spacing: 8) {
                 ArtworkView(url: row.artwork, title: row.podcast, size: 28, initials: row.initials)

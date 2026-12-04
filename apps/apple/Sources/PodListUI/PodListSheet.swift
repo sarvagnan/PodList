@@ -174,7 +174,7 @@ struct PodListSheetSectionHeading: SwiftUI.View {
     }
 }
 
-/// Shared with the modeless Now Playing window's closing controls.
+/// Keeps default actions consistent across PodList sheets.
 struct PodListSheetFooter<Secondary: SwiftUI.View>: SwiftUI.View {
     let actionTitle: String
     var actionEnabled = true

@@ -39,3 +39,21 @@ enum PlayerControlPolicy {
         return chapters.indices.contains(target) ? target : nil
     }
 }
+
+/// The loaded Episode may still be audible after the Playlist Cursor has advanced.
+struct PlaybackQueueTarget: Equatable, Sendable {
+    let playlistID: String
+    let episodeID: String
+
+    static func firstUpcoming(in playlist: Playlist, loaded: Self?, indexOf: (String) -> Int?) -> Int {
+        let cursor = playlist.cursor.flatMap(indexOf)
+        guard loaded?.playlistID == playlist.id, let loaded else {
+            return cursor.map { $0 + 1 } ?? playlist.entries.count
+        }
+        if let current = indexOf(loaded.episodeID) {
+            return max(current + 1, cursor ?? current + 1)
+        }
+        // Clear on Played can remove the loaded Entry while its tail is still audible.
+        return cursor ?? playlist.entries.count
+    }
+}

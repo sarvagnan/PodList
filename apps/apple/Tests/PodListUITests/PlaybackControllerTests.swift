@@ -332,6 +332,14 @@ func offscreenPositionReportKeepsLibraryWindowAndCaches(savedView: Bool, sheetOp
         clock.advance(1); audio.tick(70); await player.settle()
         #expect(try await db.loadState().playlists[0].cursor == "b")
         #expect(player.display?.episodeID == "a" && player.wantsPlayback)
+        let active = try #require(try await db.loadState().playlists.first)
+        let entries = PlaylistEntryLookup(active)
+        let first = PlaybackQueueTarget.firstUpcoming(in: active, loaded: player.queueTarget, indexOf: entries.index(of:))
+        #expect(active.entries.dropFirst(first).map(\.episodeId) == ["b"])
+        #if os(macOS)
+        let library = LibraryModel(snapshot: try await db.readLibrary(), deviceID: "test")
+        #expect(await PlaybackQueueSummary.prepare(library, loaded: player.queueTarget)?.countText == "1 after current")
+        #endif
         player.refresh(); await player.settle()
         #expect(player.display?.episodeID == "a")
         clock.advance(5); audio.tick(75); await player.settle()
@@ -342,6 +350,13 @@ func offscreenPositionReportKeepsLibraryWindowAndCaches(savedView: Bool, sheetOp
         clock.advance(25); audio.position = 100; audio.event?(.ended); await player.settle()
         #expect(player.display?.episodeID == "b" && player.display?.position == 10)
         #expect(audio.loads.count == 2)
+        clock.advance(30); audio.tick(75); await player.settle()
+        #expect(player.display?.episodeID == "b")
+        let finished = try #require(try await db.loadState().playlists.first)
+        #expect(finished.cursor == nil)
+        let retained = PlaylistEntryLookup(finished)
+        let next = PlaybackQueueTarget.firstUpcoming(in: finished, loaded: player.queueTarget, indexOf: retained.index(of:))
+        #expect(finished.entries.dropFirst(next).isEmpty)
         await player.shutdown()
     }
 }
@@ -807,5 +822,104 @@ func offscreenPositionReportKeepsLibraryWindowAndCaches(savedView: Bool, sheetOp
     ])
     #expect(String(notes.characters).contains("Plain text"))
     #expect(!String(notes.characters).contains("example.org/script"))
+}
+#endif
+
+@MainActor @Test func previousChapterUsesLiveAudioBetweenPositionTicks() async throws {
+    let chapters = [0.0, 25].map { Chapter(start: $0, title: "Chapter", artwork: nil, url: nil) }
+    let (_, player, audio, clock) = try await playbackFixture(chapters: chapters)
+    player.play(); await player.settle()
+    clock.advance(1); audio.tick(27.9); await player.settle()
+    #expect(player.display?.position == 27.9)
+    clock.advance(0.2); audio.position = 28.1
+    player.chapter(-1); await player.settle()
+    #expect(player.display?.position == 25)
+    await player.shutdown()
+}
+
+@MainActor @Test(arguments: [false, true])
+func expiredSleepTimerDoesNotStopTheNextEpisodeAfterAnEmptyPlaylist(pollBeforeStart: Bool) async throws {
+    let (db, player, audio, clock) = try await playbackFixture()
+    player.sleepAfter(minutes: 5); await player.settle()
+    try await db.recordAll([.removeEntry(playlistId: defaultPlaylistId, episodeId: "a"),
+                            .removeEntry(playlistId: defaultPlaylistId, episodeId: "b")], at: 0)
+    player.refresh(); await player.settle()
+    try #require(player.display == nil)
+    clock.advance(301)
+    if pollBeforeStart {
+        player.pollPlaybackClock(); await player.settle()
+        #expect(!player.sleepValue.active)
+    }
+    player.playNow("b"); await player.settle()
+    audio.event?(.tick); await player.settle()
+    #expect(player.wantsPlayback && player.display?.episodeID == "b" && !player.sleepValue.active)
+    await player.shutdown()
+}
+
+@MainActor @Test(arguments: [false, true])
+func staleUpNextPlayDoesNotChangePlayback(playlistSwitched: Bool) async throws {
+    let (db, player, audio, _) = try await playbackFixture()
+    let drafts = PlaylistDrafts(scope: UUID().uuidString, defaults: UserDefaults(suiteName: UUID().uuidString)!)
+    let editing = PlaylistEditingModel(database: db, drafts: drafts, player: { player })
+    if playlistSwitched {
+        try await db.recordAll([.createPlaylist(playlistId: "other", name: "Other", clearOnPlayed: false),
+                                .setActivePlaylist(playlistId: "other")], at: 0)
+    } else {
+        try await db.recordAll([.removeEntry(playlistId: defaultPlaylistId, episodeId: "b")], at: 0)
+    }
+    let before = try await db.loadState()
+    #expect(await editing.playFromQueue(playlistID: defaultPlaylistId, episodeID: "b") == false)
+    #expect(try await db.loadState() == before)
+    #expect(audio.loads.isEmpty && !player.wantsPlayback)
+    #expect(player.userPlaybackRevision == 0)
+    await player.shutdown()
+}
+
+#if os(macOS) && DEBUG
+@MainActor @Test func crossingAChapterReevaluatesOnlyTheOldAndNewRows() async throws {
+    let chapters = [0.0, 25, 50].map { Chapter(start: $0, title: "Chapter", artwork: nil, url: nil) }
+    let (db, player, audio, clock) = try await playbackFixture(chapters: chapters)
+    let library = LibraryModel(snapshot: try await db.readLibrary(), deviceID: "test")
+    let app = ApplicationModel(store: MemoryConnectionStore(), automaticSync: false, databaseFactory: { _ in db })
+    var bodies = Set<Int>()
+    app.nowPlayingChapterRowEvaluated = { bodies.insert($0) }
+    defer { app.nowPlayingChapterRowEvaluated = nil }
+    let host = NSHostingController(rootView: NowPlayingChapters(controller: player, library: library, app: app))
+    let window = NSWindow(contentViewController: host)
+    window.isReleasedWhenClosed = false
+    window.setContentSize(NSSize(width: 470, height: 400))
+    defer { window.close() }
+
+    func wait(for expected: Set<Int>) async throws {
+        for _ in 0..<30 {
+            window.contentView?.superview?.layoutSubtreeIfNeeded()
+            if expected.isSubset(of: bodies) { return }
+            try await Task.sleep(for: .milliseconds(15))
+        }
+    }
+
+    player.play(); await player.settle()
+    try await wait(for: [0, 1, 2])
+    try #require(bodies == [0, 1, 2])
+    bodies.removeAll()
+    clock.advance(1); audio.tick(25); await player.settle()
+    try await wait(for: [0, 1])
+    #expect(bodies == [0, 1])
+    await player.shutdown()
+}
+#endif
+
+#if os(macOS)
+@MainActor @Test(arguments: [Placement.next, .last])
+func nowPlayingAddPreservesTheCurrentEpisodeAndDetails(placement: Placement) async throws {
+    let (db, player, _, _) = try await playbackFixture()
+    let editor = PlaylistEditingModel(database: db, drafts: PlaylistDrafts(scope: UUID().uuidString), player: { player })
+    let presentation = WindowModel().nowPlaying
+    presentation.open(.details)
+    #expect(await editor.add(["a"], to: defaultPlaylistId, placement: placement, preserveActiveCursor: true) == defaultPlaylistId)
+    #expect(player.display?.episodeID == "a")
+    #expect(presentation.isOpen && presentation.tab == .details)
+    #expect(try await db.loadState().playlists[0].cursor == "a")
+    await player.shutdown()
 }
 #endif
