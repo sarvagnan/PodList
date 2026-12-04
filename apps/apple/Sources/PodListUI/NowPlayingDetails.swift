@@ -1,4 +1,5 @@
 #if os(macOS)
+import AppKit
 import SwiftUI
 import WebKit
 
@@ -21,6 +22,7 @@ struct NowPlayingDetails: SwiftUI.View {
     let playlistPresentation: PlaylistPresentation
     @State private var details: Details?
     @State private var resource: URL?
+    @State private var anchors = ShowNotesAnchors()
 
     var body: some SwiftUI.View {
         let input = Input(episodeID: controller.displayedEpisodeID, library: library.snapshotIdentity)
@@ -38,7 +40,6 @@ struct NowPlayingDetails: SwiftUI.View {
         }
         .frame(minWidth: 0, maxWidth: .infinity, minHeight: 0, maxHeight: .infinity)
         .clipped()
-        .accessibilityIdentifier("nowPlaying.details")
         .task(id: input) {
             guard let id = input.episodeID else { details = nil; return }
             let next = await Self.prepare(id, library: library)
@@ -51,36 +52,37 @@ struct NowPlayingDetails: SwiftUI.View {
     }
 
     private func showNotes(_ input: Input) -> some SwiftUI.View {
-        ScrollViewReader { scroll in
-            ScrollView {
-                if let details, details.id == input.episodeID {
-                    VStack(alignment: .leading, spacing: 12) {
-                        Text(details.title).macContentFont(.title3.weight(.semibold))
-                            .accessibilityIdentifier("nowPlaying.episodeTitle")
-                        Text(details.subtitle).macContentFont(.subheadline).foregroundStyle(MacReadableSecondaryStyle())
-                        NowPlayingDetailActions(episodeID: details.id, controller: controller, presentation: playlistPresentation,
-                                                canAdd: app.editing?.busy == false)
-                        Divider()
-                        Text("Show Notes").macContentFont(.headline)
-                        VStack(alignment: .leading, spacing: 0) {
-                            ForEach(details.notes.sections) { section in
-                                Text(section.text).lineSpacing(3).textSelection(.enabled)
-                                    .modifier(NowPlayingLayoutBounds(region: section.id == details.notes.sections.last?.id ? .lastNote : nil))
-                                    .id(section.id)
-                            }
+        ShowNotesScroll {
+            if let details, details.id == input.episodeID {
+                VStack(alignment: .leading, spacing: 12) {
+                    Text(details.title).macContentFont(.title3.weight(.semibold))
+                        .accessibilityIdentifier("nowPlaying.episodeTitle")
+                    Text(details.subtitle).macContentFont(.subheadline).foregroundStyle(MacReadableSecondaryStyle())
+                    NowPlayingDetailActions(episodeID: details.id, controller: controller, presentation: playlistPresentation,
+                                            canAdd: app.editing?.busy == false)
+                    Divider()
+                    Text("Show Notes").macContentFont(.headline)
+                    VStack(alignment: .leading, spacing: 0) {
+                        ForEach(details.notes.sections) { section in
+                            Text(section.text).lineSpacing(3).textSelection(.enabled)
+                                .modifier(NowPlayingLayoutBounds(region: section.id == details.notes.sections.last?.id ? .lastNote : nil))
+                                .background(alignment: .topLeading) {
+                                    if !section.id.isEmpty {
+                                        ShowNotesAnchor(id: section.id, anchors: anchors)
+                                            .frame(width: 0, height: 0)
+                                    }
+                                }
                         }
-                        .environment(\.openURL, OpenURLAction { url in
-                            guard controller.displayedEpisodeID == details.id else { return .discarded }
-                            let handled = details.notes.activate(url, seek: controller.seek, scroll: {
-                                scroll.scrollTo($0, anchor: .top)
-                            }, resource: { resource = $0 })
-                            return handled ? .handled : .discarded
-                        })
                     }
-                    .frame(maxWidth: .infinity, alignment: .leading).padding(.bottom, 16)
-                } else {
-                    ProgressView("Loading Details…").frame(maxWidth: .infinity)
+                    .environment(\.openURL, OpenURLAction { url in
+                        guard controller.displayedEpisodeID == details.id else { return .discarded }
+                        let handled = details.notes.activate(url, seek: controller.seek, scroll: anchors.scroll) { resource = $0 }
+                        return handled ? .handled : .discarded
+                    })
                 }
+                .frame(maxWidth: .infinity, alignment: .leading).padding(.bottom, 16)
+            } else {
+                ProgressView("Loading Details…").frame(maxWidth: .infinity)
             }
         }
     }
@@ -110,50 +112,99 @@ private struct NowPlayingDetailActions: SwiftUI.View {
             Button(controller.wantsPlayback ? "Pause" : "Play", systemImage: controller.wantsPlayback ? "pause.fill" : "play.fill") {
                 controller.toggle()
             }
-            NowPlayingAddToPlaylistButton(episodeID: episodeID, presentation: presentation, origin: origin, enabled: canAdd)
+            Button("Add to a Playlist", systemImage: "text.line.last.and.arrowtriangle.forward") {
+                presentation.present(.add([episodeID], false), from: origin)
+            }.disabled(!canAdd)
         }
     }
 }
 
-/// The native scroll container can resolve a window-level AX hit without reaching
-/// a SwiftUI button inside it. An AppKit button supplies its own hit target.
-private struct NowPlayingAddToPlaylistButton: NSViewRepresentable {
-    private static let title = "Add to a Playlist"
-    let episodeID: String
-    let presentation: PlaylistPresentation
-    let origin: EditOrigin?
-    let enabled: Bool
+/// Own the scroll view's point queries so AppKit can reach the virtual SwiftUI
+/// controls and text inside the document.
+private struct ShowNotesScroll<Content: SwiftUI.View>: NSViewRepresentable {
+    @ViewBuilder let content: Content
 
-    func makeCoordinator() -> Coordinator { Coordinator() }
+    struct Document: SwiftUI.View {
+        let content: Content
+        let environment: EnvironmentValues
 
-    func makeNSView(context: Context) -> NSButton {
-        let button = NSButton(title: Self.title, target: context.coordinator, action: #selector(Coordinator.add))
-        button.bezelStyle = .rounded
-        button.image = NSImage(systemSymbolName: "text.line.last.and.arrowtriangle.forward", accessibilityDescription: Self.title)
-        button.imagePosition = .imageLeading
-        button.setAccessibilityLabel(Self.title)
-        return button
+        var body: some SwiftUI.View { content.environment(\.self, environment) }
     }
 
-    func updateNSView(_ button: NSButton, context: Context) {
-        button.isEnabled = enabled
-        let size = NSFont.systemFontSize * context.environment.macTextScale
-        if button.font?.pointSize != size { button.font = .systemFont(ofSize: size) }
-        context.coordinator.selection = (episodeID, presentation, origin)
+    func makeNSView(context: Context) -> ScrollView {
+        let scroll = ScrollView()
+        scroll.drawsBackground = false
+        scroll.hasVerticalScroller = true
+        scroll.autohidesScrollers = true
+        scroll.automaticallyAdjustsContentInsets = false
+        scroll.setAccessibilityIdentifier("nowPlaying.details")
+        let document = NSHostingView(rootView: Document(content: content, environment: context.environment))
+        document.sizingOptions = [.intrinsicContentSize]
+        document.translatesAutoresizingMaskIntoConstraints = false
+        scroll.documentView = document
+        NSLayoutConstraint.activate([
+            document.leadingAnchor.constraint(equalTo: scroll.contentView.leadingAnchor),
+            document.topAnchor.constraint(equalTo: scroll.contentView.topAnchor),
+            document.widthAnchor.constraint(equalTo: scroll.contentView.widthAnchor)
+        ])
+        return scroll
     }
 
-    func sizeThatFits(_ proposal: ProposedViewSize, nsView: NSButton, context: Context) -> CGSize? {
-        let size = nsView.intrinsicContentSize
-        return CGSize(width: min(proposal.width ?? size.width, size.width), height: size.height)
+    func updateNSView(_ scroll: ScrollView, context: Context) {
+        let document = scroll.documentView as? NSHostingView<Document>
+        document?.rootView = Document(content: content, environment: context.environment)
     }
 
-    @MainActor final class Coordinator: NSObject {
-        var selection: (episodeID: String, presentation: PlaylistPresentation, origin: EditOrigin?)?
-
-        @objc func add() {
-            guard let selection else { return }
-            selection.presentation.present(.add([selection.episodeID], false), from: selection.origin)
+    final class ScrollView: NSScrollView {
+        override func accessibilityHitTest(_ point: NSPoint) -> Any? {
+            if let documentView,
+               let window, window.convertToScreen(contentView.convert(contentView.bounds, to: nil)).contains(point),
+               let child = accessibleChild(in: documentView, at: point) {
+                return child
+            }
+            return super.accessibilityHitTest(point)
         }
+
+        private nonisolated func accessibleChild(in parent: AnyObject, at point: NSPoint) -> AnyObject? {
+            for child in (parent.accessibilityChildren?() ?? []).reversed() {
+                let element = child as AnyObject
+                // SwiftUI publishes inline links as rotor destinations under the text.
+                guard element.accessibilityFrame?().contains(point) == true,
+                      element.accessibilityRole?() != .link else { continue }
+                return accessibleChild(in: element, at: point) ?? element
+            }
+            return nil
+        }
+    }
+}
+
+@MainActor private final class ShowNotesAnchors {
+    let views = NSMapTable<NSString, NSView>.strongToWeakObjects()
+
+    func scroll(_ id: String) {
+        guard let view = views.object(forKey: id as NSString), let scroll = view.enclosingScrollView,
+              let document = scroll.documentView else { return }
+        let clip = scroll.contentView
+        var bounds = clip.bounds
+        bounds.origin.y = document.convert(view.bounds, from: view).minY
+        clip.scroll(to: clip.constrainBoundsRect(bounds).origin)
+        scroll.reflectScrolledClipView(clip)
+    }
+}
+
+private struct ShowNotesAnchor: NSViewRepresentable {
+    let id: String
+    let anchors: ShowNotesAnchors
+
+    func makeNSView(context: Context) -> Anchor { Anchor() }
+
+    func updateNSView(_ view: Anchor, context: Context) {
+        anchors.views.setObject(view, forKey: id as NSString)
+    }
+
+    final class Anchor: NSView {
+        override func hitTest(_ point: NSPoint) -> NSView? { nil }
+        override func accessibilityHitTest(_ point: NSPoint) -> Any? { nil }
     }
 }
 

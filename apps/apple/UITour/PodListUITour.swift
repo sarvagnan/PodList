@@ -713,7 +713,10 @@ final class PodListUITour: XCTestCase {
         try capture("26-now-playing-details")
         let detailsTitle = nowPlayingSheet.staticTexts["nowPlaying.episodeTitle"]
         try ready(detailsTitle)
-        let currentTitle = detailsTitle.label
+        let currentTitle = try XCTUnwrap(detailsTitle.value as? String, "Details must expose the episode title as its AX value")
+        XCTAssertFalse(currentTitle.isEmpty)
+        let barTitle = playerBar.staticTexts.matching(NSPredicate(format: "value == %@", currentTitle)).firstMatch
+        try ready(barTitle)
         try click(addFromDetails)
         try sheet("to a Playlist")
         let addPicker = library.sheets.firstMatch.popUpButtons.firstMatch
@@ -722,8 +725,8 @@ final class PodListUITour: XCTestCase {
         try click(workshop.exists ? workshop : app.menuItems["Workshop"].firstMatch)
         try dismissSheet("Add") // Add places the Episode last, without starting playback.
         try ready(addFromDetails)
-        XCTAssertEqual(detailsTitle.label, currentTitle, "Finishing Add must keep the same Episode and Details")
-        try ready(text(currentTitle, in: playerBar))
+        XCTAssertEqual(detailsTitle.value as? String, currentTitle, "Finishing Add must keep the same Episode and Details")
+        try ready(barTitle)
 
         let position = playerBar.sliders["Position"]
         try click(playerBar.buttons["Play"])

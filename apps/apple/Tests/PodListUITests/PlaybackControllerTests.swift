@@ -19,8 +19,8 @@ private final class FakePlayerClock: Sendable {
     }
 }
 #if os(macOS) && DEBUG
-@MainActor @Test(arguments: [false, true], [false, true])
-func offscreenPositionReportKeepsLibraryWindowAndCaches(savedView: Bool, sheetOpen: Bool) async throws {
+@MainActor @Test(arguments: [false, true], [nil, .chapters, .details] as [NowPlayingPresentation.Tab?])
+func offscreenPositionReportKeepsLibraryWindowAndCaches(savedView: Bool, tab: NowPlayingPresentation.Tab?) async throws {
     struct Counts: Equatable {
         let models: Int
         let caches: Int
@@ -98,7 +98,7 @@ func offscreenPositionReportKeepsLibraryWindowAndCaches(savedView: Bool, sheetOp
         }
         let destination: Destination = savedView ? .view("week") : .playlist(defaultPlaylistId)
         let model = WindowModel()
-        if sheetOpen { model.nowPlaying.open() }
+        if let tab { model.nowPlaying.open(tab) }
         let host = NSHostingController(rootView: PodListWindow(app: app, initialDestination: destination, window: model)
             .environment(\.scenePhase, .inactive))
         let window = NSWindow(contentViewController: host)
@@ -114,9 +114,8 @@ func offscreenPositionReportKeepsLibraryWindowAndCaches(savedView: Bool, sheetOp
         try await settleWindow()
         try #require(bodies > 0)
         try #require(window.toolbar != nil)
-        if sheetOpen {
-            try #require(listBodies[.chapters, default: 0] > 0 && listBodies[.upNext, default: 0] > 0)
-        }
+        if tab != nil { try #require(listBodies[.upNext, default: 0] > 0) }
+        if tab == .chapters { try #require(listBodies[.chapters, default: 0] > 0) }
         #expect(!window.isVisible)
         let before = try #require(app.library)
         let snapshotCache = before.snapshotIdentity
@@ -147,7 +146,7 @@ func offscreenPositionReportKeepsLibraryWindowAndCaches(savedView: Bool, sheetOp
         ].filter { $0 }.count
         let counts = Counts(models: before === after ? 0 : 1, caches: rebuilt, windowBodies: bodies,
                             nowPlayingListBodies: listBodies.values.reduce(0, +))
-        #expect(model.nowPlaying.isOpen == sheetOpen)
+        #expect(model.nowPlaying.isOpen == (tab != nil))
         await app.shutdownPlayback()
         return counts
     }
@@ -994,7 +993,8 @@ func nowPlayingAddPreservesTheCurrentEpisodeAndDetails(placement: Placement) asy
 @MainActor @Test func nowPlayingHostedScrollPanesKeepTheirVisibleContentReachable() async throws {
     let (db, player, _, _) = try await playbackFixture()
     var first = episode(duration: 100)
-    first.description = String(repeating: "<p>Show notes with enough text to scroll through the viewport.</p>", count: 70)
+    first.description = "<p><a href='#end'>Jump to timestamp</a></p>"
+        + String(repeating: "<p>Show notes with enough text to scroll through the viewport.</p>", count: 70)
         + "<p id='end'>0:42</p>"
     let finalNote = try #require(PlaybackShowNotes.document(first.description, duration: first.duration).sections.last)
     try #require(finalNote.text.runs.contains { $0.link?.lastPathComponent == "42" })
@@ -1002,6 +1002,8 @@ func nowPlayingAddPreservesTheCurrentEpisodeAndDetails(placement: Placement) asy
     let upcoming = (0..<30).map { episode("queue-\($0)", title: "Upcoming \($0)", duration: 100) }
     var state = try await db.loadState()
     state.playlists[0].entries.append(contentsOf: upcoming.map { .init(episodeId: $0.id, position: 0, positionAt: 0) })
+    state.playlists.append(Playlist(id: "workshop", name: "Workshop", isDefault: false, clearOnPlayed: false,
+                                   entries: [], cursor: nil, history: [], timeline: []))
     try await db.saveState(state)
     try await db.upsertLibrary(subscriptions: [], episodes: [first] + upcoming)
     player.refresh(); await player.settle()
@@ -1061,9 +1063,15 @@ func nowPlayingAddPreservesTheCurrentEpisodeAndDetails(placement: Placement) asy
     }
 
     func expectAccessibilityHit(at point: NSPoint, label: String) {
-        let hit = window.accessibilityHitTest(point) as? any NSAccessibilityProtocol
-        #expect(hit?.accessibilityLabel() == label,
+        let hit = window.accessibilityHitTest(point) as AnyObject?
+        #expect(hit?.accessibilityLabel?() == label || accessibilityText(hit) == label,
                 "Window accessibility hit at \(point) returned \(String(describing: hit))")
+    }
+
+    func accessibilityText(_ element: AnyObject?) -> String? {
+        guard let element else { return nil }
+        let value: Any? = element.accessibilityValue?()
+        return value as? String
     }
 
     func viewports(in pane: CGRect) -> [NSScrollView] {
@@ -1095,6 +1103,12 @@ func nowPlayingAddPreservesTheCurrentEpisodeAndDetails(placement: Placement) asy
     #expect(bounds(of: details.contentView).contains(addFrame))
     let addPoint = midpoint(addFrame)
     expectAccessibilityHit(at: addPoint, label: "Add to a Playlist")
+    let play = try #require(accessibleElement(in: detailsAX) { $0.accessibilityLabel?() == "Play" })
+    expectAccessibilityHit(at: midpoint(try #require(play.accessibilityFrame?())), label: "Play")
+    let showNotes = try #require(accessibleElement(in: detailsAX) {
+        accessibilityText($0) == "Show Notes" || $0.accessibilityLabel?() == "Show Notes"
+    })
+    expectAccessibilityHit(at: midpoint(try #require(showNotes.accessibilityFrame?())), label: "Show Notes")
     let picker = try #require(accessibleElement(in: window) { $0.accessibilityIdentifier?() == "nowPlaying.section" })
     let detailsSegment = try #require(accessibleElement(in: picker) { $0.accessibilityLabel?() == "Details" })
     let segmentFrame = try #require(detailsSegment.accessibilityFrame?())
@@ -1102,14 +1116,60 @@ func nowPlayingAddPreservesTheCurrentEpisodeAndDetails(placement: Placement) asy
     #expect(sheet.accessibilityHitTest(addPoint) == nil, "The geometry marker must not cover Add in accessibility hit testing")
     #expect(try hit(at: addPoint).isDescendant(of: details))
 
-    let document = try #require(details.documentView)
+    func episodeTitle(in root: AnyObject) -> AnyObject? {
+        accessibleElement(in: root) { accessibilityText($0) == first.title }
+    }
+    let barBefore = try #require(accessibleElement(in: window) { $0.accessibilityIdentifier?() == "library.player" })
+    try #require(episodeTitle(in: barBefore) != nil)
+    let editing = try #require(app.editing)
+    let addDraft = "add/" + (try JSONEncoder().encode([first.id])).base64EncodedString()
+    let draftFields = ["target", "open", "name"].map { addDraft + "/" + $0 }
+    let savedDraft = draftFields.map { editing.drafts[$0] }
+    defer {
+        for (key, value) in zip(draftFields, savedDraft) {
+            if value.isEmpty { editing.drafts.remove(key) } else { editing.drafts[key] = value }
+        }
+    }
+    editing.drafts[addDraft + "/target"] = "workshop"
+    editing.drafts[addDraft + "/open"] = "true"
+    #expect(addAX.accessibilityPerformPress?() == true)
+    try await layout()
+    let addSheet = try #require(window.attachedSheet)
+    addSheet.alphaValue = 0
+    let submit = try #require(accessibleElement(in: addSheet) {
+        $0.accessibilityLabel?() == "Add" || $0.accessibilityTitle?() == "Add"
+    })
+    #expect(submit.accessibilityPerformPress?() == true)
+    try await layout()
+    #expect(window.attachedSheet == nil)
+    #expect(try await db.loadState().playlists.first { $0.id == "workshop" }?.entries.map(\.episodeId) == [first.id])
+    #expect(model.nowPlaying.isOpen && model.nowPlaying.tab == .details)
+    let barAfter = try #require(accessibleElement(in: window) { $0.accessibilityIdentifier?() == "library.player" })
+    #expect(episodeTitle(in: barAfter) != nil, "The bar keeps its episode title after the Add sheet closes")
+    let detailsTitle = try #require(accessibleElement(in: window) { $0.accessibilityIdentifier?() == "nowPlaying.episodeTitle" })
+    #expect(accessibilityText(detailsTitle) == first.title)
+
     #expect(!bounds(of: details.contentView).intersects(bounds(of: end)), "The last show-notes link starts below the fold")
+    let jump = try #require(accessibleElement(in: detailsAX) {
+        $0.accessibilityRole?() == .link && $0.accessibilityLabel?() == "Jump to timestamp"
+    })
+    let jumpPoint = midpoint(try #require(jump.accessibilityFrame?()))
+    let selectableText = window.accessibilityHitTest(jumpPoint) as AnyObject?
+    #expect(accessibilityText(selectableText)?.contains("Jump to timestamp") == true)
+
+    let document = try #require(details.documentView)
     let bottom = document.convert(end.bounds, from: end)
     #expect(document.scrollToVisible(bottom))
     details.reflectScrolledClipView(details.contentView)
     try await layout()
     #expect(bounds(of: details.contentView).contains(bounds(of: end)))
     #expect(try hit(at: midpoint(bounds(of: end))).isDescendant(of: details))
+    let timestamp = try #require(accessibleElement(in: detailsAX) {
+        $0.accessibilityRole?() == .link && $0.accessibilityLabel?() == "0:42"
+    })
+    let timestampPoint = midpoint(try #require(timestamp.accessibilityFrame?()))
+    let timestampText = window.accessibilityHitTest(timestampPoint) as AnyObject?
+    #expect(accessibilityText(timestampText)?.contains("0:42") == true)
     #expect(sheet.accessibilityHitTest(midpoint(bounds(of: end))) == nil)
 
     let queueViewport = bounds(of: queue.contentView)
