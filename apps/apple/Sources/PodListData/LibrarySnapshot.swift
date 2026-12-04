@@ -46,7 +46,7 @@ extension LocalDatabase {
             }
             var snapshot = LibrarySnapshot(state: try loadState(), subscriptions: try readSubscriptions(),
                 episodes: catalogue.episodes, episodeLinks: catalogue.links, podcastLinks: Dictionary(uniqueKeysWithValues: podcastLinks),
-                isReady: try initialCatalogueComplete() && (standalone || getMeta("userCursor") != nil))
+                isReady: try isLibraryReady())
             if try storage.hasCurrentLibraryJournal() {
                 snapshot.catalogueVersion = .init(database: snapshotIdentity, revision: libraryRevision())
             }
@@ -105,6 +105,10 @@ extension LocalDatabase {
         return (episodes, links)
     }
 
+    private func isLibraryReady() throws -> Bool {
+        try initialCatalogueComplete() && (standalone || getMeta("userCursor") != nil)
+    }
+
     /// Local operations can change State and subscription playback overrides.
     /// Keep the Episode catalogue and publisher links from the last full read.
     public func readLocalState(in library: LibrarySnapshot, includeSubscriptions: Bool = false) throws -> LibrarySnapshot {
@@ -122,7 +126,7 @@ extension LocalDatabase {
             subscriptions = library.subscriptions
         }
         var snapshot = LibrarySnapshot(state: try loadState(), subscriptions: subscriptions,
-            episodes: library.episodes, episodeLinks: library.episodeLinks, podcastLinks: library.podcastLinks, isReady: library.isReady)
+            episodes: library.episodes, episodeLinks: library.episodeLinks, podcastLinks: library.podcastLinks, isReady: try isLibraryReady())
         snapshot.catalogueVersion = library.catalogueVersion
         return snapshot
     }

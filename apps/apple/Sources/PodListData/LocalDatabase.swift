@@ -7,6 +7,10 @@ public actor LocalDatabase {
     let storage: SQLite
     let standalone: Bool
     let reader: CatalogueReader?
+    nonisolated let publishedRevision: PublishedLibraryRevision
+    #if os(macOS)
+    nonisolated let pasteboardLookup: EpisodePasteboardLookup?
+    #endif
     private var externalChangeObserver: Task<Void, Never>?
     let snapshotIdentity = UUID()
 
@@ -36,6 +40,11 @@ public actor LocalDatabase {
         self.storage = storage
         self.reader = path == ":memory:" || path.isEmpty ? nil : try CatalogueReader(path: path)
         self.standalone = standalone
+        let publishedRevision = PublishedLibraryRevision(try storage.libraryRevision())
+        self.publishedRevision = publishedRevision
+        #if os(macOS)
+        pasteboardLookup = reader == nil ? nil : try? EpisodePasteboardLookup(path: path)
+        #endif
         try storage.transaction {
             // Pre-validation clients offered zero. Preserve All New intent by removing the cap.
             try storage.execute("UPDATE download_rule SET keep_at_most = NULL WHERE keep_at_most < 1 OR keep_at_most > 9007199254740991")
@@ -63,7 +72,7 @@ public actor LocalDatabase {
                 try storage.execute("UPDATE sync_meta SET value = ? WHERE key = 'confirmedState'", [.text(try ProtocolJSON.encode(confirmed))])
             }
         }
-        try storage.startLibraryJournal()
+        try storage.startLibraryJournal(publishedRevision: publishedRevision)
         if path != ":memory:", !path.isEmpty { storage.usePassiveCheckpoints(path: path) }
     }
 

@@ -44,17 +44,18 @@ struct StoredEpisodeList: SwiftUI.View {
     let editView: () -> Void
     let addPodcasts: () -> Void
 
-    @State private var viewDescription: String?
-    private var savedView: PodListDomain.View? {
+    @State private var viewDescription: (input: ViewDescription.Input, text: String)?
+    private var descriptionInput: ViewDescription.Input? {
         guard case let .view(id) = window.destination else { return nil }
-        return library.savedView(id)
+        return library.viewDescription(id)
     }
 
     var body: some SwiftUI.View {
-        let view = savedView
+        let input = descriptionInput
+        let view = input?.view
         VStack(alignment: .leading, spacing: 0) {
-            if let viewDescription, view != nil {
-                Text(viewDescription).macContentFont(.subheadline).foregroundStyle(MacReadableSecondaryStyle())
+            if let viewDescription, viewDescription.input == input {
+                Text(viewDescription.text).macContentFont(.subheadline).foregroundStyle(MacReadableSecondaryStyle())
                     .padding(.horizontal, 16).padding(.vertical, 10)
             }
             if !rows.loaded || !rows.matches(window) || rows.displayedCount == 0 && app.syncing {
@@ -75,15 +76,14 @@ struct StoredEpisodeList: SwiftUI.View {
             } else {
                 EpisodeTableViewport { layout in
                     NativeEpisodeTable(rows: rows, layout: layout, selection: window.listBinding(\.selection),
-                        anchor: window.listBinding(\.scrollAnchor), activate: activate, contextMenu: menu,
+                        anchor: window.listBinding(\.scrollAnchor), activate: { activate(rows.menuSelection($0).ids) }, contextMenu: menu,
                         rowAction: perform, showsRowActions: app.editing != nil,
                         isDownloaded: { [app] in app.downloadStatuses[$0]?.phase == .stored },
                         copyStoredRows: { [rows, library] ids in
                             EpisodePasteboardProvider.copy(ids: ids, rows: rows, library: library)
                         },
-                        dragStoredRow: { [rows, library] id in
-                            EpisodePasteboardProvider.drag(id: id, summary: rows.summary(for: id), library: library)
-                        })
+                        dragStoredRow: { [library] source in EpisodePasteboardProvider.drag(source, library: library) },
+                        activateStoredRows: activate)
                         .scrollEdgeEffectHidden(for: .top)
                 }
                 #if DEBUG || PODLIST_UI_TOUR
@@ -91,16 +91,16 @@ struct StoredEpisodeList: SwiftUI.View {
                 #endif
             }
         }
-        .onChange(of: view, initial: true) { _, view in
-            viewDescription = view.map { ViewDescription.text($0, library: library) }
+        .task(id: input) {
+            guard let input else { viewDescription = nil; return }
+            let text = await ViewDescription.prepare(input)
+            if !Task.isCancelled { viewDescription = (input, text) }
         }
         .modifier(PinPlayingEpisode(rows: rows, playback: app.playback))
     }
 
-    private func activate(_ selected: Set<String>) {
-        guard let editing = app.editing, !editing.busy else { return }
-        let ids = rows.menuSelection(selected).ids
-        guard !ids.isEmpty else { return }
+    private func activate(_ ids: [String]) {
+        guard let editing = app.editing, !editing.busy, !ids.isEmpty else { return }
         EditOrigin.start(origin) { await editing.add(ids, placement: .now) }
     }
 
@@ -132,6 +132,26 @@ struct StoredEpisodeList: SwiftUI.View {
         return window.search == "rice" && rows.displayedCount == 1 ? .filter : nil
     }
     #endif
+}
+
+struct StoredEpisodeEditorBinding: ViewModifier {
+    let rows: StoreEpisodeRows
+    let editor: PlaylistEditingModel?
+
+    func body(content: Content) -> some SwiftUI.View {
+        content
+            .onChange(of: editor.map(ObjectIdentifier.init), initial: true) { _, _ in rows.bindEditor(editor) }
+            .onDisappear { rows.bindEditor(nil) }
+    }
+}
+
+struct StoredEpisodeSyncActivity: ViewModifier {
+    let rows: StoreEpisodeRows
+    let app: ApplicationModel
+
+    func body(content: Content) -> some SwiftUI.View {
+        content.onChange(of: app.syncing) { _, syncing in rows.syncActivityChanged(syncing) }
+    }
 }
 
 private struct PinPlayingEpisode: ViewModifier {

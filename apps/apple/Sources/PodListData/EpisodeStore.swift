@@ -1,4 +1,5 @@
 import Foundation
+import Synchronization
 import PodListDomain
 
 package enum EpisodeListQuery: Equatable, Sendable {
@@ -44,6 +45,14 @@ package struct EpisodeQueryResult<Value: Sendable>: Sendable {
     package let revision: Int64
     package let generation: UInt64
     package let value: Value
+    package let episodeListRevision: Int64
+
+    package init(revision: Int64, generation: UInt64, value: Value, episodeListRevision: Int64? = nil) {
+        self.revision = revision
+        self.generation = generation
+        self.value = value
+        self.episodeListRevision = episodeListRevision ?? revision
+    }
 
     package func isCurrent(generation: UInt64, since revision: Int64) -> Bool {
         self.generation == generation && self.revision >= revision
@@ -132,6 +141,11 @@ package struct EpisodeStore: Sendable {
     let database: LocalDatabase
     let reader: CatalogueReader?
 
+    package var publishedRevision: Int64 { database.publishedRevision.value }
+    #if os(macOS)
+    package var pasteboardLookup: EpisodePasteboardLookup? { database.pasteboardLookup }
+    #endif
+
     func read<T: Sendable>(_ operation: @Sendable (SQLite) throws -> T) async throws -> T {
         if let reader { return try await reader.read(operation) }
         return try await database.readEpisodes(operation)
@@ -140,8 +154,11 @@ package struct EpisodeStore: Sendable {
     func tagged<T: Sendable>(_ generation: UInt64, _ operation: @Sendable (SQLite) throws -> T)
         async throws -> EpisodeQueryResult<T> {
         try await read { db in
-            let revision = try db.libraryRevision()
-            return try EpisodeQueryResult(revision: revision, generation: generation, value: operation(db))
+            let stamp = try db.read("SELECT revision, episode_lists FROM library_revision WHERE singleton = 1") {
+                ($0.int(0)!, $0.int(1)!)
+            }.first!
+            return try EpisodeQueryResult(revision: stamp.0, generation: generation, value: operation(db),
+                                          episodeListRevision: stamp.1)
         }
     }
 
@@ -333,6 +350,33 @@ package struct EpisodeStore: Sendable {
     }
 
 }
+
+#if os(macOS)
+/// AppKit can ask for a promised drag representation synchronously. This
+/// connection is opened with the database, used only for indexed point reads
+/// for pasteboard requests, and returns immediately if SQLite reports contention.
+package final class EpisodePasteboardLookup: Sendable {
+    private let storage: Mutex<SQLite>
+
+    init(path: String) throws {
+        storage = Mutex(try SQLite(path: path, readOnly: true, busyTimeout: 0))
+    }
+
+    package struct Metadata: Sendable {
+        package let id: String
+        package let title: String
+        package let url: URL?
+    }
+
+    package func metadata(rowID: Int64) -> Metadata? {
+        storage.withLock { db in
+            try? db.read("SELECT id, title, website_url, audio_url FROM episode WHERE rowid = ?", [.integer(rowID)]) {
+                Metadata(id: $0.text(0)!, title: $0.text(1)!, url: WebLinks.episode(page: $0.text(2), enclosure: $0.text(3)))
+            }.first
+        }
+    }
+}
+#endif
 
 extension EpisodeListQuery {
     fileprivate var numbered: CompiledQuery { numbered(ids) }

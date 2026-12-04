@@ -230,9 +230,11 @@ public struct PodListWindow: SwiftUI.View {
         .task(id: storeRequest) {
             guard let storeRequest else { storeRows.deactivate(); return }
             await storeRows.run(storeRequest.query(now: library.now), database: storeRequest.database,
-                                window: window, editor: app.editing, ready: library.snapshot.isReady,
+                                window: window, ready: library.snapshot.isReady,
                                 nextViewExpiry: library.nextViewExpiry)
         }
+        .modifier(StoredEpisodeEditorBinding(rows: storeRows, editor: storeRequest == nil ? nil : app.editing))
+        .modifier(StoredEpisodeSyncActivity(rows: storeRows, app: app))
         .onChange(of: library.snapshot.isReady) { _, ready in storeRows.setReady(ready) }
         .onChange(of: app.library?.snapshotIdentity) { _, _ in
             if let library = app.library {

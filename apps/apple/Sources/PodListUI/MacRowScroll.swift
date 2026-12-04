@@ -33,6 +33,7 @@ struct MacRowScroll: NSViewRepresentable {
         var select: ((String) -> Void)?
         var reselect: ((String) -> Void)?
         var activate: ((Set<String>) -> Void)?
+        var activateNativeSelection: (() -> Bool)?
         var typing = RowTypeSelection()
         weak var directTable: NSTableView?
         var directIndex: ((String) -> Int?)?
@@ -171,10 +172,13 @@ struct MacRowScroll: NSViewRepresentable {
                 return nil
             }
             let selection = selection.wrappedValue
-            if let activate, !selection.isEmpty, listHasFocus, modifiers.isEmpty,
-               ["\r", "\u{3}"].contains(event.charactersIgnoringModifiers) {
-                if !event.isARepeat { activate(selection) }
-                return nil
+            if listHasFocus, modifiers.isEmpty, ["\r", "\u{3}"].contains(event.charactersIgnoringModifiers) {
+                if let activateNativeSelection {
+                    if event.isARepeat || activateNativeSelection() { return nil }
+                } else if let activate, !selection.isEmpty {
+                    if !event.isARepeat { activate(selection) }
+                    return nil
+                }
             }
             guard event.modifierFlags.intersection([.command, .control]).isEmpty,
                   let text = event.characters, !text.isEmpty,

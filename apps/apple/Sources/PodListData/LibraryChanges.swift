@@ -1,4 +1,5 @@
 import Foundation
+import Synchronization
 
 package struct LibraryChanges: Sendable, Equatable {
     package var revision: Int64
@@ -19,6 +20,10 @@ package struct LibraryChanges: Sendable, Equatable {
         downloadScopeReset || episodeListFactsChanged ||
             !downloadStateResolved && (stateParts.contains("episode_state") || stateParts.contains("entry_index"))
     }
+    package var affectsEpisodeRows: Bool {
+        catalogueNeedsReload || !insertedEpisodes.isEmpty || !updatedEpisodes.isEmpty ||
+            !deletedEpisodes.isEmpty || !subscriptions.isEmpty || affectsEpisodeListFacts
+    }
     var downloadScopeReset = false
     var catalogueNeedsReload = false
 }
@@ -34,20 +39,28 @@ package struct LibraryChangeSubscription: Sendable {
     package let updates: AsyncStream<Void>
 }
 
+final class PublishedLibraryRevision: Sendable {
+    private let revision: Atomic<Int64>
+
+    init(_ revision: Int64) { self.revision = Atomic(revision) }
+    var value: Int64 { revision.load(ordering: .acquiring) }
+    func publish(_ through: Int64) { revision.store(through, ordering: .releasing) }
+}
+
 /// Confined to the SQLite writer's actor, including its synchronous update hook.
 final class LibraryChangeJournal {
     private let capacity = 64
     private(set) var revision: Int64
-    private var publishedRevision: Int64
+    private let publishedRevision: PublishedLibraryRevision
     private var history: [LibraryChanges] = []
     private var listeners: [UUID: AsyncStream<Void>.Continuation] = [:]
     private var syncWakeupPending = false
     private(set) var wakeups = 0
     var hasListeners: Bool { !listeners.isEmpty }
 
-    init(revision: Int64) {
+    init(revision: Int64, publishedRevision: PublishedLibraryRevision) {
         self.revision = revision
-        publishedRevision = revision
+        self.publishedRevision = publishedRevision
     }
 
     deinit {
@@ -61,7 +74,7 @@ final class LibraryChangeJournal {
     func remove(_ id: UUID) { listeners[id] = nil }
 
     func flush() {
-        publishedRevision = revision
+        publishedRevision.publish(revision)
         syncWakeupPending = false
         if !listeners.isEmpty { wakeups += 1 }
         for listener in listeners.values { listener.yield(()) }
@@ -90,7 +103,7 @@ final class LibraryChangeJournal {
     }
 
     func changes(since previous: Int64, publishedOnly: Bool = false) -> LibraryChangeBatch {
-        let through = publishedOnly ? publishedRevision : revision
+        let through = publishedOnly ? publishedRevision.value : revision
         // A newly opened list can read a partial catalogue before the next wake-up.
         if previous >= through, previous <= revision { return .changes(through: previous, []) }
         guard previous <= through, previous >= (history.first?.revision ?? revision + 1) - 1 else {

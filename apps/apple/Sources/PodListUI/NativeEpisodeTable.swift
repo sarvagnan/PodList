@@ -111,7 +111,8 @@ struct NativeEpisodeTable: NSViewRepresentable {
     var isDownloaded: ((String) -> Bool)?
     var interacted: (() -> Void)?
     var copyStoredRows: (([String]) -> Void)?
-    var dragStoredRow: ((String) -> (any NSPasteboardWriting)?)?
+    var dragStoredRow: ((StoredEpisodeDrag) -> (any NSPasteboardWriting)?)?
+    var activateStoredRows: (([String]) -> Void)?
     @Environment(\.libraryPlaybackBarInset) private var playbackInset
     @Environment(\.accessibilityShowButtonShapes) private var showButtonShapes
 
@@ -144,6 +145,7 @@ struct NativeEpisodeTable: NSViewRepresentable {
         private var dateStyle: Date.FormatStyle?
         private var storeObservation: UUID?
         private var typeQueue: Task<Void, Never>?
+        private var copySequence = 0
         private var typeGeneration: UInt64?
 
         func attach(to scroll: NativeEpisodeScrollView) {
@@ -226,6 +228,13 @@ struct NativeEpisodeTable: NSViewRepresentable {
             scrolling.directCount = rows.map { rows in { [weak rows] in rows?.count ?? 0 } }
             scrolling.directID = rows.map { rows in { [weak rows] index in rows?.id(at: index) } }
             scrolling.visibleRowsChanged = rows.map { rows in { [weak rows] range in rows?.loadRows(range) } }
+            scrolling.activateNativeSelection = rows.map { _ in
+                { [weak self, weak table] in
+                    guard let self, let table, canCopy(in: table) else { return false }
+                    activateSelection(in: table)
+                    return true
+                }
+            }
             scrolling.typeSelect = rows.map { rows in
                 { [weak self, weak rows, weak table] text, time in
                     guard let self, let rows, let table else { return }
@@ -429,15 +438,38 @@ struct NativeEpisodeTable: NSViewRepresentable {
 
         private func selectedIDs(in table: NSTableView) -> Set<String> {
             guard let rows = configuration?.rows else { return [] }
-            if let rows = rows as? StoreEpisodeRows, table.selectedRowIndexes == rows.indexes(for: configuration?.selection ?? []) {
-                return configuration?.selection ?? []
-            }
             return Set(table.selectedRowIndexes.lazy.filter { (0..<rows.count).contains($0) }.compactMap(rows.id(at:)))
         }
 
         @objc private func activateClickedRow(_ table: NSTableView) {
             guard let configuration, (0..<configuration.rows.count).contains(table.clickedRow) else { return }
-            configuration.activate(selectedIDs(in: table))
+            activateSelection(in: table)
+        }
+
+        func activateSelection(in table: NSTableView) {
+            guard let configuration else { return }
+            if let rows = configuration.rows as? StoreEpisodeRows {
+                let activate = configuration.activateStoredRows ?? { configuration.activate(Set($0)) }
+                resolveSelectionCommand(in: table, rows: rows, perform: activate)
+            } else {
+                configuration.activate(selectedIDs(in: table))
+            }
+        }
+
+        private func resolveSelectionCommand(in table: NSTableView, rows: StoreEpisodeRows,
+                                             perform: @escaping ([String]) -> Void) {
+            let snapshot = rows.selectionSnapshot(in: table.selectedRowIndexes)
+            if let ids = snapshot.knownIDs {
+                if !ids.isEmpty { perform(ids) }
+                return
+            }
+            guard let store = rows.store else { return }
+            let generation = rows.generation
+            Task { [weak rows] in
+                guard let ids = try? await snapshot.resolve(using: store, generation: generation),
+                      rows?.generation == generation, !ids.isEmpty else { return }
+                perform(ids)
+            }
         }
 
         func menu(in table: NSTableView, at event: NSEvent) -> NSMenu? {
@@ -446,14 +478,28 @@ struct NativeEpisodeTable: NSViewRepresentable {
             defer { PerformanceSignposts.end("NativeEpisodeMenuBuild", interval) }
             let index = table.row(at: table.convert(event.locationInWindow, from: nil))
             guard (0..<configuration.rows.count).contains(index), let id = configuration.rows.id(at: index) else { return nil }
-            let ids = table.selectedRowIndexes.contains(index) ? selectedIDs(in: table) : [id]
+            let ids: Set<String>
+            if let rows = configuration.rows as? StoreEpisodeRows {
+                ids = rows.menuIDs(clicked: id, row: index, selected: table.selectedRowIndexes)
+            } else {
+                ids = table.selectedRowIndexes.contains(index) ? selectedIDs(in: table) : [id]
+            }
             return configuration.contextMenu(ids)?.nativeMenu(anchor: table.rowView(atRow: index, makeIfNecessary: false) ?? table)
         }
 
-        func canCopy(in table: NSTableView) -> Bool { !table.selectedRowIndexes.isEmpty }
+        func canCopy(in table: NSTableView) -> Bool {
+            let indexes = table.selectedRowIndexes
+            return (configuration?.rows as? StoreEpisodeRows)?.hasNativeSelection(in: indexes) ?? !indexes.isEmpty
+        }
+
         func copy(in table: NSTableView) {
+            copySequence &+= 1
             if let rows = configuration?.rows as? StoreEpisodeRows, let copy = configuration?.copyStoredRows {
-                copy(rows.selectedIDs(in: table.selectedRowIndexes))
+                let request = copySequence
+                resolveSelectionCommand(in: table, rows: rows) { [weak self] ids in
+                    guard self?.copySequence == request else { return }
+                    copy(ids)
+                }
                 return
             }
             guard let items = configuration?.copy(selectedIDs(in: table)), !items.isEmpty else { return }
@@ -471,8 +517,8 @@ struct NativeEpisodeTable: NSViewRepresentable {
 
         func tableView(_ tableView: NSTableView, pasteboardWriterForRow row: Int) -> (any NSPasteboardWriting)? {
             guard let configuration, (0..<configuration.rows.count).contains(row) else { return nil }
-            if let drag = configuration.dragStoredRow {
-                return configuration.rows.id(at: row).flatMap(drag)
+            if let rows = configuration.rows as? StoreEpisodeRows, let drag = configuration.dragStoredRow {
+                return rows.dragSnapshot(at: row).flatMap(drag)
             }
             return configuration.drag?(row).pasteboardItem()
         }

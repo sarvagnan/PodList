@@ -149,7 +149,11 @@ private func normalize(_ sql: String) -> String {
     #expect(try await reopened.outbox() == [first, second])
     #expect(try await reopened.loadState().episodeStates["a"]?.starred == true)
     #expect(try await reopened.confirmedState()?.episodeStates.isEmpty == true)
-    #expect(try await reopened.query("SELECT count(*) AS n FROM apple_migration").first?["n"] == .integer(17))
+    for (scope, migrations) in [("shared", SharedSchema.migrations), ("client", SharedSchema.clientMigrations),
+                                ("device", SharedSchema.deviceMigrations), ("apple", SharedSchema.appleMigrations)] {
+        let applied = try await reopened.query("SELECT id FROM apple_migration WHERE scope = ? ORDER BY id", [.text(scope)])
+        #expect(applied.compactMap { $0["id"]?.int } == migrations.map { Int64($0.id) }.sorted())
+    }
     let columns = try await reopened.query("PRAGMA table_info(episode)").compactMap { $0["name"]?.string }
     #expect(columns.contains("chapters_url"))
     #expect(columns.contains("chapters_fetched_at"))

@@ -2,7 +2,9 @@
 import AppKit
 import PodListData
 import PodListDomain
+import SQLite3
 import SwiftUI
+import UniformTypeIdentifiers
 import Testing
 @testable import PodListUI
 
@@ -187,37 +189,6 @@ func storedEpisodeRowsMatchTheInMemoryLibraryAndViews(seed: UInt64) async throws
 }
 
 @MainActor
-@Test func optimisticPlayedRemovesRowsBeforeCommitAndUndoWaitsForRevision() async throws {
-    let db = try await fixtureDatabase()
-    let library = LibraryModel(snapshot: try await db.readLibrary(), deviceID: "test", now: 0)
-    let view = try #require(library.savedView("unplayed"))
-    let window = WindowModel()
-    window.navigate(to: .view(view.id))
-    let rows = StoreEpisodeRows()
-    let task = Task { await rows.run(.view(view, now: 0), database: db, window: window) }
-    defer { task.cancel() }
-    try await until { rows.totalCount == 1 && rows.id(at: 0) == "a" }
-    let intent = UUID()
-    let openedAt = rows.revision
-    rows.begin(intent, edits: ["a": .init(played: true)])
-    try await until { rows.id(at: 0) == nil || rows.id(at: 0) == "t1" }
-    rows.loadRows(0..<1)
-    try await until { rows.id(at: 0) == "t1" }
-    #expect(rows.revision == openedAt)
-    #expect(try await db.loadState().episodeStates["a"]?.played == nil)
-
-    let receipt = try await db.episodeStore.commit([.markPlayed(episodeId: "a", source: .user)], at: 10)
-    rows.finish(intent, receipt: receipt)
-    try await until { rows.revision >= receipt }
-    rows.loadRows(0..<1)
-    try await until { rows.id(at: 0) == "t1" }
-    let undo = try await db.reverseEdit([.markUnplayed(episodeId: "a")], at: 11)
-    try await until { rows.revision >= undo.revision }
-    rows.loadRows(0..<1)
-    try await until { rows.id(at: 0) == "a" }
-}
-
-@MainActor
 @Test func storeRowsCoalesceCataloguePagesAndIgnorePositionTicksWithinProgress() async throws {
     let db = try LocalDatabase(path: ":memory:", standalone: true)
     var state = State.initial()
@@ -324,4 +295,408 @@ func storedEpisodeRowsMatchTheInMemoryLibraryAndViews(seed: UInt64) async throws
         }
     }
 }
+
+#if DEBUG
+@MainActor private final class StoreReadBarrier {
+    private(set) var entries = 0
+    private var opened = false
+    private var waiters: [CheckedContinuation<Void, Never>] = []
+
+    func hold() async {
+        guard !opened else { return }
+        await withCheckedContinuation { continuation in
+            waiters.append(continuation)
+            entries += 1
+        }
+    }
+
+    func release() {
+        opened = true
+        let waiting = waiters
+        waiters.removeAll()
+        for continuation in waiting { continuation.resume() }
+    }
+}
+
+private func reviewFixtureView(_ filter: ViewFilter = .init()) -> PodListDomain.View {
+    .init(id: "review", name: "Review", filter: filter, sort: .publishedDesc, limit: nil)
+}
+
+private func reviewEpisodes() -> [Episode] {
+    (0..<84).map { episode("row-\($0)", title: "Title \($0)", published: Int64(84 - $0)) }
+}
+
+@MainActor
+@Test func pendingSingleSelectionBuildsTheMenuForTheClickedEpisode() async throws {
+    let db = try LocalDatabase(path: ":memory:", standalone: true)
+    try await db.saveState(.initial())
+    try await db.upsertLibrary(subscriptions: [subscription()], episodes: [episode(), episode("b", title: "Beta")])
+    let library = LibraryModel(snapshot: try await db.readLibrary(), deviceID: "test", now: 0)
+    let window = WindowModel()
+    window.navigate(to: .search)
+    let rows = StoreEpisodeRows()
+    let task = Task { await rows.run(.view(reviewFixtureView(), now: 0), database: db, window: window) }
+    defer { task.cancel() }
+    try await until { rows.totalCount == 2 && rows.id(at: 0) == "a" }
+    rows.select([0])
+    await rows.waitForSelection()
+    try #require(rows.selection.ids == ["a"])
+
+    let barrier = StoreReadBarrier()
+    rows.beforeSelectionRead = barrier.hold
+    defer { barrier.release() }
+    try #require(window.open(.episode("b"), in: library))
+    rows.syncSelection(window.selection)
+    try await until { barrier.entries == 1 }
+    #expect(rows.selection.ids == ["a"])
+    let clicked = try #require(rows.id(at: 1))
+    let targets = rows.menuIDs(clicked: clicked, row: 1, selected: [1])
+    #expect(rows.menuSelection(targets).ids == ["b"])
+    #expect(rows.menuSelection(["b"]).summary?.title == "Beta")
+    barrier.release()
+    await rows.waitForSelection()
+    #expect(rows.selection.ids == ["b"])
+}
+
+@MainActor
+@Test(arguments: [false, true])
+func pendingNativeSelectionSurvivesListPublication(inserting: Bool) async throws {
+    let db = try LocalDatabase(path: ":memory:", standalone: true)
+    try await db.saveState(.initial())
+    let episodes = reviewEpisodes()
+    try await db.upsertLibrary(subscriptions: [subscription()], episodes: episodes)
+    let window = WindowModel()
+    let rows = StoreEpisodeRows()
+    let task = Task { await rows.run(.view(reviewFixtureView(), now: 0), database: db, window: window) }
+    defer { task.cancel() }
+    try await until { rows.totalCount == 84 }
+    rows.select([0])
+    await rows.waitForSelection()
+
+    let barrier = StoreReadBarrier()
+    rows.beforeSelectionRead = barrier.hold
+    defer { barrier.release() }
+    if inserting { rows.select(IndexSet(integersIn: 50..<60)) }
+    else { rows.selectAll() }
+    try await until { barrier.entries == 1 }
+    let previous = rows.revision
+    if inserting {
+        try await db.upsertLibrary(subscriptions: [], episodes: [episode("inserted", published: 500)])
+    } else {
+        try await db.record(.setStar(episodeId: "row-0", starred: true), at: 1)
+    }
+    try await until { rows.revision > previous }
+    barrier.release()
+    await rows.waitForSelection()
+    let expected = inserting ? Array(episodes[50..<60]) : episodes
+    #expect(rows.selection.ids == expected.map(\.id))
+    #expect(window.selection == Set(expected.map(\.id)))
+    #expect(rows.selectedIndexes == (inserting ? IndexSet(integersIn: 51..<61) : IndexSet(integersIn: 0..<84)))
+}
+
+private func reviewDatabaseDirectory() throws -> URL {
+    let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+    try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+    return directory
+}
+
+@MainActor
+@Test func nativeCopyDragAndReturnCaptureAnUnresolvedRange() async throws {
+    let directory = try reviewDatabaseDirectory()
+    defer { try? FileManager.default.removeItem(at: directory) }
+    let db = try LocalDatabase(path: directory.appendingPathComponent("library.sqlite").path, standalone: true)
+    try await db.saveState(.initial())
+    let episodes = reviewEpisodes()
+    try await db.upsertLibrary(subscriptions: [subscription()], episodes: episodes)
+    let library = LibraryModel(snapshot: try await db.readLibrary(), deviceID: "test", now: 0)
+    let window = WindowModel()
+    let rows = StoreEpisodeRows()
+    let task = Task { await rows.run(.view(reviewFixtureView(), now: 0), database: db, window: window) }
+    defer { task.cancel() }
+    try await until { rows.totalCount == 84 }
+    rows.select([0])
+    await rows.waitForSelection()
+    try #require(rows.selection.ids == ["row-0"])
+
+    let scroll = NativeEpisodeScrollView(podcast: false)
+    let coordinator = NativeEpisodeTable.Coordinator()
+    coordinator.attach(to: scroll)
+    defer { coordinator.detach() }
+    var copied: [String] = []
+    var activated: [String] = []
+    var dragProvider: EpisodePasteboardProvider?
+    coordinator.apply(.init(rows: rows, layout: .init(width: 685), selection: window.listBinding(\.selection),
+        anchor: .constant(nil), activate: { _ in }, contextMenu: { _ in nil }, rowAction: { _, _ in },
+        copyStoredRows: { copied = $0 }, dragStoredRow: { source in
+            dragProvider = EpisodePasteboardProvider.dragProvider(source, library: library)
+            return EpisodePasteboardProvider.drag(source, library: library)
+        }, activateStoredRows: { activated = $0 }), to: scroll)
+
+    let barrier = StoreReadBarrier()
+    rows.beforeSelectionRead = barrier.hold
+    defer { barrier.release() }
+    scroll.table.selectRowIndexes(IndexSet(integersIn: 35..<60), byExtendingSelection: false)
+    try await until { barrier.entries == 1 }
+    #expect(rows.selection.ids == ["row-0"])
+    #expect(rows.id(at: 55) == nil)
+
+    coordinator.copy(in: scroll.table)
+    coordinator.activateSelection(in: scroll.table)
+    let writer = coordinator.tableView(scroll.table, pasteboardWriterForRow: 55)
+    try #require(writer != nil)
+    let promised = NSPasteboardItem()
+    let type = NSPasteboard.PasteboardType(UTType.podListEpisode.identifier)
+    try #require(dragProvider).pasteboard(nil, item: promised, provideDataForType: type)
+    let transfer = try EpisodeTransfer.decoded(#require(promised.data(forType: type)))
+    #expect(transfer.episodes.first?.episodeID == "row-55")
+    #expect(transfer.title == "Title 55")
+    let expected = episodes[35..<60].map(\.id)
+    try await until { copied == expected && activated == expected }
+    #expect(rows.selection.ids == ["row-0"])
+}
+
+@MainActor
+@Test func rowWakeAndViewportReadsExcludeAnUnpublishedCatalogueWrite() async throws {
+    let db = try LocalDatabase(path: ":memory:", standalone: true)
+    try await db.saveState(.initial())
+    let a = episode("a", title: "Original", published: 1)
+    let b = episode("b", title: "Newer", published: 2)
+    try await db.upsertLibrary(subscriptions: [subscription()], episodes: [a, b])
+    let window = WindowModel()
+    let rows = StoreEpisodeRows()
+    let task = Task { await rows.run(.view(reviewFixtureView(), now: 0), database: db, window: window) }
+    defer { task.cancel() }
+    try await until { rows.totalCount == 2 }
+    let opened = rows.revision
+    let order = rows.order
+    let barrier = StoreReadBarrier()
+    rows.beforeOrderRead = barrier.hold
+    defer { barrier.release() }
+    try await db.record(.setStar(episodeId: "a", starred: true), at: 1)
+    try await until { barrier.entries == 1 }
+
+    let viewportBarrier = StoreReadBarrier()
+    rows.beforeViewportRead = viewportBarrier.hold
+    defer { viewportBarrier.release() }
+    rows.loadRows(0..<2)
+    try await until { viewportBarrier.entries == 1 }
+    var renamed = a
+    renamed.title = "Unpublished Title"
+    renamed.published = 3
+    try await db.upsertLibrary(subscriptions: [], episodes: [renamed], cursor: 1)
+    viewportBarrier.release()
+    await rows.waitForViewport()
+    #expect(rows.episode(at: 1).title == "Original")
+    barrier.release()
+    await rows.waitForOrder()
+    #expect(rows.order == order)
+    #expect(rows.revision == opened)
+
+    try await db.upsertLibrary(subscriptions: [], episodes: [], cursor: 2, catalogueComplete: true)
+    try await until { rows.order == Array(order.reversed()) }
+    rows.loadRows(0..<2)
+    await rows.waitForViewport()
+    #expect(rows.episode(at: 0).title == "Unpublished Title")
+}
+
+@MainActor
+@Test func startupViewObservesTheLateEditorAndUndoWaitsForTheWriter() async throws {
+    let directory = try reviewDatabaseDirectory()
+    defer { try? FileManager.default.removeItem(at: directory) }
+    let path = directory.appendingPathComponent("library.sqlite").path
+    let db = try LocalDatabase(path: path, standalone: true)
+    var state = State.initial()
+    state.views = [reviewFixtureView(.init(played: .unplayed))]
+    try await db.saveState(state)
+    try await db.upsertLibrary(subscriptions: [subscription()], episodes: [episode(), episode("b", published: 90)])
+    let app = ApplicationModel(store: MemoryConnectionStore(), automaticSync: false, databaseFactory: { _ in db })
+    let editorBarrier = StoreReadBarrier()
+    app.beforeInstallingEditor = editorBarrier.hold
+    let startup = Task { await app.startStandalone() }
+    defer { editorBarrier.release(); startup.cancel() }
+    try await until { editorBarrier.entries == 1 }
+    #expect(app.editing == nil)
+
+    let controller = NSHostingController(rootView: PodListWindow(app: app, initialDestination: .view("review"))
+        .environment(\.scenePhase, .inactive))
+    let host = NSWindow(contentViewController: controller)
+    host.isReleasedWhenClosed = false
+    host.setContentSize(NSSize(width: 1180, height: 760))
+    defer { host.close() }
+
+    func findTable(_ view: NSView) -> NativeEpisodeNSTableView? {
+        if let table = view as? NativeEpisodeNSTableView { return table }
+        for child in view.subviews {
+            if let table = findTable(child) { return table }
+        }
+        return nil
+    }
+    try await until {
+        host.contentView?.superview?.layoutSubtreeIfNeeded()
+        return findTable(controller.view)?.numberOfRows == 2
+    }
+    editorBarrier.release()
+    await startup.value
+    await app.playback?.settle()
+    let editor = try #require(app.editing)
+    let initialTable = try #require(findTable(controller.view))
+    // Let SwiftUI deliver the editor identity change while keeping the same query.
+    for _ in 0..<4 {
+        host.contentView?.superview?.layoutSubtreeIfNeeded()
+        try await Task.sleep(for: .milliseconds(10))
+    }
+    #expect(findTable(controller.view) === initialTable)
+
+    var writer: OpaquePointer?
+    try #require(sqlite3_open_v2(path, &writer, SQLITE_OPEN_READWRITE, nil) == SQLITE_OK)
+    defer { sqlite3_close(writer) }
+    defer { sqlite3_exec(writer, "ROLLBACK", nil, nil, nil) }
+    try #require(sqlite3_exec(writer, "BEGIN IMMEDIATE", nil, nil, nil) == SQLITE_OK)
+    var committed = false
+    let edit = Task {
+        let result = await editor.markPlayed(["a"], played: true)
+        committed = result
+        return result
+    }
+    try await until({ initialTable.numberOfRows == 1 }, timeout: .seconds(2))
+    #expect(!committed)
+    try #require(sqlite3_exec(writer, "ROLLBACK", nil, nil, nil) == SQLITE_OK)
+    #expect(await edit.value)
+    #expect(try await db.loadState().episodeStates["a"]?.played != nil)
+
+    try #require(sqlite3_exec(writer, "BEGIN IMMEDIATE", nil, nil, nil) == SQLITE_OK)
+    let undo = Task { await editor.reverse() }
+    try await until { editor.busy }
+    #expect(initialTable.numberOfRows == 1)
+    try #require(sqlite3_exec(writer, "ROLLBACK", nil, nil, nil) == SQLITE_OK)
+    await undo.value
+    try await until { initialTable.numberOfRows == 2 }
+    #expect(try await db.loadState().episodeStates["a"]?.played == nil)
+    #expect(!host.isVisible)
+    await app.shutdownPlayback()
+}
+
+@MainActor
+@Test func catalogueCompletionKeepsArchivedSelectionUntilStateRetrySucceeds() async throws {
+    let db = try LocalDatabase(path: ":memory:")
+    try await db.saveState(.initial())
+    let view = reviewFixtureView(.init(starred: true))
+    let window = WindowModel()
+    window.navigate(to: .view(view.id))
+    window.selection = ["a"]
+    window.scrollAnchor = .init(id: "a", index: 0)
+    let rows = StoreEpisodeRows()
+    let initial = try await db.readLibrary()
+    #expect(!initial.isReady)
+    let task = Task { await rows.run(.view(view, now: 0), database: db, window: window, ready: initial.isReady) }
+    defer { task.cancel() }
+    try await until { rows.totalCount == 0 }
+
+    try await db.upsertLibrary(subscriptions: [subscription()], episodes: [episode()], cursor: 1, catalogueComplete: true)
+    let catalogue = try await db.readLibrary()
+    let revision = await db.libraryRevision()
+    try await until { rows.revision >= revision }
+    await rows.waitForSelection()
+    #expect(!catalogue.isReady)
+    try #require(window.selection == ["a"])
+    try #require(window.scrollAnchor?.id == "a")
+
+    var state = State.initial()
+    state.episodeStates["a"] = .init(episodeId: "a", played: nil, starred: true)
+    try await db.commitPull(.init(cursor: 1, snapshot: state, operations: []), sent: [])
+    let ready = try await db.readLocalState(in: catalogue)
+    #expect(ready.isReady)
+    let library = LibraryModel(snapshot: catalogue, deviceID: "test", now: 0)
+    #expect(library.applyLocalState(ready, at: 0))
+    #expect(library.snapshot.isReady)
+    rows.setReady(ready.isReady)
+    try await until { rows.selection.ids == ["a"] }
+    #expect(window.scrollAnchor?.id == "a")
+}
+
+@MainActor
+@Test func placeholderReloadsEvenWhenItsPlayingSummaryIsAlreadyPinned() async throws {
+    let db = try LocalDatabase(path: ":memory:", standalone: true)
+    try await db.saveState(.initial())
+    try await db.upsertLibrary(subscriptions: [subscription()], episodes: reviewEpisodes())
+    let window = WindowModel()
+    let rows = StoreEpisodeRows()
+    let task = Task { await rows.run(.view(reviewFixtureView(), now: 0), database: db, window: window) }
+    defer { task.cancel() }
+    try await until { rows.totalCount == 84 }
+    rows.pinPlaying("row-76")
+    try await until { rows.summary(for: "row-76") != nil }
+
+    // Simulate a cell which already rendered its placeholder. Only a cells
+    // event for its index makes the coordinator ask for the title again.
+    var renderedTitle = rows.episode(at: 76).title
+    #expect(renderedTitle == "Loading Episode…")
+    let observation = rows.observe {
+        if case let .cells(indexes) = $0, indexes.contains(76) { renderedTitle = rows.episode(at: 76).title }
+    }
+    defer { rows.stopObserving(observation) }
+    rows.loadRows(76..<77)
+    await rows.waitForViewport()
+    #expect(renderedTitle == "Title 76")
+}
+
+@MainActor
+@Test func relativeDateExpiryRefreshesWhenSyncEndsWithoutAnotherClockUpdate() async throws {
+    let db = try LocalDatabase(path: ":memory:", standalone: true)
+    try await db.saveState(.initial())
+    let stamp: Int64 = 86_400_100
+    try await db.upsertLibrary(subscriptions: [subscription()], episodes: [episode(published: 110)])
+    let window = WindowModel()
+    let rows = StoreEpisodeRows()
+    let view = reviewFixtureView(.init(published: .lastDays(days: 1)))
+    let task = Task {
+        await rows.run(.view(view, now: stamp), database: db, window: window, nextViewExpiry: Double(stamp + 10))
+    }
+    defer { task.cancel() }
+    try await until { rows.totalCount == 1 }
+    rows.updateClock(stamp + 11, expiry: nil, syncing: true)
+    #expect(rows.totalCount == 1)
+    rows.syncActivityChanged(false)
+    await rows.waitForOrder()
+    #expect(rows.totalCount == 0)
+}
+
+@MainActor
+@Test func progressInvalidationKeepsScalarCountsForUnchangedViews() throws {
+    let all = reviewFixtureView()
+    let progress = PodListDomain.View(id: "progress", name: "In Progress", filter: .init(played: .inProgress),
+                                     sort: .publishedDesc, limit: nil)
+    var state = State.initial()
+    state.views = [all, progress]
+    state.playlists[0].entries = [.init(episodeId: "a", position: 0, positionAt: 0)]
+    let subs = [subscription()]
+    let episodes = [episode(), episode("b")]
+    let library = LibraryModel(snapshot: .init(state: state, subscriptions: subs, episodes: episodes), deviceID: "test", now: 0)
+    _ = library.sidebar
+    #expect(library.cachedViewCounts() == ["review": 2, "progress": 0])
+    state.playlists[0].entries[0].position = 20
+    #expect(!library.applyLocalState(.init(state: state, subscriptions: subs, episodes: episodes), at: 1))
+    #expect(library.cachedViewCounts() == ["review": 2])
+    #expect(library.sidebar.flatMap(\.items).first { $0.destination == .view("progress") }?.count == 1)
+    #expect(library.cachedViewCounts() == ["review": 2, "progress": 1])
+}
+
+@Test func savedViewDescriptionTracksOnlyItsReferencedSubscriptionNames() throws {
+    let view = reviewFixtureView(.init(podcasts: .init(mode: .include, subscriptionIds: ["target"])))
+    var state = State.initial()
+    state.views = [view]
+    func input(_ subscriptions: [Subscription]) throws -> ViewDescription.Input {
+        let library = LibraryModel(snapshot: .init(state: state, subscriptions: subscriptions, episodes: []),
+                                   deviceID: "test", now: 0)
+        return try #require(library.viewDescription(view.id))
+    }
+    let missing = try input([])
+    #expect(ViewDescription.text(missing).contains("Subscription pending sync"))
+    #expect(try input([subscription("unrelated")]) == missing)
+    let available = try input([subscription("target", title: "Arrived Podcast")])
+    #expect(available.view == missing.view)
+    #expect(available != missing)
+    #expect(ViewDescription.text(available).contains("Arrived Podcast"))
+}
+#endif
 #endif

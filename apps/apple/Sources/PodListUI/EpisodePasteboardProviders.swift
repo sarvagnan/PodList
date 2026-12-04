@@ -40,21 +40,31 @@ extension EpisodeStore {
     }
 }
 
+struct StoredEpisodeDrag: Sendable {
+    let rowID: Int64
+    let id: String?
+    let summary: EpisodeSummary?
+    let lookup: EpisodePasteboardLookup?
+}
+
 /// AppKit promises must supply the requested representation during the
 /// callback. The retained catalogue can answer an off-screen ID by lookup
 /// while the current stage still keeps it available for legacy destinations.
 @MainActor
 final class EpisodePasteboardProvider: NSObject, NSPasteboardItemDataProvider {
-    private let id: String
+    private let id: String?
     private let summary: EpisodeSummary?
+    private let source: StoredEpisodeDrag?
     private let library: LibraryModel
     private let drag: Bool
 
-    private init(id: String, summary: EpisodeSummary?, library: LibraryModel, drag: Bool) {
+    private init(id: String?, summary: EpisodeSummary?, library: LibraryModel, drag: Bool,
+                 source: StoredEpisodeDrag? = nil) {
         self.id = id
         self.summary = summary
         self.library = library
         self.drag = drag
+        self.source = source
     }
 
     static func copy(ids: [String], rows: StoreEpisodeRows, library: LibraryModel) {
@@ -67,8 +77,12 @@ final class EpisodePasteboardProvider: NSObject, NSPasteboardItemDataProvider {
         pasteboard.writeObjects(items)
     }
 
-    static func drag(id: String, summary: EpisodeSummary?, library: LibraryModel) -> NSPasteboardItem {
-        EpisodePasteboardProvider(id: id, summary: summary, library: library, drag: true).item()
+    static func drag(_ source: StoredEpisodeDrag, library: LibraryModel) -> NSPasteboardItem {
+        dragProvider(source, library: library).item()
+    }
+
+    static func dragProvider(_ source: StoredEpisodeDrag, library: LibraryModel) -> EpisodePasteboardProvider {
+        EpisodePasteboardProvider(id: source.id, summary: source.summary, library: library, drag: true, source: source)
     }
 
     private func item() -> NSPasteboardItem {
@@ -80,8 +94,12 @@ final class EpisodePasteboardProvider: NSObject, NSPasteboardItemDataProvider {
     }
 
     func pasteboard(_ pasteboard: NSPasteboard?, item: NSPasteboardItem, provideDataForType type: NSPasteboard.PasteboardType) {
-        let title = summary?.title ?? library.episodeTitle(id)
-        let url = ShareLinks.web(summary?.shareURL) ?? library.episodeShareURL(id)
+        let metadata: EpisodePasteboardLookup.Metadata?
+        if id == nil, let source { metadata = source.lookup?.metadata(rowID: source.rowID) }
+        else { metadata = nil }
+        guard let id = id ?? metadata?.id else { return }
+        let title = summary?.title ?? metadata?.title ?? library.episodeTitle(id)
+        let url = ShareLinks.web(summary?.shareURL) ?? metadata?.url ?? library.episodeShareURL(id)
         switch type {
         case .string:
             item.setString(drag ? title : SelectionCopyContent(title: title, url: url).text, forType: .string)

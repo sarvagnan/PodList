@@ -38,6 +38,27 @@ struct EpisodeRowChange: Equatable, Sendable {
     }
 }
 
+/// An AppKit command captures the physical selection without walking the
+/// array on the main actor. Its IDs can be resolved even after the list moves.
+struct StoreEpisodeSelectionSnapshot: Sendable {
+    let order: [Int64]
+    let indexes: IndexSet
+    let knownIDs: [String]?
+
+    @concurrent func rowIDs() async -> [Int64] {
+        if indexes == IndexSet(order.indices) { return order }
+        return indexes.compactMap { order.indices.contains($0) ? order[$0] : nil }
+    }
+
+    @concurrent func resolve(using store: EpisodeStore, generation: UInt64) async throws -> [String] {
+        if let knownIDs { return knownIDs }
+        let rowIDs = await rowIDs()
+        let result = try await store.identities(rowIDs: rowIDs, generation: generation)
+        let ids = Dictionary(uniqueKeysWithValues: result.value.map { ($0.rowID, $0.id) })
+        return rowIDs.compactMap { ids[$0] }
+    }
+}
+
 @MainActor @Observable
 final class StoreEpisodeRows: NativeEpisodeRows {
     struct Selection {
@@ -57,6 +78,8 @@ final class StoreEpisodeRows: NativeEpisodeRows {
 
     @ObservationIgnored private(set) var order: [Int64] = []
     @ObservationIgnored private var orderVersion = 0
+    @ObservationIgnored private var episodeListRevision: Int64?
+    @ObservationIgnored private var openingRevision: Int64 = 0
     @ObservationIgnored private(set) var query: EpisodeListQuery?
     @ObservationIgnored private(set) var store: EpisodeStore?
     @ObservationIgnored private(set) var generation: UInt64 = 0
@@ -71,7 +94,27 @@ final class StoreEpisodeRows: NativeEpisodeRows {
     @ObservationIgnored private var selectionPositions: [String: Int] = [:]
     @ObservationIgnored private var ready = true
     @ObservationIgnored private var screenPending = false
-    @ObservationIgnored private var selectAllPending = false
+    @ObservationIgnored private var selectionTarget = SelectionTarget.ids([])
+    @ObservationIgnored private var selectionPending = false
+    @ObservationIgnored private var boundSelection = Set<String>()
+    @ObservationIgnored private var resolvedIDs = Set<String>()
+    @ObservationIgnored private var expiryRefreshPending = false
+    @ObservationIgnored private weak var editor: PlaylistEditingModel?
+    @ObservationIgnored private var editorObservation: UUID?
+
+    #if DEBUG
+    @ObservationIgnored var beforeSelectionRead: (() async -> Void)?
+    @ObservationIgnored var beforeOrderRead: (() async -> Void)?
+    @ObservationIgnored var beforeViewportRead: (() async -> Void)?
+    func waitForViewport() async { await fillTask?.value }
+    func waitForOrder() async { await refreshTask?.value }
+    #endif
+
+    private enum SelectionTarget {
+        case ids(Set<String>)
+        case physical(StoreEpisodeSelectionSnapshot)
+        case all
+    }
     @ObservationIgnored private var now: Int64?
     @ObservationIgnored private var nextViewExpiry: Double?
     @ObservationIgnored private var playingTask: Task<Void, Never>?
@@ -79,7 +122,6 @@ final class StoreEpisodeRows: NativeEpisodeRows {
     @ObservationIgnored private var visibleIDs: [Int64: String] = [:]
     @ObservationIgnored private var visiblePositions: [String: Int] = [:]
     @ObservationIgnored private var summaries = EpisodeSummaryCache()
-    @ObservationIgnored private var pendingSelection = Set<String>()
     @ObservationIgnored private var completeOrder = false
     @ObservationIgnored private var fillRange: Range<Int>?
     @ObservationIgnored private var event: ((Update) -> Void)?
@@ -110,7 +152,10 @@ final class StoreEpisodeRows: NativeEpisodeRows {
         query = nil
         store = nil
         selection = Selection()
-        pendingSelection = []
+        selectionTarget = .ids([])
+        selectionPending = false
+        boundSelection = []
+        resolvedIDs = []
         selectedIndexes = []
         selectionByIndex = [:]
         selectionPositions = [:]
@@ -142,7 +187,7 @@ final class StoreEpisodeRows: NativeEpisodeRows {
         visiblePositions[id] ?? selectionPositions[id]
     }
     func indexes(for selection: Set<String>) -> IndexSet {
-        if selection == pendingSelection { return selectedIndexes }
+        if selection == resolvedIDs { return selectedIndexes }
         return IndexSet(selection.compactMap { visiblePositions[$0] })
     }
     func summary(for id: String) -> EpisodeSummary? { summaries[id] }
@@ -155,7 +200,7 @@ final class StoreEpisodeRows: NativeEpisodeRows {
     }
 
     func run(_ query: EpisodeListQuery, database: LocalDatabase, window: WindowModel,
-             editor: PlaylistEditingModel? = nil, ready: Bool = true, nextViewExpiry: Double? = nil) async {
+             ready: Bool = true, nextViewExpiry: Double? = nil) async {
         generation &+= 1
         let generation = generation
         self.query = query
@@ -164,6 +209,7 @@ final class StoreEpisodeRows: NativeEpisodeRows {
         self.ready = ready
         self.nextViewExpiry = nextViewExpiry
         now = nil
+        expiryRefreshPending = false
         origin = window.restorationOrigin
         refreshTask?.cancel()
         fillTask?.cancel()
@@ -171,7 +217,12 @@ final class StoreEpisodeRows: NativeEpisodeRows {
         intent = nil
         minimumRevision = 0
         revision = 0
-        pendingSelection = window.selection
+        openingRevision = 0
+        episodeListRevision = nil
+        boundSelection = window.selection
+        selectionTarget = .ids(boundSelection)
+        selectionPending = !boundSelection.isEmpty
+        resolvedIDs = []
         selectionByIndex = [:]
         selectionPositions = [:]
         selectedIndexes = []
@@ -185,17 +236,11 @@ final class StoreEpisodeRows: NativeEpisodeRows {
         loaded = false
         totalCount = nil
         screenPending = true
-        selectAllPending = false
         fillRange = nil
         publishOrder([], change: nil, loaded: false)
         refresh(firstScreen: true)
 
-        let observation = editor?.observeEpisodeFacts { [weak self] id, edits, receipt in
-            guard let self, self.generation == generation else { return }
-            if edits.isEmpty { finish(id, receipt: receipt) } else { begin(id, edits: edits) }
-        }
         defer {
-            if let observation { editor?.stopObservingEpisodeFacts(observation) }
             if self.generation == generation {
                 refreshTask?.cancel()
                 fillTask?.cancel()
@@ -207,6 +252,7 @@ final class StoreEpisodeRows: NativeEpisodeRows {
         var cursor = subscription.revision
         // The reader may have opened its first snapshot before subscription.
         if current(generation), revision < cursor {
+            if !loaded { openingRevision = max(openingRevision, cursor) }
             minimumRevision = cursor
             refresh(firstScreen: !loaded)
         }
@@ -223,7 +269,6 @@ final class StoreEpisodeRows: NativeEpisodeRows {
                 refresh(firstScreen: !loaded)
             case let .changes(through, changes):
                 cursor = through
-                if changes.contains(where: \.catalogueComplete) { self.ready = true }
                 guard changes.contains(where: Self.affectsRows) else { continue }
                 minimumRevision = max(minimumRevision, through)
                 refresh(firstScreen: !loaded)
@@ -231,9 +276,22 @@ final class StoreEpisodeRows: NativeEpisodeRows {
         }
     }
 
+    func bindEditor(_ editor: PlaylistEditingModel?) {
+        guard self.editor !== editor else { return }
+        if let editorObservation { self.editor?.stopObservingEpisodeFacts(editorObservation) }
+        self.editor = editor
+        editorObservation = editor?.observeEpisodeFacts { [weak self] id, edits, receipt in
+            guard let self, store != nil else { return }
+            if edits.isEmpty { finish(id, receipt: receipt) } else { begin(id, edits: edits) }
+        }
+    }
+
+    isolated deinit {
+        if let editorObservation { editor?.stopObservingEpisodeFacts(editorObservation) }
+    }
+
     private static func affectsRows(_ change: LibraryChanges) -> Bool {
-        change.catalogueComplete || !change.insertedEpisodes.isEmpty || !change.updatedEpisodes.isEmpty || !change.deletedEpisodes.isEmpty ||
-            !change.subscriptions.isEmpty || change.affectsEpisodeListFacts
+        change.catalogueComplete || change.affectsEpisodeRows
     }
 
     private func current(_ generation: UInt64) -> Bool {
@@ -244,8 +302,14 @@ final class StoreEpisodeRows: NativeEpisodeRows {
         guard case let .view(view, _, _) = query, case .lastDays = view.filter.published,
               window?.restorationOrigin == origin else { return }
         self.now = now
-        if !syncing, let nextViewExpiry, Double(now) > nextViewExpiry { refresh() }
+        if let nextViewExpiry, Double(now) > nextViewExpiry { expiryRefreshPending = true }
         nextViewExpiry = expiry
+        syncActivityChanged(syncing)
+    }
+
+    func syncActivityChanged(_ syncing: Bool) {
+        guard !syncing, expiryRefreshPending, window?.restorationOrigin == origin else { return }
+        refresh(firstScreen: !loaded)
     }
 
     func setReady(_ ready: Bool) {
@@ -272,14 +336,21 @@ final class StoreEpisodeRows: NativeEpisodeRows {
                 if firstScreen && screenPending && edits.isEmpty {
                     let screen = try await store.firstScreen(effectiveQuery, size: 40, generation: generation)
                     guard accepts(screen) else { return }
+                    // A fresh destination may open the partial catalogue that
+                    // already exists. Further refreshes use the published fence.
+                    openingRevision = max(openingRevision, screen.revision)
                     revision = screen.revision
+                    episodeListRevision = screen.episodeListRevision
                     screenPending = false
                     let rowIDs = screen.value.map(\.rowID)
                     fill(screen, order: rowIDs, range: rowIDs.indices)
                     publishOrder(rowIDs, change: nil)
                 }
+                #if DEBUG
+                await beforeOrderRead?()
+                #endif
                 let result = try await store.order(effectiveQuery, generation: generation, edits: receipt == nil ? edits : [:])
-                guard accepts(result) else { return }
+                guard acceptsOrder(result) else { return }
                 let oldOrder = order
                 // While the initial catalogue is partial, preserve the archived
                 // anchor until its Episode arrives or the catalogue completes.
@@ -289,7 +360,9 @@ final class StoreEpisodeRows: NativeEpisodeRows {
                 }
                 let anchorRowID: Int64?
                 if let oldAnchor, oldAnchorRowID == nil {
-                    anchorRowID = try await store.identities(ids: [oldAnchor.id], generation: generation).value.first?.rowID
+                    let identity = try await store.identities(ids: [oldAnchor.id], generation: generation)
+                    guard identity.episodeListRevision == result.episodeListRevision else { return }
+                    anchorRowID = identity.value.first?.rowID
                 } else {
                     anchorRowID = oldAnchorRowID
                 }
@@ -301,19 +374,21 @@ final class StoreEpisodeRows: NativeEpisodeRows {
                     if let oldAnchor, rowID == anchorRowID {
                         anchor = RowAnchor(id: oldAnchor.id, index: index)
                     } else {
-                        let id = try await store.identities(rowIDs: [rowID], generation: generation).value.first?.id
-                        anchor = id.map { RowAnchor(id: $0, index: index) }
+                        let identity = try await store.identities(rowIDs: [rowID], generation: generation)
+                        guard identity.episodeListRevision == result.episodeListRevision else { return }
+                        anchor = identity.value.first.map { RowAnchor(id: $0.id, index: index) }
                     }
                 } else {
                     anchor = nil
                 }
-                guard accepts(result) else { return }
+                guard acceptsOrder(result) else { return }
                 revision = result.revision
+                episodeListRevision = result.episodeListRevision
+                if case let .view(_, queryNow, _) = effectiveQuery, queryNow == now { expiryRefreshPending = false }
                 if let receipt, revision >= receipt, intent?.receipt == receipt { intent = nil }
                 completeOrder = true
                 if let anchor, window?.scrollAnchor == oldAnchor { window?.scrollAnchor = anchor }
                 else if ready, result.value.isEmpty, window?.scrollAnchor == oldAnchor { window?.scrollAnchor = nil }
-                let selectionIDs = pendingSelection
                 if layout.change.map({ !$0.removed.isEmpty || !$0.inserted.isEmpty }) ?? true {
                     visiblePositions = [:]
                     if let anchor { visiblePositions[anchor.id] = anchor.index }
@@ -326,8 +401,8 @@ final class StoreEpisodeRows: NativeEpisodeRows {
                 fillTask?.cancel()
                 fillRange = nil
                 publishOrder(result.value, change: layout.change)
-                if selectAllPending { selectAll() }
-                else if !selectionIDs.isEmpty { resolveSelection(ids: selectionIDs) }
+                if let playingID, summaries[playingID] == nil { loadPlaying(playingID) }
+                resolveSelection()
             } catch {
                 if current(generation) { loaded = true }
             }
@@ -346,8 +421,16 @@ final class StoreEpisodeRows: NativeEpisodeRows {
         current(result.generation) && result.isCurrent(generation: generation, since: max(revision, minimumRevision))
     }
 
+    private func acceptsOrder<T>(_ result: EpisodeQueryResult<T>) -> Bool {
+        accepts(result) && result.episodeListRevision <= max(openingRevision, store?.publishedRevision ?? 0)
+    }
+
+    private func acceptsMetadata<T>(_ result: EpisodeQueryResult<T>) -> Bool {
+        current(result.generation) && result.episodeListRevision == episodeListRevision
+    }
+
     private func publishOrder(_ rows: [Int64], change: EpisodeRowChange?, loaded: Bool = true) {
-        orderVersion &+= 1
+        if change.map({ !$0.removed.isEmpty || !$0.inserted.isEmpty }) ?? true { orderVersion &+= 1 }
         order = rows
         if displayedCount != rows.count { displayedCount = rows.count }
         if self.loaded != loaded { self.loaded = loaded }
@@ -366,14 +449,20 @@ final class StoreEpisodeRows: NativeEpisodeRows {
         fillTask?.cancel()
         fillTask = Task { [weak self] in
             do {
+                #if DEBUG
+                await self?.beforeViewportRead?()
+                #endif
                 let result = try await store.summaries(query, rowIDs: physical, generation: generation)
-                guard let self, accepts(result), range.upperBound <= order.count,
-                      order[range].elementsEqual(physical) else { return }
+                guard let self, current(generation) else { return }
+                guard acceptsMetadata(result), range.upperBound <= order.count, order[range].elementsEqual(physical) else {
+                    fillRange = nil
+                    return
+                }
                 let changed = IndexSet(range.filter { index in
                     let offset = index - range.lowerBound
                     guard result.value.indices.contains(offset), result.value[offset].rowID == order[index] else { return true }
                     let summary = result.value[offset]
-                    return summaries[summary.id] != summary
+                    return id(at: index) != summary.id || summaries[summary.id] != summary
                 })
                 fill(result, order: order, range: range)
                 event?(.cells(changed))
@@ -409,112 +498,130 @@ final class StoreEpisodeRows: NativeEpisodeRows {
         let generation = generation
         playingTask = Task { [weak self] in
             guard let result = try? await store.summaries(ids: [id], generation: generation),
-                  let self, accepts(result), playingID == id else { return }
+                  let self, acceptsMetadata(result), playingID == id else { return }
             summaries.fill(result, generation: generation)
         }
     }
 
     func menuSelection(_ ids: Set<String>) -> Selection {
-        if ids == pendingSelection, selection.ids.count == ids.count { return selection }
+        if ids == resolvedIDs { return selection }
         if let id = ids.first, ids.count == 1 {
             return Selection(ids: [id], summary: summary(for: id), store: store)
         }
         return Selection(ids: ids.sorted { (index(of: $0) ?? .max) < (index(of: $1) ?? .max) }, store: store)
     }
 
+    func menuIDs(clicked id: String, row: Int, selected indexes: IndexSet) -> Set<String> {
+        if !selectionPending, indexes.contains(row), indexes == selectedIndexes, resolvedIDs.contains(id) { return resolvedIDs }
+        return [id]
+    }
+
     func syncSelection(_ ids: Set<String>) {
-        guard window?.restorationOrigin == origin, ids != pendingSelection else { return }
-        selectAllPending = false
-        resolveSelection(ids: ids)
+        guard window?.restorationOrigin == origin, ids != boundSelection else { return }
+        boundSelection = ids
+        selectionTarget = .ids(ids)
+        resolveSelection()
+    }
+
+    func hasNativeSelection(in indexes: IndexSet) -> Bool {
+        if selectionPending, case let .physical(snapshot) = selectionTarget { return !snapshot.indexes.isEmpty }
+        return !indexes.isEmpty
+    }
+
+    func selectionSnapshot(in indexes: IndexSet) -> StoreEpisodeSelectionSnapshot {
+        if selectionPending, case let .physical(snapshot) = selectionTarget { return snapshot }
+        return snapshot(at: indexes)
+    }
+
+    private func snapshot(at indexes: IndexSet) -> StoreEpisodeSelectionSnapshot {
+        let known = indexes.count <= 40 ? indexes.compactMap(id(at:)) : []
+        return StoreEpisodeSelectionSnapshot(order: order, indexes: indexes,
+                                             knownIDs: known.count == indexes.count ? known : nil)
+    }
+
+    func dragSnapshot(at index: Int) -> StoredEpisodeDrag? {
+        guard order.indices.contains(index) else { return nil }
+        let id = id(at: index)
+        return StoredEpisodeDrag(rowID: order[index], id: id, summary: id.flatMap(summary(for:)),
+                                 lookup: store?.pasteboardLookup)
     }
 
     func select(_ indexes: IndexSet) {
-        guard window?.restorationOrigin == origin else { return }
-        selectAllPending = false
-        if indexes.count <= 40 {
-            let known = indexes.compactMap(id(at:))
-            if known.count == indexes.count {
-                resolveSelection(ids: Set(known), indexes: indexes)
-                return
+        guard let window, window.restorationOrigin == origin else { return }
+        boundSelection = window.selection
+        let snapshot = snapshot(at: indexes)
+        selectedIndexes = indexes
+        selectionTarget = .physical(snapshot)
+        selectionPending = true
+        if let ids = snapshot.knownIDs {
+            let entries = zip(indexes, ids).map { index, id in
+                (index, EpisodeRowIdentity(rowID: order[index], id: id))
             }
+            applySelection(ResolvedSelection(entries), preserveMissing: false)
         }
-        resolveSelection(indexes: indexes)
-    }
-
-    func selectedIDs(in indexes: IndexSet) -> [String] {
-        if indexes == selectedIndexes { return selection.ids }
-        return indexes.compactMap(id(at:))
-    }
-
-    func selectedIDSet(in indexes: IndexSet) -> Set<String> {
-        if indexes == selectedIndexes && selection.ids.count == pendingSelection.count { return pendingSelection }
-        return Set(selectedIDs(in: indexes))
+        resolveSelection()
     }
 
     func waitForSelection() async { await selectionTask?.value }
 
     func selectAll() {
-        guard window?.restorationOrigin == origin, let store else { return }
+        guard let window, window.restorationOrigin == origin else { return }
         guard completeOrder else {
-            selectAllPending = true
+            boundSelection = window.selection
+            selectionTarget = .all
+            selectionPending = true
             return
         }
-        selectAllPending = false
-        let generation = generation
-        let expected = orderVersion
-        let ordered = order
-        selectionTask?.cancel()
-        selectionTask = Task { [weak self] in
-            // During an optimistic edit the displayed order includes the overlay.
-            let result = try? await store.identities(rowIDs: ordered, generation: generation)
-            guard let self, let result, accepts(result), expected == orderVersion else { return }
-            let selected = await Self.locate(result.value, in: ordered)
-            guard accepts(result), expected == orderVersion else { return }
-            applySelection(selected, preserveMissing: false)
-            await loadSelectionFacts(generation: generation)
-        }
+        select(IndexSet(order.indices))
+        if selectionPending { event?(.selection) }
     }
 
-    private func resolveSelection(indexes: IndexSet) {
-        guard let store else { return }
+    private func resolveSelection() {
+        guard let store, completeOrder else { return }
+        selectionTask?.cancel()
         let generation = generation
-        let expected = orderVersion
         let ordered = order
-        selectionTask?.cancel()
-        selectionTask = Task { [weak self] in
-            let rows = await Self.rowIDs(at: indexes, in: ordered)
-            guard !Task.isCancelled, let result = try? await store.identities(rowIDs: rows, generation: generation),
-                  let self, accepts(result), expected == orderVersion else { return }
-            let selected = await Self.locate(result.value, in: ordered)
-            guard accepts(result), expected == orderVersion else { return }
-            applySelection(selected, preserveMissing: false)
-            await loadSelectionFacts(generation: generation)
-        }
-    }
-
-    private func resolveSelection(ids: Set<String>, indexes: IndexSet? = nil) {
-        guard let store else { return }
-        selectionTask?.cancel()
-        let generation = generation
         let expected = orderVersion
-        pendingSelection = ids
-        if let indexes {
-            let selected = indexes.compactMap { index in
-                id(at: index).map { (index, EpisodeRowIdentity(rowID: order[index], id: $0)) }
-            }
-            applySelection(ResolvedSelection(selected), preserveMissing: false)
-        } else if ids.isEmpty {
+        if case .all = selectionTarget {
+            selectAll()
+            return
+        }
+        let target = selectionTarget
+        if case let .ids(ids) = target, ids.isEmpty {
             applySelection(ResolvedSelection([]), preserveMissing: false)
             return
         }
+        // Keeping the target separate from the last resolved IDs lets the
+        // next publication retry a pending request against its new order.
+        let alreadyResolved: Bool
+        if case let .ids(ids) = target { alreadyResolved = ids == resolvedIDs && !selectionPending && !selectedIndexes.isEmpty }
+        else { alreadyResolved = false }
+        selectionPending = !alreadyResolved
         selectionTask = Task { [weak self] in
             guard let self else { return }
-            if indexes == nil {
-                guard let result = try? await store.identities(ids: ids, generation: generation),
-                      accepts(result), expected == orderVersion else { return }
-                let selected = await Self.locate(result.value, in: order)
-                guard accepts(result), expected == orderVersion else { return }
-                applySelection(selected, preserveMissing: !ready || intent != nil)
+            if !alreadyResolved {
+                #if DEBUG
+                await beforeSelectionRead?()
+                #endif
+                guard current(generation) else { return }
+                let result: EpisodeQueryResult<[EpisodeRowIdentity]>?
+                switch target {
+                case let .ids(ids):
+                    result = try? await store.identities(ids: ids, generation: generation)
+                case let .physical(snapshot):
+                    let rows = await snapshot.rowIDs()
+                    result = try? await store.identities(rowIDs: rows, generation: generation)
+                case .all:
+                    return
+                }
+                guard let result, acceptsMetadata(result), expected == orderVersion else { return }
+                let selected = await Self.locate(result.value, in: ordered)
+                guard acceptsMetadata(result), expected == orderVersion else { return }
+                if case .ids = target {
+                    applySelection(selected, preserveMissing: !ready || intent != nil)
+                } else {
+                    applySelection(selected, preserveMissing: false)
+                }
             }
             await loadSelectionFacts(generation: generation)
         }
@@ -536,28 +643,31 @@ final class StoreEpisodeRows: NativeEpisodeRows {
         }
     }
 
-    @concurrent private static func rowIDs(at indexes: IndexSet, in order: [Int64]) async -> [Int64] {
-        indexes.compactMap { order.indices.contains($0) ? order[$0] : nil }
-    }
-
     @concurrent private static func locate(_ identities: [EpisodeRowIdentity], in order: [Int64]) async -> ResolvedSelection {
         let byRowID = Dictionary(uniqueKeysWithValues: identities.map { ($0.rowID, $0) })
         return ResolvedSelection(order.enumerated().compactMap { index, rowID in byRowID[rowID].map { (index, $0) } })
     }
 
     private func applySelection(_ selected: ResolvedSelection, preserveMissing: Bool) {
+        guard let window, window.restorationOrigin == origin else { return }
+        if window.selection != boundSelection {
+            syncSelection(window.selection)
+            return
+        }
         selectionByIndex = selected.byIndex
         selectionPositions = selected.positions
         selectedIndexes = selected.indexes
         let ids = selected.ids
-        if !preserveMissing { pendingSelection = selected.idSet }
+        resolvedIDs = selected.idSet
+        selectionPending = false
+        if !preserveMissing { selectionTarget = .ids(selected.idSet) }
         if selection.ids != ids {
             selection = Selection(ids: ids, summary: ids.count == 1 ? summaries[ids[0]] : nil, store: store)
         }
         summaries.pin(ids.count <= 40 ? selected.idSet : [], for: .selected)
-        guard window?.restorationOrigin == origin else { return }
-        if window?.selection != pendingSelection {
-            window?.selection = pendingSelection
+        if !preserveMissing, window.selection != selected.idSet {
+            boundSelection = selected.idSet
+            window.selection = selected.idSet
             #if PODLIST_UI_TOUR
             if ids.count == 1 { TourResponseTiming.inspectorSelectionHandled(ids[0]) }
             #endif
@@ -566,17 +676,17 @@ final class StoreEpisodeRows: NativeEpisodeRows {
     }
 
     private func loadSelectionFacts(generation: UInt64) async {
-        guard let store, !pendingSelection.isEmpty else { return }
+        guard let store, !selection.ids.isEmpty else { return }
         let ids = selection.ids
         let expected = revision
         if ids.count == 1, let id = ids.first {
             if let result = try? await store.summaries(ids: [id], generation: generation),
-               accepts(result), expected == revision, selection.ids == ids {
+               acceptsMetadata(result), expected == revision, selection.ids == ids {
                 summaries.fill(result, generation: generation)
                 if selection.summary != result.value.first { selection.summary = result.value.first }
             }
             if let result = try? await store.detail(id, generation: generation),
-               accepts(result), expected == revision, selection.ids == ids {
+               acceptsMetadata(result), expected == revision, selection.ids == ids {
                 if selection.detail?.episode != result.value?.episode ||
                     selection.detail?.websiteURL != result.value?.websiteURL ||
                     selection.detail?.chaptersURL != result.value?.chaptersURL {
@@ -585,7 +695,7 @@ final class StoreEpisodeRows: NativeEpisodeRows {
             }
         }
         if let facts = try? await store.selectionFacts(ids: ids, generation: generation),
-           accepts(facts), expected == revision, selection.ids == ids, selection.facts != facts.value {
+           acceptsMetadata(facts), expected == revision, selection.ids == ids, selection.facts != facts.value {
             selection.facts = facts.value
         }
     }
@@ -619,7 +729,7 @@ final class StoreEpisodeRows: NativeEpisodeRows {
         let displayed = order
         guard let result = try? await store.nextTitle(prefix: prefix, fallback: fallback, after: position,
                                                      rowIDs: displayed, generation: generation),
-              accepts(result), expected == orderVersion else { return nil }
+              acceptsMetadata(result), expected == orderVersion else { return nil }
         return result.value
     }
 }
