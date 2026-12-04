@@ -107,6 +107,7 @@ final class StoreEpisodeRows: NativeEpisodeRows {
     @ObservationIgnored private var selectionPositions: [String: Int] = [:]
     @ObservationIgnored private var ready = true
     @ObservationIgnored private var screenPending = false
+    @ObservationIgnored private var publisherSelectionOwner: WindowModel.ListID?
     @ObservationIgnored private var selectionTarget = SelectionTarget.ids([])
     @ObservationIgnored private var selectionPending = false
     @ObservationIgnored private var boundSelection = Set<String>()
@@ -585,6 +586,15 @@ final class StoreEpisodeRows: NativeEpisodeRows {
         return [id]
     }
 
+    func setPublisherSelection(_ external: Bool, for list: WindowModel.ListID) {
+        if external {
+            publisherSelectionOwner = list
+        } else if publisherSelectionOwner == list {
+            publisherSelectionOwner = nil
+            if origin?.list == list { resolveSelection() }
+        }
+    }
+
     func syncSelection(_ ids: Set<String>) {
         guard window?.restorationOrigin == origin, ids != boundSelection else { return }
         boundSelection = ids
@@ -756,12 +766,13 @@ final class StoreEpisodeRows: NativeEpisodeRows {
         let ids = selected.ids
         resolvedIDs = selected.idSet
         selectionPending = false
-        if !preserveMissing { selectionTarget = .ids(selected.idSet) }
+        let keepsWindowSelection = preserveMissing || publisherSelectionOwner == origin?.list
+        if !keepsWindowSelection { selectionTarget = .ids(selected.idSet) }
         if selection.ids != ids {
             selection = Selection(ids: ids, summary: ids.count == 1 ? summaries[ids[0]] : nil, store: store)
         }
         summaries.pin(ids.count <= 40 ? selected.idSet : [], for: .selected)
-        if !preserveMissing, window.selection != selected.idSet {
+        if !keepsWindowSelection, window.selection != selected.idSet {
             boundSelection = selected.idSet
             window.selection = selected.idSet
             #if PODLIST_UI_TOUR

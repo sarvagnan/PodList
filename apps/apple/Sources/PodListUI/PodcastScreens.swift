@@ -106,13 +106,22 @@ struct PodcastPageScreen: SwiftUI.View {
     @Bindable var app: ApplicationModel
     @Bindable var editor: LibraryEditingModel
     let library: LibraryModel
+    var stored: StoreEpisodeRows? = nil
+    var window: WindowModel? = nil
     var selection: Binding<Set<String>> = .constant([])
     @Binding var search: String
     @Binding var scrollAnchor: RowAnchor?
-    let displayed: (PodcastPageRows) -> Void
+    let displayed: (PodcastPageRows?) -> Void
     @Environment(\.macTextScale) private var textScale
     @State private var publisher: PodcastPublisherFeed?
-    @State private var model = PodcastPageModel()
+    @State private var header = PodcastPageHeader(title: "Podcast", artworkURL: nil, author: "", description: "")
+    @State private var publisherRows: PodcastPageRows?
+    @State private var publisherRowsReady = false
+    private struct PublisherInput: Equatable {
+        let header: PodcastPageHeader.Input
+        let search: String
+        let database: ObjectIdentifier?
+    }
     private var feed: ParsedFeed? { publisher?.value }
     @State private var loading = true
     @State private var error: String?
@@ -143,7 +152,7 @@ struct PodcastPageScreen: SwiftUI.View {
                 .help("Play now")
         }.macRowActions(isSelected: selected).disabled(bringing.contains(episode.guid))
     }
-    private var subscription: Subscription? { model.page(library: library, feedURL: feedURL, publisher: publisher).subscription }
+    private var subscription: Subscription? { library.subscriptionForFeed(feedURL) }
     private var subscribed: Bool { subscription?.unsubscribedAt == nil && subscription != nil }
     private func copyURL(for episode: PodcastPageEpisode) -> URL? {
         if let id = episode.localID { return library.episodeShareURL(id) }
@@ -151,8 +160,11 @@ struct PodcastPageScreen: SwiftUI.View {
         return ShareLinks.episode(page: publisherEpisode.link, enclosure: publisherEpisode.audioUrl)
     }
     var body: some SwiftUI.View {
-        let page = model.page(library: library, feedURL: feedURL, publisher: publisher)
-        let list = page.rows(search: search)
+        let page = header
+        let headerInput = PodcastPageHeader.Input(subscription: subscription, publisher: publisher)
+        let publisherInput = PublisherInput(header: headerInput, search: search, database: app.database.map(ObjectIdentifier.init))
+        let list = publisherRows ?? .empty
+        let stored = publisherRows == nil ? self.stored : nil
         let episodes = list.episodes
         let ids = list.ids
         let visibleIDs = list.idSet
@@ -162,7 +174,7 @@ struct PodcastPageScreen: SwiftUI.View {
         let readingLayout = pageTextScale > 1
         let userSelection = Binding(get: { selection.wrappedValue }, set: { ids in
             control.reset()
-            let selected = ids.intersection(visibleIDs)
+            let selected = stored == nil ? ids.intersection(visibleIDs) : ids
             if selection.wrappedValue != selected { selection.wrappedValue = selected }
         })
         let activate: (Set<String>) -> Void = { selected in
@@ -197,12 +209,15 @@ struct PodcastPageScreen: SwiftUI.View {
                     FailureFeedback(message: error, announcements: editor.edits.announcements, retryTitle: "Retry Reading Episodes") { load() }
                         .disabled(loading || !app.canRefreshFeeds)
                 }
-                Text(CountText.format(episodes.count, .episode)).foregroundStyle(MacReadableSecondaryStyle())
+                PodcastEpisodeCount(rows: stored, fallback: episodes.count)
+                    .foregroundStyle(MacReadableSecondaryStyle())
                     .accessibilityIdentifier("podcast.episodeCount")
                     .macContentFont(compact ? .caption : .body)
             }
         } episodes: {
-            if episodes.isEmpty, !loading, error == nil {
+            if let stored, let window {
+                storedEpisodes(stored, window: window, readingLayout: readingLayout, selection: userSelection)
+            } else if episodes.isEmpty, !loading, publisherRowsReady, error == nil {
                 PodListEmptyState(search.isEmpty ? "No Episodes Yet" : "No Matching Episodes", systemImage: "list.bullet",
                                   description: search.isEmpty ? "The publisher has no Episodes available yet. Try again later." : "Try another Search.") {
                     if !search.isEmpty { Button("Clear Search") { search = "" } }
@@ -267,22 +282,60 @@ struct PodcastPageScreen: SwiftUI.View {
         .modifier(PlaylistSheetHost(presentation: addPresentation, app: app, created: { _ in }))
         .coordinateSpace(name: "podcastPage")
         .task(id: feedURL) { control.reset(); await read() }
+        .onChange(of: loading || publisherRows != nil, initial: true) { _, publisherOwnsSelection in
+            if let window, window.isPodcastPage {
+                self.stored?.setPublisherSelection(publisherOwnsSelection, for: window.listID)
+            }
+        }
+        .task(id: publisherInput) {
+            let builtHeader = await PodcastPageHeader.prepare(headerInput)
+            guard !Task.isCancelled else { return }
+            header = builtHeader
+            guard publisher != nil || stored == nil else { return }
+            if let database = app.database, let id = headerInput.subscription?.id {
+                async let subscription = database.subscribeToLibraryChanges()
+                var applied = await preparePublisherRows(builtHeader, subscriptionID: id, store: database.episodeStore)
+                let feed = await subscription
+                if applied < min(feed.revision, database.episodeStore.publishedRevision) {
+                    applied = await preparePublisherRows(builtHeader, subscriptionID: id, store: database.episodeStore)
+                }
+                for await _ in feed.updates {
+                    guard !Task.isCancelled else { return }
+                    switch await database.libraryChanges(since: max(0, applied), publishedOnly: true) {
+                    case .reset:
+                        applied = await preparePublisherRows(builtHeader, subscriptionID: id, store: database.episodeStore)
+                    case let .changes(_, changes) where applied < 0 || changes.contains(where: \.affectsEpisodeRows):
+                        applied = await preparePublisherRows(builtHeader, subscriptionID: id, store: database.episodeStore)
+                    case .changes:
+                        break
+                    }
+                }
+            } else {
+                _ = await preparePublisherRows(builtHeader, subscriptionID: nil, store: nil)
+            }
+        }
         .onChange(of: search) { _, text in control.reset(); editor.setDraft(text, field: "podcast.\(feedURL).search") }
         .onChange(of: ids, initial: true) { _, ids in
-            if !loading {
+            if stored == nil, library.snapshot.isReady, publisherRowsReady, !loading {
                 selection.wrappedValue.formIntersection(visibleIDs)
                 scrollAnchor = scrollAnchor?.reconciled(with: ids)
             }
-            displayed(list)
+            if publisherRows != nil { displayed(list) }
         }
-        .onChange(of: previews) { _, _ in displayed(list) }
+        .onChange(of: previews) { _, _ in if publisherRows != nil { displayed(list) } }
         .onChange(of: loading) { _, loading in
-            if !loading {
+            if stored == nil, library.snapshot.isReady, publisherRowsReady, !loading {
                 selection.wrappedValue.formIntersection(visibleIDs)
                 scrollAnchor = scrollAnchor?.reconciled(with: ids)
             }
         }
-        .onDisappear { control.reset() }
+        .onChange(of: library.snapshot.isReady) { _, ready in
+            if ready, stored == nil, publisherRowsReady, !loading {
+                selection.wrappedValue.formIntersection(visibleIDs)
+                scrollAnchor = scrollAnchor?.reconciled(with: ids)
+            }
+        }
+        .onDisappear { control.reset(); displayed(nil) }
         .onReceive(NotificationCenter.default.publisher(for: NSApplication.willResignActiveNotification)) { _ in control.reset() }
         .sheet(isPresented: $downloadRules) {
             if let subscription { BulkDownloadRuleSheet(ids: [subscription.id], app: app) }
@@ -291,6 +344,76 @@ struct PodcastPageScreen: SwiftUI.View {
             if let subscription { SubscriptionSettingsScreen(subscription: subscription, library: library, app: app, editor: editor) }
         }
     }
+    private func preparePublisherRows(_ header: PodcastPageHeader, subscriptionID: String?, store: EpisodeStore?) async -> Int64 {
+        let subscribed = subscribed
+        let query = search
+        let publisher = publisher
+        let result: EpisodeQueryResult<[Episode]>?
+        if let store, let subscriptionID {
+            if self.stored != nil, subscribed, let publisher {
+                guard let coverage = try? await store.containsPublisherEpisodes(subscriptionID: subscriptionID, guids: publisher.guids),
+                      coverage.revision <= store.publishedRevision, !Task.isCancelled else { return -1 }
+                if coverage.value {
+                    publisherRows = nil
+                    displayed(nil)
+                    return coverage.revision
+                }
+            }
+            guard let catalogue = try? await store.podcastCatalogue(subscriptionID),
+                  catalogue.revision <= store.publishedRevision else { return -1 }
+            result = catalogue
+        } else {
+            result = nil
+        }
+        let next = await PodcastPageRows.publisherRows(publisher, catalogue: result?.value ?? [], subscribed: subscribed,
+                                                       search: query, header: header, library: library)
+        guard !Task.isCancelled else { return -1 }
+        publisherRowsReady = true
+        publisherRows = next
+        displayed(next)
+        return result?.revision ?? 0
+    }
+
+    private func storedEpisodes(_ rows: StoreEpisodeRows, window: WindowModel, readingLayout: Bool,
+                                selection: Binding<Set<String>>) -> some SwiftUI.View {
+        Group {
+            if !rows.loaded || !rows.matches(window) {
+                ProgressView("Loading Episodes…").frame(maxWidth: .infinity, maxHeight: .infinity)
+            } else if rows.displayedCount == 0 {
+                PodListEmptyState(search.isEmpty ? "No Episodes Yet" : "No Matching Episodes", systemImage: "list.bullet",
+                                  description: search.isEmpty ? "The publisher has no Episodes available yet. Try again later." : "Try another Search.") {
+                    if !search.isEmpty { Button("Clear Search") { search = "" } }
+                }
+            } else {
+                EpisodeTableViewport { layout in
+                    NativeEpisodeTable(rows: rows, layout: layout, podcast: true,
+                        selection: selection, anchor: $scrollAnchor, activate: { activateStored(rows.menuSelection($0).ids) },
+                        contextMenu: { targets in storedMenu(rows.menuSelection(targets)) },
+                        rowAction: { index, action in
+                            guard let id = rows.id(at: index) else { return }
+                            if action == .play { activateStored([id]) }
+                            else { addPresentation.present(.add([id], false), from: origin) }
+                        }, showsRowActions: app.editing != nil, interacted: { control.reset() },
+                        copyStoredRows: { EpisodePasteboardProvider.copy(ids: $0, rows: rows, library: library) },
+                        dragStoredRow: { EpisodePasteboardProvider.drag($0, library: library) },
+                        activateStoredRows: activateStored, accessibilityLabel: "Podcast Episodes")
+                }
+            }
+        }
+    }
+
+    private func activateStored(_ ids: [String]) {
+        guard let editing = app.editing, !editing.busy, !ids.isEmpty else { return }
+        EditOrigin.start(origin) { await editing.add(ids, placement: .now) }
+    }
+
+    private func storedMenu(_ selection: StoreEpisodeRows.Selection) -> EpisodeTableContextMenu.Presentation? {
+        guard let editing = app.editing, !selection.ids.isEmpty else { return nil }
+        let menu = EpisodeMenuActions(ids: selection.ids, library: library, editing: editing,
+            presentation: addPresentation, app: app, origin: origin, storedSelection: selection, lazyChapters: true)
+        return .init(items: menu.items, enabled: !editing.busy)
+    }
+
     private func headerActions(compact: Bool) -> some SwiftUI.View {
         HStack(spacing: compact ? 4 : nil) {
             Button {
@@ -399,12 +522,16 @@ struct PodcastPageScreen: SwiftUI.View {
     private func read() async {
         loading = true; error = nil
         do {
-            publisher = PodcastPublisherFeed(try await editor.source.readPodcast(feedURL))
-            await app.reloadLocal()
+            let feed = try await editor.source.readPodcast(feedURL)
+            publisher = await Self.preparePublisher(feed)
         }
         catch { self.error = LibraryMessages.failure(error) }
         loading = false
     }
+    @concurrent private static func preparePublisher(_ feed: ParsedFeed) async -> PodcastPublisherFeed {
+        PodcastPublisherFeed(feed)
+    }
+
     private func episodeContextMenu(episodes: [PodcastPageEpisode]) -> EpisodeTableContextMenu.Presentation? {
         guard let first = episodes.first else { return nil }
         if let editing = app.editing, episodes.allSatisfy({ $0.localID != nil }) {
@@ -423,7 +550,7 @@ struct PodcastPageScreen: SwiftUI.View {
         EditOrigin.start(origin) {
             do {
                 let id: String
-                if let local = library.snapshot.episodes.first(where: { $0.subscriptionId == subscription?.id && $0.guid == episode.guid }) { id = local.id }
+                if let local = episode.localID { id = local }
                 else { id = try await editor.prepareEpisode(feedURL, guid: episode.guid) }
                 if play { _ = await app.editing?.add([id], placement: .now) }
                 else { addPresentation.present(.add([id], false), from: origin) }
@@ -431,6 +558,20 @@ struct PodcastPageScreen: SwiftUI.View {
             bringing.remove(episode.guid)
         }
     }
+}
+
+private struct PodcastEpisodeCount: SwiftUI.View {
+    let rows: StoreEpisodeRows?
+    let fallback: Int
+    @State private var text = ""
+    var body: some SwiftUI.View {
+        Text(text).task(id: rows?.totalCount ?? fallback) {
+            let count = rows?.totalCount ?? fallback
+            text = await Self.format(count)
+        }
+    }
+
+    @concurrent private static func format(_ count: Int) async -> String { CountText.format(count, .episode) }
 }
 
 /// Measure both layouts at the actual reading width and font. Expanded prose has

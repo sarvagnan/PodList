@@ -107,6 +107,47 @@ func timelineAndRewindMatchPlaylistRules(seed: UInt64) async throws {
     }
 }
 
+@MainActor
+@Test(arguments: [UInt64(11), 29, 71])
+func podcastStoreMatchesCataloguePage(seed: UInt64) async throws {
+    var random = ActivityFixtureRandom(seed: seed)
+    let feeds = [subscription(), subscription("other", title: "Other")]
+    let episodes = (0..<160).map { index in
+        var item = episode("e-\(index)", subscriptionID: feeds[random.next(2)].id,
+                           title: ["Ámber", "New report", "Spring"][random.next(3)],
+                           published: Int64(random.next(26)), duration: [nil, 30, 900][random.next(3)])
+        item.description = ["Space notes", "Report", "Sea rings", "Escaped 50% _"][random.next(4)]
+        return item
+    }
+    let db = try LocalDatabase(path: ":memory:", standalone: true)
+    try await db.saveState(.initial())
+    try await db.upsertLibrary(subscriptions: feeds, episodes: episodes)
+    let library = LibraryModel(snapshot: try await db.readLibrary(), deviceID: "test", now: 0)
+    let sub = feeds[0]
+    let expected = PodcastPageModel().page(library: library, feedURL: sub.feedUrl, publisher: nil)
+    for search in ["", "amber", "report notes", "50% _", "absent"] {
+        let query = EpisodeListQuery.podcast(sub.id, search: search)
+        let wanted = expected.rows(search: search)
+        let store = db.episodeStore
+        let result = try await store.rows(query, range: 0..<500, generation: 1)
+        #expect(result.value.map(\.id) == wanted.ids)
+        #expect(result.value.map(\.title) == wanted.episodes.map(\.title))
+        #expect(result.value.map(\.duration) == wanted.episodes.map(\.duration))
+        #expect(try await store.count(query, generation: 1).value == wanted.episodes.count)
+
+        let window = WindowModel()
+        window.navigate(to: .subscription(sub.id))
+        window.search = search
+        let source = StoreEpisodeRows()
+        let task = Task { await source.run(query, database: db, window: window) }
+        defer { task.cancel() }
+        try await waitForStage4c { source.totalCount == wanted.episodes.count }
+        source.selectAll()
+        await source.waitForSelection()
+        #expect(source.selection.ids == wanted.ids)
+    }
+}
+
 @MainActor private func waitForStage4c(_ predicate: () -> Bool, sourceLocation: SourceLocation = #_sourceLocation) async throws {
     let deadline = ContinuousClock.now + .seconds(10)
     while !predicate(), .now < deadline { try await Task.sleep(for: .milliseconds(2)) }

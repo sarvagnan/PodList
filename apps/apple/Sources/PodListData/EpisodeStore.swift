@@ -7,6 +7,7 @@ package enum EpisodeListQuery: Equatable, Sendable {
     case search(String)
     case playlist(String, search: String? = nil)
     case history(String, trashed: Bool = false)
+    case podcast(String, search: String = "")
 
     package var usesEntryIdentity: Bool {
         switch self {
@@ -16,6 +17,7 @@ package enum EpisodeListQuery: Equatable, Sendable {
     }
 
     package var requiresPublishedRevision: Bool {
+        if case .podcast = self { return true }
         return usesEntryIdentity
     }
 
@@ -41,7 +43,15 @@ package enum EpisodeListQuery: Equatable, Sendable {
             return ViewQuery.playlistIDs(id, search: search, includeEpisodeID: includeEpisodeID)
         case .history:
             return .init(sql: "SELECT \(rowID) AS row_id\(identity) FROM \(playlistRecords) ORDER BY h.key DESC", params: sourceParams)
-
+        case let .podcast(id, search):
+            let words = Mentions.words(search)
+            let matches = words.map { _ in
+                "(instr(e.title_folded, ?) > 0 OR EXISTS (SELECT 1 FROM episode_notes n WHERE n.episode_id = e.id AND instr((\(ViewQuery.foldedNotes)), ?) > 0))"
+            }
+            let predicate = (["e.subscription_id = ?"] + matches).joined(separator: " AND ")
+            return .init(sql: """
+                SELECT e.rowid AS row_id FROM episode e WHERE \(predicate) ORDER BY e.published DESC, e.id
+                """, params: [.text(id)] + words.flatMap { [.text($0), .text($0)] })
         }
     }
 
@@ -67,7 +77,7 @@ package enum EpisodeListQuery: Equatable, Sendable {
 
     var source: String {
         switch self {
-        case .view, .search:
+        case .view, .search, .podcast:
             "episode e JOIN subscription s ON s.id = e.subscription_id"
         case .history:
             "\(playlistRecords) LEFT JOIN episode e ON e.id = \(episodeID) LEFT JOIN subscription s ON s.id = e.subscription_id"
@@ -80,11 +90,11 @@ package enum EpisodeListQuery: Equatable, Sendable {
     }
 
     var rowID: String {
-        switch self { case .view, .search: "e.rowid"; case .playlist: "x.rowid"; case .history: "h.key" }
+        switch self { case .view, .search, .podcast: "e.rowid"; case .playlist: "x.rowid"; case .history: "h.key" }
     }
 
     var episodeID: String {
-        switch self { case .view, .search: "e.id"; case .playlist: "x.episode_id"; case .history: "(h.value ->> '$.episodeId')" }
+        switch self { case .view, .search, .podcast: "e.id"; case .playlist: "x.episode_id"; case .history: "(h.value ->> '$.episodeId')" }
     }
 }
 
@@ -344,6 +354,24 @@ package struct EpisodeStore: Sendable {
                 """, numbered.params + list.sourceParams + [.text(id), .integer(Int64(max(0, fallback))), .integer(Int64(max(0, fallback)))]) {
                     EpisodeAnchor(id: $0.text(0)!, position: Int($0.int(1)!))
                 }.first
+        }
+    }
+
+    package func containsPublisherEpisodes(subscriptionID: String, guids: [String]) async throws -> EpisodeQueryResult<Bool> {
+        try await tagged(0) { db in
+            try db.read("""
+                SELECT NOT EXISTS (
+                    SELECT 1 FROM json_each(?) r WHERE NOT EXISTS (
+                        SELECT 1 FROM episode e WHERE e.subscription_id = ? AND e.guid = r.value
+                    )
+                )
+                """, [.text(try ProtocolJSON.encode(guids)), .text(subscriptionID)]) { $0.int(0) == 1 }.first!
+        }
+    }
+
+    package func podcastCatalogue(_ id: String) async throws -> EpisodeQueryResult<[Episode]> {
+        try await tagged(0) { db in
+            try db.episodeRecords(where: "e.subscription_id = ?", params: [.text(id)]).map(\.episode)
         }
     }
 

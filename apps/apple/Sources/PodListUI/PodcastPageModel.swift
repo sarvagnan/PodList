@@ -12,17 +12,19 @@ struct PodcastEpisodePreview: Equatable {
     let notes: String
 }
 
-final class PodcastPublisherFeed {
+final class PodcastPublisherFeed: Sendable {
     let value: ParsedFeed
     let episodesByGUID: [String: ParsedEpisode]
+    let guids: [String]
 
     init(_ value: ParsedFeed) {
         self.value = value
         episodesByGUID = Dictionary(value.episodes.map { ($0.guid, $0) }, uniquingKeysWith: { first, _ in first })
+        guids = Array(episodesByGUID.keys)
     }
 }
 
-struct PodcastPageEpisode: Identifiable {
+struct PodcastPageEpisode: Identifiable, Sendable {
     let guid: String
     let title: String
     let description: String
@@ -35,7 +37,8 @@ struct PodcastPageEpisode: Identifiable {
     var id: String { localID ?? guid }
 }
 
-final class PodcastPageRows {
+final class PodcastPageRows: Sendable {
+    static let empty = PodcastPageRows([], title: "", artworkURL: nil)
     let episodes: [PodcastPageEpisode]
     let podcastTitle: String
     let ids: [String]
@@ -68,81 +71,58 @@ final class PodcastPageRows {
     }
 }
 
-/// Keep the publisher/catalogue merge separate from the current search.
-@MainActor
-final class PodcastPageModel {
-    private var snapshot: PodcastPageSnapshot?
+struct PodcastPageHeader: Equatable, Sendable {
+    struct Input: Equatable {
+        let subscription: Subscription?
+        let publisher: PodcastPublisherFeed?
 
-    func page(library: LibraryModel, feedURL: String, publisher: PodcastPublisherFeed?) -> PodcastPageSnapshot {
-        if let snapshot, snapshot.libraryIdentity == library.snapshotIdentity,
-           snapshot.feedURL == feedURL, snapshot.publisher === publisher {
-            return snapshot
+        static func == (lhs: Self, rhs: Self) -> Bool {
+            lhs.subscription == rhs.subscription && lhs.publisher === rhs.publisher
         }
-        let next = PodcastPageSnapshot(library: library, feedURL: feedURL, publisher: publisher)
-        snapshot = next
-        return next
     }
-}
 
-@MainActor
-final class PodcastPageSnapshot {
-    let libraryIdentity: LibraryProjectionIdentity
-    let feedURL: String
-    let publisher: PodcastPublisherFeed?
-    let subscription: Subscription?
     let title: String
     let artworkURL: URL?
     let author: String
     let description: String
-    private let episodes: [PodcastPageEpisode]
-    private lazy var searchFields = episodes.map { (Mentions.fold($0.title), Mentions.fold($0.description)) }
-    private var visible: (search: String, rows: PodcastPageRows)?
 
-    init(library: LibraryModel, feedURL: String, publisher: PodcastPublisherFeed?) {
-        libraryIdentity = library.snapshotIdentity
-        self.feedURL = feedURL
-        self.publisher = publisher
-        let subscription = library.subscriptionForFeed(feedURL)
-        self.subscription = subscription
+    @concurrent static func prepare(_ input: Input) async -> Self {
+        let subscription = input.subscription
         let catalogue = subscription?.unsubscribedAt == nil ? subscription : nil
-        let feed = publisher?.value
-        title = catalogue?.title ?? feed?.title ?? subscription?.title ?? "Podcast"
-        artworkURL = (catalogue?.artwork?.url ?? feed?.artworkUrl ?? subscription?.artwork?.url).flatMap(URL.init(string:))
-        author = catalogue?.author ?? feed?.author ?? subscription?.author ?? ""
-        description = Presentation.plainShowNotes(catalogue?.description ?? feed?.description ?? subscription?.description ?? "")
-
-        let local = library.snapshot.episodes.lazy.filter { $0.subscriptionId == subscription?.id }.map {
-            return PodcastPageEpisode(guid: $0.guid, title: $0.title, description: $0.description, published: $0.published,
-                duration: $0.duration, localID: $0.id, badge: library.episodeBadge($0.id))
-        }
-        let localEpisodes = Array(local)
-        let localByGUID = Dictionary(localEpisodes.map { ($0.guid, $0) }, uniquingKeysWith: { first, _ in first })
-        let remote = (feed?.episodes ?? []).map {
-            let match = localByGUID[$0.guid]
-            return PodcastPageEpisode(guid: $0.guid, title: $0.title, description: $0.description, published: $0.published,
-                duration: $0.duration, localID: match?.localID, badge: match?.badge ?? EpisodeBadge())
-        }
-        let preferred = catalogue != nil ? localEpisodes : remote
-        let fallback = catalogue != nil ? remote : localEpisodes
-        let guids = Set(preferred.map(\.guid))
-        episodes = preferred + fallback.filter { !guids.contains($0.guid) }
+        let publisher = input.publisher?.value
+        return .init(title: catalogue?.title ?? publisher?.title ?? subscription?.title ?? "Podcast",
+                     artworkURL: (catalogue?.artwork?.url ?? publisher?.artworkUrl ?? subscription?.artwork?.url).flatMap(URL.init(string:)),
+                     author: catalogue?.author ?? publisher?.author ?? subscription?.author ?? "",
+                     description: Presentation.plainShowNotes(catalogue?.description ?? publisher?.description ?? subscription?.description ?? ""))
     }
+}
 
-    func rows(search: String) -> PodcastPageRows {
-        if let visible, visible.search == search { return visible.rows }
-        let words = Mentions.words(search)
-        let matching: [PodcastPageEpisode]
-        if words.isEmpty {
-            matching = episodes
-        } else {
-            let fields = searchFields
-            matching = episodes.enumerated().compactMap { index, episode in
-                let (title, description) = fields[index]
-                return words.allSatisfy { title.contains($0) || description.contains($0) } ? episode : nil
-            }
+extension PodcastPageRows {
+    /// Publisher items can be browsed before they have persistent catalogue IDs.
+    @concurrent static func publisherRows(_ publisher: PodcastPublisherFeed?, catalogue: [Episode],
+                                          subscribed: Bool, search: String, header: PodcastPageHeader, library: LibraryModel)
+        async -> Self {
+        let local = catalogue.map { episode in
+            PodcastPageEpisode(guid: episode.guid, title: episode.title, description: episode.description,
+                               published: episode.published, duration: episode.duration, localID: episode.id,
+                               badge: library.episodeBadge(episode.id))
         }
-        let rows = PodcastPageRows(matching, title: title, artworkURL: artworkURL)
-        visible = (search, rows)
-        return rows
+        let localByGUID = Dictionary(local.map { ($0.guid, $0) }, uniquingKeysWith: { first, _ in first })
+        let remote = (publisher?.value.episodes ?? []).map { episode in
+            PodcastPageEpisode(guid: episode.guid, title: episode.title, description: episode.description,
+                               published: episode.published, duration: episode.duration,
+                               localID: localByGUID[episode.guid]?.localID, badge: localByGUID[episode.guid]?.badge ?? EpisodeBadge())
+        }
+        let preferred = subscribed ? local : remote
+        let fallback = subscribed ? remote : local
+        let guids = Set(preferred.map(\.guid))
+        let episodes = preferred + fallback.filter { !guids.contains($0.guid) }
+        let words = Mentions.words(search)
+        let matching = words.isEmpty ? episodes : episodes.filter { episode in
+            let title = Mentions.fold(episode.title)
+            let notes = Mentions.fold(episode.description)
+            return words.allSatisfy { title.contains($0) || notes.contains($0) }
+        }
+        return Self(matching, title: header.title, artworkURL: header.artworkURL)
     }
 }

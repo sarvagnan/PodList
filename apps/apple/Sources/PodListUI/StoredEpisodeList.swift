@@ -12,16 +12,27 @@ struct StoreEpisodeRequest: Equatable {
     let search: String
     var playlistID: String? = nil
     var historyID: String? = nil
+    var subscriptionID: String? = nil
     var isTrashed = false
 
     static func == (lhs: Self, rhs: Self) -> Bool {
         lhs.database === rhs.database && lhs.view == rhs.view && lhs.search == rhs.search && lhs.playlistID == rhs.playlistID &&
-            lhs.historyID == rhs.historyID && lhs.isTrashed == rhs.isTrashed
+            lhs.historyID == rhs.historyID && lhs.isTrashed == rhs.isTrashed && lhs.subscriptionID == rhs.subscriptionID
     }
 
     static func make(database: LocalDatabase, destination: Destination?, search: String, podcastPage: Bool,
                      textScale: Double, library: LibraryModel, storeViews: Bool = true, playlistTab: PlaylistTab = .entries,
-                     isTrashed: Bool = false) -> Self? {
+                     isTrashed: Bool = false, podcastFeed: String? = nil) -> Self? {
+        if podcastPage || Self.isSubscription(destination) {
+            let subscription: Subscription?
+            if let podcastFeed { subscription = library.subscriptionForFeed(podcastFeed) }
+            else if case let .subscription(id) = destination { subscription = library.subscription(id) }
+            else { subscription = nil }
+            if let subscription, subscription.unsubscribedAt == nil {
+                return .init(database: database, view: nil, search: search, subscriptionID: subscription.id)
+            }
+            return nil
+        }
         if case let .playlist(id) = destination, playlistTab == .history {
             return .init(database: database, view: nil, search: "", historyID: id, isTrashed: isTrashed)
         }
@@ -39,7 +50,13 @@ struct StoreEpisodeRequest: Equatable {
         }
     }
 
+    private static func isSubscription(_ destination: Destination?) -> Bool {
+        if case .subscription = destination { return true }
+        return false
+    }
+
     func query(now: Int64) -> EpisodeListQuery {
+        if let subscriptionID { return .podcast(subscriptionID, search: search) }
         if let historyID { return .history(historyID, trashed: isTrashed) }
         if let playlistID { return .playlist(playlistID, search: search) }
         if let view { return .view(view, now: now, search: search) }

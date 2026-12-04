@@ -164,7 +164,7 @@ public struct PodListWindow: SwiftUI.View {
         let storeRequest = app.database.flatMap {
             StoreEpisodeRequest.make(database: $0, destination: window.destination, search: window.search,
                                      podcastPage: window.isPodcastPage, textScale: textScale, library: library, storeViews: app.storeViews,
-                                     playlistTab: window.playlistTab, isTrashed: deletedPlaylist != nil)
+                                     playlistTab: window.playlistTab, isTrashed: deletedPlaylist != nil, podcastFeed: window.podcastFeed)
         }
         let sidebarInput = SidebarCounts.Input(library: library, database: app.storeViews ? app.database : nil)
         let stored = storeRequest == nil ? nil : storeRows
@@ -357,7 +357,7 @@ public struct PodListWindow: SwiftUI.View {
                 let size = EpisodeTableLayout.viewportSize(viewport.size)
                 Group {
                     if let podcastFeed, let editor = app.libraryEditing {
-                        podcastPage(feed: podcastFeed, editor: editor, library: library)
+                        podcastPage(feed: podcastFeed, editor: editor, library: library, stored: stored)
                     } else { content(library, list: list, stored: stored, deletedPlaylist: deletedPlaylist) }
                 }
                 .id(window.destination).id(podcastFeed)
@@ -550,7 +550,7 @@ public struct PodListWindow: SwiftUI.View {
             }
         case let .subscription(id):
             if let sub = library.subscription(id), let editor = app.libraryEditing {
-                podcastPage(feed: sub.feedUrl, editor: editor, library: library)
+                podcastPage(feed: sub.feedUrl, editor: editor, library: library, stored: stored)
             }
         case .view:
             episodeDestination(library, list: list, stored: stored)
@@ -578,9 +578,9 @@ public struct PodListWindow: SwiftUI.View {
         }
     }
 
-    private func podcastPage(feed: String, editor: LibraryEditingModel, library: LibraryModel) -> some SwiftUI.View {
+    private func podcastPage(feed: String, editor: LibraryEditingModel, library: LibraryModel, stored: StoreEpisodeRows?) -> some SwiftUI.View {
         let list = window.listID
-        return PodcastPageScreen(feedURL: feed, app: app, editor: editor, library: library,
+        return PodcastPageScreen(feedURL: feed, app: app, editor: editor, library: library, stored: stored, window: window,
             selection: window.listBinding(\.selection), search: window.listBinding(\.search),
             scrollAnchor: window.listBinding(\.scrollAnchor),
             displayed: { episodes in
@@ -903,7 +903,8 @@ public struct PodListWindow: SwiftUI.View {
         if case .playlist = context.destination, context.playlistTab == .timeline { return app.database != nil }
         guard let database = app.database else { return false }
         return StoreEpisodeRequest.make(database: database, destination: context.destination, search: context.search,
-            podcastPage: context.podcastFeed != nil, textScale: textScale, library: library, storeViews: app.storeViews, playlistTab: context.playlistTab) != nil
+            podcastPage: context.podcastFeed != nil, textScale: textScale, library: library, storeViews: app.storeViews, playlistTab: context.playlistTab,
+            podcastFeed: context.podcastFeed) != nil
     }
 
     private func restoreContext(in library: LibraryModel) {
@@ -1148,7 +1149,7 @@ private struct LibraryEpisodeSelection {
     }
 
     func resolve() -> Selected {
-        if let stored {
+        if let stored, podcastEpisodes.list == nil || !window.isPodcastPage {
             let selection = stored.selection
             let rows = selection.ids.count == 1 && selection.detail != nil
                 ? selection.ids.first.map { [library.row($0, detail: selection.detail)] } ?? [] : []

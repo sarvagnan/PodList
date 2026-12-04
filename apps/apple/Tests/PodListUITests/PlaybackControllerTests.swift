@@ -19,8 +19,9 @@ private final class FakePlayerClock: Sendable {
     }
 }
 #if os(macOS) && DEBUG
-@MainActor @Test(arguments: [false, true], [nil, .chapters, .details] as [NowPlayingPresentation.Tab?])
-func offscreenPositionReportKeepsLibraryWindowAndCaches(savedView: Bool, tab: NowPlayingPresentation.Tab?) async throws {
+@MainActor @Test(arguments: [Destination.playlist(defaultPlaylistId), .view("week"), .subscription("field")],
+                 [nil, .chapters, .details] as [NowPlayingPresentation.Tab?])
+func offscreenPositionReportKeepsLibraryWindowAndCaches(destination: Destination, tab: NowPlayingPresentation.Tab?) async throws {
     struct Counts: Equatable {
         let models: Int
         let caches: Int
@@ -96,7 +97,6 @@ func offscreenPositionReportKeepsLibraryWindowAndCaches(savedView: Bool, tab: No
             app.libraryWindowBodyEvaluated = nil
             app.nowPlayingListBodyEvaluated = nil
         }
-        let destination: Destination = savedView ? .view("week") : .playlist(defaultPlaylistId)
         let model = WindowModel()
         if let tab { model.nowPlaying.open(tab) }
         let host = NSHostingController(rootView: PodListWindow(app: app, initialDestination: destination, window: model)
