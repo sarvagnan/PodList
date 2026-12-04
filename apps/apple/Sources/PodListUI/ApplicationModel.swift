@@ -523,7 +523,7 @@ public final class ApplicationModel {
         }
         // Read even on failure: either independent pull may already have committed.
         do {
-            try await updateLibrary(.catalogue(onlyIfChanged: true))
+            try await updateLibrary(.catalogue)
             guard generation == token else { return nil }
             playback?.refresh()
         } catch { failure = error }
@@ -612,7 +612,7 @@ public final class ApplicationModel {
         let interval = PerformanceSignposts.begin("LibraryPageCommitted")
         defer { PerformanceSignposts.end("LibraryPageCommitted", interval) }
         guard generation == token else { return }
-        await reloadLocal(onlyIfChanged: true)
+        await reloadLocal()
         guard generation == token else { return }
         playback?.refresh()
     }
@@ -659,12 +659,8 @@ public final class ApplicationModel {
     }
 
     public func reloadLocal() async {
-        await reloadLocal(onlyIfChanged: false)
-    }
-
-    private func reloadLocal(onlyIfChanged: Bool) async {
         do {
-            try await updateLibrary(.catalogue(onlyIfChanged: onlyIfChanged))
+            try await updateLibrary(.catalogue)
             scheduleEpisodeSearchIndexing()
         } catch { syncError = ConnectionValidation.message(for: error) }
     }
@@ -676,14 +672,14 @@ public final class ApplicationModel {
 
     private func catalogueEdited(token: UUID, refreshPlayback: Bool = true) async {
         guard generation == token else { return }
-        await reloadLocal(onlyIfChanged: true)
+        await reloadLocal()
         guard generation == token else { return }
         if refreshPlayback { playback?.refresh() }
         requestSync()
     }
 
     private enum LibraryRead {
-        case catalogue(onlyIfChanged: Bool)
+        case catalogue
         case state(includeSubscriptions: Bool)
     }
 
@@ -713,16 +709,20 @@ public final class ApplicationModel {
                     snapshot = try await database.readLibrary()
                 }
                 guard self.generation == token else { return }
-                if case .catalogue(onlyIfChanged: true) = kind,
-                   PerformanceSignposts.measure("UpdateLibraryCompare", { self.library?.snapshot == snapshot }) { return }
-                let library = PerformanceSignposts.measure("LibraryModelInit") {
-                    LibraryModel(snapshot: snapshot, deviceID: self.deviceID)
-                }
-                PerformanceSignposts.measure("UpdateLibraryPublish") {
-                    self.library = library
-                }
-                PerformanceSignposts.measure("UpdateLibraryReconcile") {
-                    self.libraryEditing?.reconcile(snapshot)
+                if let library = self.library,
+                   PerformanceSignposts.measure("UpdateLibraryCompare", { library.hasSameCatalogue(as: snapshot) }) {
+                    guard library.applyLocalState(snapshot) else { return }
+                    self.libraryChanged?(database, library.snapshot.isReady)
+                } else {
+                    let library = PerformanceSignposts.measure("LibraryModelInit") {
+                        LibraryModel(snapshot: snapshot, deviceID: self.deviceID)
+                    }
+                    PerformanceSignposts.measure("UpdateLibraryPublish") {
+                        self.library = library
+                    }
+                    PerformanceSignposts.measure("UpdateLibraryReconcile") {
+                        self.libraryEditing?.reconcile(snapshot)
+                    }
                 }
             }
             self.scheduleRules()
@@ -749,7 +749,7 @@ public final class ApplicationModel {
         guard token == generation else { return }
         // The resolver also caches the fetch date. That alone does not change the Library UI.
         guard readPublisherMetadata || chapters.map({ $0 != episode.chapters }) == true else { return }
-        await reloadLocal(onlyIfChanged: true); playback?.refresh()
+        await reloadLocal(); playback?.refresh()
     }
     public func setDownloadRule(subscription: String, mode: DownloadMode, cap: Int64?) {
         Task { _ = await setDownloadRules(subscriptions: [subscription], mode: mode, cap: cap) }

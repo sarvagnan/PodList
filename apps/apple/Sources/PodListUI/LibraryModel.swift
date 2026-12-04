@@ -457,6 +457,13 @@ public final class LibraryModel: Sendable {
     }
     public var state: State { snapshot.state }
 
+    func hasSameCatalogue(as snapshot: LibrarySnapshot) -> Bool {
+        let before = current.withLock { $0 }
+        return before.isReady == snapshot.isReady && before.subscriptions == snapshot.subscriptions
+            && before.episodes == snapshot.episodes && before.episodeLinks == snapshot.episodeLinks
+            && before.podcastLinks == snapshot.podcastLinks
+    }
+
     /// Apply a local State read to the existing catalogue. Return whether any
     /// browsing, menu or download inputs need to be reconsidered.
     @MainActor @discardableResult
