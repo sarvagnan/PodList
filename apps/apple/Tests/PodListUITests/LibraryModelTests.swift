@@ -645,3 +645,52 @@ func fixtureModel() async throws -> LibraryModel {
     legacy.backFromPodcast()
     #expect(legacy.destination == .subscriptions)
 }
+
+@MainActor @Test(arguments: [false, true])
+func factBadgesTrackEitherPublicationOrder(publishStateFirst: Bool) async throws {
+    let db = try LocalDatabase(path: ":memory:", standalone: true)
+    try await db.saveState(.initial())
+    try await db.upsertLibrary(subscriptions: [subscription()], episodes: [episode(), episode("b")])
+    let initial = try await db.readLibraryUpdate(since: nil)
+    guard case let .snapshot(snapshot) = initial.value else {
+        Issue.record("Expected initial Library snapshot")
+        return
+    }
+    let library = LibraryModel(snapshot: snapshot, deviceID: "this")
+    let identity = library.snapshotIdentity
+    let quiet = Mutex(false)
+    let other = library.episodeBadge("b")
+    withObservationTracking {
+        _ = other.text
+        _ = library.snapshotIdentity
+    } onChange: { quiet.withLock { $0 = true } }
+
+    try await db.recordAll([.markPlayed(episodeId: "a", source: .user), .setStar(episodeId: "a", starred: true)], at: 1)
+    let update = try await db.readLibraryUpdate(since: initial.revision)
+    guard case let .patch(patch) = update.value else {
+        Issue.record("Expected targeted fact patch")
+        return
+    }
+    if publishStateFirst { #expect(!library.applyLocalChanges(patch, playlists: [])) }
+    let catalogue = try await db.episodeStore.podcastCatalogue("s")
+    #expect(catalogue.revision == update.revision)
+    let detail = try #require(catalogue.value.first { $0.episode.id == "a" })
+    let row = library.row("a", detail: detail)
+    let header = await PodcastPageHeader.prepare(.init(subscription: subscription(), publisher: nil))
+    let page = await PodcastPageRows.publisherRows(nil, catalogue: catalogue.value, subscribed: true,
+                                                  search: "", header: header, library: library)
+    let publisherRow = try #require(page.episodes.first { $0.localID == "a" })
+    if !publishStateFirst {
+        #expect(row.stateText == "Unplayed")
+        #expect(publisherRow.stateText == "Unplayed")
+        let badgeChanged = Mutex(false)
+        withObservationTracking { _ = row.stateText } onChange: { badgeChanged.withLock { $0 = true } }
+        #expect(!library.applyLocalChanges(patch, playlists: []))
+        #expect(badgeChanged.withLock { $0 })
+    }
+    #expect(row.stateText == "Played · Starred")
+    #expect(publisherRow.stateText == row.stateText)
+    #expect(library.episodeFact("a")?.played != nil)
+    #expect(library.snapshotIdentity === identity)
+    #expect(!quiet.withLock { $0 })
+}

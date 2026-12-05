@@ -583,3 +583,81 @@ private actor FakeTransport: SyncTransport {
     #expect(app.library != nil && !app.connecting)
     app.disconnect()
 }
+
+#if DEBUG
+private struct NoDownloadTransport: AudioDownloadTransport {
+    func recover() async {}
+    func fetch(_ url: URL, progress: @escaping @Sendable (Int64, Int64) -> Void) async throws -> AudioTransfer {
+        Issue.record("Stored test audio should not trigger a transfer")
+        throw URLError(.resourceUnavailable)
+    }
+}
+
+@MainActor @Test(arguments: [false, true])
+func factOnlyEditsWakeTheDownloadPlanner(protectedInCatalogue: Bool) async throws {
+    let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+    let files = try AudioFiles(directory: directory)
+    defer { try? FileManager.default.removeItem(at: directory) }
+    let db = try LocalDatabase(path: directory.appendingPathComponent("library.sqlite").path, standalone: true)
+    let device = try await db.installation()
+    var state = State.initial()
+    state.episodeStates["protected"] = EpisodeState(episodeId: "protected", played: Played(at: 1, source: .user), starred: true)
+    state.downloadRules = [.init(subscriptionId: "s", deviceId: device.id, mode: .allNew, keepAtMost: nil, since: 0)]
+    try await db.saveState(state)
+    let episodes = [episode("outside")] + (protectedInCatalogue ? [episode("protected")] : [])
+    try await db.upsertLibrary(subscriptions: [subscription()], episodes: episodes)
+    for id in ["outside", "protected"] {
+        try Data([1]).write(to: files.target(id))
+    }
+    let manifest = """
+        {"statuses":{"outside":{"phase":"stored","manual":false,"received":1,"total":1},
+                     "protected":{"phase":"stored","manual":false,"received":1,"total":1}},
+         "sources":{},"legacySince":{}}
+        """
+    try Data(manifest.utf8).write(to: directory.appendingPathComponent("downloads.json"))
+    let downloads = try DownloadStore(directory: directory, identifier: UUID().uuidString, transport: NoDownloadTransport())
+    try await downloads.start()
+    let app = ApplicationModel(store: MemoryConnectionStore(), automaticSync: false, databaseFactory: { _ in db })
+    await app.startStandalone()
+    app.installDownloadsForTesting(downloads)
+    await app.settleDownloadPlanForTesting()
+    try #require(await downloads.stored("outside") != nil)
+    try #require(await downloads.stored("protected") != nil)
+    let library = try #require(app.library)
+    let identity = library.snapshotIdentity
+    let editor = try #require(app.editing)
+    try #require(await editor.markPlayed(["outside"], played: true))
+    await app.settleDownloadPlanForTesting()
+    #expect(await downloads.stored("outside") == nil)
+    #expect(await downloads.stored("protected") != nil)
+    try #require(await editor.setStar(["protected"], starred: false))
+    await app.settleDownloadPlanForTesting()
+    #expect(await downloads.stored("protected") == nil)
+    #expect(library.snapshotIdentity === identity)
+    app.disconnect()
+}
+#endif
+
+@MainActor @Test(arguments: [false, true])
+func incrementalPublicationClearsReadinessAfterCatalogueReset(combinedEdit: Bool) async throws {
+    let db = try LocalDatabase(path: ":memory:")
+    let transport = FakeTransport()
+    let app = ApplicationModel(store: MemoryConnectionStore(), automaticSync: false,
+                               databaseFactory: { _ in db }, transportFactory: { _ in transport })
+    app.serverInput = "https://example.com"
+    await app.connect()
+    let library = try #require(app.library)
+    try #require(library.snapshot.isReady)
+    var publishedReadiness: [Bool] = []
+    app.libraryChanged = { _, ready in publishedReadiness.append(ready) }
+    try await db.resetCatalogueProgress()
+    if combinedEdit {
+        let editor = try #require(app.editing)
+        try #require(await editor.setStar(["a"], starred: true))
+        #expect(library.episodeFact("a")?.starred == true)
+    } else {
+        await app.reloadLocalState()
+    }
+    #expect(!library.snapshot.isReady)
+    #expect(publishedReadiness == [false])
+}

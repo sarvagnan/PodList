@@ -40,6 +40,16 @@ package struct LibraryChanges: Sendable, Equatable {
             !stateParts.isDisjoint(with: ["episode_state", "setting"])
     }
 
+    var requiresFullDownloadScope: Bool {
+        catalogueComplete || downloadScopeReset || !deletedEpisodes.isEmpty ||
+            !downloadStateResolved && !stateParts.isDisjoint(with: ["entry_index", "episode_state", "download_rule"])
+    }
+
+    var affectsDownloads: Bool {
+        requiresFullDownloadScope || !downloadEpisodeIDs.isEmpty || !downloadSubscriptionIDs.isEmpty ||
+            !subscriptions.isEmpty || !insertedEpisodes.isEmpty || !updatedEpisodes.isEmpty
+    }
+
     var downloadScopeReset = false
     var catalogueNeedsReload = false
 }

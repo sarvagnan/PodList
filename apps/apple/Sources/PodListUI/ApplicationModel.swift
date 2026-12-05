@@ -143,6 +143,10 @@ public final class ApplicationModel {
     @ObservationIgnored private var cleanupTask: Task<Void, Never>?
     @ObservationIgnored private var lastDownloadPlan: (session: UUID, revision: Int64)?
     @ObservationIgnored private var ruleTask: Task<Void, Never>?
+    #if DEBUG
+    func installDownloadsForTesting(_ store: DownloadStore) { downloads = store; scheduleRules() }
+    func settleDownloadPlanForTesting() async { await ruleTask?.value }
+    #endif
     @ObservationIgnored private var episodeSearchTask: Task<Void, Never>?
 
     @ObservationIgnored private let store: any ConnectionStore
@@ -741,10 +745,10 @@ public final class ApplicationModel {
             _ = await previous?.result
             guard let self, self.generation == token else { return }
             let read = PerformanceSignposts.begin("UpdateLibraryRead")
-            let update: EpisodeQueryResult<LibraryMetadataUpdate>
+            let update: LibraryMetadataRead
             do {
                 defer { PerformanceSignposts.end("UpdateLibraryRead", read) }
-                update = try await database.readLibraryUpdate(since: incremental ? self.libraryRevision : nil)
+                update = try await database.readLibraryUpdate(since: self.libraryRevision, incremental: incremental)
             }
             guard self.generation == token else { return }
             let changed: Bool
@@ -757,13 +761,13 @@ public final class ApplicationModel {
                 changed = library.applyLocalChanges(patch, playlists: prepared)
             }
             self.libraryRevision = update.revision
+            if update.affectsDownloads { self.scheduleRules() }
             guard changed else { return }
             let snapshot = library.snapshot
             self.libraryChanged?(database, snapshot.isReady)
             PerformanceSignposts.measure("UpdateLibraryReconcile") {
                 self.libraryEditing?.reconcile(snapshot)
             }
-            self.scheduleRules()
         }
         libraryRead = task
         try await task.value

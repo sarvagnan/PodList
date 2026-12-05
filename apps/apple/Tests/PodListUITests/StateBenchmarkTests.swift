@@ -230,6 +230,15 @@ func headlessStateBenchmark() async throws {
         await editor.move([unplayed], playlistID: "playlist-1", to: 0)
         return editor.error == nil && library.playlist("playlist-1")?.entries.first?.episodeId == unplayed
     }
+    try await run("playlist-play-from-here") {
+        await editor.playFromHere(playlistID: "playlist-1", episodeID: unplayed) &&
+            library.playlist("playlist-1")?.cursor == unplayed
+    }
+    let next = try #require(library.playlist("playlist-1")?.entries.dropFirst().first?.episodeId)
+    try await run("playlist-remove-up-next") {
+        await editor.removeFromQueue(playlistID: "playlist-1", episodeID: next)
+        return editor.error == nil && library.playlist("playlist-1")?.entries.contains { $0.episodeId == next } == false
+    }
     await player.shutdown()
 
     struct Report: Encodable {

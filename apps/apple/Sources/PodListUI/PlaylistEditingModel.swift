@@ -553,7 +553,8 @@ public final class PlaylistEditingModel {
 
     private func playFromHere(playlistID: String, episodeID: String?, requiresActivePlaylist: Bool,
                               undoManager: UndoManager?) async -> Bool {
-        let succeeded = await edit(name: "Play from Here", reload: true, start: episodeID != nil, undoManager: undoManager) { state in
+        let succeeded = await performEdit(name: "Play from Here", message: nil, reload: true, start: episodeID != nil,
+                                          undoManager: undoManager, playlistTarget: .id(playlistID)) { state in
             guard !requiresActivePlaylist || state.activePlaylistId == playlistID,
                   let playlist = state.playlists.first(where: { $0.id == playlistID }),
                   episodeID.map({ id in playlist.entries.contains { $0.episodeId == id } }) ?? true else {
@@ -566,7 +567,8 @@ public final class PlaylistEditingModel {
     }
 
     func removeFromQueue(playlistID: String, episodeID: String) async {
-        await edit(name: "Remove from Playlist", reload: true) { state in
+        _ = await performEdit(name: "Remove from Playlist", message: nil, reload: true, start: false,
+                              undoManager: nil, playlistTarget: .id(playlistID)) { state in
             guard state.activePlaylistId == playlistID,
                   state.playlists.first(where: { $0.id == playlistID })?.entries.contains(where: { $0.episodeId == episodeID }) == true else {
                 throw StalePlaylistEntry()

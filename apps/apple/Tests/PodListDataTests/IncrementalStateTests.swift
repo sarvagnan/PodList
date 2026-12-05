@@ -190,3 +190,38 @@ func incrementalWritesMatchFullReplacement(_ name: String) async throws {
     #expect(outbox.map(\.sequence) == outbox.indices.map(Int64.init))
     #expect(Array(outbox.prefix(edits.count).map(\.change)) == edits)
 }
+
+@Test(arguments: [("é", "e\u{301}"), ("e\u{301}", "é"), ("K", "K")])
+func canonicalIDsMatchFullStateReplay(stored: String, requested: String) async throws {
+    #expect(stored == requested)
+    #expect(!stored.utf8.elementsEqual(requested.utf8))
+    let db = try LocalDatabase(path: ":memory:")
+    let reference = try LocalDatabase(path: ":memory:")
+    var initial = State.initial()
+    initial.episodeStates[stored] = EpisodeState(episodeId: stored, played: Played(at: 1, source: .user), starred: false)
+    initial.playlists.append(Playlist(id: stored, name: "Alternate", isDefault: false, clearOnPlayed: true,
+                                     entries: [.init(episodeId: stored, position: 13, positionAt: 1)],
+                                     cursor: stored, history: [], timeline: []))
+    try await db.saveState(initial)
+
+    let star = Change.setStar(episodeId: requested, starred: true)
+    try await db.record(star, at: 2)
+    #expect(try await db.query("SELECT episode_id FROM episode_state").count == 1)
+    let starred = StateRules.apply(initial, change: star, at: 2)
+    try await expectFullReplacement(db, reference, starred, "star an alternate spelling")
+
+    let played = Change.markPlayed(episodeId: stored, source: .user)
+    let revision = try await db.reversibleEditWithRevision(at: 3, changes: [played]) { _ in [played] }
+    #expect(revision.inverse == EditUndo.inverse(starred, change: played, at: 3))
+    try await expectFullReplacement(db, reference, StateRules.apply(starred, change: played, at: 3), "clear a matching Entry")
+    _ = try await db.reverseEdit(revision.inverse, at: 4)
+    #expect(try await db.loadState().playlists.last?.entries.first?.position == 13)
+
+    let add = Change.addEntry(playlistId: requested, episodeId: "other", placement: .last)
+    let before = try await db.loadState()
+    _ = try await db.reversibleEditWithRevision(at: 5, playlistTarget: .id(requested)) { state in
+        guard state.playlists.contains(where: { $0.id == requested }) else { return [] }
+        return [add]
+    }
+    try await expectFullReplacement(db, reference, StateRules.apply(before, change: add, at: 5), "build for an alternate Playlist spelling")
+}

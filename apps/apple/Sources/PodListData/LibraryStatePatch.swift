@@ -13,6 +13,7 @@ struct StateMetadataKeys: Equatable, Sendable {
 }
 
 package struct LibraryStatePatch: Sendable {
+    package let isReady: Bool
     package let episodes: Set<String>
     package let settings: Set<String>
     /// Only the keyed Episode facts, Playlists and settings are present.
@@ -24,21 +25,31 @@ package enum LibraryMetadataUpdate: Sendable {
     case patch(LibraryStatePatch)
 }
 
+package struct LibraryMetadataRead: Sendable {
+    package let revision: Int64
+    package let value: LibraryMetadataUpdate
+    package let affectsDownloads: Bool
+}
+
 extension LocalDatabase {
     /// Read the journal and its referenced rows through the same SQLite
     /// snapshot. A lost revision, bulk replacement or external write needs
     /// the full snapshot. This read never queues on the disk writer.
-    package nonisolated func readLibraryUpdate(since previous: Int64?) async throws -> EpisodeQueryResult<LibraryMetadataUpdate> {
+    package nonisolated func readLibraryUpdate(since previous: Int64?, incremental: Bool = true) async throws -> LibraryMetadataRead {
         #if PODLIST_STATE_BENCH
         let start = ContinuousClock.now
         defer { StateBenchmarkTrace.current?.add("metadataRead", since: start) }
         #endif
         return try await episodeStore.readMetadata { db in
             let revision = try db.libraryRevision()
+            let changes: [LibraryChanges]?
+            if let previous, case let .changes(_, available) = self.publishedRevision.changes(since: previous, through: revision) {
+                changes = available
+            } else {
+                changes = nil
+            }
             let update: LibraryMetadataUpdate
-            if let previous,
-               case let .changes(_, changes) = self.publishedRevision.changes(since: previous, through: revision),
-               changes.allSatisfy({ change in
+            if incremental, let changes, changes.allSatisfy({ change in
                    !change.requiresStateSnapshot && change.subscriptions.isEmpty && !change.cataloguePage &&
                    !change.catalogueNeedsReload &&
                    (change.stateMetadataKeys != nil || change.stateParts.isEmpty)
@@ -56,11 +67,13 @@ extension LocalDatabase {
                 if !keys.playlists.isEmpty {
                     rows["playlist"] = try db.stateRows("playlist", key: "id", matching: Array(keys.playlists))
                 }
-                update = .patch(.init(episodes: keys.episodes, settings: keys.settings, state: try StateIndex.rowsToState(rows)))
+                update = .patch(.init(isReady: try db.libraryIsReady(standalone: self.standalone),
+                                      episodes: keys.episodes, settings: keys.settings, state: try StateIndex.rowsToState(rows)))
             } else {
                 update = .snapshot(try db.libraryMetadata(standalone: self.standalone))
             }
-            return EpisodeQueryResult(revision: revision, generation: 0, value: update)
+            return LibraryMetadataRead(revision: revision, value: update,
+                                       affectsDownloads: changes?.contains(where: \.affectsDownloads) ?? true)
         }
     }
 }

@@ -3,7 +3,7 @@ import PodListDomain
 
 /// State and Subscription metadata published to the UI. Episode rows have their own change feed.
 public struct LibrarySnapshot: Equatable, Sendable {
-    public let isReady: Bool
+    public package(set) var isReady: Bool
     public package(set) var state: State
     public let subscriptions: [Subscription]
     public let podcastLinks: [String: String]
@@ -42,13 +42,16 @@ extension SQLite {
         let links = try read("SELECT id, website_url FROM subscription WHERE website_url IS NOT NULL") {
             ($0.text(0)!, $0.text(1)!)
         }
-        let ready = try standalone || read("""
+        return LibrarySnapshot(state: state, subscriptions: subscriptions,
+            podcastLinks: Dictionary(uniqueKeysWithValues: links), isReady: try libraryIsReady(standalone: standalone))
+    }
+
+    func libraryIsReady(standalone: Bool) throws -> Bool {
+        try standalone || read("""
             SELECT 1 FROM sync_meta
             WHERE key = 'initialCatalogueComplete' AND value = 'true'
               AND EXISTS (SELECT 1 FROM sync_meta WHERE key = 'userCursor')
             """) { _ in true }.first == true
-        return LibrarySnapshot(state: state, subscriptions: subscriptions,
-            podcastLinks: Dictionary(uniqueKeysWithValues: links), isReady: ready)
     }
 
     private func episodeFacts() throws -> [String: EpisodeState] {

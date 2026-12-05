@@ -321,11 +321,26 @@ final class EpisodePosition: Sendable {
 }
 
 struct EpisodeBadge: Sendable {
-    var played = false
-    var starred = false
-    var position: EpisodePosition?
-    var playlistID: String?
-    var fixedProgress = false
+    private let initialPlayed: Bool
+    private let initialStarred: Bool
+    private let facts: LibraryValue<EpisodeState?>?
+    let position: EpisodePosition?
+    let playlistID: String?
+    let fixedProgress: Bool
+
+    init(played: Bool = false, starred: Bool = false, facts: LibraryValue<EpisodeState?>? = nil,
+         position: EpisodePosition? = nil, playlistID: String? = nil, fixedProgress: Bool = false) {
+        initialPlayed = played
+        initialStarred = starred
+        self.facts = facts
+        self.position = position
+        self.playlistID = playlistID
+        self.fixedProgress = fixedProgress
+    }
+
+    var isLive: Bool { facts != nil || position != nil }
+    private var played: Bool { facts.map { $0.value?.played != nil } ?? initialPlayed }
+    private var starred: Bool { facts.map { $0.value?.starred == true } ?? initialStarred }
 
     var mark: EpisodePlaybackMark? {
         if played { return .played }
@@ -432,7 +447,7 @@ public final class LibraryModel: Sendable {
     public var state: State { snapshot.state }
 
     /// Apply a local State read to the existing catalogue. Return whether any
-    /// browsing, menu or download inputs need to be reconsidered.
+    /// browsing or menu inputs need to be reconsidered.
     @MainActor @discardableResult
     func applyLocalState(_ snapshot: LibrarySnapshot, at now: Int64 = Int64(Date().timeIntervalSince1970 * 1000)) -> Bool {
         let before = current.withLock { $0 }
@@ -505,12 +520,14 @@ public final class LibraryModel: Sendable {
     @MainActor
     func applyLocalChanges(_ patch: LibraryStatePatch, playlists: [PlaylistChange]) -> Bool {
         let structure = current.withLock { snapshot in
+            let readinessChanged = snapshot.isReady != patch.isReady
+            snapshot.isReady = patch.isReady
             for id in patch.episodes { snapshot.state.episodeStates[id] = patch.state.episodeStates[id] }
             for change in playlists { snapshot.state.playlists[change.index] = change.playlist }
             if patch.settings.contains("listeningLog") { snapshot.state.listeningLog = patch.state.listeningLog }
             if patch.settings.contains("activePlaylistId") { snapshot.state.activePlaylistId = patch.state.activePlaylistId }
             if patch.settings.contains("trash") { snapshot.state.trash = patch.state.trash }
-            return playlists.contains(where: \.affectsStructure) ||
+            return readinessChanged || playlists.contains(where: \.affectsStructure) ||
                 !patch.settings.isDisjoint(with: ["activePlaylistId", "trash"])
         }
         for change in playlists {
@@ -540,14 +557,15 @@ public final class LibraryModel: Sendable {
         return structure
     }
 
-    func episodeFact(_ id: String) -> EpisodeState? {
-        let cell = factCells.withLock { cells in
+    func episodeFact(_ id: String) -> EpisodeState? { episodeFactCell(id).value }
+
+    private func episodeFactCell(_ id: String) -> LibraryValue<EpisodeState?> {
+        factCells.withLock { cells in
             if let existing = cells[id] { return existing }
             let value = LibraryValue(current.withLock { $0.state.episodeStates[id] })
             cells[id] = value
             return value
         }
-        return cell.value
     }
 
     private struct PositionChanges {
@@ -701,9 +719,7 @@ public final class LibraryModel: Sendable {
         episodeBadge(id, source: positions.withLock { $0[id] }, playlistID: nil, fixedProgress: false)
     }
     private func episodeBadge(_ id: String, source: EpisodePosition?, playlistID: String?, fixedProgress: Bool) -> EpisodeBadge {
-        let fact = current.withLock { $0.state.episodeStates[id] }
-        return EpisodeBadge(played: fact?.played != nil, starred: fact?.starred == true,
-                            position: source, playlistID: playlistID, fixedProgress: fixedProgress)
+        EpisodeBadge(facts: episodeFactCell(id), position: source, playlistID: playlistID, fixedProgress: fixedProgress)
     }
     public func memberships(_ id: String) -> [(id: String, name: String, position: Double)] {
         let positions = positions.withLock { $0[id] }?.memberships.value ?? [:]

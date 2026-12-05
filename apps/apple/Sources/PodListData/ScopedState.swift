@@ -15,17 +15,22 @@ struct StateWriteScope {
         for change in changes {
             switch change {
             case let .setStar(id, _):
+                guard Self.canMatchByBytes(id) else { return nil }
                 episodes.insert(id)
             case let .markUnplayed(id):
+                guard Self.canMatchByBytes(id) else { return nil }
                 episodes.insert(id)
                 if capturingInverse { memberships.insert(id) }
             case let .markPlayed(id, _):
+                guard Self.canMatchByBytes(id) else { return nil }
                 episodes.insert(id)
                 memberships.insert(id)
             case let .addEntry(id, _, _), let .moveEntry(id, _, _), let .removeEntry(id, _),
                  let .setCursor(id, _), let .setActivePlaylist(id):
+                guard Self.canMatchByBytes(id) else { return nil }
                 playlists.insert(id)
             case let .reportPosition(id, _, _, _, listening):
+                guard Self.canMatchByBytes(id) else { return nil }
                 playlists.insert(id)
                 readsListeningLog = readsListeningLog || listening?.isEmpty == false
             case let .recordListening(amounts):
@@ -34,6 +39,13 @@ struct StateWriteScope {
                 return nil
             }
         }
+    }
+
+    /// State uses Swift's canonical equality, while SQLite keys use UTF-8
+    /// bytes. Printable ASCII is safe except for the canonical aliases
+    /// of semicolon (U+037E), grave accent (U+1FEF) and K (U+212A).
+    static func canMatchByBytes(_ id: String) -> Bool {
+        id.utf8.allSatisfy { (0x20...0x7E).contains($0) && $0 != 0x3B && $0 != 0x60 && $0 != 0x4B }
     }
 }
 
@@ -46,19 +58,18 @@ extension SQLite {
         if !scope.episodes.isEmpty {
             result["episode_state"] = try stateRows("episode_state", key: "episode_id", matching: Array(scope.episodes))
         }
-        var playlists = scope.playlists
+        var playlists = Array(scope.playlists)
         if !scope.memberships.isEmpty {
             let related = try read("""
                 SELECT DISTINCT i.playlist_id FROM json_each(?) requested
                 JOIN entry_index i ON i.episode_id = requested.value
                 """, [.text(try ProtocolJSON.encode(scope.memberships))]) { $0.text(0)! }
-            playlists.formUnion(related)
+            playlists.append(contentsOf: related)
         }
         if !playlists.isEmpty {
-            let ids = Array(playlists)
-            result["playlist"] = try stateRows("playlist", key: "id", matching: ids)
+            result["playlist"] = try stateRows("playlist", key: "id", matching: playlists)
             if includeEntries {
-                result["entry_index"] = try stateRows("entry_index", key: "playlist_id", matching: ids)
+                result["entry_index"] = try stateRows("entry_index", key: "playlist_id", matching: playlists)
             }
         }
         return result
@@ -76,11 +87,11 @@ extension LocalDatabase {
         // Slicing the Playlist array changes its Swift indices. Keep the
         // persisted ordinals, which are global across all live Playlists.
         let ordinals = Dictionary(uniqueKeysWithValues: (before["playlist"] ?? []).map {
-            ($0["id"]!.string!, $0["ordinal"]!)
+            (Data($0["id"]!.string!.utf8), $0["ordinal"]!)
         })
         after["playlist"] = after["playlist"]?.map { row in
             var row = row
-            row["ordinal"] = ordinals[row["id"]!.string!]
+            row["ordinal"] = ordinals[Data(row["id"]!.string!.utf8)]
             return row
         }
         try writeStateRows(after, from: before, scoped: true)
