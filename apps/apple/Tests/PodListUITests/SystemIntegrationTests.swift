@@ -56,12 +56,12 @@ import PodListDomain
 
 #if os(macOS)
 @MainActor @Test func appLinksReopenLibraryAndConsumeOnceWithoutPlaybackOrSheets() {
-    let navigation = NowPlayingLibraryNavigation()
+    let navigation = LibraryNavigation()
     #expect(!navigation.perform(.link(.episode("a"))))
     let window = WindowModel(), presentation = PlaylistPresentation()
     var links: [PodListLink] = []
-    navigation.attach(window: window, presentation: presentation, activate: { true }, openLink: { links.append($0) })
-    navigation.attach(window: window, presentation: presentation, activate: { true }, openLink: { links.append($0) })
+    navigation.attach(window: window, activate: { true }, openLink: { links.append($0) })
+    navigation.attach(window: window, activate: { true }, openLink: { links.append($0) })
     #expect(links == [.episode("a")])
     #expect(presentation.sheet == nil)
     #expect(navigation.perform(.link(.playlist("p"))))

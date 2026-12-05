@@ -47,62 +47,207 @@ struct LibraryEmptyStateScroll<Content: SwiftUI.View>: SwiftUI.View {
 }
 
 struct PlayerBar: SwiftUI.View {
-    @Bindable var controller: PlaybackController
-    let library: LibraryModel
-    let openPlaylist: () -> Void
+    let controller: PlaybackController
+    let queue: PlaybackQueueSummary?
+    let toggleNowPlaying: () -> Void
     let openNowPlaying: () -> Void
-    var announcements: FeedbackAnnouncements? = nil
+    let openChapters: () -> Void
+    let openQueue: () -> Void
+    var close: (() -> Void)?
+    var focus: NowPlayingFocusBindings?
     @Environment(\.macTextScale) private var textScale
+
     var body: some SwiftUI.View {
         if let value = controller.metadata {
-            let queue = library.player
             VStack(spacing: 0) {
                 ViewThatFits(in: .horizontal) {
-                    HStack(spacing: 18) { transport(value); middle(value).frame(minWidth: 220 * textScale, maxWidth: .infinity); extras(queue) }
-                    VStack(spacing: 10) {
-                        HStack(spacing: 14) { transport(value); middle(value) }
-                        extras(queue).frame(maxWidth: .infinity, alignment: .trailing)
+                    HStack(spacing: 16) {
+                        transport(value)
+                        middle.frame(minWidth: 200 * textScale, maxWidth: .infinity)
+                        extras
                     }
-                }.padding(.horizontal, 18).padding(.vertical, 14).frame(minHeight: 92)
+                    VStack(spacing: 8) {
+                        HStack(spacing: 12) { transport(value); middle }
+                        extras.frame(maxWidth: .infinity, alignment: .trailing)
+                    }
+                }
+                .padding(.leading, 18).padding(.trailing, 32).padding(.vertical, 10)
+                .frame(minHeight: 96)
                 if let error = controller.error {
-                    FailureFeedback(message: error, onGlass: true, retryTitle: "Retry Playback") { controller.play() }.macContentFont(.caption).padding(.bottom, 8)
+                    FailureFeedback(message: error, retryTitle: "Retry Playback") { controller.play() }
+                        .macContentFont(.caption).padding([.horizontal, .bottom], 8)
                 }
             }
-            .macContentFont(.body)
-            .macGlassSurface()
-            .padding(8)
+            .fixedSize(horizontal: false, vertical: true)
+            .macContentFont(.body).tint(.primary)
+            .background {
+                Button(action: toggleNowPlaying) {
+                    Color.clear.contentShape(Rectangle())
+                }
+                .buttonStyle(.plain).focusable(false).accessibilityHidden(true)
+            }
+            .overlay(alignment: .topTrailing) {
+                if let close {
+                    Button(action: close) {
+                        MacIconLabel(title: "Close Now Playing", systemImage: "chevron.down")
+                    }
+                    .buttonStyle(.borderless).help("Close Now Playing (Escape)")
+                    .accessibilityIdentifier("nowPlaying.close")
+                    .padding(6)
+                }
+            }
             .accessibilityElement(children: .contain).accessibilityLabel("Player")
             .accessibilityIdentifier("library.player")
         }
     }
+
     private func transport(_ value: PlaybackDisplay.Metadata) -> some SwiftUI.View {
         HStack(spacing: 10) {
-            Button(action: openNowPlaying) { ArtworkView(url: value.artwork, title: value.podcast, size: 48) }
+            Button(action: openNowPlaying) { ArtworkView(url: value.artwork, title: value.podcast, size: 48, initials: controller.artworkInitials) }
                 .buttonStyle(.plain).modifier(MacButtonShape(cornerRadius: 8))
                 .help("Open Now Playing").accessibilityLabel("Open Now Playing")
+                .modifier(NowPlayingFocusModifier(bindings: focus, target: .artwork))
             TransportControls(controller: controller)
         }
     }
-    private func middle(_ value: PlaybackDisplay.Metadata) -> some SwiftUI.View {
-        VStack(alignment: .center, spacing: 5) {
-            Text(value.title).macContentFont(.headline).lineLimit(textScale > 1 ? 2 : 1).help(Presentation.tooltip(value.title)).frame(maxWidth: .infinity)
-            Text(value.podcast).macContentFont(.caption).foregroundStyle(.primary).lineLimit(textScale > 1 ? 2 : 1).frame(maxWidth: .infinity)
+
+    private var middle: some SwiftUI.View {
+        VStack(spacing: 3) {
+            ZStack {
+                Color.clear
+                PlayerChapterControls(controller: controller, openChapters: openChapters, focus: focus)
+            }
+            .frame(height: 18 * textScale)
+            Text(controller.metadata?.title ?? "").macContentFont(.headline).lineLimit(1)
+                .help(controller.metadata?.title ?? "")
+                .frame(maxWidth: .infinity)
+            Text(controller.metadata?.podcast ?? "").macContentFont(.caption)
+                .foregroundStyle(MacReadableSecondaryStyle()).lineLimit(1)
             PlayerSeek(controller: controller)
-        }.multilineTextAlignment(.center)
+        }
+        .multilineTextAlignment(.center)
     }
-    private func extras(_ queue: PlayerPresentation?) -> some SwiftUI.View {
-        HStack(spacing: 16) {
-            VStack(alignment: .leading, spacing: 4) { SpeedMenu(controller: controller); SleepMenu(controller: controller) }.macContentFont(.caption)
-            Button(action: openPlaylist) {
-                VStack(alignment: .leading, spacing: 4) {
-                    Label(queue?.playlistName ?? "Active Playlist", systemImage: "music.note.list").lineLimit(1)
-                    Text("\(queue?.entriesAfter ?? 0) after current").macContentFont(.caption).foregroundStyle(.primary)
-                }.frame(maxWidth: 170 * textScale, alignment: .leading)
-            }.buttonStyle(.plain).modifier(MacButtonShape(cornerRadius: 6, outset: 5))
-                .accessibilityLabel("Open Active Playlist").help("Open the active playlist")
+
+    private var extras: some SwiftUI.View {
+        HStack(spacing: 12) {
+            PlayerSleepControl(controller: controller).frame(width: 108 * textScale)
+            PlayerSpeedControl(controller: controller).frame(width: 46 * textScale)
+            Button(action: openQueue) {
+                VStack(alignment: .leading, spacing: 3) {
+                    Label(queue?.name ?? "Active Playlist", systemImage: "music.note.list")
+                        .fontWeight(.semibold).lineLimit(1)
+                    Text(queue?.countText ?? "0 after current").macContentFont(.caption)
+                        .foregroundStyle(MacReadableSecondaryStyle())
+                }
+                .frame(maxWidth: 124 * textScale, alignment: .leading)
+            }
+            .buttonStyle(.plain).modifier(MacButtonShape(cornerRadius: 6, outset: 5))
+            .accessibilityLabel("Up Next").accessibilityValue(queue?.accessibilityValue ?? "")
+            .help("Show Up Next")
+            .modifier(NowPlayingFocusModifier(bindings: focus, target: .queue))
         }
     }
 }
+
+private struct PlayerChapterControls: SwiftUI.View {
+    let controller: PlaybackController
+    let openChapters: () -> Void
+    let focus: NowPlayingFocusBindings?
+
+    var body: some SwiftUI.View {
+        if !controller.chapterRows.isEmpty {
+            let chapter = controller.chapterNavigation
+            HStack(spacing: 8) {
+                Button { controller.chapter(-1) } label: {
+                    MacIconLabel(title: "Previous Chapter", systemImage: "backward.end.fill")
+                }
+                .disabled(!chapter.canGoBack).help("Previous Chapter")
+                Button(action: openChapters) {
+                    Text(chapter.title).fontWeight(.semibold).lineLimit(1)
+                }
+                .accessibilityIdentifier("player.chapter")
+                .modifier(NowPlayingFocusModifier(bindings: focus, target: .chapter))
+                .help("Open Chapters")
+                Button { controller.chapter(1) } label: {
+                    MacIconLabel(title: "Next Chapter", systemImage: "forward.end.fill")
+                }
+                .disabled(!chapter.canGoForward).help("Next Chapter")
+            }
+            .macContentFont(.caption).buttonStyle(.borderless)
+        }
+    }
+}
+
+private struct PlayerStepper: SwiftUI.View {
+    let title: String
+    let value: String
+    let description: String
+    var symbol: String?
+    let increaseTitle: String
+    let decreaseTitle: String
+    let canIncrease: Bool
+    let canDecrease: Bool
+    let cycle: () -> Void
+    let increase: () -> Void
+    let decrease: () -> Void
+
+    var body: some SwiftUI.View {
+        VStack(spacing: 2) {
+            step(increaseTitle, symbol: "plus", enabled: canIncrease, action: increase)
+            Button(action: cycle) {
+                HStack(spacing: 4) {
+                    if let symbol { Image(systemName: symbol).accessibilityHidden(true) }
+                    Text(value).monospacedDigit().lineLimit(1).fontWeight(.semibold)
+                }
+            }
+            .accessibilityLabel(title)
+            .accessibilityValue(description)
+            .accessibilityHint("Activate to cycle")
+            .accessibilityAdjustableAction { direction in
+                switch direction {
+                case .increment: if canIncrease { increase() }
+                case .decrement: if canDecrease { decrease() }
+                @unknown default: break
+                }
+            }
+            .help("Cycle \(title)")
+            step(decreaseTitle, symbol: "minus", enabled: canDecrease, action: decrease)
+        }
+        .macContentFont(.caption)
+        .buttonStyle(.borderless)
+        .accessibilityElement(children: .contain)
+    }
+
+    private func step(_ title: String, symbol: String, enabled: Bool, action: @escaping () -> Void) -> some SwiftUI.View {
+        Button(action: action) { MacIconLabel(title: title, systemImage: symbol) }
+            .disabled(!enabled).help(title)
+    }
+}
+
+private struct PlayerSpeedControl: SwiftUI.View {
+    let controller: PlaybackController
+
+    var body: some SwiftUI.View {
+        PlayerStepper(title: "Playback Speed", value: controller.speedTitle, description: controller.speedTitle,
+            increaseTitle: "Increase speed by 0.25×", decreaseTitle: "Decrease speed by 0.25×",
+            canIncrease: controller.displaySpeed < 3, canDecrease: controller.displaySpeed > 0.5,
+            cycle: controller.cycleSpeed, increase: { controller.stepSpeed(up: true) }, decrease: { controller.stepSpeed(up: false) })
+    }
+}
+
+private struct PlayerSleepControl: SwiftUI.View {
+    let controller: PlaybackController
+
+    var body: some SwiftUI.View {
+        let sleep = controller.sleepValue
+        PlayerStepper(title: "Sleep Timer", value: sleep.title, description: sleep.description,
+            symbol: sleep.active ? "moon.fill" : "moon",
+            increaseTitle: "Add 5 minutes", decreaseTitle: "Remove 5 minutes",
+            canIncrease: true, canDecrease: sleep.active, cycle: controller.cycleSleep,
+            increase: { controller.stepSleep(up: true) }, decrease: { controller.stepSleep(up: false) })
+    }
+}
+
 struct TransportControls: SwiftUI.View {
     @Bindable var controller: PlaybackController
     var body: some SwiftUI.View {
@@ -120,40 +265,68 @@ struct TransportControls: SwiftUI.View {
     }
 }
 struct PlayerSeek: SwiftUI.View {
-    @Bindable var controller: PlaybackController
+    let controller: PlaybackController
+    @State private var draft: Double?
+    @State private var draftText: PlaybackPositionText?
     @State private var scrubbing = false
-    @State private var draft = 0.0
+
     var body: some SwiftUI.View {
-        if let value = controller.display {
-            let duration = max(1, value.duration ?? 1)
-            HStack(spacing: 10) {
-                Text(Presentation.time(scrubbing ? draft : value.position)).accessibilityHidden(true)
-                VStack(spacing: 0) {
-                    Slider(value: Binding(get: { scrubbing ? draft : min(duration, value.position) }, set: { draft = $0; scrubbing = true }), in: 0...duration) { editing in
-                        if editing { draft = value.position; scrubbing = true }
-                        else { controller.seek(draft); scrubbing = false }
-                    }.controlSize(.mini).disabled(value.duration == nil)
-                    .accessibilityLabel("Position").accessibilityValue(Presentation.time(value.position))
-                    GeometryReader { geometry in
-                        ForEach(controller.chapterRows) { row in
-                            let chapter = row.chapter
-                            Rectangle().fill(.secondary).frame(width: 1, height: 4)
-                                .offset(x: min(geometry.size.width, max(0, geometry.size.width * chapter.start / duration)))
-                                .help(Presentation.tooltip(chapter.title))
-                        }
-                    }.frame(height: value.chapters.isEmpty ? 0 : 4).accessibilityHidden(true)
+        let duration = controller.seekDuration
+        let position = controller.display?.position ?? 0
+        let upperBound = max(1, duration ?? 1)
+        let text = draftText ?? controller.positionText
+        HStack(spacing: 8) {
+            Text(text.elapsed).accessibilityHidden(true)
+            VStack(spacing: 0) {
+                Slider(value: Binding(get: { min(upperBound, draft ?? position) }, set: { value in
+                    if scrubbing {
+                        draft = value
+                        draftText = PlaybackPositionText(position: value, duration: duration)
+                    } else {
+                        controller.seek(value)
+                    }
+                }), in: 0...upperBound) { editing in
+                    scrubbing = editing
+                    if !editing {
+                        if let draft { controller.seek(draft) }
+                        draft = nil
+                        draftText = nil
+                    }
                 }
-                Text(value.duration.map { "−" + Presentation.time(max(0, $0 - (scrubbing ? draft : value.position))) } ?? "—").accessibilityHidden(true)
-            }.macContentFont(.caption2).foregroundStyle(.primary).monospacedDigit()
+                .controlSize(.mini).disabled(duration == nil)
+                .accessibilityLabel("Position").accessibilityValue(text.elapsed)
+                PlayerChapterMarkers(rows: controller.chapterRows, duration: upperBound).equatable()
+            }
+            Text(text.remaining).accessibilityHidden(true)
+        }
+        .macContentFont(.caption2).foregroundStyle(MacReadableSecondaryStyle()).monospacedDigit()
+        .onChange(of: controller.displayedEpisodeID) { _, _ in
+            scrubbing = false; draft = nil; draftText = nil
         }
     }
 }
+
+private struct PlayerChapterMarkers: SwiftUI.View, Equatable {
+    let rows: [ChapterRow]
+    let duration: Double
+
+    var body: some SwiftUI.View {
+        GeometryReader { geometry in
+            ForEach(rows) { row in
+                Rectangle().fill(.secondary).frame(width: 1, height: 4)
+                    .offset(x: min(geometry.size.width, max(0, geometry.size.width * row.chapter.start / duration)))
+                    .help(row.title)
+            }
+        }
+        .frame(height: 4).accessibilityHidden(true)
+    }
+}
+
 struct SpeedMenu: SwiftUI.View {
     let controller: PlaybackController?
-    var menuBar = false
     var body: some SwiftUI.View {
-        Menu(menuBar ? "Playback Speed" : "Speed \((controller?.display?.speed ?? 1).formatted())×") {
-            Picker("Speed", selection: Binding(get: { controller?.display?.speed ?? 1 }, set: { controller?.setSpeed($0) })) {
+        Menu("Playback Speed") {
+            Picker("Speed", selection: Binding(get: { controller?.displaySpeed ?? 1 }, set: { controller?.setSpeed($0) })) {
                 ForEach([0.5, 0.75, 1, 1.25, 1.5, 1.75, 2, 2.5, 3, 4], id: \.self) { speed in
                     Text("\(speed.formatted())×").tag(speed)
                 }
@@ -163,20 +336,11 @@ struct SpeedMenu: SwiftUI.View {
 }
 struct SleepMenu: SwiftUI.View {
     let controller: PlaybackController?
-    var menuBar = false
-    private var label: String {
-        switch controller?.display?.sleep {
-        case .until: "Sleep · Timer"
-        case .chapterEnd: "Sleep · End of Chapter"
-        case .episodeEnd: "Sleep · End of Episode"
-        case nil: "Sleep Off"
-        }
-    }
     private func choice(_ title: String, selected: Bool, action: @escaping () -> Void) -> some SwiftUI.View {
         Toggle(title, isOn: Binding(get: { selected }, set: { if $0 { action() } }))
     }
     var body: some SwiftUI.View {
-        Menu(menuBar ? "Sleep Timer" : label) {
+        Menu("Sleep Timer") {
             ForEach([5, 10, 15, 30, 45, 60, 90, 120], id: \.self) { minutes in
                 choice("\(minutes) minutes", selected: timerSelected(minutes)) { controller?.sleepAfter(minutes: Double(minutes)) }
             }
@@ -192,109 +356,6 @@ struct SleepMenu: SwiftUI.View {
     }
     private var chapterSelected: Bool { if case .chapterEnd = controller?.display?.sleep { true } else { false } }
 }
-struct NowPlayingView: SwiftUI.View {
-    @Bindable var controller: PlaybackController
-    let library: LibraryModel
-    let app: ApplicationModel
-    let openPlaylist: () -> Void
-    let addToPlaylist: ([String], Bool) -> Void
-    let done: () -> Void
-    @State private var detailID: String?
-    @State private var presentation = PlaylistPresentation()
-    var body: some SwiftUI.View {
-        GlassEffectContainer(spacing: 12) { panel }
-            .closesOnEscape(done)
-            .focusedSceneValue(\.podListPanelActions, MenuActionContext(actions: [.done: done]))
-            .focusedSceneValue(\.podListNowPlayingEpisode, controller.display.map { NowPlayingEpisodeContext(id: detailID ?? $0.episodeID, library: app.library ?? library, presentation: presentation) })
-            .focusedSceneValue(\.podListEpisodeDetails, controller.display.map { value in { detailID = value.episodeID } })
-            .focusedSceneValue(\.podListPlayerActions, MenuActionContext(actions: [
-                .backToNowPlaying: detailID != nil ? { detailID = nil } : nil,
-                .retryPlayback: controller.error != nil ? { controller.play() } : nil
-            ].compactMapValues { $0 }))
-            .onChange(of: controller.userPlaybackRevision) { _, _ in detailID = nil }
-            .onChange(of: presentation.sheet?.id) { _, _ in
-                if case let .add(ids, preferNew) = presentation.sheet {
-                    presentation.sheet = nil
-                    addToPlaylist(ids, preferNew)
-                }
-            }
-    }
-    private var panel: some SwiftUI.View {
-        ContentSizedPanel(width: 560, settings: true, scrollIndicatorOverflowTolerance: 8) {
-            VStack(spacing: 0) {
-                if let detailID, let current = app.library {
-                    VStack(spacing: 12) {
-                        Button("Back to Now Playing", systemImage: "chevron.left") { self.detailID = nil }
-                        EpisodeInspector(row: current.row(detailID), library: current, app: app, playlistPresentation: presentation,
-                                         startedPlayback: { self.detailID = nil }, scrolls: false)
-                    }.padding(.top, 20).frame(maxWidth: .infinity)
-                } else if let value = controller.display {
-                    // Fit the ordinary player to content; enlarged text and long
-                    // Chapter lists share one screen-bounded reading surface.
-                    playbackControls(value)
-                        .fixedSize(horizontal: false, vertical: true)
-                    if !value.chapters.isEmpty {
-                        chapters(value).padding([.horizontal, .bottom], 28)
-                    }
-                } else {
-                    PodListEmptyState("No Current Entry", systemImage: "music.note",
-                                      description: "Choose an Episode in Library to begin.") {
-                        Button("Open Active Playlist", action: openPlaylist)
-                    }.frame(minHeight: 360)
-                }
-            }
-        }
-    }
-    func playbackControls(_ value: PlaybackDisplay) -> some SwiftUI.View {
-        VStack(spacing: 20) {
-            ArtworkView(url: value.artwork, title: value.podcast, size: 160)
-            Text(value.title).macContentFont(.title).bold().multilineTextAlignment(.center).textSelection(.enabled)
-            Text(value.podcast).macContentFont(.body).foregroundStyle(.primary)
-                .multilineTextAlignment(.center)
-            if let chapter = value.chapter { Text(chapter.title).macContentFont(.headline) }
-            PlayerSeek(controller: controller).tint(.primary)
-            TransportControls(controller: controller).controlSize(.large)
-                .padding(12).macGlassSurface()
-            HStack { SpeedMenu(controller: controller); SleepMenu(controller: controller) }
-            if let error = controller.error { FailureFeedback(message: error, retryTitle: "Retry Playback") { controller.play() } }
-            Button("Episode Details", systemImage: "info.circle") { detailID = value.episodeID }
-            Button("Open Active Playlist", systemImage: "music.note.list", action: openPlaylist)
-            if !value.chapters.isEmpty {
-                HStack {
-                    Button("Previous Chapter", systemImage: "backward.end") { controller.chapter(-1) }
-                    Button("Next Chapter", systemImage: "forward.end") { controller.chapter(1) }
-                }
-            }
-        }.padding(28)
-    }
-    private func chapters(_ value: PlaybackDisplay) -> some SwiftUI.View {
-        let current = app.library ?? library
-        let episode = current.episode(value.episodeID)
-        let podcast = episode.flatMap { current.subscription($0.subscriptionId) }
-        let currentChapter = value.chapterIndex
-        return VStack {
-            Divider()
-            ForEach(controller.chapterRows) { row in
-                let index = row.index
-                let chapter = row.chapter
-                let title = chapter.title.isEmpty ? "Chapter \(index + 1)" : chapter.title
-                let time = Presentation.time(chapter.start)
-                Button { controller.seek(chapter.start) } label: {
-                    HStack {
-                        ArtworkView(url: PlaybackPolicy.artwork(value.chapters, position: chapter.start, episode: episode?.artwork, podcast: podcast?.artwork).flatMap { URL(string: $0.url) }, title: value.podcast, size: 36)
-                        if currentChapter == index { Image(systemName: "speaker.wave.2.fill") }
-                        Text(title)
-                        Spacer(); Text(time).monospacedDigit()
-                    }.frame(maxWidth: .infinity).contentShape(Rectangle())
-                }
-                .buttonStyle(.plain)
-                .help(Presentation.tooltip("Go to chapter at \(time): \(title)"))
-                .accessibilityLabel("Go to \(title) at \(time)")
-                .padding(.vertical, 5)
-            }
-        }
-    }
-}
 /// Each playback window owns its seek dialog; the focused menu never opens a
 /// sheet in another Library window.
 struct PlaybackSeekHost: ViewModifier {
@@ -302,7 +363,7 @@ struct PlaybackSeekHost: ViewModifier {
     @State private var presented = false
     func body(content: Content) -> some SwiftUI.View {
         content
-            .focusedSceneValue(\.podListSeek, app.playback?.display?.duration.map { $0 > 0 } == true ? { presented = true } : nil)
+            .focusedSceneValue(\.podListSeek, app.playback?.seekDuration.map { $0 > 0 } == true ? { presented = true } : nil)
             .sheet(isPresented: $presented) {
                 if let controller = app.playback { PlaybackSeekSheet(controller: controller) }
             }
@@ -315,14 +376,14 @@ private struct PlaybackSeekSheet: SwiftUI.View {
     @State private var time = ""
     @State private var episodeID: String?
     @State private var validation = FormValidationVisibility()
-    private var episodeChanged: Bool { episodeID != nil && episodeID != controller.display?.episodeID }
+    private var episodeChanged: Bool { episodeID != nil && episodeID != controller.displayedEpisodeID }
     private var position: Double? {
         guard episodeID != nil, !episodeChanged else { return nil }
-        return FormNumbers.seekPosition(time, duration: controller.display?.duration, locale: locale)
+        return FormNumbers.seekPosition(time, duration: controller.seekDuration, locale: locale)
     }
     private var problem: String? {
         if episodeChanged { return "The playing Episode changed. Cancel and reopen Go to Time." }
-        return validation.message(FormNumbers.seekProblem(time, duration: controller.display?.duration, locale: locale))
+        return validation.message(FormNumbers.seekProblem(time, duration: controller.seekDuration, locale: locale))
     }
     var body: some SwiftUI.View {
         PodListSheet(title: "Go to Time", width: 420, actionTitle: "Go", actionEnabled: position != nil,
@@ -333,7 +394,7 @@ private struct PlaybackSeekSheet: SwiftUI.View {
                         TextField("Position", text: Binding(get: { time }, set: { text in
                             validation.edited(from: time, to: text); time = text
                         })).labelsHidden().accessibilityIdentifier("seek.position").onSubmit { go() }
-                        if !episodeChanged, let hint = FormNumbers.seekHint(duration: controller.display?.duration) {
+                        if !episodeChanged, let hint = FormNumbers.seekHint(duration: controller.seekDuration) {
                             Text(hint).macContentFont(.caption).foregroundStyle(MacReadableSecondaryStyle())
                                 .fixedSize(horizontal: false, vertical: true)
                         }
@@ -345,7 +406,7 @@ private struct PlaybackSeekSheet: SwiftUI.View {
                 }
             }
         }
-        .onAppear { episodeID = controller.display?.episodeID }
+        .onAppear { episodeID = controller.displayedEpisodeID }
         .focusedSceneValue(\.podListPanelActions, MenuActionContext(actions: [
             .cancel: { dismiss() }, .go: position == nil ? nil : { go() }
         ].compactMapValues { $0 }))

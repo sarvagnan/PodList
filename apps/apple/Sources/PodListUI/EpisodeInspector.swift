@@ -8,6 +8,7 @@ struct ArtworkView: SwiftUI.View {
     let url: URL?
     let title: String
     let size: CGFloat
+    var initials: String? = nil
     var body: some SwiftUI.View {
         Group {
             if let url, Self.canLoad(url) {
@@ -36,7 +37,7 @@ struct ArtworkView: SwiftUI.View {
             // Composite initials over an opaque base, including in selected rows.
             Color(nsColor: .windowBackgroundColor)
             Color.podListBrand.opacity(0.12)
-            Text(Presentation.initials(title)).font(.system(size: size * 0.34, weight: .medium)).foregroundStyle(Color.podListBrand)
+            Text(initials ?? Presentation.initials(title)).font(.system(size: size * 0.34, weight: .medium)).foregroundStyle(Color.podListBrand)
         }
         .frame(width: size, height: size)
         .clipShape(RoundedRectangle(cornerRadius: min(12, size / 8)))

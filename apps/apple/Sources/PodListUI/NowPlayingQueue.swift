@@ -1,0 +1,281 @@
+#if os(macOS)
+import SwiftUI
+import PodListDomain
+
+struct PlaybackQueueSummary: Sendable {
+    let name: String
+    let countText: String
+    let accessibilityValue: String
+
+    init(name: String, count: Int) {
+        self.name = name
+        countText = "\(count) after current"
+        accessibilityValue = "\(name), \(countText)"
+    }
+
+    @concurrent static func prepare(_ library: LibraryModel, loaded: PlaybackQueueTarget?) async -> Self? {
+        guard let entries = library.playlistEntries(library.state.activePlaylistId) else { return nil }
+        let playlist = entries.playlist
+        let firstUpcoming = PlaybackQueueTarget.firstUpcoming(in: playlist, loaded: loaded, indexOf: entries.index(of:))
+        return Self(name: playlist.name, count: playlist.entries.count - firstUpcoming)
+    }
+}
+
+@MainActor struct NowPlayingQueueCommand {
+    let playlistID: String
+    let episodeID: String
+    let canMoveUp: Bool
+    let canMoveDown: Bool
+    let loaded: PlaybackQueueTarget?
+    let origin: EditOrigin?
+
+    @discardableResult
+    func play(_ editing: PlaylistEditingModel?) -> Task<Void, Never>? {
+        guard let editing else { return nil }
+        return EditOrigin.start(origin) { await editing.playFromQueue(playlistID: playlistID, episodeID: episodeID) }
+    }
+
+    @discardableResult
+    func remove(_ editing: PlaylistEditingModel?) -> Task<Void, Never>? {
+        guard let editing else { return nil }
+        return EditOrigin.start(origin) { await editing.removeFromQueue(playlistID: playlistID, episodeID: episodeID) }
+    }
+
+    func move(_ editing: PlaylistEditingModel?, down: Bool) {
+        guard let editing, down ? canMoveDown : canMoveUp else { return }
+        EditOrigin.start(origin) {
+            await editing.moveInQueue(playlistID: playlistID, episodeID: episodeID, loaded: loaded, down: down)
+        }
+    }
+}
+
+/// A focused scope gates every covered Library selection, even when Up Next has no selection.
+struct NowPlayingQueueCommandScope {
+    let isOpen: Bool
+    let librarySelection: (() -> Void)?
+    let queueSelection: NowPlayingQueueCommand?
+
+    var visibleQueueSelection: NowPlayingQueueCommand? { isOpen ? queueSelection : nil }
+    var visibleLibrarySelection: (() -> Void)? { isOpen ? nil : librarySelection }
+}
+
+private struct NowPlayingQueueSelectionKey: FocusedValueKey {
+    typealias Value = NowPlayingQueueCommand
+}
+
+extension FocusedValues {
+    var podListQueueSelection: NowPlayingQueueCommand? {
+        get { self[NowPlayingQueueSelectionKey.self] }
+        set { self[NowPlayingQueueSelectionKey.self] = newValue }
+    }
+}
+
+struct NowPlayingQueueInput: Equatable {
+    let identity: LibraryProjectionIdentity
+    let loaded: PlaybackQueueTarget?
+}
+
+struct NowPlayingQueue: SwiftUI.View {
+    private struct Row: Identifiable, Sendable {
+        let id: String
+        let title: String
+        let subtitle: String
+        let artwork: URL?
+        let podcast: String
+        let initials: String
+        let canMoveUp: Bool
+        let canMoveDown: Bool
+    }
+
+    private struct Choice: Identifiable, Sendable {
+        let id: String
+        let name: String
+        let active: Bool
+    }
+
+    private struct Contents: Sendable {
+        let playlistID: String
+        let summary: PlaybackQueueSummary
+        let rows: [Row]
+        let rowIndex: [String: Int]
+        let choices: [Choice]
+    }
+
+    let library: LibraryModel
+    let app: ApplicationModel
+    let controller: PlaybackController
+    let focus: NowPlayingFocusBindings
+    private var editing: PlaylistEditingModel? { app.editing }
+    let openPlaylist: () -> Void
+    @Environment(\.libraryEditOrigin) private var origin
+    @State private var contents: Contents?
+    @State private var contentsInput: NowPlayingQueueInput?
+    @State private var switching = false
+    @State private var selected: String?
+
+    var body: some SwiftUI.View {
+        #if DEBUG
+        let _ = app.nowPlayingListBodyEvaluated?(.upNext)
+        #endif
+        let input = NowPlayingQueueInput(identity: library.snapshotIdentity, loaded: controller.queueTarget)
+        let selectedCommand = if !switching, contentsInput == input, let selected, let contents,
+                                 let index = contents.rowIndex[selected] {
+            command(contents.rows[index], contents: contents, loaded: input.loaded)
+        } else { nil as NowPlayingQueueCommand? }
+        VStack(alignment: .leading, spacing: 10) {
+            HStack(alignment: .top) {
+                VStack(alignment: .leading, spacing: 4) {
+                    Text("Up Next").macContentFont(.title3.weight(.semibold))
+                    if let contents {
+                        Text("\(contents.summary.name) · Active Playlist")
+                            .macContentFont(.caption).foregroundStyle(MacReadableSecondaryStyle())
+                    }
+                }
+                Spacer()
+                Button(switching ? "Done" : "Switch Playlist", systemImage: switching ? "checkmark" : "music.note.list") {
+                    switching.toggle()
+                }
+                .disabled(editing == nil || contents == nil)
+                .accessibilityIdentifier("nowPlaying.switchPlaylist")
+                .modifier(focus.modifier(.upNext, enabled: editing != nil && contents != nil))
+            }
+            if let contents {
+                if switching { playlistChoices(contents.choices) }
+                else { queue(contents, loaded: contentsInput?.loaded) }
+            } else {
+                ProgressView("Loading Up Next…").frame(maxWidth: .infinity, maxHeight: .infinity)
+            }
+            Button("Open Active Playlist", action: openPlaylist)
+                .buttonStyle(.borderless)
+        }
+        .padding(.horizontal, 20).padding(.vertical, 16)
+        .focusedSceneValue(\.podListQueueSelection, selectedCommand)
+        .task(id: input) {
+            let next = await Self.prepare(library, loaded: input.loaded)
+            if !Task.isCancelled {
+                if contents?.playlistID != next?.playlistID { selected = nil }
+                contents = next
+                contentsInput = input
+            }
+        }
+    }
+
+    @ViewBuilder private func queue(_ contents: Contents, loaded: PlaybackQueueTarget?) -> some SwiftUI.View {
+        Text(contents.summary.countText).macContentFont(.caption).foregroundStyle(MacReadableSecondaryStyle())
+        if contents.rows.isEmpty {
+            ContentUnavailableView("No Upcoming Entries", systemImage: "music.note.list")
+                .frame(maxWidth: .infinity, maxHeight: .infinity)
+        } else {
+            Table(contents.rows, selection: $selected) {
+                TableColumn("Upcoming Entries") { row in
+                    HStack(spacing: 8) {
+                        ArtworkView(url: row.artwork, title: row.podcast, size: 28, initials: row.initials)
+                        VStack(alignment: .leading, spacing: 2) {
+                            Text(row.title).fontWeight(.medium).lineLimit(1)
+                            Text(row.subtitle).macContentFont(.caption)
+                                .foregroundStyle(MacReadableSecondaryStyle(isSelected: selected == row.id)).lineLimit(1)
+                        }
+                        Spacer(minLength: 2)
+                        let action = command(row, contents: contents, loaded: loaded)
+                        moveButton(action, down: false)
+                        moveButton(action, down: true)
+                        Button { action.play(editing) } label: {
+                            MacIconLabel(title: "Play from Here", systemImage: "play.fill")
+                        }
+                        .buttonStyle(.borderless)
+                        .accessibilityLabel("Play from Here: \(row.title)").help("Play from here")
+                        .disabled(editing?.busy != false)
+                    }
+                    .padding(.vertical, 3)
+                    .macRowActions(isSelected: selected == row.id)
+                }
+            }
+            .tableStyle(.inset(alternatesRowBackgrounds: false))
+            .contextMenu(forSelectionType: String.self) { ids in
+                // A single selection owns the table's actions, including a right-click on an unselected row.
+                if let id = ids.first, let index = contents.rowIndex[id] {
+                    let action = command(contents.rows[index], contents: contents, loaded: loaded)
+                    Button("Play from Here") { action.play(editing) }
+                    Button("Move Up") { action.move(editing, down: false) }.disabled(!action.canMoveUp)
+                    Button("Move Down") { action.move(editing, down: true) }.disabled(!action.canMoveDown)
+                    Button("Remove from Playlist") { action.remove(editing) }
+                }
+            } primaryAction: { ids in
+                if let id = ids.first, let index = contents.rowIndex[id] {
+                    command(contents.rows[index], contents: contents, loaded: loaded).play(editing)
+                }
+            }
+            .scrollContentBackground(.hidden)
+            .accessibilityLabel("Up Next Entries").accessibilityIdentifier("nowPlaying.queue")
+        }
+    }
+
+    private func playlistChoices(_ choices: [Choice]) -> some SwiftUI.View {
+        ScrollView {
+            LazyVStack(spacing: 4) {
+                ForEach(choices) { choice in
+                    Button {
+                        if choice.active { switching = false }
+                        else { switchPlaylist(choice.id) }
+                    } label: {
+                        HStack {
+                            Text(choice.name)
+                            Spacer()
+                            if choice.active { Image(systemName: "checkmark").accessibilityHidden(true) }
+                        }
+                        .frame(maxWidth: .infinity).contentShape(Rectangle()).padding(5)
+                    }
+                    .buttonStyle(.plain).accessibilityAddTraits(choice.active ? .isSelected : [])
+                    .disabled(editing?.busy != false)
+                }
+            }
+        }
+    }
+
+    private func moveButton(_ command: NowPlayingQueueCommand, down: Bool) -> some SwiftUI.View {
+        let title = down ? "Move Down" : "Move Up"
+        return Button { command.move(editing, down: down) } label: {
+            MacIconLabel(title: title, systemImage: down ? "chevron.down" : "chevron.up")
+        }
+        .buttonStyle(.borderless).help(title)
+        .disabled(editing?.busy != false || !(down ? command.canMoveDown : command.canMoveUp))
+    }
+
+    private func command(_ row: Row, contents: Contents, loaded: PlaybackQueueTarget?) -> NowPlayingQueueCommand {
+        NowPlayingQueueCommand(playlistID: contents.playlistID, episodeID: row.id,
+                               canMoveUp: row.canMoveUp, canMoveDown: row.canMoveDown, loaded: loaded, origin: origin)
+    }
+
+    private func switchPlaylist(_ id: String) {
+        guard let editing else { return }
+        EditOrigin.start(origin) {
+            let changed = await editing.edit(name: "Switch Playlist", reload: true) { state in
+                guard let target = state.playlists.first(where: { $0.id == id }) else { return [] }
+                var changes: [Change] = [.setActivePlaylist(playlistId: id)]
+                if target.cursor == nil, let first = target.entries.first {
+                    changes.append(.setCursor(playlistId: id, episodeId: first.episodeId))
+                }
+                return changes
+            }
+            if changed { switching = false }
+        }
+    }
+
+    @concurrent private static func prepare(_ library: LibraryModel, loaded: PlaybackQueueTarget?) async -> Contents? {
+        let state = library.state
+        guard let lookup = library.playlistEntries(state.activePlaylistId) else { return nil }
+        let playlist = lookup.playlist
+        let first = PlaybackQueueTarget.firstUpcoming(in: playlist, loaded: loaded, indexOf: lookup.index(of:))
+        let rows = playlist.entries.indices.dropFirst(first).map { index in
+            let row = library.row(playlist.entries[index].episodeId)
+            return Row(id: row.id, title: row.title, subtitle: "\(row.podcast) · \(row.durationText)",
+                       artwork: row.artworkURL, podcast: row.podcast, initials: Presentation.initials(row.podcast),
+                       canMoveUp: index > first, canMoveDown: index + 1 < playlist.entries.count)
+        }
+        let rowIndex = Dictionary(rows.enumerated().map { ($0.element.id, $0.offset) }, uniquingKeysWith: { first, _ in first })
+        let choices = state.playlists.map { Choice(id: $0.id, name: $0.name, active: $0.id == playlist.id) }
+        return Contents(playlistID: playlist.id, summary: PlaybackQueueSummary(name: playlist.name, count: rows.count),
+                        rows: rows, rowIndex: rowIndex, choices: choices)
+    }
+}
+#endif

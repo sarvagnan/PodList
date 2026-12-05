@@ -42,7 +42,7 @@ public struct AddPodcastsWindow: SwiftUI.View {
         Group {
             if let editor = app.libraryEditing, let library = app.library {
                 AddPodcastsScreen(editor: editor, library: library, state: editor.podcastDiscovery, open: { feed in
-                    if !app.nowPlayingNavigation.perform(.podcast(feed)) { openWindow(id: "library") }
+                    if !app.libraryNavigation.perform(.podcast(feed)) { openWindow(id: "library") }
                 }, close: { dismissWindow(id: "add-podcasts") })
                 .id(editor.scope)
             } else { PodListEmptyState("Open a Library", systemImage: "books.vertical", description: "Open a Library to find and subscribe to Podcasts.") }

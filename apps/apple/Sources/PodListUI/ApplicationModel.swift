@@ -70,7 +70,7 @@ struct FeedRefreshIssue {
 @MainActor @Observable
 public final class ApplicationModel {
     #if os(macOS)
-    @ObservationIgnored let nowPlayingNavigation = NowPlayingLibraryNavigation()
+    @ObservationIgnored let libraryNavigation = LibraryNavigation()
     #endif
     @ObservationIgnored public lazy var actions = AutomationActions(app: self)
     @ObservationIgnored public lazy var automation = AutomationSettings { [weak self] name, arguments in
@@ -95,6 +95,9 @@ public final class ApplicationModel {
     @ObservationIgnored package var libraryWillDisconnect: (@MainActor () -> Void)?
     @ObservationIgnored package var libraryChanged: (@MainActor (LocalDatabase?, Bool) -> Void)?
     #if DEBUG
+    enum NowPlayingList { case chapters, upNext }
+    @ObservationIgnored var nowPlayingChapterRowEvaluated: ((Int) -> Void)?
+    @ObservationIgnored var nowPlayingListBodyEvaluated: ((NowPlayingList) -> Void)?
     @ObservationIgnored var libraryWindowBodyEvaluated: (() -> Void)?
     @ObservationIgnored var sidebarRowBodyEvaluated: ((Destination) -> Void)?
     @ObservationIgnored var beforeInstallingEditor: (() async -> Void)?
@@ -119,6 +122,9 @@ public final class ApplicationModel {
     public private(set) var lastSync: Date?
     public private(set) var editing: PlaylistEditingModel?
     public private(set) var playback: PlaybackController?
+    #if DEBUG
+    func installPlaybackForTesting(_ controller: PlaybackController) { playback = controller }
+    #endif
     public private(set) var downloadStatuses: [String: DownloadStatus] = [:]
     public private(set) var downloadError: String? { didSet { announcements.error(downloadError) } }
     @ObservationIgnored var announcements = FeedbackAnnouncements()

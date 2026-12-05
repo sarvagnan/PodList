@@ -48,6 +48,7 @@ struct AddPlaylistSheet: SwiftUI.View {
     let app: ApplicationModel
     let editing: PlaylistEditingModel
     let origin: EditOrigin?
+    private let preserveActiveCursor: Bool
     var cancelled: (() -> Void)? = nil
     let done: () -> Void
     @State private var target = ""
@@ -57,9 +58,9 @@ struct AddPlaylistSheet: SwiftUI.View {
     @StateObject private var draftPrefix: SheetState<String>
     private var prefix: String { draftPrefix.value }
     init(ids: [String], preferNew: Bool, app: ApplicationModel, editing: PlaylistEditingModel,
-         origin: EditOrigin?, cancelled: (() -> Void)? = nil, done: @escaping () -> Void) {
+         origin: EditOrigin?, preserveActiveCursor: Bool = false, cancelled: (() -> Void)? = nil, done: @escaping () -> Void) {
         self.ids = ids; self.preferNew = preferNew; self.app = app; self.editing = editing
-        self.origin = origin; self.cancelled = cancelled; self.done = done
+        self.origin = origin; self.preserveActiveCursor = preserveActiveCursor; self.cancelled = cancelled; self.done = done
         _draftPrefix = StateObject(wrappedValue: SheetState("add/" + ((try? JSONEncoder().encode(ids))?.base64EncodedString() ?? "")))
     }
     private var name: Binding<String> { Binding(get: { editing.drafts[prefix + "/name"] }, set: { nameValidation.edited(from: editing.drafts[prefix + "/name"], to: $0); editing.drafts[prefix + "/name"] = $0; editing.drafts[prefix + "/open"] = "true" }) }
@@ -117,7 +118,8 @@ struct AddPlaylistSheet: SwiftUI.View {
         nameValidation.submitted()
         guard problem == nil, !editing.busy else { return }
         EditOrigin.start(origin) {
-            if await editing.add(ids, to: target == "new" ? nil : target, newName: target == "new" ? name.wrappedValue : nil, placement: placement) != nil {
+            if await editing.add(ids, to: target == "new" ? nil : target, newName: target == "new" ? name.wrappedValue : nil, placement: placement,
+                                 preserveActiveCursor: preserveActiveCursor) != nil {
                 editing.drafts.remove(prefix + "/name"); editing.drafts.remove(prefix + "/target"); editing.drafts.remove(prefix + "/open"); done()
             }
         }

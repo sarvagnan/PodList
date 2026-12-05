@@ -27,6 +27,9 @@ if [ -n "$(ls -A "$out")" ]; then echo "Output directory must be empty: $out" >&
 cd "$(dirname "$0")/.."
 apple="$PWD"
 repo="$(cd ../.. && pwd)"
+if [ "$mode" = tour ]; then
+    python3 "$apple/scripts/ui-tour-attachments.py" --check "$apple/UITour/PodListUITour.swift"
+fi
 run="$(mktemp -d /private/tmp/podlist-uitour.XXXXXX)"
 run_id="$(uuidgen | tr '[:upper:]' '[:lower:]')"
 demo_pid=""
@@ -336,59 +339,7 @@ for bundle in Tour ShowBorders; do
         export_status=1
     fi
 done
-python3 - "$out" "$apple/UITour/PodListUITour.swift" "$status" "$export_status" <<'PY'
-import json, re, shutil, sys
-from pathlib import Path
-out, source = map(Path, sys.argv[1:3])
-screens = list(dict.fromkeys(re.findall(r'try capture\("([^"\n]+)"', source.read_text())))
-assert len(screens) == 46, 'Tour screen catalog must have 46 distinct screens'
-borders_screens = {'02-new-this-week', '03-episode-inspector', '13-new-playlist', '27-settings-general-top', '30-settings-automation'}
-assert borders_screens <= set(screens), 'Show Borders screens must match baseline screen names'
-expected = {f'{style}/{screen}.{ext}' for style in ('light', 'dark') for screen in screens for ext in ('png', 'txt')}
-expected.update(f'{style}/{screen}.{ext}' for style in ('borders-light', 'borders-dark') for screen in borders_screens for ext in ('png', 'txt'))
-expected.update({'menus.txt', 'light/timings.txt', 'dark/timings.txt'})
-written = set()
-for attachments in (out / 'attachments', out / 'borders-attachments'):
-    manifest = attachments / 'manifest.json'
-    if not manifest.exists():
-        continue
-    for test in json.loads(manifest.read_text()):
-        for item in test['attachments']:
-            name = item['suggestedHumanReadableName']
-            match = re.search(r'((?:borders-)?(?:light|dark))--([0-9]{2}a?-[a-z0-9-]+?|timings)(?:_[0-9]+_[0-9A-F-]+)?\.(png|txt)$', name)
-            destination = f'{match[1]}/{match[2]}.{match[3]}' if match else 'menus.txt' if name.startswith('menus') else None
-            if destination not in expected:
-                continue
-            if destination in written:
-                raise SystemExit(f'Duplicate tour attachment: {destination}')
-            exported = attachments / item['exportedFileName']
-            if exported.parent.resolve() != attachments.resolve():
-                raise SystemExit('Unexpected exported attachment path')
-            target = out / destination
-            target.parent.mkdir(parents=True, exist_ok=True)
-            shutil.copyfile(exported, target)
-            written.add(destination)
-missing = sorted(expected - written)
-complete = not missing and sys.argv[3:] == ['0', '0']
-readme = '# PodList Mac XCUITest tour\n\n'
-readme += f'Status: {"complete" if complete else "incomplete"}. {len(written)}/{len(expected)} required attachments exported.\n\n'
-readme += 'Window screenshots include attached sheets. Text trees use public XCUI snapshots; role is XCUIElementType, and AX subrole and keyboard shortcuts are unavailable. Inspect NSMenuItem.keyEquivalent/keyEquivalentModifierMask in Xcode/LLDB for shortcuts. Apple and Services are excluded.\n\n'
-readme += 'Each appearance starts with its own seeded demo server, disposable identity, data directory and defaults. An Episode remains paused throughout. The test app quits at teardown and its files are removed. No owner Library is used.\n\n'
-readme += 'The focused APPEAR-03 pass runs with macOS Show Borders on. Test results: Tour.xcresult and ShowBorders.xcresult. Logs: build.log, demo.log, xcodebuild.log. Raw exports: attachments/ and borders-attachments/. UI execution is confined to the throwaway VM desktop.\n\n'
-readme += 'Screens 37–39 use Window → Move & Resize → Left to tile the Library to half the display. Screen 39 keeps scoped Playlist Search in the toolbar.\n\n'
-readme += 'Screens 40–42 show a sidebar with 30 Views and 30 Playlists, using a separate demo Library: top, bottom, and Playlists folded.\n\n'
-readme += 'Screen 11a shows deleted Playlist Settings with Restore Playlist and Close. A click, Return, and Escape preserve the draft through Trash Restore. Screen 32 shows the Getting Started window. Screen 34a shows the selected Timeline row with Rewind. Screen 43 shows the Inspector explicitly opened at minimum width. Screen 44 shows a delayed Entry Undo after completion, with the typed Search, retained selection, and Show Restored Entries action, also available in Edit.\n\n'
-readme += 'Response timings are in light/timings.txt and dark/timings.txt. The app measures them in the VM, from the input event to the first display frame that can show the result. RESP-01 sets a 200 ms limit at the 75th percentile. The tour records timings without enforcing the limit. The tour does not measure RESP-02 keystroke and drag frame timing.\n\n'
-readme += '| Screen | Light / Dark files | Show Borders Light / Dark files |\n|---|---|---|\n'
-for screen in screens:
-    borders = f'borders-light/{screen}.png + .txt; borders-dark/{screen}.png + .txt' if screen in borders_screens else ''
-    readme += f'| {screen} | light/{screen}.png + .txt; dark/{screen}.png + .txt | {borders} |\n'
-if missing:
-    readme += '\nMissing attachments:\n\n' + '\n'.join(f'- {name}' for name in missing) + '\n'
-(out / 'README.md').write_text(readme)
-if not complete:
-    raise SystemExit('UI tour incomplete; see README.md and xcodebuild.log')
-PY
+python3 "$apple/scripts/ui-tour-attachments.py" "$out" "$apple/UITour/PodListUITour.swift" "$status" "$export_status"
 if [ "$status" -ne 0 ]; then exit "$status"; fi
 if [ "$export_status" -ne 0 ]; then exit "$export_status"; fi
 printf 'Tour exported to %s\n' "$out"

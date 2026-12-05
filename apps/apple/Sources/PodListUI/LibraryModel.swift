@@ -59,7 +59,7 @@ public struct EpisodeRow: Identifiable, Sendable {
     public var publishedDate: Date { Date(timeIntervalSince1970: Double(published) / 1000) }
 }
 
-struct ChapterRow: Identifiable, Sendable {
+struct ChapterRow: Equatable, Identifiable, Sendable {
     struct ID: Hashable, Sendable {
         let start: Double
         let occurrence: Int
@@ -68,13 +68,15 @@ struct ChapterRow: Identifiable, Sendable {
     let id: ID
     let index: Int
     let chapter: Chapter
+    let title: String
 
     static func rows(_ chapters: [Chapter]) -> [Self] {
         var occurrences: [Double: Int] = [:]
         return chapters.enumerated().map { index, chapter in
             let occurrence = occurrences[chapter.start, default: 0]
             occurrences[chapter.start] = occurrence + 1
-            return Self(id: ID(start: chapter.start, occurrence: occurrence), index: index, chapter: chapter)
+            return Self(id: ID(start: chapter.start, occurrence: occurrence), index: index, chapter: chapter,
+                        title: chapter.title.isEmpty ? "Chapter \(index + 1)" : chapter.title)
         }
     }
 }
@@ -254,7 +256,7 @@ public enum Presentation {
         return input.trimmingCharacters(in: .whitespacesAndNewlines)
     }
 
-    static func stripShowNotesMarkup(_ input: String) -> String {
+    static func stripShowNotesMarkup(_ input: String, trimming: Bool = true) -> String {
         let stripped = input
             .replacingOccurrences(of: "(?is)<(script|style)[^>]*>.*?</\\1\\s*>", with: "", options: .regularExpression)
             .replacingOccurrences(of: "(?i)<(?:br\\s*/?|/p|/div|/h[1-6]|/li)\\s*>", with: "\n", options: .regularExpression)
@@ -272,7 +274,7 @@ public enum Presentation {
             }
             result.append(stripped[index]); index = stripped.index(after: index)
         }
-        return result.trimmingCharacters(in: .whitespacesAndNewlines)
+        return trimming ? result.trimmingCharacters(in: .whitespacesAndNewlines) : result
     }
 }
 
@@ -927,6 +929,10 @@ public final class LibraryModel: Sendable {
 
 @MainActor @Observable
 public final class WindowModel {
+    #if os(macOS)
+    let nowPlaying = NowPlayingPresentation()
+    #endif
+
     enum ListID: Hashable {
         case destination(Destination?)
         case playlist(String, PlaylistTab)
