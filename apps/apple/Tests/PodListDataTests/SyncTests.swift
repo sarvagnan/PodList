@@ -53,18 +53,19 @@ private func episode() -> Episode {
             duration: 60, audioUrl: "https://test/audio", artwork: nil, chapters: [], audioUpdatedAt: nil)
 }
 
-@Test func syncRequestsSmallerAtomicPagesAfterAPlaybackReport() async throws {
+@Test func syncKeepsDefaultAtomicPagesDuringPlaybackWithoutContention() async throws {
     let db = try LocalDatabase(path: ":memory:")
     try await db.ensureState()
     let transport = try ScriptedTransport([
-        Step("/api/devices", .echo), Step("/api/sync/pull?since=0", pull(0)),
-        Step("/api/library/changes?since=0", library(1, subscriptions: [subscription()], episodes: [episode()], more: true), before: {
+        Step("/api/devices", .echo),
+        Step("/api/sync/pull?since=0", pull(0), before: {
             try await db.record(.addEntry(playlistId: defaultPlaylistId, episodeId: "e", placement: .last), at: 1)
             try await db.recordPlaybackReport([
                 .reportPosition(playlistId: defaultPlaylistId, episodeId: "e", position: 7, listenedAt: 1)
             ], at: 1, isPlaying: true)
         }),
-        Step("/api/library/changes?since=1&limit=250", library(2), before: {
+        Step("/api/library/changes?since=0", library(1, subscriptions: [subscription()], episodes: [episode()], more: true)),
+        Step("/api/library/changes?since=1", library(2), before: {
             let hasEpisode = try await db.hasEpisode(id: "e")
             let progress = try await db.catalogueProgress()
             let complete = try await db.initialCatalogueComplete()
@@ -88,12 +89,18 @@ private func episode() -> Episode {
         .reportPosition(playlistId: defaultPlaylistId, episodeId: "e", position: 7, listenedAt: 1)
     ], at: 1, isPlaying: false)
     #expect(!(await db.hasRecentPlaybackReport))
+    #expect(!(await db.shouldPaceCatalogue(after: .milliseconds(101))))
     #expect(try await db.loadState().playlists.first?.entries.first?.position == 7)
 
     try await db.recordPlaybackReport([
         .recordListening(amounts: [.init(day: "2026-12-05", subscriptionId: "s", seconds: 15)])
     ], at: 2, isPlaying: true)
     #expect(await db.hasRecentPlaybackReport)
+    #expect(!(await db.shouldPaceCatalogue(after: .zero)))
+    #expect(!(await db.shouldPaceCatalogue(after: .milliseconds(99))))
+    #expect(!(await db.shouldPaceCatalogue(after: .milliseconds(100))))
+    #expect(await db.shouldPaceCatalogue(after: .milliseconds(101)))
+    #expect(!(await db.shouldPaceCatalogue(after: .milliseconds(100))))
 }
 
 @Test func purgeRequiresAnExplicitServerCapabilityBeforeItCanEnterTheOutbox() async throws {

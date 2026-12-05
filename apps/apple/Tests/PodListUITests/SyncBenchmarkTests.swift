@@ -81,12 +81,15 @@ private struct SyncReport: Encodable {
         let cursor: Int64
         let episodesReceived: Int
         let episodesUpserted: Int
+        let paced: Bool
+        let writerHoldSeconds: Double
         let seconds: PhaseSeconds
     }
 
     let version: Int
     let mode: String
     let pages: Int
+    let pacedPages: Int
     let episodes: Int64
     let wallSeconds: Double
     let registrationSeconds: Double
@@ -336,18 +339,20 @@ private func runBenchmark(_ mode: BenchmarkMode, transport: any SyncTransport, s
         case let .page(page):
             let timing = PhaseSeconds(request: seconds(page.request), decode: seconds(page.decode),
                 filter: seconds(page.filter), upsert: seconds(page.upsert), callback: seconds(page.callback),
-                actorHandoff: seconds(page.upsert - (page.writerPhases["writer"] ?? .zero)),
+                actorHandoff: seconds(page.upsert - page.writerHold),
                 checkpointWait: seconds(page.checkpointWait),
                 writer: page.writerPhases.mapValues(seconds))
             catalogueSeconds.add(timing)
             pages.append(.init(since: page.since, cursor: page.cursor, episodesReceived: page.episodesReceived,
-                episodesUpserted: page.episodesUpserted, seconds: timing))
+                episodesUpserted: page.episodesUpserted, paced: page.paced,
+                writerHoldSeconds: seconds(page.writerHold), seconds: timing))
         }
     }
     let measured = catalogueSeconds
     let pageWall = measured.request + measured.decode + measured.filter + measured.upsert + measured.callback +
         measured.checkpointWait + measured.plannerMaintenance
-    return await SyncReport(version: 6, mode: mode.rawValue, pages: pages.count, episodes: episodes,
+    return await SyncReport(version: 7, mode: mode.rawValue, pages: pages.count,
+        pacedPages: pages.count(where: \.paced), episodes: episodes,
         wallSeconds: wallSeconds, registrationSeconds: registrationSeconds, stateSeconds: stateSeconds,
         catalogueSeconds: measured, catalogueLoopOtherSeconds: max(0, catalogueWall - pageWall),
         syncOtherSeconds: max(0, wallSeconds - catalogueWall - registrationSeconds - stateSeconds),
@@ -503,7 +508,8 @@ private func syncBenchmarkReportsLegacyWaitingEpisodes(mode: BenchmarkMode, prob
     #expect(report.catalogueSeconds.writer["revision", default: 0] > 0)
     #expect(report.catalogueSeconds.writer["publish", default: 0] > 0)
     #expect(report.catalogueSeconds.actorHandoff >= 0)
-    #expect(report.version == 6)
+    #expect(report.version == 7)
+    #expect(report.pageTimings.allSatisfy { $0.writerHoldSeconds > 0 })
     #expect(report.catalogueSeconds.checkpointWait >= report.pageTimings.reduce(0) { $0 + $1.seconds.checkpointWait })
     #expect(try #require(report.store.editToVisibleSeconds) >= #require(report.store.editToOrderPublicationSeconds))
     #expect(try #require(report.store.editToVisibleSeconds) >= #require(report.store.editWriteReturnedSeconds))
@@ -512,6 +518,8 @@ private func syncBenchmarkReportsLegacyWaitingEpisodes(mode: BenchmarkMode, prob
     #expect(report.lastListRows == (mode == .appLike ? 2 : 0))
     #expect(report.playbackReads == (mode == .appLike ? 2 : 0))
     if !probePlayback {
+        #expect(report.pacedPages == 0)
+        #expect(report.catalogueSeconds.checkpointWait == 0)
         #expect(report.positionDuringSync.samples == 0)
         #expect(report.store.positionIdle.samples == 0)
         #expect(report.store.positionDuringSearch.samples == 0)

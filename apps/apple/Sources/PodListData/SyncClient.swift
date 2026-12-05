@@ -73,11 +73,13 @@ package enum SyncMeasurement: Sendable {
         package let cursor: Int64
         package let episodesReceived: Int
         package let episodesUpserted: Int
+        package let paced: Bool
         package let request: Duration
         package let decode: Duration
         package let filter: Duration
         package let checkpointWait: Duration
         package let upsert: Duration
+        package let writerHold: Duration
         package let writerPhases: [String: Duration]
         package let callback: Duration
     }
@@ -211,14 +213,17 @@ public actor SyncClient {
         // Pre-v7 servers can send Episodes before their Subscription. Keep the saved
         // cursor before any waiting Episodes so a restart fetches them again.
         var waiting: [Episode] = []
+        // Each pass starts at the default page size. Only the immediately preceding
+        // commit in this pass can signal contention for the next page.
+        var lastWriterHold: Duration = .zero
         while true {
             try Task.checkCancellation()
             let pageInterval = PerformanceSignposts.begin("CataloguePage")
             defer { PerformanceSignposts.end("CataloguePage", pageInterval) }
             let measure = measurement
-            let playbackActive = await db.hasRecentPlaybackReport
+            let paced = await db.shouldPaceCatalogue(after: lastWriterHold)
             // Each response still commits as a single page, including its cursor.
-            let limit = playbackActive ? "&limit=250" : ""
+            let limit = paced ? "&limit=250" : ""
             let started: ContinuousClock.Instant?
             let requested: ContinuousClock.Instant?
             let page: LibraryPage
@@ -262,17 +267,18 @@ public actor SyncClient {
             let filtered = measure == nil ? nil : ContinuousClock.now
             // Let an active checkpoint finish before another bulk commit.
             // Playback can still write while the catalogue is suspended.
-            if playbackActive { await db.waitForPassiveCheckpoints() }
+            if paced { await db.waitForPassiveCheckpoints() }
             let readyToWrite = measure == nil ? nil : ContinuousClock.now
-            let writerPhases: [String: Duration]
+            let commit: (writerHold: Duration, phases: [String: Duration])
             do {
                 let interval = PerformanceSignposts.begin("CatalogueUpsert")
                 defer { PerformanceSignposts.end("CatalogueUpsert", interval) }
-                writerPhases = try await db.commitCataloguePage(subscriptions: subscriptions, episodes: ready,
+                commit = try await db.commitCataloguePage(subscriptions: subscriptions, episodes: ready,
                     cursor: waiting.isEmpty ? page.cursor : nil, complete: !page.more && waiting.isEmpty,
                     reset: progress.reset, measured: measure != nil)
             }
             let upserted = measure == nil ? nil : ContinuousClock.now
+            lastWriterHold = commit.writerHold
             do {
                 let interval = PerformanceSignposts.begin("CatalogueCallback")
                 defer { PerformanceSignposts.end("CatalogueCallback", interval) }
@@ -280,21 +286,26 @@ public actor SyncClient {
             }
             if let measure, let started, let requested, let decoded, let filtered, let readyToWrite, let upserted {
                 measure(.page(.init(since: cursor, cursor: page.cursor, episodesReceived: page.episodes.count,
-                    episodesUpserted: ready.count, request: started.duration(to: requested),
+                    episodesUpserted: ready.count, paced: paced, request: started.duration(to: requested),
                     decode: requested.duration(to: decoded), filter: decoded.duration(to: filtered),
-                    checkpointWait: filtered.duration(to: readyToWrite), upsert: readyToWrite.duration(to: upserted),
-                    writerPhases: writerPhases, callback: upserted.duration(to: .now))))
+                    checkpointWait: paced ? filtered.duration(to: readyToWrite) : .zero,
+                    upsert: readyToWrite.duration(to: upserted), writerHold: lastWriterHold,
+                    writerPhases: commit.phases, callback: upserted.duration(to: .now))))
             }
             cursor = page.cursor
             if !page.more { break }
             await Task.yield()
         }
         if !waiting.isEmpty { throw SyncResponseFailure("Episodes still waiting for their Subscription") }
-        let checkpointStart = ContinuousClock.now
-        if await db.hasRecentPlaybackReport { await db.waitForPassiveCheckpoints() }
+        var checkpointWait: Duration = .zero
+        if await db.shouldPaceCatalogue(after: lastWriterHold) {
+            let checkpointStart = ContinuousClock.now
+            await db.waitForPassiveCheckpoints()
+            checkpointWait = checkpointStart.duration(to: .now)
+        }
         let statisticsStart = ContinuousClock.now
         let writer = (try? await db.refreshCatalogueStatistics(reset: progress.reset)) ?? .zero
-        measurement?(.catalogueStatistics(checkpointWait: checkpointStart.duration(to: statisticsStart),
+        measurement?(.catalogueStatistics(checkpointWait: checkpointWait,
                                            elapsed: statisticsStart.duration(to: .now), writer: writer))
     }
 }
