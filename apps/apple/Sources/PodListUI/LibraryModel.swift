@@ -410,6 +410,7 @@ public final class LibraryModel: Sendable {
     private var cache: SnapshotCache { projection.value }
     private let positions: Mutex<[String: EpisodePosition]>
     private let statsVersion = LibraryValue(0)
+    private let factCells = Mutex<[String: LibraryValue<EpisodeState?>]>([:])
 
     public init(snapshot: LibrarySnapshot, deviceID: String, now: Int64 = Int64(Date().timeIntervalSince1970 * 1000)) {
         self.deviceID = deviceID
@@ -441,6 +442,8 @@ public final class LibraryModel: Sendable {
             before.podcastLinks == snapshot.podcastLinks
             ? PositionChanges(from: before.state, to: snapshot.state) : nil
         current.withLock { $0 = snapshot }
+        let observedFacts = factCells.withLock { $0 }
+        for (id, cell) in observedFacts { cell.set(snapshot.state.episodeStates[id]) }
         if let playback {
             for (episodeID, writes) in playback.positions {
                 guard let position = positions.withLock({ $0[episodeID] }) else { continue }
@@ -463,6 +466,88 @@ public final class LibraryModel: Sendable {
         }
         projection.set(SnapshotCache(snapshot, deviceID: deviceID, now: now))
         return true
+    }
+
+    struct PlaylistChange: Sendable {
+        let index: Int
+        let playlist: Playlist
+        let positions: [String: Double?]
+        let affectsStructure: Bool
+    }
+
+    @concurrent func preparePlaylistChanges(_ playlists: [Playlist]) async -> [PlaylistChange] {
+        guard !playlists.isEmpty else { return [] }
+        let old = current.withLock { $0.state.playlists }
+        return playlists.compactMap { next in
+            guard let index = old.firstIndex(where: { $0.id == next.id }), old[index] != next else { return nil }
+            let previous = old[index]
+            var comparison = next
+            comparison.entries = previous.entries
+            comparison.timeline = previous.timeline
+            let orderChanged = !previous.entries.elementsEqual(next.entries) { $0.episodeId == $1.episodeId }
+
+            var positions: [String: Double?] = [:]
+            if orderChanged {
+                let incoming = Dictionary(next.entries.map { ($0.episodeId, $0.position) }, uniquingKeysWith: { first, _ in first })
+                let outgoing = Dictionary(previous.entries.map { ($0.episodeId, $0.position) }, uniquingKeysWith: { first, _ in first })
+                for id in outgoing.keys where incoming[id] == nil { positions[id] = .some(nil) }
+                for (id, position) in incoming where outgoing[id] != position { positions[id] = position }
+            } else {
+                for (before, after) in zip(previous.entries, next.entries) where before.position != after.position {
+                    positions[after.episodeId] = after.position
+                }
+            }
+            return PlaylistChange(index: index, playlist: next, positions: positions,
+                                  affectsStructure: orderChanged || previous != comparison)
+        }
+    }
+
+    @MainActor
+    func applyLocalChanges(_ patch: LibraryStatePatch, playlists: [PlaylistChange]) -> Bool {
+        let structure = current.withLock { snapshot in
+            for id in patch.episodes { snapshot.state.episodeStates[id] = patch.state.episodeStates[id] }
+            for change in playlists { snapshot.state.playlists[change.index] = change.playlist }
+            if patch.settings.contains("listeningLog") { snapshot.state.listeningLog = patch.state.listeningLog }
+            if patch.settings.contains("activePlaylistId") { snapshot.state.activePlaylistId = patch.state.activePlaylistId }
+            if patch.settings.contains("trash") { snapshot.state.trash = patch.state.trash }
+            return playlists.contains(where: \.affectsStructure) ||
+                !patch.settings.isDisjoint(with: ["activePlaylistId", "trash"])
+        }
+        for change in playlists {
+            for (id, seconds) in change.positions {
+                let position = positions.withLock { cells in
+                    if let cell = cells[id] { return cell }
+                    let cell = EpisodePosition([:])
+                    cells[id] = cell
+                    return cell
+                }
+                var memberships = position.memberships.unobserved
+                memberships[change.playlist.id] = seconds
+                position.set(memberships)
+                if memberships.isEmpty { positions.withLock { _ = $0.removeValue(forKey: id) } }
+            }
+        }
+        for id in patch.episodes {
+            factCells.withLock { $0[id] }?.set(patch.state.episodeStates[id])
+        }
+        if patch.settings.contains("listeningLog") || !patch.episodes.isEmpty {
+            statsVersion.set(statsVersion.unobserved &+ 1)
+        }
+        if structure {
+            let snapshot = current.withLock { $0 }
+            projection.set(SnapshotCache(snapshot, deviceID: deviceID, now: Int64(Date().timeIntervalSince1970 * 1000)))
+        }
+        return structure
+    }
+
+    func episodeFact(_ id: String) -> EpisodeState? {
+        let cell = factCells.withLock { cells in
+            if let existing = cells[id] { return existing }
+            let value = LibraryValue(current.withLock { $0.state.episodeStates[id] })
+            cells[id] = value
+            return value
+        }
+        return cell.value
     }
 
     private struct PositionChanges {
@@ -616,7 +701,7 @@ public final class LibraryModel: Sendable {
         episodeBadge(id, source: positions.withLock { $0[id] }, playlistID: nil, fixedProgress: false)
     }
     private func episodeBadge(_ id: String, source: EpisodePosition?, playlistID: String?, fixedProgress: Bool) -> EpisodeBadge {
-        let fact = state.episodeStates[id]
+        let fact = current.withLock { $0.state.episodeStates[id] }
         return EpisodeBadge(played: fact?.played != nil, starred: fact?.starred == true,
                             position: source, playlistID: playlistID, fixedProgress: fixedProgress)
     }

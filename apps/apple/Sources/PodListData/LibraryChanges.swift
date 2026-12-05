@@ -14,6 +14,8 @@ package struct LibraryChanges: Sendable, Equatable {
     var downloadEpisodeIDs: Set<String> = []
     var downloadSubscriptionIDs: Set<String> = []
     var downloadStateResolved = false
+    var stateMetadataKeys: StateMetadataKeys?
+    var requiresStateSnapshot = false
     var episodeListFactsChanged = false
     var countChanges = EpisodeCountChanges()
 

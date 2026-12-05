@@ -163,11 +163,11 @@ struct EpisodeInspector: SwiftUI.View {
                     Button("Add to a Playlist…", systemImage: "text.line.last.and.arrowtriangle.forward") {
                         playlistPresentation.present(.add(summary.ids, false), from: origin)
                     }
-                    let allStarred = storedSelection?.allStarred ?? summary.ids.allSatisfy { library.state.episodeStates[$0]?.starred == true }
+                    let allStarred = storedSelection?.allStarred ?? summary.ids.allSatisfy { library.episodeFact($0)?.starred == true }
                     Button(allStarred ? "Unstar" : "Star", systemImage: allStarred ? "star.fill" : "star") {
                         EditOrigin.start(origin) { await editing.setStar(summary.ids, starred: !allStarred) }
                     }
-                    let allPlayed = storedSelection?.allPlayed ?? summary.ids.allSatisfy { library.state.episodeStates[$0]?.played != nil }
+                    let allPlayed = storedSelection?.allPlayed ?? summary.ids.allSatisfy { library.episodeFact($0)?.played != nil }
                     Button(allPlayed ? "Mark Unplayed" : "Mark Played", systemImage: "checkmark.circle") {
                         EditOrigin.start(origin) { await editing.markPlayed(summary.ids, played: !allPlayed) }
                     }
@@ -386,8 +386,8 @@ struct InspectorActions: SwiftUI.View {
     let presentation: PlaylistPresentation
     let startedPlayback: () -> Void
     @Environment(\.libraryEditOrigin) private var origin
-    private var starred: Bool { library.state.episodeStates[row.id]?.starred == true }
-    private var played: Bool { library.state.episodeStates[row.id]?.played != nil }
+    private var starred: Bool { library.episodeFact(row.id)?.starred == true }
+    private var played: Bool { library.episodeFact(row.id)?.played != nil }
     private var playing: Bool { app.playback?.display?.episodeID == row.id && app.playback?.wantsPlayback == true }
     var body: some SwiftUI.View {
         GlassEffectContainer(spacing: 8) {
