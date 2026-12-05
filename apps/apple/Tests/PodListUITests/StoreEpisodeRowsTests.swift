@@ -26,6 +26,51 @@ private struct StoreFixtureRandom {
 }
 
 @MainActor
+@Test(arguments: [UInt64(7), 19, 73])
+func playlistStoreParity(seed: UInt64) async throws {
+    var random = StoreFixtureRandom(seed: seed)
+    let episodes = (0..<85).map { index in
+        episode("e-\(index)", title: ["Night", "Rain", "Ámber", "👩🏽‍💻"][random.next(4)],
+                published: Int64(random.next(10)), duration: [nil, 80, 150][random.next(3)])
+    }
+    var state = State.initial()
+    var entries = (0..<100).map { Entry(episodeId: "e-\($0)", position: Double(random.next(40)), positionAt: 0) }
+    for index in entries.indices { entries.swapAt(index, index + random.next(entries.count - index)) }
+    state.playlists[0].entries = entries
+    state.playlists[0].cursor = entries[3].episodeId
+    let db = try LocalDatabase(path: ":memory:", standalone: true)
+    try await db.saveState(state)
+    try await db.upsertLibrary(subscriptions: [subscription()], episodes: episodes)
+    let library = LibraryModel(snapshot: try await db.readLibrary(), deviceID: "test", now: 0)
+    let id = state.playlists[0].id
+    for search in ["", "rain", "pending sync", "absent", "👩", "👩🏽‍💻"] {
+        let expected = library.rows(for: .playlist(id), search: search)
+        let store = db.episodeStore
+        let query = EpisodeListQuery.playlist(id, search: search)
+        let result = try await store.rows(query, range: 0..<100, generation: 1)
+        #expect(result.value.map(\.id) == expected.map(\.id))
+        #expect(result.value.map(\.title) == expected.map(\.title))
+        #expect(result.value.map(\.entryOrdinal) == expected.map(\.ordinal))
+        #expect(result.value.map(\.entryPosition) == expected.map(\.position))
+        #expect(result.value.map(\.isCursor) == expected.map(\.isCursor))
+        #expect(result.value.map(\.isPlaceholder) == expected.map { $0.episode == nil })
+        #expect(try await store.count(query, generation: 1).value == expected.count)
+
+        let window = WindowModel()
+        window.navigate(to: .playlist(id))
+        window.search = search
+        let rows = StoreEpisodeRows()
+        let task = Task { await rows.run(query, database: db, window: window) }
+        defer { task.cancel() }
+        try await until { rows.totalCount == expected.count }
+        rows.selectAll()
+        await rows.waitForSelection()
+        #expect(rows.selection.ids == expected.map(\.id))
+        #expect(window.selection == Set(expected.map(\.id)))
+    }
+}
+
+@MainActor
 @Test(arguments: [UInt64(3), 17, 53])
 func storedEpisodeRowsMatchTheInMemoryLibraryAndViews(seed: UInt64) async throws {
     var random = StoreFixtureRandom(seed: seed)
@@ -72,9 +117,7 @@ func storedEpisodeRowsMatchTheInMemoryLibraryAndViews(seed: UInt64) async throws
             window.search = search
             window.selection = []
             let request = try #require(StoreEpisodeRequest.make(database: db, destination: destination, search: search,
-                podcastPage: false, textScale: 1, library: library))
-            #expect(StoreEpisodeRequest.make(database: db, destination: destination, search: search,
-                podcastPage: false, textScale: 1, library: library, storeViews: false) == nil)
+                podcastPage: false, library: library))
             let expected = window.episodeList(in: searchLibrary)
             if destination == .search {
                 let screen = try await db.episodeStore.firstScreen(request.query(now: library.now), size: 8, generation: 1)
@@ -248,6 +291,7 @@ func storedEpisodeRowsMatchTheInMemoryLibraryAndViews(seed: UInt64) async throws
         return table(in: controller.view)?.numberOfRows == 1
     }
     let initial = try #require(table(in: controller.view))
+    #expect(initial.accessibilityLabel() == "Episodes, resizable columns")
     try await db.upsertLibrary(subscriptions: [], episodes: [episode("b")], cursor: 1)
     await app.reloadLocal()
     #expect(app.library?.episode("b") != nil)
@@ -259,6 +303,7 @@ func storedEpisodeRowsMatchTheInMemoryLibraryAndViews(seed: UInt64) async throws
     await app.reloadLocal()
     try await until { initial.numberOfRows == 3 }
     #expect(table(in: controller.view) === initial)
+    #expect(initial.accessibilityLabel() == "Episodes, resizable columns")
     #expect(!host.isVisible)
     await app.shutdownPlayback()
 }
@@ -461,7 +506,7 @@ private func reviewEpisodes() -> [Episode] {
     defer { narrowed.cancel() }
     try await until { rows.totalCount == episodes.filter { $0.title.contains("5") }.count }
     commands.release()
-    try await until({ copied != nil }, timeout: .seconds(1))
+    try await until { copied != nil }
     #expect(copied == episodes[range].map(\.id))
     #expect(activated == nil)
 }

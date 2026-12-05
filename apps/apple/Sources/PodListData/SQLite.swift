@@ -256,6 +256,13 @@ final class SQLite {
             guard let input = SQLite.textArgument(values) else { sqlite3_result_null(context); return }
             SQLite.resultText(Mentions.fold(input), context: context)
         }
+        try register("podlist_contains", arguments: 2) { context, _, values in
+            guard let haystack = SQLite.textArgument(values), let needle = SQLite.textArgument(values?.advanced(by: 1)) else {
+                sqlite3_result_int(context, 0)
+                return
+            }
+            sqlite3_result_int(context, haystack.contains(needle) ? 1 : 0)
+        }
         try register("podlist_store_folded_notes") { context, _, values in
             guard let input = SQLite.textArgument(values) else { sqlite3_result_null(context); return }
             let folded = Mentions.fold(input)
@@ -284,8 +291,8 @@ final class SQLite {
         }
     }
 
-    private func register(_ name: String, _ function: ScalarFunction) throws {
-        guard sqlite3_create_function_v2(connection, name, 1, SQLITE_UTF8 | SQLITE_DETERMINISTIC,
+    private func register(_ name: String, arguments: Int32 = 1, _ function: ScalarFunction) throws {
+        guard sqlite3_create_function_v2(connection, name, arguments, SQLITE_UTF8 | SQLITE_DETERMINISTIC,
                                          nil, function, nil, nil, nil) == SQLITE_OK else { throw failure() }
     }
 

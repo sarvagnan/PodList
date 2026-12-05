@@ -64,19 +64,17 @@ public final class LibraryEditingModel {
     var groupsDroppedImport = false
     #if os(macOS)
     var pendingEpisodeDrops: [PendingEpisodeDrop] = [] {
-        didSet { displayedDropRows = nil }
-    }
-    @ObservationIgnored private var displayedDropRows: (list: EpisodeListProjection, playlistID: String, projection: PlaylistDropRows)?
-    func playlistDropRows(_ list: EpisodeListProjection, playlistID: String) -> PlaylistDropRows {
-        // Keep the view's dependency on the source array even when the projection is already cached.
-        let batches = pendingEpisodeDrops
-        if let cached = displayedDropRows, cached.list === list, cached.playlistID == playlistID {
-            return cached.projection
+        didSet {
+            var groups: [String: [PlaylistDropBatch]] = [:]
+            for drop in pendingEpisodeDrops {
+                groups[drop.playlistID, default: []].append(.init(beforeID: drop.beforeID, slots: drop.slots))
+            }
+            dropBatches = groups
         }
-        let projection = PlaylistDropRows(list.rows, batches: batches, playlistID: playlistID)
-        displayedDropRows = (list, playlistID, projection)
-        return projection
     }
+    private var dropBatches: [String: [PlaylistDropBatch]] = [:]
+    func playlistDropBatches(_ id: String) -> [PlaylistDropBatch] { dropBatches[id] ?? [] }
+
     var episodeDrop: EpisodeDropProgress?
     var failedEpisodeDrop: FailedEpisodeDrop?
     let podcastDiscovery = PodcastDiscoveryModel()

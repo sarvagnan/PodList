@@ -10,14 +10,37 @@ struct StoreEpisodeRequest: Equatable {
     let database: LocalDatabase
     let view: PodListDomain.View?
     let search: String
+    var playlistID: String? = nil
+    var historyID: String? = nil
+    var subscriptionID: String? = nil
+    var isTrashed = false
+    var listID: WindowModel.ListID? = nil
 
     static func == (lhs: Self, rhs: Self) -> Bool {
-        lhs.database === rhs.database && lhs.view == rhs.view && lhs.search == rhs.search
+        lhs.database === rhs.database && lhs.listID == rhs.listID && lhs.view == rhs.view && lhs.search == rhs.search && lhs.playlistID == rhs.playlistID &&
+            lhs.historyID == rhs.historyID && lhs.isTrashed == rhs.isTrashed && lhs.subscriptionID == rhs.subscriptionID
     }
 
     static func make(database: LocalDatabase, destination: Destination?, search: String, podcastPage: Bool,
-                     textScale: Double, library: LibraryModel, storeViews: Bool = true) -> Self? {
-        guard storeViews, !podcastPage, textScale <= 1 else { return nil }
+                     library: LibraryModel, playlistTab: PlaylistTab = .entries,
+                     isTrashed: Bool = false, podcastFeed: String? = nil) -> Self? {
+        if podcastPage || Self.isSubscription(destination) {
+            let subscription: Subscription?
+            if let podcastFeed { subscription = library.subscriptionForFeed(podcastFeed) }
+            else if case let .subscription(id) = destination { subscription = library.subscription(id) }
+            else { subscription = nil }
+            if let subscription, subscription.unsubscribedAt == nil {
+                return .init(database: database, view: nil, search: search, subscriptionID: subscription.id,
+                             listID: podcastFeed.map(WindowModel.ListID.podcast) ?? .destination(destination))
+            }
+            return nil
+        }
+        if case let .playlist(id) = destination, playlistTab == .history {
+            return .init(database: database, view: nil, search: "", historyID: id, isTrashed: isTrashed)
+        }
+        if case let .playlist(id) = destination, playlistTab == .entries {
+            return .init(database: database, view: nil, search: search, playlistID: id, isTrashed: isTrashed)
+        }
         switch destination {
         case let .view(id):
             return library.savedView(id).map { .init(database: database, view: $0, search: search) }
@@ -28,7 +51,17 @@ struct StoreEpisodeRequest: Equatable {
         }
     }
 
+    private static func isSubscription(_ destination: Destination?) -> Bool {
+        if case .subscription = destination { return true }
+        return false
+    }
+
     func query(now: Int64) -> EpisodeListQuery {
+        if let subscriptionID { return .podcast(subscriptionID, search: search) }
+        if let historyID { return .history(historyID, trashed: isTrashed) }
+        if let playlistID {
+            return isTrashed ? .archivedPlaylist(playlistID, search: search) : .playlist(playlistID, search: search)
+        }
         if let view { return .view(view, now: now, search: search) }
         return .search(search)
     }
@@ -44,6 +77,7 @@ struct StoredEpisodeList: SwiftUI.View {
     let editView: () -> Void
     let addPodcasts: () -> Void
 
+    @Environment(\.macTextScale) private var textScale
     @State private var viewDescription: (input: ViewDescription.Input, text: String)?
     private var descriptionInput: ViewDescription.Input? {
         guard case let .view(id) = window.destination else { return nil }
@@ -74,8 +108,14 @@ struct StoredEpisodeList: SwiftUI.View {
                     }
                 }
             } else {
-                EpisodeTableViewport { layout in
-                    NativeEpisodeTable(rows: rows, layout: layout, selection: window.listBinding(\.selection),
+                Group {
+                    if textScale > 1 {
+                        StoredReadingList(rows: rows, window: window, activate: activate, menu: menu, rowAction: perform(id:action:),
+                                          showsRowActions: app.editing != nil,
+                                          isDownloaded: { app.downloadStatuses[$0]?.phase == .stored })
+                    } else {
+                        EpisodeTableViewport { layout in
+                            NativeEpisodeTable(rows: rows, layout: layout, selection: window.listBinding(\.selection),
                         anchor: window.listBinding(\.scrollAnchor), activate: { activate(rows.menuSelection($0).ids) }, contextMenu: menu,
                         rowAction: perform, showsRowActions: app.editing != nil,
                         isDownloaded: { [app] in app.downloadStatuses[$0]?.phase == .stored },
@@ -84,7 +124,9 @@ struct StoredEpisodeList: SwiftUI.View {
                         },
                         dragStoredRow: { [library] source in EpisodePasteboardProvider.drag(source, library: library) },
                         activateStoredRows: activate)
-                        .scrollEdgeEffectHidden(for: .top)
+                                .scrollEdgeEffectHidden(for: .top)
+                        }
+                    }
                 }
                 #if DEBUG || PODLIST_UI_TOUR
                 .tourResponse(tourStep(view))

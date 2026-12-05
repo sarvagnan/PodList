@@ -188,7 +188,8 @@ public final class PlaylistEditingModel {
     private struct StalePlaylistEntry: Error {}
 
     private func performEdit(name: String, message: String?, reload: Bool, start: Bool, undoManager: UndoManager?,
-                             factChanges: [Change] = [], build: @escaping @Sendable (State) throws -> [Change]) async -> Bool {
+                             factChanges: [Change] = [], rewindChanged: ((RewindPreview?) -> Void)? = nil,
+                             build: @escaping @Sendable (State) throws -> [Change]) async -> Bool {
         guard !busy, !ended else { return false }
         let origin = EditOrigin.current
         busy = true; error = nil; retryAction = nil; retryKind = nil
@@ -212,6 +213,9 @@ public final class PlaylistEditingModel {
             await changed()
             return true
         } catch is StalePlaylistEntry {
+            return false
+        } catch let mismatch as RewindPreviewChanged {
+            rewindChanged?(mismatch.preview)
             return false
         } catch {
             if !facts.isEmpty { for observer in episodeFactObservers.values { observer(intent, [:], nil) } }
@@ -502,6 +506,19 @@ public final class PlaylistEditingModel {
             return EpisodeActions.move(ids, in: playlist, to: boundary)
         }
     }
+    func move(_ ids: Set<String>, playlistID: String, before beforeID: String?) async {
+        _ = await edit(name: "Move Entries") { state in
+            guard let playlist = state.playlists.first(where: { $0.id == playlistID }) else { return [] }
+            let boundary: Int
+            if let beforeID {
+                guard let index = playlist.entries.firstIndex(where: { $0.episodeId == beforeID }) else { return [] }
+                boundary = index
+            } else {
+                boundary = playlist.entries.count
+            }
+            return EpisodeActions.move(ids, in: playlist, to: boundary)
+        }
+    }
     public func move(_ ids: Set<String>, playlistID: String, down: Bool) async {
         _ = await edit(name: down ? "Move Down" : "Move Up") { state in
             guard let playlist = state.playlists.first(where: { $0.id == playlistID }),
@@ -564,6 +581,29 @@ public final class PlaylistEditingModel {
     public func rewind(_ id: String, to: Int64) async -> Bool {
         await edit([.rewind(playlistId: id, to: to)], name: "Rewind", reload: true)
     }
+
+    enum RewindResult: Equatable {
+        case committed
+        case changed(RewindPreview?)
+        case failed
+    }
+
+    private struct RewindPreviewChanged: Error {
+        let preview: RewindPreview?
+    }
+
+    func rewind(_ id: String, to: Int64, confirming preview: RewindPreview) async -> RewindResult {
+        var result = RewindResult.failed
+        let now = Self.now
+        let succeeded = await performEdit(name: "Rewind", message: nil, reload: true, start: false,
+                                          undoManager: nil, rewindChanged: { result = .changed($0) }) { state in
+            let current = TimelinePresentation.preview(state, playlistID: id, to: to, at: now)
+            guard current == preview else { throw RewindPreviewChanged(preview: current) }
+            return [.rewind(playlistId: id, to: to)]
+        }
+        return succeeded ? .committed : result
+    }
+
     private static var now: Int64 { Int64(Date().timeIntervalSince1970 * 1000) }
 }
 

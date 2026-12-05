@@ -1,6 +1,7 @@
 #if os(macOS)
 import AppKit
 import SwiftUI
+import PodListData
 import Testing
 @testable import PodListUI
 
@@ -52,14 +53,15 @@ import Testing
         let app: ApplicationModel
         let window: WindowModel
         let playlistID: String
+        @State private var rows = StoreEpisodeRows()
 
         var body: some SwiftUI.View {
-            if let library = app.library, let editing = app.editing,
+            if let library = app.library, let editing = app.editing, let database = app.database,
                let playlist = library.state.playlists.first(where: { $0.id == playlistID }) {
-                let rows = window.rows(in: library)
-                PlaylistContentView(playlist: playlist, library: library, list: EpisodeListProjection(rows), isTrashed: false,
+                PlaylistContentView(playlist: playlist, library: library, stored: rows, isTrashed: false,
                                     window: window, app: app, editing: editing, presentation: PlaylistPresentation())
-                    .environment(\.libraryPlaybackBarInset, rows.isEmpty ? 0 : 108)
+                    .environment(\.libraryPlaybackBarInset, rows.displayedCount == 0 ? 0 : 108)
+                    .task { await rows.run(.playlist(playlistID), database: database, window: window) }
             }
         }
     }
@@ -81,7 +83,7 @@ import Testing
         (view as? NSTableView) ?? view.subviews.lazy.compactMap { nativeTable(in: $0) }.first
     }
     func settle() async {
-        for _ in 0..<5 { host.layoutSubtreeIfNeeded(); await Task.yield() }
+        for _ in 0..<12 { host.layoutSubtreeIfNeeded(); try? await Task.sleep(for: .milliseconds(12)) }
     }
 
     await settle()

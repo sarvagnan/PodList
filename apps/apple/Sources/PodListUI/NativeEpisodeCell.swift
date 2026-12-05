@@ -202,7 +202,7 @@ final class NativeEpisodeTitleCell: NativeEpisodeCell {
         button.heightAnchor.constraint(equalToConstant: 28).isActive = true
     }
 
-    func present(_ row: any NativeEpisodeRow, podcast name: String, podcastPage: Bool,
+    func present(_ row: any NativeEpisodeRow, podcast name: String, podcastPage: Bool, inPlaylist: Bool,
                  showsPlaybackMark: Bool, isDownloaded: ((String) -> Bool)?) {
         present(row.title)
         label.toolTip = row.title
@@ -213,7 +213,12 @@ final class NativeEpisodeTitleCell: NativeEpisodeCell {
         // Hide the arranged stack as a unit, so it takes no space in other rows.
         currentEntryGroup.isHidden = !row.isCursor
         add.setAccessibilityLabel("Add \(row.title) to a Playlist")
-        play.setAccessibilityLabel(podcastPage ? "Play \(row.title) now" : "Play Now: \(row.title)")
+        let playLabel = inPlaylist ? "Play from Here: \(row.title)"
+            : podcastPage ? "Play \(row.title) now" : "Play Now: \(row.title)"
+        play.image = NSImage(systemSymbolName: "play.fill", accessibilityDescription: nil)
+        play.setAccessibilityIdentifier(nil)
+        play.setAccessibilityLabel(playLabel)
+        play.toolTip = inPlaylist ? "Play from here" : "Play now"
         self.showsPlaybackMark = showsPlaybackMark
 
         let id = row.id
@@ -226,8 +231,15 @@ final class NativeEpisodeTitleCell: NativeEpisodeCell {
         updateInk()
     }
 
-    func setActions(visible: Bool, enabled: Bool, showBorders: Bool) {
-        add.isHidden = !visible
+    func presentRewind(_ title: String) {
+        play.image = NSImage(systemSymbolName: "clock.arrow.circlepath", accessibilityDescription: nil)
+        play.setAccessibilityIdentifier("timeline.rewind")
+        play.setAccessibilityLabel(title)
+        play.toolTip = "Preview rewinding this playlist to this moment"
+    }
+
+    func setActions(visible: Bool, enabled: Bool, showBorders: Bool, inPlaylist: Bool) {
+        add.isHidden = !visible || inPlaylist
         play.isHidden = !visible
         add.isEnabled = enabled
         play.isEnabled = enabled

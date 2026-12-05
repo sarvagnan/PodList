@@ -19,8 +19,9 @@ private final class FakePlayerClock: Sendable {
     }
 }
 #if os(macOS) && DEBUG
-@MainActor @Test(arguments: [false, true], [nil, .chapters, .details] as [NowPlayingPresentation.Tab?])
-func offscreenPositionReportKeepsLibraryWindowAndCaches(savedView: Bool, tab: NowPlayingPresentation.Tab?) async throws {
+@MainActor @Test(arguments: [Destination.playlist(defaultPlaylistId), .view("week"), .subscription("field")],
+                 [nil, .chapters, .details] as [NowPlayingPresentation.Tab?])
+func offscreenPositionReportKeepsLibraryWindowAndCaches(destination: Destination, tab: NowPlayingPresentation.Tab?) async throws {
     struct Counts: Equatable {
         let models: Int
         let caches: Int
@@ -96,7 +97,6 @@ func offscreenPositionReportKeepsLibraryWindowAndCaches(savedView: Bool, tab: No
             app.libraryWindowBodyEvaluated = nil
             app.nowPlayingListBodyEvaluated = nil
         }
-        let destination: Destination = savedView ? .view("week") : .playlist(defaultPlaylistId)
         let model = WindowModel()
         if let tab { model.nowPlaying.open(tab) }
         let host = NSHostingController(rootView: PodListWindow(app: app, initialDestination: destination, window: model)
@@ -123,9 +123,7 @@ func offscreenPositionReportKeepsLibraryWindowAndCaches(savedView: Bool, tab: No
         browse.navigate(to: .playlist(defaultPlaylistId))
         let list = browse.episodeList(in: before)
         let entries = before.playlistEntries(defaultPlaylistId)
-        let history = before.playlistHistory(defaultPlaylistId, isTrashed: false)
         let groupsCache = before.subscriptionList(search: "")
-        let otherTimeline = before.playlistTimeline("commute", isTrashed: false, at: at)
         bodies = 0
         listBodies.removeAll()
 
@@ -140,9 +138,7 @@ func offscreenPositionReportKeepsLibraryWindowAndCaches(savedView: Bool, tab: No
             snapshotCache != after.snapshotIdentity,
             list !== browse.episodeList(in: after),
             entries !== after.playlistEntries(defaultPlaylistId),
-            history !== after.playlistHistory(defaultPlaylistId, isTrashed: false),
             groupsCache !== after.subscriptionList(search: ""),
-            otherTimeline !== after.playlistTimeline("commute", isTrashed: false, at: at),
         ].filter { $0 }.count
         let counts = Counts(models: before === after ? 0 : 1, caches: rebuilt, windowBodies: bodies,
                             nowPlayingListBodies: listBodies.values.reduce(0, +))
