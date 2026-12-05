@@ -58,6 +58,10 @@ Set `PODLIST_SYNC_BENCH_SYNTHETIC_COUNT` with the headless test to try other siz
 
 The JSON reports first-sync wall time and per-page request, decode, filter, upsert and callback times. The `store` section reports first View and Search screenfuls (40 rows), full View and Search order arrival, counts, edit-to-visible, and position commit statistics at idle and during Search. Both modes sample position commits during catalogue sync and report the longest main-actor heartbeat delay and peak test-process RSS. The full Search measures the freshly synced database with its pending notes index, before background indexing.
 
+In both modes, `memory` samples test-runner startup, pre-sync, post-sync, first screens, full View order, full Search order, counts, and the end of the store probes. Read `process.rssBytes` and `process.physFootprintBytes` for current resident and charged memory, and `process.peakRSSBytes` for the cumulative process high-water mark. `process.mallocInUseBytes` measures live bytes in the malloc zones, and `process.mallocAllocatedBytes` includes their spare capacity. SQLite also has its own page-cache accounting.
+
+`sqliteBytes` and `sqlitePeakBytes` report current and interval-peak SQLite allocations across the process. The benchmark enables these counters before opening SQLite. `connections` reports pager, schema and statement memory, cache and mmap settings, and supported temporary-file spill counters for each long-lived connection. `walBytes` is the WAL file size on disk. `orderBytes` and `orderCapacityBytes` give the payload and reserved capacity of the Int64 orders, which the benchmark holds together through the counts sample. Run the same benchmark mode and phase sequence when comparing revisions.
+
 ### In-process SQLite upsert benchmark
 
 The synthetic Release benchmark runs without an HTTP server.

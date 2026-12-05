@@ -157,11 +157,12 @@ public enum ViewQuery {
             let trigrams = searchTrigrams(words)
             let indexed = trigrams.map { _ in
                 """
-                SELECT episode_id FROM (
-                    SELECT n.episode_id FROM episode_search
-                    CROSS JOIN episode_notes n ON n.search_id = episode_search.rowid WHERE episode_search MATCH ?
+                SELECT row_id FROM (
+                    SELECT ep.rowid AS row_id FROM episode_search
+                    CROSS JOIN episode_notes n ON n.search_id = episode_search.rowid
+                    CROSS JOIN episode ep ON ep.id = n.episode_id WHERE episode_search MATCH ?
                     UNION ALL
-                    SELECT ep.id FROM subscription_search
+                    SELECT ep.rowid FROM subscription_search
                     CROSS JOIN subscription sp ON sp.rowid = subscription_search.rowid
                     CROSS JOIN episode ep ON ep.subscription_id = sp.id WHERE subscription_search MATCH ?
                 )
@@ -171,11 +172,13 @@ public enum ViewQuery {
             if !indexed.isEmpty {
                 // Pending rows may have missing or stale tokens. The exact
                 // predicate below checks them using the current folded text.
+                // Keep the intermediate candidate B-trees on integer rowids.
                 conditions.append("""
-                (\(placeholders ? "e.id IS NULL OR " : "")e.id IN (
-                    SELECT episode_id FROM episode_notes WHERE search_pending = 1
+                (\(placeholders ? "e.rowid IS NULL OR " : "")e.rowid IN (
+                    SELECT ep.rowid FROM episode_notes n
+                    CROSS JOIN episode ep ON ep.id = n.episode_id WHERE n.search_pending = 1
                     UNION ALL
-                    SELECT episode_id FROM (\(indexed.joined(separator: "\nINTERSECT ")))
+                    SELECT row_id FROM (\(indexed.joined(separator: "\nINTERSECT ")))
                 ))
                 """)
             }
