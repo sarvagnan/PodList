@@ -722,15 +722,17 @@ func viewPublishesLocalRemovalBeforeItsOrderRead(removeAnchor: Bool) async throw
     #expect(rows.selectedIndexes == [0])
     #expect(rows.selection.ids == ["row-1"])
     #expect(window.scrollAnchor == projectedAnchor)
+    #expect(page.values[0]?.title == "Title 1")
 
     try await db.record(.markPlayed(episodeId: "row-0", source: .user), at: 1)
     let receipt = await db.libraryRevision()
-    pages.show(0, page: page, rows: rows)
+    pages.show(0, page: page, rows: rows, refresh: true)
     await page.task?.value
-    #expect(page.values.isEmpty)
     rows.finish(intent, receipt: receipt)
     try await barrier.waitForEntries()
     #expect(rows.count == 83)
+    #expect(page.values[0]?.title == "Title 1")
+    #expect(page.values[38]?.title == "Title 39")
     barrier.release()
     try await waitForStoreOrder(rows) { rows.revision >= receipt }
     await rows.waitForSelection()
@@ -739,6 +741,7 @@ func viewPublishesLocalRemovalBeforeItsOrderRead(removeAnchor: Bool) async throw
     #expect(changes.dropFirst().allSatisfy { $0 == EpisodeRowChange(removed: [], inserted: []) })
     #expect(window.scrollAnchor == projectedAnchor)
     #expect(page.values[0]?.id == "row-1")
+    #expect(page.values[39]?.title == "Title 40")
 
     try await db.record(.markUnplayed(episodeId: "row-0"), at: 2)
     try await waitForStoreOrder(rows) { rows.count == 84 }
@@ -746,6 +749,37 @@ func viewPublishesLocalRemovalBeforeItsOrderRead(removeAnchor: Bool) async throw
     #expect(rows.selectedIndexes == [1])
     #expect(window.scrollAnchor == RowAnchor(id: projectedAnchor.id, index: projectedAnchor.index + 1))
     #expect(window.selection == ["row-1"])
+}
+
+@MainActor
+@Test func limitedViewKeepsItsSlotUntilTheReplacementIsReady() async throws {
+    let db = try LocalDatabase(path: ":memory:", standalone: true)
+    try await db.ensureState()
+    try await db.upsertLibrary(subscriptions: [subscription()], episodes: reviewEpisodes())
+    let view = PodListDomain.View(id: "review", name: "Review", filter: .init(played: .unplayed), sort: .publishedDesc, limit: 1)
+    let window = WindowModel()
+    window.navigate(to: .view(view.id))
+    window.scrollAnchor = RowAnchor(id: "row-0", index: 0)
+    let rows = StoreEpisodeRows()
+    let run = Task { await rows.run(.view(view, now: 0), database: db, window: window) }
+    defer { run.cancel() }
+    try await waitForInitialStoreOrder(rows)
+    let barrier = StoreReadBarrier()
+    rows.beforeOrderRead = barrier.hold
+    defer { barrier.release() }
+
+    let edit = UUID()
+    rows.begin(edit, edits: ["row-0": .init(played: true)])
+    try await barrier.waitForEntries()
+    #expect(rows.totalCount == 1)
+    #expect(window.scrollAnchor == RowAnchor(id: "row-0", index: 0))
+    try await db.record(.markPlayed(episodeId: "row-0", source: .user), at: 1)
+    let receipt = await db.libraryRevision()
+    rows.finish(edit, receipt: receipt)
+    barrier.release()
+    try await waitForStoreOrder(rows) { rows.revision >= receipt }
+    #expect(rows.totalCount == 1)
+    #expect(window.scrollAnchor == RowAnchor(id: "row-1", index: 0))
 }
 
 @MainActor

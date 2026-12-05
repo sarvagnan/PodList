@@ -427,6 +427,7 @@ final class SQLite {
 
     func execute(_ sql: String, within milliseconds: Int) throws {
         guard let connection else { throw failure() }
+        guard milliseconds > 0 else { throw CancellationError() }
         let deadline = DispatchTime.now() + .milliseconds(milliseconds)
         let target = OSAllocatedUnfairLock<UInt?>(initialState: UInt(bitPattern: connection))
         // A single SQLite opcode can walk an entire B-tree. Interrupt from
@@ -567,14 +568,32 @@ struct SQLiteColumns {
 }
 
 actor CatalogueReader {
-    let storage: SQLite
+    private(set) var storage: SQLite
+    private let path: String
+    private let statistics: CatalogueStatisticsRevision?
+    private var statisticsRevision: Int
 
-    init(path: String) throws {
-        storage = try SQLite(path: path, readOnly: true)
-        try storage.execute("PRAGMA cache_size = -16384")
+    init(path: String, statistics: CatalogueStatisticsRevision? = nil) throws {
+        self.path = path
+        self.statistics = statistics
+        statisticsRevision = statistics?.value ?? 0
+        storage = try Self.open(path)
+    }
+
+    private static func open(_ path: String) throws -> SQLite {
+        let connection = try SQLite(path: path, readOnly: true)
+        try connection.execute("PRAGMA cache_size = -16384")
+        return connection
+    }
+
+    func refreshStatistics() throws {
+        guard let current = statistics?.value, current != statisticsRevision else { return }
+        storage = try Self.open(path)
+        statisticsRevision = current
     }
 
     func query(_ compiled: CompiledQuery) throws -> [Row] {
-        try storage.cancellable { try storage.query(compiled.sql, compiled.params) }
+        try refreshStatistics()
+        return try storage.cancellable { try storage.query(compiled.sql, compiled.params) }
     }
 }

@@ -172,6 +172,8 @@ final class StoreEpisodeRows: NativeEpisodeRows {
         case selection
     }
 
+    var hasProjectedRemoval: Bool { intent?.membership == .projectedRemoval }
+
     var count: Int { order.count }
 
     func matches(_ window: WindowModel) -> Bool { window.restorationOrigin == origin }
@@ -1094,7 +1096,7 @@ final class StoreEpisodeRows: NativeEpisodeRows {
 
     private func localViewRemovals(_ edits: [String: EpisodeListFactEdit]) -> IndexSet {
         guard completeOrder, canRemapLocalSelection, edits.count <= EpisodeRowChange.limit,
-              case let .view(view, _, _) = query else { return [] }
+              case let .view(view, _, _) = query, view.limit.map({ $0 < 0 }) ?? true else { return [] }
         let filter = view.filter
         let requiresUnplayed = filter.played == .unplayed || filter.played == .inProgress
         // Only project explicit exclusions. SQL handles insertions, limit
@@ -1141,6 +1143,11 @@ final class StoreEpisodeRows: NativeEpisodeRows {
             if updated != anchor { window.scrollAnchor = updated }
         }
         visiblePositions = visiblePositions.compactMapValues(remap)
+        for (start, positions) in readingPositions {
+            readingPositions[start] = positions.compactMapValues { position in
+                remap(position.index).map { (index: $0, rowID: position.rowID) }
+            }
+        }
         let selected = ResolvedSelection(selectedIndexes.compactMap { oldIndex in
             guard let index = remap(oldIndex), let identity = selectionByIndex[oldIndex] else { return nil }
             return (index, identity)

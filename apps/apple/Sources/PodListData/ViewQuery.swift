@@ -83,6 +83,10 @@ public enum ViewQuery {
                 CROSS JOIN episode e ON e.id = progress.episode_id JOIN subscription s ON s.id = e.subscription_id
                 LEFT JOIN episode_state st ON st.episode_id = e.id
                 """
+        } else if case .ids = mode, filter.podcasts == nil {
+            // Broad ordered lists start at the Episode or its Search candidates.
+            // A small Subscription estimate must not introduce an outer scan.
+            source = "episode e CROSS JOIN subscription s ON s.id = e.subscription_id LEFT JOIN episode_state st ON st.episode_id = e.id"
         } else {
             source = "episode e JOIN subscription s ON s.id = e.subscription_id LEFT JOIN episode_state st ON st.episode_id = e.id"
         }
@@ -155,11 +159,11 @@ public enum ViewQuery {
                 """
                 SELECT episode_id FROM (
                     SELECT n.episode_id FROM episode_search
-                    JOIN episode_notes n ON n.search_id = episode_search.rowid WHERE episode_search MATCH ?
+                    CROSS JOIN episode_notes n ON n.search_id = episode_search.rowid WHERE episode_search MATCH ?
                     UNION ALL
                     SELECT ep.id FROM subscription_search
-                    JOIN subscription sp ON sp.rowid = subscription_search.rowid
-                    JOIN episode ep ON ep.subscription_id = sp.id WHERE subscription_search MATCH ?
+                    CROSS JOIN subscription sp ON sp.rowid = subscription_search.rowid
+                    CROSS JOIN episode ep ON ep.subscription_id = sp.id WHERE subscription_search MATCH ?
                 )
                 """
             }

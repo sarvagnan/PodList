@@ -9,11 +9,14 @@ public actor LocalDatabase {
     let reader: CatalogueReader?
     let countReader: CatalogueReader?
     let metadataReader: CatalogueReader?
+    let catalogueStatistics = CatalogueStatisticsRevision()
+    var refreshingCatalogueStatistics = false
     nonisolated let publishedRevision: PublishedLibraryRevision
     #if os(macOS)
     nonisolated let pasteboardLookup: EpisodePasteboardLookup?
     #endif
     private var externalChangeObserver: Task<Void, Never>?
+    private var lastPositionReport: ContinuousClock.Instant?
 
     public init(path: String, standalone: Bool = false) throws {
         let canonical = LibraryWriter.canonicalPath(path)
@@ -42,11 +45,12 @@ public actor LocalDatabase {
             }
         }
         self.storage = storage
-        self.reader = path == ":memory:" || path.isEmpty ? nil : try CatalogueReader(path: path)
+        let catalogueStatistics = self.catalogueStatistics
+        self.reader = path == ":memory:" || path.isEmpty ? nil : try CatalogueReader(path: path, statistics: catalogueStatistics)
         // Sidebar and draft COUNTs can scan a large catalogue. Keep the
         // viewport reader available while a count is in flight.
-        self.countReader = self.reader == nil ? nil : try CatalogueReader(path: path)
-        self.metadataReader = self.reader == nil ? nil : try CatalogueReader(path: path)
+        self.countReader = self.reader == nil ? nil : try CatalogueReader(path: path, statistics: catalogueStatistics)
+        self.metadataReader = self.reader == nil ? nil : try CatalogueReader(path: path, statistics: catalogueStatistics)
         self.standalone = standalone
         let publishedRevision = PublishedLibraryRevision(try storage.libraryRevision())
         self.publishedRevision = publishedRevision
@@ -177,7 +181,8 @@ public actor LocalDatabase {
         try storage.transaction {
             try storage.execute("""
                 DELETE FROM sync_meta WHERE key IN (
-                    'catalogueCursor', 'catalogueReaderV6', 'initialCatalogueComplete', 'lastCatalogueOptimize'
+                    'catalogueCursor', 'catalogueReaderV6', 'initialCatalogueComplete', 'lastCatalogueOptimize',
+                    'lastCatalogueOptimizeAttempt', 'catalogueStatisticsPending'
                 )
                 """)
             storage.markDownloadScopeReset()
@@ -192,66 +197,27 @@ public actor LocalDatabase {
         }
     }
 
-    @discardableResult
-    func commitCataloguePage(subscriptions: [Subscription], episodes: [Episode], cursor: Int64?,
-                             complete: Bool, reset: String?, measured: Bool = false) async throws -> [String: Duration] {
-        let batchSize = 250
-        let savedCursor = try getMeta("catalogueCursor")
-        var phases: [String: Duration] = [:]
-        // Keep the server cursor on the previous complete page until every
-        // batch succeeds. A retry can safely upsert a partially saved page.
-        for start in stride(from: 0, to: max(1, episodes.count), by: batchSize) {
-            // Let pending checkpoint I/O finish before adding more bulk
-            // writes. The writer can service position reports while we wait.
-            await storage.checkpoints?.finishCurrentWork()
-            try Task.checkCancellation()
-            let end = min(start + batchSize, episodes.count)
-            let last = end == episodes.count
-            let timing = try commitCatalogueBatch(subscriptions: start == 0 ? subscriptions : [], episodes: Array(episodes[start..<end]),
-                cursor: last ? cursor : nil, complete: last && complete, reset: reset, savedCursor: savedCursor, measured: measured)
-            phases.merge(timing, uniquingKeysWith: +)
-            if let writer = timing["writer"] { phases["longestBatch"] = max(phases["longestBatch", default: .zero], writer) }
-            if !last { await Task.yield() }
-        }
-        return phases
+    var hasRecentPositionReport: Bool {
+        // ListeningSession normally reports every 15 seconds.
+        lastPositionReport.map { $0.duration(to: .now) < .seconds(30) } ?? false
     }
 
-    private func commitCatalogueBatch(subscriptions: [Subscription], episodes: [Episode], cursor: Int64?,
-                                      complete: Bool, reset: String?, savedCursor: String?, measured: Bool) throws -> [String: Duration] {
+    @discardableResult
+    func commitCataloguePage(subscriptions: [Subscription], episodes: [Episode], cursor: Int64?,
+                             complete: Bool, reset: String?, measured: Bool = false) throws -> [String: Duration] {
+        try Task.checkCancellation()
         let started: ContinuousClock.Instant? = measured ? .now : nil
         if measured { storage.catalogueTimings = [:] }
         defer { storage.catalogueTimings = nil }
         try writeLibrary(subscriptions: subscriptions, episodes: episodes, cursor: cursor, catalogueComplete: complete, fromSync: true) {
-            guard try getMeta("catalogueReset") == reset, try getMeta("catalogueCursor") == savedCursor else { throw CancellationError() }
-        }
-        if !complete, savedCursor == nil, let cursor, cursor > 0 {
-            // Seed planner statistics while the first page is still small.
-            // The full catalogue may outgrow the maintenance time budget.
-            var timing = storage.catalogueTimingStart()
-            try? sampleCatalogueStatistics(allTables: true)
-            storage.recordCatalogueTime("optimize", since: &timing)
+            guard try getMeta("catalogueReset") == reset else { throw CancellationError() }
         }
         guard let started else { return [:] }
         var timing = storage.catalogueTimings ?? [:]
+        timing["optimize"] = .zero
         timing["writer"] = started.duration(to: .now)
+        timing["longestBatch"] = timing["writer"]
         return timing
-    }
-
-    private func optimizeCatalogue() throws {
-        let now = Int64(Date().timeIntervalSince1970)
-        let previous = try getMeta("lastCatalogueOptimize").flatMap(Int64.init)
-        if let previous, now - previous < 86_400 { return }
-        try sampleCatalogueStatistics(allTables: previous == nil)
-        try setMeta("lastCatalogueOptimize", String(now))
-    }
-
-    private func sampleCatalogueStatistics(allTables: Bool) throws {
-        do {
-            try storage.execute(allTables ? "PRAGMA optimize=0x10012" : "PRAGMA optimize", within: 20)
-        } catch is CancellationError {
-            // Some SQLite builds still count whole B-trees with sampled ANALYZE.
-            // An interrupted attempt keeps the previous statistics.
-        }
     }
 
     package func seedGettingStarted(_ views: [View], at: Int64) throws -> Bool {
@@ -434,9 +400,6 @@ public actor LocalDatabase {
             }
             storage.recordCatalogueTime("cursor", since: &timing)
         }
-        var timing = storage.catalogueTimingStart()
-        if catalogueComplete { try? optimizeCatalogue() }
-        storage.recordCatalogueTime("optimize", since: &timing)
     }
 
     private struct CachedChapters {
@@ -487,13 +450,15 @@ public actor LocalDatabase {
     public func recordAll(_ changes: [Change], at: Int64, ids: [String]? = nil) throws -> [Operation] {
         let ids = ids ?? changes.map { _ in UUID().uuidString }
         guard ids.count == changes.count else { throw DatabaseFailure(description: "Operation ids must match Changes") }
-        return try storage.transaction {
+        var reportedPosition = false
+        let operations = try storage.transaction {
             let device = try installation()
             var sequence = try getMeta("sequence").flatMap(Int64.init) ?? 0
             let before = try readStateRows()
             var state = try StateIndex.rowsToState(before)
             var operations: [Operation] = []
             for (change, id) in zip(changes, ids) {
+                if case .reportPosition = change { reportedPosition = true }
                 try requireServerSupport(change)
                 let operation = Operation(id: id, deviceId: device.id, sequence: sequence, recordedAt: at, change: change)
                 try ProtocolValidation.validate(operation)
@@ -522,6 +487,8 @@ public actor LocalDatabase {
             try writeStateChanges(state, from: before)
             return operations
         }
+        if reportedPosition { lastPositionReport = .now }
+        return operations
     }
     /// The confirmation's target must still be in Trash when the operation commits.
     public func purgePlaylist(_ id: String, at: Int64) throws {

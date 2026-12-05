@@ -53,6 +53,33 @@ private func episode() -> Episode {
             duration: 60, audioUrl: "https://test/audio", artwork: nil, chapters: [], audioUpdatedAt: nil)
 }
 
+@Test func syncRequestsSmallerAtomicPagesAfterAPlaybackReport() async throws {
+    let db = try LocalDatabase(path: ":memory:")
+    try await db.ensureState()
+    let transport = try ScriptedTransport([
+        Step("/api/devices", .echo), Step("/api/sync/pull?since=0", pull(0)),
+        Step("/api/library/changes?since=0", library(1, subscriptions: [subscription()], episodes: [episode()], more: true), before: {
+            try await db.recordAll([
+                .addEntry(playlistId: defaultPlaylistId, episodeId: "e", placement: .last),
+                .reportPosition(playlistId: defaultPlaylistId, episodeId: "e", position: 7, listenedAt: 1)
+            ], at: 1)
+        }),
+        Step("/api/library/changes?since=1&limit=250", library(2), before: {
+            let hasEpisode = try await db.hasEpisode(id: "e")
+            let progress = try await db.catalogueProgress()
+            let complete = try await db.initialCatalogueComplete()
+            #expect(hasEpisode)
+            #expect(progress.cursor == 1)
+            #expect(!complete)
+        })
+    ])
+    try await SyncClient(db: db, transport: transport).sync()
+    await transport.assertFinished()
+    #expect(try await db.catalogueProgress().cursor == 2)
+    #expect(try await db.initialCatalogueComplete())
+    #expect(try await db.loadState().playlists.first?.entries.first?.position == 7)
+}
+
 @Test func purgeRequiresAnExplicitServerCapabilityBeforeItCanEnterTheOutbox() async throws {
     let db = try LocalDatabase(path: ":memory:")
     try await db.ensureState()

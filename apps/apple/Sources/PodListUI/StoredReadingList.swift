@@ -5,6 +5,7 @@ import PodListDomain
 import SwiftUI
 
 struct StoredReadingRow: Equatable, Sendable {
+    let rowID: Int64
     let id: String
     let title: String
     let podcast: String
@@ -13,6 +14,7 @@ struct StoredReadingRow: Equatable, Sendable {
     let ordinal: String?
 
     init(_ value: EpisodeSummary, edit: EpisodeListFactEdit?) {
+        rowID = value.rowID
         id = value.id
         title = value.title
         podcast = value.podcast
@@ -95,11 +97,17 @@ final class ReadingEpisodePages {
         }
         switch update {
         case .order(let changes):
+            if rows.hasProjectedRemoval, let first = changes?.removed.first {
+                projectRemoval(from: first, rows: rows)
+                return
+            }
             if let changes, changes.removed.isEmpty && changes.inserted.isEmpty {
-                // A read started after an optimistic removal can see the
-                // commit before the row source has accepted its revision.
-                for (index, page) in pages where page.values.isEmpty {
-                    show(index * Self.pageSize, page: page, rows: rows, refresh: true)
+                // Refill rows that were exposed while the committed order was pending.
+                for (index, page) in pages {
+                    let start = index * Self.pageSize
+                    if page.values.count < min(Self.pageSize, rows.count - start) {
+                        show(start, page: page, rows: rows, refresh: true)
+                    }
                 }
                 return
             }
@@ -122,6 +130,32 @@ final class ReadingEpisodePages {
             }
         case .selection:
             break
+        }
+    }
+
+    private func projectRemoval(from first: Int, rows: StoreEpisodeRows) {
+        let affected = pages.filter { ($0.key + 1) * Self.pageSize > first }
+        var cached: [Int64: StoredReadingRow] = [:]
+        for page in affected.values {
+            for row in page.values.values { cached[row.rowID] = row }
+        }
+        for (index, page) in affected {
+            page.task?.cancel()
+            page.request &+= 1
+            page.task = nil
+            let start = index * Self.pageSize
+            let end = min(rows.count, start + Self.pageSize)
+            guard start < end else {
+                page.values = [:]
+                rows.releaseReadingPage(start: start)
+                continue
+            }
+            let range = start..<end
+            let values = Dictionary(uniqueKeysWithValues: range.compactMap { position in
+                cached[rows.order[position]].map { (position, $0) }
+            })
+            if page.values != values { page.values = values }
+            if values.count < range.count { show(start, page: page, rows: rows, refresh: true) }
         }
     }
 
