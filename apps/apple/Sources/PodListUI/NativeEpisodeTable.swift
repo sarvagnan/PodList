@@ -174,6 +174,7 @@ struct NativeEpisodeTable: NSViewRepresentable {
         private var typeQueue: Task<Void, Never>?
         #if DEBUG
         var beforeSelectionCommandRead: (() async -> Void)?
+        var selectionCommandStarted: ((Task<Void, Never>) -> Void)?
         #endif
         private var typeGeneration: UInt64?
 
@@ -569,8 +570,13 @@ struct NativeEpisodeTable: NSViewRepresentable {
             #else
             let beforeRead: (() async -> Void)? = nil
             #endif
-            rows.performSelection(in: table.selectedRowIndexes, requiresCurrentList: requiresCurrentList,
-                                  beforeRead: beforeRead, perform: perform)
+            let task = rows.performSelection(in: table.selectedRowIndexes, requiresCurrentList: requiresCurrentList,
+                                             beforeRead: beforeRead, perform: perform)
+            #if DEBUG
+            if let task { selectionCommandStarted?(task) }
+            #else
+            _ = task
+            #endif
         }
 
         func menu(in table: NSTableView, at event: NSEvent) -> NSMenu? {

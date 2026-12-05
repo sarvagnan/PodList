@@ -1,9 +1,8 @@
 #if os(macOS)
 import AppKit
-import SQLite3
 import SwiftUI
 import Testing
-import PodListData
+@testable import PodListData
 @testable import PodListUI
 
 @MainActor
@@ -154,10 +153,8 @@ func nativeEpisodeTableUsesTheResponsiveColumnThresholds(width: Double, expected
     let rows = StoreEpisodeRows()
     let reader = Task { await rows.run(.search("Alpha"), database: db, window: browse) }
     defer { reader.cancel() }
-    let loadDeadline = ContinuousClock.now.advanced(by: .seconds(10))
-    while rows.selection.summary?.id != "a" && ContinuousClock.now < loadDeadline {
-        try await Task.sleep(for: .milliseconds(5))
-    }
+    try await waitForInitialStoreOrder(rows)
+    await rows.waitForSelection()
     try #require(rows.selection.summary?.id == "a")
     let presentation = PlaylistPresentation()
     let configuration = NativeEpisodeTable(rows: rows, layout: EpisodeTableLayout(width: 685),
@@ -195,11 +192,14 @@ func nativeEpisodeTableUsesTheResponsiveColumnThresholds(width: Double, expected
     }
     #expect(rowMenu.item(withTitle: "Resume in Playlist")?.submenu?.items.isEmpty == false)
     let chapters = try #require(rowMenu.item(withTitle: "Play Chapter")?.submenu)
-    chapters.delegate?.menuNeedsUpdate?(chapters)
-    let chapterDeadline = ContinuousClock.now.advanced(by: .seconds(5))
-    while chapters.item(withTitle: "Start") == nil && ContinuousClock.now < chapterDeadline {
-        try await Task.sleep(for: .milliseconds(5))
+    let chaptersPublished = StoreTestSignal()
+    let observer = NotificationCenter.default.addObserver(forName: NSMenu.didAddItemNotification,
+                                                           object: chapters, queue: nil) { _ in
+        chaptersPublished.send()
     }
+    defer { NotificationCenter.default.removeObserver(observer) }
+    chapters.delegate?.menuNeedsUpdate?(chapters)
+    try await chaptersPublished.wait("the lazy Chapters submenu items")
     #expect(chapters.item(withTitle: "Start")?.isEnabled == true)
 
     let cell = try #require(table.view(atColumn: 0, row: 0, makeIfNecessary: false))
@@ -207,6 +207,22 @@ func nativeEpisodeTableUsesTheResponsiveColumnThresholds(width: Double, expected
     let button = try #require(stack.arrangedSubviews.first { $0 is NSButton && !$0.isHidden })
     let buttonPoint = button.convert(NSPoint(x: button.bounds.midX, y: button.bounds.midY), to: nil)
     #expect(try button.menu(for: rightClick(at: buttonPoint))?.items.map(\.title) == rowMenu.items.map(\.title))
+}
+
+private extension LocalDatabase {
+    func runTableTestMaintenance(entered: StoreTestSignal, release: DispatchSemaphore) throws -> Int {
+        // Hold the actual writer actor and its transaction until the table has handled the input.
+        let count = try storage.transaction {
+            entered.send()
+            guard release.wait(timeout: .now() + 20) == .success else {
+                throw CocoaError(.userCancelled)
+            }
+            return try indexPendingEpisodes()
+        }
+        try prepareSpotlightRebuild()
+        _ = try seedSpotlightRebuildChunk()
+        return count
+    }
 }
 
 @MainActor
@@ -217,9 +233,6 @@ func nativeEpisodeSelectionAndMenuStayResponsiveWithAContendedWriter() async thr
     defer { try? FileManager.default.removeItem(at: directory) }
     let path = directory.appendingPathComponent("library.sqlite").path
     let db = try LocalDatabase(path: path, standalone: true)
-    var rawWriter: OpaquePointer?
-    try #require(sqlite3_open_v2(path, &rawWriter, SQLITE_OPEN_READWRITE, nil) == SQLITE_OK)
-    defer { sqlite3_close(rawWriter) }
     try await db.saveState(fixtureState())
     try await db.upsertLibrary(subscriptions: [subscription()], episodes: [episode(), episode("b")])
     let app = ApplicationModel(store: MemoryConnectionStore(), automaticSync: false, databaseFactory: { _ in db })
@@ -233,10 +246,7 @@ func nativeEpisodeSelectionAndMenuStayResponsiveWithAContendedWriter() async thr
     let storedRows = StoreEpisodeRows()
     let reader = Task { await storedRows.run(.view(view, now: library.now), database: db, window: browse) }
     defer { reader.cancel() }
-    let deadline = ContinuousClock.now + .seconds(30)
-    while storedRows.totalCount == nil && ContinuousClock.now < deadline {
-        try await Task.sleep(for: .milliseconds(2))
-    }
+    try await waitForInitialStoreOrder(storedRows)
     try #require(storedRows.totalCount == ids.count)
     let presentation = PlaylistPresentation()
     let configuration = NativeEpisodeTable(rows: storedRows, layout: EpisodeTableLayout(width: 685),
@@ -267,17 +277,13 @@ func nativeEpisodeSelectionAndMenuStayResponsiveWithAContendedWriter() async thr
         return (hit, event)
     }
 
-    try #require(sqlite3_exec(rawWriter, "BEGIN IMMEDIATE", nil, nil, nil) == SQLITE_OK)
-    let (started, signal) = AsyncStream<Void>.makeStream()
+    let entered = StoreTestSignal()
+    let release = DispatchSemaphore(value: 0)
+    defer { release.signal() }
     let maintenance = Task.detached(priority: .utility) {
-        signal.yield(())
-        signal.finish()
-        let count = try await db.indexPendingEpisodes()
-        try await db.prepareSpotlightRebuild()
-        _ = try await db.seedSpotlightRebuildChunk()
-        return count
+        try await db.runTableTestMaintenance(entered: entered, release: release)
     }
-    for await _ in started { break }
+    try await entered.wait("the maintenance writer transaction")
     var longestSelection: Duration = .zero
     var longestMenu: Duration = .zero
     for index in [0, 1, 0, 1] {
@@ -292,7 +298,7 @@ func nativeEpisodeSelectionAndMenuStayResponsiveWithAContendedWriter() async thr
         longestMenu = max(longestMenu, menuStart.duration(to: .now))
         #expect(menu?.item(withTitle: "Share Episode…")?.isEnabled == true)
     }
-    try #require(sqlite3_exec(rawWriter, "ROLLBACK", nil, nil, nil) == SQLITE_OK)
+    release.signal()
     #expect(try await maintenance.value == 2)
     await app.shutdownPlayback()
     print("Contended writer selection max: \(longestSelection), Episode menu max: \(longestMenu)")
@@ -331,18 +337,16 @@ private final class ContextTrackingProbe: NSObject {
     browse.navigate(to: .view("all"))
     let view = try #require(library.savedView("all"))
     let rows = StoreEpisodeRows()
+    let subscribed = StoreTestSignal()
+    rows.changeSubscriptionReady = subscribed.send
     let task = Task { await rows.run(.view(view, now: library.now), database: db, window: browse) }
-    var pendingOrder: CheckedContinuation<Void, Never>?
+    let order = StoreReadBarrier()
     defer {
         task.cancel()
-        pendingOrder?.resume()
+        order.release()
     }
-    func waitFor(_ condition: () -> Bool) async throws {
-        let deadline = ContinuousClock.now + .seconds(30)
-        while !condition(), ContinuousClock.now < deadline { try await Task.sleep(for: .milliseconds(2)) }
-        try #require(condition())
-    }
-    try await waitFor { rows.totalCount != nil && rows.id(at: 0) != nil }
+    try await subscribed.wait("the change subscription")
+    try await waitForInitialStoreOrder(rows)
     let first = try #require(rows.id(at: 0))
     let presentation = PlaylistPresentation()
     let marker = "Episode mouse-down tracking test"
@@ -369,11 +373,12 @@ private final class ContextTrackingProbe: NSObject {
     scroll.layoutSubtreeIfNeeded()
     let table = scroll.table
     table.selectRowIndexes([0], byExtendingSelection: false)
-    try await waitFor { browse.selection == [first] }
+    await rows.waitForSelection()
+    try #require(browse.selection == [first])
 
-    rows.beforeOrderRead = { await withCheckedContinuation { pendingOrder = $0 } }
+    rows.beforeOrderRead = order.hold
     try await db.upsertLibrary(subscriptions: [], episodes: [episode("new-menu-test", published: 1)])
-    try await waitFor { pendingOrder != nil }
+    try await order.waitForEntries()
 
     // Bound AppKit's nested tracking loop if the implicit contextual path runs.
     let observer = ContextTrackingProbe(marker: marker)
@@ -383,7 +388,7 @@ private final class ContextTrackingProbe: NSObject {
     var positions: [NSPoint] = []
     table.presentMouseDownMenu = { menu, point in
         #expect(menu.item(withTitle: "Share Episode…")?.isEnabled == true)
-        #expect(pendingOrder != nil)
+        #expect(order.isHolding)
         positions.append(point)
     }
     let frame = table.rect(ofRow: 0)
