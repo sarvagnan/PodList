@@ -165,11 +165,6 @@ struct PodcastPageScreen: SwiftUI.View {
     }
     private var subscription: Subscription? { library.subscriptionForFeed(feedURL) }
     private var subscribed: Bool { subscription?.unsubscribedAt == nil && subscription != nil }
-    private func copyURL(for episode: PodcastPageEpisode) -> URL? {
-        if let id = episode.localID { return library.episodeShareURL(id) }
-        guard let publisherEpisode = publisher?.episodesByGUID[episode.guid] else { return nil }
-        return ShareLinks.episode(page: publisherEpisode.link, enclosure: publisherEpisode.audioUrl)
-    }
     var body: some SwiftUI.View {
         let page = header
         let headerInput = PodcastPageHeader.Input(subscription: subscription, publisher: publisher)
@@ -260,7 +255,7 @@ struct PodcastPageScreen: SwiftUI.View {
                         } primaryAction: { activate($0) }
                         .onCopyCommand(perform: selected.episodes.isEmpty ? nil : {
                             list.selectedEpisodes(userSelection.wrappedValue).map {
-                                SelectionCopyContent(title: $0.title, url: copyURL(for: $0)).itemProvider()
+                                SelectionCopyContent(title: $0.title, url: $0.shareURL).itemProvider()
                             }
                         })
                         .simultaneousGesture(DragGesture().onChanged { _ in control.reset() })
@@ -272,7 +267,7 @@ struct PodcastPageScreen: SwiftUI.View {
                                 activate: activate,
                                 contextMenu: { episodeContextMenu(episodes: list.selectedEpisodes($0)) },
                                 copy: { ids in
-                                    list.selectedEpisodes(ids).map { SelectionCopyContent(title: $0.title, url: copyURL(for: $0)) }
+                                    list.selectedEpisodes(ids).map { SelectionCopyContent(title: $0.title, url: $0.shareURL) }
                                 },
                                 drag: { dragPayload(episodes[$0]) },
                                 rowAction: { index, action in bring(episodes[index], play: action == .play) },
@@ -305,7 +300,7 @@ struct PodcastPageScreen: SwiftUI.View {
                 selectedPublisher?(nil)
                 return
             }
-            let prepared = await PodcastPageSelection.prepare(list, ids: selectedIDs, library: library)
+            let prepared = await PodcastPageSelection.prepare(list, ids: selectedIDs, library: library, store: app.database?.episodeStore)
             if !Task.isCancelled {
                 preparedSelection = prepared
                 selectedPublisher?(prepared)
@@ -370,7 +365,7 @@ struct PodcastPageScreen: SwiftUI.View {
         let subscribed = subscribed
         let query = search
         let publisher = publisher
-        let result: EpisodeQueryResult<[Episode]>?
+        let result: EpisodeQueryResult<[EpisodeDetail]>?
         if let store, let subscriptionID {
             if self.stored != nil, subscribed, let publisher {
                 guard let coverage = try? await store.containsPublisherEpisodes(subscriptionID: subscriptionID, guids: publisher.guids),
@@ -428,8 +423,8 @@ struct PodcastPageScreen: SwiftUI.View {
                             if action == .play { activateStored([id]) }
                             else { addPresentation.present(.add([id], false), from: origin) }
                         }, showsRowActions: app.editing != nil, interacted: { control.reset() },
-                        copyStoredRows: { EpisodePasteboardProvider.copy(ids: $0, rows: rows, library: library) },
-                        dragStoredRow: { EpisodePasteboardProvider.drag($0, library: library) },
+                        copyStoredRows: { EpisodePasteboardProvider.copy(ids: $0, rows: rows) },
+                        dragStoredRow: { EpisodePasteboardProvider.drag($0) },
                         activateStoredRows: activateStored)
                 }
             }
@@ -498,9 +493,7 @@ struct PodcastPageScreen: SwiftUI.View {
     private func dragPayload(_ episode: PodcastPageEpisode) -> EpisodeTransfer {
         let reference = episode.localID.map { DraggedEpisode(episodeID: $0, title: episode.title) }
             ?? DraggedEpisode(episodeID: nil, feedURL: feedURL, guid: episode.guid, title: episode.title)
-        let published = publisher?.episodesByGUID[episode.guid]
-        let url = episode.localID.flatMap { library.episodeShareURL($0) } ?? ShareLinks.episode(page: published?.link, enclosure: published?.audioUrl)
-        return EpisodeTransfer(episodes: [reference], sourcePlaylistID: nil, title: episode.title, shareURL: url)
+        return EpisodeTransfer(episodes: [reference], sourcePlaylistID: nil, title: episode.title, shareURL: episode.shareURL)
     }
     private func remoteEpisodeActions(_ selected: PodcastPageSelection) -> EpisodeMenuOverrides? {
         guard let episode = selected.episodes.first, selected.hasRemote,
@@ -570,7 +563,8 @@ struct PodcastPageScreen: SwiftUI.View {
         guard let first = episodes.first else { return nil }
         if let editing = app.editing, episodes.allSatisfy({ $0.localID != nil }) {
             let items = EpisodeMenuActions(ids: episodes.compactMap(\.localID), library: library, editing: editing,
-                                           presentation: addPresentation, app: app, origin: origin).items
+                                           presentation: addPresentation, app: app, origin: origin,
+                                           lazyChapters: episodes.count == 1 && first.hasChapters, suppliedShareURL: episodes.count == 1 ? first.shareURL : nil).items
             return .init(items: items, enabled: !editing.busy)
         }
         return .init(items: [

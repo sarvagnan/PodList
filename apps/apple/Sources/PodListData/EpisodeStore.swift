@@ -171,6 +171,12 @@ package struct EpisodeDetail: Sendable {
     package let episode: Episode
     package let websiteURL: String?
     package let chaptersURL: String?
+
+    package init(episode: Episode, websiteURL: String?, chaptersURL: String?) {
+        self.episode = episode
+        self.websiteURL = websiteURL
+        self.chaptersURL = chaptersURL
+    }
 }
 
 package struct EpisodeAnchor: Sendable, Equatable {
@@ -220,6 +226,11 @@ package struct EpisodeStore: Sendable {
         return try await database.readEpisodes(operation)
     }
 
+    func readMetadata<T: Sendable>(_ operation: @Sendable (SQLite) throws -> T) async throws -> T {
+        if let reader = database.metadataReader { return try await reader.read(operation) }
+        return try await read(operation)
+    }
+
     func tagged<T: Sendable>(_ generation: UInt64, count: Bool = false, _ operation: @Sendable (SQLite) throws -> T)
         async throws -> EpisodeQueryResult<T> {
         let query: @Sendable (SQLite) throws -> EpisodeQueryResult<T> = { db in
@@ -233,10 +244,39 @@ package struct EpisodeStore: Sendable {
         return try await read(query)
     }
 
+    package func containsInLibrary(_ id: String) async throws -> Bool {
+        try await read { db in
+            try db.read("""
+                SELECT 1 FROM episode e JOIN subscription s ON s.id = e.subscription_id
+                LEFT JOIN episode_state st ON st.episode_id = e.id
+                WHERE e.id = ? AND \(ViewQuery.eligible)
+                """, [.text(id)]) { _ in true }.first == true
+        }
+    }
+
+    package func matchingPlaylistEntries(_ ids: [String], playlistID: String, search: String) async throws -> Set<String> {
+        try await read { db in
+            let predicate = ViewQuery.destinationSearch(search, includePodcast: true)
+            let matches = try db.read("""
+                SELECT x.episode_id FROM json_each(?) requested
+                JOIN entry_index x ON x.playlist_id = ? AND x.episode_id = requested.value
+                LEFT JOIN episode e ON e.id = x.episode_id
+                LEFT JOIN subscription s ON s.id = e.subscription_id
+                WHERE \(predicate.sql)
+                """, [.text(try ProtocolJSON.encode(ids)), .text(playlistID)] + predicate.params) { $0.text(0)! }
+            return Set(matches)
+        }
+    }
+
     /// Publish this result before requesting the full order in a cancellable task.
     package func firstScreen(_ list: EpisodeListQuery, size: Int, generation: UInt64) async throws
         -> EpisodeQueryResult<[EpisodeSummary]> {
-        try await tagged(generation) { db in
+        let name: StaticString
+        if case .search = list { name = "SearchFirstScreen" }
+        else { name = "EpisodeFirstScreen" }
+        let interval = PerformanceSignposts.begin(name)
+        defer { PerformanceSignposts.end(name, interval) }
+        return try await tagged(generation) { db in
             let size = min(500, max(0, size))
             if case let .search(text) = list, !text.isEmpty, size > 0 {
                 let screen = ViewQuery.searchScreen(text, size: size)
@@ -250,7 +290,12 @@ package struct EpisodeStore: Sendable {
 
     package func order(_ list: EpisodeListQuery, generation: UInt64, edits: [String: EpisodeListFactEdit] = [:])
         async throws -> EpisodeQueryResult<[Int64]> {
-        try await tagged(generation) {
+        let name: StaticString
+        if case .search = list { name = "SearchFullOrder" }
+        else { name = "EpisodeFullOrder" }
+        let interval = PerformanceSignposts.begin(name)
+        defer { PerformanceSignposts.end(name, interval) }
+        return try await tagged(generation) {
             try $0.episodeRowIDs(list, edits: edits.isEmpty ? nil : ProtocolJSON.encode(edits))
         }
     }
@@ -371,9 +416,11 @@ package struct EpisodeStore: Sendable {
         }
     }
 
-    package func podcastCatalogue(_ id: String) async throws -> EpisodeQueryResult<[Episode]> {
+    package func podcastCatalogue(_ id: String) async throws -> EpisodeQueryResult<[EpisodeDetail]> {
         try await tagged(0) { db in
-            try db.episodeRecords(where: "e.subscription_id = ?", params: [.text(id)]).map(\.episode)
+            try db.episodeRecords(where: "e.subscription_id = ?", params: [.text(id)]).map {
+                EpisodeDetail(episode: $0.episode, websiteURL: $0.website, chaptersURL: $0.chaptersURL)
+            }
         }
     }
 
@@ -502,8 +549,16 @@ package final class EpisodePasteboardLookup: Sendable {
     }
 
     package func metadata(rowID: Int64) -> Metadata? {
+        metadata(column: "rowid", value: .integer(rowID))
+    }
+
+    package func metadata(id: String) -> Metadata? {
+        metadata(column: "id", value: .text(id))
+    }
+
+    private func metadata(column: String, value: SQLValue) -> Metadata? {
         storage.withLock { db in
-            try? db.read("SELECT id, title, website_url, audio_url FROM episode WHERE rowid = ?", [.integer(rowID)]) {
+            try? db.read("SELECT id, title, website_url, audio_url FROM episode WHERE \(column) = ?", [value]) {
                 Metadata(id: $0.text(0)!, title: $0.text(1)!, url: WebLinks.episode(page: $0.text(2), enclosure: $0.text(3)))
             }.first
         }

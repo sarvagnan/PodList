@@ -27,7 +27,7 @@ import UniformTypeIdentifiers
 
 @MainActor @Test func reviewRequestSeparatesOverlayFromSubscription() async throws {
     let db = try await fixtureDatabase()
-    let library = LibraryModel(snapshot: try await db.readLibrary(), deviceID: "test")
+    let library = LibraryModel(fixture: try await db.readCatalogueFixture(), deviceID: "test")
     let sub = try #require(library.subscriptions.first)
     let direct = StoreEpisodeRequest.make(database: db, destination: .subscription(sub.id), search: "",
                                           podcastPage: true, library: library)
@@ -185,7 +185,7 @@ import UniformTypeIdentifiers
     other.entries = [.init(episodeId: "a", position: 300, positionAt: 0)]
     state.playlists.append(other)
     try await db.saveState(state)
-    let library = LibraryModel(snapshot: try await db.readLibrary(), deviceID: "test")
+    let library = LibraryModel(fixture: try await db.readCatalogueFixture(), deviceID: "test")
     for (playlist, position) in [(id, 20.0), (other.id, 300.0)] {
         let window = WindowModel()
         window.navigate(to: .playlist(playlist))

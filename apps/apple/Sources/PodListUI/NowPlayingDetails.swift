@@ -1,6 +1,7 @@
 #if os(macOS)
 import AppKit
 import SwiftUI
+import PodListData
 import WebKit
 
 struct NowPlayingDetails: SwiftUI.View {
@@ -41,14 +42,37 @@ struct NowPlayingDetails: SwiftUI.View {
         .frame(minWidth: 0, maxWidth: .infinity, minHeight: 0, maxHeight: .infinity)
         .clipped()
         .task(id: input) {
-            guard let id = input.episodeID else { details = nil; return }
-            let next = await Self.prepare(id, library: library)
-            if !Task.isCancelled { details = next }
+            guard let id = input.episodeID, let database = app.database else { details = nil; return }
+            let store = database.episodeStore
+            let feed = await database.subscribeToLibraryChanges()
+            var revision = feed.revision
+            var previous = try? await store.detail(id).value
+            await show(id, detail: previous)
+            for await _ in feed.updates {
+                guard !Task.isCancelled else { return }
+                switch await database.libraryChanges(since: revision, publishedOnly: true) {
+                case let .changes(through, changes):
+                    revision = through
+                    guard changes.contains(where: \.affectsEpisodeMetadata) else { continue }
+                case let .reset(to):
+                    revision = to
+                }
+                guard let read = try? await store.detail(id) else { continue }
+                let detail = read.value
+                guard previous?.episode != detail?.episode || previous?.websiteURL != detail?.websiteURL else { continue }
+                previous = detail
+                await show(id, detail: detail)
+            }
         }
         .task(id: input.episodeID) {
             resource = nil
             if let id = input.episodeID { await app.resolveEpisodeDetails(id) }
         }
+    }
+
+    private func show(_ id: String, detail: EpisodeDetail?) async {
+        let prepared = await Self.prepare(id, detail: detail, library: library)
+        if !Task.isCancelled { details = prepared }
     }
 
     private func showNotes(_ input: Input) -> some SwiftUI.View {
@@ -87,14 +111,14 @@ struct NowPlayingDetails: SwiftUI.View {
         }
     }
 
-    @concurrent private static func prepare(_ id: String, library: LibraryModel) async -> Details {
-        let row = library.row(id)
+    @concurrent private static func prepare(_ id: String, detail: EpisodeDetail?, library: LibraryModel) async -> Details {
+        let row = library.row(id, detail: detail)
         let subtitle = if row.episode != nil {
             "\(row.podcast) · \(row.publishedDate.formatted(date: .abbreviated, time: .omitted)) · \(row.durationText)"
         } else {
             row.podcast
         }
-        let base = library.episodeShareURL(id)
+        let base = row.shareURL
         let notes = PlaybackShowNotes.document(row.episode?.description ?? "", duration: row.episode?.duration, base: base)
         return Details(id: id, title: row.title, subtitle: subtitle, notes: notes)
     }

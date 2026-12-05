@@ -20,6 +20,8 @@ func sqliteView(_ example: JSON) async throws {
     let page = try await db.episodeStore.automationPage(filter: view.filter, sort: view.sort, viewLimit: view.limit,
                                            now: now, offset: 1, limit: 2)
     let list = EpisodeListQuery.view(view, now: now)
+    let screen = try await db.episodeStore.firstScreen(list, size: 2, generation: 1)
+    #expect(screen.value.map(\.id) == Array(expected.prefix(2)))
     let ids = try await db.episodeStore.order(list, generation: 1)
     let summaries = try await db.episodeStore.summaries(list, rowIDs: ids.value, generation: 1)
     #expect(summaries.value.map(\.id) == expected)

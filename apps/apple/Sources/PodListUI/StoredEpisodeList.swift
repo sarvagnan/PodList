@@ -119,10 +119,10 @@ struct StoredEpisodeList: SwiftUI.View {
                         anchor: window.listBinding(\.scrollAnchor), activate: { activate(rows.menuSelection($0).ids) }, contextMenu: menu,
                         rowAction: perform, showsRowActions: app.editing != nil,
                         isDownloaded: { [app] in app.downloadStatuses[$0]?.phase == .stored },
-                        copyStoredRows: { [rows, library] ids in
-                            EpisodePasteboardProvider.copy(ids: ids, rows: rows, library: library)
+                        copyStoredRows: { [rows] ids in
+                            EpisodePasteboardProvider.copy(ids: ids, rows: rows)
                         },
-                        dragStoredRow: { [library] source in EpisodePasteboardProvider.drag(source, library: library) },
+                        dragStoredRow: { EpisodePasteboardProvider.drag($0) },
                         activateStoredRows: activate)
                                 .scrollEdgeEffectHidden(for: .top)
                         }

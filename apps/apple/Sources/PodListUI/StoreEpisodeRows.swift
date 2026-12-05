@@ -1,5 +1,6 @@
 #if os(macOS)
 import AppKit
+import OSLog
 import Observation
 import PodListData
 import PodListDomain
@@ -75,6 +76,7 @@ final class StoreEpisodeRows: NativeEpisodeRows {
         var ids: [String] = []
         var facts: PodListData.EpisodeSelectionSummary?
         var detail: EpisodeDetail?
+        var chapters: [ChapterRow] = []
         var summary: EpisodeSummary?
         var store: EpisodeStore?
         var playlistID: String?
@@ -157,6 +159,7 @@ final class StoreEpisodeRows: NativeEpisodeRows {
     @ObservationIgnored private var playingID: String?
 
     // The editor serializes local intents. Keep the overlay until a reader sees its receipt.
+    @ObservationIgnored private var editInterval: OSSignpostIntervalState?
     @ObservationIgnored private var intent: (id: UUID, edits: [String: EpisodeListFactEdit], receipt: Int64?)?
 
     enum Update {
@@ -288,7 +291,7 @@ final class StoreEpisodeRows: NativeEpisodeRows {
         }
         generation &+= 1
         let generation = generation
-        if self.database !== database { intent = nil }
+        if self.database !== database { intent = nil; endEditInterval() }
         self.query = query
         entryIDs = nil
         inlineSlots = [:]
@@ -535,6 +538,7 @@ final class StoreEpisodeRows: NativeEpisodeRows {
                 inlineSlots = slots
                 inlineIndexes = slotIndexes
                 publishOrder(result.value, change: layout.change)
+                if !edits.isEmpty { endEditInterval() }
                 if changedSlots { event?(.cells(slotIndexes)) }
                 if let playingID, summaries[playingID] == nil { loadPlaying(playingID) }
                 resolveSelection()
@@ -1011,7 +1015,12 @@ final class StoreEpisodeRows: NativeEpisodeRows {
                 if selection.detail?.episode != result.value?.episode ||
                     selection.detail?.websiteURL != result.value?.websiteURL ||
                     selection.detail?.chaptersURL != result.value?.chaptersURL {
-                    selection.detail = result.value
+                    let chapters = await Self.chapterRows(result.value?.episode.chapters ?? [])
+                    guard acceptsMetadata(result), expected == revision, selection.ids == ids else { return }
+                    var updated = selection
+                    updated.detail = result.value
+                    updated.chapters = chapters
+                    selection = updated
                 }
             }
         }
@@ -1021,8 +1030,14 @@ final class StoreEpisodeRows: NativeEpisodeRows {
         }
     }
 
+    @concurrent private static func chapterRows(_ chapters: [Chapter]) async -> [ChapterRow] {
+        ChapterRow.rows(chapters)
+    }
+
     func begin(_ id: UUID, edits: [String: EpisodeListFactEdit]) {
         guard !edits.isEmpty, window?.restorationOrigin == origin else { return }
+        endEditInterval()
+        editInterval = PerformanceSignposts.begin("EpisodeEditToVisible")
         intent = (id, edits, nil)
         refresh()
         event?(.cells(IndexSet(visiblePositions.values)))
@@ -1035,9 +1050,15 @@ final class StoreEpisodeRows: NativeEpisodeRows {
             minimumRevision = max(minimumRevision, receipt)
         } else {
             intent = nil
+            endEditInterval()
             event?(.cells(IndexSet(visiblePositions.values)))
         }
         refresh()
+    }
+
+    private func endEditInterval() {
+        PerformanceSignposts.end("EpisodeEditToVisible", editInterval)
+        editInterval = nil
     }
 
     func revealTitle(_ prefix: String, fallback: String, cycling: Bool, selectedIndex: Int? = nil)

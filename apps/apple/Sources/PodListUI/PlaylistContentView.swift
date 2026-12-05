@@ -101,8 +101,8 @@ struct PlaylistContentView: SwiftUI.View {
                                 if action == .play, let id = rows.id(at: index) { playFromHere([id]) }
                                 else if let id = rows.id(at: index) { presentation.present(.add([id], false), from: origin) }
                             },
-                            copyStoredRows: { EpisodePasteboardProvider.copy(ids: $0, rows: rows, library: library) },
-                            dragStoredRow: { EpisodePasteboardProvider.drag($0, library: library, playlistID: playlist.id) },
+                            copyStoredRows: { EpisodePasteboardProvider.copy(ids: $0, rows: rows) },
+                            dragStoredRow: { EpisodePasteboardProvider.drag($0, playlistID: playlist.id) },
                             activateStoredRows: activateEntries, removeStoredRows: removeEntries,
                             dropStoredRows: { values, index, copy in
                                 drop(values, before: rows.boundaryID(at: index), optionCopy: copy)
@@ -207,8 +207,8 @@ struct PlaylistContentView: SwiftUI.View {
             guard let editor = app.libraryEditing, EpisodeDrop.references(values) != nil else { return false }
             EditOrigin.start(origin) {
                 _ = await EpisodeDrop.add(values, to: playlist.id, before: id, editor: editor) { ids in
-                    guard app.libraryEditing === editor, let current = app.library else { return }
-                    window.didDrop(ids, into: playlist.id, in: current, scroll: false)
+                    guard app.libraryEditing === editor, let database = app.database else { return }
+                    await window.didDrop(ids, into: playlist.id, store: database.episodeStore, scroll: false)
                 }
             }
             return true
@@ -252,7 +252,7 @@ struct PlaylistContentView: SwiftUI.View {
                         selection: window.listBinding(\.selection), anchor: window.listBinding(\.scrollAnchor),
                         activate: { playHistory(rows.menuSelection($0).ids) },
                         contextMenu: { historyMenu(rows.menuSelection($0)) }, rowAction: { _, _ in }, showsRowActions: false,
-                        copyStoredRows: { EpisodePasteboardProvider.copy(ids: $0, rows: rows, library: library) },
+                        copyStoredRows: { EpisodePasteboardProvider.copy(ids: $0, rows: rows) },
                         activateStoredRows: playHistory, accessibilityLabel: "Playlist History")
                 }
             }

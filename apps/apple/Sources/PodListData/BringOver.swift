@@ -19,8 +19,6 @@ public struct BringOverSnapshot: Codable, Sendable {
     public var worthMoving: Bool { !subscriptions.isEmpty || !operations.isEmpty || !downloads.isEmpty }
 }
 
-private struct EpisodeIdentity: Hashable { let subscriptionID: String; let guid: String }
-
 public struct BringOverPreview: Sendable, Equatable {
     public let addedSubscriptions: Int
     public let mergedSubscriptions: Int
@@ -35,19 +33,7 @@ public struct BringOverPreview: Sendable, Equatable {
     public let downloads: Int
     public let views: Int
 
-    public init(source: BringOverSnapshot, destination: LibrarySnapshot) {
-        let feeds = Dictionary(uniqueKeysWithValues: destination.subscriptions.map { ($0.feedUrl, $0.id) })
-        let sourceFeeds = Dictionary(uniqueKeysWithValues: source.subscriptions.map { ($0.id, $0.feedUrl) })
-        let identities = Set(destination.episodes.map { EpisodeIdentity(subscriptionID: $0.subscriptionId, guid: $0.guid) })
-        let mergedEpisodes = source.episodes.filter { episode in
-            guard let feed = sourceFeeds[episode.subscriptionId], let sub = feeds[feed] else { return false }
-            return identities.contains(EpisodeIdentity(subscriptionID: sub, guid: episode.guid))
-        }.count
-        self.init(source: source, mergedSubscriptions: source.subscriptions.filter { feeds[$0.feedUrl] != nil }.count,
-                  mergedEpisodes: mergedEpisodes)
-    }
-
-    fileprivate init(source: BringOverSnapshot, mergedSubscriptions: Int, mergedEpisodes: Int) {
+    init(source: BringOverSnapshot, mergedSubscriptions: Int, mergedEpisodes: Int) {
         let all = source.state.playlists + (source.state.trash ?? []).map(\.playlist)
         self.init(
             subscriptions: source.subscriptions.count, episodes: source.episodes.count, mergedSubscriptions: mergedSubscriptions,

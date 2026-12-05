@@ -1,5 +1,6 @@
 #if os(macOS)
 import SwiftUI
+import PodListData
 import PodListDomain
 
 /// Resolved artwork, or the podcast's initials when there is none. Callers pass the podcast title, since
@@ -144,11 +145,13 @@ struct EpisodeInspector: SwiftUI.View {
         #endif
     }
 
+    @State private var selectionFacts: (ids: [String], facts: PodListData.EpisodeSelectionSummary)?
+
     private var selectionSummary: some SwiftUI.View {
         let summary = if let storedSelection {
             EpisodeSelectionSummary(ids: selectedIDs, facts: storedSelection.facts)
         } else {
-            EpisodeSelectionSummary(ids: selectedIDs, library: library)
+            EpisodeSelectionSummary(ids: selectedIDs, facts: selectionFacts.flatMap { $0.ids == selectedIDs ? $0.facts : nil })
         }
         return ScrollView {
             VStack(alignment: .leading, spacing: 16) {
@@ -177,6 +180,13 @@ struct EpisodeInspector: SwiftUI.View {
         .macContentFont(.body)
         .accessibilityElement(children: .contain)
         .accessibilityLabel("Episode selection inspector")
+        .task(id: selectedIDs) {
+            guard storedSelection == nil, let store = app.database?.episodeStore else { return }
+            let ids = selectedIDs
+            if let facts = try? await store.selectionFacts(ids: ids, generation: 0).value, !Task.isCancelled {
+                selectionFacts = (ids, facts)
+            }
+        }
         .accessibilityIdentifier("library.episodeSelectionInspector")
     }
 }
@@ -191,6 +201,11 @@ private struct InspectorEpisodeDetail: SwiftUI.View {
     let deferDetails: Bool
     var timingKey: String? = nil
     @State private var readyEpisodeID: String?
+    @State private var preparedChapters: (id: String, rows: [ChapterRow])?
+    private struct ChapterInput: Equatable {
+        let id: String
+        let chapters: [Chapter]
+    }
     private var ready: Bool { !deferDetails || readyEpisodeID == row.id }
 
     var body: some SwiftUI.View {
@@ -212,6 +227,15 @@ private struct InspectorEpisodeDetail: SwiftUI.View {
             }
             await app.resolveEpisodeDetails(episodeID)
         }
+        .task(id: ChapterInput(id: row.id, chapters: row.episode?.chapters ?? [])) {
+            let id = row.id
+            let chapters = await Self.prepareChapters(row.episode?.chapters ?? [])
+            if !Task.isCancelled { preparedChapters = (id, chapters) }
+        }
+    }
+
+    @concurrent private static func prepareChapters(_ chapters: [Chapter]) async -> [ChapterRow] {
+        ChapterRow.rows(chapters)
     }
 
     @ViewBuilder private var content: some SwiftUI.View {
@@ -262,7 +286,7 @@ private struct InspectorEpisodeDetail: SwiftUI.View {
             Divider()
             if !episode.chapters.isEmpty {
                 Text("Chapters").macContentFont(.headline)
-                ForEach(library.chapterRows(for: row.id)) { chapterRow in
+                ForEach(preparedChapters.flatMap { $0.id == row.id ? $0.rows : nil } ?? []) { chapterRow in
                     let index = chapterRow.index
                     let chapter = chapterRow.chapter
                     HStack {
@@ -381,7 +405,7 @@ struct InspectorActions: SwiftUI.View {
                     icon(starred ? "Unstar" : "Star", state: starred ? "Starred" : "Not starred", symbol: starred ? "star.fill" : "star") { EditOrigin.start(origin) { await editing.setStar([row.id], starred: !starred) } }
                     icon(played ? "Mark Unplayed" : "Mark Played", help: played ? "Mark unplayed" : "Mark played", state: played ? "Played" : "Unplayed", symbol: played ? "checkmark.circle.fill" : "checkmark.circle") { EditOrigin.start(origin) { await editing.markPlayed([row.id], played: !played) } }
                     DownloadIcon(id: row.id, app: app)
-                    if let url = library.episodeShareURL(row.id) {
+                    if let url = row.shareURL {
                         ShareLink(item: url) {
                             MacIconLabel(title: "Share Episode", systemImage: "square.and.arrow.up")
                         }.buttonStyle(.borderless)

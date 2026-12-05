@@ -7,11 +7,17 @@ if [ "$#" -eq 2 ] && [ "$1" = fixture ]; then
 fi
 if [ "$#" -ne 3 ] || { [ "$2" != ingest ] && [ "$2" != app-like ]; }; then
     echo "Usage: $0 fixture <episode-count>" >&2
-    echo "       $0 <origin> <ingest|app-like> <output.json>" >&2
+    echo "       $0 <origin|synthetic-1m> <ingest|app-like> <output.json>" >&2
     exit 2
 fi
 
-export PODLIST_SYNC_BENCH_ORIGIN="$1" PODLIST_SYNC_BENCH_MODE="$2"
+export PODLIST_SYNC_BENCH_MODE="$2"
+if [ "$1" = synthetic-1m ]; then
+    unset PODLIST_SYNC_BENCH_ORIGIN
+    export PODLIST_SYNC_BENCH_SYNTHETIC_COUNT=1000000
+else
+    export PODLIST_SYNC_BENCH_ORIGIN="$1"
+fi
 case "$3" in
     /*) export PODLIST_SYNC_BENCH_OUTPUT="$3" ;;
     *) export PODLIST_SYNC_BENCH_OUTPUT="$PWD/$3" ;;

@@ -66,11 +66,7 @@ struct EpisodeTransfer: Codable, Equatable, Sendable, Transferable {
         ProxyRepresentation(exporting: \.title)
     }
 
-    @MainActor static func local(_ id: String, sourcePlaylistID: String? = nil, library: LibraryModel) -> Self {
-        let title = library.row(id).title
-        return Self(episodes: [DraggedEpisode(episodeID: id, title: title)],
-                    sourcePlaylistID: sourcePlaylistID, title: title, shareURL: library.episodeShareURL(id))
-    }
+
 }
 
 extension SwiftUI.View {
@@ -109,7 +105,7 @@ enum EpisodeDrop {
 
     @MainActor static func add(_ values: [EpisodeTransfer], to playlistID: String, before beforeID: String? = nil,
                                editor: LibraryEditingModel,
-                               selected: @escaping @MainActor ([String]) -> Void = { _ in }) async -> Bool {
+                               selected: @escaping @MainActor ([String]) async -> Void = { _ in }) async -> Bool {
         guard !editor.busy, !editor.edits.busy, editor.episodeDrop == nil,
               let references = references(values) else { return false }
         let slots = references.map { reference in
@@ -162,7 +158,7 @@ enum EpisodeDrop {
         if added {
             for index in prepared { editor.pendingEpisodeDrops[batchIndex].slots[index].committed = true }
             var seen = Set<String>()
-            batch.selected(insertions.map(\.episodeID).filter { seen.insert($0).inserted })
+            await batch.selected(insertions.map(\.episodeID).filter { seen.insert($0).inserted })
         } else {
             for index in prepared {
                 editor.pendingEpisodeDrops[batchIndex].slots[index].failure = editor.edits.error ?? "Could not add to the Playlist. Try again."
@@ -234,7 +230,7 @@ struct PendingEpisodeDrop: Identifiable {
     let playlistID: String
     let beforeID: String?
     var slots: [EpisodeDropSlot]
-    let selected: @MainActor ([String]) -> Void
+    let selected: @MainActor ([String]) async -> Void
 }
 
 struct PlaylistDropBatch: Equatable, Sendable {
@@ -296,14 +292,14 @@ struct PlaylistEpisodeDropTarget: ViewModifier {
         if case let .playlist(id) = destination, let editor = app.libraryEditing {
             content.dropDestination(for: EpisodeTransfer.self, isEnabled: !editor.busy && !editor.edits.busy && editor.episodeDrop == nil) { values, _ in
                 if optionCopy, values.allSatisfy({ $0.sourcePlaylistID == id }),
-                   let references = EpisodeDrop.references(values), let library = app.library {
-                    window.didDrop(references.compactMap(\.episodeID), into: id, in: library)
+                   let references = EpisodeDrop.references(values), let database = app.database {
+                    Task { await window.didDrop(references.compactMap(\.episodeID), into: id, store: database.episodeStore) }
                     return
                 }
                 EditOrigin.start(origin) {
                     _ = await EpisodeDrop.add(values, to: id, editor: editor) { ids in
-                        guard app.libraryEditing === editor, let library = app.library else { return }
-                        window.didDrop(ids, into: id, in: library)
+                        guard app.libraryEditing === editor, let database = app.database else { return }
+                        await window.didDrop(ids, into: id, store: database.episodeStore)
                     }
                 }
             }

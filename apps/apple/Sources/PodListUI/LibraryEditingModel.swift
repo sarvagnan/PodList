@@ -236,13 +236,13 @@ public final class LibraryEditingModel {
         let id = try await prepareEpisode(feed, guid: guid)
         _ = await edits.add([id], placement: play ? .now : .last)
     }
-    public func undo(restored: (@MainActor ([RestoredEntries]) -> Void)? = nil) async {
+    public func undo(restored: (@MainActor ([RestoredEntries]) async -> Void)? = nil) async {
         await reverse(redo: false, restored: restored)
     }
-    public func redo(restored: (@MainActor ([RestoredEntries]) -> Void)? = nil) async {
+    public func redo(restored: (@MainActor ([RestoredEntries]) async -> Void)? = nil) async {
         await reverse(redo: true, restored: restored)
     }
-    func reverse(redo: Bool, restored: (@MainActor ([RestoredEntries]) -> Void)?) async {
+    func reverse(redo: Bool, restored: (@MainActor ([RestoredEntries]) async -> Void)?) async {
         await edits.reverse(redo: redo, restored: restored)
         error = edits.error
     }

@@ -1,3 +1,4 @@
+import ProtocolTestSupport
 import Foundation
 import Testing
 import PodListDomain
@@ -310,11 +311,10 @@ func singleWriterAndExternalCommitWakeAndResetSubscriber() async throws {
     #expect(try await db.episodeStore.detail("e1").value?.episode.title == "External")
 }
 
-@Test func legacyCatalogueBatchesWakeOnceAndIncrementalSnapshotMatchesFullRead() async throws {
+@Test func legacyCatalogueBatchesWakeOnceAndStoreReflectsUpdatesAndDeletes() async throws {
     let db = try LocalDatabase(path: ":memory:")
     try await db.ensureState()
     let subscriptionHandle = await db.subscribeToLibraryChanges()
-    let baseline = try await db.readLibrary()
     try await db.commitCataloguePage(subscriptions: [subscription(0)], episodes: [episode(1, published: 3)],
                                      cursor: nil, complete: false, reset: nil)
     try await db.commitCataloguePage(subscriptions: [], episodes: [episode(2, published: 1)],
@@ -329,12 +329,12 @@ func singleWriterAndExternalCommitWakeAndResetSubscriber() async throws {
         Issue.record("Expected legacy and final pages in the change batch"); return
     }
     #expect(changes.count == 3 && changes.allSatisfy(\.cataloguePage))
-    let incremental = try await db.readLibrary(reusing: baseline)
-    #expect(incremental == (try await db.readLibrary()))
-    #expect(incremental.episodes.map(\.id) == ["e3", "e2", "e1"])
+    let store = db.episodeStore
+    #expect(try await store.selectAll(.search(""), generation: 0).value == ["e3", "e2", "e1"])
+    #expect(try await store.detail("e1").value?.episode.description == "new notes")
+    #expect(try await store.detail("e1").value?.websiteURL == changed.websiteUrl)
     try await db.execute("DELETE FROM episode WHERE id = 'e2'")
-    let afterDelete = try await db.readLibrary(reusing: incremental)
-    #expect(afterDelete == (try await db.readLibrary()))
+    #expect(try await store.selectAll(.search(""), generation: 0).value == ["e3", "e1"])
 }
 
 @Test func undoReceiptCapturesOnlyEntriesRestoredInItsTransaction() async throws {

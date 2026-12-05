@@ -17,9 +17,15 @@ package struct PlaybackRead: Sendable {
 }
 
 extension LocalDatabase {
-    /// One actor turn keeps the active Cursor, metadata and settings consistent.
-    package func readPlayback(currentID: String? = nil) throws -> PlaybackRead {
-        let settings = try storage.read("""
+    package nonisolated func readPlayback(currentID: String? = nil) async throws -> PlaybackRead {
+        try await episodeStore.readMetadata { try $0.readPlayback(currentID: currentID) }
+    }
+}
+
+extension SQLite {
+    /// One SQLite read transaction keeps the active Cursor, metadata and settings consistent.
+    fileprivate func readPlayback(currentID: String?) throws -> PlaybackRead {
+        let settings = try read("""
             SELECT key, value FROM setting WHERE key IN ('activePlaylistId', 'playbackSettings')
             """) { ($0.text(0)!, $0.text(1)!) }
         let values = Dictionary(uniqueKeysWithValues: settings)
@@ -28,7 +34,7 @@ extension LocalDatabase {
         }
         let id = try ProtocolJSON.decode(String.self, from: active)
         let preferences = try ProtocolJSON.decode(PlaybackSettings.self, from: playback)
-        let cursor = try storage.read("""
+        let cursor = try read("""
             SELECT json_extract(p.doc, '$.cursor'),
                 (SELECT episode_id FROM entry_index WHERE playlist_id = p.id ORDER BY ordinal LIMIT 1),
                 e.episode_id, e.position, json_extract(p.doc, '$.entries[' || e.ordinal || '].positionAt')
@@ -48,8 +54,8 @@ extension LocalDatabase {
 
     private func playbackMetadata(_ id: String) throws -> PlaybackRead.Metadata {
         let episode = try episodeRecords(where: "e.id = ?", params: [.text(id)], includeNotes: false).first?.episode
-        let subscription = try episode.flatMap { try readSubscription(id: $0.subscriptionId) }
-        let played = try storage.read("SELECT played_source FROM episode_state WHERE episode_id = ?", [.text(id)]) {
+        let subscription = try episode.flatMap { try readSubscriptions(where: "id = ?", params: [.text($0.subscriptionId)]).first }
+        let played = try read("SELECT played_source FROM episode_state WHERE episode_id = ?", [.text(id)]) {
             try $0.text(0).map { try ProtocolJSON.decode(Played.self, from: $0) }
         }.first ?? nil
         return PlaybackRead.Metadata(episode: episode, subscription: subscription, played: played)

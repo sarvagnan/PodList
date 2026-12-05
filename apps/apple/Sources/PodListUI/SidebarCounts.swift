@@ -149,20 +149,15 @@ final class SidebarCounts {
         let database: LocalDatabase?
         let outline: [SidebarSection]
         let requests: [EpisodeCountRequest]
-        let legacySnapshot: LibraryProjectionIdentity?
-        let legacyProgress: Int?
 
         init(library: LibraryModel, database: LocalDatabase?) {
             self.database = database
             outline = library.sidebarOutline
             requests = library.sidebarCountRequests
-            legacySnapshot = database == nil ? library.snapshotIdentity : nil
-            legacyProgress = database == nil ? library.legacySidebarProgress : nil
         }
 
         static func == (lhs: Self, rhs: Self) -> Bool {
-            lhs.database === rhs.database && lhs.outline == rhs.outline && lhs.requests == rhs.requests &&
-            lhs.legacySnapshot == rhs.legacySnapshot && lhs.legacyProgress == rhs.legacyProgress
+            lhs.database === rhs.database && lhs.outline == rhs.outline && lhs.requests == rhs.requests
         }
     }
 
@@ -211,10 +206,7 @@ final class SidebarCounts {
                     return nil
                 }
             }
-        } else {
-            let counts = await Self.legacyCounts(library)
-            guard !Task.isCancelled, self.generation == generation else { return }
-            await apply(counts, generation: generation)
+
         }
     }
 
@@ -230,15 +222,7 @@ final class SidebarCounts {
         Dictionary(uniqueKeysWithValues: counts.map { id, number in (id, Count(id: id, number: number)) })
     }
 
-    @concurrent private static func legacyCounts(_ library: LibraryModel) async -> [EpisodeCountID: Int] {
-        var counts: [EpisodeCountID: Int] = [:]
-        for section in library.sidebar {
-            for item in section.items {
-                if let id = item.destination.episodeCountID { counts[id] = item.count }
-            }
-        }
-        return counts
-    }
+
 }
 
 extension EpisodeStore {

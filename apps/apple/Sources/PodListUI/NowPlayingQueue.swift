@@ -1,8 +1,9 @@
 #if os(macOS)
 import SwiftUI
+import PodListData
 import PodListDomain
 
-struct PlaybackQueueSummary: Sendable {
+struct PlaybackQueueSummary: Equatable, Sendable {
     let name: String
     let countText: String
     let accessibilityValue: String
@@ -76,7 +77,7 @@ struct NowPlayingQueueInput: Equatable {
 }
 
 struct NowPlayingQueue: SwiftUI.View {
-    private struct Row: Identifiable, Sendable {
+    private struct Row: Identifiable, Equatable, Sendable {
         let id: String
         let title: String
         let subtitle: String
@@ -87,13 +88,13 @@ struct NowPlayingQueue: SwiftUI.View {
         let canMoveDown: Bool
     }
 
-    private struct Choice: Identifiable, Sendable {
+    private struct Choice: Identifiable, Equatable, Sendable {
         let id: String
         let name: String
         let active: Bool
     }
 
-    private struct Contents: Sendable {
+    private struct Contents: Equatable, Sendable {
         let playlistID: String
         let summary: PlaybackQueueSummary
         let rows: [Row]
@@ -151,13 +152,34 @@ struct NowPlayingQueue: SwiftUI.View {
         .padding(.horizontal, 20).padding(.vertical, 16)
         .focusedSceneValue(\.podListQueueSelection, selectedCommand)
         .task(id: input) {
-            let next = await Self.prepare(library, loaded: input.loaded)
-            if !Task.isCancelled {
-                if contents?.playlistID != next?.playlistID { selected = nil }
-                contents = next
-                contentsInput = input
+            guard let database = app.database else {
+                await refresh(input, store: nil)
+                return
+            }
+            let feed = await database.subscribeToLibraryChanges()
+            var revision = feed.revision
+            await refresh(input, store: database.episodeStore)
+            for await _ in feed.updates {
+                guard !Task.isCancelled else { return }
+                switch await database.libraryChanges(since: revision, publishedOnly: true) {
+                case let .changes(through, changes):
+                    revision = through
+                    guard changes.contains(where: \.affectsEpisodeMetadata) else { continue }
+                case let .reset(to):
+                    revision = to
+                }
+                await refresh(input, store: database.episodeStore)
             }
         }
+    }
+
+    private func refresh(_ input: NowPlayingQueueInput, store: EpisodeStore?) async {
+        let previous = contents
+        let (next, changed) = await Self.prepareUpdate(library, loaded: input.loaded, store: store, previous: previous)
+        guard !Task.isCancelled else { return }
+        if contents?.playlistID != next?.playlistID { selected = nil }
+        if changed { contents = next }
+        if contentsInput != input { contentsInput = input }
     }
 
     @ViewBuilder private func queue(_ contents: Contents, loaded: PlaybackQueueTarget?) -> some SwiftUI.View {
@@ -261,15 +283,28 @@ struct NowPlayingQueue: SwiftUI.View {
         }
     }
 
-    @concurrent private static func prepare(_ library: LibraryModel, loaded: PlaybackQueueTarget?) async -> Contents? {
+    @concurrent private static func prepareUpdate(_ library: LibraryModel, loaded: PlaybackQueueTarget?,
+                                                  store: EpisodeStore?, previous: Contents?) async -> (Contents?, Bool) {
+        let next = await prepare(library, loaded: loaded, store: store)
+        return (next, next != previous)
+    }
+
+    @concurrent private static func prepare(_ library: LibraryModel, loaded: PlaybackQueueTarget?, store: EpisodeStore?) async -> Contents? {
         let state = library.state
         guard let lookup = library.playlistEntries(state.activePlaylistId) else { return nil }
         let playlist = lookup.playlist
         let first = PlaybackQueueTarget.firstUpcoming(in: playlist, loaded: loaded, indexOf: lookup.index(of:))
-        let rows = playlist.entries.indices.dropFirst(first).map { index in
-            let row = library.row(playlist.entries[index].episodeId)
-            return Row(id: row.id, title: row.title, subtitle: "\(row.podcast) · \(row.durationText)",
-                       artwork: row.artworkURL, podcast: row.podcast, initials: Presentation.initials(row.podcast),
+        let upcoming = playlist.entries.indices.dropFirst(first)
+        let ids = upcoming.map { playlist.entries[$0].episodeId }
+        let summaries = (try? await store?.summaries(ids: ids, generation: 0).value) ?? []
+        let byID = Dictionary(uniqueKeysWithValues: summaries.map { ($0.id, $0) })
+        let rows = zip(upcoming, ids).map { index, id in
+            let summary = byID[id]
+            let podcast = summary?.podcast ?? "Podcast details pending sync"
+            let duration = summary?.duration.map(Presentation.time) ?? "—"
+            return Row(id: id, title: summary?.title ?? "Episode details pending sync",
+                       subtitle: "\(podcast) · \(duration)", artwork: ShareLinks.web(summary?.artworkURL),
+                       podcast: podcast, initials: Presentation.initials(podcast),
                        canMoveUp: index > first, canMoveDown: index + 1 < playlist.entries.count)
         }
         let rowIndex = Dictionary(rows.enumerated().map { ($0.element.id, $0.offset) }, uniquingKeysWith: { first, _ in first })

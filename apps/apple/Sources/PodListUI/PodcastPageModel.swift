@@ -33,17 +33,22 @@ struct PodcastPageEpisode: Identifiable, Sendable {
     let published: Int64
     let duration: Double?
     let localID: String?
+    let shareURL: URL?
+    let hasChapters: Bool
     let badge: EpisodeBadge
     let dateText: String
     let durationText: String
 
-    init(guid: String, title: String, description: String, published: Int64, duration: Double?, localID: String?, badge: EpisodeBadge) {
+    init(guid: String, title: String, description: String, published: Int64, duration: Double?, localID: String?, badge: EpisodeBadge,
+         shareURL: URL? = nil, hasChapters: Bool = false) {
         self.guid = guid
         self.title = title
         self.description = description
         self.published = published
         self.duration = duration
         self.localID = localID
+        self.shareURL = shareURL
+        self.hasChapters = hasChapters
         self.badge = badge
         dateText = Date(timeIntervalSince1970: Double(published) / 1000).formatted(date: .abbreviated, time: .omitted)
         durationText = duration.map(Presentation.time) ?? "—"
@@ -115,19 +120,24 @@ struct PodcastPageHeader: Equatable, Sendable {
 
 extension PodcastPageRows {
     /// Publisher items can be browsed before they have persistent catalogue IDs.
-    @concurrent static func publisherRows(_ publisher: PodcastPublisherFeed?, catalogue: [Episode],
+    @concurrent static func publisherRows(_ publisher: PodcastPublisherFeed?, catalogue: [EpisodeDetail],
                                           subscribed: Bool, search: String, header: PodcastPageHeader, library: LibraryModel)
         async -> Self {
-        let local = catalogue.map { episode in
-            PodcastPageEpisode(guid: episode.guid, title: episode.title, description: episode.description,
+        let local = catalogue.map { detail in
+            let episode = detail.episode
+            return PodcastPageEpisode(guid: episode.guid, title: episode.title, description: episode.description,
                                published: episode.published, duration: episode.duration, localID: episode.id,
-                               badge: library.episodeBadge(episode.id))
+                               badge: library.episodeBadge(episode.id),
+                               shareURL: ShareLinks.episode(page: detail.websiteURL, enclosure: episode.audioUrl),
+                               hasChapters: !episode.chapters.isEmpty || detail.chaptersURL != nil)
         }
         let localByGUID = Dictionary(local.map { ($0.guid, $0) }, uniquingKeysWith: { first, _ in first })
         let remote = (publisher?.value.episodes ?? []).map { episode in
             PodcastPageEpisode(guid: episode.guid, title: episode.title, description: episode.description,
                                published: episode.published, duration: episode.duration,
-                               localID: localByGUID[episode.guid]?.localID, badge: localByGUID[episode.guid]?.badge ?? EpisodeBadge())
+                               localID: localByGUID[episode.guid]?.localID, badge: localByGUID[episode.guid]?.badge ?? EpisodeBadge(),
+                               shareURL: localByGUID[episode.guid]?.shareURL ?? ShareLinks.episode(page: episode.link, enclosure: episode.audioUrl),
+                               hasChapters: localByGUID[episode.guid]?.hasChapters ?? false)
         }
         let preferred = subscribed ? local : remote
         let fallback = subscribed ? remote : local
@@ -155,15 +165,17 @@ struct PodcastPageSelection: Sendable {
     static let empty = Self(episodes: [], rows: [], preview: nil, ids: [],
                             episodeIDs: [], commandIDs: [], inspectorIDs: [], hasRemote: false)
 
-    @concurrent static func prepare(_ list: PodcastPageRows, ids: Set<String>, library: LibraryModel) async -> Self {
+    @concurrent static func prepare(_ list: PodcastPageRows, ids: Set<String>, library: LibraryModel, store: EpisodeStore?) async -> Self {
         let episodes = list.selectedEpisodes(ids)
-        let rows = episodes.compactMap { episode -> EpisodeRow? in
-            guard let id = episode.localID else { return nil }
-            let row = library.row(id)
-            return row.episode == nil ? nil : row
+        let commandIDs = episodes.compactMap(\.localID)
+        let rows: [EpisodeRow]
+        if commandIDs.count == 1, let id = commandIDs.first,
+           let detail = try? await store?.detail(id).value {
+            rows = [library.row(id, detail: detail)]
+        } else {
+            rows = []
         }
         let preview = ids.count == 1 ? ids.first.flatMap { list.previews[$0] } : nil
-        let commandIDs = rows.map(\.id)
         return .init(episodes: episodes, rows: rows, preview: preview, ids: ids,
                      episodeIDs: episodes.map(\.id), commandIDs: commandIDs,
                      inspectorIDs: commandIDs + ids.subtracting(Set(commandIDs)).sorted(),

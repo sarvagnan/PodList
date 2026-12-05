@@ -49,7 +49,7 @@ struct WindowContext: Codable, Equatable {
         return value
     }
 
-    func reconciled(in library: LibraryModel, searchProjection: EpisodeListProjection? = nil, storeBacked: Bool = false) -> Self {
+    func reconciled(in library: LibraryModel) -> Self {
         // Server State and catalogue arrive independently. Empty partial reads are not deletions.
         guard library.snapshot.isReady else { return self }
         var result = self
@@ -74,57 +74,22 @@ struct WindowContext: Codable, Equatable {
             // The publisher page reconciles local IDs and publisher GUIDs after its feed read.
             return result
         }
-        if storeBacked, result.destination == destination {
-            switch destination {
-            case .playlist, .view, .search: return result
-            default: break
-            }
-        }
-        if result.destination == .search {
-            result.timelineSelection = nil
-            // Restore the saved target immediately. Once Search renders, reuse its
-            // membership and ordinals for selection and a missing-anchor fallback.
-            if let searchProjection {
-                result.selection.formIntersection(searchProjection.idSet)
-                result.scrollAnchor = result.scrollAnchor?.reconciled(with: searchProjection.ids, indices: searchProjection.index)
-            }
-            return result
-        }
-        var episodeRows: [EpisodeRow] = []
-        let ids: Set<String>
-        if case let .playlist(id) = result.destination,
-           let playlist = library.playlist(id) {
-            switch result.playlistTab {
-            case .entries:
-                episodeRows = library.rows(for: result.destination, search: result.search)
-                ids = Set(episodeRows.map(\.id))
-            case .history: ids = Set(playlist.history.map(\.episodeId))
-            case .timeline: ids = []
-            }
-            let events = TimelinePresentation.events(playlist, now: library.now)
-            if !events.contains(where: { $0.id == result.timelineSelection }) { result.timelineSelection = nil }
-        } else if result.destination == .views {
-            ids = Set(library.savedViews(search: result.search).map(\.id))
-            result.timelineSelection = nil
-        } else if result.destination == .trash {
-            ids = Set(library.trash(search: result.search).map(\.playlist.id))
-            result.timelineSelection = nil
-        } else {
-            episodeRows = library.rows(for: result.destination, search: result.search)
-            ids = Set(episodeRows.map(\.id))
-            result.timelineSelection = nil
-        }
         let scrollIDs: [String]
         switch result.destination {
-        case .subscriptions: scrollIDs = library.subscriptionGroups(search: result.search).flatMap { $0.subscriptions.map(\.id) }
-        case .views: scrollIDs = library.savedViews(search: result.search).map(\.id)
-        case .trash: scrollIDs = library.trash(search: result.search).map { $0.playlist.id }
-        case let .playlist(id) where result.playlistTab == .timeline:
-            scrollIDs = library.playlist(id).map { TimelinePresentation.events($0, now: library.now).map(\.id) } ?? []
-        case let .playlist(id) where result.playlistTab == .history:
-            scrollIDs = library.state.playlists.first { $0.id == id }?.history.reversed().map(\.episodeId) ?? []
-        default: scrollIDs = episodeRows.map(\.id)
+        case .playlist, .view, .search:
+            // The row source resolves selection and anchors against its committed list.
+            if result.destination == .search { result.timelineSelection = nil }
+            return result
+        case .subscriptions:
+            scrollIDs = library.subscriptionGroups(search: result.search).flatMap { $0.subscriptions.map(\.id) }
+        case .views:
+            scrollIDs = library.savedViews(search: result.search).map(\.id)
+        case .trash:
+            scrollIDs = library.trash(search: result.search).map { $0.playlist.id }
+        default: scrollIDs = []
         }
+        result.timelineSelection = nil
+        let ids = Set(scrollIDs)
         result.scrollAnchor = result.scrollAnchor?.reconciled(with: scrollIDs)
         result.selection.formIntersection(ids)
         return result

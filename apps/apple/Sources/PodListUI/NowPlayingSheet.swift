@@ -2,6 +2,7 @@
 import AppKit
 import SwiftUI
 import PodListDomain
+import PodListData
 
 enum NowPlayingFocusTarget: Hashable {
     case artwork, chapter, queue, section, upNext
@@ -347,8 +348,10 @@ private struct NowPlayingSheet: SwiftUI.View {
     let playlistPresentation: PlaylistPresentation
     let openPlaylist: () -> Void
     let focus: NowPlayingFocusBindings
+    @State private var episodeShare: (id: String, url: URL?)?
 
     var body: some SwiftUI.View {
+        let episodeID = presentation.isOpen ? controller.displayedEpisodeID : nil
         VStack(spacing: 0) {
             Divider()
             HStack(spacing: 0) {
@@ -362,7 +365,7 @@ private struct NowPlayingSheet: SwiftUI.View {
                     .modifier(focus.modifier(.section))
                     switch presentation.tab {
                     case .chapters:
-                        NowPlayingChapters(controller: controller, library: library, app: app)
+                        NowPlayingChapters(controller: controller, app: app)
                     case .details:
                         NowPlayingDetails(controller: controller, library: library, app: app,
                                           playlistPresentation: playlistPresentation)
@@ -380,8 +383,14 @@ private struct NowPlayingSheet: SwiftUI.View {
         .accessibilityElement(children: .contain)
         .accessibilityLabel("Now Playing").accessibilityIdentifier("nowPlaying.sheet")
         .focusedSceneValue(\.podListEpisodeDetails, presentation.isOpen ? { presentation.open(.details) } : nil)
-        .focusedSceneValue(\.podListNowPlayingEpisode, (presentation.isOpen ? controller.displayedEpisodeID : nil).map {
-            NowPlayingEpisodeContext(id: $0, library: library, presentation: playlistPresentation)
+        .task(id: episodeID) {
+            guard let episodeID, let store = app.database?.episodeStore else { episodeShare = nil; return }
+            let summary = try? await store.summaries(ids: [episodeID], generation: 0).value.first
+            if !Task.isCancelled { episodeShare = (episodeID, ShareLinks.web(summary?.shareURL)) }
+        }
+        .focusedSceneValue(\.podListNowPlayingEpisode, episodeID.map { id in
+            NowPlayingEpisodeContext(id: id, library: library, presentation: playlistPresentation,
+                shareURL: episodeShare.flatMap { $0.id == id ? $0.url : nil }, chapters: controller.chapterRows)
         })
         .focusedSceneValue(\.podListPlayerActions, MenuActionContext(actions: [
             .backToNowPlaying: presentation.isOpen && presentation.tab == .details ? { presentation.open(.chapters) } : nil,
@@ -403,13 +412,11 @@ struct NowPlayingChapters: SwiftUI.View {
     }
 
     private struct Input: Equatable {
-        let episodeID: String?
-        let library: LibraryProjectionIdentity
+        let metadata: PlaybackDisplay.Metadata?
         let chapters: [ChapterRow]
     }
 
     let controller: PlaybackController
-    let library: LibraryModel
     let app: ApplicationModel
     @State private var prepared: (input: Input, rows: [Row])?
 
@@ -419,8 +426,7 @@ struct NowPlayingChapters: SwiftUI.View {
         #endif
         let chapters = controller.chapterRows
         let selections = controller.chapterSelection
-        let input = Input(episodeID: controller.displayedEpisodeID, library: library.snapshotIdentity,
-                          chapters: chapters)
+        let input = Input(metadata: controller.metadata, chapters: chapters)
         Group {
             if chapters.isEmpty {
                 ContentUnavailableView("No Chapters", systemImage: "list.bullet")
@@ -440,18 +446,17 @@ struct NowPlayingChapters: SwiftUI.View {
             }
         }
         .task(id: input) {
-            let rows = await Self.prepare(chapters, selections: selections, episodeID: input.episodeID, library: library)
+            let rows = await Self.prepare(chapters, selections: selections, metadata: input.metadata)
             if !Task.isCancelled { prepared = (input, rows) }
         }
     }
 
-    @concurrent private static func prepare(_ chapters: [ChapterRow], selections: [LibraryValue<Bool>], episodeID: String?, library: LibraryModel) async -> [Row] {
-        let episode = episodeID.map { library.row($0) }
-        let podcast = episode?.podcast ?? ""
+    @concurrent private static func prepare(_ chapters: [ChapterRow], selections: [LibraryValue<Bool>], metadata: PlaybackDisplay.Metadata?) async -> [Row] {
+        let podcast = metadata?.podcast ?? ""
         let initials = Presentation.initials(podcast)
         return zip(chapters, selections).map { chapter, selection in
             let time = Presentation.time(chapter.chapter.start)
-            return Row(chapter: chapter, artwork: chapter.chapter.artwork.flatMap { URL(string: $0.url) } ?? episode?.artworkURL,
+            return Row(chapter: chapter, artwork: chapter.chapter.artwork.flatMap { URL(string: $0.url) } ?? metadata?.artwork,
                        podcast: podcast, initials: initials, time: time, seekLabel: "Go to \(chapter.title) at \(time)",
                        selection: selection)
         }

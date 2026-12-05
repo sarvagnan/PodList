@@ -77,13 +77,17 @@ public struct PodListWindow: SwiftUI.View {
     }
 
     private func openLink(_ link: PodListLink) {
-        guard let library = app.library else { return }
-        guard window.open(link, in: library) else {
-            linkError = "This \(link.kindName) is no longer in this Library. It may have been removed or belong to another Library."
-            return
+        Task {
+            guard let library = app.library, let database = app.database else { return }
+            let available = await link.exists(in: library, store: database.episodeStore)
+            guard app.database === database else { return }
+            guard available, window.open(link, in: library, episodeAvailable: available) else {
+                linkError = "This \(link.kindName) is no longer in this Library. It may have been removed or belong to another Library."
+                return
+            }
+            window.nowPlaying.close()
+            if case .playlist = link { window.showPlaylistTab(.entries) }
         }
-        window.nowPlaying.close()
-        if case .playlist = link { window.showPlaylistTab(.entries) }
     }
 
     private func openActivePlaylist() {
@@ -449,11 +453,11 @@ public struct PodListWindow: SwiftUI.View {
         Task { await editor.reverse(redo: redo, restored: restored) }
     }
 
-    private func restoredEntriesHandler(using editor: LibraryEditingModel) -> @MainActor ([RestoredEntries]) -> Void {
+    private func restoredEntriesHandler(using editor: LibraryEditingModel) -> @MainActor ([RestoredEntries]) async -> Void {
         let origin = window.restorationOrigin
         return { entries in
-            if app.libraryEditing === editor, let library = app.library {
-                window.revealRestoredEntries(entries, in: library, from: origin)
+            if app.libraryEditing === editor, let library = app.library, let database = app.database {
+                await window.revealRestoredEntries(entries, in: library, store: database.episodeStore, from: origin)
             }
         }
     }
@@ -748,7 +752,7 @@ public struct PodListWindow: SwiftUI.View {
         defer { PerformanceSignposts.end("WindowReconcileSelection", interval) }
         guard deletedPlaylistBehindSettings(in: library) == nil else { return }
         let current = currentContext
-        let context = current.reconciled(in: library, storeBacked: true)
+        let context = current.reconciled(in: library)
         guard context != current else { return }
         window.restore(context)
     }
@@ -772,7 +776,7 @@ public struct PodListWindow: SwiftUI.View {
         let libraryID = app.origin ?? "standalone"
         let archived = saved.flatMap { $0.libraryID == libraryID ? $0 : nil }
             ?? WindowContext(libraryID: libraryID, destination: initialDestination ?? .subscriptions)
-        let context = archived.reconciled(in: library, storeBacked: true)
+        let context = archived.reconciled(in: library)
         window.restore(context)
         columns = context.columns.visibility
         sceneInspectorEnabled = context.inspectorVisible ?? defaultInspectorVisible
@@ -1011,7 +1015,7 @@ private struct LibraryEpisodeSelection {
         let selection = prepared?.ids == ids ? prepared : nil
         let rows = selection?.rows ?? []
         return Selected(ids: ids, rows: rows, commandIDs: selection?.commandIDs ?? [],
-                        hasInspectorSelection: !rows.isEmpty || selection?.preview != nil, preview: selection?.preview,
+                        hasInspectorSelection: selection?.commandIDs.isEmpty == false || selection?.preview != nil, preview: selection?.preview,
                         preparedInspectorIDs: selection?.inspectorIDs)
     }
 }

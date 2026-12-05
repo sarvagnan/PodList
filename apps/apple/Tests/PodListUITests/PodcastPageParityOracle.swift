@@ -45,7 +45,7 @@ final class PodcastPageSnapshot {
         author = catalogue?.author ?? feed?.author ?? subscription?.author ?? ""
         description = Presentation.plainShowNotes(catalogue?.description ?? feed?.description ?? subscription?.description ?? "")
 
-        let local = library.snapshot.episodes.lazy.filter { $0.subscriptionId == subscription?.id }.map {
+        let local = library.fixtureEpisodes.lazy.filter { $0.subscriptionId == subscription?.id }.map {
             return PodcastPageEpisode(guid: $0.guid, title: $0.title, description: $0.description, published: $0.published,
                 duration: $0.duration, localID: $0.id, badge: library.episodeBadge($0.id))
         }

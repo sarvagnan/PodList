@@ -247,7 +247,7 @@ public final class PlaylistEditingModel {
         !busy && !ended && (redo ? history.redo != nil : history.undo != nil)
     }
 
-    public func reverse(redo: Bool = false, restored: (@MainActor ([RestoredEntries]) -> Void)? = nil) async {
+    public func reverse(redo: Bool = false, restored: (@MainActor ([RestoredEntries]) async -> Void)? = nil) async {
         await beginReverse(redo: redo, restored: restored)?.value
     }
     #if PODLIST_UI_TOUR
@@ -275,7 +275,7 @@ public final class PlaylistEditingModel {
     #endif
 
     private func beginReverse(redo: Bool, expectedID: UUID? = nil,
-                              restored: (@MainActor ([RestoredEntries]) -> Void)? = nil) -> Task<Void, Never>? {
+                              restored: (@MainActor ([RestoredEntries]) async -> Void)? = nil) -> Task<Void, Never>? {
         let candidate = redo ? history.redo : history.undo
         guard !busy, !ended, let step = candidate, expectedID == nil || expectedID == step.id else {
             #if PODLIST_UI_TOUR
@@ -349,7 +349,7 @@ public final class PlaylistEditingModel {
                 }
                 await (step.changesCatalogue ? externalChanged : changed)()
                 if step.changesCatalogue { player()?.refresh() }
-                if !self.ended, let entries = restoredByUndo ?? externalRestoration { restored?(entries) }
+                if !self.ended, let entries = restoredByUndo ?? externalRestoration { await restored?(entries) }
                 #if PODLIST_UI_TOUR
                 TourEditHistoryTrace.record("\(trace) result=success changes=\(step.changes.count)")
                 #endif

@@ -240,7 +240,9 @@ extension EpisodeStore {
 
     package func timedCounts(_ requests: [EpisodeCountRequest], now: Int64, generation: UInt64)
         async throws -> EpisodeQueryResult<EpisodeCountBatch> {
-        try await tagged(generation, count: true) { db in
+        let interval = PerformanceSignposts.begin("EpisodeCounts")
+        defer { PerformanceSignposts.end("EpisodeCounts", interval) }
+        return try await tagged(generation, count: true) { db in
             try db.advanceEpisodeCounts(history: database.publishedRevision)
             var counts: [EpisodeCountID: Int] = [:]
             var refreshAt: Int64?

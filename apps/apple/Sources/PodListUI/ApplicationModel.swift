@@ -269,7 +269,7 @@ public final class ApplicationModel {
     private func install(db: LocalDatabase, address: ServerAddress?, token: UUID, checkedClient: SyncClient? = nil) async throws {
         try await db.ensureState()
         let device = try await db.installation()
-        let snapshot = try await db.readLibrary()
+        let snapshot = try await db.readLibraryMetadata()
         guard generation == token else { return }
         let prepared = await Self.buildLibrary(snapshot, deviceID: device.id)
         guard generation == token else { return }
@@ -295,7 +295,7 @@ public final class ApplicationModel {
                 Task { @MainActor in
                     guard let self, self.generation == token else { return }
                     guard self.downloadStatuses != statuses else { return }
-                    self.receiveDownloadStatuses(statuses)
+                    await self.receiveDownloadStatuses(statuses)
                     self.scheduleRules()
                 }
             }
@@ -326,7 +326,7 @@ public final class ApplicationModel {
                 await self.catalogueEdited(token: token, refreshPlayback: false)
             }, changed: { [weak self] in
                 guard let self, self.generation == token else { return }
-                await self.reloadLocalState(includeSubscriptions: true)
+                await self.reloadLocalState()
                 if self.generation == token { self.requestSync() }
             })
         if let editing { announcements = editing.announcements }
@@ -494,7 +494,13 @@ public final class ApplicationModel {
         pauseEpisodeSearchIndexing()
         defer { if generation == scheduleToken { scheduleEpisodeSearchIndexing() } }
         syncTask?.cancel(); syncSchedule.begin()
+        let heartbeat = PerformanceSignposts.isEnabled ? monitorSyncResponsiveness() : nil
         let failure = await operation()
+        if let heartbeat {
+            heartbeat.cancel()
+            let stall = await heartbeat.value
+            PerformanceSignposts.syncResources(stallSeconds: stall, rssBytes: peakRSSBytes())
+        }
         guard generation == scheduleToken, automaticSync else { return }
         scheduleSync(after: syncSchedule.finish(after: failure), token: scheduleToken)
     }
@@ -540,7 +546,7 @@ public final class ApplicationModel {
         }
         // Read even on failure: either independent pull may already have committed.
         do {
-            try await updateLibrary(.catalogue)
+            try await updateLibrary()
             guard generation == token else { return nil }
             playback?.refresh()
         } catch { failure = error }
@@ -679,13 +685,14 @@ public final class ApplicationModel {
 
     public func reloadLocal() async {
         do {
-            try await updateLibrary(.catalogue)
+            try await updateLibrary()
             scheduleEpisodeSearchIndexing()
+            scheduleRules()
         } catch { syncError = ConnectionValidation.message(for: error) }
     }
 
-    func reloadLocalState(includeSubscriptions: Bool = false) async {
-        do { try await updateLibrary(.state(includeSubscriptions: includeSubscriptions)) }
+    func reloadLocalState() async {
+        do { try await updateLibrary() }
         catch { syncError = ConnectionValidation.message(for: error) }
     }
 
@@ -697,93 +704,36 @@ public final class ApplicationModel {
         requestSync()
     }
 
-    private enum LibraryRead {
-        case catalogue
-        case state(includeSubscriptions: Bool)
-        case episodePresentation(id: String, publisherLinks: Bool)
-    }
-
-    private enum CatalogueRefresh {
-        case state(LibrarySnapshot)
-        case replacement(LibraryModel)
-    }
-
     @concurrent private nonisolated static func buildLibrary(_ snapshot: LibrarySnapshot, deviceID: String) async -> LibraryModel {
         PerformanceSignposts.measure("LibraryModelInit") { LibraryModel(snapshot: snapshot, deviceID: deviceID) }
     }
 
-    @concurrent private nonisolated static func readCatalogue(from database: LocalDatabase, reusing library: LibraryModel?,
-                                                              deviceID: String) async throws -> CatalogueRefresh {
-        let snapshot: LibrarySnapshot
-        do {
-            let interval = PerformanceSignposts.begin("UpdateLibraryRead")
-            defer { PerformanceSignposts.end("UpdateLibraryRead", interval) }
-            snapshot = try await database.readLibrary(reusing: library?.snapshot)
-        }
-        if let reused = PerformanceSignposts.measure("UpdateLibraryCompare", { library?.reusingCatalogue(for: snapshot) }) {
-            return .state(reused)
-        }
-        return .replacement(await buildLibrary(snapshot, deviceID: deviceID))
-    }
-
-    @concurrent private nonisolated static func readEpisodePresentation(id: String, publisherLinks: Bool,
-            store: EpisodeStore, snapshot: LibrarySnapshot, deviceID: String) async throws -> LibraryModel? {
-        guard let update = try await store.presentationUpdate(for: id, publisherLinks: publisherLinks),
-              let index = snapshot.episodes.firstIndex(where: { $0.id == id }) else { return nil }
-        var episodeLinks = snapshot.episodeLinks
-        var podcastLinks = snapshot.podcastLinks
-        for link in update.episodeLinks { episodeLinks[link.id] = link.url }
-        if let link = update.podcastLink { podcastLinks[link.id] = link.url }
-        guard snapshot.episodes[index].chapters != update.chapters || episodeLinks != snapshot.episodeLinks ||
-              podcastLinks != snapshot.podcastLinks else { return nil }
-        var episodes = snapshot.episodes
-        episodes[index].chapters = update.chapters
-        return await buildLibrary(LibrarySnapshot(state: snapshot.state, subscriptions: snapshot.subscriptions,
-            episodes: episodes, episodeLinks: episodeLinks, podcastLinks: podcastLinks, isReady: snapshot.isReady),
-            deviceID: deviceID)
-    }
-
     @ObservationIgnored private var libraryRead: Task<Void, any Error>?
 
-    /// Keep publication in read order. In particular, a local State read must
-    /// never overwrite State from a later pull or reuse an older catalogue.
-    private func updateLibrary(_ kind: LibraryRead) async throws {
+    /// Serialize metadata publication so an older read cannot overwrite newer State.
+    private func updateLibrary() async throws {
         let interval = PerformanceSignposts.begin("UpdateLibrary")
         defer { PerformanceSignposts.end("UpdateLibrary", interval) }
-        guard let database else { return }
+        guard let database, let library else { return }
         let token = generation
         let previous = libraryRead
         let task = Task { @MainActor [weak self] in
             _ = await previous?.result
             guard let self, self.generation == token else { return }
-            if case let .episodePresentation(id, publisherLinks) = kind {
-                guard let library = self.library,
-                      let updated = try await Self.readEpisodePresentation(id: id, publisherLinks: publisherLinks,
-                          store: database.episodeStore, snapshot: library.snapshot, deviceID: self.deviceID),
-                      self.generation == token else { return }
-                self.library = updated
-                return
-            } else if case let .state(includeSubscriptions) = kind, let library = self.library {
-                let snapshot = try await database.readLocalState(in: library.snapshot, includeSubscriptions: includeSubscriptions)
-                guard self.generation == token else { return }
-                guard library.applyLocalState(snapshot) else { return }
-                self.libraryChanged?(database, library.snapshot.isReady)
-            } else {
-                let library = self.library
-                let refresh = try await Self.readCatalogue(from: database, reusing: library, deviceID: self.deviceID)
-                guard self.generation == token else { return }
-                switch refresh {
-                case let .state(snapshot):
-                    guard let library, library.applyLocalState(snapshot) else { return }
-                    self.libraryChanged?(database, snapshot.isReady)
-                case let .replacement(prepared):
-                    PerformanceSignposts.measure("UpdateLibraryPublish") {
-                        self.library = prepared
-                    }
-                    PerformanceSignposts.measure("UpdateLibraryReconcile") {
-                        self.libraryEditing?.reconcile(prepared.snapshot)
-                    }
-                }
+            let read = PerformanceSignposts.begin("UpdateLibraryRead")
+            let snapshot: LibrarySnapshot
+            do {
+                defer { PerformanceSignposts.end("UpdateLibraryRead", read) }
+                snapshot = try await database.readLibraryMetadata()
+            }
+            guard self.generation == token else { return }
+            let changed = PerformanceSignposts.measure("UpdateLibraryPublish") {
+                library.applyLocalState(snapshot)
+            }
+            guard changed else { return }
+            self.libraryChanged?(database, snapshot.isReady)
+            PerformanceSignposts.measure("UpdateLibraryReconcile") {
+                self.libraryEditing?.reconcile(snapshot)
             }
             self.scheduleRules()
         }
@@ -803,15 +753,13 @@ public final class ApplicationModel {
         let token = generation
         let store = database.episodeStore
         guard let source = try? await store.publisherSource(for: id), generation == token else { return }
-        let readPublisherMetadata: Bool
         if source.websiteURL == nil {
-            readPublisherMetadata = (try? await libraryEditing?.source.readPodcast(source.feedURL)) != nil
-        } else { readPublisherMetadata = false }
+            _ = try? await libraryEditing?.source.readPodcast(source.feedURL)
+        }
         guard generation == token else { return }
         _ = try? await ChapterResolver.resolve(episodeID: id, origin: origin.flatMap(URL.init(string:)), database: database)
         guard generation == token else { return }
-        do { try await updateLibrary(.episodePresentation(id: id, publisherLinks: readPublisherMetadata)) }
-        catch { syncError = ConnectionValidation.message(for: error) }
+        if source.websiteURL == nil { await reloadLocal() }
         if generation == token { playback?.refresh() }
     }
     public func setDownloadRule(subscription: String, mode: DownloadMode, cap: Int64?) {
@@ -861,20 +809,12 @@ public final class ApplicationModel {
     }
     /// Only transitions from a running download are completion announcements;
     /// loading stored downloads at launch must stay silent.
-    func receiveDownloadStatuses(_ statuses: [String: DownloadStatus]) {
-        for id in statuses.keys.sorted() {
-            guard let next = statuses[id], let previous = downloadStatuses[id] else { continue }
-            let completed = next.phase == .stored && previous.phase != .stored
-            let failed = next.phase == .failed && (previous.phase != .failed || previous.error == nil)
-            guard completed || failed else { continue }
-            let title = library?.row(id).episode?.title ?? "Episode"
-            if completed {
-                editing?.showNotice("Downloaded \(title) on this Mac.")
-            } else {
-                // A failed retry is a new event even when the server repeats its error.
-                announcements.error(nil)
-                announcements.error("Could not download \(title). Check your connection and retry.")
-            }
+    func receiveDownloadStatuses(_ statuses: [String: DownloadStatus]) async {
+        let completed = statuses.keys.sorted().compactMap { id -> (String, Bool)? in
+            guard let next = statuses[id], let previous = downloadStatuses[id] else { return nil }
+            if next.phase == .stored, previous.phase != .stored { return (id, true) }
+            if next.phase == .failed, previous.phase != .failed || previous.error == nil { return (id, false) }
+            return nil
         }
         downloadStatuses = statuses.mapValues { status in
             var safe = status
@@ -883,6 +823,20 @@ public final class ApplicationModel {
                 safe.error = FailureOperation.download.message
             }
             return safe
+        }
+        guard !completed.isEmpty else { return }
+        let token = generation
+        let summaries = try? await database?.episodeStore.summaries(ids: completed.map { $0.0 }, generation: 0).value
+        guard generation == token else { return }
+        let titles = Dictionary(uniqueKeysWithValues: (summaries ?? []).map { ($0.id, $0.title) })
+        for (id, stored) in completed {
+            let title = titles[id] ?? "Episode"
+            if stored {
+                editing?.showNotice("Downloaded \(title) on this Mac.")
+            } else {
+                announcements.error(nil)
+                announcements.error("Could not download \(title). Check your connection and retry.")
+            }
         }
     }
 

@@ -41,7 +41,7 @@ func playlistStoreParity(seed: UInt64) async throws {
     let db = try LocalDatabase(path: ":memory:", standalone: true)
     try await db.saveState(state)
     try await db.upsertLibrary(subscriptions: [subscription()], episodes: episodes)
-    let library = LibraryModel(snapshot: try await db.readLibrary(), deviceID: "test", now: 0)
+    let library = LibraryModel(fixture: try await db.readCatalogueFixture(), deviceID: "test", now: 0)
     let id = state.playlists[0].id
     for search in ["", "rain", "pending sync", "absent", "👩", "👩🏽‍💻"] {
         let expected = library.rows(for: .playlist(id), search: search)
@@ -101,7 +101,7 @@ func storedEpisodeRowsMatchTheInMemoryLibraryAndViews(seed: UInt64) async throws
     let db = try LocalDatabase(path: ":memory:", standalone: true)
     try await db.saveState(state)
     try await db.upsertLibrary(subscriptions: subs, episodes: episodes)
-    let library = LibraryModel(snapshot: try await db.readLibrary(), deviceID: "test", now: 20)
+    let library = LibraryModel(fixture: try await db.readCatalogueFixture(), deviceID: "test", now: 20)
     let window = WindowModel()
     let source = StoreEpisodeRows()
 
@@ -110,7 +110,7 @@ func storedEpisodeRowsMatchTheInMemoryLibraryAndViews(seed: UInt64) async throws
     var pending = episodes[0]
     pending.description += " midnight waves"
     try await db.upsertLibrary(subscriptions: [], episodes: [pending])
-    let searchLibrary = LibraryModel(snapshot: try await db.readLibrary(), deviceID: "test", now: 20)
+    let searchLibrary = LibraryModel(fixture: try await db.readCatalogueFixture(), deviceID: "test", now: 20)
     for destination in destinations {
         window.navigate(to: destination)
         for search in destination == .search ? ["", "am notes", "midnight waves", "50%", "_ \\", "a", "WÁVES", "  \u{feff}  "] : ["", "am notes"] {
@@ -217,7 +217,7 @@ func storedEpisodeRowsMatchTheInMemoryLibraryAndViews(seed: UInt64) async throws
 @MainActor
 @Test func storedRowsDropOldGenerationsAndCyclePrefixInDisplayOrder() async throws {
     let db = try await fixtureDatabase()
-    let library = LibraryModel(snapshot: try await db.readLibrary(), deviceID: "test", now: 0)
+    let library = LibraryModel(fixture: try await db.readCatalogueFixture(), deviceID: "test", now: 0)
     let window = WindowModel()
     window.navigate(to: .view("all"))
     let saved = try #require(library.savedView("all"))
@@ -294,7 +294,7 @@ func storedEpisodeRowsMatchTheInMemoryLibraryAndViews(seed: UInt64) async throws
     #expect(initial.accessibilityLabel() == "Episodes, resizable columns")
     try await db.upsertLibrary(subscriptions: [], episodes: [episode("b")], cursor: 1)
     await app.reloadLocal()
-    #expect(app.library?.episode("b") != nil)
+    #expect(try await db.hasEpisode(id: "b"))
     host.contentView?.superview?.layoutSubtreeIfNeeded()
     #expect(table(in: controller.view) === initial)
     #expect(initial.numberOfRows == 1)
@@ -391,7 +391,7 @@ private func reviewEpisodes() -> [Episode] {
     var pending = episode("pending", title: "abc 🧑🏾", published: 1)
     pending.description = "abc か\u{3099}"
     try await db.upsertLibrary(subscriptions: [], episodes: [pending])
-    let library = LibraryModel(snapshot: try await db.readLibrary(), deviceID: "test", now: 0)
+    let library = LibraryModel(fixture: try await db.readCatalogueFixture(), deviceID: "test", now: 0)
     let expected = ["indexed", "pending"]
     for query in ["🧑", "か", "abc 🧑", "abc か"] {
         let legacy = library.rows(for: .search, search: query).map(\.id)
@@ -516,7 +516,7 @@ private func reviewEpisodes() -> [Episode] {
     let db = try LocalDatabase(path: ":memory:", standalone: true)
     try await db.saveState(.initial())
     try await db.upsertLibrary(subscriptions: [subscription()], episodes: [episode(), episode("b", title: "Beta")])
-    let library = LibraryModel(snapshot: try await db.readLibrary(), deviceID: "test", now: 0)
+    let library = LibraryModel(fixture: try await db.readCatalogueFixture(), deviceID: "test", now: 0)
     let window = WindowModel()
     window.navigate(to: .search)
     let rows = StoreEpisodeRows()
@@ -530,7 +530,7 @@ private func reviewEpisodes() -> [Episode] {
     let barrier = StoreReadBarrier()
     rows.beforeSelectionRead = barrier.hold
     defer { barrier.release() }
-    try #require(window.open(.episode("b"), in: library))
+    try #require(window.open(.episode("b"), in: library, episodeAvailable: try await db.episodeStore.containsInLibrary("b")))
     rows.syncSelection(window.selection)
     try await until { barrier.entries == 1 }
     #expect(rows.selection.ids == ["a"])
@@ -593,7 +593,7 @@ private func reviewDatabaseDirectory() throws -> URL {
     try await db.saveState(.initial())
     let episodes = reviewEpisodes()
     try await db.upsertLibrary(subscriptions: [subscription()], episodes: episodes)
-    let library = LibraryModel(snapshot: try await db.readLibrary(), deviceID: "test", now: 0)
+    let library = LibraryModel(fixture: try await db.readCatalogueFixture(), deviceID: "test", now: 0)
     let window = WindowModel()
     let rows = StoreEpisodeRows()
     let task = Task { await rows.run(.view(reviewFixtureView(), now: 0), database: db, window: window) }
@@ -613,8 +613,8 @@ private func reviewDatabaseDirectory() throws -> URL {
     coordinator.apply(.init(rows: rows, layout: .init(width: 685), selection: window.listBinding(\.selection),
         anchor: .constant(nil), activate: { _ in }, contextMenu: { _ in nil }, rowAction: { _, _ in },
         copyStoredRows: { copied = $0 }, dragStoredRow: { source in
-            dragProvider = EpisodePasteboardProvider.dragProvider(source, library: library)
-            return EpisodePasteboardProvider.drag(source, library: library)
+            dragProvider = EpisodePasteboardProvider.dragProvider(source)
+            return EpisodePasteboardProvider.drag(source)
         }, activateStoredRows: { activated = $0 }), to: scroll)
 
     let barrier = StoreReadBarrier()
@@ -771,14 +771,14 @@ private func reviewDatabaseDirectory() throws -> URL {
     window.selection = ["a"]
     window.scrollAnchor = .init(id: "a", index: 0)
     let rows = StoreEpisodeRows()
-    let initial = try await db.readLibrary()
+    let initial = try await db.readLibraryMetadata()
     #expect(!initial.isReady)
     let task = Task { await rows.run(.view(view, now: 0), database: db, window: window, ready: initial.isReady) }
     defer { task.cancel() }
     try await until { rows.totalCount == 0 }
 
     try await db.upsertLibrary(subscriptions: [subscription()], episodes: [episode()], cursor: 1, catalogueComplete: true)
-    let catalogue = try await db.readLibrary()
+    let catalogue = try await db.readLibraryMetadata()
     let revision = await db.libraryRevision()
     try await until { rows.revision >= revision }
     await rows.waitForSelection()
@@ -789,7 +789,7 @@ private func reviewDatabaseDirectory() throws -> URL {
     var state = State.initial()
     state.episodeStates["a"] = .init(episodeId: "a", played: nil, starred: true)
     try await db.commitPull(.init(cursor: 1, snapshot: state, operations: []), sent: [])
-    let ready = try await db.readLocalState(in: catalogue)
+    let ready = try await db.readLibraryMetadata()
     #expect(ready.isReady)
     let library = LibraryModel(snapshot: catalogue, deviceID: "test", now: 0)
     #expect(library.applyLocalState(ready, at: 0))
@@ -851,7 +851,7 @@ private func reviewDatabaseDirectory() throws -> URL {
     var state = State.initial()
     state.views = [view]
     func input(_ subscriptions: [Subscription]) throws -> ViewDescription.Input {
-        let library = LibraryModel(snapshot: .init(state: state, subscriptions: subscriptions, episodes: []),
+        let library = LibraryModel(fixture: .init(state: state, subscriptions: subscriptions, episodes: []),
                                    deviceID: "test", now: 0)
         return try #require(library.viewDescription(view.id))
     }

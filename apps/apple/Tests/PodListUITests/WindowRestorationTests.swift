@@ -58,7 +58,7 @@ private func restorationLibrary(ready: Bool = true) -> LibraryModel {
     var state = fixtureState()
     state.playlists[0].history = [.init(episodeId: "past", finishedAt: 900)]
     state.playlists[0].timeline = [.init(at: 800, episodeId: "a", position: 30)]
-    return LibraryModel(snapshot: .init(state: state, subscriptions: [subscription(), subscription("removed", removed: true)],
+    return LibraryModel(fixture: .init(state: state, subscriptions: [subscription(), subscription("removed", removed: true)],
                                        episodes: [episode(), episode("b", title: "Beta")], isReady: ready), deviceID: "this", now: 1_000)
 }
 
@@ -184,8 +184,27 @@ private func restorationLibrary(ready: Bool = true) -> LibraryModel {
     #expect(WindowContext.decode(future.encoded) == nil)
 }
 
-@MainActor @Test func legacyDisplaySortIsIgnoredOnRestoreAndWhenReturningFromPodcast() throws {
-    let library = LibraryModel(snapshot: .init(state: fixtureState(), subscriptions: [subscription()],
+/// Run the same row source as the window so selection and anchor checks include committed membership.
+@MainActor
+private func restoreEpisodeRows(_ context: WindowContext, in library: LibraryModel,
+                                window: WindowModel, query: EpisodeListQuery,
+                                settled: @escaping @MainActor () -> Bool) async throws {
+    let db = try LocalDatabase(path: ":memory:", standalone: true)
+    try await db.saveState(library.state)
+    try await db.upsertLibrary(subscriptions: library.snapshot.subscriptions, episodes: library.fixtureEpisodes)
+    window.restore(context.reconciled(in: library))
+    let rows = StoreEpisodeRows()
+    let task = Task { await rows.run(query, database: db, window: window, ready: library.snapshot.isReady) }
+    defer { task.cancel() }
+    let deadline = ContinuousClock.now.advanced(by: .seconds(30))
+    while (rows.totalCount == nil || !settled()) && ContinuousClock.now < deadline {
+        try await Task.sleep(for: .milliseconds(5))
+    }
+    try #require(rows.totalCount != nil && settled())
+}
+
+@MainActor @Test func legacyDisplaySortIsIgnoredOnRestoreAndWhenReturningFromPodcast() async throws {
+    let library = LibraryModel(fixture: .init(state: fixtureState(), subscriptions: [subscription()],
                                                episodes: [episode(), episode("b", title: "Beta", published: 200)]), deviceID: "this")
     let archive = Data("""
         {
@@ -207,7 +226,11 @@ private func restorationLibrary(ready: Bool = true) -> LibraryModel {
     var viewContext = context
     viewContext.podcastFeed = nil
     viewContext.podcastOrigin = nil
-    window.restore(viewContext.reconciled(in: library))
+    let view = try #require(library.savedView("all"))
+    try await restoreEpisodeRows(viewContext, in: library, window: window,
+                                 query: .view(view, now: library.now, search: viewContext.search)) {
+        window.scrollAnchor == RowAnchor(id: "b", index: 0)
+    }
     #expect(window.destination == .view("all") && window.search == "science" && window.selection == ["a"])
     #expect(window.scrollAnchor == RowAnchor(id: "b", index: 0))
     #expect(window.rows(in: library).map(\.id) == ["b", "a"])
@@ -241,17 +264,22 @@ private func restorationLibrary(ready: Bool = true) -> LibraryModel {
     }
 }
 
-@Test func restorationDropsMissingIDsButKeepsEntriesAwaitingMetadata() {
+@MainActor @Test func restorationDropsMissingIDsButKeepsEntriesAwaitingMetadata() async throws {
+    let library = restorationLibrary()
+    let window = WindowModel()
     let value = WindowContext(destination: .playlist("default"), selection: ["a", "pending", "gone"],
                               subscriptionSelection: ["s", "removed", "gone"])
-    let result = value.reconciled(in: restorationLibrary())
-    #expect(result.destination == value.destination)
-    #expect(result.selection == ["a", "pending"])
-    #expect(result.subscriptionSelection == ["s"])
-    #expect(result.reconciled(in: restorationLibrary()) == result)
+    try await restoreEpisodeRows(value, in: library, window: window, query: .playlist("default")) {
+        window.selection == ["a", "pending"]
+    }
+    #expect(window.destination == value.destination)
+    #expect(window.subscriptionSelection == ["s"])
     let filtered = WindowContext(destination: .view("all"), search: "Alpha", selection: ["a", "b", "gone"])
-        .reconciled(in: restorationLibrary())
-    #expect(filtered.selection == ["a"])
+    let view = try #require(library.savedView("all"))
+    try await restoreEpisodeRows(filtered, in: library, window: window,
+                                 query: .view(view, now: library.now, search: filtered.search)) {
+        window.selection == ["a"]
+    }
 }
 
 @Test func allViewsRestoresOnlyExistingViewSelections() throws {
@@ -263,16 +291,24 @@ private func restorationLibrary(ready: Bool = true) -> LibraryModel {
     #expect(restored.selection == [id])
 }
 
-@Test func historyAndTimelineRestoreAgainstTheirOwnRows() {
+@MainActor @Test func historyAndTimelineRestoreAgainstTheirOwnRows() async throws {
     let library = restorationLibrary()
+    let window = WindowModel()
     let history = WindowContext(destination: .playlist("default"), selection: ["past", "a", "gone"], playlistTab: .history)
-        .reconciled(in: library)
-    #expect(history.playlistTab == .history && history.selection == ["past"])
-    let event = TimelinePresentation.events(library.state.playlists[0], now: library.now).first!.id
+    try await restoreEpisodeRows(history, in: library, window: window, query: .history("default")) {
+        window.selection == ["past"]
+    }
+    #expect(window.playlistTab == .history)
+    let events = TimelinePresentation.events(library.state.playlists[0], now: library.now).map(\.id)
+    let event = try #require(events.first)
     var timeline = WindowContext(destination: .playlist("default"), playlistTab: .timeline, timelineSelection: event)
-    #expect(timeline.reconciled(in: library).timelineSelection == event)
+    window.restore(timeline.reconciled(in: library))
+    window.reconcileTimeline(ids: events)
+    #expect(window.timelineSelection == event)
     timeline.timelineSelection = "expired"
-    #expect(timeline.reconciled(in: library).timelineSelection == nil)
+    window.restore(timeline.reconciled(in: library))
+    window.reconcileTimeline(ids: events)
+    #expect(window.timelineSelection == nil)
 }
 
 @Test func incompleteLibraryDoesNotPruneRestoredContext() {
@@ -292,7 +328,7 @@ private func restorationLibrary(ready: Bool = true) -> LibraryModel {
 
 @MainActor @Test func applyingRestorationIsWindowLocalAndProducesNoLibraryEdits() async throws {
     let db = try await fixtureDatabase()
-    let before = try await db.readLibrary()
+    let before = try await db.readLibraryMetadata()
     let window = WindowModel(), newWindow = WindowModel()
     let value = WindowContext(destination: .playlist("default"), search: "Alpha", selection: ["a"],
                               playlistTab: .history,
@@ -300,7 +336,7 @@ private func restorationLibrary(ready: Bool = true) -> LibraryModel {
     window.restore(try #require(WindowContext.decode(value.encoded)))
     #expect(window.destination == value.destination && window.selection == value.selection && window.search == value.search)
     #expect(newWindow.destination == .subscriptions && newWindow.selection.isEmpty)
-    #expect(try await db.readLibrary() == before)
+    #expect(try await db.readLibraryMetadata() == before)
     #expect(try await db.outbox().isEmpty)
 }
 
@@ -328,14 +364,16 @@ private func restorationLibrary(ready: Bool = true) -> LibraryModel {
     #expect(restored.scrollAnchor == nil && restored.paneWidths == nil)
 }
 
-@Test func readingAnchorReconcilesInDisplayOrderWithoutChangingSelection() {
+@MainActor @Test func readingAnchorReconcilesInDisplayOrderWithoutChangingSelection() async throws {
     let library = restorationLibrary()
     let value = WindowContext(destination: .playlist("default"), selection: ["a"],
                               scrollAnchor: .init(id: "removed", index: 1), paneWidths: .init(sidebar: 80, inspector: 900))
-    let restored = value.reconciled(in: library)
-    #expect(restored.scrollAnchor == RowAnchor(id: "a", index: 1))
-    #expect(restored.selection == ["a"])
-    #expect(restored.paneWidths == PaneWidths(sidebar: 180, inspector: 440))
+    let window = WindowModel()
+    try await restoreEpisodeRows(value, in: library, window: window, query: .playlist("default")) {
+        window.scrollAnchor == RowAnchor(id: "a", index: 1)
+    }
+    #expect(window.selection == ["a"])
+    #expect(window.paneWidths == PaneWidths(sidebar: 180, inspector: 440))
     #expect(value.reconciled(in: restorationLibrary(ready: false)) == value)
     #expect(RowAnchor(id: "gone", index: 99).reconciled(with: ["a", "b"]) == RowAnchor(id: "b", index: 1))
     #expect(RowAnchor(id: "b", index: 0).reconciled(with: ["a", "b"]) == RowAnchor(id: "b", index: 1))
@@ -476,24 +514,27 @@ private func restorationLibrary(ready: Bool = true) -> LibraryModel {
 }
 
 
-@MainActor @Test func searchRestorationReusesTheDisplayedMembershipAndAnchorIndex() throws {
+@MainActor @Test func searchRestorationReusesTheDisplayedMembershipAndAnchorIndex() async throws {
+    let db = try await fixtureDatabase()
     let library = restorationLibrary()
     let window = WindowModel()
     let context = WindowContext(destination: .search, search: "Beta", selection: ["a", "b"],
                                 scrollAnchor: .init(id: "a", index: 3))
     window.restore(context.reconciled(in: library))
     #expect(window.selection == ["a", "b"] && window.scrollAnchor == context.scrollAnchor)
-    #expect(window.displayedSearch(in: library) == nil)
 
-    let rows = window.episodeList(in: library)
-    let displayed = try #require(window.displayedSearch(in: library))
-    #expect(rows === displayed)
-    let restored = context.reconciled(in: library, searchProjection: displayed)
-    #expect(restored.selection == ["b"])
-    #expect(restored.scrollAnchor == RowAnchor(id: "b", index: 0))
+    let rows = StoreEpisodeRows()
+    let query = Task { await rows.run(.search("Beta"), database: db, window: window) }
+    defer { query.cancel() }
+    let deadline = ContinuousClock.now.advanced(by: .seconds(30))
+    while (window.selection != ["b"] || window.scrollAnchor?.id != "b") && ContinuousClock.now < deadline {
+        try await Task.sleep(for: .milliseconds(5))
+    }
+    #expect(window.selection == ["b"])
+    #expect(window.scrollAnchor == RowAnchor(id: "b", index: 0))
 
     let linked = WindowModel()
-    #expect(linked.open(.episode("a"), in: library))
-    #expect(linked.displayedSearch(in: library) == nil)
+    let available = try await db.episodeStore.containsInLibrary("a")
+    #expect(linked.open(.episode("a"), in: library, episodeAvailable: available))
     #expect(linked.scrollAnchor?.id == "a")
 }
