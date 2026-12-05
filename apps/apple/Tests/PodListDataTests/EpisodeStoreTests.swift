@@ -337,6 +337,26 @@ func singleWriterAndExternalCommitWakeAndResetSubscriber() async throws {
     #expect(try await store.selectAll(.search(""), generation: 0).value == ["e3", "e1"])
 }
 
+@Test func retryCompletesAPartiallyCommittedCataloguePage() async throws {
+    let db = try LocalDatabase(path: ":memory:")
+    try await db.ensureState()
+    try await db.upsertLibrary(subscriptions: [], episodes: [], cursor: 1)
+    let firstBatch = (0..<250).map { episode($0) }
+    await #expect(throws: DatabaseFailure.self) {
+        try await db.commitCataloguePage(subscriptions: [subscription(0)], episodes: firstBatch + [episode(250, subscription: 1)],
+                                         cursor: 2, complete: true, reset: nil)
+    }
+    #expect(try await db.hasEpisode(id: "e249"))
+    #expect(try await db.catalogueProgress().cursor == 1)
+    #expect(try await db.initialCatalogueComplete() == false)
+
+    try await db.commitCataloguePage(subscriptions: [subscription(0)], episodes: firstBatch + [episode(250)],
+                                     cursor: 2, complete: true, reset: nil)
+    #expect(try await db.episodeStore.order(.search(""), generation: 0).value.count == 251)
+    #expect(try await db.catalogueProgress().cursor == 2)
+    #expect(try await db.initialCatalogueComplete())
+}
+
 @Test func undoReceiptCapturesOnlyEntriesRestoredInItsTransaction() async throws {
     let db = try LocalDatabase(path: ":memory:", standalone: true)
     try await db.ensureState()

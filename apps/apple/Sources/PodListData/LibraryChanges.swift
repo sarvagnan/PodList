@@ -173,5 +173,10 @@ extension LocalDatabase {
 
     func changeWakeupCount() -> Int { storage.libraryJournal?.wakeups ?? 0 }
 
-    func finishCatalogueChanges() { storage.libraryJournal?.finishCatalogue() }
+    func beginCatalogueChanges() { storage.checkpoints?.beginCataloguePass() }
+
+    func finishCatalogueChanges() {
+        storage.libraryJournal?.finishCatalogue()
+        storage.checkpoints?.finishCataloguePass()
+    }
 }

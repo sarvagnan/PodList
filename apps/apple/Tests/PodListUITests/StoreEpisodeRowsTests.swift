@@ -678,6 +678,77 @@ private func reviewDatabaseDirectory() throws -> URL {
 }
 
 @MainActor
+@Test(arguments: [false, true])
+func viewPublishesLocalRemovalBeforeItsOrderRead(removeAnchor: Bool) async throws {
+    let db = try LocalDatabase(path: ":memory:", standalone: true)
+    try await db.saveState(.initial())
+    try await db.upsertLibrary(subscriptions: [subscription()], episodes: reviewEpisodes())
+    let view = reviewFixtureView(.init(played: .unplayed))
+    let window = WindowModel()
+    window.navigate(to: .view(view.id))
+    window.selection = ["row-0", "row-1"]
+    window.scrollAnchor = removeAnchor ? RowAnchor(id: "row-0", index: 0) : RowAnchor(id: "row-2", index: 2)
+    let rows = StoreEpisodeRows()
+    let run = Task { await rows.run(.view(view, now: 0), database: db, window: window) }
+    defer { run.cancel() }
+    try await waitForInitialStoreOrder(rows)
+    await rows.waitForSelection()
+    #expect(rows.totalCount == 84)
+    #expect(rows.selection.ids == ["row-0", "row-1"])
+
+    let barrier = StoreReadBarrier()
+    rows.beforeOrderRead = barrier.hold
+    defer { barrier.release() }
+    let pages = ReadingEpisodePages()
+    let page = pages.page(0)
+    pages.show(0, page: page, rows: rows)
+    await page.task?.value
+    #expect(page.values[0]?.id == "row-0")
+    var changes: [EpisodeRowChange?] = []
+    let observer = rows.observe { update in
+        if case let .order(change) = update { changes.append(change) }
+        pages.apply(update, rows: rows)
+    }
+    defer { rows.stopObserving(observer) }
+
+    let originalRevision = rows.revision
+    let intent = UUID()
+    rows.begin(intent, edits: ["row-0": .init(played: true)])
+    try await waitForStoreOrder(rows) { rows.count == 83 }
+    let projectedAnchor = removeAnchor ? RowAnchor(id: "row-1", index: 0) : RowAnchor(id: "row-2", index: 1)
+    #expect(changes == [EpisodeRowChange(removed: [0], inserted: [])])
+    #expect(rows.revision == originalRevision)
+    #expect(rows.totalCount == 83)
+    #expect(rows.selectedIndexes == [0])
+    #expect(rows.selection.ids == ["row-1"])
+    #expect(window.scrollAnchor == projectedAnchor)
+
+    try await db.record(.markPlayed(episodeId: "row-0", source: .user), at: 1)
+    let receipt = await db.libraryRevision()
+    pages.show(0, page: page, rows: rows)
+    await page.task?.value
+    #expect(page.values.isEmpty)
+    rows.finish(intent, receipt: receipt)
+    try await barrier.waitForEntries()
+    #expect(rows.count == 83)
+    barrier.release()
+    try await waitForStoreOrder(rows) { rows.revision >= receipt }
+    await rows.waitForSelection()
+    await page.task?.value
+    #expect(window.selection == ["row-1"])
+    #expect(changes.dropFirst().allSatisfy { $0 == EpisodeRowChange(removed: [], inserted: []) })
+    #expect(window.scrollAnchor == projectedAnchor)
+    #expect(page.values[0]?.id == "row-1")
+
+    try await db.record(.markUnplayed(episodeId: "row-0"), at: 2)
+    try await waitForStoreOrder(rows) { rows.count == 84 }
+    await rows.waitForSelection()
+    #expect(rows.selectedIndexes == [1])
+    #expect(window.scrollAnchor == RowAnchor(id: projectedAnchor.id, index: projectedAnchor.index + 1))
+    #expect(window.selection == ["row-1"])
+}
+
+@MainActor
 @Test func startupViewObservesTheLateEditorAndUndoWaitsForTheWriter() async throws {
     let directory = try reviewDatabaseDirectory()
     defer { try? FileManager.default.removeItem(at: directory) }

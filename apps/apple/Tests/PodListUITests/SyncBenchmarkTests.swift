@@ -26,7 +26,10 @@ private struct PhaseSeconds: Codable {
         upsert += other.upsert
         callback += other.callback
         actorHandoff += other.actorHandoff
-        for (phase, duration) in other.writer { writer[phase, default: 0] += duration }
+        for (phase, duration) in other.writer {
+            if phase == "longestBatch" { writer[phase] = max(writer[phase, default: 0], duration) }
+            else { writer[phase, default: 0] += duration }
+        }
     }
 }
 
@@ -217,21 +220,24 @@ private func measureVisibleEdit(_ db: LocalDatabase, list: EpisodeListQuery, id:
     window.navigate(to: .view("bench"))
     let run = Task { await rows.run(list, database: db, window: window) }
     defer { run.cancel() }
-    func waitForCount(_ count: Int) async throws {
-        let deadline = ContinuousClock.now.advanced(by: .seconds(60))
-        while rows.totalCount != count {
-            if ContinuousClock.now >= deadline { throw SyncResponseFailure("Timed out waiting for the benchmark View") }
-            try await Task.sleep(for: .milliseconds(1))
+    try await waitForInitialStoreOrder(rows)
+    try #require(rows.totalCount == expectedRows)
+    let publication = StoreTestSignal()
+    var visibleAt: ContinuousClock.Instant?
+    let observer = rows.observe { update in
+        if case .order = update, rows.count == expectedRows - 1, visibleAt == nil {
+            visibleAt = .now
+            publication.send()
         }
     }
-    try await waitForCount(expectedRows)
+    defer { rows.stopObserving(observer) }
     let start = ContinuousClock.now
     let edit = UUID()
     rows.begin(edit, edits: [id: .init(played: true)])
     try await db.record(.markPlayed(episodeId: id, source: .user), at: now)
     rows.finish(edit, receipt: await db.libraryRevision())
-    try await waitForCount(expectedRows - 1)
-    return seconds(start.duration(to: .now))
+    try await publication.wait("the edited benchmark View")
+    return seconds(start.duration(to: try #require(visibleAt)))
 }
 
 private func runBenchmark(_ mode: BenchmarkMode, transport: any SyncTransport, search: String = "episode") async throws -> SyncReport {

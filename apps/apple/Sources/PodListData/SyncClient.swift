@@ -187,6 +187,7 @@ public actor SyncClient {
         if let started { measurement?(.state(started.duration(to: .now))) }
     }
     private func syncLibrary() async throws {
+        await db.beginCatalogueChanges()
         do { try await syncLibraryPages() }
         catch {
             await db.finishCatalogueChanges()

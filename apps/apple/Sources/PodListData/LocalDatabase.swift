@@ -25,6 +25,9 @@ public actor LocalDatabase {
         try storage.execute("PRAGMA synchronous = NORMAL")
         try storage.execute("PRAGMA cache_size = -65536")
         try storage.execute("PRAGMA foreign_keys = ON")
+        // Keep catalogue statistics cheap even on SQLite versions that do
+        // not apply a temporary analysis limit for PRAGMA optimize.
+        try storage.execute("PRAGMA analysis_limit = 400")
         try storage.execute("CREATE TABLE IF NOT EXISTS apple_migration (scope TEXT NOT NULL, id INTEGER NOT NULL, name TEXT NOT NULL, PRIMARY KEY (scope, id))")
         for (scope, migrations) in [("shared", SharedSchema.migrations), ("client", SharedSchema.clientMigrations), ("device", SharedSchema.deviceMigrations), ("apple", SharedSchema.appleMigrations)] {
             for migration in migrations {
@@ -191,12 +194,42 @@ public actor LocalDatabase {
 
     @discardableResult
     func commitCataloguePage(subscriptions: [Subscription], episodes: [Episode], cursor: Int64?,
-                             complete: Bool, reset: String?, measured: Bool = false) throws -> [String: Duration] {
+                             complete: Bool, reset: String?, measured: Bool = false) async throws -> [String: Duration] {
+        let batchSize = 250
+        let savedCursor = try getMeta("catalogueCursor")
+        var phases: [String: Duration] = [:]
+        // Keep the server cursor on the previous complete page until every
+        // batch succeeds. A retry can safely upsert a partially saved page.
+        for start in stride(from: 0, to: max(1, episodes.count), by: batchSize) {
+            // Let pending checkpoint I/O finish before adding more bulk
+            // writes. The writer can service position reports while we wait.
+            await storage.checkpoints?.finishCurrentWork()
+            try Task.checkCancellation()
+            let end = min(start + batchSize, episodes.count)
+            let last = end == episodes.count
+            let timing = try commitCatalogueBatch(subscriptions: start == 0 ? subscriptions : [], episodes: Array(episodes[start..<end]),
+                cursor: last ? cursor : nil, complete: last && complete, reset: reset, savedCursor: savedCursor, measured: measured)
+            phases.merge(timing, uniquingKeysWith: +)
+            if let writer = timing["writer"] { phases["longestBatch"] = max(phases["longestBatch", default: .zero], writer) }
+            if !last { await Task.yield() }
+        }
+        return phases
+    }
+
+    private func commitCatalogueBatch(subscriptions: [Subscription], episodes: [Episode], cursor: Int64?,
+                                      complete: Bool, reset: String?, savedCursor: String?, measured: Bool) throws -> [String: Duration] {
         let started: ContinuousClock.Instant? = measured ? .now : nil
         if measured { storage.catalogueTimings = [:] }
         defer { storage.catalogueTimings = nil }
         try writeLibrary(subscriptions: subscriptions, episodes: episodes, cursor: cursor, catalogueComplete: complete, fromSync: true) {
-            guard try getMeta("catalogueReset") == reset else { throw CancellationError() }
+            guard try getMeta("catalogueReset") == reset, try getMeta("catalogueCursor") == savedCursor else { throw CancellationError() }
+        }
+        if !complete, savedCursor == nil, let cursor, cursor > 0 {
+            // Seed planner statistics while the first page is still small.
+            // The full catalogue may outgrow the maintenance time budget.
+            var timing = storage.catalogueTimingStart()
+            try? sampleCatalogueStatistics(allTables: true)
+            storage.recordCatalogueTime("optimize", since: &timing)
         }
         guard let started else { return [:] }
         var timing = storage.catalogueTimings ?? [:]
@@ -208,8 +241,17 @@ public actor LocalDatabase {
         let now = Int64(Date().timeIntervalSince1970)
         let previous = try getMeta("lastCatalogueOptimize").flatMap(Int64.init)
         if let previous, now - previous < 86_400 { return }
-        try storage.execute(previous == nil ? "PRAGMA optimize=0x10002" : "PRAGMA optimize")
+        try sampleCatalogueStatistics(allTables: previous == nil)
         try setMeta("lastCatalogueOptimize", String(now))
+    }
+
+    private func sampleCatalogueStatistics(allTables: Bool) throws {
+        do {
+            try storage.execute(allTables ? "PRAGMA optimize=0x10012" : "PRAGMA optimize", within: 20)
+        } catch is CancellationError {
+            // Some SQLite builds still count whole B-trees with sampled ANALYZE.
+            // An interrupted attempt keeps the previous statistics.
+        }
     }
 
     package func seedGettingStarted(_ views: [View], at: Int64) throws -> Bool {

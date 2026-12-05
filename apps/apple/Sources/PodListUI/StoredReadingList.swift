@@ -95,7 +95,14 @@ final class ReadingEpisodePages {
         }
         switch update {
         case .order(let changes):
-            if let changes, changes.removed.isEmpty && changes.inserted.isEmpty { return }
+            if let changes, changes.removed.isEmpty && changes.inserted.isEmpty {
+                // A read started after an optimistic removal can see the
+                // commit before the row source has accepted its revision.
+                for (index, page) in pages where page.values.isEmpty {
+                    show(index * Self.pageSize, page: page, rows: rows, refresh: true)
+                }
+                return
+            }
             let firstChange = [changes?.removed.first, changes?.inserted.first].compactMap { $0 }.min() ?? 0
             for (index, page) in pages where (index + 1) * Self.pageSize > firstChange {
                 page.task?.cancel()
