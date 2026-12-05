@@ -240,7 +240,9 @@ extension EpisodeStore {
 
     package func timedCounts(_ requests: [EpisodeCountRequest], now: Int64, generation: UInt64)
         async throws -> EpisodeQueryResult<EpisodeCountBatch> {
-        try await tagged(generation, count: true) { db in
+        let interval = PerformanceSignposts.begin("EpisodeCounts")
+        defer { PerformanceSignposts.end("EpisodeCounts", interval) }
+        return try await tagged(generation, count: true) { db in
             try db.advanceEpisodeCounts(history: database.publishedRevision)
             var counts: [EpisodeCountID: Int] = [:]
             var refreshAt: Int64?
@@ -250,6 +252,20 @@ extension EpisodeStore {
                 if let next = value.refreshAt { refreshAt = min(refreshAt ?? next, next) }
             }
             return EpisodeCountBatch(counts: counts, refreshAt: refreshAt)
+        }
+    }
+
+    /// The oldest matching Episode gives a safe deadline even for a limited
+    /// View whose sort differs from publication order, or for Search within it.
+    package func relativeViewExpiry(_ filter: ViewFilter, now: Int64, generation: UInt64)
+        async throws -> EpisodeQueryResult<Int64?> {
+        try await tagged(generation, count: true) { db in
+            guard case let .lastDays(days) = filter.published else { return nil }
+            let oldest = ViewQuery.compile(filter: filter, sort: .publishedAsc, limit: 1, now: now, mode: .ids)
+            let published = try db.read("""
+                SELECT published FROM episode WHERE rowid = (\(oldest.sql))
+                """, oldest.params) { $0.int(0)! }.first
+            return published.flatMap { Int64(exactly: Double($0) + Double(days) * 86_400_000 + 1) }
         }
     }
 

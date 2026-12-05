@@ -61,12 +61,6 @@ extension PodcastPageEpisode: NativeEpisodeRow {
     var isCursor: Bool { false }
 }
 
-extension EpisodeListProjection: ProjectedEpisodeRows {
-    var rowIndices: [String: Int] { index }
-    func episode(at index: Int) -> any NativeEpisodeRow { rows[index] }
-    func podcastName(at index: Int) -> String { rows[index].podcast }
-}
-
 extension PodcastPageRows: ProjectedEpisodeRows {
     var rowIndices: [String: Int] { indices }
     func episode(at index: Int) -> any NativeEpisodeRow { episodes[index] }

@@ -27,10 +27,17 @@ package struct LibraryChanges: Sendable, Equatable {
         downloadScopeReset || episodeListFactsChanged ||
             !downloadStateResolved && (stateParts.contains("episode_state") || stateParts.contains("entry_index"))
     }
-    package var affectsEpisodeRows: Bool {
+    package var affectsEpisodeMetadata: Bool {
         catalogueNeedsReload || !insertedEpisodes.isEmpty || !updatedEpisodes.isEmpty ||
-            !deletedEpisodes.isEmpty || !subscriptions.isEmpty || affectsEpisodeListFacts
+            !deletedEpisodes.isEmpty || !subscriptions.isEmpty
     }
+
+    package var affectsEpisodeRows: Bool { affectsEpisodeMetadata || affectsEpisodeListFacts }
+    package var affectsListeningStats: Bool {
+        catalogueNeedsReload || !insertedEpisodes.isEmpty || !deletedEpisodes.isEmpty || !subscriptions.isEmpty ||
+            !stateParts.isDisjoint(with: ["episode_state", "setting"])
+    }
+
     var downloadScopeReset = false
     var catalogueNeedsReload = false
 }

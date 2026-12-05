@@ -246,7 +246,7 @@ func offscreenPositionReportKeepsLibraryWindowAndCaches(destination: Destination
 
 @MainActor @Test func playbackMenuToggleKeepsTheCurrentEpisodeAndPlaylistOrder() async throws {
     let (db, player, audio, clock) = try await playbackFixture()
-    let library = LibraryModel(snapshot: try await db.readLibrary(), deviceID: "this")
+    let library = LibraryModel(fixture: try await db.readCatalogueFixture(), deviceID: "this")
     let command = PlaybackToggleCommand(controller: player, library: library)
     #expect(command.isEnabled && command.title == "Play")
     command.perform(); await player.settle()
@@ -276,7 +276,7 @@ func offscreenPositionReportKeepsLibraryWindowAndCaches(destination: Destination
     var state = try await db.loadState()
     state.playlists[0].cursor = nil
     try await db.saveState(state)
-    let library = LibraryModel(snapshot: try await db.readLibrary(), deviceID: "this")
+    let library = LibraryModel(fixture: try await db.readCatalogueFixture(), deviceID: "this")
     let audio = FakeAudio()
     let player = PlaybackController(database: db, origin: nil, audio: audio, systemIntegration: false)
     let command = PlaybackToggleCommand(controller: player, library: library)
@@ -289,7 +289,7 @@ func offscreenPositionReportKeepsLibraryWindowAndCaches(destination: Destination
 
     state.playlists[0].entries = []
     try await db.saveState(state)
-    let empty = LibraryModel(snapshot: try await db.readLibrary(), deviceID: "this")
+    let empty = LibraryModel(fixture: try await db.readCatalogueFixture(), deviceID: "this")
     let idle = PlaybackController(database: db, origin: nil, audio: FakeAudio(), systemIntegration: false)
     let unavailable = PlaybackToggleCommand(controller: idle, library: empty)
     #expect(!unavailable.isEnabled && unavailable.title == "Play")
@@ -332,7 +332,7 @@ func offscreenPositionReportKeepsLibraryWindowAndCaches(destination: Destination
         let first = PlaybackQueueTarget.firstUpcoming(in: active, loaded: player.queueTarget, indexOf: entries.index(of:))
         #expect(active.entries.dropFirst(first).map(\.episodeId) == ["b"])
         #if os(macOS)
-        let library = LibraryModel(snapshot: try await db.readLibrary(), deviceID: "test")
+        let library = LibraryModel(fixture: try await db.readCatalogueFixture(), deviceID: "test")
         #expect(await PlaybackQueueSummary.prepare(library, loaded: player.queueTarget)?.countText == "1 after current")
         #endif
         player.refresh(); await player.settle()
@@ -598,19 +598,19 @@ func offscreenPositionReportKeepsLibraryWindowAndCaches(destination: Destination
     player.refresh(); await player.settle()
     #expect(player.display?.speed == 1.75)
     #expect(audio.loads.last?.2 == 1.75 && audio.loads.last?.3 == false)
-    let reopened = try #require(try await db.readLibrary().subscriptions.first)
+    let reopened = try #require(try await db.readLibraryMetadata().subscriptions.first)
     #expect(reopened.playedThreshold == 5 && reopened.playbackSettings.skipIntro == 20 && reopened.playbackSettings.skipOutro == 10)
     // A fresh catalogue page must not hide the later pending replacement document.
     try await db.upsertLibrary(subscriptions: [subscription()], episodes: [])
-    #expect(try await db.readLibrary().subscriptions.first?.playbackSettings == reopened.playbackSettings)
+    #expect(try await db.readLibraryMetadata().subscriptions.first?.playbackSettings == reopened.playbackSettings)
     try await db.record(.setSubscriptionOverrides(subscriptionId: "s", playbackSettings: .init(), playedThreshold: nil), at: 101)
     player.refresh(); await player.settle()
     #expect(player.display?.speed == 1)
-    #expect(try await db.readLibrary().subscriptions.first?.playedThreshold == nil)
+    #expect(try await db.readLibraryMetadata().subscriptions.first?.playedThreshold == nil)
     let sent = try await db.outbox(), state = try await db.loadState()
     try await db.commitPull(PullPage(cursor: 1, snapshot: state, operations: []), sent: sent)
     #expect(try await db.outbox().isEmpty)
-    #expect(try await db.readLibrary().subscriptions.first?.playbackSettings == .init())
+    #expect(try await db.readLibraryMetadata().subscriptions.first?.playbackSettings == .init())
     await player.shutdown()
 }
 
@@ -621,7 +621,7 @@ func offscreenPositionReportKeepsLibraryWindowAndCaches(destination: Destination
     other.entries[0].position = 45; state.playlists.append(other)
     try await db.saveState(state)
     let model = PlaylistEditingModel(database: db, drafts: PlaylistDrafts(scope: UUID().uuidString), player: { player })
-    let library = LibraryModel(snapshot: try await db.readLibrary(), deviceID: "d")
+    let library = LibraryModel(fixture: try await db.readCatalogueFixture(), deviceID: "d")
     let membership = try #require(library.memberships("a").first { $0.id == "other" })
     #expect(membership.position == 45)
     await model.playFromHere(playlistID: membership.id, episodeID: "a")
@@ -668,7 +668,7 @@ func offscreenPositionReportKeepsLibraryWindowAndCaches(destination: Destination
     let editing = PlaylistEditingModel(database: db, drafts: PlaylistDrafts(scope: UUID().uuidString), player: { player })
     await editing.move(["c"], playlistID: "commute", to: 1)
     await editing.reverse()
-    let library = LibraryModel(snapshot: try await db.readLibrary(), deviceID: "d")
+    let library = LibraryModel(fixture: try await db.readCatalogueFixture(), deviceID: "d")
     let window = WindowModel(); window.navigate(to: .playlist("commute")); window.selection = ["b"]
     #expect(window.rows(in: library).contains { $0.id == "b" })
     window.selection = [] // Switching to Listening Timeline clears the row selection.
@@ -874,12 +874,11 @@ func staleUpNextPlayDoesNotChangePlayback(playlistSwitched: Bool) async throws {
 @MainActor @Test func crossingAChapterReevaluatesOnlyTheOldAndNewRows() async throws {
     let chapters = [0.0, 25, 50].map { Chapter(start: $0, title: "Chapter", artwork: nil, url: nil) }
     let (db, player, audio, clock) = try await playbackFixture(chapters: chapters)
-    let library = LibraryModel(snapshot: try await db.readLibrary(), deviceID: "test")
     let app = ApplicationModel(store: MemoryConnectionStore(), automaticSync: false, databaseFactory: { _ in db })
     var bodies = Set<Int>()
     app.nowPlayingChapterRowEvaluated = { bodies.insert($0) }
     defer { app.nowPlayingChapterRowEvaluated = nil }
-    let host = NSHostingController(rootView: NowPlayingChapters(controller: player, library: library, app: app))
+    let host = NSHostingController(rootView: NowPlayingChapters(controller: player, app: app))
     let window = NSWindow(contentViewController: host)
     window.isReleasedWhenClosed = false
     window.setContentSize(NSSize(width: 470, height: 400))

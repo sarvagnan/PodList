@@ -36,9 +36,14 @@ public enum PodListLink: Equatable, Sendable {
     public var kindName: String {
         switch self { case .episode: "Episode"; case .playlist: "Playlist"; case .view: "View"; case .podcast: "Subscription" }
     }
-    public func exists(in library: LibraryModel) -> Bool {
+    func exists(in library: LibraryModel, store: EpisodeStore) async -> Bool {
+        if case let .episode(id) = self { return (try? await store.containsInLibrary(id)) == true }
+        return exists(in: library, episodeAvailable: false)
+    }
+
+    func exists(in library: LibraryModel, episodeAvailable: Bool) -> Bool {
         switch self {
-        case let .episode(id): library.containsInLibrary(id)
+        case .episode: episodeAvailable
         case let .playlist(id): library.playlist(id) != nil
         case let .view(id): library.savedView(id) != nil
         case let .podcast(feed): library.subscriptionForFeed(feed).map { $0.unsubscribedAt == nil } ?? false
@@ -63,9 +68,22 @@ extension SpotlightChange {
 }
 
 extension WindowModel {
+    func beginLinkRequest() -> UInt64 {
+        linkRequest &+= 1
+        return linkRequest
+    }
+
+    func finishLinkRequest(_ request: UInt64, link: PodListLink, in library: LibraryModel, available: Bool) -> Bool? {
+        guard request == linkRequest else { return nil }
+        guard available, open(link, in: library, episodeAvailable: available) else { return false }
+        nowPlaying.close()
+        if case .playlist = link { showPlaylistTab(.entries) }
+        return true
+    }
+
     /// Only browsing state changes. An unavailable link preserves the current context.
-    @discardableResult func open(_ link: PodListLink, in library: LibraryModel) -> Bool {
-        guard link.exists(in: library) else { return false }
+    @discardableResult func open(_ link: PodListLink, in library: LibraryModel, episodeAvailable: Bool = false) -> Bool {
+        guard link.exists(in: library, episodeAvailable: episodeAvailable) else { return false }
         switch link {
         case let .episode(id):
             navigate(to: .search); selection = [id]

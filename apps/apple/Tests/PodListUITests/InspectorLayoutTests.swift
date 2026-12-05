@@ -42,7 +42,7 @@ import Testing
             Playlist(id: "playlist-\($0)", name: "Playlist \($0)", isDefault: $0 == 0, clearOnPlayed: false,
                      entries: otherEntries + [matching], cursor: nil, history: [], timeline: [])
         }
-        let library = LibraryModel(snapshot: .init(state: state, subscriptions: [subscription()], episodes: [item]), deviceID: "this")
+        let library = LibraryModel(fixture: .init(state: state, subscriptions: [subscription()], episodes: [item]), deviceID: "this")
         let context = WindowContext(destination: .view("all"), selection: [selected])
         #expect(library.memberships(selected).count == 8)
         #expect(context.encoded != nil)

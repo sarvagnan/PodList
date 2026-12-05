@@ -65,7 +65,7 @@ import Testing
     try await waitForStage4b({ displayed == 1 }, timeout: .seconds(1))
 }
 
-private final class CountTestClock: Sendable {
+final class CountTestClock: Sendable {
     let now: Mutex<Int64>
     let scheduled = Mutex<[Int64]>([])
 
@@ -95,7 +95,7 @@ private final class CountTestClock: Sendable {
         episode("older", title: "Garden", published: now - 86_400_000 + 100),
         episode("newer", title: "Garden", published: now - 86_400_000 + 200)
     ])
-    let library = LibraryModel(snapshot: try await db.readLibrary(), deviceID: "test", now: now)
+    let library = LibraryModel(fixture: try await db.readCatalogueFixture(), deviceID: "test", now: now)
     let initialRevision = await db.libraryRevision()
     let sidebar = SidebarCounts()
     let input = SidebarCounts.Input(library: library, database: db)
@@ -185,7 +185,7 @@ private final class CountTestClock: Sendable {
     state.views = [view]
     try await db.saveState(state)
     try await db.upsertLibrary(subscriptions: [subscription()], episodes: [episode("a", title: "Garden Morning")])
-    let library = LibraryModel(snapshot: try await db.readLibrary(), deviceID: "test", now: 0)
+    let library = LibraryModel(fixture: try await db.readCatalogueFixture(), deviceID: "test", now: 0)
     let input = SidebarCounts.Input(library: library, database: db)
 
     var writer: OpaquePointer?
@@ -272,7 +272,7 @@ private final class MainQueueProbe {
     try await db.upsertLibrary(subscriptions: [], episodes: [
         episode("pending", subscriptionID: "s0", title: "Garden pending", published: now)
     ])
-    let library = LibraryModel(snapshot: try await db.readLibrary(), deviceID: "test", now: now)
+    let library = LibraryModel(fixture: try await db.readCatalogueFixture(), deviceID: "test", now: now)
     let sidebar = SidebarCounts()
     let probe = MainQueueProbe()
     // Post from a background queue so timer wake-up jitter does not count as

@@ -128,18 +128,46 @@ func nativeEpisodeTableUsesTheResponsiveColumnThresholds(width: Double, expected
 }
 
 @MainActor
+@Test func reviewMultiEpisodeContextMenuDoesNotOfferChapters() async throws {
+    let db = try await fixtureDatabase()
+    let app = ApplicationModel(store: MemoryConnectionStore(), automaticSync: false, databaseFactory: { _ in db })
+    await app.startStandalone()
+    let actions = EpisodeMenuActions(ids: ["a", "b"], library: app.library, editing: app.editing,
+        presentation: nil, app: app, origin: nil,
+        storedSelection: .init(ids: ["a", "b"], store: db.episodeStore), lazyChapters: true)
+    #expect(!actions.items.contains { item in
+        if case .lazySubmenu("Play Chapter", _, _) = item { return true }
+        return false
+    })
+}
+
+@MainActor
 @Test func nativeEpisodeContextMenuOffersShareForTheSelectedCatalogueEpisode() async throws {
     let db = try await fixtureDatabase()
     let app = ApplicationModel(store: MemoryConnectionStore(), automaticSync: false, databaseFactory: { _ in db })
     await app.startStandalone()
     let library = try #require(app.library)
-    let rows = EpisodeListProjection([library.row("a"), library.row("b")])
+    let browse = WindowModel()
+    browse.navigate(to: .search)
+    browse.search = "Alpha"
+    browse.selection = ["a"]
+    let rows = StoreEpisodeRows()
+    let reader = Task { await rows.run(.search("Alpha"), database: db, window: browse) }
+    defer { reader.cancel() }
+    let loadDeadline = ContinuousClock.now.advanced(by: .seconds(10))
+    while rows.selection.summary?.id != "a" && ContinuousClock.now < loadDeadline {
+        try await Task.sleep(for: .milliseconds(5))
+    }
+    try #require(rows.selection.summary?.id == "a")
     let presentation = PlaylistPresentation()
-    let commands = EpisodeTableContextMenu(list: rows, library: library, app: app, presentation: presentation, activate: { _ in })
     let configuration = NativeEpisodeTable(rows: rows, layout: EpisodeTableLayout(width: 685),
-        selection: .constant(["a"]), anchor: .constant(nil), activate: { _ in },
-        contextMenu: { commands.nativeItems(for: $0, origin: nil) }, copy: { _ in [] },
-        drag: { _ in fatalError("No drag in this test") }, rowAction: { _, _ in })
+        selection: browse.listBinding(\.selection), anchor: .constant(nil), activate: { _ in },
+        contextMenu: { targets in
+            let selected = rows.menuSelection(targets)
+            let actions = EpisodeMenuActions(ids: selected.ids, library: library, editing: app.editing, presentation: presentation,
+                                             app: app, origin: nil, storedSelection: selected, lazyChapters: true)
+            return .init(items: actions.items)
+        }, copy: { _ in [] }, drag: { _ in fatalError("No drag in this test") }, rowAction: { _, _ in })
     let coordinator = NativeEpisodeTable.Coordinator()
     let scroll = NativeEpisodeScrollView(podcast: false)
     let window = NSWindow(contentRect: CGRect(x: 0, y: 0, width: 685, height: 350),
@@ -157,7 +185,7 @@ func nativeEpisodeTableUsesTheResponsiveColumnThresholds(width: Double, expected
                                        timestamp: 0, windowNumber: window.windowNumber, context: nil,
                                        eventNumber: 0, clickCount: 1, pressure: 1))
     }
-    #expect(library.episodeShareURL("a")?.absoluteString == "https://example.com/a.mp3")
+    #expect(rows.selection.summary?.shareURL == "https://example.com/a.mp3")
     let point = table.convert(NSPoint(x: row.width * 0.08, y: row.midY), to: nil)
     let hit = try #require(scroll.hitTest(point))
     let rowMenu = try #require(hit.menu(for: rightClick(at: point)), "A right-click on the Episode row must offer Share Episode…")
@@ -166,7 +194,13 @@ func nativeEpisodeTableUsesTheResponsiveColumnThresholds(width: Double, expected
         #expect(rowMenu.item(withTitle: title)?.isEnabled == true, "\(title)")
     }
     #expect(rowMenu.item(withTitle: "Resume in Playlist")?.submenu?.items.isEmpty == false)
-    #expect(rowMenu.item(withTitle: "Play Chapter")?.submenu?.item(withTitle: "Start")?.isEnabled == true)
+    let chapters = try #require(rowMenu.item(withTitle: "Play Chapter")?.submenu)
+    chapters.delegate?.menuNeedsUpdate?(chapters)
+    let chapterDeadline = ContinuousClock.now.advanced(by: .seconds(5))
+    while chapters.item(withTitle: "Start") == nil && ContinuousClock.now < chapterDeadline {
+        try await Task.sleep(for: .milliseconds(5))
+    }
+    #expect(chapters.item(withTitle: "Start")?.isEnabled == true)
 
     let cell = try #require(table.view(atColumn: 0, row: 0, makeIfNecessary: false))
     let stack = try #require(cell.subviews.first as? NSStackView)
@@ -176,8 +210,8 @@ func nativeEpisodeTableUsesTheResponsiveColumnThresholds(width: Double, expected
 }
 
 @MainActor
-@Test(arguments: [false, true])
-func nativeEpisodeSelectionAndMenuStayResponsiveWithAContendedWriter(stored: Bool) async throws {
+@Test
+func nativeEpisodeSelectionAndMenuStayResponsiveWithAContendedWriter() async throws {
     let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
     try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
     defer { try? FileManager.default.removeItem(at: directory) }
@@ -194,27 +228,20 @@ func nativeEpisodeSelectionAndMenuStayResponsiveWithAContendedWriter(stored: Boo
     let library = try #require(app.library)
     let browse = WindowModel()
     browse.navigate(to: .view("all"))
-    let projected = browse.episodeList(in: library)
-    try #require(projected.ids == ["a", "b"])
+    let ids = ["a", "b"]
+    let view = try #require(library.savedView("all"))
     let storedRows = StoreEpisodeRows()
-    var reader: Task<Void, Never>?
-    defer { reader?.cancel() }
-    if stored {
-        let view = try #require(library.savedView("all"))
-        reader = Task { await storedRows.run(.view(view, now: library.now), database: db, window: browse) }
-        let deadline = ContinuousClock.now + .seconds(30)
-        while storedRows.totalCount == nil && ContinuousClock.now < deadline {
-            try await Task.sleep(for: .milliseconds(2))
-        }
-        try #require(storedRows.totalCount == 2)
+    let reader = Task { await storedRows.run(.view(view, now: library.now), database: db, window: browse) }
+    defer { reader.cancel() }
+    let deadline = ContinuousClock.now + .seconds(30)
+    while storedRows.totalCount == nil && ContinuousClock.now < deadline {
+        try await Task.sleep(for: .milliseconds(2))
     }
-    let rows: any NativeEpisodeRows = stored ? storedRows : projected
+    try #require(storedRows.totalCount == ids.count)
     let presentation = PlaylistPresentation()
-    let commands = EpisodeTableContextMenu(list: projected, library: library, app: app, presentation: presentation, activate: { _ in })
-    let configuration = NativeEpisodeTable(rows: rows, layout: EpisodeTableLayout(width: 685),
-        selection: stored ? browse.listBinding(\.selection) : browse.episodeSelection(allowed: projected.idSet),
+    let configuration = NativeEpisodeTable(rows: storedRows, layout: EpisodeTableLayout(width: 685),
+        selection: browse.listBinding(\.selection),
         anchor: .constant(nil), activate: { _ in }, contextMenu: { targets in
-            guard stored else { return commands.nativeItems(for: targets, origin: nil) }
             let selected = storedRows.menuSelection(targets)
             let actions = EpisodeMenuActions(ids: selected.ids, library: library, editing: app.editing, presentation: presentation,
                                              app: app, origin: nil, storedSelection: selected, lazyChapters: true)
@@ -231,7 +258,7 @@ func nativeEpisodeSelectionAndMenuStayResponsiveWithAContendedWriter(stored: Boo
     coordinator.apply(configuration, to: scroll)
     scroll.layoutSubtreeIfNeeded()
     let table = scroll.table
-    let clicks = try projected.ids.indices.map { index in
+    let clicks = try ids.indices.map { index in
         let row = table.rect(ofRow: index)
         let point = table.convert(NSPoint(x: row.width * 0.08, y: row.midY), to: nil)
         let hit = try #require(scroll.hitTest(point))
@@ -257,7 +284,7 @@ func nativeEpisodeSelectionAndMenuStayResponsiveWithAContendedWriter(stored: Boo
         let selectionStart = ContinuousClock.now
         table.selectRowIndexes([index], byExtendingSelection: false)
         longestSelection = max(longestSelection, selectionStart.duration(to: .now))
-        #expect(browse.selection == [projected.ids[index]])
+        #expect(browse.selection == [ids[index]])
 
         let (hit, event) = clicks[index]
         let menuStart = ContinuousClock.now
@@ -268,7 +295,7 @@ func nativeEpisodeSelectionAndMenuStayResponsiveWithAContendedWriter(stored: Boo
     try #require(sqlite3_exec(rawWriter, "ROLLBACK", nil, nil, nil) == SQLITE_OK)
     #expect(try await maintenance.value == 2)
     await app.shutdownPlayback()
-    print("Contended writer (store-backed: \(stored)) selection max: \(longestSelection), Episode menu max: \(longestMenu)")
+    print("Contended writer selection max: \(longestSelection), Episode menu max: \(longestMenu)")
     #expect(longestSelection < .milliseconds(50))
     #expect(longestMenu < .milliseconds(50))
 }

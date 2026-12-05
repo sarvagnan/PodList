@@ -301,12 +301,12 @@ private func episode() -> Episode {
     let client = SyncClient(db: db, transport: transport)
     for _ in 0..<2 {
         try await client.sync()
-        let snapshot = try await db.readLibrary()
+        let snapshot = try await db.readCatalogueFixture()
         #expect(snapshot.podcastLinks == [sub.id: "https://publisher.test/podcast"])
         #expect(snapshot.episodeLinks == [ep.id: "https://publisher.test/episode"])
     }
     try await client.sync()
-    let snapshot = try await db.readLibrary()
+    let snapshot = try await db.readCatalogueFixture()
     #expect(snapshot.podcastLinks.isEmpty)
     #expect(snapshot.episodeLinks.isEmpty)
     #expect(try await db.getMeta("catalogueCursor") == "10")
@@ -375,7 +375,7 @@ private func episode() -> Episode {
         })
     ])
     let sync = SyncClient(db: db, transport: transport, onLibraryPage: {
-        let snapshot = try? await db.readLibrary()
+        let snapshot = try? await db.readCatalogueFixture()
         #expect(snapshot?.episodes.map(\.id) == ["e"])
         #expect(snapshot?.isReady == false)
         #expect((try? await db.getMeta("catalogueCursor")) == "10")

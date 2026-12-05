@@ -60,10 +60,10 @@ import PodListData
 }
 
 @Test func emptyEpisodesDistinguishLoadingSubscriptionsAndMatches() async throws {
-    let empty = LibraryModel(snapshot: .init(state: .initial(), subscriptions: [], episodes: []), deviceID: "this")
+    let empty = LibraryModel(fixture: .init(state: .initial(), subscriptions: [], episodes: []), deviceID: "this")
     #expect(empty.emptyEpisodes(syncing: true) == .loading)
     #expect(empty.emptyEpisodes(syncing: false) == .noSubscriptions)
-    let removed = LibraryModel(snapshot: .init(state: .initial(), subscriptions: [subscription(removed: true)], episodes: []), deviceID: "this")
+    let removed = LibraryModel(fixture: .init(state: .initial(), subscriptions: [subscription(removed: true)], episodes: []), deviceID: "this")
     #expect(removed.emptyEpisodes(syncing: false) == .noSubscriptions)
     let subscribed = try await fixtureModel()
     #expect(subscribed.emptyEpisodes(syncing: false) == .noMatches)
@@ -72,11 +72,11 @@ import PodListData
 
 @MainActor @Test func missingViewReturnsToViewsAndClearOnPlayedStatusTracksEdits() async throws {
     let db = try await fixtureDatabase()
-    let before = LibraryModel(snapshot: try await db.readLibrary(), deviceID: "this")
+    let before = LibraryModel(fixture: try await db.readCatalogueFixture(), deviceID: "this")
     #expect(before.sidebar[1].items[0].clearOnPlayed == true)
     #expect(before.sidebar[1].items[1].clearOnPlayed == nil)
     try await db.record(.setClearOnPlayed(playlistId: "default", clearOnPlayed: false), at: 2)
-    let after = LibraryModel(snapshot: try await db.readLibrary(), deviceID: "this")
+    let after = LibraryModel(fixture: try await db.readCatalogueFixture(), deviceID: "this")
     #expect(after.sidebar[1].items[0].clearOnPlayed == false)
     let window = WindowModel()
     window.navigate(to: .view("gone")); window.selection = ["a"]; window.search = "old"
@@ -143,6 +143,6 @@ private struct PodcastPagePublisher: PublisherReader {
         #expect(try await db.loadState().playlists.count == 1)
         await editor.redo()
         #expect(try await db.loadState().playlists.last?.entries.first?.episodeId == id)
-        #expect((try await db.readLibrary().subscriptions.first?.unsubscribedAt == nil) == subscribed)
+        #expect((try await db.readLibraryMetadata().subscriptions.first?.unsubscribedAt == nil) == subscribed)
     }
 }

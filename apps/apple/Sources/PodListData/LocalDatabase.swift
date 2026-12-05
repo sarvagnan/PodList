@@ -8,12 +8,12 @@ public actor LocalDatabase {
     let standalone: Bool
     let reader: CatalogueReader?
     let countReader: CatalogueReader?
+    let metadataReader: CatalogueReader?
     nonisolated let publishedRevision: PublishedLibraryRevision
     #if os(macOS)
     nonisolated let pasteboardLookup: EpisodePasteboardLookup?
     #endif
     private var externalChangeObserver: Task<Void, Never>?
-    let snapshotIdentity = UUID()
 
     public init(path: String, standalone: Bool = false) throws {
         let canonical = LibraryWriter.canonicalPath(path)
@@ -43,6 +43,7 @@ public actor LocalDatabase {
         // Sidebar and draft COUNTs can scan a large catalogue. Keep the
         // viewport reader available while a count is in flight.
         self.countReader = self.reader == nil ? nil : try CatalogueReader(path: path)
+        self.metadataReader = self.reader == nil ? nil : try CatalogueReader(path: path)
         self.standalone = standalone
         let publishedRevision = PublishedLibraryRevision(try storage.libraryRevision())
         self.publishedRevision = publishedRevision

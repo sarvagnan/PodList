@@ -1,4 +1,7 @@
 import Foundation
+#if os(macOS)
+import AppKit
+#endif
 import Synchronization
 import Testing
 import PodListData
@@ -108,12 +111,31 @@ private actor FakeTransport: SyncTransport {
     try #require(library.snapshot.isReady)
     let browse = WindowModel()
     browse.navigate(to: .view("all"))
-    let original = browse.episodeList(in: library)
-    try #require(!original.rows.isEmpty)
+    let rows = StoreEpisodeRows()
+    let view = try #require(library.savedView("all"))
+    let source = Task { await rows.run(.view(view, now: library.now), database: db, window: browse) }
+    defer { source.cancel() }
     let coordinator = NativeEpisodeTable.Coordinator()
     let scroll = NativeEpisodeScrollView(podcast: false)
+    let host = NSWindow(contentRect: CGRect(x: 0, y: 0, width: 660, height: 320),
+                        styleMask: .titled, backing: .buffered, defer: false)
+    host.isReleasedWhenClosed = false
+    host.contentView = scroll
+    defer { host.close() }
     coordinator.attach(to: scroll)
-    #expect(coordinator.apply(nativeTableFixture(original), to: scroll))
+    #expect(coordinator.apply(nativeTableFixture(rows), to: scroll))
+    func waitForTitle(_ expected: String) async throws {
+        let deadline = ContinuousClock.now + .seconds(20)
+        while ContinuousClock.now < deadline {
+            scroll.layoutSubtreeIfNeeded()
+            if let index = rows.index(of: "a"),
+               let cell = scroll.table.view(atColumn: 0, row: index, makeIfNecessary: false) as? NativeEpisodeTitleCell,
+               cell.label.stringValue == expected { return }
+            try await Task.sleep(for: .milliseconds(5))
+        }
+        Issue.record("Native table did not display \(expected)")
+    }
+    try await waitForTitle("Alpha")
     var publications = 0
     app.libraryChanged = { _, _ in publications += 1 }
     defer { app.libraryChanged = nil }
@@ -137,16 +159,16 @@ private actor FakeTransport: SyncTransport {
     let refreshed = try #require(app.library)
     #expect(publications == 0)
     #expect(refreshed === library)
-    #expect(!coordinator.apply(nativeTableFixture(browse.episodeList(in: refreshed)), to: scroll))
+    #expect(!coordinator.apply(nativeTableFixture(rows), to: scroll))
+    try await waitForTitle("Alpha")
 
     var changed = episode()
     changed.title = "Updated Alpha"
     try await db.upsertLibrary(subscriptions: [], episodes: [changed])
     await app.reloadLocal()
     let updated = try #require(app.library)
-    #expect(publications == 1)
-    #expect(updated.row("a").title == "Updated Alpha")
-    #expect(coordinator.apply(nativeTableFixture(browse.episodeList(in: updated)), to: scroll))
+    #expect(publications == 0 && updated === library)
+    try await waitForTitle("Updated Alpha")
     await app.shutdownPlayback()
 }
 #endif
@@ -298,21 +320,21 @@ private actor FakeTransport: SyncTransport {
     await app.connect()
     #expect(app.origin == "http://127.0.0.1:4040")
     #expect(store.currentOrigin == app.origin)
-    #expect(app.library?.rows(for: .view("all")).count == 2)
+    #expect(try await db.episodeStore.count(.search(""), generation: 0).value == 2)
     #expect(app.lastSync != nil && app.syncError == nil)
     #expect(await transport.paths == ["/api/health", "/api/devices", "/api/sync/pull?since=0", "/api/library/changes?since=0"])
     #expect(try await db.outbox().isEmpty)
     await transport.setOffline(true)
     await app.sync()
     #expect(app.syncError == "Could not reach the server. Check the address and your connection, then try again.")
-    #expect(app.library?.snapshot.episodes.count == 2)
+    #expect(try await db.episodeStore.count(.search(""), generation: 0).value == 2)
     await transport.setOffline(false)
     await app.sync()
     #expect(app.syncError == nil)
     #expect(await transport.paths.contains("/api/sync/pull?since=8"))
     app.disconnect()
     #expect(app.origin == nil && app.library == nil && store.currentOrigin == nil)
-    #expect(try await db.readLibrary().episodes.count == 2)
+    #expect(try await db.readCatalogueFixture().episodes.count == 2)
 }
 
 @MainActor @Test func connectedPermanentDeletionChecksFreshSupportAndLeavesOldServerSyncUsable() async throws {
@@ -404,7 +426,7 @@ private actor FakeTransport: SyncTransport {
     var local = episode(); local.id = "local-a"
     try await source.upsertLibrary(subscriptions: [subscription()], episodes: [local])
     try await source.record(.setStar(episodeId: local.id, starred: true), at: 1)
-    let before = try await source.readLibrary()
+    let before = try await source.readCatalogueFixture()
     let store = MemoryConnectionStore(), transport = FakeTransport()
     let app = ApplicationModel(store: store, automaticSync: false, databaseFactory: { $0 == "standalone" ? source : server }, transportFactory: { _ in transport })
     await app.startStandalone()
@@ -415,14 +437,15 @@ private actor FakeTransport: SyncTransport {
     app.declineBringOver()
     #expect(app.bringOverPreview == nil && app.bringOverAvailable)
     #expect(try await server.bringOverJob() == nil)
-    #expect(try await source.readLibrary() == before)
+    #expect(try await source.readCatalogueFixture() == before)
     #expect(try await server.loadState() == fixtureState())
     #expect(await transport.paths.allSatisfy { !$0.contains("bring-over") && !$0.contains("push") })
     await app.offerBringOver()
     #expect(app.bringOverPreview != nil)
     app.declineBringOver(); app.disconnect()
     await app.startStandalone()
-    #expect(app.isStandalone && app.library?.snapshot.episodes.first?.id == "local-a")
+    #expect(app.isStandalone)
+    #expect(try await source.hasEpisode(id: "local-a"))
     app.disconnect()
 }
 

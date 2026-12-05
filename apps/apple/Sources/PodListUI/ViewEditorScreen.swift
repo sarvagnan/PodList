@@ -291,19 +291,14 @@ private struct DraftEpisodeCountLabel: SwiftUI.View {
         let database: LocalDatabase?
         let filter: ViewFilter
         let limit: Int64?
-        let legacySnapshot: LibraryProjectionIdentity?
-        let legacyProgress: Int?
 
         static func == (lhs: Self, rhs: Self) -> Bool {
-            lhs.database === rhs.database && lhs.filter == rhs.filter && lhs.limit == rhs.limit &&
-            lhs.legacySnapshot == rhs.legacySnapshot && lhs.legacyProgress == rhs.legacyProgress
+            lhs.database === rhs.database && lhs.filter == rhs.filter && lhs.limit == rhs.limit
         }
     }
 
     var body: some SwiftUI.View {
-        let input = Input(database: database, filter: draft.filter, limit: draft.limit,
-                          legacySnapshot: database == nil ? library.snapshotIdentity : nil,
-                          legacyProgress: database == nil ? library.legacyDraftProgress(draft.filter) : nil)
+        let input = Input(database: database, filter: draft.filter, limit: draft.limit)
         let text = if let (request, text) = result, request == input { text } else { "Counting matching Episodes…" }
         Text(text)
             .monospacedDigit()
@@ -316,17 +311,10 @@ private struct DraftEpisodeCountLabel: SwiftUI.View {
                             let text = await Self.countText(count)
                             if !Task.isCancelled { result = (input, text) }
                         }
-                    } else {
-                        let count = await Self.legacyCount(draft, library: library)
-                        let text = await Self.countText(count)
-                        if !Task.isCancelled { result = (input, text) }
+
                     }
                 } catch { }
             }
-    }
-
-    @concurrent private static func legacyCount(_ draft: PodListDomain.View, library: LibraryModel) async -> Int {
-        library.viewDraftCount(draft)
     }
 
     @concurrent private static func countText(_ count: Int) async -> String {

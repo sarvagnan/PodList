@@ -1,12 +1,41 @@
 #if os(macOS)
 import AppKit
 import SwiftUI
+import PodListData
 import WebKit
+
+struct EpisodeMetadataRequest: Equatable {
+    let id: String?
+    let database: ObjectIdentifier?
+
+    init(_ id: String?, in database: LocalDatabase?) {
+        self.id = id
+        self.database = database.map(ObjectIdentifier.init)
+    }
+}
+
+struct NowPlayingEpisodeMetadata: Equatable, Sendable {
+    let id: String
+    let detail: EpisodeDetail?
+    let shareURL: URL?
+}
+
+@MainActor
+func observeNowPlayingEpisode(_ id: String, in database: LocalDatabase,
+                              publish: @MainActor (NowPlayingEpisodeMetadata) -> Void) async {
+    await observeLibraryResults(in: database, affects: { $0.affectsEpisodeMetadata }) { minimum, _ in
+        guard let result = try? await database.episodeStore.detail(id), result.revision >= minimum, !Task.isCancelled else { return nil }
+        let detail = result.value
+        publish(.init(id: id, detail: detail, shareURL: ShareLinks.episode(page: detail?.websiteURL, enclosure: detail?.episode.audioUrl)))
+        return (result.revision, nil)
+    }
+}
 
 struct NowPlayingDetails: SwiftUI.View {
     private struct Input: Equatable {
         let episodeID: String?
         let library: LibraryProjectionIdentity
+        let metadata: NowPlayingEpisodeMetadata?
     }
 
     private struct Details: Sendable {
@@ -20,12 +49,13 @@ struct NowPlayingDetails: SwiftUI.View {
     let library: LibraryModel
     let app: ApplicationModel
     let playlistPresentation: PlaylistPresentation
+    let metadata: NowPlayingEpisodeMetadata?
     @State private var details: Details?
     @State private var resource: URL?
     @State private var anchors = ShowNotesAnchors()
 
     var body: some SwiftUI.View {
-        let input = Input(episodeID: controller.displayedEpisodeID, library: library.snapshotIdentity)
+        let input = Input(episodeID: controller.displayedEpisodeID, library: library.snapshotIdentity, metadata: metadata)
         ZStack {
             showNotes(input)
                 .opacity(resource == nil ? 1 : 0)
@@ -41,9 +71,9 @@ struct NowPlayingDetails: SwiftUI.View {
         .frame(minWidth: 0, maxWidth: .infinity, minHeight: 0, maxHeight: .infinity)
         .clipped()
         .task(id: input) {
-            guard let id = input.episodeID else { details = nil; return }
-            let next = await Self.prepare(id, library: library)
-            if !Task.isCancelled { details = next }
+            guard let metadata = input.metadata else { details = nil; return }
+            let prepared = await Self.prepare(metadata, library: library)
+            if !Task.isCancelled { details = prepared }
         }
         .task(id: input.episodeID) {
             resource = nil
@@ -87,16 +117,16 @@ struct NowPlayingDetails: SwiftUI.View {
         }
     }
 
-    @concurrent private static func prepare(_ id: String, library: LibraryModel) async -> Details {
-        let row = library.row(id)
+    @concurrent private static func prepare(_ metadata: NowPlayingEpisodeMetadata, library: LibraryModel) async -> Details {
+        let row = library.row(metadata.id, detail: metadata.detail)
         let subtitle = if row.episode != nil {
             "\(row.podcast) · \(row.publishedDate.formatted(date: .abbreviated, time: .omitted)) · \(row.durationText)"
         } else {
             row.podcast
         }
-        let base = library.episodeShareURL(id)
+        let base = metadata.shareURL
         let notes = PlaybackShowNotes.document(row.episode?.description ?? "", duration: row.episode?.duration, base: base)
-        return Details(id: id, title: row.title, subtitle: subtitle, notes: notes)
+        return Details(id: metadata.id, title: row.title, subtitle: subtitle, notes: notes)
     }
 }
 

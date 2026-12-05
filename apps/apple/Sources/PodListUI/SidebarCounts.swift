@@ -19,11 +19,14 @@ struct EpisodeCountClock: Sendable {
     private static func wallTime() -> Int64 { Int64(Date().timeIntervalSince1970 * 1000) }
 }
 
-/// The first read is independent of the writer. Catch up after subscribing so
-/// a commit between that read and subscription cannot leave the counts stale.
+/// Start the reader and subscription independently. Catch up from the
+/// first read's revision so commits during subscription are also observed.
 @MainActor
-func observeEpisodeCounts(in database: LocalDatabase, clock: EpisodeCountClock = .system,
-                          refresh: @MainActor (Int64, Int64?) async -> (revision: Int64, refreshAt: Int64?)?) async {
+func observeLibraryResults(in database: LocalDatabase, clock: EpisodeCountClock = .system,
+                           affects: @escaping @Sendable (LibraryChanges) -> Bool,
+                           refresh: @MainActor (Int64, Int64?) async -> (revision: Int64, refreshAt: Int64?)?) async {
+    let subscription = Task { await database.subscribeToLibraryChanges() }
+    defer { subscription.cancel() }
     let first = await refresh(0, nil)
     guard !Task.isCancelled else { return }
     let opening = first?.revision ?? 0
@@ -31,8 +34,9 @@ func observeEpisodeCounts(in database: LocalDatabase, clock: EpisodeCountClock =
     var pending = first == nil
     let (wakes, wake) = AsyncStream<Void>.makeStream(bufferingPolicy: .bufferingNewest(1))
     let feed = Task {
-        let subscription = await database.subscribeToLibraryChanges()
+        let subscription = await subscription.value
         @MainActor func drainChanges() async {
+            guard database.episodeStore.publishedRevision >= cursor else { return }
             let batch = await database.libraryChanges(since: cursor, publishedOnly: true)
             guard !Task.isCancelled else { return }
             switch batch {
@@ -41,7 +45,7 @@ func observeEpisodeCounts(in database: LocalDatabase, clock: EpisodeCountClock =
                 pending = true
             case let .changes(through, changes):
                 cursor = through
-                pending = pending || changes.contains(where: \.affectsEpisodeCounts)
+                pending = pending || changes.contains(where: affects)
             }
             wake.yield()
         }
@@ -74,6 +78,12 @@ func observeEpisodeCounts(in database: LocalDatabase, clock: EpisodeCountClock =
             pending = true
         }
     }
+}
+
+@MainActor
+func observeEpisodeCounts(in database: LocalDatabase, clock: EpisodeCountClock = .system,
+                          refresh: @MainActor (Int64, Int64?) async -> (revision: Int64, refreshAt: Int64?)?) async {
+    await observeLibraryResults(in: database, clock: clock, affects: { $0.affectsEpisodeCounts }, refresh: refresh)
 }
 
 @MainActor
@@ -149,20 +159,15 @@ final class SidebarCounts {
         let database: LocalDatabase?
         let outline: [SidebarSection]
         let requests: [EpisodeCountRequest]
-        let legacySnapshot: LibraryProjectionIdentity?
-        let legacyProgress: Int?
 
         init(library: LibraryModel, database: LocalDatabase?) {
             self.database = database
             outline = library.sidebarOutline
             requests = library.sidebarCountRequests
-            legacySnapshot = database == nil ? library.snapshotIdentity : nil
-            legacyProgress = database == nil ? library.legacySidebarProgress : nil
         }
 
         static func == (lhs: Self, rhs: Self) -> Bool {
-            lhs.database === rhs.database && lhs.outline == rhs.outline && lhs.requests == rhs.requests &&
-            lhs.legacySnapshot == rhs.legacySnapshot && lhs.legacyProgress == rhs.legacyProgress
+            lhs.database === rhs.database && lhs.outline == rhs.outline && lhs.requests == rhs.requests
         }
     }
 
@@ -211,10 +216,7 @@ final class SidebarCounts {
                     return nil
                 }
             }
-        } else {
-            let counts = await Self.legacyCounts(library)
-            guard !Task.isCancelled, self.generation == generation else { return }
-            await apply(counts, generation: generation)
+
         }
     }
 
@@ -230,15 +232,7 @@ final class SidebarCounts {
         Dictionary(uniqueKeysWithValues: counts.map { id, number in (id, Count(id: id, number: number)) })
     }
 
-    @concurrent private static func legacyCounts(_ library: LibraryModel) async -> [EpisodeCountID: Int] {
-        var counts: [EpisodeCountID: Int] = [:]
-        for section in library.sidebar {
-            for item in section.items {
-                if let id = item.destination.episodeCountID { counts[id] = item.count }
-            }
-        }
-        return counts
-    }
+
 }
 
 extension EpisodeStore {

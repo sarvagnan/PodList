@@ -7,9 +7,9 @@ import struct PodListDomain.Operation
 private extension LocalDatabase {
     func bringOverSnapshot(downloads: [BringOverDownload] = []) throws -> BringOverSnapshot {
         // Build legacy transfer fixtures for compatibility tests.
-        let library = try readLibrary()
-        return BringOverSnapshot(device: try installation(), subscriptions: library.subscriptions, episodes: library.episodes,
-            state: library.state, operations: try query("SELECT operation FROM local_operation ORDER BY seq").map {
+        let catalogue = try episodeRecords(where: "1").map(\.episode)
+        return BringOverSnapshot(device: try installation(), subscriptions: try readSubscriptions(), episodes: catalogue,
+            state: try loadState(), operations: try query("SELECT operation FROM local_operation ORDER BY seq").map {
                 try ProtocolJSON.decode(Operation.self, from: $0["operation"]!.string!)
             }, downloads: downloads)
     }
@@ -128,7 +128,7 @@ private actor BringOverServer: SyncTransport {
     let server = BringOverServer(); await server.seed()
     let db = try LocalDatabase(path: ":memory:"); try await db.ensureState()
     try await SyncClient(db: db, transport: server).sync()
-    let preview = BringOverPreview(source: source, destination: try await db.readLibrary())
+    let preview = BringOverPreview(source: source, destination: try await db.readCatalogueFixture())
     #expect(preview.addedSubscriptions == 1 && preview.mergedSubscriptions == 1)
     #expect(preview.addedEpisodes == 1 && preview.mergedEpisodes == 1)
     #expect(preview.playlists == 1 && preview.entries == 2 && preview.positions == 1)
@@ -190,7 +190,7 @@ private actor BringOverServer: SyncTransport {
     #expect(payload.map(\.id) == snapshot.operations.map(\.id))
     #expect(payload.map(\.recordedAt) == snapshot.operations.map(\.recordedAt))
     #expect(payload.map(\.sequence) == snapshot.operations.map(\.sequence))
-    let result = try await db.readLibrary(), state = result.state
+    let result = try await db.readCatalogueFixture(), state = result.state
     #expect(result.subscriptions.count == 2 && result.episodes.count == 2)
     #expect(result.episodes.first { $0.id == "server-e1" }?.title == "Server metadata wins")
     #expect(result.subscriptions.first { $0.id == "server-s1" }?.unsubscribedAt == nil)
@@ -204,7 +204,7 @@ private actor BringOverServer: SyncTransport {
     #expect(state.views.last?.filter.podcasts?.subscriptionIds.contains("server-s1") == true)
     #expect(state.listeningLog?["2026-11-11"]?.values.reduce(0, +) == 20)
     #expect(state.downloadRules.first?.deviceId == (try await db.installation().id))
-    #expect(try await sourceDB.readLibrary().state == snapshot.state)
+    #expect(try await sourceDB.readLibraryMetadata().state == snapshot.state)
     let importCount = await server.imports.count
     #expect(try await transfer.resume().complete)
     #expect(await server.imports.count == importCount)
@@ -250,7 +250,7 @@ private actor BringOverServer: SyncTransport {
     await #expect(throws: (any Error).self) { try await transfer.resume() }
     #expect(try await db.bringOverJob()?.copied == ["e1"])
     #expect(await server.pushes.count == 1)
-    let id = try #require(try await db.readLibrary().episodes.first { $0.guid == "guid-e1" }?.id)
+    let id = try #require(try await db.readCatalogueFixture().episodes.first { $0.guid == "guid-e1" }?.id)
     let first = try #require(await downloads.stored(id))
     let firstDate = try first.resourceValues(forKeys: [.contentModificationDateKey]).contentModificationDate
     try Data([4, 5, 6]).write(to: partial); _ = try source.commit(partial, id: "e2", expected: 3)
@@ -305,7 +305,7 @@ private extension BringOverServer {
     let dest = try LocalDatabase(path: ":memory:")
     try await dest.ensureState()
     try await dest.upsertLibrary(subscriptions: [transferSubscription("s1")], episodes: [transferEpisode("e1", sub: "s1")])
-    let baseline = try await BringOverPreview(source: expected, destination: dest.readLibrary())
+    let baseline = try await BringOverPreview(source: expected, destination: dest.readCatalogueFixture())
 
     try await source.execute("UPDATE episode SET chapters = 'invalid JSON' WHERE id = 'e2'")
     #expect(try await source.hasBringOverData(downloads: []))

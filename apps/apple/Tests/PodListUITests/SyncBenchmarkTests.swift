@@ -30,6 +30,35 @@ private struct PhaseSeconds: Codable {
     }
 }
 
+private struct PositionMeasurements: Codable {
+    let samples: Int
+    let medianSeconds: Double?
+    let p95Seconds: Double?
+    let maximumSeconds: Double?
+
+    init(_ values: [Double]) {
+        let sorted = values.sorted()
+        samples = sorted.count
+        medianSeconds = sorted.isEmpty ? nil : sorted[(sorted.count - 1) / 2]
+        p95Seconds = sorted.isEmpty ? nil : sorted[Int(ceil(Double(sorted.count) * 0.95)) - 1]
+        maximumSeconds = sorted.last
+    }
+}
+
+private struct StoreMeasurements: Codable {
+    let firstViewScreenSeconds: Double
+    let firstSearchScreenSeconds: Double
+    let fullViewOrderSeconds: Double
+    let fullSearchOrderSeconds: Double
+    let countsSeconds: Double
+    let editToVisibleSeconds: Double?
+    let viewRows: Int
+    let searchRows: Int
+    let searchText: String
+    let positionIdle: PositionMeasurements
+    let positionDuringSearch: PositionMeasurements
+}
+
 private struct SyncReport: Codable {
     struct Page: Codable {
         let since: Int64
@@ -54,6 +83,10 @@ private struct SyncReport: Codable {
     let publishedPages: Int
     let lastListRows: Int
     let playbackReads: Int
+    let store: StoreMeasurements
+    let positionDuringSync: PositionMeasurements
+    let longestMainThreadStallSeconds: Double
+    let peakRSSBytes: Int
 }
 
 private func seconds(_ duration: Duration) -> Double {
@@ -61,52 +94,33 @@ private func seconds(_ duration: Duration) -> Double {
     return Double(parts.seconds) + Double(parts.attoseconds) / 1e18
 }
 
-/// Simulates publication to one window on Library Search, with a blank query.
+/// Runs the State publication and targeted playback read performed after page commits.
 @MainActor
 private final class PagePublication {
     private let db: LocalDatabase
-    private let deviceID: String
-    private let window = WindowModel()
-    private let incrementalReads: Bool
-    private var library: LibraryModel?
+    private let library: LibraryModel
     private(set) var error: (any Error)?
     private(set) var publishedPages = 0
-    private(set) var lastListRows = 0
     private(set) var playbackReads = 0
     private(set) var phases: [String: Double] = [:]
 
-    private func measure(_ phase: String, since start: inout ContinuousClock.Instant) {
-        let now = ContinuousClock.now
-        phases[phase, default: 0] += seconds(start.duration(to: now))
-        start = now
-    }
-
-    init(db: LocalDatabase, snapshot: LibrarySnapshot, deviceID: String, incrementalReads: Bool) {
+    init(db: LocalDatabase, snapshot: LibrarySnapshot, deviceID: String) {
         self.db = db
-        self.deviceID = deviceID
-        self.incrementalReads = incrementalReads
         library = LibraryModel(snapshot: snapshot, deviceID: deviceID)
-        window.navigate(to: .search)
     }
 
     func publish() async {
         do {
-            var elapsed = ContinuousClock.now
-            let snapshot = try await db.readLibrary(reusing: incrementalReads ? library?.snapshot : nil)
-            measure("read", since: &elapsed)
-            if library?.snapshot != snapshot {
-                measure("compare", since: &elapsed)
-                let fresh = LibraryModel(snapshot: snapshot, deviceID: deviceID)
-                library = fresh
-                measure("model", since: &elapsed)
-                _ = fresh.sidebar
-                lastListRows = window.episodeList(in: fresh).rows.count
-                measure("projections", since: &elapsed)
-                publishedPages += 1
-            } else { measure("compare", since: &elapsed) }
-            // Charge the queued playback refresh's targeted read to this page.
+            let started = ContinuousClock.now
+            let snapshot = try await db.readLibraryMetadata()
+            let read = ContinuousClock.now
+            phases["read", default: 0] += seconds(started.duration(to: read))
+            library.applyLocalState(snapshot)
+            let published = ContinuousClock.now
+            phases["model", default: 0] += seconds(read.duration(to: published))
+            publishedPages += 1
             _ = try await db.readPlayback()
-            measure("playback", since: &elapsed)
+            phases["playback", default: 0] += seconds(published.duration(to: .now))
             playbackReads += 1
         } catch {
             if self.error == nil { self.error = error }
@@ -114,33 +128,145 @@ private final class PagePublication {
     }
 }
 
-private func runBenchmark(_ mode: BenchmarkMode, transport: any SyncTransport, incrementalReads: Bool = true) async throws -> SyncReport {
+private func positionSample(_ db: LocalDatabase, episodeID: String) async throws -> Double {
+    let now = Int64(Date().timeIntervalSince1970 * 1000)
+    let start = ContinuousClock.now
+    try await db.record(.reportPosition(playlistId: defaultPlaylistId, episodeId: episodeID,
+        position: Double(now % 60_000) / 1000, listenedAt: now), at: now)
+    return seconds(start.duration(to: .now))
+}
+
+private func observePositions(_ db: LocalDatabase, into samples: borrowing Mutex<[Double]>) async {
+    do {
+        // The first catalogue page establishes a real target and the State pull has already finished.
+        while !Task.isCancelled {
+            if let id = try await db.episodeStore.firstScreen(.search(""), size: 1, generation: 0).value.first?.id {
+                try await db.record(.addEntry(playlistId: defaultPlaylistId, episodeId: id, placement: .last), at: 1)
+                while !Task.isCancelled {
+                    let sample = try await positionSample(db, episodeID: id)
+                    samples.withLock { $0.append(sample) }
+                    try await Task.sleep(for: .milliseconds(100))
+                }
+                return
+            }
+            try await Task.sleep(for: .milliseconds(25))
+        }
+    } catch {
+        if !Task.isCancelled { Issue.record("Position probe failed: \(error)") }
+    }
+}
+
+private func measure<T>(_ work: () async throws -> T) async rethrows -> (T, Double) {
+    let start = ContinuousClock.now
+    let value = try await work()
+    return (value, seconds(start.duration(to: .now)))
+}
+
+private func measureStore(_ db: LocalDatabase, search: String) async throws -> StoreMeasurements {
+    let store = db.episodeStore
+    let now = Int64(Date().timeIntervalSince1970 * 1000)
+    let view = PodListDomain.View(id: "bench", name: "Unplayed", filter: .init(played: .unplayed), sort: .publishedDesc, limit: nil)
+    let list = EpisodeListQuery.view(view, now: now)
+    let (screen, viewScreen) = try await measure { try await store.firstScreen(list, size: 40, generation: 0) }
+    let (_, searchScreen) = try await measure { try await store.firstScreen(.search(search), size: 40, generation: 0) }
+
+    async let count = measure { try await store.counts([EpisodeCountRequest(view)], now: now, generation: 0) }
+    let (viewOrder, fullView) = try await measure { try await store.order(list, generation: 0) }
+    let (_, counts) = try await count
+    let id = screen.value.first?.id
+    var idle: [Double] = []
+    if let id {
+        try await db.record(.addEntry(playlistId: defaultPlaylistId, episodeId: id, placement: .last), at: now)
+        for _ in 0..<20 { idle.append(try await positionSample(db, episodeID: id)) }
+    }
+
+    let busy = Mutex<[Double]>([])
+    let positionTask = Task {
+        guard let id else { return }
+        do {
+            while !Task.isCancelled {
+                let sample = try await positionSample(db, episodeID: id)
+                busy.withLock { $0.append(sample) }
+                try await Task.sleep(for: .milliseconds(5))
+            }
+        } catch {
+            if !Task.isCancelled { Issue.record("Search position probe failed: \(error)") }
+        }
+    }
+    defer { positionTask.cancel() }
+    let (searchOrder, fullSearch) = try await measure { try await store.order(.search(search), generation: 0) }
+    positionTask.cancel()
+    await positionTask.value
+
+    var edit: Double?
+    if let id {
+        let duration = try await measureVisibleEdit(db, list: list, id: id, expectedRows: viewOrder.value.count, now: now)
+        edit = duration
+    }
+    return StoreMeasurements(firstViewScreenSeconds: viewScreen, firstSearchScreenSeconds: searchScreen,
+        fullViewOrderSeconds: fullView, fullSearchOrderSeconds: fullSearch, countsSeconds: counts,
+        editToVisibleSeconds: edit, viewRows: viewOrder.value.count, searchRows: searchOrder.value.count, searchText: search,
+        positionIdle: PositionMeasurements(idle), positionDuringSearch: PositionMeasurements(busy.withLock { $0 }))
+}
+
+@MainActor
+private func measureVisibleEdit(_ db: LocalDatabase, list: EpisodeListQuery, id: String,
+                                expectedRows: Int, now: Int64) async throws -> Double {
+    let rows = StoreEpisodeRows()
+    let window = WindowModel()
+    window.navigate(to: .view("bench"))
+    let run = Task { await rows.run(list, database: db, window: window) }
+    defer { run.cancel() }
+    func waitForCount(_ count: Int) async throws {
+        let deadline = ContinuousClock.now.advanced(by: .seconds(60))
+        while rows.totalCount != count {
+            if ContinuousClock.now >= deadline { throw SyncResponseFailure("Timed out waiting for the benchmark View") }
+            try await Task.sleep(for: .milliseconds(1))
+        }
+    }
+    try await waitForCount(expectedRows)
+    let start = ContinuousClock.now
+    let edit = UUID()
+    rows.begin(edit, edits: [id: .init(played: true)])
+    try await db.record(.markPlayed(episodeId: id, source: .user), at: now)
+    rows.finish(edit, receipt: await db.libraryRevision())
+    try await waitForCount(expectedRows - 1)
+    return seconds(start.duration(to: .now))
+}
+
+private func runBenchmark(_ mode: BenchmarkMode, transport: any SyncTransport, search: String = "episode") async throws -> SyncReport {
     let directory = FileManager.default.temporaryDirectory.appendingPathComponent("podlist-sync-\(UUID())")
     try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: false)
     defer { try? FileManager.default.removeItem(at: directory) }
     let db = try LocalDatabase(path: directory.appendingPathComponent("library.sqlite").path)
     try await db.ensureState()
     let device = try await db.installation()
-    let callback: @Sendable () async -> Void
     let publication: PagePublication?
     switch mode {
     case .ingest:
         publication = nil
-        callback = {}
     case .appLike:
-        let snapshot = try await db.readLibrary()
-        let model = await PagePublication(db: db, snapshot: snapshot, deviceID: device.id, incrementalReads: incrementalReads)
-        publication = model
-        callback = { await model.publish() }
+        let snapshot = try await db.readLibraryMetadata()
+        publication = await PagePublication(db: db, snapshot: snapshot, deviceID: device.id)
     }
 
     let measurements = Mutex<[SyncMeasurement]>([])
-    let client = SyncClient(db: db, transport: transport, onLibraryPage: callback)
+    let positionSamples = Mutex<[Double]>([])
+    let heartbeat = monitorSyncResponsiveness()
+    let client = SyncClient(db: db, transport: transport, onLibraryPage: { await publication?.publish() })
     await client.observeMeasurements { sample in measurements.withLock { $0.append(sample) } }
+    let positions = Task { await observePositions(db, into: positionSamples) }
+    defer { positions.cancel(); heartbeat.cancel() }
     let start = ContinuousClock.now
     try await client.sync()
-    let wallSeconds = seconds(start.duration(to: ContinuousClock.now))
+    let wallSeconds = seconds(start.duration(to: .now))
+    positions.cancel()
+    heartbeat.cancel()
+    await positions.value
+    let longestStall = await heartbeat.value
     if let error = await publication?.error { throw error }
+    let reads = try await measureStore(db, search: search)
+    let peakRSS = peakRSSBytes()
     let episodes = try #require(try await db.query("SELECT count(*) AS total FROM episode").first?["total"]?.int)
     var registrationSeconds = 0.0
     var stateSeconds = 0.0
@@ -167,12 +293,14 @@ private func runBenchmark(_ mode: BenchmarkMode, transport: any SyncTransport, i
     }
     let measured = catalogueSeconds
     let pageWall = measured.request + measured.decode + measured.filter + measured.upsert + measured.callback
-    return await SyncReport(version: 2, mode: mode.rawValue, pages: pages.count, episodes: episodes,
+    return await SyncReport(version: 3, mode: mode.rawValue, pages: pages.count, episodes: episodes,
         wallSeconds: wallSeconds, registrationSeconds: registrationSeconds, stateSeconds: stateSeconds,
         catalogueSeconds: measured, catalogueLoopOtherSeconds: max(0, catalogueWall - pageWall),
         syncOtherSeconds: max(0, wallSeconds - catalogueWall - registrationSeconds - stateSeconds),
         callbackPhases: publication?.phases ?? [:], pageTimings: pages, publishedPages: publication?.publishedPages ?? 0,
-        lastListRows: publication?.lastListRows ?? 0, playbackReads: publication?.playbackReads ?? 0)
+        lastListRows: mode == .appLike ? reads.viewRows : 0, playbackReads: publication?.playbackReads ?? 0,
+        store: reads, positionDuringSync: PositionMeasurements(positionSamples.withLock { $0 }),
+        longestMainThreadStallSeconds: longestStall, peakRSSBytes: peakRSS)
 }
 
 @Test(.enabled(if: ProcessInfo.processInfo.environment["PODLIST_SYNC_BENCH_ORIGIN"] != nil ||
@@ -184,41 +312,28 @@ func headlessSyncBenchmark() async throws {
                             "PODLIST_SYNC_BENCH_MODE must be ingest or app-like")
     let transport: any SyncTransport
     if let count = environment["PODLIST_SYNC_BENCH_SYNTHETIC_COUNT"].flatMap(Int.init), count > 0 {
-        transport = try SyntheticCatalogueTransport(count: count)
+        transport = SyntheticCatalogueTransport(count: count)
     } else {
         let origin = try #require(environment["PODLIST_SYNC_BENCH_ORIGIN"])
         transport = HttpTransport(address: try ServerAddress(origin, allowInsecureLocalhost: true))
     }
     let report = try await runBenchmark(mode, transport: transport,
-        incrementalReads: environment["PODLIST_SYNC_BENCH_FULL_READ"] != "1")
+        search: environment["PODLIST_SYNC_BENCH_SEARCH"] ?? "episode")
     let encoder = JSONEncoder()
     encoder.outputFormatting = [.prettyPrinted, .sortedKeys]
     try encoder.encode(report).write(to: URL(fileURLWithPath: output), options: .atomic)
 }
 
 private struct SyntheticCatalogueTransport: SyncTransport {
-    private let pages: [String: String]
+    private let count: Int
+    private let notes = String(repeating: "An episode about archives, cities, stations and tides. ", count: 42)
 
-    init(count: Int) throws {
-        let notes = String(repeating: "An episode about archives, cities, stations and tides. ", count: 42)
-        func podcast(_ id: Int) -> Subscription {
-            Subscription(id: "feed-\(id)", feedUrl: "https://example.test/feed/\(id)", title: "Podcast \(id)",
-                         author: nil, description: nil, artwork: nil, subscribedAt: 0,
-                         unsubscribedAt: nil, playedThreshold: nil, playbackSettings: .init())
-        }
-        var result: [String: String] = [:]
-        for start in stride(from: 0, to: count, by: 500) {
-            let end = min(start + 500, count)
-            let subscriptions = (start / 350...(end - 1) / 350).map(podcast)
-            let episodes = (start..<end).map { i in
-                Episode(id: "episode-\(i)", subscriptionId: "feed-\(i / 350)", guid: "episode-\(i)",
-                    title: "Episode \(i)", description: notes, published: Int64(i), duration: Double(i % 3600),
-                    audioUrl: "https://example.test/audio/\(i)", artwork: nil, chapters: [], audioUpdatedAt: nil)
-            }
-            result["/api/library/changes?since=\(start)"] = try ProtocolJSON.encode(LibraryPage(
-                cursor: Int64(end), subscriptions: [], episodes: episodes, more: end < count, referencedSubscriptions: subscriptions))
-        }
-        pages = result
+    init(count: Int) { self.count = count }
+
+    private func podcast(_ id: Int) -> Subscription {
+        Subscription(id: "feed-\(id)", feedUrl: "https://example.test/feed/\(id)", title: "Podcast \(id)",
+                     author: nil, description: nil, artwork: nil, subscribedAt: 0,
+                     unsubscribedAt: nil, playedThreshold: nil, playbackSettings: .init())
     }
 
     func request(method: String, path: String, body: String?) async throws -> String {
@@ -226,8 +341,19 @@ private struct SyntheticCatalogueTransport: SyncTransport {
         if path == "/api/sync/pull?since=0" {
             return try ProtocolJSON.encode(PullPage(cursor: 0, snapshot: nil, operations: []))
         }
-        guard let page = pages[path] else { throw SyncResponseFailure("Unexpected synthetic catalogue path") }
-        return page
+        let prefix = "/api/library/changes?since="
+        guard path.hasPrefix(prefix), let start = Int(path.dropFirst(prefix.count)), (0..<count).contains(start) else {
+            throw SyncResponseFailure("Unexpected synthetic catalogue path")
+        }
+        let end = min(start + 500, count)
+        let subscriptions = (start / 350...(end - 1) / 350).map(podcast)
+        let episodes = (start..<end).map { i in
+            Episode(id: "episode-\(i)", subscriptionId: "feed-\(i / 350)", guid: "episode-\(i)",
+                    title: "Episode \(i)", description: notes, published: Int64(i), duration: Double(i % 3600),
+                    audioUrl: "https://example.test/audio/\(i)", artwork: nil, chapters: [], audioUpdatedAt: nil)
+        }
+        return try ProtocolJSON.encode(LibraryPage(cursor: Int64(end), subscriptions: [], episodes: episodes,
+            more: end < count, referencedSubscriptions: subscriptions))
     }
 }
 
@@ -266,7 +392,7 @@ private func syncBenchmarkReportsLegacyWaitingEpisodes(mode: BenchmarkMode) asyn
     #expect(report.catalogueSeconds.writer["publish", default: 0] > 0)
     #expect(report.catalogueSeconds.actorHandoff >= 0)
     #expect(report.wallSeconds >= report.catalogueSeconds.callback)
-    #expect(report.publishedPages == (mode == .appLike ? 1 : 0))
+    #expect(report.publishedPages == (mode == .appLike ? 2 : 0))
     #expect(report.lastListRows == (mode == .appLike ? 2 : 0))
     #expect(report.playbackReads == (mode == .appLike ? 2 : 0))
 }

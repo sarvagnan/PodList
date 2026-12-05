@@ -9,7 +9,7 @@ import PodListData
     let editor = LibraryEditingModel(database: db, source: PodcastLibrary(database: db), scope: UUID().uuidString,
                                     defaults: UserDefaults(suiteName: UUID().uuidString)!)
     editor.showGettingStarted = true
-    editor.reconcile(.init(state: .initial(), subscriptions: [], episodes: []))
+    editor.reconcile(.init(state: .initial(), subscriptions: []))
     func image() throws -> NSBitmapImageRep {
         let renderer = ImageRenderer(content: GettingStartedSteps().frame(width: 500))
         let data = try #require(renderer.nsImage?.tiffRepresentation)
@@ -18,8 +18,8 @@ import PodListData
     let introduction = try image()
     // Subscriptions, Views and Entries must never turn any numbered point into a tick
     // or add completion labels. Compare the actual rendered card before and after.
-    let snapshot = try await db.readLibrary()
-    editor.reconcile(.init(state: snapshot.state, subscriptions: snapshot.subscriptions, episodes: snapshot.episodes))
+    let snapshot = try await db.readLibraryMetadata()
+    editor.reconcile(.init(state: snapshot.state, subscriptions: snapshot.subscriptions))
     #expect(editor.showGettingStarted)
     // Anti-aliasing can differ by a few pixels between renders under parallel load; a tick or
     // label replacing a number changes hundreds.

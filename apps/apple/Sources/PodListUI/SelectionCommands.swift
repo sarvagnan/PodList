@@ -29,6 +29,7 @@ struct NowPlayingEpisodeContext {
     var id: String
     var library: LibraryModel
     var presentation: PlaylistPresentation
+    var metadata: EpisodeCommandMetadata
 }
 private struct RemoteEpisodeKey: FocusedValueKey { typealias Value = EpisodeMenuOverrides }
 private struct NowPlayingEpisodeKey: FocusedValueKey { typealias Value = NowPlayingEpisodeContext }
@@ -102,7 +103,7 @@ struct EpisodeRowActivation: Equatable {
 }
 
 struct EditHistoryCommandContext {
-    let restoredEntriesHandler: @MainActor (LibraryEditingModel) -> (@MainActor ([RestoredEntries]) -> Void)
+    let restoredEntriesHandler: @MainActor (LibraryEditingModel) -> (@MainActor ([RestoredEntries]) async -> Void)
 }
 private struct EditHistoryCommandKey: FocusedValueKey { typealias Value = EditHistoryCommandContext }
 struct PlaylistSettingsCommandContext: Equatable {
@@ -216,8 +217,6 @@ struct SelectionCopyContent {
         if let url { item.setString(url.absoluteString, forType: .URL) }
         return item
     }
-    @MainActor static func episodeProviders(ids: [String], library: LibraryModel) -> [NSItemProvider] {
-        ids.map { SelectionCopyContent(title: library.row($0).title, url: library.episodeShareURL($0)).itemProvider() }
-    }
+
 }
 #endif

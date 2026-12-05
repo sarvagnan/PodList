@@ -2,31 +2,7 @@
 import AppKit
 import SwiftUI
 
-struct EpisodeTableContextMenu: ViewModifier {
-    let list: EpisodeListProjection
-    let library: LibraryModel
-    let app: ApplicationModel
-    let presentation: PlaylistPresentation
-    let activate: (Set<String>) -> Void
-
-    func body(content: Content) -> some SwiftUI.View {
-        content.contextMenu(forSelectionType: String.self) { targets in
-            if let editing = app.editing {
-                EpisodeActionItems(ids: list.selectedRows(targets).map(\.id), library: library,
-                                   editing: editing, presentation: presentation, app: app)
-                    .disabled(targets.isEmpty || editing.busy)
-            }
-        } primaryAction: { activate($0) }
-    }
-
-    func nativeItems(for targets: Set<String>, origin: EditOrigin?) -> Presentation? {
-        guard let editing = app.editing else { return nil }
-        let commands = EpisodeMenuActions(ids: list.selectedRows(targets).map(\.id), library: library,
-                                          editing: editing, presentation: presentation, app: app, origin: origin)
-        return Presentation(items: commands.items,
-                            enabled: !targets.isEmpty && !editing.busy)
-    }
-
+enum EpisodeTableContextMenu {
     @MainActor struct Presentation {
         let items: [EpisodeMenuItem]
         var enabled = true

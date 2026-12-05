@@ -353,8 +353,8 @@ import PodListDomain
     var origin = window.restorationOrigin
     // The completion uses a snapshot refreshed after the database edit.
     await model.reverse { entries in restored = entries }
-    var library = LibraryModel(snapshot: try await db.readLibrary(), deviceID: "test")
-    #expect(window.revealRestoredEntries(restored, in: library, from: origin))
+    var library = LibraryModel(fixture: try await db.readCatalogueFixture(), deviceID: "test")
+    #expect(await window.revealRestoredEntries(restored, in: library, store: db.episodeStore, from: origin))
     #expect(restored == [RestoredEntries(playlistID: "default", episodeIDs: ["a", "pending"])])
     #expect(window.selection == ["a", "pending"])
     #expect(window.search.isEmpty && window.scrollAnchor?.id == "a")
@@ -365,8 +365,8 @@ import PodListDomain
     window.navigate(to: .subscriptions)
     origin = window.restorationOrigin
     await model.reverse(redo: true) { entries in restored = entries }
-    library = LibraryModel(snapshot: try await db.readLibrary(), deviceID: "test")
-    #expect(window.revealRestoredEntries(restored, in: library, from: origin))
+    library = LibraryModel(fixture: try await db.readCatalogueFixture(), deviceID: "test")
+    #expect(await window.revealRestoredEntries(restored, in: library, store: db.episodeStore, from: origin))
     #expect(window.destination == .playlist("default"))
     #expect(window.selection == ["t1"] && window.scrollAnchor?.id == "t1")
     #expect(try await db.loadState().playlists[0].entries.last?.episodeId == "t1")
@@ -381,14 +381,14 @@ import PodListDomain
     var restored: [RestoredEntries] = []
     #expect(await model.markPlayed(["a", "pending"], played: true))
     await model.reverse { restored = $0 }
-    let library = LibraryModel(snapshot: try await db.readLibrary(), deviceID: "test")
+    let library = LibraryModel(fixture: try await db.readCatalogueFixture(), deviceID: "test")
     #expect(restored == [RestoredEntries(playlistID: "default", episodeIDs: ["a", "pending"])])
-    #expect(window.revealRestoredEntries(restored, in: library, from: origin))
+    #expect(await window.revealRestoredEntries(restored, in: library, store: db.episodeStore, from: origin))
     #expect(window.selection == ["a", "pending"])
     #expect(await model.setStar(["a"], starred: true))
     await model.reverse { restored = $0 }
     #expect(restored.isEmpty)
-    #expect(!window.revealRestoredEntries(restored, in: library, from: origin))
+    #expect(await !window.revealRestoredEntries(restored, in: library, store: db.episodeStore, from: origin))
     #expect(window.selection == ["a", "pending"] && window.scrollAnchor?.id == "a")
 }
 
@@ -410,9 +410,9 @@ import PodListDomain
     }
     var restored: [RestoredEntries] = []
     await editing.reverse { restored = $0 }
-    let library = LibraryModel(snapshot: try await db.readLibrary(), deviceID: "test")
+    let library = LibraryModel(fixture: try await db.readCatalogueFixture(), deviceID: "test")
 
-    #expect(!window.revealRestoredEntries(restored, in: library, from: origin))
+    #expect(await !window.revealRestoredEntries(restored, in: library, store: db.episodeStore, from: origin))
     #expect(window.listID == .playlist("default", .entries))
     #expect(window.search == "Science ")
     #expect(window.rows(in: library).contains { $0.id == "a" })
@@ -435,8 +435,8 @@ import PodListDomain
     var restored: [RestoredEntries] = []
     await editing.reverse { restored = $0 }
 
-    let library = LibraryModel(snapshot: try await db.readLibrary(), deviceID: "test")
-    #expect(window.revealRestoredEntries(restored, in: library, from: origin))
+    let library = LibraryModel(fixture: try await db.readCatalogueFixture(), deviceID: "test")
+    #expect(await window.revealRestoredEntries(restored, in: library, store: db.episodeStore, from: origin))
     #expect(window.search == "Alpha")
     #expect(window.selection == ["a"] && window.scrollAnchor?.id == "a")
     #expect(!window.canShowRestoredEntries(in: library))
@@ -453,15 +453,15 @@ import PodListDomain
     let origin = window.restorationOrigin
     let input = TourInputSignal()
     #expect(editing.prepareTourEntryUndo(waitingFor: input))
-    var library = LibraryModel(snapshot: try await db.readLibrary(), deviceID: "test")
+    var library = LibraryModel(fixture: try await db.readCatalogueFixture(), deviceID: "test")
     refresh = {
-        if let snapshot = try? await db.readLibrary() { library = LibraryModel(snapshot: snapshot, deviceID: "test") }
+        if let snapshot = try? await db.readCatalogueFixture() { library = LibraryModel(fixture: snapshot, deviceID: "test") }
     }
     var restored: [RestoredEntries] = []
     let undo = Task {
         await editing.reverse {
             restored = $0
-            #expect(!window.revealRestoredEntries($0, in: library, from: origin))
+            #expect(await !window.revealRestoredEntries($0, in: library, store: db.episodeStore, from: origin))
         }
     }
     defer { editing.endSession() }

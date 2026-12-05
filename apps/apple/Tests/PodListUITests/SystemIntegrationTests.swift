@@ -48,10 +48,10 @@ import PodListDomain
     let updated = try await db.spotlightChanges()
     #expect(updated.count == 1)
     #expect(updated.first?.record?.title == "Evening")
-    let renamed = LibraryModel(snapshot: LibrarySnapshot(state: try await db.loadState(), subscriptions: [], episodes: []), deviceID: "d")
-    #expect(!PodListLink.episode("a").exists(in: renamed))
-    #expect(!PodListLink.podcast(active.feedUrl).exists(in: renamed))
-    #expect(PodListLink.playlist("p").exists(in: renamed))
+    let renamed = LibraryModel(snapshot: LibrarySnapshot(state: try await db.loadState(), subscriptions: []), deviceID: "d")
+    #expect(!PodListLink.episode("a").exists(in: renamed, episodeAvailable: false))
+    #expect(!PodListLink.podcast(active.feedUrl).exists(in: renamed, episodeAvailable: false))
+    #expect(PodListLink.playlist("p").exists(in: renamed, episodeAvailable: false))
 }
 
 #if os(macOS)
@@ -81,7 +81,7 @@ import PodListDomain
         #expect(!editor.stagePodcastAddress(invalid))
     }
     #expect(editor.podcastDiscovery.query == "https://example.com/feed.xml")
-    #expect(try await db.readLibrary().subscriptions.count == 4)
+    #expect(try await db.readLibraryMetadata().subscriptions.count == 4)
 }
 #endif
 
@@ -89,7 +89,7 @@ import PodListDomain
     let library = try await fixtureModel()
     let window = WindowModel()
     window.search = "previous query"
-    #expect(window.open(.episode("a"), in: library))
+    #expect(window.open(.episode("a"), in: library, episodeAvailable: library.containsInLibrary("a")))
     #expect(window.destination == .search && window.selection == ["a"] && window.search.isEmpty)
     #expect(window.scrollAnchor?.id == "a")
     let playlist = try #require(library.state.playlists.first)
@@ -124,4 +124,16 @@ import PodListDomain
 @Test func spotlightRetryBackoffIsBounded() {
     #expect([0, 1, 2, 5, 6, 100].map(SpotlightRetry.delay) == [.seconds(1), .seconds(2), .seconds(4),
         .seconds(32), .seconds(60), .seconds(60)])
+}
+
+
+@MainActor @Test func reviewLateEpisodeLinkCannotReplaceANewerPlaylistLink() async throws {
+    let library = try await fixtureModel()
+    let window = WindowModel()
+    let episode = window.beginLinkRequest()
+    let playlist = window.beginLinkRequest()
+    #expect(window.finishLinkRequest(playlist, link: .playlist("default"), in: library, available: true) == true)
+    #expect(window.finishLinkRequest(episode, link: .episode("a"), in: library, available: true) == nil)
+    #expect(window.finishLinkRequest(episode, link: .episode("missing"), in: library, available: false) == nil)
+    #expect(window.destination == .playlist("default"))
 }

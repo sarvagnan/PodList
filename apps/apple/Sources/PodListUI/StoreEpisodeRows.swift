@@ -1,5 +1,6 @@
 #if os(macOS)
 import AppKit
+import OSLog
 import Observation
 import PodListData
 import PodListDomain
@@ -75,6 +76,7 @@ final class StoreEpisodeRows: NativeEpisodeRows {
         var ids: [String] = []
         var facts: PodListData.EpisodeSelectionSummary?
         var detail: EpisodeDetail?
+        var chapters: [ChapterRow] = []
         var summary: EpisodeSummary?
         var store: EpisodeStore?
         var playlistID: String?
@@ -140,8 +142,9 @@ final class StoreEpisodeRows: NativeEpisodeRows {
         case physical(StoreEpisodeSelectionSnapshot)
         case all
     }
-    @ObservationIgnored private var now: Int64?
-    @ObservationIgnored private var nextViewExpiry: Double?
+    @ObservationIgnored private var clock: EpisodeCountClock?
+    @ObservationIgnored private var syncing = false
+    @ObservationIgnored private var expiryTask: Task<Void, Never>?
     @ObservationIgnored private var playingTask: Task<Void, Never>?
     @ObservationIgnored private var selectionByIndex: [Int: EpisodeRowIdentity] = [:]
     @ObservationIgnored private var visibleIDs: [Int64: String] = [:]
@@ -157,6 +160,7 @@ final class StoreEpisodeRows: NativeEpisodeRows {
     @ObservationIgnored private var playingID: String?
 
     // The editor serializes local intents. Keep the overlay until a reader sees its receipt.
+    @ObservationIgnored private var editInterval: OSSignpostIntervalState?
     @ObservationIgnored private var intent: (id: UUID, edits: [String: EpisodeListFactEdit], receipt: Int64?)?
 
     enum Update {
@@ -170,6 +174,7 @@ final class StoreEpisodeRows: NativeEpisodeRows {
     func matches(_ window: WindowModel) -> Bool { window.restorationOrigin == origin }
 
     func deactivate() {
+        expiryTask?.cancel()
         generation &+= 1
         refreshTask?.cancel()
         fillTask?.cancel()
@@ -277,7 +282,7 @@ final class StoreEpisodeRows: NativeEpisodeRows {
     }
 
     func run(_ query: EpisodeListQuery, database: LocalDatabase, window: WindowModel,
-             ready: Bool = true, nextViewExpiry: Double? = nil) async {
+             ready: Bool = true, clock: EpisodeCountClock? = nil) async {
         let pendingSelection: StoreEpisodeSelectionSnapshot?
         if self.window === window, self.database === database,
            origin?.list == window.restorationOrigin.list, window.selection == boundSelection, selectionPending,
@@ -288,7 +293,7 @@ final class StoreEpisodeRows: NativeEpisodeRows {
         }
         generation &+= 1
         let generation = generation
-        if self.database !== database { intent = nil }
+        if self.database !== database { intent = nil; endEditInterval() }
         self.query = query
         entryIDs = nil
         inlineSlots = [:]
@@ -299,8 +304,8 @@ final class StoreEpisodeRows: NativeEpisodeRows {
         self.window = window
         self.database = database
         self.ready = ready
-        self.nextViewExpiry = nextViewExpiry
-        now = nil
+        self.clock = clock
+        expiryTask?.cancel()
         expiryRefreshPending = false
         origin = window.restorationOrigin
         refreshTask?.cancel()
@@ -339,6 +344,7 @@ final class StoreEpisodeRows: NativeEpisodeRows {
 
         defer {
             if self.generation == generation {
+                expiryTask?.cancel()
                 refreshTask?.cancel()
                 fillTask?.cancel()
                 selectionTask?.cancel()
@@ -404,18 +410,22 @@ final class StoreEpisodeRows: NativeEpisodeRows {
         self.generation == generation && !Task.isCancelled && window?.restorationOrigin == origin
     }
 
-    func updateClock(_ now: Int64, expiry: Double?, syncing: Bool) {
-        guard case let .view(view, _, _) = query, case .lastDays = view.filter.published,
-              window?.restorationOrigin == origin else { return }
-        self.now = now
-        if let nextViewExpiry, Double(now) > nextViewExpiry { expiryRefreshPending = true }
-        nextViewExpiry = expiry
-        syncActivityChanged(syncing)
-    }
-
     func syncActivityChanged(_ syncing: Bool) {
+        self.syncing = syncing
         guard !syncing, expiryRefreshPending, window?.restorationOrigin == origin else { return }
         refresh(firstScreen: !loaded)
+    }
+
+    private func scheduleExpiry(for query: EpisodeListQuery, count: Int, store: EpisodeStore, generation: UInt64) {
+        guard count > 0, let clock, case let .view(view, now, _) = query, case .lastDays = view.filter.published else { return }
+        expiryTask = Task { [weak self] in
+            guard let result = try? await store.relativeViewExpiry(view.filter, now: now, generation: generation),
+                  let deadline = result.value else { return }
+            do { try await clock.sleepUntil(deadline) } catch { return }
+            guard let self, current(generation) else { return }
+            expiryRefreshPending = true
+            if !syncing { refresh() }
+        }
     }
 
     func setReady(_ ready: Bool) {
@@ -427,11 +437,12 @@ final class StoreEpisodeRows: NativeEpisodeRows {
     private func refresh(firstScreen: Bool = false) {
         guard let store, let query else { return }
         let effectiveQuery: EpisodeListQuery
-        if let now, case let .view(view, _, search) = query {
-            effectiveQuery = .view(view, now: now, search: search)
+        if let clock, case let .view(view, _, search) = query, case .lastDays = view.filter.published {
+            effectiveQuery = .view(view, now: clock.now(), search: search)
         } else {
             effectiveQuery = query
         }
+        expiryTask?.cancel()
         refreshTask?.cancel()
         orderReadPending = true
         let generation = generation
@@ -514,7 +525,7 @@ final class StoreEpisodeRows: NativeEpisodeRows {
                 revision = result.revision
                 orderReadPending = false
                 episodeListRevision = result.episodeListRevision
-                if case let .view(_, queryNow, _) = effectiveQuery, queryNow == now { expiryRefreshPending = false }
+                expiryRefreshPending = false
                 if let receipt, revision >= receipt, intent?.receipt == receipt { intent = nil }
                 completeOrder = true
                 if !publisherOwnsPosition, let anchor, window?.scrollAnchor == oldAnchor { window?.scrollAnchor = anchor }
@@ -535,6 +546,8 @@ final class StoreEpisodeRows: NativeEpisodeRows {
                 inlineSlots = slots
                 inlineIndexes = slotIndexes
                 publishOrder(result.value, change: layout.change)
+                scheduleExpiry(for: effectiveQuery, count: realCount, store: store, generation: generation)
+                if !edits.isEmpty { endEditInterval() }
                 if changedSlots { event?(.cells(slotIndexes)) }
                 if let playingID, summaries[playingID] == nil { loadPlaying(playingID) }
                 resolveSelection()
@@ -1011,7 +1024,12 @@ final class StoreEpisodeRows: NativeEpisodeRows {
                 if selection.detail?.episode != result.value?.episode ||
                     selection.detail?.websiteURL != result.value?.websiteURL ||
                     selection.detail?.chaptersURL != result.value?.chaptersURL {
-                    selection.detail = result.value
+                    let chapters = await Self.chapterRows(result.value?.episode.chapters ?? [])
+                    guard acceptsMetadata(result), expected == revision, selection.ids == ids else { return }
+                    var updated = selection
+                    updated.detail = result.value
+                    updated.chapters = chapters
+                    selection = updated
                 }
             }
         }
@@ -1021,8 +1039,14 @@ final class StoreEpisodeRows: NativeEpisodeRows {
         }
     }
 
+    @concurrent private static func chapterRows(_ chapters: [Chapter]) async -> [ChapterRow] {
+        ChapterRow.rows(chapters)
+    }
+
     func begin(_ id: UUID, edits: [String: EpisodeListFactEdit]) {
         guard !edits.isEmpty, window?.restorationOrigin == origin else { return }
+        endEditInterval()
+        editInterval = PerformanceSignposts.begin("EpisodeEditToVisible")
         intent = (id, edits, nil)
         refresh()
         event?(.cells(IndexSet(visiblePositions.values)))
@@ -1035,9 +1059,15 @@ final class StoreEpisodeRows: NativeEpisodeRows {
             minimumRevision = max(minimumRevision, receipt)
         } else {
             intent = nil
+            endEditInterval()
             event?(.cells(IndexSet(visiblePositions.values)))
         }
         refresh()
+    }
+
+    private func endEditInterval() {
+        PerformanceSignposts.end("EpisodeEditToVisible", editInterval)
+        editInterval = nil
     }
 
     func revealTitle(_ prefix: String, fallback: String, cycling: Bool, selectedIndex: Int? = nil)

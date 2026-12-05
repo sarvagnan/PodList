@@ -35,7 +35,8 @@ import UniformTypeIdentifiers
     let origin = window.restorationOrigin
     #expect(window.followUpActions(in: library) { library }[.showRestoredEntries] == nil)
     window.search = "Beta"
-    #expect(!window.revealRestoredEntries([.init(playlistID: "default", episodeIDs: ["a"])], in: library, from: origin))
+    let db = try await fixtureDatabase()
+    #expect(await !window.revealRestoredEntries([.init(playlistID: "default", episodeIDs: ["a"])], in: library, store: db.episodeStore, from: origin))
     #expect(otherWindow.followUpActions(in: library) { library }[.showRestoredEntries] == nil)
     let command = try #require(window.followUpActions(in: library) { library }[.showRestoredEntries])
     command()
@@ -232,7 +233,7 @@ import UniformTypeIdentifiers
     let snapshot = library.snapshot
     var changed = snapshot.state
     changed.episodeStates["a"] = EpisodeState(episodeId: "a", played: nil, starred: true)
-    library.applyLocalState(.init(state: changed, subscriptions: snapshot.subscriptions, episodes: snapshot.episodes), at: 1_000)
+    library.applyLocalState(.init(state: changed, subscriptions: snapshot.subscriptions), at: 1_000)
     #expect(selection != context(ids: ["a", "b"], library: library))
 }
 
@@ -320,7 +321,7 @@ import UniformTypeIdentifiers
     let origin = EditOrigin.library(.playlist(playlistID))
     let active = StateRules.apply(initial.state, change: .createPlaylist(playlistId: playlistID, name: "Commute", clearOnPlayed: true), at: 1_000)
     func snapshot(_ state: PodListDomain.State) -> LibrarySnapshot {
-        LibrarySnapshot(state: state, subscriptions: initial.subscriptions, episodes: initial.episodes)
+        LibrarySnapshot(state: state, subscriptions: initial.subscriptions)
     }
     let library = LibraryModel(snapshot: snapshot(active), deviceID: "this", now: 1_000)
     let window = WindowModel(), presentation = PlaylistPresentation(), target = LibraryCommandTarget()

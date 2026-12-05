@@ -321,7 +321,11 @@ public final class PlaybackController {
     }
     private func commitPendingReport() async throws {
         guard let pending = pendingReport else { return }
-        try await db.recordAll(pending.changes, at: pending.at, ids: pending.ids)
+        do {
+            let interval = PerformanceSignposts.begin("PositionReportCommit")
+            defer { PerformanceSignposts.end("PositionReportCommit", interval) }
+            try await db.recordAll(pending.changes, at: pending.at, ids: pending.ids)
+        }
         session = pending.session; pendingReport = nil
         for change in pending.changes {
             if case let .reportPosition(_, _, _, listenedAt, _) = change {

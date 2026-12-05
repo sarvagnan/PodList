@@ -48,10 +48,11 @@ struct EpisodeActionItems: SwiftUI.View {
     var overrides: EpisodeMenuOverrides? = nil
     var commandOrigin: EditOrigin? = nil
     var storedSelection: StoreEpisodeRows.Selection? = nil
+    var commandMetadata: EpisodeCommandMetadata? = nil
     var body: some SwiftUI.View {
         EpisodeMenuItems(items: EpisodeMenuActions(ids: ids, library: library, editing: editing, presentation: presentation,
             app: app, keyboardShortcuts: keyboardShortcuts, overrides: overrides, origin: commandOrigin ?? libraryOrigin,
-            storedSelection: storedSelection).items)
+            storedSelection: storedSelection, commandMetadata: commandMetadata).items)
     }
 }
 
@@ -111,24 +112,29 @@ struct EpisodeActionItems: SwiftUI.View {
                 }
             }))
         }
-        if lazyChapters, let selected = storedSelection {
-            if selected.summary?.hasChapters == true, let id = ids.first, let store = selected.store {
-                items.append(.lazySubmenu("Play Chapter", enabled: enabled) {
-                    if let chapters = try? await store.chapters(for: id, generation: 0).value, !chapters.isEmpty {
-                        return chapterActions(ChapterRow.rows(chapters), id: id)
-                    }
-                    guard let database = app.database else { return [] }
-                    let chapters = try? await ChapterResolver.resolve(episodeID: id,
-                        origin: app.origin.flatMap(URL.init(string:)), database: database)
-                    return chapterActions(ChapterRow.rows(chapters ?? []), id: id)
-                })
+        if ids.count == 1, let id = ids.first {
+            if lazyChapters {
+                if storedSelection?.summary?.hasChapters != false,
+                   let store = storedSelection?.store ?? app.database?.episodeStore {
+                    items.append(.lazySubmenu("Play Chapter", enabled: enabled) {
+                        if let chapters = try? await store.chapters(for: id, generation: 0).value, !chapters.isEmpty {
+                            return chapterActions(ChapterRow.rows(chapters), id: id)
+                        }
+                        guard let database = app.database else { return [] }
+                        let chapters = try? await ChapterResolver.resolve(episodeID: id,
+                            origin: app.origin.flatMap(URL.init(string:)), database: database)
+                        return chapterActions(ChapterRow.rows(chapters ?? []), id: id)
+                    })
+                }
+            } else {
+                let chapters = storedSelection?.chapters ?? metadataForTarget?.chapters ?? []
+                if keyboardShortcuts || !chapters.isEmpty {
+                    items.append(.submenu("Play Chapter", enabled: enabled && !chapters.isEmpty,
+                                          items: chapterActions(chapters, id: id)))
+                }
             }
-        } else {
-            let chapters = chapters
-            if keyboardShortcuts || !chapters.isEmpty {
-                items.append(.submenu("Play Chapter", enabled: enabled && !chapters.isEmpty,
-                                      items: ids.first.map { chapterActions(chapters, id: $0) } ?? []))
-            }
+        } else if keyboardShortcuts {
+            items.append(.submenu("Play Chapter", enabled: false, items: []))
         }
         items.append(.divider)
         let available = EpisodeDownloadAction.available(in: ids, phase: { app.downloadStatuses[$0]?.phase })
@@ -169,19 +175,21 @@ struct EpisodeActionItems: SwiftUI.View {
     private func place(_ placement: Placement, playlistID: String? = nil) {
         EditOrigin.start(origin) { await editing?.add(ids, to: playlistID, placement: placement) }
     }
-    private var chapters: [ChapterRow] {
-        guard ids.count == 1, let id = ids.first else { return [] }
-        return library?.chapterRows(for: id) ?? []
-    }
     private var memberships: [(id: String, name: String, position: Double)] {
         guard ids.count == 1, let id = ids.first else { return [] }
         return library?.memberships(id) ?? []
     }
     private func shortcut(_ action: PodListShortcut) -> KeyboardShortcut? { keyboardShortcuts ? action.shortcut : nil }
+    var commandMetadata: EpisodeCommandMetadata? = nil
+
+    private var metadataForTarget: EpisodeCommandMetadata? {
+        guard ids.count == 1, commandMetadata?.id == ids.first else { return nil }
+        return commandMetadata
+    }
+
     private var shareURL: URL? {
-        guard ids.count == 1, let id = ids.first else { return nil }
-        if let storedSelection { return ShareLinks.web(storedSelection.summary?.shareURL) }
-        return library?.episodeShareURL(id)
+        guard ids.count == 1 else { return nil }
+        return ShareLinks.web(storedSelection?.summary?.shareURL) ?? metadataForTarget?.shareURL
     }
     private var allStarred: Bool {
         storedSelection?.allStarred ?? (!ids.isEmpty && ids.allSatisfy { library?.state.episodeStates[$0]?.starred == true })
@@ -210,13 +218,30 @@ struct EpisodeMenuItems: SwiftUI.View {
                 Button(title, action: action).keyboardShortcut(shortcut).disabled(!enabled)
             case let .submenu(title, enabled, items):
                 Menu(title) { EpisodeMenuItems(items: items) }.disabled(!enabled)
-            case .lazySubmenu:
-                EmptyView()
+            case let .lazySubmenu(title, enabled, load):
+                Menu(title) { LazyEpisodeMenuItems(load: load) }.disabled(!enabled)
             case let .share(url):
                 ShareLink(items: url.map { [$0] } ?? []) { Text("Share Episode…") }.disabled(url == nil)
             case .divider:
                 Divider()
             }
+        }
+    }
+}
+
+private struct LazyEpisodeMenuItems: SwiftUI.View {
+    let load: @MainActor () async -> [EpisodeMenuItem]
+    @State private var items: [EpisodeMenuItem]?
+
+    var body: some SwiftUI.View {
+        Group {
+            if let items, !items.isEmpty { EpisodeMenuItems(items: items) }
+            else { Button(items == nil ? "Loading Chapters…" : "No Chapters Available") {}.disabled(true) }
+        }
+        .task {
+            guard items == nil else { return }
+            let loaded = await load()
+            if !Task.isCancelled { items = loaded }
         }
     }
 }
@@ -244,6 +269,7 @@ struct EpisodeActionButtons: ToolbarContent {
     var playlist: Playlist? = nil
     var editView: (() -> Void)? = nil
     var storedSelection: StoreEpisodeRows.Selection? = nil
+    var commandMetadata: EpisodeCommandMetadata? = nil
     var covered = false
     private var playsPlaylist: Bool { ids.isEmpty && playlist != nil }
     private var disabled: Bool { covered || ids.isEmpty || editing.busy }
@@ -277,7 +303,7 @@ struct EpisodeActionButtons: ToolbarContent {
             // toolbar menu in a ToolbarItemGroup was drawn without an AX element.
             HStack {
                 Menu {
-                    EpisodeActionItems(ids: ids, library: library, editing: editing, presentation: presentation, app: app, commandOrigin: origin, storedSelection: storedSelection)
+                    EpisodeActionItems(ids: ids, library: library, editing: editing, presentation: presentation, app: app, commandOrigin: origin, storedSelection: storedSelection, commandMetadata: commandMetadata)
                 } label: {
                     Label("More Episode Actions", systemImage: "ellipsis.circle")
                         .labelStyle(.iconOnly)
@@ -465,12 +491,14 @@ struct EpisodeCommandContext: Equatable {
     let playlistSettings: PlaylistSettingsCommandContext?
     private let libraryIdentity: LibraryProjectionIdentity
     let storedSelection: StoreEpisodeRows.Selection?
+    let commandMetadata: EpisodeCommandMetadata?
     private let facts: PodListData.EpisodeSelectionSummary?
     private let rowSummary: EpisodeSummary?
+    private let chapters: [ChapterRow]?
 
     init(ids: [String], library: LibraryModel, window: WindowModel, presentation: PlaylistPresentation,
          target: LibraryCommandTarget, editOrigin: EditOrigin, playlistBusy: Bool? = nil,
-         storedSelection: StoreEpisodeRows.Selection? = nil) {
+         storedSelection: StoreEpisodeRows.Selection? = nil, commandMetadata: EpisodeCommandMetadata? = nil) {
         self.ids = ids
         self.library = library
         self.window = window
@@ -479,8 +507,10 @@ struct EpisodeCommandContext: Equatable {
         self.editOrigin = editOrigin
         libraryIdentity = library.snapshotIdentity
         self.storedSelection = storedSelection
+        self.commandMetadata = commandMetadata
         facts = storedSelection?.facts
         rowSummary = storedSelection?.summary
+        chapters = storedSelection?.chapters
         // The Library remains the command source when the sheet's fields lose focus.
         playlistSettings = PlaylistSettingsCommandContext.presented(presentation, in: library, busy: playlistBusy)
     }
@@ -492,7 +522,7 @@ struct EpisodeCommandContext: Equatable {
             && lhs.window === rhs.window && lhs.presentation === rhs.presentation
             && lhs.target === rhs.target && lhs.editOrigin == rhs.editOrigin
             && lhs.playlistSettings == rhs.playlistSettings
-            && lhs.facts == rhs.facts && lhs.rowSummary == rhs.rowSummary
+            && lhs.facts == rhs.facts && lhs.rowSummary == rhs.rowSummary && lhs.chapters == rhs.chapters && lhs.commandMetadata == rhs.commandMetadata
     }
 }
 private struct RemovePlaylistSelectionKey: FocusedValueKey { typealias Value = () -> Void }
@@ -536,6 +566,7 @@ public struct PlaylistEditingCommands: Commands {
 
     public init(app: ApplicationModel) { self.app = app }
     public var body: some Commands {
+        let episodeTarget = selection.episodeTarget(library: context, playing: nowPlayingEpisode)
         let text = textUndo.state
         let undo = EditHistoryMenuAction(redo: false, text: text, editing: app.editing)
         let redo = EditHistoryMenuAction(redo: true, text: text, editing: app.editing)
@@ -558,10 +589,11 @@ public struct PlaylistEditingCommands: Commands {
                 else { context?.showDetails() }
             }.disabled(!sheetOpen && episodeDetails == nil && context?.ids.isEmpty != false)
             Divider()
-            EpisodeActionItems(ids: actionIDs, library: nowPlayingEpisode?.library ?? context?.library ?? app.library, editing: app.editing,
+            EpisodeActionItems(ids: episodeTarget.ids, library: nowPlayingEpisode?.library ?? context?.library ?? app.library, editing: app.editing,
                                presentation: nowPlayingEpisode?.presentation ?? context?.presentation, app: app, keyboardShortcuts: true,
                                overrides: remoteEpisode, commandOrigin: selection.visibleQueueSelection?.origin ?? context?.editOrigin,
-                               storedSelection: nowPlayingEpisode == nil && remoteEpisode == nil ? context?.storedSelection : nil)
+                               storedSelection: remoteEpisode == nil ? episodeTarget.selection : nil,
+                               commandMetadata: remoteEpisode == nil ? episodeTarget.metadata : nil)
                 .disabled((selectionUnavailable && remoteEpisode == nil) || app.editing?.busy == true)
             Divider()
             Button("Play from Here") {
@@ -636,9 +668,7 @@ public struct PlaylistEditingCommands: Commands {
             }.disabled(!(playlistSettings?.allows(.delete) ?? canEditPlaylist))
         }
     }
-    private var actionIDs: [String] {
-        selection.visibleQueueSelection.map { [$0.episodeID] } ?? (sheetOpen ? nowPlayingEpisode.map { [$0.id] } : context?.ids) ?? []
-    }
+    private var actionIDs: [String] { selection.episodeTarget(library: context, playing: nowPlayingEpisode).ids }
     private var selectionUnavailable: Bool { actionIDs.isEmpty || app.editing == nil || app.editing?.busy == true }
     private var playlistUnavailable: Bool { playlistContext == nil || app.editing == nil || app.editing?.busy == true }
     private var canEditPlaylist: Bool { !playlistUnavailable && playlistContext?.playlist.isDefault == false }

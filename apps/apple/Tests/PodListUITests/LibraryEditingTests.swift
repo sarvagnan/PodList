@@ -76,7 +76,7 @@ private actor PublisherFixture: PublisherReader {
 
 @MainActor @Test func viewMatchingUsesAllConditionsAndSaveValidatesThem() async throws {
     let db = try await fixtureDatabase()
-    let model = LibraryModel(snapshot: try await db.readLibrary(), deviceID: "this", now: 1000)
+    let model = LibraryModel(fixture: try await db.readCatalogueFixture(), deviceID: "this", now: 1000)
     var view = PodListDomain.View(id: "edit", name: "Edited", filter: .init(), sort: .publishedDesc, limit: nil)
     #expect(model.viewEpisodes(view).count == 3)
     view.filter.published = .between(from: 150, to: 250)
@@ -101,7 +101,7 @@ private actor PublisherFixture: PublisherReader {
 
 @MainActor @Test func searchPromotionUsesMentionsAndRefusesDuplicateNames() async throws {
     let db = try await fixtureDatabase(), actions = editing(db)
-    let model = LibraryModel(snapshot: try await db.readLibrary(), deviceID: "this")
+    let model = LibraryModel(fixture: try await db.readCatalogueFixture(), deviceID: "this")
     let query = "sciénce details"
     let rows = model.rows(for: .search, search: query)
     let view = PodListDomain.View(id: "search", name: "Science Search", filter: .init(text: query), sort: .publishedDesc, limit: nil)
@@ -114,19 +114,19 @@ private actor PublisherFixture: PublisherReader {
     let db = try LocalDatabase(path: ":memory:", standalone: true); try await db.ensureState()
     let http = PublisherFixture(), actions = editing(db, publisher: http)
     try await actions.subscribe("https://example.com/rss")
-    let snapshot = try await db.readLibrary(), sub = try #require(snapshot.subscriptions.first), ep = try #require(snapshot.episodes.first)
+    let snapshot = try await db.readCatalogueFixture(), sub = try #require(snapshot.subscriptions.first), ep = try #require(snapshot.episodes.first)
     try await actions.edit(.setStar(episodeId: ep.id, starred: true))
     try await actions.unsubscribe(sub)
-    let after = LibraryModel(snapshot: try await db.readLibrary(), deviceID: "this")
+    let after = LibraryModel(fixture: try await db.readCatalogueFixture(), deviceID: "this")
     #expect(after.libraryEpisodes.map(\.id) == [ep.id])
-    #expect(after.snapshot.episodes.count == 2)
+    #expect(after.fixtureEpisodes.count == 2)
     await http.setFailure(sub.feedUrl, true)
     await actions.undo()
     #expect(actions.redoName == "Unsubscribe" && actions.error == nil)
     await http.setFailure(sub.feedUrl, false)
-    #expect(try await db.readLibrary().subscriptions.first?.unsubscribedAt == nil)
+    #expect(try await db.readLibraryMetadata().subscriptions.first?.unsubscribedAt == nil)
     await actions.redo()
-    #expect(try await db.readLibrary().subscriptions.first?.unsubscribedAt != nil)
+    #expect(try await db.readLibraryMetadata().subscriptions.first?.unsubscribedAt != nil)
     #expect(try await db.outbox().isEmpty)
 }
 
@@ -156,7 +156,7 @@ private actor PublisherFixture: PublisherReader {
     await http.setFailure(bad, true)
     await actions.selectOPML("<opml><body><outline xmlUrl='\(good)'/><outline xmlUrl='\(bad)'/><outline xmlUrl='\(good)'/></body></opml>", name: "My podcasts.opml")
     #expect(actions.importName == "My podcasts.opml" && actions.importTotal == 2 && actions.importExisting == 0 && actions.importReady)
-    #expect(try await db.readLibrary().subscriptions.isEmpty)
+    #expect(try await db.readLibraryMetadata().subscriptions.isEmpty)
     #if os(macOS)
     #expect(PersistentMenuActions.imports(actions)[.cancelImport] == nil)
     #expect(PersistentMenuActions.imports(actions)[.retryImport] == nil)
@@ -172,14 +172,14 @@ private actor PublisherFixture: PublisherReader {
     #expect(actions.importPresented)
     #endif
     #expect(announcements.filter { $0 == "Imported 1; already in the Library 0; failed 1." }.count == 1)
-    #expect(try await db.readLibrary().subscriptions.count == 1)
+    #expect(try await db.readLibraryMetadata().subscriptions.count == 1)
     await http.setFailure(bad, false); await actions.retryImport()
     #expect(actions.importFailed.isEmpty)
     #if os(macOS)
     #expect(PersistentMenuActions.imports(actions)[.retryImport] == nil)
     #expect(PersistentMenuActions.imports(actions)[.showImport] != nil)
     #endif
-    #expect(try await db.readLibrary().subscriptions.count == 2)
+    #expect(try await db.readLibraryMetadata().subscriptions.count == 2)
 }
 
 @MainActor @Test func standaloneStartsWithoutTransportAndRestoresTheSameDatabase() async throws {
@@ -244,7 +244,7 @@ private actor SubscriptionTransport: SyncTransport {
     try await actions.edit(.setSubscriptionOverrides(subscriptionId: "s", playbackSettings: .init(speed: 1.75), playedThreshold: 60))
     #expect(history.undoTitle == "Undo Subscription Settings")
     await history.reverse()
-    #expect(try await db.readLibrary().subscriptions.first { $0.id == "s" }?.playbackSettings.speed == 1.5)
+    #expect(try await db.readLibraryMetadata().subscriptions.first { $0.id == "s" }?.playbackSettings.speed == 1.5)
     #expect(history.undoTitle == "Undo Edit View")
     await history.reverse()
     #expect(try await db.loadState().views.contains { $0.id == view.id } == false)
@@ -255,7 +255,7 @@ private actor SubscriptionTransport: SyncTransport {
     await history.reverse(redo: true)
     await history.reverse(redo: true)
     await history.reverse(redo: true)
-    #expect(try await db.readLibrary().subscriptions.first { $0.id == "s" }?.playbackSettings.speed == 1.75)
+    #expect(try await db.readLibraryMetadata().subscriptions.first { $0.id == "s" }?.playbackSettings.speed == 1.75)
     #expect(try await db.loadState().views.contains(view))
     #expect(try await db.loadState().playlists.contains { $0.id == playlist })
     await history.reverse()
@@ -280,17 +280,17 @@ private actor SubscriptionTransport: SyncTransport {
     let actions = editing(db), history = actions.edits
     _ = await history.create(name: "Commute")
     try await actions.subscribe("https://example.com/rss")
-    let sub = try #require(try await db.readLibrary().subscriptions.first)
+    let sub = try #require(try await db.readLibraryMetadata().subscriptions.first)
     try await actions.saveView(.init(id: "v", name: "View", filter: .init(), sort: .publishedDesc, limit: nil))
     try await actions.unsubscribe(sub)
     #expect(history.undoTitle == "Undo Unsubscribe")
     await history.reverse()
-    #expect(try await db.readLibrary().subscriptions.first?.unsubscribedAt == nil)
+    #expect(try await db.readLibraryMetadata().subscriptions.first?.unsubscribedAt == nil)
     #expect(history.undoTitle == "Undo Edit View")
     await history.reverse()
     #expect(history.undoTitle == "Undo Subscribe")
     await history.reverse()
-    #expect(try await db.readLibrary().subscriptions.first?.unsubscribedAt != nil)
+    #expect(try await db.readLibraryMetadata().subscriptions.first?.unsubscribedAt != nil)
     #expect(history.undoTitle == "Undo New Playlist")
 }
 
@@ -365,37 +365,37 @@ private actor SubscriptionTransport: SyncTransport {
 @MainActor @Test func gettingStartedWaitsForCatalogueCompletionThenHidesAfterSubscription() async throws {
     let db = try LocalDatabase(path: ":memory:"); try await db.ensureState()
     let editor = editing(db)
-    editor.reconcile(try await db.readLibrary())
+    editor.reconcile(try await db.readLibraryMetadata())
     #expect(!editor.showGettingStarted)
     try await editor.initialize()
     #expect(try await db.loadState().views.isEmpty)
     try await db.setMeta("userCursor", "0")
-    editor.reconcile(try await db.readLibrary())
+    editor.reconcile(try await db.readLibraryMetadata())
     #expect(!editor.showGettingStarted)
     try await db.upsertLibrary(subscriptions: [], episodes: [], cursor: 1)
-    editor.reconcile(try await db.readLibrary())
+    editor.reconcile(try await db.readLibraryMetadata())
     try await editor.initialize()
     #expect(!editor.showGettingStarted)
     #expect(try await db.loadState().views.isEmpty)
     try await db.upsertLibrary(subscriptions: [], episodes: [], cursor: 2, catalogueComplete: true)
-    editor.reconcile(try await db.readLibrary())
+    editor.reconcile(try await db.readLibraryMetadata())
     #expect(editor.showGettingStarted)
     try await editor.initialize()
     #expect(try await db.loadState().views.count == 3)
     try await editor.subscribe("https://example.com/rss")
-    editor.reconcile(try await db.readLibrary())
+    editor.reconcile(try await db.readLibraryMetadata())
     #expect(!editor.showGettingStarted)
 }
 
 @MainActor @Test func gettingStartedWaitsForAllAddFlowsWithoutErasingInput() async throws {
     let db = try LocalDatabase(path: ":memory:", standalone: true); try await db.ensureState()
     let editor = editing(db)
-    editor.reconcile(try await db.readLibrary())
+    editor.reconcile(try await db.readLibraryMetadata())
     #expect(editor.showGettingStarted)
     editor.beginAddingPodcasts(); editor.beginAddingPodcasts()
     editor.setDraft("another unfinished feed", field: "addPodcasts")
     try await editor.subscribe("https://example.com/rss")
-    editor.reconcile(try await db.readLibrary())
+    editor.reconcile(try await db.readLibraryMetadata())
     #expect(editor.showGettingStarted)
     #expect(editor.draft("addPodcasts") == "another unfinished feed")
     editor.endAddingPodcasts()
@@ -411,7 +411,7 @@ private actor SubscriptionTransport: SyncTransport {
     let source = PodcastLibrary(database: db, publisher: PublisherFixture())
     let editor = LibraryEditingModel(database: db, source: source, scope: "reopened", defaults: defaults)
     try await editor.subscribe("https://example.com/rss")
-    let snapshot = try await db.readLibrary()
+    let snapshot = try await db.readLibraryMetadata()
     editor.reconcile(snapshot)
     #expect(!editor.showGettingStarted)
     editor.showGettingStarted = true
@@ -432,15 +432,15 @@ private actor SubscriptionTransport: SyncTransport {
 @MainActor @Test func gettingStartedKeepsLastDecisionDuringTemporaryLoading() async throws {
     let db = try LocalDatabase(path: ":memory:", standalone: true); try await db.ensureState()
     let editor = editing(db)
-    let loading = LibrarySnapshot(state: .initial(), subscriptions: [], episodes: [], isReady: false)
+    let loading = LibrarySnapshot(state: .initial(), subscriptions: [], isReady: false)
     editor.reconcile(loading)
     #expect(!editor.showGettingStarted)
-    editor.reconcile(try await db.readLibrary())
+    editor.reconcile(try await db.readLibraryMetadata())
     #expect(editor.showGettingStarted)
     editor.reconcile(loading)
     #expect(editor.showGettingStarted)
     try await editor.subscribe("https://example.com/rss")
-    editor.reconcile(try await db.readLibrary())
+    editor.reconcile(try await db.readLibraryMetadata())
     #expect(!editor.showGettingStarted)
     editor.reconcile(loading)
     #expect(!editor.showGettingStarted)
@@ -455,7 +455,7 @@ private actor SubscriptionTransport: SyncTransport {
     let xml = "<opml><body><outline xmlUrl='\(feed)'/><outline xmlUrl='\(feed)'/></body></opml>"
     await actions.selectOPML(xml, name: "Known.opml")
     #expect(actions.importTotal == 1 && actions.importExisting == 1)
-    #expect(try await db.readLibrary().subscriptions.count == 1)
+    #expect(try await db.readLibraryMetadata().subscriptions.count == 1)
     actions.cancelImportSelection()
     await actions.importSelected()
     #expect(actions.importTotal == 0 && actions.importCompleted == 0)
@@ -465,7 +465,7 @@ private actor SubscriptionTransport: SyncTransport {
     await actions.importSelected()
     #expect(actions.importResults[feed] == "Already in the Library")
     #expect(actions.importCompleted == 1)
-    #expect(try await db.readLibrary().subscriptions.count == 1)
+    #expect(try await db.readLibraryMetadata().subscriptions.count == 1)
 }
 
 private actor PausedImportPublisher: PublisherReader {
@@ -497,7 +497,7 @@ private actor PausedImportPublisher: PublisherReader {
     await publisher.release()
     while actions.busy { await Task.yield() }
     #expect(actions.importCompleted == 1 && actions.importResults[feed] == "Added")
-    #expect(try await db.readLibrary().subscriptions.count == 1)
+    #expect(try await db.readLibraryMetadata().subscriptions.count == 1)
 }
 
 @MainActor @Test func cancellingImportKeepsCompletedAndCurrentPodcastAndResumesOnlyOnRequest() async throws {
@@ -529,7 +529,7 @@ private actor PausedImportPublisher: PublisherReader {
     #expect(actions.importResults[feeds[0]] == "Added" && actions.importResults[feeds[1]] == "Added")
     #expect(actions.importResults[feeds[2]] == nil && actions.importFailed.isEmpty)
     #expect(await publisher.reads == 2)
-    #expect(try await db.readLibrary().subscriptions.count == 2)
+    #expect(try await db.readLibraryMetadata().subscriptions.count == 2)
     #expect(actions.notice?.contains("Import cancelled after 2 of 3.") == true)
     #expect(announcements.filter { $0.hasPrefix("Import cancelled") }.count == 1)
 
@@ -542,7 +542,7 @@ private actor PausedImportPublisher: PublisherReader {
     while relaunched.busy { await Task.yield() }
     #expect(relaunched.importCompleted == 3 && !relaunched.importPaused && !relaunched.importReady)
     #expect(await publisher.reads == 3)
-    #expect(try await db.readLibrary().subscriptions.count == 3)
+    #expect(try await db.readLibraryMetadata().subscriptions.count == 3)
     #expect(defaults.data(forKey: "PodList.\(scope).opmlImport") == nil)
 }
 
@@ -558,7 +558,7 @@ private actor PausedImportPublisher: PublisherReader {
     while actions.busy { await Task.yield() }
     #expect(actions.importCompleted == 0 && actions.importReady && actions.importPaused)
     #expect(await publisher.reads == 0)
-    #expect(try await db.readLibrary().subscriptions.isEmpty)
+    #expect(try await db.readLibraryMetadata().subscriptions.isEmpty)
     #expect(defaults.data(forKey: "PodList.\(scope).opmlImport") != nil)
     actions.cancelImportSelection()
     #expect(!actions.importReady && !actions.importPaused && actions.importTotal == 0)
@@ -585,5 +585,5 @@ private actor PausedImportPublisher: PublisherReader {
     #expect(relaunched.importResults[known] == "Already in the Library")
     #expect(relaunched.importResults[pending] == "Added")
     #expect(defaults.data(forKey: "PodList.\(scope).opmlImport") == nil)
-    #expect(try await db.readLibrary().subscriptions.count == 2)
+    #expect(try await db.readLibraryMetadata().subscriptions.count == 2)
 }

@@ -26,10 +26,10 @@ let package = Package(
                           linkerSettings: [.unsafeFlags(["-Xlinker", "-e", "-Xlinker", "_NSExtensionMain",
                                                         "-Xlinker", "-application_extension"], .when(platforms: [.macOS]))]),
         .executableTarget(name: "BenchUpsert", dependencies: ["PodListData", "PodListDomain"], path: "Benchmarks/Upsert"),
-        .target(name: "ProtocolTestSupport", path: "Tests/ProtocolTestSupport"),
+        .target(name: "ProtocolTestSupport", dependencies: ["PodListDomain"], path: "Tests/ProtocolTestSupport"),
         .testTarget(name: "PodListDomainTests", dependencies: ["PodListDomain", "ProtocolTestSupport"]),
         .testTarget(name: "PodListDataTests", dependencies: ["PodListData", "ProtocolTestSupport"]),
-        .testTarget(name: "PodListUITests", dependencies: ["PodListUI", "PodListData", "PodListDomain", "PodListAutomation"])
+        .testTarget(name: "PodListUITests", dependencies: ["PodListUI", "PodListData", "PodListDomain", "PodListAutomation", "ProtocolTestSupport"])
     ],
     swiftLanguageModes: [.v6]
 )

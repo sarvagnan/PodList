@@ -338,6 +338,24 @@ public struct GettingStartedWindow: SwiftUI.View {
     }
 }
 
+@MainActor
+func observeListeningStats(in database: LocalDatabase, publish: @MainActor (ListeningStatsScreenContent) -> Void) async {
+    let store = database.episodeStore
+    await observeLibraryResults(in: database, affects: { $0.affectsListeningStats }) { minimum, _ in
+        guard let result = try? await store.listeningStatsSnapshot(), result.revision >= minimum else { return nil }
+        let data = result.value
+        let built = await prepareListeningStats(log: data.log, played: data.played, podcastTitles: data.podcastTitles)
+        guard !Task.isCancelled else { return nil }
+        publish(built)
+        return (result.revision, Int64(ceil(built.refreshAt.timeIntervalSince1970 * 1000)))
+    }
+}
+
+@concurrent private func prepareListeningStats(log: ListeningLog, played: [Played], podcastTitles: [String: String])
+    async -> ListeningStatsScreenContent {
+    ListeningStatsScreenContent(log: log, played: played, podcastTitles: podcastTitles)
+}
+
 public struct ListeningStatsScreen: SwiftUI.View {
     @Bindable var app: ApplicationModel
     @Environment(\.openWindow) private var openWindow
@@ -345,14 +363,9 @@ public struct ListeningStatsScreen: SwiftUI.View {
     @State private var content: ListeningStatsScreenContent?
     @State private var loadedDatabase: LocalDatabase?
 
-    private struct Revision: Equatable {
-        let library: LibraryProjectionIdentity
-        let state: Int
-    }
     public init(app: ApplicationModel) { self.app = app }
     public var body: some SwiftUI.View {
         let openPlaylist = app.activePlaylistLinkAction { openWindow(id: "library") }
-        let revision = app.library.map { Revision(library: $0.snapshotIdentity, state: $0.listeningStatsRevision) }
         let database = app.database
         Group {
             if let content, loadedDatabase === database {
@@ -407,18 +420,11 @@ public struct ListeningStatsScreen: SwiftUI.View {
                 ProgressView()
             } else { PodListEmptyState("Open a Library to see Listening Stats", systemImage: "chart.bar") }
         }
-        .task(id: revision) {
+        .task(id: database.map(ObjectIdentifier.init)) {
             guard let database else { return }
-            while !Task.isCancelled {
-                guard let data = try? await database.listeningStatsData() else { return }
-                let built = await Task.detached {
-                    ListeningStatsScreenContent(log: data.log, played: data.played, podcastTitles: data.podcastTitles)
-                }.value
-                guard !Task.isCancelled else { return }
+            await observeListeningStats(in: database) { built in
                 loadedDatabase = database
                 content = built
-                do { try await Task.sleep(for: .seconds(max(0.01, built.refreshAt.timeIntervalSinceNow))) }
-                catch { return }
             }
         }
         .focusedSceneValue(\.podListOpenPlaylist, openPlaylist)

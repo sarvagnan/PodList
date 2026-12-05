@@ -77,9 +77,9 @@ import Testing
     func status(_ phase: DownloadPhase) throws -> DownloadStatus {
         try JSONDecoder().decode(DownloadStatus.self, from: Data("{\"phase\":\"\(phase.rawValue)\",\"manual\":true,\"received\":0,\"total\":0,\"error\":\"private_transport_details\"}".utf8))
     }
-    app.receiveDownloadStatuses(["a": try status(.queued)])
-    app.receiveDownloadStatuses(["a": try status(.failed)])
-    app.receiveDownloadStatuses(["a": try status(.failed)])
+    await app.receiveDownloadStatuses(["a": try status(.queued)])
+    await app.receiveDownloadStatuses(["a": try status(.failed)])
+    await app.receiveDownloadStatuses(["a": try status(.failed)])
     #expect(app.downloadStatuses["a"]?.error == FailureOperation.download.message)
     #expect(spoken.count == 1 && spoken[0].contains("Check your connection and retry"))
     #expect(!spoken[0].contains("private_transport_details"))

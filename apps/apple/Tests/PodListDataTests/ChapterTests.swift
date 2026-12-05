@@ -94,14 +94,14 @@ private func chapterDatabase() async throws -> LocalDatabase {
 @Test func catalogueRefreshKeepsChapterCacheUntilAudioIsReplaced() async throws {
     let db = try LocalDatabase(path: ":memory:")
     try await db.ensureState()
-    let source = try await chapterDatabase().readLibrary()
+    let source = try await chapterDatabase().readCatalogueFixture()
     try await db.upsertLibrary(subscriptions: source.subscriptions, episodes: source.episodes)
     let chapters = try await ChapterResolver.resolve(episodeID: "e", origin: URL(string: "https://server"), database: db, transport: ChapterTransport(offline: false))
     try await db.upsertLibrary(subscriptions: source.subscriptions, episodes: source.episodes)
-    #expect(try await db.readLibrary().episodes.first?.chapters == chapters)
+    #expect(try await db.readCatalogueFixture().episodes.first?.chapters == chapters)
     #expect(try await ChapterResolver.resolve(episodeID: "e", origin: URL(string: "https://server"), database: db, transport: ChapterTransport(offline: true)) == chapters)
     var replaced = source.episodes[0]; replaced.audioUpdatedAt = 100
     try await db.upsertLibrary(subscriptions: [], episodes: [replaced])
-    #expect(try await db.readLibrary().episodes.first?.chapters.isEmpty == true)
+    #expect(try await db.readCatalogueFixture().episodes.first?.chapters.isEmpty == true)
     #expect(try await db.query("SELECT chapters_fetched_at FROM episode").first?["chapters_fetched_at"] == .null)
 }

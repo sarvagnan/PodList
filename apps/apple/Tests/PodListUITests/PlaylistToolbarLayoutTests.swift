@@ -71,7 +71,7 @@ import Testing
                         }
                         ToolbarItem(placement: .primaryAction) { PlaylistToolbar(selection: .constant(section)) }
                         ToolbarSpacer(.fixed, placement: .primaryAction)
-                        EpisodeActionButtons(ids: selected ? [library.snapshot.episodes[0].id] : [], library: library,
+                        EpisodeActionButtons(ids: selected ? [library.fixtureEpisodes[0].id] : [], library: library,
                             editing: editing, presentation: presentation, app: app, playlist: library.state.playlists[0])
                         ToolbarSpacer(.fixed, placement: .primaryAction)
                         ToolbarItem(placement: .primaryAction) {

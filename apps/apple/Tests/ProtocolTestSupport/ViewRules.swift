@@ -1,7 +1,8 @@
 import Foundation
+import PodListDomain
 
 public enum ViewRules {
-    /// The same View semantics as the SQL compiler, for callers holding a Library in memory.
+    /// The same View semantics as the SQL compiler, as an independent test oracle.
     public static func evaluate(_ view: View, subscriptions: [Subscription], episodes: [Episode], state: State, now: Int64) -> [Episode] {
         var result = Array(matching(view.filter, subscriptions: subscriptions, episodes: episodes, state: state, now: now))
         result.sort { a, b in

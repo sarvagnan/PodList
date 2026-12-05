@@ -152,7 +152,7 @@ private func run(count: Int, variant: Variant) async throws -> Report {
     let listTimings = try await measureLists(db: db)
     let size = try await sizes(db: db, file: file)
     let readStart = ContinuousClock.now
-    let readCount = try await db.readLibrary().episodes.count
+    let readCount = try await db.episodeStore.count(.search(""), generation: 0).value
     let readTime = seconds(readStart.duration(to: .now))
     guard readCount == count else { throw DatabaseFailure(description: "Snapshot missed Episodes") }
     let backgroundIndex: IndexReport?

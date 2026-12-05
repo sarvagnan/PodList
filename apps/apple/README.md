@@ -46,9 +46,17 @@ apps/apple/scripts/bench-sync.sh "$origin" ingest /tmp/podlist-ingest.json
 apps/apple/scripts/bench-sync.sh "$origin" app-like /tmp/podlist-app-like.json
 ```
 
-Both modes use a fresh temporary, disk-backed `LocalDatabase` and the production `SyncClient` and `HttpTransport`. The client registers a benchmark Device on the server. Ingest uses a no-op page callback. App-like compares the previous snapshot, rebuilds the model and sidebar when it changes, and rebuilds one blank-query Library Search list. It serializes playback's targeted Entry and settings read inside each callback so its cost is included. App drawing, selection reconciliation, downloads and Spotlight are outside the benchmark.
+Both modes use a fresh temporary, disk-backed `LocalDatabase` and the production `SyncClient`. With an origin, `HttpTransport` registers a benchmark Device on that server. Ingest uses a no-op page callback. App-like publishes Subscription and State metadata and includes the targeted playback read. App drawing, downloads and Spotlight are outside the headless benchmark.
 
-JSON reports wall, registration and State sync time plus per-page and total catalogue request, decode, filter, upsert and callback seconds. Request time includes the transport's UTF-8 conversion. Page counts distinguish Episodes received from Episodes upserted after waiting for their Subscription. The final Episode count comes from SQLite after the timed sync. The report also separates writer preparation, row writes, revision, commit, publication, actor handoff and the app-like callback phases. Set `PODLIST_SYNC_BENCH_SYNTHETIC_COUNT` in place of the origin for an in-process comparison without listening sockets. Set `PODLIST_SYNC_BENCH_FULL_READ=1` to make app-like publication reread the whole catalogue on each page for comparison. The test ordinarily skips. To invoke it directly, set `PODLIST_SYNC_BENCH_ORIGIN` and `PODLIST_SYNC_BENCH_OUTPUT` and run `swift test --configuration release --filter headlessSyncBenchmark` from `apps/apple`. `PODLIST_SYNC_BENCH_MODE` defaults to `app-like`.
+The in-process 1M mode generates 500 Episodes per page, with about 2.2 KB of show notes per Episode. It needs no server and deletes its temporary database after the run.
+
+```sh
+apps/apple/scripts/bench-sync.sh synthetic-1m app-like /tmp/podlist-1m.json
+```
+
+Set `PODLIST_SYNC_BENCH_SYNTHETIC_COUNT` with the headless test to try other sizes. Set `PODLIST_SYNC_BENCH_SEARCH` to choose the search text. The default, `episode`, is a dense match for the synthetic fixture.
+
+The JSON reports first-sync wall time and per-page request, decode, filter, upsert and callback times. The `store` section reports first View and Search screenfuls (40 rows), full View and Search order arrival, counts, edit-to-visible, and position commit statistics at idle and during Search. Both modes sample position commits during catalogue sync and report the longest main-actor heartbeat delay and peak test-process RSS. The full Search measures the freshly synced database with its pending notes index, before background indexing.
 
 ### In-process SQLite upsert benchmark
 
@@ -68,11 +76,12 @@ Filter Points of Interest by subsystem `app.podlist` and category `Performance`.
 | Area | Intervals |
 | --- | --- |
 | Sync | `Sync`, `SyncRegistration`, `SyncState`, `SyncLibrary`, `CataloguePage`, `CatalogueRequest`, `CatalogueDecode`, `CatalogueFilter`, `CatalogueUpsert`, `CatalogueCallback` |
-| SQLite | `DatabaseUpsertLibrary`, `DatabaseReadLibrary` |
-| Publication | `LibraryPageCommitted`, `UpdateLibrary`, `UpdateLibraryRead`, `UpdateLibraryCompare`, `LibraryModelInit`, `UpdateLibraryPublish`, `UpdateLibraryReconcile`, `ScheduleDownloadRules` |
-| Playback and downloads | `PlaybackRefresh` (enqueue), `PlaybackRefreshState` (queued work), `DownloadApply` |
+| SQLite | `DatabaseUpsertLibrary`, `EpisodeFirstScreen`, `SearchFirstScreen`, `EpisodeFullOrder`, `SearchFullOrder`, `EpisodeCounts` |
+| Publication | `LibraryPageCommitted`, `UpdateLibrary`, `UpdateLibraryRead`, `LibraryModelInit`, `UpdateLibraryPublish`, `UpdateLibraryReconcile`, `ScheduleDownloadRules` |
+| Playback and downloads | `PlaybackRefresh` (enqueue), `PlaybackRefreshState` (queued work), `PositionReportCommit`, `DownloadApply` |
+| Sync resources | `SyncResources` reports peak RSS and longest main-actor heartbeat delay |
 | Spotlight | `SpotlightApply`, `SpotlightBuildRecords`, `SpotlightDiff`, `SpotlightBuildItems`, `SpotlightIndexCall` |
-| Window | `WindowListProjectionBuild`, `WindowReconcileSelection`, `LibrarySidebarBuild`, `NativeEpisodeSelectionChange`, `NativeEpisodeMenuBuild` |
+| Window | `EpisodeEditToVisible`, `WindowReconcileSelection`, `LibrarySidebarBuild`, `NativeEpisodeSelectionChange`, `NativeEpisodeMenuBuild` |
 
 ## Run the Mac app
 
@@ -190,7 +199,6 @@ manual validation on the Mac. A local development bundle is available below; dis
   Entries, Cursor, History, Trash, Clear on Played, Positions, Listening Timeline,
   Rewind, Views, Download Rules and Playback Settings. `Listening` measures local-day
   listening amounts; `ListeningSession` produces Changes at playback boundaries.
-  `ViewRules` evaluates a Library in memory using the pinned Unicode 17 Mentions fold.
 - **PodListData** imports the SDK's system `SQLite3` module. `LocalDatabase` is an actor
   owning its SQLite connection, scoped migrations, Library upserts, State documents and
   indexes, stable Device identity, sequence, outbox and separate confirmed State/cursors.
@@ -213,8 +221,8 @@ manual validation on the Mac. A local development bundle is available below; dis
 - **PodListUI** holds main-actor observable application/window models, immutable Sendable
   Library projections, connection validation, and the SwiftUI screens. Domain and data stay
   independent of SwiftUI. The Mac presentation is conditionally compiled; models can be reused
-  by the later iPhone/iPad targets. `LocalDatabase.readLibrary()` adds a consistent typed read
-  of State and Library without changing sync or domain behavior.
+  by the later iPhone/iPad targets. `LocalDatabase.readLibraryMetadata()` reads State and
+  Subscription metadata. The Episode store backs catalogue lists and detail queries.
 - **PodListAutomation** contains Sendable JSON values, the MCP message handler and the local
   Unix socket transport. It has no UI or database dependency.
 - **PodListMac** is the SwiftPM executable: `@main App`, WindowGroup, Settings and Help

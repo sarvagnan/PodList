@@ -33,17 +33,22 @@ struct PodcastPageEpisode: Identifiable, Sendable {
     let published: Int64
     let duration: Double?
     let localID: String?
+    let shareURL: URL?
+    let hasChapters: Bool
     let badge: EpisodeBadge
     let dateText: String
     let durationText: String
 
-    init(guid: String, title: String, description: String, published: Int64, duration: Double?, localID: String?, badge: EpisodeBadge) {
+    init(guid: String, title: String, description: String, published: Int64, duration: Double?, localID: String?, badge: EpisodeBadge,
+         shareURL: URL? = nil, hasChapters: Bool = false) {
         self.guid = guid
         self.title = title
         self.description = description
         self.published = published
         self.duration = duration
         self.localID = localID
+        self.shareURL = shareURL
+        self.hasChapters = hasChapters
         self.badge = badge
         dateText = Date(timeIntervalSince1970: Double(published) / 1000).formatted(date: .abbreviated, time: .omitted)
         durationText = duration.map(Presentation.time) ?? "—"
@@ -76,6 +81,12 @@ final class PodcastPageRows: Sendable {
             ($0.id, PodcastEpisodePreview(title: $0.title, podcast: title, artworkURL: artworkURL,
                 published: Date(timeIntervalSince1970: Double($0.published) / 1000), duration: $0.duration, notes: $0.description, dateText: $0.dateText, durationText: $0.durationText))
         }, uniquingKeysWith: { first, _ in first })
+    }
+
+    func contextMenuEpisodes(at index: Int, selected: IndexSet) -> [PodcastPageEpisode] {
+        guard episodes.indices.contains(index) else { return [] }
+        if selected.contains(index) { return selected.compactMap { episodes.indices.contains($0) ? episodes[$0] : nil } }
+        return [episodes[index]]
     }
 
     func selectedEpisodes(_ selection: Set<String>) -> [PodcastPageEpisode] {
@@ -115,19 +126,24 @@ struct PodcastPageHeader: Equatable, Sendable {
 
 extension PodcastPageRows {
     /// Publisher items can be browsed before they have persistent catalogue IDs.
-    @concurrent static func publisherRows(_ publisher: PodcastPublisherFeed?, catalogue: [Episode],
+    @concurrent static func publisherRows(_ publisher: PodcastPublisherFeed?, catalogue: [EpisodeDetail],
                                           subscribed: Bool, search: String, header: PodcastPageHeader, library: LibraryModel)
         async -> Self {
-        let local = catalogue.map { episode in
-            PodcastPageEpisode(guid: episode.guid, title: episode.title, description: episode.description,
+        let local = catalogue.map { detail in
+            let episode = detail.episode
+            return PodcastPageEpisode(guid: episode.guid, title: episode.title, description: episode.description,
                                published: episode.published, duration: episode.duration, localID: episode.id,
-                               badge: library.episodeBadge(episode.id))
+                               badge: library.episodeBadge(episode.id),
+                               shareURL: ShareLinks.episode(page: detail.websiteURL, enclosure: episode.audioUrl),
+                               hasChapters: !episode.chapters.isEmpty || detail.chaptersURL != nil)
         }
         let localByGUID = Dictionary(local.map { ($0.guid, $0) }, uniquingKeysWith: { first, _ in first })
         let remote = (publisher?.value.episodes ?? []).map { episode in
             PodcastPageEpisode(guid: episode.guid, title: episode.title, description: episode.description,
                                published: episode.published, duration: episode.duration,
-                               localID: localByGUID[episode.guid]?.localID, badge: localByGUID[episode.guid]?.badge ?? EpisodeBadge())
+                               localID: localByGUID[episode.guid]?.localID, badge: localByGUID[episode.guid]?.badge ?? EpisodeBadge(),
+                               shareURL: localByGUID[episode.guid]?.shareURL ?? ShareLinks.episode(page: episode.link, enclosure: episode.audioUrl),
+                               hasChapters: localByGUID[episode.guid]?.hasChapters ?? false)
         }
         let preferred = subscribed ? local : remote
         let fallback = subscribed ? remote : local
@@ -150,22 +166,28 @@ struct PodcastPageSelection: Sendable {
     let ids: Set<String>
     let episodeIDs: [String]
     let commandIDs: [String]
+    var commandMetadata: EpisodeCommandMetadata? = nil
     let inspectorIDs: [String]
     let hasRemote: Bool
     static let empty = Self(episodes: [], rows: [], preview: nil, ids: [],
                             episodeIDs: [], commandIDs: [], inspectorIDs: [], hasRemote: false)
 
-    @concurrent static func prepare(_ list: PodcastPageRows, ids: Set<String>, library: LibraryModel) async -> Self {
+    @concurrent static func prepare(_ list: PodcastPageRows, ids: Set<String>, library: LibraryModel, store: EpisodeStore?) async -> Self {
         let episodes = list.selectedEpisodes(ids)
-        let rows = episodes.compactMap { episode -> EpisodeRow? in
-            guard let id = episode.localID else { return nil }
-            let row = library.row(id)
-            return row.episode == nil ? nil : row
+        let commandIDs = episodes.compactMap(\.localID)
+        let rows: [EpisodeRow]
+        var commandMetadata: EpisodeCommandMetadata?
+        if episodes.count == 1, let episode = episodes.first, let id = episode.localID {
+            let detail = try? await store?.detail(id).value
+            rows = detail.map { [library.row(id, detail: $0)] } ?? []
+            commandMetadata = .init(id: id, shareURL: episode.shareURL ?? rows.first?.shareURL,
+                                    chapters: ChapterRow.rows(detail?.episode.chapters ?? []))
+        } else {
+            rows = []
         }
         let preview = ids.count == 1 ? ids.first.flatMap { list.previews[$0] } : nil
-        let commandIDs = rows.map(\.id)
         return .init(episodes: episodes, rows: rows, preview: preview, ids: ids,
-                     episodeIDs: episodes.map(\.id), commandIDs: commandIDs,
+                     episodeIDs: episodes.map(\.id), commandIDs: commandIDs, commandMetadata: commandMetadata,
                      inspectorIDs: commandIDs + ids.subtracting(Set(commandIDs)).sorted(),
                      hasRemote: episodes.contains { $0.localID == nil })
     }

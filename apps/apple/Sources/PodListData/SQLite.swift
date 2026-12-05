@@ -176,10 +176,6 @@ final class SQLite {
             """)
     }
 
-    func hasCurrentLibraryJournal() throws -> Bool {
-        try dataVersion() == externalVersion
-    }
-
     func refreshExternalChanges() throws {
         let version = try dataVersion()
         guard version != externalVersion, let journal = libraryJournal else { return }

@@ -1,3 +1,4 @@
+import ProtocolTestSupport
 import Foundation
 import Observation
 import Synchronization
@@ -48,7 +49,7 @@ func pullPeerChanges(_ changes: [Change], into db: LocalDatabase) async throws {
     try await db.commitPull(PullPage(cursor: Int64(operations.count), snapshot: fixtureState(), operations: operations), sent: sent)
 }
 func fixtureModel() async throws -> LibraryModel {
-    LibraryModel(snapshot: try await fixtureDatabase().readLibrary(), deviceID: "this", now: 1_000)
+    LibraryModel(fixture: try await fixtureDatabase().readCatalogueFixture(), deviceID: "this", now: 1_000)
 }
 
 @MainActor @Test func positionUpdatesKeepProjectionsAndRefreshOnlyTheirReaders() throws {
@@ -58,9 +59,9 @@ func fixtureModel() async throws -> LibraryModel {
     initial.views.append(.init(id: "progress", name: "In Progress", filter: .init(played: .inProgress), sort: .publishedDesc, limit: nil))
     let catalogue = [episode(), episode("b", title: "Beta", published: 200)]
     func snapshot(_ state: State) -> LibrarySnapshot {
-        LibrarySnapshot(state: state, subscriptions: [subscription()], episodes: catalogue)
+        LibrarySnapshot(state: state, subscriptions: [subscription()])
     }
-    let library = LibraryModel(snapshot: snapshot(initial), deviceID: "this", now: 1_000)
+    let library = LibraryModel(fixture: .init(state: initial, subscriptions: [subscription()], episodes: catalogue), deviceID: "this", now: 1_000)
     let playlistWindow = WindowModel(), progressWindow = WindowModel()
     playlistWindow.navigate(to: .playlist(defaultPlaylistId))
     progressWindow.navigate(to: .view("progress"))
@@ -123,7 +124,7 @@ func fixtureModel() async throws -> LibraryModel {
 
     await app.record(.setSubscriptionOverrides(subscriptionId: "s", playbackSettings: .init(speed: 2), playedThreshold: 10))
     #expect(app.library === library && library.subscription("s")?.playbackSettings.speed == 2)
-    #expect(library.snapshot == (try await db.readLibrary()))
+    #expect(library.snapshot == (try await db.readLibraryMetadata()))
     await app.shutdownPlayback()
 }
 
@@ -158,7 +159,7 @@ func fixtureModel() async throws -> LibraryModel {
 
 @Test func typedLibraryReadRoundTripsAllMetadataAndState() async throws {
     let db = try await fixtureDatabase()
-    let snapshot = try await db.readLibrary()
+    let snapshot = try await db.readCatalogueFixture()
     #expect(snapshot.state == fixtureState())
     #expect(snapshot.subscriptions.first { $0.id == "s" } == subscription())
     #expect(snapshot.episodes.first { $0.id == "a" } == episode())
@@ -210,7 +211,7 @@ func fixtureModel() async throws -> LibraryModel {
         </channel></rss>
         """)
     let publisher = PodcastPublisherFeed(parsed)
-    let library = LibraryModel(snapshot: .init(state: fixtureState(), subscriptions: [subscription()],
+    let library = LibraryModel(fixture: .init(state: fixtureState(), subscriptions: [subscription()],
                                                episodes: [episode()]), deviceID: "this")
     let url = subscription().feedUrl
     let model = PodcastPageModel()
@@ -226,7 +227,7 @@ func fixtureModel() async throws -> LibraryModel {
     #expect(filtered.ids == ["only-remote"])
     #expect(filtered.physicalIDs == ["only-remote"])
     #expect(page.rows(search: "").ids == unfiltered.ids)
-    let updated = LibraryModel(snapshot: .init(state: fixtureState(), subscriptions: [subscription(removed: true)],
+    let updated = LibraryModel(fixture: .init(state: fixtureState(), subscriptions: [subscription(removed: true)],
                                                episodes: [episode()]), deviceID: "this")
     let removed = model.page(library: updated, feedURL: url, publisher: publisher)
     #expect(removed !== page)
@@ -241,7 +242,7 @@ func fixtureModel() async throws -> LibraryModel {
     playlist.entries = state.playlists[0].entries
     playlist.cursor = state.playlists[0].cursor
     state.trash = [.init(playlist: playlist, deletedAt: 500)]
-    let model = LibraryModel(snapshot: .init(state: state, subscriptions: [subscription()],
+    let model = LibraryModel(fixture: .init(state: state, subscriptions: [subscription()],
                                              episodes: [episode(), episode("b", title: "Beta")]),
                              deviceID: "this", now: 1_000)
     let archived = try #require(model.trash.first?.playlist)
@@ -258,7 +259,7 @@ func fixtureModel() async throws -> LibraryModel {
 
 @Test func playlistEntryIndexRetainsOrderAndFollowsTheSnapshotCursor() throws {
     var state = fixtureState()
-    let library = LibraryModel(snapshot: .init(state: state, subscriptions: [subscription()],
+    let library = LibraryModel(fixture: .init(state: state, subscriptions: [subscription()],
                                                episodes: [episode(), episode("b")]), deviceID: "this")
     let entries = try #require(library.playlistEntries("default"))
     #expect(entries === library.playlistEntries("default"))
@@ -271,7 +272,7 @@ func fixtureModel() async throws -> LibraryModel {
     #expect(library.player?.entriesAfter == 1)
     state.playlists[0].cursor = "b"
     state.playlists[0].entries[1].position = 10
-    let next = LibraryModel(snapshot: .init(state: state, subscriptions: [subscription()],
+    let next = LibraryModel(fixture: .init(state: state, subscriptions: [subscription()],
                                            episodes: [episode(), episode("b")]), deviceID: "this")
     #expect(next.playlistEntries("default") !== entries)
     #expect(next.memberships("a").first?.position == 10)
@@ -315,7 +316,7 @@ func fixtureModel() async throws -> LibraryModel {
     #expect(library.viewDraftCount(draft) == 0)
     draft.limit = -1
     #expect(library.viewDraftCount(draft) == library.viewEpisodes(draft).count)
-    let updated = LibraryModel(snapshot: .init(state: library.state, subscriptions: [subscription()],
+    let updated = LibraryModel(fixture: .init(state: library.state, subscriptions: [subscription()],
                                                episodes: [episode()]), deviceID: "this")
     #expect(updated.viewDraftCount(draft) == 0)
 }
@@ -327,13 +328,13 @@ func fixtureModel() async throws -> LibraryModel {
         .init(start: 10, title: "Alternate marker", artwork: nil, url: nil),
         .init(start: 30, title: "Later", artwork: nil, url: nil)
     ]
-    let library = LibraryModel(snapshot: .init(state: fixtureState(), subscriptions: [subscription()], episodes: [changed]), deviceID: "this")
+    let library = LibraryModel(fixture: .init(state: fixtureState(), subscriptions: [subscription()], episodes: [changed]), deviceID: "this")
     let rows = library.chapterRows(for: changed.id)
     #expect(Set(rows.map(\.id)).count == 3)
     #expect(rows.map(\.index) == [0, 1, 2])
     #expect(library.chapterRows(for: changed.id).map(\.id) == rows.map(\.id))
     changed.chapters.insert(.init(start: 0, title: "New introduction", artwork: nil, url: nil), at: 0)
-    let next = LibraryModel(snapshot: .init(state: fixtureState(), subscriptions: [subscription()], episodes: [changed]), deviceID: "this")
+    let next = LibraryModel(fixture: .init(state: fixtureState(), subscriptions: [subscription()], episodes: [changed]), deviceID: "this")
     #expect(next.chapterRows(for: changed.id).dropFirst().map(\.id) == rows.map(\.id))
 }
 
@@ -455,7 +456,7 @@ func fixtureModel() async throws -> LibraryModel {
     let copy = library
     let snapshot = library.snapshot
     func evaluate(_ view: PodListDomain.View) -> [Episode] {
-        ViewRules.evaluate(view, subscriptions: snapshot.subscriptions, episodes: snapshot.episodes, state: snapshot.state, now: library.now)
+        ViewRules.evaluate(view, subscriptions: snapshot.subscriptions, episodes: library.fixtureEpisodes, state: snapshot.state, now: library.now)
     }
     let all = evaluate(.init(id: "library", name: "Library", filter: .init(), sort: .publishedDesc, limit: nil))
     var destinations: [(Destination, [String])] = [
@@ -476,7 +477,7 @@ func fixtureModel() async throws -> LibraryModel {
         for search in ["", " \t\u{feff}", "béTA SCIENCE", "notes alpha", "pending sync", "no matches"] {
             let words = Mentions.words(search)
             let expected = ids.filter { id in
-                let episode = snapshot.episodes.first { $0.id == id }
+                let episode = library.fixtureEpisodes.first { $0.id == id }
                 let podcast = snapshot.subscriptions.first { $0.id == episode?.subscriptionId }
                 let fields = [episode?.title ?? "Episode details pending sync", podcast?.title ?? "Podcast details pending sync", episode?.description ?? ""].map(Mentions.fold)
                 return words.allSatisfy { word in fields.contains { $0.contains(word) } }
@@ -494,7 +495,7 @@ func fixtureModel() async throws -> LibraryModel {
         Entry(episodeId: "pending", position: 7, positionAt: 8),
         Entry(episodeId: "negative", position: -1, positionAt: 0),
     ], cursor: nil, history: [], timeline: []))
-    let library = LibraryModel(snapshot: .init(state: state, subscriptions: [subscription()], episodes: [episode()]), deviceID: "this")
+    let library = LibraryModel(fixture: .init(state: state, subscriptions: [subscription()], episodes: [episode()]), deviceID: "this")
     for id in ["a", "b", "pending", "negative", "missing"] {
         let expected = state.playlists.flatMap(\.entries).filter { $0.episodeId == id }.map(\.position).max()
         #expect(library.row(id).position == expected)
@@ -507,7 +508,7 @@ func fixtureModel() async throws -> LibraryModel {
     let recent = PodListDomain.View(id: "library", name: "Recent", filter: .init(published: .lastDays(days: 1)), sort: .publishedDesc, limit: 1)
     var state = fixtureState()
     state.views = [recent]
-    let old = LibraryModel(snapshot: .init(state: state, subscriptions: [subscription()], episodes: [episode()]), deviceID: "this", now: 1_000)
+    let old = LibraryModel(fixture: .init(state: state, subscriptions: [subscription()], episodes: [episode()]), deviceID: "this", now: 1_000)
     #expect(old.sidebar[0].items.map(\.count) == [1, 1])
     #expect(old.rows(for: .view(recent.id), search: "alpha").map(\.id) == ["a"])
     #expect(old.libraryEpisodes.map(\.id) == ["a"])
@@ -519,7 +520,7 @@ func fixtureModel() async throws -> LibraryModel {
     #expect(old.viewEpisodes(recent).map(\.id) == ["a"])
 
     state.playlists[0].entries.removeAll { $0.episodeId == "a" }
-    let fresh = LibraryModel(snapshot: .init(state: state, subscriptions: [subscription()], episodes: [episode(title: "Gamma"), episode("new", title: "Delta", published: 200)]),
+    let fresh = LibraryModel(fixture: .init(state: state, subscriptions: [subscription()], episodes: [episode(title: "Gamma"), episode("new", title: "Delta", published: 200)]),
                              deviceID: "this", now: 86_401_000)
     #expect(fresh.sidebar[0].items.map(\.count) == [1, 0])
     #expect(fresh.rows(for: .view(recent.id)).isEmpty)
@@ -544,10 +545,10 @@ func fixtureModel() async throws -> LibraryModel {
     #expect(player.queueText == "Default · 1 Entry after current")
     var state = model.state
     state.playlists[0].cursor = nil
-    let ended = LibraryModel(snapshot: .init(state: state, subscriptions: model.snapshot.subscriptions, episodes: model.snapshot.episodes), deviceID: "this")
+    let ended = LibraryModel(fixture: .init(state: state, subscriptions: model.snapshot.subscriptions, episodes: model.fixtureEpisodes), deviceID: "this")
     #expect(ended.player == nil)
     state.playlists[0].cursor = "pending"
-    let pending = LibraryModel(snapshot: .init(state: state, subscriptions: [], episodes: []), deviceID: "this")
+    let pending = LibraryModel(fixture: .init(state: state, subscriptions: [], episodes: []), deviceID: "this")
     #expect(pending.player?.elapsed == "0:08")
     #expect(pending.player?.remaining == "—")
 }
@@ -558,7 +559,7 @@ func fixtureModel() async throws -> LibraryModel {
     var current = episode(title: title)
     current.artwork = Artwork(url: "https://example.com/episode.png")
     func player() throws -> PlayerPresentation {
-        try #require(LibraryModel(snapshot: .init(state: fixtureState(), subscriptions: [podcast], episodes: [current]), deviceID: "this").player)
+        try #require(LibraryModel(fixture: .init(state: fixtureState(), subscriptions: [podcast], episodes: [current]), deviceID: "this").player)
     }
     let withArtwork = try player()
     // Each centred heading gets the entire middle width; only the view may truncate it.
