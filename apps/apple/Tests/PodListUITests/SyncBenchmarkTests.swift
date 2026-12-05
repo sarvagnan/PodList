@@ -59,6 +59,7 @@ private struct StoreMeasurements: Codable {
     let fullSearchOrderSeconds: Double
     let countsSeconds: Double
     let editToVisibleSeconds: Double?
+    let editWriteReturnedSeconds: Double?
     let editToOrderPublicationSeconds: Double?
     let viewRows: Int
     let searchRows: Int
@@ -146,8 +147,8 @@ private final class PagePublication {
 private func positionSample(_ db: LocalDatabase, episodeID: String) async throws -> Double {
     let now = Int64(Date().timeIntervalSince1970 * 1000)
     let start = ContinuousClock.now
-    try await db.record(.reportPosition(playlistId: defaultPlaylistId, episodeId: episodeID,
-        position: Double(now % 60_000) / 1000, listenedAt: now), at: now)
+    try await db.recordPlaybackReport([.reportPosition(playlistId: defaultPlaylistId, episodeId: episodeID,
+        position: Double(now % 60_000) / 1000, listenedAt: now)], at: now, isPlaying: true)
     return seconds(start.duration(to: .now))
 }
 
@@ -213,21 +214,23 @@ private func measureStore(_ db: LocalDatabase, search: String) async throws -> S
     positionTask.cancel()
     await positionTask.value
 
-    var edit: (afterWrite: Double, publication: Double)?
+    var edit: (visibleAfterWrite: Double, writeReturned: Double, publication: Double)?
     if let id {
         let duration = try await measureVisibleEdit(db, list: list, id: id, expectedRows: viewOrder.value.count, now: now)
         edit = duration
     }
     return StoreMeasurements(firstViewScreenSeconds: viewScreen, firstSearchScreenSeconds: searchScreen,
         fullViewOrderSeconds: fullView, fullSearchOrderSeconds: fullSearch, countsSeconds: counts,
-        editToVisibleSeconds: edit?.afterWrite, editToOrderPublicationSeconds: edit?.publication,
+        editToVisibleSeconds: edit?.visibleAfterWrite, editWriteReturnedSeconds: edit?.writeReturned,
+        editToOrderPublicationSeconds: edit?.publication,
         viewRows: viewOrder.value.count, searchRows: searchOrder.value.count, searchText: search,
         positionIdle: PositionMeasurements(idle), positionDuringSearch: PositionMeasurements(busy.withLock { $0 }))
 }
 
 @MainActor
 private func measureVisibleEdit(_ db: LocalDatabase, list: EpisodeListQuery, id: String,
-                                expectedRows: Int, now: Int64) async throws -> (afterWrite: Double, publication: Double) {
+                                expectedRows: Int, now: Int64) async throws
+    -> (visibleAfterWrite: Double, writeReturned: Double, publication: Double) {
     let rows = StoreEpisodeRows()
     let window = WindowModel()
     window.navigate(to: .view("bench"))
@@ -248,9 +251,11 @@ private func measureVisibleEdit(_ db: LocalDatabase, list: EpisodeListQuery, id:
     let edit = UUID()
     rows.begin(edit, edits: [id: .init(played: true)])
     try await db.record(.markPlayed(episodeId: id, source: .user), at: now)
+    let writeReturned = ContinuousClock.now
     rows.finish(edit, receipt: await db.libraryRevision())
     if visibleAt == nil { try await publication.wait("the edited benchmark View") }
-    return (seconds(start.duration(to: .now)), seconds(start.duration(to: try #require(visibleAt))))
+    return (seconds(start.duration(to: .now)), seconds(start.duration(to: writeReturned)),
+            seconds(start.duration(to: try #require(visibleAt))))
 }
 
 private func runBenchmark(_ mode: BenchmarkMode, transport: any SyncTransport, search: String = "episode",
@@ -320,7 +325,7 @@ private func runBenchmark(_ mode: BenchmarkMode, transport: any SyncTransport, s
     let measured = catalogueSeconds
     let pageWall = measured.request + measured.decode + measured.filter + measured.upsert + measured.callback +
         measured.checkpointWait + measured.plannerMaintenance
-    return await SyncReport(version: 4, mode: mode.rawValue, pages: pages.count, episodes: episodes,
+    return await SyncReport(version: 5, mode: mode.rawValue, pages: pages.count, episodes: episodes,
         wallSeconds: wallSeconds, registrationSeconds: registrationSeconds, stateSeconds: stateSeconds,
         catalogueSeconds: measured, catalogueLoopOtherSeconds: max(0, catalogueWall - pageWall),
         syncOtherSeconds: max(0, wallSeconds - catalogueWall - registrationSeconds - stateSeconds),
@@ -445,9 +450,10 @@ private func syncBenchmarkReportsLegacyWaitingEpisodes(mode: BenchmarkMode) asyn
     #expect(report.catalogueSeconds.writer["revision", default: 0] > 0)
     #expect(report.catalogueSeconds.writer["publish", default: 0] > 0)
     #expect(report.catalogueSeconds.actorHandoff >= 0)
-    #expect(report.version == 4)
+    #expect(report.version == 5)
     #expect(report.catalogueSeconds.checkpointWait >= report.pageTimings.reduce(0) { $0 + $1.seconds.checkpointWait })
     #expect(try #require(report.store.editToVisibleSeconds) >= #require(report.store.editToOrderPublicationSeconds))
+    #expect(try #require(report.store.editToVisibleSeconds) >= #require(report.store.editWriteReturnedSeconds))
     #expect(report.wallSeconds >= report.catalogueSeconds.callback)
     #expect(report.publishedPages == (mode == .appLike ? 2 : 0))
     #expect(report.lastListRows == (mode == .appLike ? 2 : 0))

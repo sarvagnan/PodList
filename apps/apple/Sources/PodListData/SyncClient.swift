@@ -216,7 +216,7 @@ public actor SyncClient {
             let pageInterval = PerformanceSignposts.begin("CataloguePage")
             defer { PerformanceSignposts.end("CataloguePage", pageInterval) }
             let measure = measurement
-            let playbackActive = await db.hasRecentPositionReport
+            let playbackActive = await db.hasRecentPlaybackReport
             // Each response still commits as a single page, including its cursor.
             let limit = playbackActive ? "&limit=250" : ""
             let started: ContinuousClock.Instant?
@@ -291,7 +291,7 @@ public actor SyncClient {
         }
         if !waiting.isEmpty { throw SyncResponseFailure("Episodes still waiting for their Subscription") }
         let checkpointStart = ContinuousClock.now
-        if await db.hasRecentPositionReport { await db.waitForPassiveCheckpoints() }
+        if await db.hasRecentPlaybackReport { await db.waitForPassiveCheckpoints() }
         let statisticsStart = ContinuousClock.now
         let writer = (try? await db.refreshCatalogueStatistics(reset: progress.reset)) ?? .zero
         measurement?(.catalogueStatistics(checkpointWait: checkpointStart.duration(to: statisticsStart),

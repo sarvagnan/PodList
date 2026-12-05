@@ -147,6 +147,7 @@ private actor FakeTransport: SyncTransport {
     try #require(!changes.isEmpty)
     try await db.commitSpotlightCheckpoint("fixture", through: changes.last?.sequence)
     try await db.setMeta("lastCatalogueOptimize", "0")
+    try await db.setMeta("lastCatalogueOptimizeDailyAttempt", "0")
     await app.sync()
     #expect(try await db.getMeta("lastCatalogueOptimize") != "0")
     // Exceed the WAL hook's 1,000-page threshold without changing the Library.

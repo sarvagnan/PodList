@@ -16,7 +16,8 @@ public actor LocalDatabase {
     nonisolated let pasteboardLookup: EpisodePasteboardLookup?
     #endif
     private var externalChangeObserver: Task<Void, Never>?
-    private var lastPositionReport: ContinuousClock.Instant?
+    private var lastPlaybackReport: ContinuousClock.Instant?
+    var activeCataloguePasses = 0
 
     public init(path: String, standalone: Bool = false) throws {
         let canonical = LibraryWriter.canonicalPath(path)
@@ -182,7 +183,8 @@ public actor LocalDatabase {
             try storage.execute("""
                 DELETE FROM sync_meta WHERE key IN (
                     'catalogueCursor', 'catalogueReaderV6', 'initialCatalogueComplete', 'lastCatalogueOptimize',
-                    'lastCatalogueOptimizeAttempt', 'catalogueStatisticsPending'
+                    'lastCatalogueOptimizeAttempt', 'lastCatalogueOptimizeDailyAttempt',
+                    'lastCatalogueOptimizeIdleAttempt', 'catalogueStatisticsPending'
                 )
                 """)
             storage.markDownloadScopeReset()
@@ -197,9 +199,9 @@ public actor LocalDatabase {
         }
     }
 
-    var hasRecentPositionReport: Bool {
+    var hasRecentPlaybackReport: Bool {
         // ListeningSession normally reports every 15 seconds.
-        lastPositionReport.map { $0.duration(to: .now) < .seconds(30) } ?? false
+        lastPlaybackReport.map { $0.duration(to: .now) < .seconds(30) } ?? false
     }
 
     @discardableResult
@@ -450,15 +452,13 @@ public actor LocalDatabase {
     public func recordAll(_ changes: [Change], at: Int64, ids: [String]? = nil) throws -> [Operation] {
         let ids = ids ?? changes.map { _ in UUID().uuidString }
         guard ids.count == changes.count else { throw DatabaseFailure(description: "Operation ids must match Changes") }
-        var reportedPosition = false
-        let operations = try storage.transaction {
+        return try storage.transaction {
             let device = try installation()
             var sequence = try getMeta("sequence").flatMap(Int64.init) ?? 0
             let before = try readStateRows()
             var state = try StateIndex.rowsToState(before)
             var operations: [Operation] = []
             for (change, id) in zip(changes, ids) {
-                if case .reportPosition = change { reportedPosition = true }
                 try requireServerSupport(change)
                 let operation = Operation(id: id, deviceId: device.id, sequence: sequence, recordedAt: at, change: change)
                 try ProtocolValidation.validate(operation)
@@ -487,8 +487,17 @@ public actor LocalDatabase {
             try writeStateChanges(state, from: before)
             return operations
         }
-        if reportedPosition { lastPositionReport = .now }
-        return operations
+    }
+
+    package func recordPlaybackReport(_ changes: [Change], at: Int64, ids: [String]? = nil,
+                                      isPlaying: Bool) throws {
+        try recordAll(changes, at: at, ids: ids)
+        if isPlaying, changes.contains(where: {
+            switch $0 {
+            case .reportPosition, .recordListening: true
+            default: false
+            }
+        }) { lastPlaybackReport = .now }
     }
     /// The confirmation's target must still be in Trash when the operation commits.
     public func purgePlaylist(_ id: String, at: Int64) throws {

@@ -666,6 +666,17 @@ public final class ApplicationModel {
         guard automaticSync, !syncing, refreshingFeeds == nil, episodeSearchTask == nil, let database else { return }
         let token = generation
         episodeSearchTask = Task(priority: .background) { [weak self] in
+            do {
+                try await Task.sleep(for: .seconds(2))
+                try await database.retryCatalogueStatisticsWhenIdle { @MainActor [weak self] in
+                    guard let self, self.generation == token else { return false }
+                    return !self.syncing && self.refreshingFeeds == nil && self.playback?.wantsPlayback != true
+                }
+            } catch is CancellationError {
+                return
+            } catch {
+                LibraryMessages.log(error, operation: "Analyze Episode catalogue")
+            }
             await Self.indexPendingEpisodes(in: database)
             if !Task.isCancelled, self?.generation == token { self?.episodeSearchTask = nil }
         }
@@ -673,7 +684,6 @@ public final class ApplicationModel {
 
     @concurrent private nonisolated static func indexPendingEpisodes(in database: LocalDatabase) async {
         do {
-            try await Task.sleep(for: .seconds(2))
             while try await database.indexPendingEpisodes() != 0 {
                 try await Task.sleep(for: .milliseconds(20))
             }

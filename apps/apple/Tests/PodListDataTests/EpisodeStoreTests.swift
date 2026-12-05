@@ -376,6 +376,30 @@ func singleWriterAndExternalCommitWakeAndResetSubscriber() async throws {
     #expect(counts.first?["stat"]?.string?.hasPrefix("1 ") == true)
 }
 
+@Test func pendingStatisticsDoNotDelayDailyAnalysisOrIdleRetry() async throws {
+    let db = try LocalDatabase(path: ":memory:")
+    try await db.upsertLibrary(subscriptions: [subscription(0)], episodes: [episode(1)])
+    _ = try await db.refreshCatalogueStatistics(reset: nil, now: 1_000, budgetMilliseconds: 500)
+    try await db.upsertLibrary(subscriptions: [], episodes: [episode(2)])
+    try await db.setMeta("catalogueStatisticsPending", "[\"episode_published\"]")
+    try await db.setMeta("lastCatalogueOptimizeAttempt", "87399")
+
+    _ = try await db.refreshCatalogueStatistics(reset: nil, now: 87_400, budgetMilliseconds: 500)
+    let daily = try await db.query("SELECT stat FROM sqlite_stat1 WHERE idx = 'episode_duration_asc'")
+    #expect(daily.first?["stat"]?.string?.hasPrefix("2 ") == true)
+
+    try await db.setMeta("catalogueStatisticsPending", "[\"episode_published\"]")
+    await db.beginCatalogueChanges()
+    _ = try await db.refreshCatalogueStatistics(reset: nil, now: 87_401, budgetMilliseconds: 500, whileIdle: { true })
+    await db.finishCatalogueChanges()
+    #expect(try await db.getMeta("lastCatalogueOptimizeIdleAttempt") == nil)
+    _ = try await db.refreshCatalogueStatistics(reset: nil, now: 87_402, budgetMilliseconds: 500, whileIdle: { false })
+    #expect(try await db.getMeta("catalogueStatisticsPending") != nil)
+    _ = try await db.refreshCatalogueStatistics(reset: nil, now: 87_403, budgetMilliseconds: 500, whileIdle: { true })
+    #expect(try await db.getMeta("lastCatalogueOptimizeIdleAttempt") == "87403")
+    #expect(try await db.getMeta("catalogueStatisticsPending") == nil)
+}
+
 @Test func undoReceiptCapturesOnlyEntriesRestoredInItsTransaction() async throws {
     let db = try LocalDatabase(path: ":memory:", standalone: true)
     try await db.ensureState()

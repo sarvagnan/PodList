@@ -444,7 +444,7 @@ final class SQLite {
         try withUnsafeMutablePointer(to: &deadlineNanos) { context in
             sqlite3_progress_handler(connection, 16, { context in
                 guard let context else { return 0 }
-                return DispatchTime.now().uptimeNanoseconds >= context.load(as: UInt64.self) ? 1 : 0
+                return Task.isCancelled || DispatchTime.now().uptimeNanoseconds >= context.load(as: UInt64.self) ? 1 : 0
             }, context)
             defer { sqlite3_progress_handler(connection, 0, nil, nil) }
             try execute(sql)

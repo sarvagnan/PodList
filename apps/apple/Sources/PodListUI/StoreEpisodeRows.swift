@@ -152,6 +152,7 @@ final class StoreEpisodeRows: NativeEpisodeRows {
     @ObservationIgnored private var visibleIDs: [Int64: String] = [:]
     @ObservationIgnored private var readingPositions: [Int: [String: (index: Int, rowID: Int64)]] = [:]
     @ObservationIgnored private var readingCheckPending = false
+    @ObservationIgnored private(set) var preservesReadingRows = false
     @ObservationIgnored private var readingSummaries: [Int: [Int64: EpisodeSummary]] = [:]
     @ObservationIgnored private var visiblePositions: [String: Int] = [:]
     @ObservationIgnored private var summaries = EpisodeSummaryCache()
@@ -171,8 +172,6 @@ final class StoreEpisodeRows: NativeEpisodeRows {
         case cells(IndexSet)
         case selection
     }
-
-    var hasProjectedRemoval: Bool { intent?.membership == .projectedRemoval }
 
     var count: Int { order.count }
 
@@ -211,6 +210,7 @@ final class StoreEpisodeRows: NativeEpisodeRows {
         readingPositions = [:]
         readingSummaries = [:]
         readingCheckPending = false
+        preservesReadingRows = false
         summaries = EpisodeSummaryCache()
         totalCount = nil
         publishOrder([], change: nil, loaded: false)
@@ -340,6 +340,7 @@ final class StoreEpisodeRows: NativeEpisodeRows {
         readingPositions = [:]
         readingSummaries = [:]
         readingCheckPending = false
+        preservesReadingRows = false
         summaries = EpisodeSummaryCache()
         playingTask?.cancel()
         if let playingID { loadPlaying(playingID) }
@@ -559,6 +560,7 @@ final class StoreEpisodeRows: NativeEpisodeRows {
                 inlineSlots = slots
                 inlineIndexes = slotIndexes
                 publishOrder(result.value, change: layout.change)
+                preservesReadingRows = false
                 scheduleExpiry(for: effectiveQuery, count: realCount, store: store, generation: generation)
                 if !edits.isEmpty { endEditInterval() }
                 if changedSlots { event?(.cells(slotIndexes)) }
@@ -670,22 +672,21 @@ final class StoreEpisodeRows: NativeEpisodeRows {
 
     func readingID(at index: Int) -> String? { id(at: index) }
 
-    func readingRows(_ range: Range<Int>) async -> [Int: StoredReadingRow]? {
+    func readingRows(_ range: Range<Int>, retaining retained: [Int: StoredReadingRow] = [:]) async -> [Int: StoredReadingRow]? {
         guard let store, let query, range.lowerBound >= 0, range.upperBound <= count else { return nil }
         let physical = Array(order[range])
+        let retained = retained.filter { range.contains($0.key) && order[$0.key] == $0.value.rowID }
+        let missing = retained.isEmpty ? physical : range.compactMap { retained[$0] == nil ? order[$0] : nil }
         let version = orderVersion
-        guard let result = try? await store.summaries(query, rowIDs: physical, generation: generation),
+        guard let result = try? await store.summaries(query, rowIDs: missing, generation: generation),
               acceptsMetadata(result), orderVersion == version else { return nil }
-        let rendered = await Self.renderReadingRows(result.value, order: physical, start: range.lowerBound, edits: intent?.edits ?? [:])
-        guard acceptsMetadata(result), orderVersion == version else { return nil }
-        readingPositions[range.lowerBound] = Dictionary(rendered.map { item in
-            (item.value.id, (index: item.key, rowID: order[item.key]))
-        }, uniquingKeysWith: { first, _ in first })
-        readingSummaries[range.lowerBound] = Dictionary(uniqueKeysWithValues: result.value.map { ($0.rowID, $0) })
+        let fetched = await Self.renderReadingRows(result.value, order: physical, start: range.lowerBound, edits: intent?.edits ?? [:])
+        guard !Task.isCancelled, acceptsMetadata(result), orderVersion == version else { return nil }
+        let rendered = retained.merging(fetched) { _, latest in latest }
+        cacheReadingPage(rendered, start: range.lowerBound)
         if readingSummaries.count > 12, let farthest = readingSummaries.keys.max(by: {
             abs($0 - range.lowerBound) < abs($1 - range.lowerBound)
         }) { releaseReadingPage(start: farthest) }
-        summaries.pin(Set(rendered.values.map(\.id)), for: .reading(range.lowerBound))
         summaries.fill(result, generation: generation)
         return rendered
     }
@@ -723,6 +724,23 @@ final class StoreEpisodeRows: NativeEpisodeRows {
         readingPositions[start] = nil
         readingSummaries[start] = nil
         summaries.pin([], for: .reading(start))
+    }
+
+    func remapReadingPages(_ pages: [Int: [Int: StoredReadingRow]]) {
+        // Keep both sets of pins until the rows are registered at their destinations.
+        for (start, values) in pages {
+            let previous = readingPositions[start]?.keys.map { $0 } ?? []
+            summaries.pin(Set(previous).union(values.values.map(\.id)), for: .reading(start))
+        }
+        for (start, values) in pages { cacheReadingPage(values, start: start) }
+    }
+
+    private func cacheReadingPage(_ values: [Int: StoredReadingRow], start: Int) {
+        guard !values.isEmpty else { releaseReadingPage(start: start); return }
+        readingPositions[start] = Dictionary(values.map { ($0.value.id, (index: $0.key, rowID: $0.value.rowID)) },
+                                             uniquingKeysWith: { first, _ in first })
+        readingSummaries[start] = Dictionary(uniqueKeysWithValues: values.values.map { ($0.rowID, $0.summary) })
+        summaries.pin(Set(values.values.map(\.id)), for: .reading(start))
     }
 
     @concurrent private static func renderReadingRows(_ values: [EpisodeSummary], order: [Int64], start: Int,
@@ -1143,11 +1161,6 @@ final class StoreEpisodeRows: NativeEpisodeRows {
             if updated != anchor { window.scrollAnchor = updated }
         }
         visiblePositions = visiblePositions.compactMapValues(remap)
-        for (start, positions) in readingPositions {
-            readingPositions[start] = positions.compactMapValues { position in
-                remap(position.index).map { (index: $0, rowID: position.rowID) }
-            }
-        }
         let selected = ResolvedSelection(selectedIndexes.compactMap { oldIndex in
             guard let index = remap(oldIndex), let identity = selectionByIndex[oldIndex] else { return nil }
             return (index, identity)
@@ -1158,6 +1171,7 @@ final class StoreEpisodeRows: NativeEpisodeRows {
         fillTask?.cancel()
         fillRange = nil
         totalCount = remaining.count
+        preservesReadingRows = true
         publishOrder(remaining, change: EpisodeRowChange(removed: removed, inserted: []))
     }
 

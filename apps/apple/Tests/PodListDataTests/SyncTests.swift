@@ -59,10 +59,10 @@ private func episode() -> Episode {
     let transport = try ScriptedTransport([
         Step("/api/devices", .echo), Step("/api/sync/pull?since=0", pull(0)),
         Step("/api/library/changes?since=0", library(1, subscriptions: [subscription()], episodes: [episode()], more: true), before: {
-            try await db.recordAll([
-                .addEntry(playlistId: defaultPlaylistId, episodeId: "e", placement: .last),
+            try await db.record(.addEntry(playlistId: defaultPlaylistId, episodeId: "e", placement: .last), at: 1)
+            try await db.recordPlaybackReport([
                 .reportPosition(playlistId: defaultPlaylistId, episodeId: "e", position: 7, listenedAt: 1)
-            ], at: 1)
+            ], at: 1, isPlaying: true)
         }),
         Step("/api/library/changes?since=1&limit=250", library(2), before: {
             let hasEpisode = try await db.hasEpisode(id: "e")
@@ -78,6 +78,22 @@ private func episode() -> Episode {
     #expect(try await db.catalogueProgress().cursor == 2)
     #expect(try await db.initialCatalogueComplete())
     #expect(try await db.loadState().playlists.first?.entries.first?.position == 7)
+}
+
+@Test func playbackPacingIgnoresPausedSeeksAndAcceptsListeningOnlyReports() async throws {
+    let db = try LocalDatabase(path: ":memory:", standalone: true)
+    try await db.ensureState()
+    try await db.record(.addEntry(playlistId: defaultPlaylistId, episodeId: "e", placement: .last), at: 1)
+    try await db.recordPlaybackReport([
+        .reportPosition(playlistId: defaultPlaylistId, episodeId: "e", position: 7, listenedAt: 1)
+    ], at: 1, isPlaying: false)
+    #expect(!(await db.hasRecentPlaybackReport))
+    #expect(try await db.loadState().playlists.first?.entries.first?.position == 7)
+
+    try await db.recordPlaybackReport([
+        .recordListening(amounts: [.init(day: "2026-12-05", subscriptionId: "s", seconds: 15)])
+    ], at: 2, isPlaying: true)
+    #expect(await db.hasRecentPlaybackReport)
 }
 
 @Test func purgeRequiresAnExplicitServerCapabilityBeforeItCanEnterTheOutbox() async throws {
