@@ -902,6 +902,8 @@ final class PodListUITour: XCTestCase {
         XCTAssertTrue(library.waitForNonExistence(timeout: 10))
         try click(statsHeading)
         try menuCommand("Controls", "Open Active Playlist", until: activeEntry, retryFocus: statsHeading)
+        // The reopened Library covers Stats; bring Stats forward so its close button takes the click.
+        try menuCommand("Window", "Listening Stats", until: stats)
         try click(stats.buttons["_XCUI:CloseWindow"])
         XCTAssertTrue(stats.waitForNonExistence(timeout: 10))
     }
