@@ -542,6 +542,10 @@ package final class EpisodePasteboardLookup: Sendable {
         storage = Mutex(try SQLite(path: path, readOnly: true, busyTimeout: 0))
     }
 
+    func memoryUsage() throws -> SQLite.MemoryUsage {
+        try storage.withLock { try $0.memoryUsage() }
+    }
+
     package struct Metadata: Sendable {
         package let id: String
         package let title: String
@@ -594,7 +598,7 @@ extension CatalogueReader {
 extension SQLite {
     fileprivate func episodeRowIDs(_ list: EpisodeListQuery, range: Range<Int>? = nil, edits: String? = nil) throws -> [Int64] {
         let query = list.ids(edits: edits)
-        guard let range else { return try read(query.sql, query.params) { $0.int(0)! } }
+        guard let range else { return try readRowIDs(query.sql, query.params) }
         return try read("SELECT row_id FROM (\(query.sql)) LIMIT ? OFFSET ?",
                         query.params + [.integer(Int64(range.count)), .integer(Int64(range.lowerBound))]) { $0.int(0)! }
     }

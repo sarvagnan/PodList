@@ -50,6 +50,34 @@ final class SQLite {
     }
     private var statements: [String: OpaquePointer] = [:]
 
+    struct MemoryUsage: Encodable, Sendable {
+        let cacheBytes: Int32
+        let schemaBytes: Int32
+        let statementBytes: Int32
+        let tempSpillBytes: Int32?
+        let cacheSize: Int64?
+        let mmapSize: Int64?
+        let tempStore: Int64?
+        let pageSize: Int64?
+    }
+
+    func memoryUsage() throws -> MemoryUsage {
+        func status(_ operation: Int32) -> Int32? {
+            var current: Int32 = 0
+            var highWater: Int32 = 0
+            return sqlite3_db_status(connection, operation, &current, &highWater, 0) == SQLITE_OK ? current : nil
+        }
+        func pragma(_ name: String) throws -> Int64? {
+            try read("PRAGMA \(name)") { $0.int(0) }.first ?? nil
+        }
+        return try MemoryUsage(cacheBytes: status(SQLITE_DBSTATUS_CACHE_USED) ?? 0,
+                               schemaBytes: status(SQLITE_DBSTATUS_SCHEMA_USED) ?? 0,
+                               statementBytes: status(SQLITE_DBSTATUS_STMT_USED) ?? 0,
+                               tempSpillBytes: status(SQLITE_DBSTATUS_TEMPBUF_SPILL),
+                               cacheSize: pragma("cache_size"), mmapSize: pragma("mmap_size"),
+                               tempStore: pragma("temp_store"), pageSize: pragma("page_size"))
+    }
+
     init(path: String, readOnly: Bool = false, create: Bool = true, busyTimeout: Int32 = 2_000) throws {
         let mode = readOnly ? SQLITE_OPEN_READONLY : SQLITE_OPEN_READWRITE | (create ? SQLITE_OPEN_CREATE : 0)
         let status = sqlite3_open_v2(path, &connection, mode | SQLITE_OPEN_FULLMUTEX, nil)
@@ -362,14 +390,31 @@ final class SQLite {
     }
 
     func read<T>(_ sql: String, _ params: [SQLValue] = [], map: (SQLiteColumns) throws -> T) throws -> [T] {
+        var rows: [T] = []
+        try scan(sql, params) { rows.append(try map($0)) }
+        return rows
+    }
+
+    func readRowIDs(_ sql: String, _ params: [SQLValue]) throws -> [Int64] {
+        var rows: [Int64] = []
+        try scan(sql, params) { row in
+            // Once an order is large, avoid doubling its unused capacity.
+            if rows.count >= 16_384, rows.count == rows.capacity {
+                rows.reserveCapacity(rows.count + rows.count / 4)
+            }
+            rows.append(row.int(0)!)
+        }
+        return rows
+    }
+
+    private func scan(_ sql: String, _ params: [SQLValue], consume: (SQLiteColumns) throws -> Void) throws {
         try withStatement(sql, params) { statement in
-            var rows: [T] = []
             while true {
                 let status = sqlite3_step(statement)
-                if status == SQLITE_DONE { return rows }
+                if status == SQLITE_DONE { return }
                 if status == SQLITE_INTERRUPT { throw CancellationError() }
                 guard status == SQLITE_ROW else { throw failure() }
-                rows.append(try map(SQLiteColumns(statement: statement)))
+                try consume(SQLiteColumns(statement: statement))
             }
         }
     }
@@ -570,27 +615,31 @@ struct SQLiteColumns {
 actor CatalogueReader {
     private(set) var storage: SQLite
     private let path: String
+    private let cacheKiB: Int
     private let statistics: CatalogueStatisticsRevision?
     private var statisticsRevision: Int
 
-    init(path: String, statistics: CatalogueStatisticsRevision? = nil) throws {
+    init(path: String, cacheKiB: Int, statistics: CatalogueStatisticsRevision? = nil) throws {
         self.path = path
+        self.cacheKiB = cacheKiB
         self.statistics = statistics
         statisticsRevision = statistics?.value ?? 0
-        storage = try Self.open(path)
+        storage = try Self.open(path, cacheKiB: cacheKiB)
     }
 
-    private static func open(_ path: String) throws -> SQLite {
+    private static func open(_ path: String, cacheKiB: Int) throws -> SQLite {
         let connection = try SQLite(path: path, readOnly: true)
-        try connection.execute("PRAGMA cache_size = -16384")
+        try connection.execute("PRAGMA cache_size = -\(cacheKiB)")
         return connection
     }
 
     func refreshStatistics() throws {
         guard let current = statistics?.value, current != statisticsRevision else { return }
-        storage = try Self.open(path)
+        storage = try Self.open(path, cacheKiB: cacheKiB)
         statisticsRevision = current
     }
+
+    func memoryUsage() throws -> SQLite.MemoryUsage { try storage.memoryUsage() }
 
     func query(_ compiled: CompiledQuery) throws -> [Row] {
         try refreshStatistics()

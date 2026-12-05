@@ -68,7 +68,7 @@ private struct StoreMeasurements: Codable {
     let positionDuringSearch: PositionMeasurements
 }
 
-private struct SyncReport: Codable {
+private struct SyncReport: Encodable {
     struct QueryPlanner: Codable {
         let statistics: [String: String]
         let viewOrderPlan: [String]
@@ -102,6 +102,7 @@ private struct SyncReport: Codable {
     let positionDuringSync: PositionMeasurements
     let longestMainThreadStallSeconds: Double
     let peakRSSBytes: Int
+    let memory: [SyncBenchmarkMemory.Sample]
     let queryPlanner: QueryPlanner?
 }
 
@@ -178,23 +179,26 @@ private func measure<T>(_ work: () async throws -> T) async rethrows -> (T, Doub
     return (value, seconds(start.duration(to: .now)))
 }
 
-private func measureStore(_ db: LocalDatabase, search: String) async throws -> StoreMeasurements {
+private func measureStore(_ db: LocalDatabase, search: String, path: String,
+                          memory: inout SyncBenchmarkMemory?) async throws -> StoreMeasurements {
     let store = db.episodeStore
     let now = Int64(Date().timeIntervalSince1970 * 1000)
     let view = PodListDomain.View(id: "bench", name: "Unplayed", filter: .init(played: .unplayed), sort: .publishedDesc, limit: nil)
     let list = EpisodeListQuery.view(view, now: now)
     let (screen, viewScreen) = try await measure { try await store.firstScreen(list, size: 40, generation: 0) }
     let (_, searchScreen) = try await measure { try await store.firstScreen(.search(search), size: 40, generation: 0) }
+    try await memory?.sample("firstScreens", db: db, path: path)
 
-    async let count = measure { try await store.counts([EpisodeCountRequest(view)], now: now, generation: 0) }
-    let (viewOrder, fullView) = try await measure { try await store.order(list, generation: 0) }
-    let (_, counts) = try await count
     let id = screen.value.first?.id
     var idle: [Double] = []
     if let id {
         try await db.record(.addEntry(playlistId: defaultPlaylistId, episodeId: id, placement: .last), at: now)
         for _ in 0..<20 { idle.append(try await positionSample(db, episodeID: id)) }
     }
+
+    let (viewOrder, fullView) = try await measure { try await store.order(list, generation: 0) }
+    try await memory?.sample("fullViewOrder", db: db, path: path, orderRows: viewOrder.value.count,
+                             orderCapacity: viewOrder.value.capacity)
 
     let busy = Mutex<[Double]>([])
     let positionTask = Task {
@@ -213,17 +217,26 @@ private func measureStore(_ db: LocalDatabase, search: String) async throws -> S
     let (searchOrder, fullSearch) = try await measure { try await store.order(.search(search), generation: 0) }
     positionTask.cancel()
     await positionTask.value
+    let viewRows = viewOrder.value.count
+    let searchRows = searchOrder.value.count
+    let totalCapacity = viewOrder.value.capacity + searchOrder.value.capacity
+    try await memory?.sample("fullSearchOrder", db: db, path: path, orderRows: viewRows + searchRows,
+                             orderCapacity: totalCapacity)
+    let (_, counts) = try await measure { try await store.counts([EpisodeCountRequest(view)], now: now, generation: 0) }
+    try await memory?.sample("counts", db: db, path: path, orderRows: viewRows + searchRows,
+                             orderCapacity: totalCapacity)
+    withExtendedLifetime((viewOrder, searchOrder)) {}
 
     var edit: (visibleAfterWrite: Double, writeReturned: Double, publication: Double)?
     if let id {
-        let duration = try await measureVisibleEdit(db, list: list, id: id, expectedRows: viewOrder.value.count, now: now)
+        let duration = try await measureVisibleEdit(db, list: list, id: id, expectedRows: viewRows, now: now)
         edit = duration
     }
     return StoreMeasurements(firstViewScreenSeconds: viewScreen, firstSearchScreenSeconds: searchScreen,
         fullViewOrderSeconds: fullView, fullSearchOrderSeconds: fullSearch, countsSeconds: counts,
         editToVisibleSeconds: edit?.visibleAfterWrite, editWriteReturnedSeconds: edit?.writeReturned,
         editToOrderPublicationSeconds: edit?.publication,
-        viewRows: viewOrder.value.count, searchRows: searchOrder.value.count, searchText: search,
+        viewRows: viewRows, searchRows: searchRows, searchText: search,
         positionIdle: PositionMeasurements(idle), positionDuringSearch: PositionMeasurements(busy.withLock { $0 }))
 }
 
@@ -259,11 +272,14 @@ private func measureVisibleEdit(_ db: LocalDatabase, list: EpisodeListQuery, id:
 }
 
 private func runBenchmark(_ mode: BenchmarkMode, transport: any SyncTransport, search: String = "episode",
-                          reportQueryPlanner: Bool = false) async throws -> SyncReport {
+                          reportQueryPlanner: Bool = false, reportMemory: Bool = false) async throws -> SyncReport {
     let directory = FileManager.default.temporaryDirectory.appendingPathComponent("podlist-sync-\(UUID())")
     try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: false)
     defer { try? FileManager.default.removeItem(at: directory) }
-    let db = try LocalDatabase(path: directory.appendingPathComponent("library.sqlite").path)
+    let path = directory.appendingPathComponent("library.sqlite").path
+    var memory = reportMemory ? SyncBenchmarkMemory() : nil
+    try await memory?.sample("start", path: path)
+    let db = try LocalDatabase(path: path)
     try await db.ensureState()
     let device = try await db.installation()
     let publication: PagePublication?
@@ -280,6 +296,7 @@ private func runBenchmark(_ mode: BenchmarkMode, transport: any SyncTransport, s
     let heartbeat = monitorSyncResponsiveness()
     let client = SyncClient(db: db, transport: transport, onLibraryPage: { await publication?.publish() })
     await client.observeMeasurements { sample in measurements.withLock { $0.append(sample) } }
+    try await memory?.sample("beforeSync", db: db, path: path)
     let positions = Task { await observePositions(db, into: positionSamples) }
     defer { positions.cancel(); heartbeat.cancel() }
     let start = ContinuousClock.now
@@ -290,7 +307,9 @@ private func runBenchmark(_ mode: BenchmarkMode, transport: any SyncTransport, s
     await positions.value
     let longestStall = await heartbeat.value
     if let error = await publication?.error { throw error }
-    let reads = try await measureStore(db, search: search)
+    try await memory?.sample("afterSync", db: db, path: path)
+    let reads = try await measureStore(db, search: search, path: path, memory: &memory)
+    try await memory?.sample("afterStore", db: db, path: path)
     let peakRSS = peakRSSBytes()
     let queryPlanner = try await reportQueryPlanner ? readQueryPlanner(store: db.episodeStore, search: search) : nil
     let episodes = try #require(try await db.query("SELECT count(*) AS total FROM episode").first?["total"]?.int)
@@ -325,14 +344,15 @@ private func runBenchmark(_ mode: BenchmarkMode, transport: any SyncTransport, s
     let measured = catalogueSeconds
     let pageWall = measured.request + measured.decode + measured.filter + measured.upsert + measured.callback +
         measured.checkpointWait + measured.plannerMaintenance
-    return await SyncReport(version: 5, mode: mode.rawValue, pages: pages.count, episodes: episodes,
+    return await SyncReport(version: 6, mode: mode.rawValue, pages: pages.count, episodes: episodes,
         wallSeconds: wallSeconds, registrationSeconds: registrationSeconds, stateSeconds: stateSeconds,
         catalogueSeconds: measured, catalogueLoopOtherSeconds: max(0, catalogueWall - pageWall),
         syncOtherSeconds: max(0, wallSeconds - catalogueWall - registrationSeconds - stateSeconds),
         callbackPhases: publication?.phases ?? [:], pageTimings: pages, publishedPages: publication?.publishedPages ?? 0,
         lastListRows: mode == .appLike ? reads.viewRows : 0, playbackReads: publication?.playbackReads ?? 0,
         store: reads, positionDuringSync: PositionMeasurements(positionSamples.withLock { $0 }),
-        longestMainThreadStallSeconds: longestStall, peakRSSBytes: peakRSS, queryPlanner: queryPlanner)
+        longestMainThreadStallSeconds: longestStall, peakRSSBytes: peakRSS, memory: memory?.samples ?? [],
+        queryPlanner: queryPlanner)
 }
 
 private func readQueryPlanner(store: EpisodeStore, search: String) async throws -> SyncReport.QueryPlanner {
@@ -358,6 +378,7 @@ func headlessSyncBenchmark() async throws {
     let output = try #require(environment["PODLIST_SYNC_BENCH_OUTPUT"], "Set PODLIST_SYNC_BENCH_OUTPUT to a JSON file path")
     let mode = try #require(BenchmarkMode(rawValue: environment["PODLIST_SYNC_BENCH_MODE"] ?? "app-like"),
                             "PODLIST_SYNC_BENCH_MODE must be ingest or app-like")
+    try SyncBenchmarkMemory.enableSQLiteAccounting()
     let transport: any SyncTransport
     if let count = environment["PODLIST_SYNC_BENCH_SYNTHETIC_COUNT"].flatMap(Int.init), count > 0 {
         transport = SyntheticCatalogueTransport(count: count)
@@ -367,7 +388,7 @@ func headlessSyncBenchmark() async throws {
     }
     let report = try await runBenchmark(mode, transport: transport,
         search: environment["PODLIST_SYNC_BENCH_SEARCH"] ?? "episode",
-        reportQueryPlanner: environment["PODLIST_SYNC_BENCH_QUERY_PLANNER"] == "1")
+        reportQueryPlanner: environment["PODLIST_SYNC_BENCH_QUERY_PLANNER"] == "1", reportMemory: true)
     let encoder = JSONEncoder()
     encoder.outputFormatting = [.prettyPrinted, .sortedKeys]
     try encoder.encode(report).write(to: URL(fileURLWithPath: output), options: .atomic)
@@ -450,7 +471,7 @@ private func syncBenchmarkReportsLegacyWaitingEpisodes(mode: BenchmarkMode) asyn
     #expect(report.catalogueSeconds.writer["revision", default: 0] > 0)
     #expect(report.catalogueSeconds.writer["publish", default: 0] > 0)
     #expect(report.catalogueSeconds.actorHandoff >= 0)
-    #expect(report.version == 5)
+    #expect(report.version == 6)
     #expect(report.catalogueSeconds.checkpointWait >= report.pageTimings.reduce(0) { $0 + $1.seconds.checkpointWait })
     #expect(try #require(report.store.editToVisibleSeconds) >= #require(report.store.editToOrderPublicationSeconds))
     #expect(try #require(report.store.editToVisibleSeconds) >= #require(report.store.editWriteReturnedSeconds))

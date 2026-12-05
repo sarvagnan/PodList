@@ -27,9 +27,10 @@ let package = Package(
                                                         "-Xlinker", "-application_extension"], .when(platforms: [.macOS]))]),
         .executableTarget(name: "BenchUpsert", dependencies: ["PodListData", "PodListDomain"], path: "Benchmarks/Upsert"),
         .target(name: "ProtocolTestSupport", dependencies: ["PodListDomain"], path: "Tests/ProtocolTestSupport"),
+        .target(name: "SyncBenchmarkSupport", path: "Tests/SyncBenchmarkSupport", linkerSettings: [.linkedLibrary("sqlite3")]),
         .testTarget(name: "PodListDomainTests", dependencies: ["PodListDomain", "ProtocolTestSupport"]),
         .testTarget(name: "PodListDataTests", dependencies: ["PodListData", "ProtocolTestSupport"]),
-        .testTarget(name: "PodListUITests", dependencies: ["PodListUI", "PodListData", "PodListDomain", "PodListAutomation", "ProtocolTestSupport"])
+        .testTarget(name: "PodListUITests", dependencies: ["PodListUI", "PodListData", "PodListDomain", "PodListAutomation", "ProtocolTestSupport", "SyncBenchmarkSupport"])
     ],
     swiftLanguageModes: [.v6]
 )

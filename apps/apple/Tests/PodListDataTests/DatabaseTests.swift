@@ -366,6 +366,8 @@ private func searchView(_ text: String) -> View {
     var second = first
     second.id = "b"; second.guid = "b"; second.title = "Weather"; second.description = "faint thunders"
     try await db!.upsertLibrary(subscriptions: [sub], episodes: [first, second])
+    // The notes/FTS keys are independent of Episode rowids.
+    try await db!.execute("UPDATE episode_notes SET search_id = search_id + 100")
     #expect(try await db!.query("SELECT description_folded FROM episode_notes").allSatisfy { $0["description_folded"] == .text("") })
     #expect(try await db!.query("SELECT rowid FROM episode_search WHERE episode_search MATCH 'etu'").isEmpty)
 

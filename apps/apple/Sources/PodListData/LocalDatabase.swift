@@ -27,7 +27,8 @@ public actor LocalDatabase {
         storage.writerReservation = reservation
         try storage.execute("PRAGMA journal_mode = WAL")
         try storage.execute("PRAGMA synchronous = NORMAL")
-        try storage.execute("PRAGMA cache_size = -65536")
+        // Keep hot write pages across catalogue commits within a fixed 32 MiB budget.
+        try storage.execute("PRAGMA cache_size = -32768")
         try storage.execute("PRAGMA foreign_keys = ON")
         // Keep catalogue statistics cheap even on SQLite versions that do
         // not apply a temporary analysis limit for PRAGMA optimize.
@@ -47,11 +48,16 @@ public actor LocalDatabase {
         }
         self.storage = storage
         let catalogueStatistics = self.catalogueStatistics
-        self.reader = path == ":memory:" || path.isEmpty ? nil : try CatalogueReader(path: path, statistics: catalogueStatistics)
+        self.reader = path == ":memory:" || path.isEmpty ? nil :
+            try CatalogueReader(path: path, cacheKiB: 16 * 1024, statistics: catalogueStatistics)
         // Sidebar and draft COUNTs can scan a large catalogue. Keep the
         // viewport reader available while a count is in flight.
-        self.countReader = self.reader == nil ? nil : try CatalogueReader(path: path, statistics: catalogueStatistics)
-        self.metadataReader = self.reader == nil ? nil : try CatalogueReader(path: path, statistics: catalogueStatistics)
+        // Full counts stream through the indexes. Metadata reads mostly reuse
+        // the small State and Subscription tables.
+        self.countReader = self.reader == nil ? nil :
+            try CatalogueReader(path: path, cacheKiB: 8 * 1024, statistics: catalogueStatistics)
+        self.metadataReader = self.reader == nil ? nil :
+            try CatalogueReader(path: path, cacheKiB: 4 * 1024, statistics: catalogueStatistics)
         self.standalone = standalone
         let publishedRevision = PublishedLibraryRevision(try storage.libraryRevision())
         self.publishedRevision = publishedRevision
