@@ -65,6 +65,7 @@ package enum SyncMeasurement: Sendable {
     case registration(Duration)
     case state(Duration)
     case library(Duration)
+    case catalogueStatistics(checkpointWait: Duration, elapsed: Duration, writer: Duration)
     case page(Page)
 
     package struct Page: Sendable {
@@ -75,6 +76,7 @@ package enum SyncMeasurement: Sendable {
         package let request: Duration
         package let decode: Duration
         package let filter: Duration
+        package let checkpointWait: Duration
         package let upsert: Duration
         package let writerPhases: [String: Duration]
         package let callback: Duration
@@ -187,6 +189,7 @@ public actor SyncClient {
         if let started { measurement?(.state(started.duration(to: .now))) }
     }
     private func syncLibrary() async throws {
+        await db.beginCatalogueChanges()
         do { try await syncLibraryPages() }
         catch {
             await db.finishCatalogueChanges()
@@ -213,6 +216,9 @@ public actor SyncClient {
             let pageInterval = PerformanceSignposts.begin("CataloguePage")
             defer { PerformanceSignposts.end("CataloguePage", pageInterval) }
             let measure = measurement
+            let playbackActive = await db.hasRecentPlaybackReport
+            // Each response still commits as a single page, including its cursor.
+            let limit = playbackActive ? "&limit=250" : ""
             let started: ContinuousClock.Instant?
             let requested: ContinuousClock.Instant?
             let page: LibraryPage
@@ -222,7 +228,7 @@ public actor SyncClient {
                 do {
                     let interval = PerformanceSignposts.begin("CatalogueRequest")
                     defer { PerformanceSignposts.end("CatalogueRequest", interval) }
-                    text = try await transport.request(method: "GET", path: "/api/library/changes?since=\(cursor)", body: nil)
+                    text = try await transport.request(method: "GET", path: "/api/library/changes?since=\(cursor)\(limit)", body: nil)
                 }
                 requested = measure == nil ? nil : ContinuousClock.now
                 page = try PerformanceSignposts.measure("CatalogueDecode") {
@@ -254,6 +260,10 @@ public actor SyncClient {
                 }
             }
             let filtered = measure == nil ? nil : ContinuousClock.now
+            // Let an active checkpoint finish before another bulk commit.
+            // Playback can still write while the catalogue is suspended.
+            if playbackActive { await db.waitForPassiveCheckpoints() }
+            let readyToWrite = measure == nil ? nil : ContinuousClock.now
             let writerPhases: [String: Duration]
             do {
                 let interval = PerformanceSignposts.begin("CatalogueUpsert")
@@ -268,15 +278,23 @@ public actor SyncClient {
                 defer { PerformanceSignposts.end("CatalogueCallback", interval) }
                 await onLibraryPage()
             }
-            if let measure, let started, let requested, let decoded, let filtered, let upserted {
+            if let measure, let started, let requested, let decoded, let filtered, let readyToWrite, let upserted {
                 measure(.page(.init(since: cursor, cursor: page.cursor, episodesReceived: page.episodes.count,
                     episodesUpserted: ready.count, request: started.duration(to: requested),
                     decode: requested.duration(to: decoded), filter: decoded.duration(to: filtered),
-                    upsert: filtered.duration(to: upserted), writerPhases: writerPhases, callback: upserted.duration(to: .now))))
+                    checkpointWait: filtered.duration(to: readyToWrite), upsert: readyToWrite.duration(to: upserted),
+                    writerPhases: writerPhases, callback: upserted.duration(to: .now))))
             }
             cursor = page.cursor
             if !page.more { break }
+            await Task.yield()
         }
         if !waiting.isEmpty { throw SyncResponseFailure("Episodes still waiting for their Subscription") }
+        let checkpointStart = ContinuousClock.now
+        if await db.hasRecentPlaybackReport { await db.waitForPassiveCheckpoints() }
+        let statisticsStart = ContinuousClock.now
+        let writer = (try? await db.refreshCatalogueStatistics(reset: progress.reset)) ?? .zero
+        measurement?(.catalogueStatistics(checkpointWait: checkpointStart.duration(to: statisticsStart),
+                                           elapsed: statisticsStart.duration(to: .now), writer: writer))
     }
 }

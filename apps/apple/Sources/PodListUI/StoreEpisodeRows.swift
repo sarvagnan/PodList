@@ -7,11 +7,11 @@ import PodListDomain
 
 /// The first screen and complete list share the same physical row identities.
 struct EpisodeRowChange: Equatable, Sendable {
+    static let limit = 24
     let removed: IndexSet
     let inserted: IndexSet
 
     static func between(_ old: [Int64], _ new: [Int64]) -> Self? {
-        let limit = 24
         guard abs(old.count - new.count) <= limit else { return nil }
         var i = 0, j = 0
         var removed = IndexSet(), inserted = IndexSet()
@@ -152,6 +152,7 @@ final class StoreEpisodeRows: NativeEpisodeRows {
     @ObservationIgnored private var visibleIDs: [Int64: String] = [:]
     @ObservationIgnored private var readingPositions: [Int: [String: (index: Int, rowID: Int64)]] = [:]
     @ObservationIgnored private var readingCheckPending = false
+    @ObservationIgnored private(set) var preservesReadingRows = false
     @ObservationIgnored private var readingSummaries: [Int: [Int64: EpisodeSummary]] = [:]
     @ObservationIgnored private var visiblePositions: [String: Int] = [:]
     @ObservationIgnored private var summaries = EpisodeSummaryCache()
@@ -162,8 +163,9 @@ final class StoreEpisodeRows: NativeEpisodeRows {
     @ObservationIgnored private var playingID: String?
 
     // The editor serializes local intents. Keep the overlay until a reader sees its receipt.
+    private enum IntentMembership { case query, projectingRemoval, projectedRemoval }
     @ObservationIgnored private var editInterval: OSSignpostIntervalState?
-    @ObservationIgnored private var intent: (id: UUID, edits: [String: EpisodeListFactEdit], receipt: Int64?)?
+    @ObservationIgnored private var intent: (id: UUID, edits: [String: EpisodeListFactEdit], receipt: Int64?, membership: IntentMembership)?
 
     enum Update {
         case order(EpisodeRowChange?)
@@ -182,6 +184,8 @@ final class StoreEpisodeRows: NativeEpisodeRows {
         fillTask?.cancel()
         selectionTask?.cancel()
         playingTask?.cancel()
+        intent = nil
+        endEditInterval()
         window = nil
         database = nil
         origin = nil
@@ -206,6 +210,7 @@ final class StoreEpisodeRows: NativeEpisodeRows {
         readingPositions = [:]
         readingSummaries = [:]
         readingCheckPending = false
+        preservesReadingRows = false
         summaries = EpisodeSummaryCache()
         totalCount = nil
         publishOrder([], change: nil, loaded: false)
@@ -296,6 +301,7 @@ final class StoreEpisodeRows: NativeEpisodeRows {
         generation &+= 1
         let generation = generation
         if self.database !== database { intent = nil; endEditInterval() }
+        intent?.membership = .query
         self.query = query
         entryIDs = nil
         inlineSlots = [:]
@@ -334,6 +340,7 @@ final class StoreEpisodeRows: NativeEpisodeRows {
         readingPositions = [:]
         readingSummaries = [:]
         readingCheckPending = false
+        preservesReadingRows = false
         summaries = EpisodeSummaryCache()
         playingTask?.cancel()
         if let playingID { loadPlaying(playingID) }
@@ -438,6 +445,10 @@ final class StoreEpisodeRows: NativeEpisodeRows {
 
     private func refresh(firstScreen: Bool = false) {
         guard let store, let query else { return }
+        // The displayed order already represents the intent until its write
+        // commits. A refresh from the change feed can arrive before the receipt.
+        if let intent, intent.membership == .projectingRemoval ||
+            (intent.membership == .projectedRemoval && intent.receipt == nil) { return }
         let effectiveQuery: EpisodeListQuery
         if let clock, case let .view(view, _, search) = query, case .lastDays = view.filter.published {
             effectiveQuery = .view(view, now: clock.now(), search: search)
@@ -529,11 +540,12 @@ final class StoreEpisodeRows: NativeEpisodeRows {
                 episodeListRevision = result.episodeListRevision
                 expiryRefreshPending = false
                 if let receipt, revision >= receipt, intent?.receipt == receipt { intent = nil }
+                let keepsFirstScreenPositions = !completeOrder && entryOrder == nil && result.value.starts(with: oldOrder)
                 completeOrder = true
                 if !publisherOwnsPosition, let anchor, window?.scrollAnchor == oldAnchor { window?.scrollAnchor = anchor }
                 else if ready, !publisherOwnsPosition, result.value.isEmpty, window?.scrollAnchor == oldAnchor { window?.scrollAnchor = nil }
                 if layout.change.map({ !$0.removed.isEmpty || !$0.inserted.isEmpty }) ?? true {
-                    visiblePositions = [:]
+                    if !keepsFirstScreenPositions { visiblePositions = [:] }
                     if let anchor { visiblePositions[anchor.id] = anchor.index }
                     selectionByIndex = [:]
                     selectionPositions = [:]
@@ -548,6 +560,7 @@ final class StoreEpisodeRows: NativeEpisodeRows {
                 inlineSlots = slots
                 inlineIndexes = slotIndexes
                 publishOrder(result.value, change: layout.change)
+                preservesReadingRows = false
                 scheduleExpiry(for: effectiveQuery, count: realCount, store: store, generation: generation)
                 if !edits.isEmpty { endEditInterval() }
                 if changedSlots { event?(.cells(slotIndexes)) }
@@ -659,22 +672,21 @@ final class StoreEpisodeRows: NativeEpisodeRows {
 
     func readingID(at index: Int) -> String? { id(at: index) }
 
-    func readingRows(_ range: Range<Int>) async -> [Int: StoredReadingRow]? {
+    func readingRows(_ range: Range<Int>, retaining retained: [Int: StoredReadingRow] = [:]) async -> [Int: StoredReadingRow]? {
         guard let store, let query, range.lowerBound >= 0, range.upperBound <= count else { return nil }
         let physical = Array(order[range])
+        let retained = retained.filter { range.contains($0.key) && order[$0.key] == $0.value.rowID }
+        let missing = retained.isEmpty ? physical : range.compactMap { retained[$0] == nil ? order[$0] : nil }
         let version = orderVersion
-        guard let result = try? await store.summaries(query, rowIDs: physical, generation: generation),
+        guard let result = try? await store.summaries(query, rowIDs: missing, generation: generation),
               acceptsMetadata(result), orderVersion == version else { return nil }
-        let rendered = await Self.renderReadingRows(result.value, order: physical, start: range.lowerBound, edits: intent?.edits ?? [:])
-        guard acceptsMetadata(result), orderVersion == version else { return nil }
-        readingPositions[range.lowerBound] = Dictionary(rendered.map { item in
-            (item.value.id, (index: item.key, rowID: order[item.key]))
-        }, uniquingKeysWith: { first, _ in first })
-        readingSummaries[range.lowerBound] = Dictionary(uniqueKeysWithValues: result.value.map { ($0.rowID, $0) })
+        let fetched = await Self.renderReadingRows(result.value, order: physical, start: range.lowerBound, edits: intent?.edits ?? [:])
+        guard !Task.isCancelled, acceptsMetadata(result), orderVersion == version else { return nil }
+        let rendered = retained.merging(fetched) { _, latest in latest }
+        cacheReadingPage(rendered, start: range.lowerBound)
         if readingSummaries.count > 12, let farthest = readingSummaries.keys.max(by: {
             abs($0 - range.lowerBound) < abs($1 - range.lowerBound)
         }) { releaseReadingPage(start: farthest) }
-        summaries.pin(Set(rendered.values.map(\.id)), for: .reading(range.lowerBound))
         summaries.fill(result, generation: generation)
         return rendered
     }
@@ -712,6 +724,23 @@ final class StoreEpisodeRows: NativeEpisodeRows {
         readingPositions[start] = nil
         readingSummaries[start] = nil
         summaries.pin([], for: .reading(start))
+    }
+
+    func remapReadingPages(_ pages: [Int: [Int: StoredReadingRow]]) {
+        // Keep both sets of pins until the rows are registered at their destinations.
+        for (start, values) in pages {
+            let previous = readingPositions[start]?.keys.map { $0 } ?? []
+            summaries.pin(Set(previous).union(values.values.map(\.id)), for: .reading(start))
+        }
+        for (start, values) in pages { cacheReadingPage(values, start: start) }
+    }
+
+    private func cacheReadingPage(_ values: [Int: StoredReadingRow], start: Int) {
+        guard !values.isEmpty else { releaseReadingPage(start: start); return }
+        readingPositions[start] = Dictionary(values.map { ($0.value.id, (index: $0.key, rowID: $0.value.rowID)) },
+                                             uniquingKeysWith: { first, _ in first })
+        readingSummaries[start] = Dictionary(uniqueKeysWithValues: values.values.map { ($0.rowID, $0.summary) })
+        summaries.pin(Set(values.values.map(\.id)), for: .reading(start))
     }
 
     @concurrent private static func renderReadingRows(_ values: [EpisodeSummary], order: [Int64], start: Int,
@@ -976,7 +1005,7 @@ final class StoreEpisodeRows: NativeEpisodeRows {
         return ResolvedSelection(order.enumerated().compactMap { index, rowID in byRowID[rowID].map { (index, $0) } })
     }
 
-    private func applySelection(_ selected: ResolvedSelection, preserveMissing: Bool) {
+    private func applySelection(_ selected: ResolvedSelection, preserveMissing: Bool, notify: Bool = true) {
         guard let window, window.restorationOrigin == origin else { return }
         if window.selection != boundSelection {
             syncSelection(window.selection)
@@ -1005,7 +1034,7 @@ final class StoreEpisodeRows: NativeEpisodeRows {
             if ids.count == 1 { TourResponseTiming.inspectorSelectionHandled(ids[0]) }
             #endif
         }
-        event?(.selection)
+        if notify { event?(.selection) }
     }
 
     private func loadSelectionFacts(generation: UInt64) async {
@@ -1052,9 +1081,98 @@ final class StoreEpisodeRows: NativeEpisodeRows {
         guard !edits.isEmpty, window?.restorationOrigin == origin else { return }
         endEditInterval()
         editInterval = PerformanceSignposts.begin("EpisodeEditToVisible")
-        intent = (id, edits, nil)
-        refresh()
-        event?(.cells(IndexSet(visiblePositions.values)))
+        intent = (id, edits, nil, .query)
+        let removed = localViewRemovals(edits)
+        if removed.isEmpty {
+            refresh()
+            event?(.cells(IndexSet(visiblePositions.values)))
+            return
+        }
+
+        intent?.membership = .projectingRemoval
+        refreshTask?.cancel()
+        let generation = generation
+        let rows = order
+        refreshTask = Task { [weak self] in
+            let remaining = await Self.removing(removed, from: rows)
+            guard let self, current(generation), intent?.id == id, let window else { return }
+            guard canRemapLocalSelection else {
+                intent?.membership = .query
+                refresh()
+                return
+            }
+            intent?.membership = .projectedRemoval
+            publishLocalRemoval(removed, remaining: remaining, window: window)
+            endEditInterval()
+            if intent?.receipt != nil { refresh() }
+        }
+    }
+
+    private var canRemapLocalSelection: Bool {
+        !selectionPending && selectedIndexes.count <= 40 && window?.selection == boundSelection
+    }
+
+    private func localViewRemovals(_ edits: [String: EpisodeListFactEdit]) -> IndexSet {
+        guard completeOrder, canRemapLocalSelection, edits.count <= EpisodeRowChange.limit,
+              case let .view(view, _, _) = query, view.limit.map({ $0 < 0 }) ?? true else { return [] }
+        let filter = view.filter
+        let requiresUnplayed = filter.played == .unplayed || filter.played == .inProgress
+        // Only project explicit exclusions. SQL handles insertions, limit
+        // backfill and membership that depends on other state or metadata.
+        guard edits.values.allSatisfy({ edit in
+            (requiresUnplayed && edit.played == true) || (filter.played == .played && edit.played == false) ||
+                (edit.starred.map { filter.starred == !$0 } ?? false)
+        }) else { return [] }
+        return IndexSet(edits.keys.compactMap { id in
+            guard let index = index(of: id), self.id(at: index) == id else { return nil }
+            return index
+        })
+    }
+
+    @concurrent private static func removing(_ removed: IndexSet, from rows: [Int64]) async -> [Int64] {
+        var remaining: [Int64] = []
+        remaining.reserveCapacity(rows.count - removed.count)
+        var start = rows.startIndex
+        for range in removed.rangeView {
+            remaining.append(contentsOf: rows[start..<range.lowerBound])
+            start = range.upperBound
+        }
+        remaining.append(contentsOf: rows[start...])
+        return remaining
+    }
+
+    private func publishLocalRemoval(_ removed: IndexSet, remaining: [Int64], window: WindowModel) {
+        func remap(_ index: Int) -> Int? {
+            removed.contains(index) ? nil : index - removed.count(in: 0..<index)
+        }
+        if ready, let anchor = window.scrollAnchor {
+            let oldIndex = min(max(0, index(of: anchor.id) ?? anchor.index), order.count - 1)
+            let updated: RowAnchor?
+            if remaining.isEmpty {
+                updated = nil
+            } else {
+                let index = min(oldIndex - removed.count(in: 0..<oldIndex), remaining.count - 1)
+                let neighborID = removed.rangeView.first { $0.contains(oldIndex) }.flatMap { range in
+                    id(at: range.upperBound < order.count ? range.upperBound : range.lowerBound - 1)
+                }
+                // An unloaded neighbor can be resolved by the committed read.
+                updated = RowAnchor(id: neighborID ?? anchor.id, index: index)
+            }
+            if updated != anchor { window.scrollAnchor = updated }
+        }
+        visiblePositions = visiblePositions.compactMapValues(remap)
+        let selected = ResolvedSelection(selectedIndexes.compactMap { oldIndex in
+            guard let index = remap(oldIndex), let identity = selectionByIndex[oldIndex] else { return nil }
+            return (index, identity)
+        })
+        if selected.indexes != selectedIndexes {
+            applySelection(selected, preserveMissing: true, notify: false)
+        }
+        fillTask?.cancel()
+        fillRange = nil
+        totalCount = remaining.count
+        preservesReadingRows = true
+        publishOrder(remaining, change: EpisodeRowChange(removed: removed, inserted: []))
     }
 
     func finish(_ id: UUID, receipt: Int64?) {

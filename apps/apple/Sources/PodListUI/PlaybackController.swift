@@ -123,6 +123,7 @@ public final class PlaybackController {
         let changes: [Change]
         let ids: [String]
         let at: Int64
+        let isPlaying: Bool
     }
     @ObservationIgnored private var pendingReport: PendingReport?
     @ObservationIgnored private var session: ListeningSession?
@@ -324,7 +325,7 @@ public final class PlaybackController {
         do {
             let interval = PerformanceSignposts.begin("PositionReportCommit")
             defer { PerformanceSignposts.end("PositionReportCommit", interval) }
-            try await db.recordAll(pending.changes, at: pending.at, ids: pending.ids)
+            try await db.recordPlaybackReport(pending.changes, at: pending.at, ids: pending.ids, isPlaying: pending.isPlaying)
         }
         session = pending.session; pendingReport = nil
         for change in pending.changes {
@@ -343,7 +344,8 @@ public final class PlaybackController {
         let at = clock.now()
         let changes = candidate.accept(event, at: at, offsetMinutes: clock.offset(at))
         if changes.isEmpty { session = candidate; return }
-        pendingReport = PendingReport(session: candidate, changes: changes, ids: changes.map { _ in UUID().uuidString }, at: at)
+        pendingReport = PendingReport(session: candidate, changes: changes, ids: changes.map { _ in UUID().uuidString },
+                                      at: at, isPlaying: wantsPlayback && audio.isPlaying)
         try await commitPendingReport()
     }
     private func sample() async throws {

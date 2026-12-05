@@ -678,6 +678,171 @@ private func reviewDatabaseDirectory() throws -> URL {
 }
 
 @MainActor
+@Test(arguments: [false, true])
+func viewPublishesLocalRemovalBeforeItsOrderRead(removeAnchor: Bool) async throws {
+    let db = try LocalDatabase(path: ":memory:", standalone: true)
+    try await db.saveState(.initial())
+    try await db.upsertLibrary(subscriptions: [subscription()], episodes: reviewEpisodes())
+    let view = reviewFixtureView(.init(played: .unplayed))
+    let window = WindowModel()
+    window.navigate(to: .view(view.id))
+    window.selection = ["row-0", "row-1"]
+    window.scrollAnchor = removeAnchor ? RowAnchor(id: "row-0", index: 0) : RowAnchor(id: "row-2", index: 2)
+    let rows = StoreEpisodeRows()
+    let run = Task { await rows.run(.view(view, now: 0), database: db, window: window) }
+    defer { run.cancel() }
+    try await waitForInitialStoreOrder(rows)
+    await rows.waitForSelection()
+    #expect(rows.totalCount == 84)
+    #expect(rows.selection.ids == ["row-0", "row-1"])
+
+    let barrier = StoreReadBarrier()
+    rows.beforeOrderRead = barrier.hold
+    defer { barrier.release() }
+    let pages = ReadingEpisodePages()
+    let page = pages.page(0)
+    pages.show(0, page: page, rows: rows)
+    await page.task?.value
+    let second = pages.page(40)
+    pages.show(40, page: second, rows: rows)
+    await second.task?.value
+    let third = pages.page(80)
+    pages.show(80, page: third, rows: rows)
+    await third.task?.value
+    #expect(page.values[0]?.id == "row-0")
+    #expect(third.values[80]?.title == "Title 80")
+    var changes: [EpisodeRowChange?] = []
+    let boundaryChanged = StoreTestSignal()
+    let observer = rows.observe { update in
+        if case let .order(change) = update { changes.append(change) }
+        pages.apply(update, rows: rows)
+        if case let .cells(indexes) = update, indexes.contains(40) { boundaryChanged.send() }
+    }
+    defer { rows.stopObserving(observer) }
+
+    let originalRevision = rows.revision
+    let intent = UUID()
+    rows.begin(intent, edits: ["row-0": .init(played: true)])
+    try await waitForStoreOrder(rows) { rows.count == 83 }
+    let projectedAnchor = removeAnchor ? RowAnchor(id: "row-1", index: 0) : RowAnchor(id: "row-2", index: 1)
+    #expect(changes == [EpisodeRowChange(removed: [0], inserted: [])])
+    #expect(rows.revision == originalRevision)
+    #expect(rows.totalCount == 83)
+    #expect(rows.selectedIndexes == [0])
+    #expect(rows.selection.ids == ["row-1"])
+    #expect(window.scrollAnchor == projectedAnchor)
+    #expect(page.values[0]?.title == "Title 1")
+    #expect(second.values[79]?.title == "Title 80")
+    #expect(rows.index(of: "row-80") == 79)
+    #expect(rows.summary(for: "row-80")?.title == "Title 80")
+
+    try await db.record(.markPlayed(episodeId: "row-0", source: .user), at: 1)
+    let receipt = await db.libraryRevision()
+    pages.show(0, page: page, rows: rows, refresh: true)
+    await page.task?.value
+    rows.finish(intent, receipt: receipt)
+    try await barrier.waitForEntries()
+    #expect(rows.count == 83)
+    #expect(page.values[0]?.title == "Title 1")
+    #expect(page.values[38]?.title == "Title 39")
+    barrier.release()
+    try await waitForStoreOrder(rows) { rows.revision >= receipt }
+    await rows.waitForSelection()
+    await page.task?.value
+    #expect(window.selection == ["row-1"])
+    #expect(changes.dropFirst().allSatisfy { $0 == EpisodeRowChange(removed: [], inserted: []) })
+    #expect(window.scrollAnchor == projectedAnchor)
+    #expect(page.values[0]?.id == "row-1")
+    #expect(page.values[39]?.title == "Title 40")
+
+    var renamed = reviewEpisodes()[80]
+    renamed.title = "Renamed across page boundary"
+    try await db.upsertLibrary(subscriptions: [], episodes: [renamed])
+    try await boundaryChanged.wait("metadata refresh for the destination reading page")
+    await second.task?.value
+    #expect(second.values[79]?.title == renamed.title)
+
+    try await db.record(.markUnplayed(episodeId: "row-0"), at: 2)
+    try await waitForStoreOrder(rows) { rows.count == 84 }
+    await rows.waitForSelection()
+    #expect(rows.selectedIndexes == [1])
+    #expect(window.scrollAnchor == RowAnchor(id: projectedAnchor.id, index: projectedAnchor.index + 1))
+    #expect(window.selection == ["row-1"])
+}
+
+@MainActor
+@Test(arguments: [false, true])
+func reconcilingLocalRemovalKeepsReadingSurvivorsVisible(commit: Bool) async throws {
+    let db = try LocalDatabase(path: ":memory:", standalone: true)
+    try await db.ensureState()
+    try await db.upsertLibrary(subscriptions: [subscription()], episodes: reviewEpisodes())
+    let view = reviewFixtureView(.init(played: .unplayed))
+    let window = WindowModel()
+    window.navigate(to: .view(view.id))
+    let rows = StoreEpisodeRows()
+    let run = Task { await rows.run(.view(view, now: 0), database: db, window: window) }
+    defer { run.cancel() }
+    try await waitForInitialStoreOrder(rows)
+    let pages = ReadingEpisodePages()
+    let first = pages.page(0)
+    pages.show(0, page: first, rows: rows)
+    await first.task?.value
+
+    var titleAtReconciliation: String?
+    let observer = rows.observe { update in
+        pages.apply(update, rows: rows)
+        if case .order = update, rows.count == 84 { titleAtReconciliation = first.values[1]?.title }
+    }
+    defer { rows.stopObserving(observer) }
+    let intent = UUID()
+    rows.begin(intent, edits: ["row-0": .init(played: true)])
+    try await waitForStoreOrder(rows) { rows.count == 83 }
+    #expect(first.values[0]?.title == "Title 1")
+    if commit {
+        try await db.record(.markPlayed(episodeId: "row-0", source: .user), at: 1)
+        try await db.upsertLibrary(subscriptions: [], episodes: [episode("new", title: "New arrival", published: 1000)])
+        rows.finish(intent, receipt: await db.libraryRevision())
+    } else {
+        rows.finish(intent, receipt: nil)
+    }
+    try await waitForStoreOrder(rows) { rows.count == 84 }
+    #expect(titleAtReconciliation == "Title 1")
+    await first.task?.value
+    #expect(first.values[0]?.title == (commit ? "New arrival" : "Title 0"))
+}
+
+@MainActor
+@Test func limitedViewKeepsItsSlotUntilTheReplacementIsReady() async throws {
+    let db = try LocalDatabase(path: ":memory:", standalone: true)
+    try await db.ensureState()
+    try await db.upsertLibrary(subscriptions: [subscription()], episodes: reviewEpisodes())
+    let view = PodListDomain.View(id: "review", name: "Review", filter: .init(played: .unplayed), sort: .publishedDesc, limit: 1)
+    let window = WindowModel()
+    window.navigate(to: .view(view.id))
+    window.scrollAnchor = RowAnchor(id: "row-0", index: 0)
+    let rows = StoreEpisodeRows()
+    let run = Task { await rows.run(.view(view, now: 0), database: db, window: window) }
+    defer { run.cancel() }
+    try await waitForInitialStoreOrder(rows)
+    let barrier = StoreReadBarrier()
+    rows.beforeOrderRead = barrier.hold
+    defer { barrier.release() }
+
+    let edit = UUID()
+    rows.begin(edit, edits: ["row-0": .init(played: true)])
+    try await barrier.waitForEntries()
+    #expect(rows.totalCount == 1)
+    #expect(window.scrollAnchor == RowAnchor(id: "row-0", index: 0))
+    try await db.record(.markPlayed(episodeId: "row-0", source: .user), at: 1)
+    let receipt = await db.libraryRevision()
+    rows.finish(edit, receipt: receipt)
+    barrier.release()
+    try await waitForStoreOrder(rows) { rows.revision >= receipt }
+    #expect(rows.totalCount == 1)
+    #expect(window.scrollAnchor == RowAnchor(id: "row-1", index: 0))
+}
+
+@MainActor
 @Test func startupViewObservesTheLateEditorAndUndoWaitsForTheWriter() async throws {
     let directory = try reviewDatabaseDirectory()
     defer { try? FileManager.default.removeItem(at: directory) }

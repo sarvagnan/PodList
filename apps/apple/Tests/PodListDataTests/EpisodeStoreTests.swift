@@ -337,6 +337,69 @@ func singleWriterAndExternalCommitWakeAndResetSubscriber() async throws {
     #expect(try await store.selectAll(.search(""), generation: 0).value == ["e3", "e1"])
 }
 
+@Test func failedFinalCataloguePageRollsBackAllRowsAndReadiness() async throws {
+    let db = try LocalDatabase(path: ":memory:")
+    try await db.ensureState()
+    try await db.upsertLibrary(subscriptions: [], episodes: [], cursor: 1)
+    let validEpisodes = (0..<250).map { episode($0) }
+    let revision = await db.libraryRevision()
+    await #expect(throws: DatabaseFailure.self) {
+        try await db.commitCataloguePage(subscriptions: [subscription(0)], episodes: validEpisodes + [episode(250, subscription: 1)],
+                                         cursor: 2, complete: true, reset: nil)
+    }
+    #expect(try await db.query("SELECT id FROM episode").isEmpty)
+    #expect(try await db.query("SELECT id FROM subscription").isEmpty)
+    #expect(await db.libraryRevision() == revision)
+    #expect(try await db.catalogueProgress().cursor == 1)
+    #expect(try await db.initialCatalogueComplete() == false)
+
+    try await db.commitCataloguePage(subscriptions: [subscription(0)], episodes: validEpisodes + [episode(250)],
+                                     cursor: 2, complete: true, reset: nil)
+    #expect(try await db.episodeStore.order(.search(""), generation: 0).value.count == 251)
+    #expect(try await db.catalogueProgress().cursor == 2)
+    #expect(try await db.initialCatalogueComplete())
+}
+
+@Test func catalogueStatisticsRetryAnInterruptedPassWithoutRecordingSuccess() async throws {
+    let db = try LocalDatabase(path: ":memory:")
+    try await db.upsertLibrary(subscriptions: [subscription(0)], episodes: [episode(1)])
+    _ = try await db.refreshCatalogueStatistics(reset: nil, now: 1_000, budgetMilliseconds: 0)
+    #expect(try await db.getMeta("lastCatalogueOptimizeAttempt") == "1000")
+    #expect(try await db.getMeta("lastCatalogueOptimize") == nil)
+    let pending = try #require(try await db.getMeta("catalogueStatisticsPending"))
+    #expect(pending.contains("episode_published"))
+
+    _ = try await db.refreshCatalogueStatistics(reset: nil, now: 1_300, budgetMilliseconds: 500)
+    #expect(try await db.getMeta("catalogueStatisticsPending") == nil)
+    #expect(try await db.getMeta("lastCatalogueOptimize") == "1300")
+    let counts = try await db.query("SELECT stat FROM sqlite_stat1 WHERE idx = 'episode_published'")
+    #expect(counts.first?["stat"]?.string?.hasPrefix("1 ") == true)
+}
+
+@Test func pendingStatisticsDoNotDelayDailyAnalysisOrIdleRetry() async throws {
+    let db = try LocalDatabase(path: ":memory:")
+    try await db.upsertLibrary(subscriptions: [subscription(0)], episodes: [episode(1)])
+    _ = try await db.refreshCatalogueStatistics(reset: nil, now: 1_000, budgetMilliseconds: 500)
+    try await db.upsertLibrary(subscriptions: [], episodes: [episode(2)])
+    try await db.setMeta("catalogueStatisticsPending", "[\"episode_published\"]")
+    try await db.setMeta("lastCatalogueOptimizeAttempt", "87399")
+
+    _ = try await db.refreshCatalogueStatistics(reset: nil, now: 87_400, budgetMilliseconds: 500)
+    let daily = try await db.query("SELECT stat FROM sqlite_stat1 WHERE idx = 'episode_duration_asc'")
+    #expect(daily.first?["stat"]?.string?.hasPrefix("2 ") == true)
+
+    try await db.setMeta("catalogueStatisticsPending", "[\"episode_published\"]")
+    await db.beginCatalogueChanges()
+    _ = try await db.refreshCatalogueStatistics(reset: nil, now: 87_401, budgetMilliseconds: 500, whileIdle: { true })
+    await db.finishCatalogueChanges()
+    #expect(try await db.getMeta("lastCatalogueOptimizeIdleAttempt") == nil)
+    _ = try await db.refreshCatalogueStatistics(reset: nil, now: 87_402, budgetMilliseconds: 500, whileIdle: { false })
+    #expect(try await db.getMeta("catalogueStatisticsPending") != nil)
+    _ = try await db.refreshCatalogueStatistics(reset: nil, now: 87_403, budgetMilliseconds: 500, whileIdle: { true })
+    #expect(try await db.getMeta("lastCatalogueOptimizeIdleAttempt") == "87403")
+    #expect(try await db.getMeta("catalogueStatisticsPending") == nil)
+}
+
 @Test func undoReceiptCapturesOnlyEntriesRestoredInItsTransaction() async throws {
     let db = try LocalDatabase(path: ":memory:", standalone: true)
     try await db.ensureState()

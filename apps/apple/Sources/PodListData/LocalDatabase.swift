@@ -9,11 +9,15 @@ public actor LocalDatabase {
     let reader: CatalogueReader?
     let countReader: CatalogueReader?
     let metadataReader: CatalogueReader?
+    let catalogueStatistics = CatalogueStatisticsRevision()
+    var refreshingCatalogueStatistics = false
     nonisolated let publishedRevision: PublishedLibraryRevision
     #if os(macOS)
     nonisolated let pasteboardLookup: EpisodePasteboardLookup?
     #endif
     private var externalChangeObserver: Task<Void, Never>?
+    private var lastPlaybackReport: ContinuousClock.Instant?
+    var activeCataloguePasses = 0
 
     public init(path: String, standalone: Bool = false) throws {
         let canonical = LibraryWriter.canonicalPath(path)
@@ -25,6 +29,9 @@ public actor LocalDatabase {
         try storage.execute("PRAGMA synchronous = NORMAL")
         try storage.execute("PRAGMA cache_size = -65536")
         try storage.execute("PRAGMA foreign_keys = ON")
+        // Keep catalogue statistics cheap even on SQLite versions that do
+        // not apply a temporary analysis limit for PRAGMA optimize.
+        try storage.execute("PRAGMA analysis_limit = 400")
         try storage.execute("CREATE TABLE IF NOT EXISTS apple_migration (scope TEXT NOT NULL, id INTEGER NOT NULL, name TEXT NOT NULL, PRIMARY KEY (scope, id))")
         for (scope, migrations) in [("shared", SharedSchema.migrations), ("client", SharedSchema.clientMigrations), ("device", SharedSchema.deviceMigrations), ("apple", SharedSchema.appleMigrations)] {
             for migration in migrations {
@@ -39,11 +46,12 @@ public actor LocalDatabase {
             }
         }
         self.storage = storage
-        self.reader = path == ":memory:" || path.isEmpty ? nil : try CatalogueReader(path: path)
+        let catalogueStatistics = self.catalogueStatistics
+        self.reader = path == ":memory:" || path.isEmpty ? nil : try CatalogueReader(path: path, statistics: catalogueStatistics)
         // Sidebar and draft COUNTs can scan a large catalogue. Keep the
         // viewport reader available while a count is in flight.
-        self.countReader = self.reader == nil ? nil : try CatalogueReader(path: path)
-        self.metadataReader = self.reader == nil ? nil : try CatalogueReader(path: path)
+        self.countReader = self.reader == nil ? nil : try CatalogueReader(path: path, statistics: catalogueStatistics)
+        self.metadataReader = self.reader == nil ? nil : try CatalogueReader(path: path, statistics: catalogueStatistics)
         self.standalone = standalone
         let publishedRevision = PublishedLibraryRevision(try storage.libraryRevision())
         self.publishedRevision = publishedRevision
@@ -174,7 +182,9 @@ public actor LocalDatabase {
         try storage.transaction {
             try storage.execute("""
                 DELETE FROM sync_meta WHERE key IN (
-                    'catalogueCursor', 'catalogueReaderV6', 'initialCatalogueComplete', 'lastCatalogueOptimize'
+                    'catalogueCursor', 'catalogueReaderV6', 'initialCatalogueComplete', 'lastCatalogueOptimize',
+                    'lastCatalogueOptimizeAttempt', 'lastCatalogueOptimizeDailyAttempt',
+                    'lastCatalogueOptimizeIdleAttempt', 'catalogueStatisticsPending'
                 )
                 """)
             storage.markDownloadScopeReset()
@@ -189,9 +199,15 @@ public actor LocalDatabase {
         }
     }
 
+    var hasRecentPlaybackReport: Bool {
+        // ListeningSession normally reports every 15 seconds.
+        lastPlaybackReport.map { $0.duration(to: .now) < .seconds(30) } ?? false
+    }
+
     @discardableResult
     func commitCataloguePage(subscriptions: [Subscription], episodes: [Episode], cursor: Int64?,
                              complete: Bool, reset: String?, measured: Bool = false) throws -> [String: Duration] {
+        try Task.checkCancellation()
         let started: ContinuousClock.Instant? = measured ? .now : nil
         if measured { storage.catalogueTimings = [:] }
         defer { storage.catalogueTimings = nil }
@@ -200,16 +216,10 @@ public actor LocalDatabase {
         }
         guard let started else { return [:] }
         var timing = storage.catalogueTimings ?? [:]
+        timing["optimize"] = .zero
         timing["writer"] = started.duration(to: .now)
+        timing["longestBatch"] = timing["writer"]
         return timing
-    }
-
-    private func optimizeCatalogue() throws {
-        let now = Int64(Date().timeIntervalSince1970)
-        let previous = try getMeta("lastCatalogueOptimize").flatMap(Int64.init)
-        if let previous, now - previous < 86_400 { return }
-        try storage.execute(previous == nil ? "PRAGMA optimize=0x10002" : "PRAGMA optimize")
-        try setMeta("lastCatalogueOptimize", String(now))
     }
 
     package func seedGettingStarted(_ views: [View], at: Int64) throws -> Bool {
@@ -392,9 +402,6 @@ public actor LocalDatabase {
             }
             storage.recordCatalogueTime("cursor", since: &timing)
         }
-        var timing = storage.catalogueTimingStart()
-        if catalogueComplete { try? optimizeCatalogue() }
-        storage.recordCatalogueTime("optimize", since: &timing)
     }
 
     private struct CachedChapters {
@@ -480,6 +487,17 @@ public actor LocalDatabase {
             try writeStateChanges(state, from: before)
             return operations
         }
+    }
+
+    package func recordPlaybackReport(_ changes: [Change], at: Int64, ids: [String]? = nil,
+                                      isPlaying: Bool) throws {
+        try recordAll(changes, at: at, ids: ids)
+        if isPlaying, changes.contains(where: {
+            switch $0 {
+            case .reportPosition, .recordListening: true
+            default: false
+            }
+        }) { lastPlaybackReport = .now }
     }
     /// The confirmation's target must still be in Trash when the operation commits.
     public func purgePlaylist(_ id: String, at: Int64) throws {

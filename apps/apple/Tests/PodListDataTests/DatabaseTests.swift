@@ -196,6 +196,19 @@ private func normalize(_ sql: String) -> String {
     #expect(try db.query("SELECT id FROM sample") == [["id": .integer(3)]])
 }
 
+@Test func timedSQLiteStatementLeavesTheConnectionUsable() throws {
+    let db = try SQLite(path: ":memory:")
+    #expect(throws: CancellationError.self) {
+        try db.execute("""
+            WITH RECURSIVE numbers(n) AS (VALUES (1) UNION ALL SELECT n + 1 FROM numbers WHERE n < 1000000)
+            SELECT sum(n) FROM numbers
+            """, within: 5)
+    }
+    try db.execute("CREATE TABLE sample (value INTEGER)")
+    try db.execute("INSERT INTO sample VALUES (7)")
+    #expect(try db.query("SELECT value FROM sample").first?["value"]?.int == 7)
+}
+
 
 @Test func trigramCandidatesMatchExactLikeAcrossGeneratedText() async throws {
     let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
@@ -421,15 +434,23 @@ private func searchView(_ text: String) -> View {
     #expect(try await db.query(exact.sql, exact.params).count == 1)
 }
 
-@Test func largeWalCommitIsCheckpointedByTheMaintenanceConnection() async throws {
+@Test(arguments: [false, true])
+func largeWalCommitIsCheckpointedByTheMaintenanceConnection(duringCatalogue: Bool) async throws {
     let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
     try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: false)
     defer { try? FileManager.default.removeItem(at: directory) }
     let file = directory.appendingPathComponent("library.sqlite")
     var db: LocalDatabase? = try LocalDatabase(path: file.path)
     try await db!.execute("CREATE TABLE checkpoint_probe (bytes BLOB)")
+    if duringCatalogue { await db!.beginCatalogueChanges() }
     try await db!.execute("INSERT INTO checkpoint_probe VALUES (zeroblob(5242880))")
     await db!.waitForPassiveCheckpoints()
+    if duringCatalogue {
+        let before = try FileManager.default.attributesOfItem(atPath: file.path)
+        #expect(((before[.size] as? NSNumber)?.intValue ?? 0) < 5_242_880)
+        await db!.finishCatalogueChanges()
+        await db!.waitForPassiveCheckpoints()
+    }
 
     let mainFile = try FileManager.default.attributesOfItem(atPath: file.path)
     #expect(((mainFile[.size] as? NSNumber)?.intValue ?? 0) >= 5_242_880)

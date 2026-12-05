@@ -1,4 +1,5 @@
 import Foundation
+import os
 import PodListDomain
 import SQLite3
 
@@ -306,8 +307,8 @@ final class SQLite {
         self.checkpoints = checkpointer
         // Registering the hook replaces the default checkpoint on this connection.
         sqlite3_wal_hook(connection, { context, _, _, frames in
-            if frames >= 1_000, let context {
-                Unmanaged<WALCheckpoint>.fromOpaque(context).takeUnretainedValue().schedule()
+            if let context {
+                Unmanaged<WALCheckpoint>.fromOpaque(context).takeUnretainedValue().committed(frames: frames)
             }
             return SQLITE_OK
         }, Unmanaged.passUnretained(checkpointer).toOpaque())
@@ -423,6 +424,33 @@ final class SQLite {
             }
         }
     }
+
+    func execute(_ sql: String, within milliseconds: Int) throws {
+        guard let connection else { throw failure() }
+        guard milliseconds > 0 else { throw CancellationError() }
+        let deadline = DispatchTime.now() + .milliseconds(milliseconds)
+        let target = OSAllocatedUnfairLock<UInt?>(initialState: UInt(bitPattern: connection))
+        // A single SQLite opcode can walk an entire B-tree. Interrupt from
+        // outside the statement as well as checking between opcodes.
+        DispatchQueue.global(qos: .userInitiated).asyncAfter(deadline: deadline) {
+            target.withLock { address in
+                if let address { sqlite3_interrupt(OpaquePointer(bitPattern: address)) }
+            }
+        }
+        // Disarm before the next statement can start or the connection closes.
+        defer { target.withLock { $0 = nil } }
+
+        var deadlineNanos = deadline.uptimeNanoseconds
+        try withUnsafeMutablePointer(to: &deadlineNanos) { context in
+            sqlite3_progress_handler(connection, 16, { context in
+                guard let context else { return 0 }
+                return Task.isCancelled || DispatchTime.now().uptimeNanoseconds >= context.load(as: UInt64.self) ? 1 : 0
+            }, context)
+            defer { sqlite3_progress_handler(connection, 0, nil, nil) }
+            try execute(sql)
+        }
+    }
+
     func cacheSpills() -> Int {
         var current: Int32 = 0
         var highWater: Int32 = 0
@@ -540,14 +568,32 @@ struct SQLiteColumns {
 }
 
 actor CatalogueReader {
-    let storage: SQLite
+    private(set) var storage: SQLite
+    private let path: String
+    private let statistics: CatalogueStatisticsRevision?
+    private var statisticsRevision: Int
 
-    init(path: String) throws {
-        storage = try SQLite(path: path, readOnly: true)
-        try storage.execute("PRAGMA cache_size = -16384")
+    init(path: String, statistics: CatalogueStatisticsRevision? = nil) throws {
+        self.path = path
+        self.statistics = statistics
+        statisticsRevision = statistics?.value ?? 0
+        storage = try Self.open(path)
+    }
+
+    private static func open(_ path: String) throws -> SQLite {
+        let connection = try SQLite(path: path, readOnly: true)
+        try connection.execute("PRAGMA cache_size = -16384")
+        return connection
+    }
+
+    func refreshStatistics() throws {
+        guard let current = statistics?.value, current != statisticsRevision else { return }
+        storage = try Self.open(path)
+        statisticsRevision = current
     }
 
     func query(_ compiled: CompiledQuery) throws -> [Row] {
-        try storage.cancellable { try storage.query(compiled.sql, compiled.params) }
+        try refreshStatistics()
+        return try storage.cancellable { try storage.query(compiled.sql, compiled.params) }
     }
 }

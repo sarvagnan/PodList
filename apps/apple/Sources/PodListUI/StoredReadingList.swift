@@ -5,18 +5,17 @@ import PodListDomain
 import SwiftUI
 
 struct StoredReadingRow: Equatable, Sendable {
-    let id: String
-    let title: String
-    let podcast: String
+    let summary: EpisodeSummary
+    var rowID: Int64 { summary.rowID }
+    var id: String { summary.id }
+    var title: String { summary.title }
+    var podcast: String { summary.podcast }
+    var cursor: Bool { summary.isCursor }
     let metadata: String
-    let cursor: Bool
     let ordinal: String?
 
     init(_ value: EpisodeSummary, edit: EpisodeListFactEdit?) {
-        id = value.id
-        title = value.title
-        podcast = value.podcast
-        cursor = value.isCursor
+        summary = value
         ordinal = value.entryOrdinal?.formatted()
         if let finished = value.finishedAt {
             metadata = "Finished \(Presentation.timelineDate(finished))"
@@ -61,7 +60,7 @@ final class ReadingEpisodePages {
         return value
     }
 
-    func show(_ index: Int, page: ReadingEpisodePage, rows: StoreEpisodeRows, refresh: Bool = false) {
+    func show(_ index: Int, page: ReadingEpisodePage, rows: StoreEpisodeRows, refresh: Bool = false, missingOnly: Bool = false) {
         guard refresh || page.values.isEmpty else { return }
         if let task = page.task {
             guard refresh else { return }
@@ -71,12 +70,14 @@ final class ReadingEpisodePages {
         let end = min(rows.count, start + Self.pageSize)
         guard start < end else { return }
         let version = version
+        let retained = missingOnly ? page.values : [:]
         page.request &+= 1
         let request = page.request
         page.task = Task { [weak self, weak page] in
             guard let page else { return }
             defer { if page.request == request { page.task = nil } }
-            guard let content = await rows.readingRows(start..<end), !Task.isCancelled, self?.version == version else { return }
+            guard let content = await rows.readingRows(start..<end, retaining: retained), !Task.isCancelled,
+                  self?.version == version else { return }
             if page.values != content { page.values = content }
             if let self, pages.count > 12 {
                 let farthest = pages.keys.max { abs($0 - start / Self.pageSize) < abs($1 - start / Self.pageSize) }
@@ -95,8 +96,21 @@ final class ReadingEpisodePages {
         }
         switch update {
         case .order(let changes):
-            if let changes, changes.removed.isEmpty && changes.inserted.isEmpty { return }
+            if let changes, changes.removed.isEmpty && changes.inserted.isEmpty {
+                // Refill rows that were exposed while the committed order was pending.
+                for (index, page) in pages {
+                    let start = index * Self.pageSize
+                    if page.values.count < min(Self.pageSize, rows.count - start) {
+                        show(start, page: page, rows: rows, refresh: true, missingOnly: true)
+                    }
+                }
+                return
+            }
             let firstChange = [changes?.removed.first, changes?.inserted.first].compactMap { $0 }.min() ?? 0
+            if rows.preservesReadingRows {
+                remapPages(from: firstChange, rows: rows)
+                return
+            }
             for (index, page) in pages where (index + 1) * Self.pageSize > firstChange {
                 page.task?.cancel()
                 page.request &+= 1
@@ -116,6 +130,30 @@ final class ReadingEpisodePages {
         case .selection:
             break
         }
+    }
+
+    private func remapPages(from first: Int, rows: StoreEpisodeRows) {
+        let affected = pages.filter { ($0.key + 1) * Self.pageSize > first }
+        var cached: [Int64: StoredReadingRow] = [:]
+        for page in affected.values {
+            for row in page.values.values { cached[row.rowID] = row }
+        }
+        var remapped: [Int: [Int: StoredReadingRow]] = [:]
+        for (index, page) in affected {
+            page.task?.cancel()
+            page.request &+= 1
+            page.task = nil
+            let start = index * Self.pageSize
+            let end = min(rows.count, start + Self.pageSize)
+            let range = start..<max(start, end)
+            let values = Dictionary(uniqueKeysWithValues: range.compactMap { position in
+                cached[rows.order[position]].map { (position, $0) }
+            })
+            remapped[start] = values
+            if page.values != values { page.values = values }
+            if values.count < range.count { show(start, page: page, rows: rows, refresh: true, missingOnly: true) }
+        }
+        rows.remapReadingPages(remapped)
     }
 
     func select(_ indexes: Set<Int>, rows: StoreEpisodeRows) {

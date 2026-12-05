@@ -586,7 +586,8 @@ extension LocalDatabase {
 
 extension CatalogueReader {
     fileprivate func read<T: Sendable>(_ operation: @Sendable (SQLite) throws -> T) throws -> T {
-        try storage.transaction(readOnly: true) { try storage.cancellable { try operation(storage) } }
+        try refreshStatistics()
+        return try storage.transaction(readOnly: true) { try storage.cancellable { try operation(storage) } }
     }
 }
 
