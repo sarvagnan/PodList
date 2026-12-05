@@ -1,4 +1,7 @@
 import Foundation
+#if os(macOS)
+import AppKit
+#endif
 import Synchronization
 import Testing
 import PodListData
@@ -108,13 +111,31 @@ private actor FakeTransport: SyncTransport {
     try #require(library.snapshot.isReady)
     let browse = WindowModel()
     browse.navigate(to: .view("all"))
-    library.bindFixture(try await db.readCatalogueFixture())
-    let original = browse.episodeList(in: library)
-    try #require(!original.rows.isEmpty)
+    let rows = StoreEpisodeRows()
+    let view = try #require(library.savedView("all"))
+    let source = Task { await rows.run(.view(view, now: library.now), database: db, window: browse) }
+    defer { source.cancel() }
     let coordinator = NativeEpisodeTable.Coordinator()
     let scroll = NativeEpisodeScrollView(podcast: false)
+    let host = NSWindow(contentRect: CGRect(x: 0, y: 0, width: 660, height: 320),
+                        styleMask: .titled, backing: .buffered, defer: false)
+    host.isReleasedWhenClosed = false
+    host.contentView = scroll
+    defer { host.close() }
     coordinator.attach(to: scroll)
-    #expect(coordinator.apply(nativeTableFixture(original), to: scroll))
+    #expect(coordinator.apply(nativeTableFixture(rows), to: scroll))
+    func waitForTitle(_ expected: String) async throws {
+        let deadline = ContinuousClock.now + .seconds(20)
+        while ContinuousClock.now < deadline {
+            scroll.layoutSubtreeIfNeeded()
+            if let index = rows.index(of: "a"),
+               let cell = scroll.table.view(atColumn: 0, row: index, makeIfNecessary: false) as? NativeEpisodeTitleCell,
+               cell.label.stringValue == expected { return }
+            try await Task.sleep(for: .milliseconds(5))
+        }
+        Issue.record("Native table did not display \(expected)")
+    }
+    try await waitForTitle("Alpha")
     var publications = 0
     app.libraryChanged = { _, _ in publications += 1 }
     defer { app.libraryChanged = nil }
@@ -138,7 +159,8 @@ private actor FakeTransport: SyncTransport {
     let refreshed = try #require(app.library)
     #expect(publications == 0)
     #expect(refreshed === library)
-    #expect(!coordinator.apply(nativeTableFixture(browse.episodeList(in: refreshed)), to: scroll))
+    #expect(!coordinator.apply(nativeTableFixture(rows), to: scroll))
+    try await waitForTitle("Alpha")
 
     var changed = episode()
     changed.title = "Updated Alpha"
@@ -146,7 +168,7 @@ private actor FakeTransport: SyncTransport {
     await app.reloadLocal()
     let updated = try #require(app.library)
     #expect(publications == 0 && updated === library)
-    #expect(try await db.episodeStore.detail("a").value?.episode.title == "Updated Alpha")
+    try await waitForTitle("Updated Alpha")
     await app.shutdownPlayback()
 }
 #endif

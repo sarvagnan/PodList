@@ -128,6 +128,20 @@ func nativeEpisodeTableUsesTheResponsiveColumnThresholds(width: Double, expected
 }
 
 @MainActor
+@Test func reviewMultiEpisodeContextMenuDoesNotOfferChapters() async throws {
+    let db = try await fixtureDatabase()
+    let app = ApplicationModel(store: MemoryConnectionStore(), automaticSync: false, databaseFactory: { _ in db })
+    await app.startStandalone()
+    let actions = EpisodeMenuActions(ids: ["a", "b"], library: app.library, editing: app.editing,
+        presentation: nil, app: app, origin: nil,
+        storedSelection: .init(ids: ["a", "b"], store: db.episodeStore), lazyChapters: true)
+    #expect(!actions.items.contains { item in
+        if case .lazySubmenu("Play Chapter", _, _) = item { return true }
+        return false
+    })
+}
+
+@MainActor
 @Test func nativeEpisodeContextMenuOffersShareForTheSelectedCatalogueEpisode() async throws {
     let db = try await fixtureDatabase()
     let app = ApplicationModel(store: MemoryConnectionStore(), automaticSync: false, databaseFactory: { _ in db })

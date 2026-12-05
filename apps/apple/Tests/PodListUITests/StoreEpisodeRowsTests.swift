@@ -826,6 +826,37 @@ private func reviewDatabaseDirectory() throws -> URL {
 }
 
 @MainActor
+@Test func reviewRelativeViewRejectsAnExpiredBackfillWithUnchangedMetadata() async throws {
+    let db = try LocalDatabase(path: ":memory:", standalone: true)
+    let day: Int64 = 86_400_000
+    let january8 = 7 * day
+    let january10 = 9 * day
+    let view = reviewFixtureView(.init(published: .lastDays(days: 7)))
+    var state = State.initial()
+    state.views = [view]
+    try await db.saveState(state)
+    try await db.upsertLibrary(subscriptions: [subscription()], episodes: [])
+    let snapshot = try await db.readLibraryMetadata()
+    let library = LibraryModel(snapshot: snapshot, deviceID: "test", now: january8)
+    let window = WindowModel()
+    let rows = StoreEpisodeRows()
+    let clock = CountTestClock(january8)
+    let run = Task { await rows.run(.view(view, now: january8), database: db, window: window, clock: clock.clock) }
+    defer { run.cancel() }
+    try await until { rows.totalCount == 0 }
+
+    clock.advance(to: january10)
+    try await db.upsertLibrary(subscriptions: [], episodes: [episode("expired", published: day)])
+    let metadata = try await db.readLibraryMetadata()
+    #expect(!library.applyLocalState(metadata, at: january10))
+    try await db.upsertLibrary(subscriptions: [], episodes: [episode("recent", published: 8 * day)])
+    let recent = try await db.episodeStore.identities(ids: ["recent"], generation: 0).value.first
+    let recentRowID = try #require(recent?.rowID)
+    try await until { rows.order.contains(recentRowID) }
+    #expect(rows.totalCount == 1)
+}
+
+@MainActor
 @Test func relativeDateExpiryRefreshesWhenSyncEndsWithoutAnotherClockUpdate() async throws {
     let db = try LocalDatabase(path: ":memory:", standalone: true)
     try await db.saveState(.initial())
@@ -834,16 +865,18 @@ private func reviewDatabaseDirectory() throws -> URL {
     let window = WindowModel()
     let rows = StoreEpisodeRows()
     let view = reviewFixtureView(.init(published: .lastDays(days: 1)))
+    let clock = CountTestClock(stamp)
     let task = Task {
-        await rows.run(.view(view, now: stamp), database: db, window: window, nextViewExpiry: Double(stamp + 10))
+        await rows.run(.view(view, now: stamp), database: db, window: window, clock: clock.clock)
     }
     defer { task.cancel() }
     try await until { rows.totalCount == 1 }
-    rows.updateClock(stamp + 11, expiry: nil, syncing: true)
+    try await until { clock.scheduled.withLock { $0.contains(stamp + 11) } }
+    rows.syncActivityChanged(true)
+    clock.advance(to: stamp + 11)
     #expect(rows.totalCount == 1)
     rows.syncActivityChanged(false)
-    await rows.waitForOrder()
-    #expect(rows.totalCount == 0)
+    try await until { rows.totalCount == 0 }
 }
 
 @Test func savedViewDescriptionTracksOnlyItsReferencedSubscriptionNames() throws {

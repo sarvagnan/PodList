@@ -192,7 +192,7 @@ struct StoredEpisodeSyncActivity: ViewModifier {
     let app: ApplicationModel
 
     func body(content: Content) -> some SwiftUI.View {
-        content.onChange(of: app.syncing) { _, syncing in rows.syncActivityChanged(syncing) }
+        content.onChange(of: app.syncing, initial: true) { _, syncing in rows.syncActivityChanged(syncing) }
     }
 }
 

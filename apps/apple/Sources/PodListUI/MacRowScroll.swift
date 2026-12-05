@@ -306,10 +306,11 @@ extension SwiftUI.View {
     func typeSelectingRows(_ rows: [TypeSelectionRow], physicalIDs: [String?]? = nil,
                            selection: Binding<Set<String>>, anchor: Binding<RowAnchor?>,
                            reselect: ((String) -> Void)? = nil,
-                           activate: ((Set<String>) -> Void)? = nil) -> some SwiftUI.View {
+                           activate: ((Set<String>) -> Void)? = nil,
+                           menuAtRow: ((Int, IndexSet) -> EpisodeTableContextMenu.Presentation?)? = nil) -> some SwiftUI.View {
         background(MacRowScroll(ids: physicalIDs ?? rows.map { Optional($0.id) }, anchor: anchor,
             titles: rows, selection: selection, select: { selection.wrappedValue = [$0] },
-            reselect: reselect, activate: activate))
+            reselect: reselect, activate: activate, menuAtRow: menuAtRow))
     }
 
     func typeSelectingRows(_ rows: [TypeSelectionRow], physicalIDs: [String?]? = nil,

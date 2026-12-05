@@ -68,6 +68,19 @@ extension SpotlightChange {
 }
 
 extension WindowModel {
+    func beginLinkRequest() -> UInt64 {
+        linkRequest &+= 1
+        return linkRequest
+    }
+
+    func finishLinkRequest(_ request: UInt64, link: PodListLink, in library: LibraryModel, available: Bool) -> Bool? {
+        guard request == linkRequest else { return nil }
+        guard available, open(link, in: library, episodeAvailable: available) else { return false }
+        nowPlaying.close()
+        if case .playlist = link { showPlaylistTab(.entries) }
+        return true
+    }
+
     /// Only browsing state changes. An unavailable link preserves the current context.
     @discardableResult func open(_ link: PodListLink, in library: LibraryModel, episodeAvailable: Bool = false) -> Bool {
         guard link.exists(in: library, episodeAvailable: episodeAvailable) else { return false }

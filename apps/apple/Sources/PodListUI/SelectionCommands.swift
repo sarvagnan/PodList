@@ -29,8 +29,7 @@ struct NowPlayingEpisodeContext {
     var id: String
     var library: LibraryModel
     var presentation: PlaylistPresentation
-    var shareURL: URL? = nil
-    var chapters: [ChapterRow] = []
+    var metadata: EpisodeCommandMetadata
 }
 private struct RemoteEpisodeKey: FocusedValueKey { typealias Value = EpisodeMenuOverrides }
 private struct NowPlayingEpisodeKey: FocusedValueKey { typealias Value = NowPlayingEpisodeContext }

@@ -167,7 +167,7 @@ package struct EpisodeSummary: Equatable, Sendable {
     }
 }
 
-package struct EpisodeDetail: Sendable {
+package struct EpisodeDetail: Equatable, Sendable {
     package let episode: Episode
     package let websiteURL: String?
     package let chaptersURL: String?

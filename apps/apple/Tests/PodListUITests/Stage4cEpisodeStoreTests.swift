@@ -299,4 +299,37 @@ private final class FirstScreenMainQueueProbe {
     while !predicate(), .now < deadline { try await Task.sleep(for: .milliseconds(2)) }
     try #require(predicate(), sourceLocation: sourceLocation)
 }
+@MainActor @Test func reviewLocalPublisherSelectionSuppliesEpisodeMenuMetadata() async throws {
+    let db = try LocalDatabase(path: ":memory:", standalone: true)
+    try await db.saveState(.initial())
+    var imported = episode()
+    imported.websiteUrl = "https://example.test/publisher/alpha"
+    let retained = subscription(removed: true)
+    try await db.upsertLibrary(subscriptions: [retained], episodes: [imported])
+    try await db.record(.addEntry(playlistId: "default", episodeId: imported.id, placement: .last), at: 1)
+    let library = LibraryModel(snapshot: try await db.readLibraryMetadata(), deviceID: "test")
+    let catalogue = try await db.episodeStore.podcastCatalogue(retained.id).value
+    let list = await PodcastPageRows.publisherRows(nil, catalogue: catalogue, subscribed: false, search: "",
+        header: .init(title: retained.title, artworkURL: nil, author: "", description: ""), library: library)
+    let window = WindowModel()
+    window.beginPodcastPage(retained.feedUrl)
+    window.selection = [imported.id]
+    let source = PodcastEpisodeSelectionSource()
+    source.list = list
+    source.selection = await PodcastPageSelection.prepare(list, ids: window.selection, library: library, store: db.episodeStore)
+    let selected = LibraryEpisodeSelection(window: window, library: library, deletedPlaylist: nil,
+                                           podcastEpisodes: source, stored: nil).resolve()
+    #expect(selected.commandIDs == [imported.id])
+    #expect(selected.commandMetadata?.shareURL?.absoluteString == imported.websiteUrl)
+    #expect(selected.commandMetadata?.chapters.map(\.chapter) == imported.chapters)
+    // The larger-text List's mouse-down bridge resolves the same local row.
+    let hit = list.contextMenuEpisodes(at: 0, selected: [])
+    #expect(hit.first?.localID == imported.id && hit.first?.hasChapters == true)
+    let app = ApplicationModel(store: MemoryConnectionStore(), automaticSync: false)
+    let actions = EpisodeMenuActions(ids: selected.commandIDs, library: library, editing: nil, presentation: nil,
+        app: app, origin: nil, commandMetadata: selected.commandMetadata)
+    #expect(actions.items.contains { if case .submenu("Play Chapter", true, _) = $0 { true } else { false } })
+    #expect(actions.items.contains { if case .button("Copy Link", true, _, _) = $0 { true } else { false } })
+}
+
 #endif

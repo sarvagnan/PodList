@@ -33,6 +33,11 @@ package struct LibraryChanges: Sendable, Equatable {
     }
 
     package var affectsEpisodeRows: Bool { affectsEpisodeMetadata || affectsEpisodeListFacts }
+    package var affectsListeningStats: Bool {
+        catalogueNeedsReload || !insertedEpisodes.isEmpty || !deletedEpisodes.isEmpty || !subscriptions.isEmpty ||
+            !stateParts.isDisjoint(with: ["episode_state", "setting"])
+    }
+
     var downloadScopeReset = false
     var catalogueNeedsReload = false
 }

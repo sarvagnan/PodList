@@ -125,3 +125,15 @@ import PodListDomain
     #expect([0, 1, 2, 5, 6, 100].map(SpotlightRetry.delay) == [.seconds(1), .seconds(2), .seconds(4),
         .seconds(32), .seconds(60), .seconds(60)])
 }
+
+
+@MainActor @Test func reviewLateEpisodeLinkCannotReplaceANewerPlaylistLink() async throws {
+    let library = try await fixtureModel()
+    let window = WindowModel()
+    let episode = window.beginLinkRequest()
+    let playlist = window.beginLinkRequest()
+    #expect(window.finishLinkRequest(playlist, link: .playlist("default"), in: library, available: true) == true)
+    #expect(window.finishLinkRequest(episode, link: .episode("a"), in: library, available: true) == nil)
+    #expect(window.finishLinkRequest(episode, link: .episode("missing"), in: library, available: false) == nil)
+    #expect(window.destination == .playlist("default"))
+}

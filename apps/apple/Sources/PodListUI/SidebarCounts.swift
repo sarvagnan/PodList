@@ -19,11 +19,14 @@ struct EpisodeCountClock: Sendable {
     private static func wallTime() -> Int64 { Int64(Date().timeIntervalSince1970 * 1000) }
 }
 
-/// The first read is independent of the writer. Catch up after subscribing so
-/// a commit between that read and subscription cannot leave the counts stale.
+/// Start the reader and subscription independently. Catch up from the
+/// first read's revision so commits during subscription are also observed.
 @MainActor
-func observeEpisodeCounts(in database: LocalDatabase, clock: EpisodeCountClock = .system,
-                          refresh: @MainActor (Int64, Int64?) async -> (revision: Int64, refreshAt: Int64?)?) async {
+func observeLibraryResults(in database: LocalDatabase, clock: EpisodeCountClock = .system,
+                           affects: @escaping @Sendable (LibraryChanges) -> Bool,
+                           refresh: @MainActor (Int64, Int64?) async -> (revision: Int64, refreshAt: Int64?)?) async {
+    let subscription = Task { await database.subscribeToLibraryChanges() }
+    defer { subscription.cancel() }
     let first = await refresh(0, nil)
     guard !Task.isCancelled else { return }
     let opening = first?.revision ?? 0
@@ -31,8 +34,9 @@ func observeEpisodeCounts(in database: LocalDatabase, clock: EpisodeCountClock =
     var pending = first == nil
     let (wakes, wake) = AsyncStream<Void>.makeStream(bufferingPolicy: .bufferingNewest(1))
     let feed = Task {
-        let subscription = await database.subscribeToLibraryChanges()
+        let subscription = await subscription.value
         @MainActor func drainChanges() async {
+            guard database.episodeStore.publishedRevision >= cursor else { return }
             let batch = await database.libraryChanges(since: cursor, publishedOnly: true)
             guard !Task.isCancelled else { return }
             switch batch {
@@ -41,7 +45,7 @@ func observeEpisodeCounts(in database: LocalDatabase, clock: EpisodeCountClock =
                 pending = true
             case let .changes(through, changes):
                 cursor = through
-                pending = pending || changes.contains(where: \.affectsEpisodeCounts)
+                pending = pending || changes.contains(where: affects)
             }
             wake.yield()
         }
@@ -74,6 +78,12 @@ func observeEpisodeCounts(in database: LocalDatabase, clock: EpisodeCountClock =
             pending = true
         }
     }
+}
+
+@MainActor
+func observeEpisodeCounts(in database: LocalDatabase, clock: EpisodeCountClock = .system,
+                          refresh: @MainActor (Int64, Int64?) async -> (revision: Int64, refreshAt: Int64?)?) async {
+    await observeLibraryResults(in: database, clock: clock, affects: { $0.affectsEpisodeCounts }, refresh: refresh)
 }
 
 @MainActor

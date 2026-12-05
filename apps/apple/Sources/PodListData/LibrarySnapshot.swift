@@ -7,7 +7,6 @@ public struct LibrarySnapshot: Equatable, Sendable {
     public let state: State
     public let subscriptions: [Subscription]
     public let podcastLinks: [String: String]
-    package var nextViewExpiry: Double?
 
     public init(state: State, subscriptions: [Subscription], podcastLinks: [String: String] = [:], isReady: Bool = true) {
         self.isReady = isReady
@@ -18,7 +17,7 @@ public struct LibrarySnapshot: Equatable, Sendable {
 }
 
 extension LocalDatabase {
-    public nonisolated func readLibraryMetadata(now: Int64 = Int64(Date().timeIntervalSince1970 * 1000)) async throws -> LibrarySnapshot {
+    public nonisolated func readLibraryMetadata() async throws -> LibrarySnapshot {
         try await episodeStore.readMetadata { db in
             let state = try StateIndex.rowsToState(db.stateRows(includingEntryIndex: false))
             let subscriptions = try db.readSubscriptions(where: "1")
@@ -30,20 +29,8 @@ extension LocalDatabase {
                 WHERE key = 'initialCatalogueComplete' AND value = 'true'
                   AND EXISTS (SELECT 1 FROM sync_meta WHERE key = 'userCursor')
                 """) { _ in true }.first == true
-            var snapshot = LibrarySnapshot(state: state, subscriptions: subscriptions,
+            return LibrarySnapshot(state: state, subscriptions: subscriptions,
                 podcastLinks: Dictionary(uniqueKeysWithValues: links), isReady: ready)
-            let days = Set(state.views.compactMap { view -> Int64? in
-                if case let .lastDays(days) = view.filter.published { return days }
-                return nil
-            })
-            snapshot.nextViewExpiry = try days.compactMap { days -> Double? in
-                let lookback = Double(days) * 86_400_000
-                return try db.read("""
-                    SELECT published FROM episode WHERE published >= ?
-                    ORDER BY published LIMIT 1
-                    """, [.real(Double(now) - lookback)]) { $0.double(0)! }.first.map { $0 + lookback }
-            }.min()
-            return snapshot
         }
     }
 

@@ -98,6 +98,97 @@ import PodListDomain
     #expect(unselected.visibleLibrarySelection == nil && unselected.visibleQueueSelection == nil)
 }
 
+@MainActor @Test func reviewUpcomingEpisodeMenuUsesItsOwnShareURLAndChapters() async throws {
+    let library = try await fixtureModel()
+    let app = ApplicationModel(store: MemoryConnectionStore(), automaticSync: false)
+    let presentation = PlaylistPresentation()
+    func metadata(_ id: String, start: Double) -> EpisodeCommandMetadata {
+        .init(id: id, shareURL: URL(string: "https://example.test/\(id)"),
+              chapters: ChapterRow.rows([.init(start: start, title: "Chapter \(id)", artwork: nil, url: nil)]))
+    }
+    let playing = NowPlayingEpisodeContext(id: "a", library: library, presentation: presentation, metadata: metadata("a", start: 10))
+    let queue = NowPlayingQueueCommand(playlistID: defaultPlaylistId, episodeID: "b", canMoveUp: false,
+        canMoveDown: false, loaded: nil, origin: nil, metadata: metadata("b", start: 20))
+    let scope = NowPlayingQueueCommandScope(isOpen: true, librarySelection: nil, queueSelection: queue)
+    let target = scope.episodeTarget(library: nil, playing: playing)
+    #expect(target.ids == ["b"])
+    #expect(target.metadata?.chapters.first?.chapter.start == 20)
+    let items = EpisodeMenuActions(ids: target.ids, library: library, editing: nil, presentation: presentation,
+                                   app: app, origin: nil, commandMetadata: target.metadata).items
+    #expect(items.contains {
+        if case let .share(url) = $0 { return url?.absoluteString == "https://example.test/b" }
+        return false
+    })
+    #expect(items.contains {
+        if case let .submenu("Play Chapter", true, chapters) = $0 {
+            return chapters.contains { if case .button("Chapter b", _, _, _) = $0 { true } else { false } }
+        }
+        return false
+    })
+    let unresolved = NowPlayingQueueCommand(playlistID: defaultPlaylistId, episodeID: "b", canMoveUp: false,
+        canMoveDown: false, loaded: nil, origin: nil)
+    let loading = NowPlayingQueueCommandScope(isOpen: true, librarySelection: nil, queueSelection: unresolved)
+    #expect(loading.episodeTarget(library: nil, playing: playing).metadata == nil)
+}
+
+// Hold the writer across the first read and commit before any queued subscription.
+private extension LocalDatabase {
+    func commitAfterHoldingWriter(_ episode: Episode, started: AsyncStream<Void>.Continuation,
+                                  release: DispatchSemaphore) throws {
+        started.yield()
+        started.finish()
+        guard release.wait(timeout: .now() + 10) == .success else { throw CocoaError(.userCancelled) }
+        try upsertLibrary(subscriptions: [], episodes: [episode])
+    }
+}
+
+@MainActor @Test func reviewNowPlayingReadsBeforeWriterSubscriptionAndCatchesThePublisherLink() async throws {
+    let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+    try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+    defer { try? FileManager.default.removeItem(at: directory) }
+    let db = try LocalDatabase(path: directory.appendingPathComponent("library.sqlite").path, standalone: true)
+    try await db.saveState(.initial())
+    try await db.upsertLibrary(subscriptions: [subscription()], episodes: [episode()])
+    var updated = episode(title: "Updated Alpha")
+    updated.websiteUrl = "https://publisher.test/alpha"
+    let (started, signal) = AsyncStream<Void>.makeStream(bufferingPolicy: .bufferingNewest(1))
+    let release = DispatchSemaphore(value: 0)
+    let writer = Task { try await db.commitAfterHoldingWriter(updated, started: signal, release: release) }
+    var released = false
+    defer { if !released { release.signal() } }
+    for await _ in started { break }
+
+    var details: NowPlayingEpisodeMetadata?
+    var queue: EpisodeSummary?
+    let detailRead = Task { await observeNowPlayingEpisode("a", in: db) { details = $0 } }
+    let queueRead = Task {
+        await observeLibraryResults(in: db, affects: { $0.affectsEpisodeMetadata }) { minimum, _ in
+            guard let result = try? await db.episodeStore.summaries(ids: ["a"], generation: 0),
+                  result.revision >= minimum else { return nil }
+            queue = result.value.first
+            return (result.revision, nil)
+        }
+    }
+    defer { detailRead.cancel(); queueRead.cancel() }
+    let firstDeadline = ContinuousClock.now + .seconds(5)
+    while (details == nil || queue == nil) && ContinuousClock.now < firstDeadline {
+        try await Task.sleep(for: .milliseconds(5))
+    }
+    #expect(details?.shareURL?.absoluteString == episode().audioUrl)
+    #expect(queue?.title == episode().title)
+    release.signal()
+    released = true
+    try await writer.value
+    let secondDeadline = ContinuousClock.now + .seconds(10)
+    while (details?.shareURL?.absoluteString != updated.websiteUrl || queue?.title != updated.title) &&
+            ContinuousClock.now < secondDeadline {
+        try await Task.sleep(for: .milliseconds(5))
+    }
+    #expect(details?.shareURL?.absoluteString == updated.websiteUrl)
+    #expect(details?.detail?.websiteURL == updated.websiteUrl)
+    #expect(queue?.title == updated.title)
+}
+
 @Test func showNotesActivateFragmentsAndResourcesInsideDetails() throws {
     let base = try #require(URL(string: "https://example.org/episode"))
     let document = PlaybackShowNotes.document("""

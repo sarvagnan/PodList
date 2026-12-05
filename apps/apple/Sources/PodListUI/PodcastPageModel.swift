@@ -83,6 +83,12 @@ final class PodcastPageRows: Sendable {
         }, uniquingKeysWith: { first, _ in first })
     }
 
+    func contextMenuEpisodes(at index: Int, selected: IndexSet) -> [PodcastPageEpisode] {
+        guard episodes.indices.contains(index) else { return [] }
+        if selected.contains(index) { return selected.compactMap { episodes.indices.contains($0) ? episodes[$0] : nil } }
+        return [episodes[index]]
+    }
+
     func selectedEpisodes(_ selection: Set<String>) -> [PodcastPageEpisode] {
         guard !selection.isEmpty else { return [] }
         if selection.count > 32 || indices.count != episodes.count {
@@ -160,6 +166,7 @@ struct PodcastPageSelection: Sendable {
     let ids: Set<String>
     let episodeIDs: [String]
     let commandIDs: [String]
+    var commandMetadata: EpisodeCommandMetadata? = nil
     let inspectorIDs: [String]
     let hasRemote: Bool
     static let empty = Self(episodes: [], rows: [], preview: nil, ids: [],
@@ -169,15 +176,18 @@ struct PodcastPageSelection: Sendable {
         let episodes = list.selectedEpisodes(ids)
         let commandIDs = episodes.compactMap(\.localID)
         let rows: [EpisodeRow]
-        if commandIDs.count == 1, let id = commandIDs.first,
-           let detail = try? await store?.detail(id).value {
-            rows = [library.row(id, detail: detail)]
+        var commandMetadata: EpisodeCommandMetadata?
+        if episodes.count == 1, let episode = episodes.first, let id = episode.localID {
+            let detail = try? await store?.detail(id).value
+            rows = detail.map { [library.row(id, detail: $0)] } ?? []
+            commandMetadata = .init(id: id, shareURL: episode.shareURL ?? rows.first?.shareURL,
+                                    chapters: ChapterRow.rows(detail?.episode.chapters ?? []))
         } else {
             rows = []
         }
         let preview = ids.count == 1 ? ids.first.flatMap { list.previews[$0] } : nil
         return .init(episodes: episodes, rows: rows, preview: preview, ids: ids,
-                     episodeIDs: episodes.map(\.id), commandIDs: commandIDs,
+                     episodeIDs: episodes.map(\.id), commandIDs: commandIDs, commandMetadata: commandMetadata,
                      inspectorIDs: commandIDs + ids.subtracting(Set(commandIDs)).sorted(),
                      hasRemote: episodes.contains { $0.localID == nil })
     }

@@ -65,7 +65,7 @@ import Testing
     try await waitForStage4b({ displayed == 1 }, timeout: .seconds(1))
 }
 
-private final class CountTestClock: Sendable {
+final class CountTestClock: Sendable {
     let now: Mutex<Int64>
     let scheduled = Mutex<[Int64]>([])
 

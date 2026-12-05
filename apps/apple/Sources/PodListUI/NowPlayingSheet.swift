@@ -348,10 +348,11 @@ private struct NowPlayingSheet: SwiftUI.View {
     let playlistPresentation: PlaylistPresentation
     let openPlaylist: () -> Void
     let focus: NowPlayingFocusBindings
-    @State private var episodeShare: (id: String, url: URL?)?
+    @State private var episode: NowPlayingEpisodeMetadata?
 
     var body: some SwiftUI.View {
         let episodeID = presentation.isOpen ? controller.displayedEpisodeID : nil
+        let currentEpisode = episode?.id == episodeID ? episode : nil
         VStack(spacing: 0) {
             Divider()
             HStack(spacing: 0) {
@@ -368,7 +369,7 @@ private struct NowPlayingSheet: SwiftUI.View {
                         NowPlayingChapters(controller: controller, app: app)
                     case .details:
                         NowPlayingDetails(controller: controller, library: library, app: app,
-                                          playlistPresentation: playlistPresentation)
+                                          playlistPresentation: playlistPresentation, metadata: currentEpisode)
                     }
                 }
                 .padding(.horizontal, 20).padding(.top, 16)
@@ -383,14 +384,15 @@ private struct NowPlayingSheet: SwiftUI.View {
         .accessibilityElement(children: .contain)
         .accessibilityLabel("Now Playing").accessibilityIdentifier("nowPlaying.sheet")
         .focusedSceneValue(\.podListEpisodeDetails, presentation.isOpen ? { presentation.open(.details) } : nil)
-        .task(id: episodeID) {
-            guard let episodeID, let store = app.database?.episodeStore else { episodeShare = nil; return }
-            let summary = try? await store.summaries(ids: [episodeID], generation: 0).value.first
-            if !Task.isCancelled { episodeShare = (episodeID, ShareLinks.web(summary?.shareURL)) }
+        .task(id: EpisodeMetadataRequest(episodeID, in: app.database)) {
+            guard let episodeID, let database = app.database else { episode = nil; return }
+            await observeNowPlayingEpisode(episodeID, in: database) { metadata in
+                if episode != metadata { episode = metadata }
+            }
         }
         .focusedSceneValue(\.podListNowPlayingEpisode, episodeID.map { id in
             NowPlayingEpisodeContext(id: id, library: library, presentation: playlistPresentation,
-                shareURL: episodeShare.flatMap { $0.id == id ? $0.url : nil }, chapters: controller.chapterRows)
+                metadata: .init(id: id, shareURL: currentEpisode?.shareURL, chapters: controller.chapterRows))
         })
         .focusedSceneValue(\.podListPlayerActions, MenuActionContext(actions: [
             .backToNowPlaying: presentation.isOpen && presentation.tab == .details ? { presentation.open(.chapters) } : nil,

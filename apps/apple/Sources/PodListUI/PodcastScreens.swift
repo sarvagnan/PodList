@@ -246,13 +246,12 @@ struct PodcastPageScreen: SwiftUI.View {
                         .dragContainerSelection(selected.episodeIDs)
                         .typeSelectingRows(list.keyboardRows, physicalIDs: list.physicalIDs,
                             selection: userSelection, anchor: $scrollAnchor,
-                            reselect: { userSelection.wrappedValue = [$0] }, activate: activate)
+                            reselect: { userSelection.wrappedValue = [$0] }, activate: activate,
+                            menuAtRow: { index, selected in
+                                episodeContextMenu(episodes: list.contextMenuEpisodes(at: index, selected: selected))
+                            })
                         .alternatingRowBackgrounds(.disabled)
-                        .contextMenu(forSelectionType: String.self) { ids in
-                            if let menu = episodeContextMenu(episodes: list.selectedEpisodes(ids)) {
-                                EpisodeMenuItems(items: menu.items).disabled(!menu.enabled)
-                            }
-                        } primaryAction: { activate($0) }
+                        .contextMenu(forSelectionType: String.self) { _ in EmptyView() } primaryAction: { activate($0) }
                         .onCopyCommand(perform: selected.episodes.isEmpty ? nil : {
                             list.selectedEpisodes(userSelection.wrappedValue).map {
                                 SelectionCopyContent(title: $0.title, url: $0.shareURL).itemProvider()
@@ -564,7 +563,8 @@ struct PodcastPageScreen: SwiftUI.View {
         if let editing = app.editing, episodes.allSatisfy({ $0.localID != nil }) {
             let items = EpisodeMenuActions(ids: episodes.compactMap(\.localID), library: library, editing: editing,
                                            presentation: addPresentation, app: app, origin: origin,
-                                           lazyChapters: episodes.count == 1 && first.hasChapters, suppliedShareURL: episodes.count == 1 ? first.shareURL : nil).items
+                                           lazyChapters: episodes.count == 1 && first.hasChapters,
+                                           commandMetadata: first.localID.map { .init(id: $0, shareURL: first.shareURL) }).items
             return .init(items: items, enabled: !editing.busy)
         }
         return .init(items: [

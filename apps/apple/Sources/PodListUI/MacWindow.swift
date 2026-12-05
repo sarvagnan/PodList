@@ -77,16 +77,16 @@ public struct PodListWindow: SwiftUI.View {
     }
 
     private func openLink(_ link: PodListLink) {
+        let request = window.beginLinkRequest()
+        linkError = nil
         Task {
             guard let library = app.library, let database = app.database else { return }
             let available = await link.exists(in: library, store: database.episodeStore)
-            guard app.database === database else { return }
-            guard available, window.open(link, in: library, episodeAvailable: available) else {
+            guard app.database === database,
+                  let opened = window.finishLinkRequest(request, link: link, in: library, available: available) else { return }
+            if !opened {
                 linkError = "This \(link.kindName) is no longer in this Library. It may have been removed or belong to another Library."
-                return
             }
-            window.nowPlaying.close()
-            if case .playlist = link { window.showPlaylistTab(.entries) }
         }
     }
 
@@ -259,14 +259,13 @@ public struct PodListWindow: SwiftUI.View {
             guard let storeRequest else { storeRows.deactivate(); return }
             await storeRows.run(storeRequest.query(now: library.now), database: storeRequest.database,
                                 window: window, ready: library.snapshot.isReady,
-                                nextViewExpiry: library.nextViewExpiry)
+                                clock: app.episodeCountClock)
         }
         .modifier(StoredEpisodeEditorBinding(rows: storeRows, editor: storeRequest == nil ? nil : app.editing))
         .modifier(StoredEpisodeSyncActivity(rows: storeRows, app: app))
         .onChange(of: library.snapshot.isReady) { _, ready in storeRows.setReady(ready) }
         .onChange(of: app.library?.snapshotIdentity) { _, _ in
             if let library = app.library {
-                storeRows.updateClock(library.now, expiry: library.nextViewExpiry, syncing: app.syncing)
                 reconcileSelection(library)
             }
         }
@@ -970,13 +969,13 @@ private struct LibrarySearchShortcut: SwiftUI.View {
 }
 
 @MainActor @Observable
-private final class PodcastEpisodeSelectionSource {
+final class PodcastEpisodeSelectionSource {
     var list: PodcastPageRows?
     var selection: PodcastPageSelection?
 }
 
 @MainActor
-private struct LibraryEpisodeSelection {
+struct LibraryEpisodeSelection {
     let window: WindowModel
     let library: LibraryModel
     let deletedPlaylist: Playlist?
@@ -991,6 +990,7 @@ private struct LibraryEpisodeSelection {
         let preview: PodcastEpisodePreview?
         var stored: StoreEpisodeRows.Selection? = nil
         var preparedInspectorIDs: [String]? = nil
+        var commandMetadata: EpisodeCommandMetadata? = nil
 
         var inspectorIDs: [String] {
             if let stored { return stored.ids }
@@ -1016,7 +1016,7 @@ private struct LibraryEpisodeSelection {
         let rows = selection?.rows ?? []
         return Selected(ids: ids, rows: rows, commandIDs: selection?.commandIDs ?? [],
                         hasInspectorSelection: selection?.commandIDs.isEmpty == false || selection?.preview != nil, preview: selection?.preview,
-                        preparedInspectorIDs: selection?.inspectorIDs)
+                        preparedInspectorIDs: selection?.inspectorIDs, commandMetadata: selection?.commandMetadata)
     }
 }
 
@@ -1094,7 +1094,8 @@ private struct LibraryEpisodeFocus: ViewModifier {
             ? inspector.toggle(hasSelection: resolved.hasInspectorSelection) : nil
         return content
             .focusedSceneValue(\.podListEpisodes, EpisodeCommandContext(ids: resolved.commandIDs, library: selection.library,
-                window: window, presentation: presentation, target: target, editOrigin: origin, playlistBusy: playlistBusy, storedSelection: resolved.stored))
+                window: window, presentation: presentation, target: target, editOrigin: origin, playlistBusy: playlistBusy,
+                storedSelection: resolved.stored, commandMetadata: resolved.commandMetadata))
             .focusedSceneValue(\.podListInspector, toggle)
     }
 }
@@ -1112,7 +1113,7 @@ private struct EpisodeToolbar: ToolbarContent {
         let resolved = selection.resolve()
         EpisodeActionButtons(ids: resolved.commandIDs, library: selection.library, editing: editing,
                              presentation: presentation, app: app, origin: origin, playlist: playlist, editView: editView,
-                             storedSelection: resolved.stored, covered: selection.window.nowPlaying.isOpen)
+                             storedSelection: resolved.stored, commandMetadata: resolved.commandMetadata, covered: selection.window.nowPlaying.isOpen)
     }
 }
 

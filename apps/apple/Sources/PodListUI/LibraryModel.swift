@@ -60,6 +60,23 @@ public struct EpisodeRow: Identifiable, Sendable {
     public var publishedDate: Date { Date(timeIntervalSince1970: Double(published) / 1000) }
 }
 
+struct EpisodeCommandMetadata: Equatable, Sendable {
+    let id: String
+    let shareURL: URL?
+    var chapters: [ChapterRow] = []
+
+    init(id: String, shareURL: URL?, chapters: [ChapterRow] = []) {
+        self.id = id
+        self.shareURL = shareURL
+        self.chapters = chapters
+    }
+
+    init(id: String, detail: EpisodeDetail?) {
+        self.init(id: id, shareURL: ShareLinks.episode(page: detail?.websiteURL, enclosure: detail?.episode.audioUrl),
+                  chapters: ChapterRow.rows(detail?.episode.chapters ?? []))
+    }
+}
+
 struct ChapterRow: Equatable, Identifiable, Sendable {
     struct ID: Hashable, Sendable {
         let start: Double
@@ -338,7 +355,6 @@ public final class LibraryModel: Sendable {
         static func == (lhs: SnapshotCache, rhs: SnapshotCache) -> Bool { lhs === rhs }
         let identity = LibraryProjectionIdentity()
         let now: Int64
-        let nextViewExpiry: Double?
         let subscriptionsByID: [String: Subscription]
         let subscriptionsByFeed: [String: Subscription]
         let subscribedFeeds: Set<String>
@@ -385,7 +401,6 @@ public final class LibraryModel: Sendable {
             ]
             let requests = state.views.map(EpisodeCountRequest.init) + state.playlists.map { .playlist($0.id) }
             sidebarCountRequests = requests
-            nextViewExpiry = snapshot.nextViewExpiry
         }
     }
 
@@ -405,7 +420,6 @@ public final class LibraryModel: Sendable {
 
     var snapshotIdentity: LibraryProjectionIdentity { cache.identity }
     public var now: Int64 { cache.now }
-    var nextViewExpiry: Double? { cache.nextViewExpiry }
     public var subscriptions: [Subscription] { cache.subscriptions }
     public var trash: [TrashedPlaylist] { cache.trash }
     /// Aggregate reads observe changes to the Library's structure. Position,
@@ -424,7 +438,7 @@ public final class LibraryModel: Sendable {
         if before == snapshot { return false }
 
         let playback = before.isReady == snapshot.isReady && before.subscriptions == snapshot.subscriptions &&
-            before.podcastLinks == snapshot.podcastLinks && before.nextViewExpiry == snapshot.nextViewExpiry
+            before.podcastLinks == snapshot.podcastLinks
             ? PositionChanges(from: before.state, to: snapshot.state) : nil
         current.withLock { $0 = snapshot }
         if let playback {
@@ -641,6 +655,7 @@ public final class WindowModel {
     public var search = "" {
         didSet { if search != oldValue { searchRevision &+= 1 } }
     }
+    @ObservationIgnored var linkRequest: UInt64 = 0
     @ObservationIgnored private var searchRevision: UInt64 = 0
     struct RestorationOrigin: Equatable {
         let list: ListID
