@@ -3,6 +3,56 @@ import Testing
 import PodListData
 import PodListDomain
 @testable import PodListUI
+#if os(macOS)
+import AppKit
+import SwiftUI
+
+@MainActor
+@Test func revealingTheLibrarySidebarKeepsTheWindowFrame() async throws {
+    let db = try await fixtureDatabase()
+    let app = ApplicationModel(store: MemoryConnectionStore(), automaticSync: false, databaseFactory: { _ in db })
+    await app.startStandalone()
+    await app.playback?.settle()
+    let controller = NSHostingController(rootView: PodListWindow(app: app, initialDestination: .search)
+        .environment(\.scenePhase, .inactive))
+    let window = NSWindow(contentViewController: controller)
+    window.isReleasedWhenClosed = false
+    defer { window.close() }
+    window.setContentSize(NSSize(width: 960, height: 700))
+
+    func findSplit(in view: NSView) -> NSSplitViewController? {
+        if let split = view as? NSSplitView,
+           let controller = split.delegate as? NSSplitViewController,
+           controller.splitViewItems.first?.behavior == .sidebar { return controller }
+        for child in view.subviews {
+            if let split = findSplit(in: child) { return split }
+        }
+        return nil
+    }
+
+    let deadline = ContinuousClock.now + .seconds(10)
+    while findSplit(in: controller.view)?.splitViewItems.first?.collapseBehavior != .useConstraints,
+          .now < deadline {
+        window.contentView?.superview?.layoutSubtreeIfNeeded()
+        try await Task.sleep(for: .milliseconds(10))
+    }
+    let split = try #require(findSplit(in: controller.view))
+    let sidebar = try #require(split.splitViewItems.first)
+    #expect(sidebar.collapseBehavior == .useConstraints)
+    sidebar.isCollapsed = true
+    try #require(sidebar.isCollapsed)
+    window.setContentSize(NSSize(width: 960, height: 700))
+    window.contentView?.superview?.layoutSubtreeIfNeeded()
+    let frame = window.frame
+    try #require(frame.width == 960)
+    sidebar.isCollapsed = false
+    window.contentView?.superview?.layoutSubtreeIfNeeded()
+    #expect(!sidebar.isCollapsed)
+    #expect(sidebar.viewController.view.frame.width >= PaneWidths.sidebarMinimum)
+    #expect(window.frame == frame)
+    await app.shutdownPlayback()
+}
+#endif
 
 private func restorationLibrary(ready: Bool = true) -> LibraryModel {
     var state = fixtureState()

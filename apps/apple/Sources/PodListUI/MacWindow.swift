@@ -308,9 +308,6 @@ public struct PodListWindow: SwiftUI.View {
         .listStyle(.sidebar)
         // The native sidebar outline takes its scroll content inset from the safe area.
         .safeAreaPadding(.bottom, playbackInset)
-        // Observe AppKit's divider from the background, without wrapping the column
-        // root or feeding live measurements into its ideal width.
-        .background(MacSidebarWidth { window.paneWidths.sidebar = $0 })
         .navigationTitle("PodList")
         .toolbar(removing: .sidebarToggle)
         // Keep the column width outside the toolbar modifier so the split view observes it.
@@ -364,6 +361,8 @@ public struct PodListWindow: SwiftUI.View {
             }
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)
+        // Keep the native sidebar policy and divider observer attached when the sidebar is collapsed.
+        .background(MacSidebarWidth { window.paneWidths.sidebar = $0 })
         .macContentFont(.body)
         .modifier(NowPlayingBrowsingContent(presentation: window.nowPlaying))
         .navigationTitle(title)
