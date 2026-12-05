@@ -192,34 +192,3 @@ private actor HeldAudioTransport: AudioDownloadTransport {
     #expect(await store.stored("orphan") == nil)
     #expect(await store.stored("manual") != nil)
 }
-
-@Test func starredOrphanSurvivesFullPlanAfterPlayedRekeysItsFact() async throws {
-    let nfc = "é", nfd = "e\u{301}"
-    let directory = temporaryAudioDirectory()
-    defer { try? FileManager.default.removeItem(at: directory) }
-    let downloads = try DownloadStore(directory: directory, identifier: UUID().uuidString, transport: FakeAudioTransport())
-    try await downloads.start()
-    try await downloads.request(nfc, sources: [URL(string: "https://example.test/audio")!], manual: false)
-    await downloads.settle()
-
-    let db = try LocalDatabase(path: ":memory:", standalone: true)
-    var state = State.initial()
-    state.episodeStates[nfc] = EpisodeState(episodeId: nfc, played: nil, starred: true)
-    try await db.saveState(state)
-    try await downloads.apply(store: db.episodeStore, deviceID: "mac", origin: nil, now: 1)
-    let file = try #require(await downloads.stored(nfc))
-    let baseline = try await db.downloadScope(since: nil)
-    try await db.record(.markPlayed(episodeId: nfd, source: .user), at: 2)
-    let stored = try #require(try await db.query("SELECT episode_id FROM episode_state").first?["episode_id"]?.string)
-    #expect(stored.utf8.elementsEqual(nfd.utf8))
-    let scope = try await db.downloadScope(since: baseline.revision)
-    #expect(scope.subscriptions == nil)
-    try await downloads.apply(store: db.episodeStore, subscriptions: scope.subscriptions, deviceID: "mac", origin: nil, now: 2)
-    #expect(await downloads.stored(nfc) == file)
-    #expect(FileManager.default.fileExists(atPath: file.path))
-
-    try await db.record(.setStar(episodeId: nfd, starred: false), at: 3)
-    let unstarred = try await db.downloadScope(since: scope.revision)
-    try await downloads.apply(store: db.episodeStore, subscriptions: unstarred.subscriptions, deviceID: "mac", origin: nil, now: 3)
-    #expect(await downloads.stored(nfc) == nil)
-}

@@ -1,4 +1,3 @@
-import Foundation
 import Testing
 import PodListData
 import PodListDomain
@@ -190,69 +189,4 @@ func incrementalWritesMatchFullReplacement(_ name: String) async throws {
     let outbox = try await db.outbox()
     #expect(outbox.map(\.sequence) == outbox.indices.map(Int64.init))
     #expect(Array(outbox.prefix(edits.count).map(\.change)) == edits)
-}
-
-@Test(arguments: [("é", "e\u{301}"), ("e\u{301}", "é"), ("K", "K")])
-func canonicalIDsMatchFullStateReplay(stored: String, requested: String) async throws {
-    #expect(stored == requested)
-    #expect(!stored.utf8.elementsEqual(requested.utf8))
-    let db = try LocalDatabase(path: ":memory:")
-    let reference = try LocalDatabase(path: ":memory:")
-    var initial = State.initial()
-    initial.episodeStates[stored] = EpisodeState(episodeId: stored, played: Played(at: 1, source: .user), starred: false)
-    initial.playlists.append(Playlist(id: stored, name: "Alternate", isDefault: false, clearOnPlayed: true,
-                                     entries: [.init(episodeId: stored, position: 13, positionAt: 1)],
-                                     cursor: stored, history: [], timeline: []))
-    try await db.saveState(initial)
-
-    let star = Change.setStar(episodeId: requested, starred: true)
-    try await db.record(star, at: 2)
-    #expect(try await db.query("SELECT episode_id FROM episode_state").count == 1)
-    let starred = StateRules.apply(initial, change: star, at: 2)
-    try await expectFullReplacement(db, reference, starred, "star an alternate spelling")
-
-    let played = Change.markPlayed(episodeId: stored, source: .user)
-    let revision = try await db.reversibleEditWithRevision(at: 3, changes: [played]) { _ in [played] }
-    #expect(revision.inverse == EditUndo.inverse(starred, change: played, at: 3))
-    try await expectFullReplacement(db, reference, StateRules.apply(starred, change: played, at: 3), "clear a matching Entry")
-    _ = try await db.reverseEdit(revision.inverse, at: 4)
-    #expect(try await db.loadState().playlists.last?.entries.first?.position == 13)
-
-    let add = Change.addEntry(playlistId: requested, episodeId: "other", placement: .last)
-    let before = try await db.loadState()
-    _ = try await db.reversibleEditWithRevision(at: 5, playlistTarget: .id(requested)) { state in
-        guard state.playlists.contains(where: { $0.id == requested }) else { return [] }
-        return [add]
-    }
-    try await expectFullReplacement(db, reference, StateRules.apply(before, change: add, at: 5), "build for an alternate Playlist spelling")
-}
-
-@Test func undoAfterSyncAcceptsByteDistinctPlaylistIDs() async throws {
-    let db = try LocalDatabase(path: ":memory:")
-    try await db.saveState(.initial())
-    let edit = Change.markPlayed(episodeId: "a", source: .user)
-    let receipt = try await db.reversibleEditWithRevision(at: 1, changes: [edit]) { _ in [edit] }
-    let sent = try await db.outbox()
-    let nfc = "é", nfd = "e\u{301}"
-    var confirmed = try await db.loadState()
-    let synced = [nfc, nfd].enumerated().map { index, id in
-        Playlist(id: id, name: "Synced \(index)", isDefault: false, clearOnPlayed: false,
-                 entries: [.init(episodeId: "a", position: Double(index + 1), positionAt: 2)],
-                 cursor: "a", history: [], timeline: [])
-    }
-    confirmed.playlists += synced
-    try await db.commitPull(.init(cursor: 1, snapshot: confirmed, operations: []), sent: sent)
-
-    let undo = try await db.reverseEdit(receipt.inverse, at: 3)
-    #expect(undo.restoredEntries.isEmpty)
-    let restored = try await db.loadState()
-    #expect(restored.episodeStates["a"]?.played == nil)
-    #expect(restored.playlists.map { Data($0.id.utf8) } == confirmed.playlists.map { Data($0.id.utf8) })
-    #expect(restored.playlists.suffix(2).flatMap(\.entries).map(\.position) == [1, 2])
-
-    var inserted = restored
-    inserted.playlists[2].entries.append(.init(episodeId: "b", position: 13, positionAt: 3))
-    let difference = try #require(RestoredPlaylistEntries.between(restored, and: inserted).first)
-    #expect(difference.playlistID.utf8.elementsEqual(nfd.utf8))
-    #expect(difference.episodeIDs == ["b"])
 }

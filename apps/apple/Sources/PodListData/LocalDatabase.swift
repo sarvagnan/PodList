@@ -624,11 +624,9 @@ public actor LocalDatabase {
                     let rows = try storage.scopedStateRows(scope, includeEntries: false)
                     id = try StateIndex.rowsToState(rows).activePlaylistId
                 }
-                if StateWriteScope.canMatchByBytes(id) {
-                    scope.playlists.insert(id)
-                    let rows = try storage.scopedStateRows(scope, includeEntries: false)
-                    requested = try build(StateIndex.rowsToState(rows))
-                }
+                scope.playlists.insert(id)
+                let rows = try storage.scopedStateRows(scope, includeEntries: false)
+                requested = try build(StateIndex.rowsToState(rows))
             }
             if let requested, let scope = StateWriteScope(requested, capturingInverse: true) {
                 let result = try applyScopedReversibleEdit(requested, scope: scope, at: at,

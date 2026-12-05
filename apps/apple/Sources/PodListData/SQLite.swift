@@ -128,13 +128,7 @@ final class SQLite {
         case "episode_state":
             pendingLibraryChanges?.stateMetadataKeys?.episodes.insert(row["episode_id"]!.string!)
         case "playlist":
-            let id = row["id"]!.string!
-            if StateWriteScope.canMatchByBytes(id) {
-                pendingLibraryChanges?.stateMetadataKeys?.playlists.insert(id)
-            } else {
-                // Multiple persisted Playlist spellings can compare equal in Swift.
-                requireStateSnapshot()
-            }
+            pendingLibraryChanges?.stateMetadataKeys?.playlists.insert(row["id"]!.string!)
         case "setting":
             pendingLibraryChanges?.stateMetadataKeys?.settings.insert(row["key"]!.string!)
         default: break
@@ -175,10 +169,7 @@ final class SQLite {
         case "entry_index" where old == nil || new == nil,
              "episode_state" where (old?["played_at"]?.int != nil) != (new?["played_at"]?.int != nil)
                 || old?["starred"]?.int != new?["starred"]?.int:
-            if let id = (new ?? old)?["episode_id"]?.string {
-                if StateWriteScope.canMatchByBytes(id) { pendingLibraryChanges?.downloadEpisodeIDs.insert(id) }
-                else { markDownloadScopeReset() }
-            }
+            if let id = (new ?? old)?["episode_id"]?.string { pendingLibraryChanges?.downloadEpisodeIDs.insert(id) }
         case "download_rule":
             if let id = (new ?? old)?["subscription_id"]?.string { pendingLibraryChanges?.downloadSubscriptionIDs.insert(id) }
         default: break
