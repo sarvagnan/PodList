@@ -1,3 +1,4 @@
+import CryptoKit
 import Foundation
 @testable import PodListData
 import PodListDomain
@@ -180,6 +181,7 @@ private func measure<T>(_ work: () async throws -> T) async rethrows -> (T, Doub
 }
 
 private func measureStore(_ db: LocalDatabase, search: String, path: String,
+                          probePlayback: Bool,
                           memory: inout SyncBenchmarkMemory?) async throws -> StoreMeasurements {
     let store = db.episodeStore
     let now = Int64(Date().timeIntervalSince1970 * 1000)
@@ -191,7 +193,7 @@ private func measureStore(_ db: LocalDatabase, search: String, path: String,
 
     let id = screen.value.first?.id
     var idle: [Double] = []
-    if let id {
+    if probePlayback, let id {
         try await db.record(.addEntry(playlistId: defaultPlaylistId, episodeId: id, placement: .last), at: now)
         for _ in 0..<20 { idle.append(try await positionSample(db, episodeID: id)) }
     }
@@ -202,7 +204,7 @@ private func measureStore(_ db: LocalDatabase, search: String, path: String,
 
     let busy = Mutex<[Double]>([])
     let positionTask = Task {
-        guard let id else { return }
+        guard probePlayback, let id else { return }
         do {
             while !Task.isCancelled {
                 let sample = try await positionSample(db, episodeID: id)
@@ -272,6 +274,7 @@ private func measureVisibleEdit(_ db: LocalDatabase, list: EpisodeListQuery, id:
 }
 
 private func runBenchmark(_ mode: BenchmarkMode, transport: any SyncTransport, search: String = "episode",
+                          probePlayback: Bool = true,
                           reportQueryPlanner: Bool = false, reportMemory: Bool = false) async throws -> SyncReport {
     let directory = FileManager.default.temporaryDirectory.appendingPathComponent("podlist-sync-\(UUID())")
     try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: false)
@@ -297,18 +300,18 @@ private func runBenchmark(_ mode: BenchmarkMode, transport: any SyncTransport, s
     let client = SyncClient(db: db, transport: transport, onLibraryPage: { await publication?.publish() })
     await client.observeMeasurements { sample in measurements.withLock { $0.append(sample) } }
     try await memory?.sample("beforeSync", db: db, path: path)
-    let positions = Task { await observePositions(db, into: positionSamples) }
-    defer { positions.cancel(); heartbeat.cancel() }
+    let positions = probePlayback ? Task { await observePositions(db, into: positionSamples) } : nil
+    defer { positions?.cancel(); heartbeat.cancel() }
     let start = ContinuousClock.now
     try await client.sync()
     let wallSeconds = seconds(start.duration(to: .now))
-    positions.cancel()
+    positions?.cancel()
     heartbeat.cancel()
-    await positions.value
+    await positions?.value
     let longestStall = await heartbeat.value
     if let error = await publication?.error { throw error }
     try await memory?.sample("afterSync", db: db, path: path)
-    let reads = try await measureStore(db, search: search, path: path, memory: &memory)
+    let reads = try await measureStore(db, search: search, path: path, probePlayback: probePlayback, memory: &memory)
     try await memory?.sample("afterStore", db: db, path: path)
     let peakRSS = peakRSSBytes()
     let queryPlanner = try await reportQueryPlanner ? readQueryPlanner(store: db.episodeStore, search: search) : nil
@@ -381,13 +384,15 @@ func headlessSyncBenchmark() async throws {
     try SyncBenchmarkMemory.enableSQLiteAccounting()
     let transport: any SyncTransport
     if let count = environment["PODLIST_SYNC_BENCH_SYNTHETIC_COUNT"].flatMap(Int.init), count > 0 {
-        transport = SyntheticCatalogueTransport(count: count)
+        transport = SyntheticCatalogueTransport(count: count,
+            generatedIDs: environment["PODLIST_SYNC_BENCH_GENERATED_IDS"] == "1")
     } else {
         let origin = try #require(environment["PODLIST_SYNC_BENCH_ORIGIN"])
         transport = HttpTransport(address: try ServerAddress(origin, allowInsecureLocalhost: true))
     }
     let report = try await runBenchmark(mode, transport: transport,
         search: environment["PODLIST_SYNC_BENCH_SEARCH"] ?? "episode",
+        probePlayback: environment["PODLIST_SYNC_BENCH_NO_PLAYBACK"] != "1",
         reportQueryPlanner: environment["PODLIST_SYNC_BENCH_QUERY_PLANNER"] == "1", reportMemory: true)
     let encoder = JSONEncoder()
     encoder.outputFormatting = [.prettyPrinted, .sortedKeys]
@@ -395,13 +400,37 @@ func headlessSyncBenchmark() async throws {
 }
 
 private struct SyntheticCatalogueTransport: SyncTransport {
+    private static let hexDigits = Array("0123456789abcdef".utf8)
     private let count: Int
     private let notes = String(repeating: "An episode about archives, cities, stations and tides. ", count: 42)
+    private let generatedSubscriptionIDs: [String]?
 
-    init(count: Int) { self.count = count }
+    init(count: Int, generatedIDs: Bool) {
+        self.count = count
+        generatedSubscriptionIDs = if generatedIDs {
+            (0...((count - 1) / 350)).map { _ in "sub_" + UUID().uuidString.lowercased() }
+        } else {
+            nil
+        }
+    }
+
+    private func subscriptionID(for id: Int) -> String {
+        generatedSubscriptionIDs?[id] ?? "feed-\(id)"
+    }
+
+    private static func generatedEpisodeID(subscriptionID: String, guid: String) -> String {
+        let digest = SHA256.hash(data: Data("\(subscriptionID)\n\(guid)".utf8))
+        var id = Array("ep_".utf8)
+        id.reserveCapacity(27)
+        for byte in digest.prefix(12) {
+            id.append(hexDigits[Int(byte >> 4)])
+            id.append(hexDigits[Int(byte & 15)])
+        }
+        return String(decoding: id, as: UTF8.self)
+    }
 
     private func podcast(_ id: Int) -> Subscription {
-        Subscription(id: "feed-\(id)", feedUrl: "https://example.test/feed/\(id)", title: "Podcast \(id)",
+        Subscription(id: subscriptionID(for: id), feedUrl: "https://example.test/feed/\(id)", title: "Podcast \(id)",
                      author: nil, description: nil, artwork: nil, subscribedAt: 0,
                      unsubscribedAt: nil, playedThreshold: nil, playbackSettings: .init())
     }
@@ -428,7 +457,10 @@ private struct SyntheticCatalogueTransport: SyncTransport {
         let end = min(start + limit, count)
         let subscriptions = (start / 350...(end - 1) / 350).map(podcast)
         let episodes = (start..<end).map { i in
-            Episode(id: "episode-\(i)", subscriptionId: "feed-\(i / 350)", guid: "episode-\(i)",
+            let subscriptionID = self.subscriptionID(for: i / 350)
+            let guid = "episode-\(i)"
+            let id = generatedSubscriptionIDs == nil ? guid : Self.generatedEpisodeID(subscriptionID: subscriptionID, guid: guid)
+            return Episode(id: id, subscriptionId: subscriptionID, guid: guid,
                     title: "Episode \(i)", description: notes, published: Int64(i), duration: Double(i % 3600),
                     audioUrl: "https://example.test/audio/\(i)", artwork: nil, chapters: [], audioUpdatedAt: nil)
         }
@@ -455,9 +487,9 @@ private struct BenchmarkTransport: SyncTransport {
     }
 }
 
-@Test(arguments: BenchmarkMode.allCases)
-private func syncBenchmarkReportsLegacyWaitingEpisodes(mode: BenchmarkMode) async throws {
-    let report = try await runBenchmark(mode, transport: BenchmarkTransport())
+@Test(arguments: BenchmarkMode.allCases, [true, false])
+private func syncBenchmarkReportsLegacyWaitingEpisodes(mode: BenchmarkMode, probePlayback: Bool) async throws {
+    let report = try await runBenchmark(mode, transport: BenchmarkTransport(), probePlayback: probePlayback)
     #expect(report.pages == 2)
     #expect(report.episodes == 2)
     #expect(report.pageTimings.map(\.since) == [0, 1])
@@ -479,4 +511,9 @@ private func syncBenchmarkReportsLegacyWaitingEpisodes(mode: BenchmarkMode) asyn
     #expect(report.publishedPages == (mode == .appLike ? 2 : 0))
     #expect(report.lastListRows == (mode == .appLike ? 2 : 0))
     #expect(report.playbackReads == (mode == .appLike ? 2 : 0))
+    if !probePlayback {
+        #expect(report.positionDuringSync.samples == 0)
+        #expect(report.store.positionIdle.samples == 0)
+        #expect(report.store.positionDuringSearch.samples == 0)
+    }
 }
