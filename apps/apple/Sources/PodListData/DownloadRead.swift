@@ -46,6 +46,18 @@ extension EpisodeStore {
                     unknown.subtract(protected)
                 }
             }
+            // A local State operation may preserve the Star under another
+            // canonically equivalent spelling. Check only unresolved alias-prone
+            // IDs, using the Star index instead of scanning all Episode facts.
+            if discardUnknown {
+                var aliases = unknown.filter { !StateWriteScope.canMatchByBytes($0) }
+                if !aliases.isEmpty {
+                    try db.scan("SELECT episode_id FROM episode_state WHERE starred = 1", []) { row in
+                        let id = row.text(0)!
+                        if aliases.remove(id) != nil { unknown.remove(id) }
+                    }
+                }
+            }
             let activeRules = rules.filter { $0.mode != .never }.map(\.subscriptionId)
             let scope = subscriptions ?? Set(activeRules).union(storedBySubscription.keys)
             let entryScopes = Set(activeRules).intersection(scope)

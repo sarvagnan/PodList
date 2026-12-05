@@ -694,3 +694,80 @@ func factBadgesTrackEitherPublicationOrder(publishStateFirst: Bool) async throws
     #expect(library.snapshotIdentity === identity)
     #expect(!quiet.withLock { $0 })
 }
+
+@MainActor @Test(arguments: [false, true])
+func publisherBadgeShowsRestoredProgressInEitherPublicationOrder(publishStateFirst: Bool) async throws {
+    let db = try LocalDatabase(path: ":memory:", standalone: true)
+    var state = State.initial()
+    state.playlists[0].entries = [.init(episodeId: "a", position: 13, positionAt: 1)]
+    try await db.saveState(state)
+    try await db.upsertLibrary(subscriptions: [subscription()], episodes: [episode(), episode("b")])
+    let mark = Change.markPlayed(episodeId: "a", source: .user)
+    let receipt = try await db.reversibleEditWithRevision(at: 2, changes: [mark]) { _ in [mark] }
+    let initial = try await db.readLibraryUpdate(since: nil)
+    guard case let .snapshot(snapshot) = initial.value else {
+        Issue.record("Expected initial Library snapshot")
+        return
+    }
+    #expect(snapshot.state.playlists[0].entries.isEmpty)
+    let library = LibraryModel(snapshot: snapshot, deviceID: "this")
+    let unrelated = library.episodeBadge("b")
+    let quiet = Mutex(false)
+    withObservationTracking { _ = unrelated.text } onChange: { quiet.withLock { $0 = true } }
+
+    _ = try await db.reverseEdit(receipt.inverse, at: 3)
+    let update = try await db.readLibraryUpdate(since: initial.revision)
+    guard case let .patch(patch) = update.value else {
+        Issue.record("Expected targeted Undo patch")
+        return
+    }
+    let playlists = await library.preparePlaylistChanges(patch.state.playlists)
+    if publishStateFirst { _ = library.applyLocalChanges(patch, playlists: playlists) }
+    let catalogue = try await db.episodeStore.podcastCatalogue("s")
+    #expect(catalogue.revision == update.revision)
+    let header = await PodcastPageHeader.prepare(.init(subscription: subscription(), publisher: nil))
+    let page = await PodcastPageRows.publisherRows(nil, catalogue: catalogue.value, subscribed: true,
+                                                  search: "", header: header, library: library)
+    let row = try #require(page.episodes.first { $0.localID == "a" })
+    if !publishStateFirst {
+        #expect(row.stateText == "Played")
+        _ = library.applyLocalChanges(patch, playlists: playlists)
+    }
+    #expect(library.memberships("a").first?.position == 13)
+    #expect(row.stateText == "In progress")
+
+    // A membership-only change must invalidate this same badge.
+    let removal = try await db.record(.removeEntry(playlistId: defaultPlaylistId, episodeId: "a"), at: 4)
+    let removed = try await db.readLibraryUpdate(since: update.revision)
+    guard case let .patch(removedPatch) = removed.value else {
+        Issue.record("Expected targeted removal patch")
+        return
+    }
+    #expect(removal.change == .removeEntry(playlistId: defaultPlaylistId, episodeId: "a"))
+    let observed = Mutex(false)
+    withObservationTracking { _ = row.stateText } onChange: { observed.withLock { $0 = true } }
+    _ = library.applyLocalChanges(removedPatch, playlists: await library.preparePlaylistChanges(removedPatch.state.playlists))
+    #expect(row.stateText == "Unplayed")
+    #expect(observed.withLock { $0 })
+    #expect(!quiet.withLock { $0 })
+}
+
+#if DEBUG
+@MainActor @Test func publisherBadgeObservationIndexFollowsLiveRows() {
+    let initial = State.initial()
+    let library = LibraryModel(snapshot: .init(state: initial, subscriptions: []), deviceID: "this")
+    let retained = library.episodeBadge("visible")
+    for start in stride(from: 0, to: 1_000, by: 100) {
+        let badges = (start..<start + 100).map { library.episodeBadge("row-\($0)") }
+        #expect(library.episodeBadgeObservationCount == 101)
+        withExtendedLifetime(badges) {}
+    }
+    #expect(library.episodeBadgeObservationCount == 1)
+    var after = initial
+    after.episodeStates["visible"] = EpisodeState(episodeId: "visible", played: nil, starred: true)
+    _ = library.applyLocalState(.init(state: after, subscriptions: []))
+    #expect(retained.text == "Unplayed · Starred")
+    #expect(library.episodeBadgeObservationCount == 1)
+    withExtendedLifetime(retained) {}
+}
+#endif

@@ -1,3 +1,4 @@
+import Foundation
 import Testing
 import PodListData
 import PodListDomain
@@ -224,4 +225,34 @@ func canonicalIDsMatchFullStateReplay(stored: String, requested: String) async t
         return [add]
     }
     try await expectFullReplacement(db, reference, StateRules.apply(before, change: add, at: 5), "build for an alternate Playlist spelling")
+}
+
+@Test func undoAfterSyncAcceptsByteDistinctPlaylistIDs() async throws {
+    let db = try LocalDatabase(path: ":memory:")
+    try await db.saveState(.initial())
+    let edit = Change.markPlayed(episodeId: "a", source: .user)
+    let receipt = try await db.reversibleEditWithRevision(at: 1, changes: [edit]) { _ in [edit] }
+    let sent = try await db.outbox()
+    let nfc = "é", nfd = "e\u{301}"
+    var confirmed = try await db.loadState()
+    let synced = [nfc, nfd].enumerated().map { index, id in
+        Playlist(id: id, name: "Synced \(index)", isDefault: false, clearOnPlayed: false,
+                 entries: [.init(episodeId: "a", position: Double(index + 1), positionAt: 2)],
+                 cursor: "a", history: [], timeline: [])
+    }
+    confirmed.playlists += synced
+    try await db.commitPull(.init(cursor: 1, snapshot: confirmed, operations: []), sent: sent)
+
+    let undo = try await db.reverseEdit(receipt.inverse, at: 3)
+    #expect(undo.restoredEntries.isEmpty)
+    let restored = try await db.loadState()
+    #expect(restored.episodeStates["a"]?.played == nil)
+    #expect(restored.playlists.map { Data($0.id.utf8) } == confirmed.playlists.map { Data($0.id.utf8) })
+    #expect(restored.playlists.suffix(2).flatMap(\.entries).map(\.position) == [1, 2])
+
+    var inserted = restored
+    inserted.playlists[2].entries.append(.init(episodeId: "b", position: 13, positionAt: 3))
+    let difference = try #require(RestoredPlaylistEntries.between(restored, and: inserted).first)
+    #expect(difference.playlistID.utf8.elementsEqual(nfd.utf8))
+    #expect(difference.episodeIDs == ["b"])
 }

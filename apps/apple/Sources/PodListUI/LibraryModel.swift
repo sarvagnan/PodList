@@ -320,32 +320,92 @@ final class EpisodePosition: Sendable {
     }
 }
 
+/// The row owns its observation. The Library keeps a weak index so it can
+/// update only the Episodes whose facts or Playlist membership changed.
+final class EpisodeBadgeObservation: Sendable {
+    let facts: LibraryValue<EpisodeState?>
+    let inProgress: LibraryValue<Set<String>>
+    private let id: String
+    private let owner: EpisodeBadgeObservations
+
+    fileprivate init(id: String, facts: EpisodeState?, inProgress: Set<String>, owner: EpisodeBadgeObservations) {
+        self.id = id
+        self.owner = owner
+        self.facts = LibraryValue(facts)
+        self.inProgress = LibraryValue(inProgress)
+    }
+
+    deinit { owner.remove(id, identity: ObjectIdentifier(self)) }
+}
+
+private final class EpisodeBadgeObservations: Sendable {
+    private final class WeakEntry {
+        weak var value: EpisodeBadgeObservation?
+        let identity: ObjectIdentifier
+
+        init(_ value: EpisodeBadgeObservation) {
+            self.value = value
+            identity = ObjectIdentifier(value)
+        }
+    }
+
+    private let entries = Mutex<[String: WeakEntry]>([:])
+
+    func existing(_ id: String) -> EpisodeBadgeObservation? {
+        entries.withLock { $0[id]?.value }
+    }
+
+    func observation(for id: String, initial: () -> (EpisodeState?, Set<String>)) -> EpisodeBadgeObservation {
+        entries.withLock { entries in
+            if let existing = entries[id]?.value { return existing }
+            let (facts, progress) = initial()
+            let observation = EpisodeBadgeObservation(id: id, facts: facts, inProgress: progress, owner: self)
+            entries[id] = WeakEntry(observation)
+            return observation
+        }
+    }
+
+    func live() -> [(String, EpisodeBadgeObservation)] {
+        entries.withLock { entries in entries.compactMap { id, entry in entry.value.map { (id, $0) } } }
+    }
+
+    func remove(_ id: String, identity: ObjectIdentifier) {
+        entries.withLock { entries in
+            if entries[id]?.identity == identity { entries[id] = nil }
+        }
+    }
+
+    #if DEBUG
+    var count: Int { entries.withLock { $0.count } }
+    #endif
+}
+
 struct EpisodeBadge: Sendable {
     private let initialPlayed: Bool
     private let initialStarred: Bool
-    private let facts: LibraryValue<EpisodeState?>?
-    let position: EpisodePosition?
+    private let observation: EpisodeBadgeObservation?
+    private let observesProgress: Bool
     let playlistID: String?
     let fixedProgress: Bool
 
-    init(played: Bool = false, starred: Bool = false, facts: LibraryValue<EpisodeState?>? = nil,
-         position: EpisodePosition? = nil, playlistID: String? = nil, fixedProgress: Bool = false) {
+    init(played: Bool = false, starred: Bool = false, observation: EpisodeBadgeObservation? = nil,
+         observesProgress: Bool = true, playlistID: String? = nil, fixedProgress: Bool = false) {
         initialPlayed = played
         initialStarred = starred
-        self.facts = facts
-        self.position = position
+        self.observation = observation
+        self.observesProgress = observesProgress
         self.playlistID = playlistID
         self.fixedProgress = fixedProgress
     }
 
-    var isLive: Bool { facts != nil || position != nil }
-    private var played: Bool { facts.map { $0.value?.played != nil } ?? initialPlayed }
-    private var starred: Bool { facts.map { $0.value?.starred == true } ?? initialStarred }
+    var isLive: Bool { observation != nil }
+    var played: Bool { observation.map { $0.facts.value?.played != nil } ?? initialPlayed }
+    var starred: Bool { observation.map { $0.facts.value?.starred == true } ?? initialStarred }
 
     var mark: EpisodePlaybackMark? {
         if played { return .played }
-        guard let position else { return fixedProgress ? .inProgress : nil }
-        let progress = position.inProgress.value
+        guard observesProgress, let observation else { return fixedProgress ? .inProgress : nil }
+        let progress = observation.inProgress.value
         let playing = playlistID.map(progress.contains) ?? !progress.isEmpty
         return playing ? .inProgress : nil
     }
@@ -425,7 +485,10 @@ public final class LibraryModel: Sendable {
     private var cache: SnapshotCache { projection.value }
     private let positions: Mutex<[String: EpisodePosition]>
     private let statsVersion = LibraryValue(0)
-    private let factCells = Mutex<[String: LibraryValue<EpisodeState?>]>([:])
+    private let badgeObservations = EpisodeBadgeObservations()
+    #if DEBUG
+    var episodeBadgeObservationCount: Int { badgeObservations.count }
+    #endif
 
     public init(snapshot: LibrarySnapshot, deviceID: String, now: Int64 = Int64(Date().timeIntervalSince1970 * 1000)) {
         self.deviceID = deviceID
@@ -457,13 +520,12 @@ public final class LibraryModel: Sendable {
             before.podcastLinks == snapshot.podcastLinks
             ? PositionChanges(from: before.state, to: snapshot.state) : nil
         current.withLock { $0 = snapshot }
-        let observedFacts = factCells.withLock { $0 }
-        for (id, cell) in observedFacts { cell.set(snapshot.state.episodeStates[id]) }
         if let playback {
             for (episodeID, writes) in playback.positions {
                 guard let position = positions.withLock({ $0[episodeID] }) else { continue }
                 position.set(position.memberships.unobserved.merging(writes) { _, next in next })
             }
+            publishBadgeObservations(snapshot.state.episodeStates)
             if before.state.listeningLog != snapshot.state.listeningLog {
                 statsVersion.set(statsVersion.unobserved &+ 1)
             }
@@ -479,8 +541,16 @@ public final class LibraryModel: Sendable {
             positions = [:]
             for (episodeID, values) in updated { positions[episodeID] = oldPositions[episodeID] ?? EpisodePosition(values) }
         }
+        publishBadgeObservations(snapshot.state.episodeStates)
         projection.set(SnapshotCache(snapshot, deviceID: deviceID, now: now))
         return true
+    }
+
+    @MainActor private func publishBadgeObservations(_ facts: [String: EpisodeState]) {
+        for (id, observation) in badgeObservations.live() {
+            observation.facts.set(facts[id])
+            observation.inProgress.set(positions.withLock { $0[id] }?.inProgress.unobserved ?? [])
+        }
     }
 
     struct PlaylistChange: Sendable {
@@ -542,10 +612,11 @@ public final class LibraryModel: Sendable {
                 memberships[change.playlist.id] = seconds
                 position.set(memberships)
                 if memberships.isEmpty { positions.withLock { _ = $0.removeValue(forKey: id) } }
+                badgeObservations.existing(id)?.inProgress.set(position.inProgress.unobserved)
             }
         }
         for id in patch.episodes {
-            factCells.withLock { $0[id] }?.set(patch.state.episodeStates[id])
+            badgeObservations.existing(id)?.facts.set(patch.state.episodeStates[id])
         }
         if patch.settings.contains("listeningLog") || !patch.episodes.isEmpty {
             statsVersion.set(statsVersion.unobserved &+ 1)
@@ -557,15 +628,9 @@ public final class LibraryModel: Sendable {
         return structure
     }
 
-    func episodeFact(_ id: String) -> EpisodeState? { episodeFactCell(id).value }
-
-    private func episodeFactCell(_ id: String) -> LibraryValue<EpisodeState?> {
-        factCells.withLock { cells in
-            if let existing = cells[id] { return existing }
-            let value = LibraryValue(current.withLock { $0.state.episodeStates[id] })
-            cells[id] = value
-            return value
-        }
+    func episodeFact(_ id: String) -> EpisodeState? {
+        if let observation = badgeObservations.existing(id) { return observation.facts.value }
+        return current.withLock { $0.state.episodeStates[id] }
     }
 
     private struct PositionChanges {
@@ -705,21 +770,29 @@ public final class LibraryModel: Sendable {
                      detail: EpisodeDetail? = nil) -> EpisodeRow {
         let episode = detail?.episode
         let subscription = episode.flatMap { subscription($0.subscriptionId) }
-        let source = entry == nil || livePlaylistID != nil ? positions.withLock { $0[id] } : nil
+        let observesProgress = entry == nil || livePlaylistID != nil
+        let source = observesProgress ? positions.withLock { $0[id] } : nil
         let position = entry?.position
         return EpisodeRow(id: id, episode: episode, shareURL: ShareLinks.episode(page: detail?.websiteURL, enclosure: episode?.audioUrl),
             title: episode?.title ?? "Episode details pending sync", podcast: subscription?.title ?? "Podcast details pending sync",
             artworkURL: (episode?.artwork ?? subscription?.artwork).flatMap { URL(string: $0.url) },
             published: episode?.published ?? 0, length: episode?.duration ?? .infinity,
-            badge: episodeBadge(id, source: source, playlistID: livePlaylistID, fixedProgress: (position ?? 0) > 0),
+            badge: episodeBadge(id, observesProgress: observesProgress, playlistID: livePlaylistID, fixedProgress: (position ?? 0) > 0),
             positionSource: source?.display(in: livePlaylistID),
             initialPosition: position, isCursor: cursor == id, ordinal: ordinal)
     }
     func episodeBadge(_ id: String) -> EpisodeBadge {
-        episodeBadge(id, source: positions.withLock { $0[id] }, playlistID: nil, fixedProgress: false)
+        episodeBadge(id, observesProgress: true, playlistID: nil, fixedProgress: false)
     }
-    private func episodeBadge(_ id: String, source: EpisodePosition?, playlistID: String?, fixedProgress: Bool) -> EpisodeBadge {
-        EpisodeBadge(facts: episodeFactCell(id), position: source, playlistID: playlistID, fixedProgress: fixedProgress)
+
+    private func episodeBadge(_ id: String, observesProgress: Bool, playlistID: String?, fixedProgress: Bool) -> EpisodeBadge {
+        let observation = badgeObservations.observation(for: id) {
+            let facts = current.withLock { $0.state.episodeStates[id] }
+            let progress = positions.withLock { $0[id] }?.inProgress.unobserved ?? []
+            return (facts, progress)
+        }
+        return EpisodeBadge(observation: observation, observesProgress: observesProgress,
+                            playlistID: playlistID, fixedProgress: fixedProgress)
     }
     public func memberships(_ id: String) -> [(id: String, name: String, position: Double)] {
         let positions = positions.withLock { $0[id] }?.memberships.value ?? [:]

@@ -239,6 +239,36 @@ func headlessStateBenchmark() async throws {
         await editor.removeFromQueue(playlistID: "playlist-1", episodeID: next)
         return editor.error == nil && library.playlist("playlist-1")?.entries.contains { $0.episodeId == next } == false
     }
+
+    let badgeIndex = fixture.playbackIndex + 2
+    let badgeID = episodeID(badgeIndex)
+    try await db.record(.reportPosition(playlistId: defaultPlaylistId, episodeId: badgeID, position: 13, listenedAt: 1), at: 1)
+    let mark = Change.markPlayed(episodeId: badgeID, source: .user)
+    let badgeUndo = try await db.reversibleEditWithRevision(at: 2, changes: [mark]) { _ in [mark] }
+    await app.reloadLocalState()
+
+    let feed = "feed-\(badgeIndex % fixture.feeds)"
+    let catalogue = try await db.episodeStore.podcastCatalogue(feed).value
+    let target = try #require(catalogue.first { $0.episode.id == badgeID })
+    let visibleCatalogue = [target] + Array(catalogue.lazy.filter { $0.episode.id != badgeID }.prefix(4_999))
+    let header = await PodcastPageHeader.prepare(.init(subscription: library.subscription(feed), publisher: nil))
+    var publisher: PodcastPageRows?
+    try await run("publisher-badge-prepare") {
+        publisher = await PodcastPageRows.publisherRows(nil, catalogue: visibleCatalogue, subscribed: true,
+                                                        search: "", header: header, library: library)
+        return publisher?.episodes.count == visibleCatalogue.count
+    }
+    let badge = try #require(publisher?.episodes.first { $0.localID == badgeID })
+    try await run("publisher-badge-star-publish") {
+        await editor.setStar([badgeID], starred: true) && badge.stateText == "Played · Starred"
+    }
+    try await run("publisher-badge-undo-publish") {
+        _ = try await db.reverseEdit(badgeUndo.inverse, at: 3)
+        await app.reloadLocalState()
+        return library.memberships(badgeID).first?.position == 13 && library.episodeFact(badgeID)?.played == nil
+    }
+    let badgeAfterUndo = badge.stateText
+    withExtendedLifetime(publisher) {}
     await player.shutdown()
 
     struct Report: Encodable {
@@ -249,11 +279,14 @@ func headlessStateBenchmark() async throws {
         let entriesPerPlaylist: Int
         let listeningBuckets: Int
         let batchBudgetSeconds: Int
+        let publisherRows: Int
+        let publisherBadgeAfterUndo: String
         let measurements: [StateMeasurement]
     }
     let report = Report(episodes: fixture.episodes, played: fixture.played, starred: fixture.stars, playlists: fixture.playlists,
                         entriesPerPlaylist: fixture.entriesPerPlaylist, listeningBuckets: fixture.logDays * fixture.feeds,
-                        batchBudgetSeconds: budget, measurements: samples)
+                        batchBudgetSeconds: budget, publisherRows: visibleCatalogue.count,
+                        publisherBadgeAfterUndo: badgeAfterUndo, measurements: samples)
     let encoder = JSONEncoder()
     encoder.outputFormatting = [.prettyPrinted, .sortedKeys]
     try encoder.encode(report).write(to: URL(fileURLWithPath: output), options: .atomic)
