@@ -1789,12 +1789,24 @@ final class PodListUITour: XCTestCase {
 
     private func captureHalfDisplay() throws {
         let screenWidth = try XCTUnwrap(NSScreen.main, "The VM tour requires a display").frame.width
+        var candidate: CGRect?
+        var stableSince = ContinuousClock.now
         try tileLibraryOnLeft { frame in
             // macOS can inset a tile from the display edge and the centre divider.
-            return abs(frame.minX) <= 32 && abs(frame.width - screenWidth / 2) <= 32
+            guard abs(frame.minX) <= 32 && abs(frame.width - screenWidth / 2) <= 32 else {
+                candidate = nil
+                return false
+            }
+            // An intermediate frame can satisfy the half-display bounds before
+            // AppKit finishes the tile. Use the settled frame for restoration.
+            if candidate != frame {
+                candidate = frame
+                stableSince = .now
+            }
+            return stableSince.duration(to: .now) >= .milliseconds(350)
         }
         XCTAssertFalse(library.outlines["Sidebar"].exists, "Widening must leave the sidebar hidden")
-        let tiledFrame = library.frame
+        let tiledFrame = try XCTUnwrap(candidate)
         func restoreTileIfNeeded() throws {
             try tileLibraryOnLeft { frame in
                 abs(frame.minX - tiledFrame.minX) <= 1 && abs(frame.width - tiledFrame.width) <= 1
