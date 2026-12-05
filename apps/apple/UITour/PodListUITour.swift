@@ -1036,9 +1036,10 @@ final class PodListUITour: XCTestCase {
         try menuCommand("Controls", "Now Playing", until: firstClose, waitForEnabled: true)
         XCTAssertTrue(waitForFocus(in: firstSection), "Controls must focus the sheet's section selector")
 
-        app.typeKey("n", modifierFlags: .command)
         let second = app.windows.matching(NSPredicate(format: "identifier BEGINSWITH %@ AND identifier != %@",
                                                       "library-AppWindow-", firstID)).firstMatch
+        // ⌘N is New View; New Window lives in File.
+        try menuCommand("File", "New Window", until: second)
         try ready(second)
         XCTAssertFalse(second.buttons["nowPlaying.close"].exists)
         let secondBar = second.descendants(matching: .any).matching(identifier: "library.player").firstMatch
