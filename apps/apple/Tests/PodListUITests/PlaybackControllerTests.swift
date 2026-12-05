@@ -1177,6 +1177,9 @@ func nowPlayingAddPreservesTheCurrentEpisodeAndDetails(placement: Placement) asy
     #expect(try hit(at: midpoint(queueViewport)).isDescendant(of: queue))
     #expect(sheet.accessibilityHitTest(midpoint(queueViewport)) == nil)
 
+    var materialized = Set<Int>()
+    app.nowPlayingChapterRowEvaluated = { materialized.insert($0) }
+    defer { app.nowPlayingChapterRowEvaluated = nil }
     model.nowPlaying.open(.chapters)
     try await layout()
     let chapters = try #require(viewports(in: sheetBounds).first { bounds(of: $0).midX < sheetBounds.midX })
@@ -1184,10 +1187,62 @@ func nowPlayingAddPreservesTheCurrentEpisodeAndDetails(placement: Placement) asy
     #expect(chapters.contentView.documentRect.height > chapterViewport.height)
     #expect(try hit(at: midpoint(chapterViewport)).isDescendant(of: chapters))
     #expect(sheet.accessibilityHitTest(midpoint(chapterViewport)) == nil)
+    let chapterButton = try #require(accessibleElement(in: window) { $0.accessibilityLabel?() == "Go to Chapter 2 at 0:02" })
+    let chapterPoint = midpoint(try #require(chapterButton.accessibilityFrame?()))
+    let chapterHit = try #require(window.accessibilityHitTest(chapterPoint) as AnyObject?)
+    #expect(chapterHit.accessibilityLabel?() == "Go to Chapter 2 at 0:02")
+    #expect(chapterHit.accessibilityRole?() == .button)
+    #expect(materialized.count < first.chapters.count, "Chapter rows should remain lazy")
+    let nativeButton = try #require((chapterHit as? NSButtonCell)?.controlView as? NSButton)
+    #expect(nativeButton.sendAction(nativeButton.action, to: nativeButton.target))
+    try await layout()
+    await player.settle()
+    #expect(player.display?.position == 2)
 
     model.nowPlaying.close()
     try await layout()
     #expect(accessibleElement(in: window) { $0 is NSSplitView } != nil)
     await app.shutdownPlayback()
 }
+
+@MainActor @Test func hostedNowPlayingDeliversFocusToItsRenderedTargets() async throws {
+    let (db, player, _, _) = try await playbackFixture()
+    let app = ApplicationModel(store: MemoryConnectionStore(), automaticSync: false, databaseFactory: { _ in db })
+    await app.startStandalone()
+    await app.playback?.shutdown()
+    app.installPlaybackForTesting(player)
+    let library = try #require(app.library)
+    let presentation = NowPlayingPresentation(), probe = NowPlayingFocusProbe()
+    let surface = NowPlayingSurface(presentation: presentation, controller: player, library: library, app: app,
+                                    playlistPresentation: PlaylistPresentation(), openPlaylist: {}, barHeightChanged: { _ in })
+        .environment(\.nowPlayingFocusProbe, probe)
+    let window = NSWindow(contentViewController: NSHostingController(rootView: surface))
+    window.isReleasedWhenClosed = false
+    window.setContentSize(NSSize(width: 1180, height: 760))
+    defer { window.close() }
+
+    func waitForFocusDelivery(_ target: NowPlayingFocusTarget) async throws -> Bool {
+        for _ in 0..<50 {
+            window.contentView?.superview?.layoutSubtreeIfNeeded()
+            if probe.delivered == target { return true }
+            try await Task.sleep(for: .milliseconds(20))
+        }
+        return false
+    }
+
+    presentation.open() // The action exported to Controls > Now Playing.
+    #expect(try await waitForFocusDelivery(.section))
+    presentation.close()
+    #expect(try await waitForFocusDelivery(.artwork))
+    presentation.open(from: .queue) // The action exported to Up Next.
+    #expect(try await waitForFocusDelivery(.upNext))
+
+    // Drive the Escape monitor's key-window decision without activating the test process.
+    #expect(!presentation.escape(inKeyWindow: false, hasAttachedSheet: false))
+    #expect(presentation.escape(inKeyWindow: true, hasAttachedSheet: window.attachedSheet != nil))
+    #expect(try await waitForFocusDelivery(.queue))
+    #expect(!window.isVisible)
+    await app.shutdownPlayback()
+}
+
 #endif

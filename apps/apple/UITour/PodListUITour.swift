@@ -1032,6 +1032,7 @@ final class PodListUITour: XCTestCase {
         let first = app.windows[firstID]
         let firstBar = first.descendants(matching: .any).matching(identifier: "library.player").firstMatch
         let firstClose = first.buttons["nowPlaying.close"]
+        let firstSheet = first.descendants(matching: .any).matching(identifier: "nowPlaying.sheet").firstMatch
         let firstSection = first.descendants(matching: .any).matching(identifier: "nowPlaying.section").firstMatch
         try menuCommand("Controls", "Now Playing", until: firstClose, waitForEnabled: true)
         XCTAssertTrue(waitForFocus(in: firstSection), "Controls must focus the sheet's section selector")
@@ -1041,19 +1042,30 @@ final class PodListUITour: XCTestCase {
         // ⌘N is New View; New Window lives in File.
         try menuCommand("File", "New Window", until: second)
         try ready(second)
-        XCTAssertFalse(second.buttons["nowPlaying.close"].exists)
+        let secondClose = second.buttons["nowPlaying.close"]
+        let secondSheet = second.descendants(matching: .any).matching(identifier: "nowPlaying.sheet").firstMatch
+        XCTAssertFalse(secondClose.exists)
+        XCTAssertFalse(secondSheet.exists)
         let secondBar = second.descendants(matching: .any).matching(identifier: "library.player").firstMatch
-        try click(secondBar.buttons["Up Next"])
+        let secondQueue = secondBar.buttons["Up Next"]
+        try click(secondQueue)
+        try ready(secondSheet)
         XCTAssertTrue(waitForFocus(in: second.buttons["nowPlaying.switchPlaylist"]), "The queue button must focus Up Next")
         second.typeKey(.escape, modifierFlags: [])
-        XCTAssertTrue(second.buttons["nowPlaying.close"].waitForNonExistence(timeout: 10))
-        XCTAssertTrue(waitForFocus(in: secondBar.buttons["Up Next"]), "Escape must return focus to the queue button")
-        XCTAssertTrue(firstClose.exists, "The first Library still owns its open sheet")
+        XCTAssertTrue(secondClose.waitForNonExistence(timeout: 10))
+        XCTAssertTrue(secondSheet.waitForNonExistence(timeout: 10))
+        XCTAssertTrue(waitForFocus(in: secondQueue), "Escape must return focus to the queue button")
+        XCTAssertTrue(firstSheet.exists, "The first Library still owns its open sheet")
 
         second.typeKey("w", modifierFlags: .command)
         XCTAssertTrue(second.waitForNonExistence(timeout: 10))
+        try ready(firstClose)
+        try ready(firstSheet)
+        // Use AppKit’s window menu to put the first window in front before its pointer check.
+        try menuCommand("Window", first.title, until: firstClose)
         try click(firstClose)
         XCTAssertTrue(firstClose.waitForNonExistence(timeout: 10))
+        XCTAssertTrue(firstSheet.waitForNonExistence(timeout: 10))
         XCTAssertTrue(waitForFocus(in: firstBar.buttons["Open Now Playing"]), "Controls uses Artwork as its return target")
     }
 
@@ -1064,8 +1076,10 @@ final class PodListUITour: XCTestCase {
         try openNowPlaying()
         try selectNowPlayingTab("Chapters")
         try ready(text(title, in: playerBar))
+        try ready(playerBar.buttons["Pause"])
         let position = playerBar.sliders["Position"]
-        let advanced = NSPredicate { _, _ in (self.syncSeconds(position) ?? 0) >= 1 }
+        let initialPosition = try XCTUnwrap(syncSeconds(position))
+        let advanced = NSPredicate { _, _ in (self.syncSeconds(position) ?? 0) > initialPosition }
         XCTAssertEqual(XCTWaiter.wait(for: [XCTNSPredicateExpectation(predicate: advanced, object: nil)], timeout: 20), .completed)
         try menuCommand("Controls", "Pause", until: playerBar.buttons["Play"], waitForEnabled: true)
         try click(nowPlayingSheet.buttons["Go to The question at 11:18"])
@@ -1103,6 +1117,7 @@ final class PodListUITour: XCTestCase {
         try menuCommand("Controls", "Now Playing", until: nowPlayingClose, waitForEnabled: true)
         try click(button("Open Active Playlist", in: nowPlayingSheet))
         try waitForNowPlayingToClose()
+        try ready(text(title, in: episodeList))
 
         // Keep an Entry selected behind the sheet and choose a different one in Up Next.
         try firstEpisodePoint().click()
@@ -1121,7 +1136,10 @@ final class PodListUITour: XCTestCase {
         let upcomingTitle = String(playUpcoming.label.dropFirst(playPrefix.count))
         XCTAssertFalse(upcomingTitle.isEmpty)
         XCTAssertNotEqual(coveredTitle, upcomingTitle)
-        try click(upNext)
+        // Select the row away from its move and play controls.
+        XCTAssertLessThan(upNext.frame.midX, playUpcoming.frame.minX)
+        upNext.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.5)).click()
+        XCTAssertTrue(upNext.wait(for: \.isSelected, toEqual: true, timeout: 5))
         try menuCommand("Episode", "Remove from Playlist", waitForEnabled: true)
         XCTAssertTrue(text(upcomingTitle, in: queue).waitForNonExistence(timeout: 10))
         try click(nowPlayingClose)

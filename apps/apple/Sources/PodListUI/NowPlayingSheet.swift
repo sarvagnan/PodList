@@ -21,6 +21,9 @@ struct NowPlayingFocusModifier: ViewModifier {
     let bindings: NowPlayingFocusBindings?
     let target: NowPlayingFocusTarget
     var enabled = true
+    #if DEBUG
+    @Environment(\.nowPlayingFocusProbe) private var focusProbe
+    #endif
 
     func body(content: Content) -> some SwiftUI.View {
         if let bindings {
@@ -33,12 +36,25 @@ struct NowPlayingFocusModifier: ViewModifier {
                     guard !Task.isCancelled else { return }
                     bindings.keyboard.wrappedValue = target
                     bindings.voiceOver.wrappedValue = target
+                    #if DEBUG
+                    focusProbe?.delivered = target
+                    #endif
                 }
         } else {
             content
         }
     }
 }
+
+#if DEBUG
+@MainActor final class NowPlayingFocusProbe {
+    var delivered: NowPlayingFocusTarget?
+}
+
+extension EnvironmentValues {
+    @Entry var nowPlayingFocusProbe: NowPlayingFocusProbe?
+}
+#endif
 
 @MainActor @Observable
 final class NowPlayingPresentation {
@@ -381,6 +397,7 @@ struct NowPlayingChapters: SwiftUI.View {
         let podcast: String
         let initials: String
         let time: String
+        let seekLabel: String
         let selection: LibraryValue<Bool>
         var id: ChapterRow.ID { chapter.id }
     }
@@ -433,8 +450,10 @@ struct NowPlayingChapters: SwiftUI.View {
         let podcast = episode?.podcast ?? ""
         let initials = Presentation.initials(podcast)
         return zip(chapters, selections).map { chapter, selection in
-            Row(chapter: chapter, artwork: chapter.chapter.artwork.flatMap { URL(string: $0.url) } ?? episode?.artworkURL,
-                podcast: podcast, initials: initials, time: Presentation.time(chapter.chapter.start), selection: selection)
+            let time = Presentation.time(chapter.chapter.start)
+            return Row(chapter: chapter, artwork: chapter.chapter.artwork.flatMap { URL(string: $0.url) } ?? episode?.artworkURL,
+                       podcast: podcast, initials: initials, time: time, seekLabel: "Go to \(chapter.title) at \(time)",
+                       selection: selection)
         }
     }
 }
@@ -450,7 +469,8 @@ private struct NowPlayingChapterRow: SwiftUI.View {
         let _ = app.nowPlayingChapterRowEvaluated?(row.chapter.index)
         #endif
         let active = row.selection.value
-        Button { controller.seek(row.chapter.chapter.start) } label: {
+        NowPlayingChapterButton(title: row.seekLabel, selected: active,
+                                controller: controller, position: row.chapter.chapter.start) {
             HStack(spacing: 8) {
                 ArtworkView(url: row.artwork, title: row.podcast, size: 28, initials: row.initials)
                 Text(row.chapter.title).fontWeight(active ? .semibold : .regular)
@@ -458,12 +478,78 @@ private struct NowPlayingChapterRow: SwiftUI.View {
                 Text(row.time).macContentFont(.caption).monospacedDigit()
             }
             .padding(5).frame(maxWidth: .infinity, alignment: .leading)
-            .contentShape(Rectangle())
         }
-        .buttonStyle(.plain)
         .background(active ? Color.accentColor.opacity(0.12) : .clear, in: .rect(cornerRadius: 5))
-        .accessibilityLabel("Go to \(row.chapter.title) at \(row.time)")
-        .accessibilityAddTraits(active ? .isSelected : [])
+    }
+}
+
+/// Keep the chapter controls native inside the lazy scroll view. AppKit's
+/// point queries reach the button instead of stopping at the scroll container.
+private struct NowPlayingChapterButton<Label: SwiftUI.View>: NSViewRepresentable {
+    let title: String
+    let selected: Bool
+    let controller: PlaybackController
+    let position: Double
+    @ViewBuilder let label: Label
+
+    struct Content: SwiftUI.View {
+        let label: Label
+        let environment: EnvironmentValues
+
+        var body: some SwiftUI.View {
+            label.environment(\.self, environment).accessibilityHidden(true)
+        }
+    }
+
+    func makeNSView(context: Context) -> Host {
+        Host(content: Content(label: label, environment: context.environment))
+    }
+
+    func updateNSView(_ button: Host, context: Context) {
+        button.hosted.rootView = Content(label: label, environment: context.environment)
+        button.title = title
+        button.setAccessibilityLabel(title)
+        button.setAccessibilitySelected(selected)
+        button.controller = controller
+        button.position = position
+    }
+
+    func sizeThatFits(_ proposal: ProposedViewSize, nsView: Host, context: Context) -> CGSize? {
+        guard let width = proposal.width, width.isFinite else { return nil }
+        return nsView.hosted.sizeThatFits(in: CGSize(width: width, height: .greatestFiniteMagnitude))
+    }
+
+    final class Host: NSButton {
+        let hosted: NSHostingController<Content>
+        weak var controller: PlaybackController?
+        var position: Double = 0
+
+        init(content: Content) {
+            hosted = NSHostingController(rootView: content)
+            super.init(frame: .zero)
+            cell = Cell()
+            isBordered = false
+            target = self
+            action = #selector(seek)
+            hosted.sizingOptions = []
+            hosted.view.autoresizingMask = [.width, .height]
+            hosted.view.frame = bounds
+            addSubview(hosted.view)
+        }
+
+        required init?(coder: NSCoder) { nil }
+
+        override func hitTest(_ point: NSPoint) -> NSView? { super.hitTest(point) == nil ? nil : self }
+
+        @objc private func seek() { controller?.seek(position) }
+
+        final class Cell: NSButtonCell {
+            override func accessibilityLabel() -> String? { title }
+
+            override func drawTitle(_ title: NSAttributedString, withFrame frame: NSRect, in controlView: NSView) -> NSRect {
+                frame // The hosting view draws the row's label.
+            }
+        }
     }
 }
 #endif
