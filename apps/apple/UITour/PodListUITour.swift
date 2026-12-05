@@ -1062,7 +1062,10 @@ final class PodListUITour: XCTestCase {
         try ready(firstClose)
         try ready(firstSheet)
         // Use AppKit’s window menu to put the first window in front before its pointer check.
-        try menuCommand("Window", first.title, until: firstClose)
+        // The window's AX title is "Title – Subtitle"; the Window menu lists it as "Title (Subtitle)".
+        let titleParts = first.title.components(separatedBy: " – ")
+        let windowEntry = titleParts.count == 2 ? "\(titleParts[0]) (\(titleParts[1]))" : first.title
+        try menuCommand("Window", windowEntry, until: firstClose)
         try click(firstClose)
         XCTAssertTrue(firstClose.waitForNonExistence(timeout: 10))
         XCTAssertTrue(firstSheet.waitForNonExistence(timeout: 10))
