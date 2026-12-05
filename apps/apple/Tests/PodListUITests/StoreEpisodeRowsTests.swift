@@ -351,27 +351,6 @@ func storedEpisodeRowsMatchTheInMemoryLibraryAndViews(seed: UInt64) async throws
 }
 
 #if DEBUG
-@MainActor private final class StoreReadBarrier {
-    private(set) var entries = 0
-    private var opened = false
-    private var waiters: [CheckedContinuation<Void, Never>] = []
-
-    func hold() async {
-        guard !opened else { return }
-        await withCheckedContinuation { continuation in
-            waiters.append(continuation)
-            entries += 1
-        }
-    }
-
-    func release() {
-        opened = true
-        let waiting = waiters
-        waiters.removeAll()
-        for continuation in waiting { continuation.resume() }
-    }
-}
-
 private func reviewFixtureView(_ filter: ViewFilter = .init()) -> PodListDomain.View {
     .init(id: "review", name: "Review", filter: filter, sort: .publishedDesc, limit: nil)
 }
@@ -416,21 +395,26 @@ private func reviewEpisodes() -> [Episode] {
     let order = StoreReadBarrier()
     rows.beforeChangeSubscription = registration.hold
     rows.beforeOrderRead = order.hold
-    var subscribed = false
-    rows.changeSubscriptionReady = { subscribed = true }
+    let subscribed = StoreTestSignal()
+    rows.changeSubscriptionReady = subscribed.send
     let task = Task { await rows.run(.search("title"), database: db, window: window) }
     defer { task.cancel(); registration.release(); order.release() }
-    try await until { rows.count == 40 && order.entries == 1 && registration.entries == 1 }
+    try await registration.waitForEntries()
+    try await order.waitForEntries()
+    try #require(rows.count == 40)
     try await db.upsertLibrary(subscriptions: [], episodes: [episode("extra", title: "Title Extra", published: 90)], cursor: 1)
+    let pageRevision = await db.libraryRevision()
     #expect(db.episodeStore.publishedRevision == rows.revision)
+    #expect(pageRevision > rows.revision)
     registration.release()
-    try await until { subscribed }
+    try await subscribed.wait("the change subscription")
     order.release()
     await rows.waitForOrder()
     #expect(rows.totalCount == nil)
     // Cancellation and network failure flush the final partial page without another commit.
     await db.finishCatalogueChanges()
-    try await until({ rows.totalCount == 85 }, timeout: .seconds(1))
+    try await waitForStoreOrder(rows) { rows.revision == pageRevision && rows.totalCount != nil }
+    #expect(rows.totalCount == 85)
 }
 
 @MainActor
@@ -446,7 +430,8 @@ private func reviewEpisodes() -> [Episode] {
     let rows = StoreEpisodeRows()
     let first = Task { await rows.run(.search("title"), database: db, window: window) }
     defer { first.cancel() }
-    try await until { rows.totalCount == 84 }
+    try await waitForInitialStoreOrder(rows)
+    try #require(rows.totalCount == 84)
     rows.select([0])
     await rows.waitForSelection()
     try #require(window.selection == ["row-0"])
@@ -455,12 +440,14 @@ private func reviewEpisodes() -> [Episode] {
     rows.beforeSelectionRead = barrier.hold
     defer { barrier.release() }
     rows.select(IndexSet(integersIn: 45..<65))
-    try await until { barrier.entries == 1 }
+    try await barrier.waitForEntries()
     window.search = "keep"
     first.cancel()
+    let previousGeneration = rows.generation
     let narrowed = Task { await rows.run(.search("keep"), database: db, window: window) }
     defer { narrowed.cancel() }
-    try await until { rows.totalCount == 11 }
+    try await waitForStoreOrder(rows) { rows.generation != previousGeneration && rows.totalCount != nil }
+    try #require(rows.totalCount == 11)
     barrier.release()
     await rows.waitForSelection()
     let expected = (50..<60).map { "row-\($0)" }
@@ -481,7 +468,8 @@ private func reviewEpisodes() -> [Episode] {
     let rows = StoreEpisodeRows()
     let first = Task { await rows.run(.search("title"), database: db, window: window) }
     defer { first.cancel() }
-    try await until { rows.totalCount == 84 }
+    try await waitForInitialStoreOrder(rows)
+    try #require(rows.totalCount == 84)
     let scroll = NativeEpisodeScrollView(podcast: false)
     let coordinator = NativeEpisodeTable.Coordinator()
     coordinator.attach(to: scroll)
@@ -494,19 +482,24 @@ private func reviewEpisodes() -> [Episode] {
 
     let commands = StoreReadBarrier()
     coordinator.beforeSelectionCommandRead = commands.hold
+    var commandTasks: [Task<Void, Never>] = []
+    coordinator.selectionCommandStarted = { commandTasks.append($0) }
     defer { commands.release() }
     let range = 35..<80
     scroll.table.selectRowIndexes(IndexSet(integersIn: range), byExtendingSelection: false)
     coordinator.copy(in: scroll.table)
     coordinator.activateSelection(in: scroll.table)
-    try await until { commands.entries == 2 }
+    try #require(commandTasks.count == 2)
+    try await commands.waitForEntries(2)
     window.search = "title 5"
     first.cancel()
+    let previousGeneration = rows.generation
     let narrowed = Task { await rows.run(.search("title 5"), database: db, window: window) }
     defer { narrowed.cancel() }
-    try await until { rows.totalCount == episodes.filter { $0.title.contains("5") }.count }
+    try await waitForStoreOrder(rows) { rows.generation != previousGeneration && rows.totalCount != nil }
+    try #require(rows.totalCount == episodes.filter { $0.title.contains("5") }.count)
     commands.release()
-    try await until { copied != nil }
+    for task in commandTasks { await task.value }
     #expect(copied == episodes[range].map(\.id))
     #expect(activated == nil)
 }
@@ -532,7 +525,7 @@ private func reviewEpisodes() -> [Episode] {
     defer { barrier.release() }
     try #require(window.open(.episode("b"), in: library, episodeAvailable: try await db.episodeStore.containsInLibrary("b")))
     rows.syncSelection(window.selection)
-    try await until { barrier.entries == 1 }
+    try await barrier.waitForEntries()
     #expect(rows.selection.ids == ["a"])
     let clicked = try #require(rows.id(at: 1))
     let targets = rows.menuIDs(clicked: clicked, row: 1, selected: [1])
@@ -563,7 +556,7 @@ func pendingNativeSelectionSurvivesListPublication(inserting: Bool) async throws
     defer { barrier.release() }
     if inserting { rows.select(IndexSet(integersIn: 50..<60)) }
     else { rows.selectAll() }
-    try await until { barrier.entries == 1 }
+    try await barrier.waitForEntries()
     let previous = rows.revision
     if inserting {
         try await db.upsertLibrary(subscriptions: [], episodes: [episode("inserted", published: 500)])
@@ -621,7 +614,7 @@ private func reviewDatabaseDirectory() throws -> URL {
     rows.beforeSelectionRead = barrier.hold
     defer { barrier.release() }
     scroll.table.selectRowIndexes(IndexSet(integersIn: 35..<60), byExtendingSelection: false)
-    try await until { barrier.entries == 1 }
+    try await barrier.waitForEntries()
     #expect(rows.selection.ids == ["row-0"])
     #expect(rows.id(at: 55) == nil)
 
@@ -658,13 +651,13 @@ private func reviewDatabaseDirectory() throws -> URL {
     rows.beforeOrderRead = barrier.hold
     defer { barrier.release() }
     try await db.record(.setStar(episodeId: "a", starred: true), at: 1)
-    try await until { barrier.entries == 1 }
+    try await barrier.waitForEntries()
 
     let viewportBarrier = StoreReadBarrier()
     rows.beforeViewportRead = viewportBarrier.hold
     defer { viewportBarrier.release() }
     rows.loadRows(0..<2)
-    try await until { viewportBarrier.entries == 1 }
+    try await viewportBarrier.waitForEntries()
     var renamed = a
     renamed.title = "Unpublished Title"
     renamed.published = 3
@@ -699,7 +692,7 @@ private func reviewDatabaseDirectory() throws -> URL {
     app.beforeInstallingEditor = editorBarrier.hold
     let startup = Task { await app.startStandalone() }
     defer { editorBarrier.release(); startup.cancel() }
-    try await until { editorBarrier.entries == 1 }
+    try await editorBarrier.waitForEntries()
     #expect(app.editing == nil)
 
     let controller = NSHostingController(rootView: PodListWindow(app: app, initialDestination: .view("review"))
