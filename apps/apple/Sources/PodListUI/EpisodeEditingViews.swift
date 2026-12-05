@@ -192,10 +192,10 @@ struct EpisodeActionItems: SwiftUI.View {
         return ShareLinks.web(storedSelection?.summary?.shareURL) ?? metadataForTarget?.shareURL
     }
     private var allStarred: Bool {
-        storedSelection?.allStarred ?? (!ids.isEmpty && ids.allSatisfy { library?.state.episodeStates[$0]?.starred == true })
+        storedSelection?.allStarred ?? (!ids.isEmpty && ids.allSatisfy { library?.episodeFact($0)?.starred == true })
     }
     private var allPlayed: Bool {
-        storedSelection?.allPlayed ?? (!ids.isEmpty && ids.allSatisfy { library?.state.episodeStates[$0]?.played != nil })
+        storedSelection?.allPlayed ?? (!ids.isEmpty && ids.allSatisfy { library?.episodeFact($0)?.played != nil })
     }
 }
 

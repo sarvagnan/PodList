@@ -146,3 +146,47 @@ func incrementalWritesMatchFullReplacement(_ name: String) async throws {
     // Confirming locally visible State writes acknowledgements, sync metadata and the revision.
     #expect(try await totalWrites() - beforeConfirmation == Int64(sent.count) + 4)
 }
+
+@Test func batchPlayedUndoPreservesOperationsAndPlaylistOrder() async throws {
+    let db = try LocalDatabase(path: ":memory:")
+    let seed: [Change] = [
+        .createPlaylist(playlistId: "unrelated", name: "Unrelated", clearOnPlayed: false),
+        .createPlaylist(playlistId: "commute", name: "Commute", clearOnPlayed: true),
+        .addEntry(playlistId: "commute", episodeId: "a", placement: .last),
+        .addEntry(playlistId: "commute", episodeId: "b", placement: .last),
+        .reportPosition(playlistId: "commute", episodeId: "b", position: 25, listenedAt: 1),
+        .setStar(episodeId: "b", starred: true),
+    ]
+    let initial = seed.reduce(State.initial()) { StateRules.apply($0, change: $1, at: 1) }
+    try await db.saveState(initial)
+    let before = try await db.readLibraryUpdate(since: nil)
+    let edits: [Change] = ["a", "b"].map { .markPlayed(episodeId: $0, source: .user) }
+    var expected = initial
+    var inverse: [Change] = []
+    for edit in edits {
+        inverse = EditUndo.inverse(expected, change: edit, at: 2) + inverse
+        expected = StateRules.apply(expected, change: edit, at: 2)
+    }
+    let recorded = try await db.reversibleEditWithRevision(at: 2, changes: edits) { _ in edits }
+    #expect(recorded.inverse == inverse)
+    #expect(try await db.loadState() == expected)
+    let update = try await db.readLibraryUpdate(since: before.revision)
+    guard case let .patch(patch) = update.value else {
+        Issue.record("A local edit should publish a keyed patch")
+        return
+    }
+    #expect(update.revision == recorded.revision)
+    #expect(patch.episodes == ["a", "b"])
+    #expect(patch.state.playlists.map(\.id) == ["commute"])
+
+    let reversed = try await db.reverseEdit(inverse, at: 3)
+    let restored = try await db.loadState()
+    #expect(restored.playlists.map(\.id) == initial.playlists.map(\.id))
+    #expect(restored.playlists.last?.entries.map(\.episodeId) == ["a", "b"])
+    #expect(restored.playlists.last?.entries.last?.position == 25)
+    #expect(restored.episodeStates == initial.episodeStates)
+    #expect(reversed.restoredEntries.map(\.episodeIDs) == [["a", "b"]])
+    let outbox = try await db.outbox()
+    #expect(outbox.map(\.sequence) == outbox.indices.map(Int64.init))
+    #expect(Array(outbox.prefix(edits.count).map(\.change)) == edits)
+}

@@ -3,8 +3,8 @@ import PodListDomain
 
 /// State and Subscription metadata published to the UI. Episode rows have their own change feed.
 public struct LibrarySnapshot: Equatable, Sendable {
-    public let isReady: Bool
-    public let state: State
+    public package(set) var isReady: Bool
+    public package(set) var state: State
     public let subscriptions: [Subscription]
     public let podcastLinks: [String: String]
 
@@ -18,20 +18,7 @@ public struct LibrarySnapshot: Equatable, Sendable {
 
 extension LocalDatabase {
     public nonisolated func readLibraryMetadata() async throws -> LibrarySnapshot {
-        try await episodeStore.readMetadata { db in
-            let state = try StateIndex.rowsToState(db.stateRows(includingEntryIndex: false))
-            let subscriptions = try db.readSubscriptions(where: "1")
-            let links = try db.read("SELECT id, website_url FROM subscription WHERE website_url IS NOT NULL") {
-                ($0.text(0)!, $0.text(1)!)
-            }
-            let ready = try self.standalone || db.read("""
-                SELECT 1 FROM sync_meta
-                WHERE key = 'initialCatalogueComplete' AND value = 'true'
-                  AND EXISTS (SELECT 1 FROM sync_meta WHERE key = 'userCursor')
-                """) { _ in true }.first == true
-            return LibrarySnapshot(state: state, subscriptions: subscriptions,
-                podcastLinks: Dictionary(uniqueKeysWithValues: links), isReady: ready)
-        }
+        try await episodeStore.readMetadata { try $0.libraryMetadata(standalone: self.standalone) }
     }
 
     public func readSubscription(id: String) throws -> Subscription? {
@@ -48,6 +35,36 @@ extension LocalDatabase {
 }
 
 extension SQLite {
+    func libraryMetadata(standalone: Bool) throws -> LibrarySnapshot {
+        var state = try StateIndex.rowsToState(stateRows(includingEntryIndex: false, includingEpisodeFacts: false))
+        state.episodeStates = try episodeFacts()
+        let subscriptions = try readSubscriptions(where: "1")
+        let links = try read("SELECT id, website_url FROM subscription WHERE website_url IS NOT NULL") {
+            ($0.text(0)!, $0.text(1)!)
+        }
+        return LibrarySnapshot(state: state, subscriptions: subscriptions,
+            podcastLinks: Dictionary(uniqueKeysWithValues: links), isReady: try libraryIsReady(standalone: standalone))
+    }
+
+    func libraryIsReady(standalone: Bool) throws -> Bool {
+        try standalone || read("""
+            SELECT 1 FROM sync_meta
+            WHERE key = 'initialCatalogueComplete' AND value = 'true'
+              AND EXISTS (SELECT 1 FROM sync_meta WHERE key = 'userCursor')
+            """) { _ in true }.first == true
+    }
+
+    private func episodeFacts() throws -> [String: EpisodeState] {
+        var facts: [String: EpisodeState] = [:]
+        let decoder = JSONDecoder()
+        try scan("SELECT episode_id, played_source, starred FROM episode_state", []) { row in
+            let id = row.text(0)!
+            let played = try row.text(1).map { try decoder.decode(Played.self, from: Data($0.utf8)) }
+            facts[id] = EpisodeState(episodeId: id, played: played, starred: row.int(2) == 1)
+        }
+        return facts
+    }
+
     func readSubscriptions(where predicate: String, params: [SQLValue] = []) throws -> [Subscription] {
         var subscriptions = try read("""
             SELECT id, feed_url, title, author, description, artwork_url, subscribed_at,

@@ -243,6 +243,7 @@ public actor LocalDatabase {
 
     private func replaceState(_ state: State) throws {
         storage.markDownloadScopeReset()
+        storage.requireStateSnapshot()
         try ProtocolValidation.validateDownloadRules(state)
         let rows = try StateIndex.stateToRows(state)
         for table in StateIndex.tables {
@@ -260,8 +261,12 @@ public actor LocalDatabase {
     /// The caller holds the transaction that read these rows and updates the operation log.
     private func writeStateChanges(_ state: State, from before: StateRows) throws {
         try ProtocolValidation.validateDownloadRules(state)
+        try writeStateRows(StateIndex.stateToRows(state), from: before, scoped: false)
+    }
+
+    func writeStateRows(_ after: StateRows, from before: StateRows, scoped: Bool) throws {
         storage.markDownloadStateResolved()
-        let after = try StateIndex.stateToRows(state)
+        if !scoped { storage.requireStateSnapshot() }
         for (table, columns) in StateIndex.tableKeys {
             func key(_ row: Row) throws -> [Data] {
                 // SQLite's TEXT keys compare bytes, including for canonically equivalent strings.
@@ -274,6 +279,7 @@ public actor LocalDatabase {
             var remaining = try Dictionary(uniqueKeysWithValues: (before[table] ?? []).map { (try key($0), $0) })
             for row in after[table] ?? [] {
                 guard let previous = remaining.removeValue(forKey: try key(row)) else {
+                    if scoped { storage.trackStateMetadata(table, row: row) }
                     storage.trackStateImpact(table: table, old: nil, new: row)
                     try storage.insert(table, row)
                     continue
@@ -285,11 +291,13 @@ public actor LocalDatabase {
                     return old != new
                 }.sorted()
                 guard !changed.isEmpty else { continue }
+                if scoped { storage.trackStateMetadata(table, row: row) }
                 storage.trackStateImpact(table: table, old: previous, new: row)
                 let assignments = changed.map { "\($0) = ?" }.joined(separator: ", ")
                 try storage.execute("UPDATE \(table) SET \(assignments) WHERE \(predicate)", changed.map { row[$0]! } + columns.map { row[$0]! })
             }
             for row in remaining.values {
+                if scoped { storage.trackStateMetadata(table, row: row) }
                 storage.trackStateImpact(table: table, old: row, new: nil)
                 try storage.execute("DELETE FROM \(table) WHERE \(predicate)", columns.map { row[$0]! })
             }
@@ -298,10 +306,21 @@ public actor LocalDatabase {
     @discardableResult
     public func ensureState(settings: PlaybackSettings = State.initial().playbackSettings) throws -> State {
         try storage.transaction {
-            if try storage.query("SELECT key FROM setting WHERE key = 'activePlaylistId'").isEmpty { try replaceState(.initial(settings: settings)) }
+            try initializeState(settings: settings)
             return try loadState()
         }
     }
+
+    package func ensureStateExists() throws {
+        try storage.transaction { try initializeState(settings: State.initial().playbackSettings) }
+    }
+
+    private func initializeState(settings: PlaybackSettings) throws {
+        if try storage.query("SELECT key FROM setting WHERE key = 'activePlaylistId'").isEmpty {
+            try replaceState(.initial(settings: settings))
+        }
+    }
+
     public func evaluate(_ view: View, now: Int64) async throws -> [Row] {
         let compiled = ViewQuery.compile(view, now: now)
         if let reader { return try await reader.query(compiled) }
@@ -437,6 +456,9 @@ public actor LocalDatabase {
     }
     public func setMeta(_ key: String, _ value: String) throws {
         try storage.execute("INSERT INTO sync_meta (key, value) VALUES (?, ?) ON CONFLICT (key) DO UPDATE SET value = excluded.value WHERE sync_meta.value IS NOT excluded.value", [.text(key), .text(value)])
+        if (key == "initialCatalogueComplete" || key == "userCursor"), storage.lastStatementChanges > 0 {
+            storage.requireStateSnapshot()
+        }
     }
     public func installation() throws -> Device {
         try storage.transaction {
@@ -456,20 +478,17 @@ public actor LocalDatabase {
     }
     @discardableResult
     public func recordAll(_ changes: [Change], at: Int64, ids: [String]? = nil) throws -> [Operation] {
+        #if PODLIST_STATE_BENCH
+        let start = ContinuousClock.now
+        defer { StateBenchmarkTrace.current?.add("recordAll", since: start) }
+        #endif
         let ids = ids ?? changes.map { _ in UUID().uuidString }
-        guard ids.count == changes.count else { throw DatabaseFailure(description: "Operation ids must match Changes") }
         return try storage.transaction {
-            let device = try installation()
-            var sequence = try getMeta("sequence").flatMap(Int64.init) ?? 0
-            let before = try readStateRows()
+            let scope = StateWriteScope(changes, capturingInverse: false)
+            let before = try scope.map { try storage.scopedStateRows($0) } ?? readStateRows()
             var state = try StateIndex.rowsToState(before)
-            var operations: [Operation] = []
-            for (change, id) in zip(changes, ids) {
-                try requireServerSupport(change)
-                let operation = Operation(id: id, deviceId: device.id, sequence: sequence, recordedAt: at, change: change)
-                try ProtocolValidation.validate(operation)
-                sequence += 1
-                try storage.execute("INSERT INTO \(standalone ? "local_operation" : "outbox") (id, operation) VALUES (?, ?)", [.text(id), .text(try ProtocolJSON.encode(operation))])
+            let operations = try appendOperations(changes, at: at, ids: ids) { operation in
+                let change = operation.change
                 if standalone {
                     switch change {
                     case .setSubscriptionOverrides: try applySubscriptionMetadata(change)
@@ -487,17 +506,40 @@ public actor LocalDatabase {
                     }
                 }
                 state = StateRules.apply(state, change: change, at: at)
-                operations.append(operation)
             }
-            try setMeta("sequence", String(sequence))
-            try writeStateChanges(state, from: before)
+            if scope != nil { try writeScopedState(state, from: before) }
+            else { try writeStateChanges(state, from: before) }
             return operations
         }
+    }
+
+    /// Append Operations in the original sequence under the caller's write transaction.
+    func appendOperations(_ changes: [Change], at: Int64, ids: [String],
+                          apply: (Operation) throws -> Void) throws -> [Operation] {
+        guard ids.count == changes.count else { throw DatabaseFailure(description: "Operation ids must match Changes") }
+        let device = try installation()
+        var sequence = try getMeta("sequence").flatMap(Int64.init) ?? 0
+        var operations: [Operation] = []
+        for (change, id) in zip(changes, ids) {
+            try requireServerSupport(change)
+            let operation = Operation(id: id, deviceId: device.id, sequence: sequence, recordedAt: at, change: change)
+            try ProtocolValidation.validate(operation)
+            sequence += 1
+            try storage.execute("INSERT INTO \(standalone ? "local_operation" : "outbox") (id, operation) VALUES (?, ?)",
+                                [.text(id), .text(try ProtocolJSON.encode(operation))])
+            try apply(operation)
+            operations.append(operation)
+        }
+        try setMeta("sequence", String(sequence))
+        return operations
     }
 
     package func recordPlaybackReport(_ changes: [Change], at: Int64, ids: [String]? = nil,
                                       isPlaying: Bool) throws {
         try recordAll(changes, at: at, ids: ids)
+        #if PODLIST_STATE_BENCH
+        StateBenchmarkTrace.current?.commit()
+        #endif
         if isPlaying, changes.contains(where: {
             switch $0 {
             case .reportPosition, .recordListening: true
@@ -529,9 +571,19 @@ public actor LocalDatabase {
         try reversibleEditWithRevision(at: at, validateNames: validateNames, build: build).inverse
     }
 
+    package enum PlaylistEditTarget: Sendable {
+        case active
+        case id(String)
+    }
+
     package func reversibleEditWithRevision(at: Int64, validateNames: Bool = true,
+                                            changes: [Change]? = nil, playlistTarget: PlaylistEditTarget? = nil,
                                             build: @Sendable (State) throws -> [Change]) throws -> (inverse: [Change], revision: Int64) {
-        let inverse = try applyReversibleEdit(at: at, validateNames: validateNames, reversing: false, build: build).inverse
+        let inverse = try applyReversibleEdit(at: at, validateNames: validateNames, reversing: false,
+                                             explicit: changes, playlistTarget: playlistTarget, build: build).inverse
+        #if PODLIST_STATE_BENCH
+        StateBenchmarkTrace.current?.commit()
+        #endif
         return (inverse, libraryRevision())
     }
 
@@ -547,23 +599,50 @@ public actor LocalDatabase {
 
     /// Apply a history step against current State and capture its opposite step.
     public func reverseEdit(_ changes: [Change], at: Int64, collectRestoredEntries: Bool = true) throws -> ReversedEdit {
-        let result = try applyReversibleEdit(at: at, validateNames: true, reversing: true, collectRestoredEntries: collectRestoredEntries) { _ in changes }
+        let result = try applyReversibleEdit(at: at, validateNames: true, reversing: true, collectRestoredEntries: collectRestoredEntries, explicit: changes) { _ in changes }
+        #if PODLIST_STATE_BENCH
+        StateBenchmarkTrace.current?.commit()
+        #endif
         return ReversedEdit(inverse: result.inverse, restoredPlaylistNames: result.restoredPlaylistNames,
                             alreadyRestoredPlaylists: result.alreadyRestoredPlaylists, revision: libraryRevision(),
                             restoredEntries: result.restoredEntries)
     }
 
     private func applyReversibleEdit(at: Int64, validateNames: Bool, reversing: Bool,
-                                     collectRestoredEntries: Bool = false, build: @Sendable (State) throws -> [Change])
+                                     collectRestoredEntries: Bool = false, explicit: [Change]? = nil,
+                                     playlistTarget: PlaylistEditTarget? = nil, build: @Sendable (State) throws -> [Change])
         throws -> (inverse: [Change], restoredPlaylistNames: [String], alreadyRestoredPlaylists: [Playlist],
                    restoredEntries: [RestoredPlaylistEntries]) {
         try storage.transaction {
+            var requested = explicit
+            if let playlistTarget {
+                var scope = StateWriteScope()
+                let id: String
+                switch playlistTarget {
+                case let .id(playlistID): id = playlistID
+                case .active:
+                    let rows = try storage.scopedStateRows(scope, includeEntries: false)
+                    id = try StateIndex.rowsToState(rows).activePlaylistId
+                }
+                scope.playlists.insert(id)
+                let rows = try storage.scopedStateRows(scope, includeEntries: false)
+                requested = try build(StateIndex.rowsToState(rows))
+            }
+            if let requested, let scope = StateWriteScope(requested, capturingInverse: true) {
+                let result = try applyScopedReversibleEdit(requested, scope: scope, at: at,
+                                                          collectRestoredEntries: collectRestoredEntries)
+                return (result.inverse, [], [], result.restored)
+            }
+
             let original = try loadState()
             let changes = try build(original)
             var inverse: [Change] = []
             var restoredIDs = Set<String>()
             var alreadyRestored: [Playlist] = []
             for (index, requested) in changes.enumerated() {
+                #if PODLIST_STATE_BENCH
+                try StateBenchmarkTrace.current?.checkBudget()
+                #endif
                 let before = try loadState()
                 let expanded: [Change]
                 if case let .restorePlaylist(id) = requested {
@@ -659,9 +738,10 @@ public actor LocalDatabase {
 
 
 extension SQLite {
-    func stateRows(includingEntryIndex: Bool) throws -> StateRows {
+    func stateRows(includingEntryIndex: Bool, includingEpisodeFacts: Bool = true) throws -> StateRows {
         var rows: StateRows = [:]
-        for table in StateIndex.tables where includingEntryIndex || table != "entry_index" {
+        for table in StateIndex.tables where (includingEntryIndex || table != "entry_index") &&
+            (includingEpisodeFacts || table != "episode_state") {
             rows[table] = try query("SELECT * FROM \(table) ORDER BY rowid")
         }
         return rows

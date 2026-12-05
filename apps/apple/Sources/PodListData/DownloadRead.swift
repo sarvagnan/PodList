@@ -121,36 +121,42 @@ private extension SQLite {
 
 
 extension LocalDatabase {
-    package func downloadScope(since revision: Int64?) throws -> (revision: Int64, subscriptions: Set<String>?) {
-        guard let revision, case let .changes(through: latest, changes) = libraryChanges(since: revision) else {
-            return (libraryRevision(), nil)
-        }
-        var subscriptions = Set<String>()
-        var subscriptionRows = Set<Int64>()
-        var episodeRows = Set<Int64>()
-        var episodeIDs = Set<String>()
-        let stateParts: Set<String> = ["entry_index", "episode_state", "download_rule"]
-        for change in changes {
-            if change.catalogueComplete || change.downloadScopeReset || !change.deletedEpisodes.isEmpty ||
-                (!change.downloadStateResolved && !change.stateParts.isDisjoint(with: stateParts)) {
+    package nonisolated func downloadScope(since revision: Int64?) async throws -> (revision: Int64, subscriptions: Set<String>?) {
+        try await episodeStore.readMetadata { db in
+            let latest = try db.libraryRevision()
+            guard let revision,
+                  case let .changes(_, changes) = self.publishedRevision.changes(since: revision, through: latest),
+                  !changes.contains(where: \.requiresFullDownloadScope) else {
                 return (latest, nil)
             }
-            subscriptions.formUnion(change.downloadSubscriptionIDs)
-            subscriptionRows.formUnion(change.subscriptions)
-            episodeRows.formUnion(change.insertedEpisodes)
-            episodeRows.formUnion(change.updatedEpisodes)
-            episodeIDs.formUnion(change.downloadEpisodeIDs)
-        }
-        func resolve(_ sql: String, values: [SQLValue]) throws {
-            for start in stride(from: 0, to: values.count, by: 200) {
-                let batch = values[start..<min(start + 200, values.count)]
-                let placeholders = batch.map { _ in "?" }.joined(separator: ",")
-                subscriptions.formUnion(try storage.read(sql + "(\(placeholders))", Array(batch)) { $0.text(0)! })
+            var subscriptions = Set<String>()
+            var subscriptionRows = Set<Int64>()
+            var episodeRows = Set<Int64>()
+            var episodeIDs = Set<String>()
+            for change in changes {
+                subscriptions.formUnion(change.downloadSubscriptionIDs)
+                subscriptionRows.formUnion(change.subscriptions)
+                episodeRows.formUnion(change.insertedEpisodes)
+                episodeRows.formUnion(change.updatedEpisodes)
+                episodeIDs.formUnion(change.downloadEpisodeIDs)
             }
+            func resolve(_ sql: String, values: [SQLValue]) throws -> Int {
+                var count = 0
+                for start in stride(from: 0, to: values.count, by: 200) {
+                    let batch = values[start..<min(start + 200, values.count)]
+                    let placeholders = batch.map { _ in "?" }.joined(separator: ",")
+                    let matches = try db.read(sql + "(\(placeholders))", Array(batch)) { $0.text(0)! }
+                    subscriptions.formUnion(matches)
+                    count += matches.count
+                }
+                return count
+            }
+            _ = try resolve("SELECT id FROM subscription WHERE rowid IN ", values: subscriptionRows.map(SQLValue.integer))
+            _ = try resolve("SELECT subscription_id FROM episode WHERE rowid IN ", values: episodeRows.map(SQLValue.integer))
+            let resolved = try resolve("SELECT subscription_id FROM episode WHERE id IN ", values: episodeIDs.map(SQLValue.text))
+            // A Star can protect a stored Episode whose catalogue row is gone.
+            // Reconcile orphans when no Subscription can be resolved for an edit.
+            return (latest, resolved == episodeIDs.count ? subscriptions : nil)
         }
-        try resolve("SELECT id FROM subscription WHERE rowid IN ", values: subscriptionRows.map(SQLValue.integer))
-        try resolve("SELECT subscription_id FROM episode WHERE rowid IN ", values: episodeRows.map(SQLValue.integer))
-        try resolve("SELECT subscription_id FROM episode WHERE id IN ", values: episodeIDs.map(SQLValue.text))
-        return (latest, subscriptions)
     }
 }

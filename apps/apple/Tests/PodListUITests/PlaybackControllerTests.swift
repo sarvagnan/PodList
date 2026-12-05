@@ -10,7 +10,7 @@ import PodListData
 import SwiftUI
 #endif
 
-private final class FakePlayerClock: Sendable {
+final class FakePlayerClock: Sendable {
     private let value: Mutex<Int64>
     init(now: Int64 = 0) { value = Mutex(now) }
     func advance(_ seconds: Double) { value.withLock { $0 += Int64(seconds * 1000) } }
@@ -154,7 +154,7 @@ func offscreenPositionReportKeepsLibraryWindowAndCaches(destination: Destination
     #expect(state == Counts(models: 0, caches: 0, windowBodies: 0, nowPlayingListBodies: 0))
 }
 #endif
-@MainActor private final class FakeAudio: PlayerAudio {
+@MainActor final class FakeAudio: PlayerAudio {
     var position = 0.0
     var duration: Double? = 100
     var isPlaying = false

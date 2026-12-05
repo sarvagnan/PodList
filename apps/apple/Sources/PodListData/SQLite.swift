@@ -120,6 +120,21 @@ final class SQLite {
 
     func markStatePartChanged(_ table: String) { pendingLibraryChanges?.stateParts.insert(table) }
 
+    func requireStateSnapshot() { pendingLibraryChanges?.requiresStateSnapshot = true }
+
+    func trackStateMetadata(_ table: String, row: Row) {
+        if pendingLibraryChanges?.stateMetadataKeys == nil { pendingLibraryChanges?.stateMetadataKeys = StateMetadataKeys() }
+        switch table {
+        case "episode_state":
+            pendingLibraryChanges?.stateMetadataKeys?.episodes.insert(row["episode_id"]!.string!)
+        case "playlist":
+            pendingLibraryChanges?.stateMetadataKeys?.playlists.insert(row["id"]!.string!)
+        case "setting":
+            pendingLibraryChanges?.stateMetadataKeys?.settings.insert(row["key"]!.string!)
+        default: break
+        }
+    }
+
     func markDownloadScopeReset() { pendingLibraryChanges?.downloadScopeReset = true }
     func markDownloadStateResolved() { pendingLibraryChanges?.downloadStateResolved = true }
 
@@ -407,7 +422,7 @@ final class SQLite {
         return rows
     }
 
-    private func scan(_ sql: String, _ params: [SQLValue], consume: (SQLiteColumns) throws -> Void) throws {
+    func scan(_ sql: String, _ params: [SQLValue], consume: (SQLiteColumns) throws -> Void) throws {
         try withStatement(sql, params) { statement in
             while true {
                 let status = sqlite3_step(statement)

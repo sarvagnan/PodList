@@ -14,6 +14,8 @@ package struct LibraryChanges: Sendable, Equatable {
     var downloadEpisodeIDs: Set<String> = []
     var downloadSubscriptionIDs: Set<String> = []
     var downloadStateResolved = false
+    var stateMetadataKeys: StateMetadataKeys?
+    var requiresStateSnapshot = false
     var episodeListFactsChanged = false
     var countChanges = EpisodeCountChanges()
 
@@ -36,6 +38,16 @@ package struct LibraryChanges: Sendable, Equatable {
     package var affectsListeningStats: Bool {
         catalogueNeedsReload || !insertedEpisodes.isEmpty || !deletedEpisodes.isEmpty || !subscriptions.isEmpty ||
             !stateParts.isDisjoint(with: ["episode_state", "setting"])
+    }
+
+    var requiresFullDownloadScope: Bool {
+        catalogueComplete || downloadScopeReset || !deletedEpisodes.isEmpty ||
+            !downloadStateResolved && !stateParts.isDisjoint(with: ["entry_index", "episode_state", "download_rule"])
+    }
+
+    var affectsDownloads: Bool {
+        requiresFullDownloadScope || !downloadEpisodeIDs.isEmpty || !downloadSubscriptionIDs.isEmpty ||
+            !subscriptions.isEmpty || !insertedEpisodes.isEmpty || !updatedEpisodes.isEmpty
     }
 
     var downloadScopeReset = false

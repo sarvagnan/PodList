@@ -485,3 +485,27 @@ import PodListDomain
     #expect(window.search == "Beta" && window.selection == ["b"])
 }
 #endif
+
+@MainActor @Test func playFromHereAndRemoveFromUpNextReadOnlyTheirPlaylist() async throws {
+    let (db, editor) = try await editingFixture()
+    await db.startStatementTiming()
+    try #require(await editor.playFromHere(playlistID: defaultPlaylistId, episodeID: "b"))
+    await editor.removeFromQueue(playlistID: defaultPlaylistId, episodeID: "a")
+    let statements = await db.finishStatementTiming().keys
+    #expect(statements.contains { $0.contains("FROM playlist WHERE id IN") })
+    #expect(!statements.contains { $0.contains("FROM playlist ORDER BY rowid") })
+    #expect(!statements.contains { $0.contains("FROM episode_state ORDER BY rowid") })
+    let updated = try await db.loadState()
+    #expect(updated.playlists.first?.cursor == "b")
+    #expect(updated.playlists.first?.entries.map(\.episodeId) == ["b", "pending"])
+
+    try await db.recordAll([
+        .createPlaylist(playlistId: "inactive", name: "Inactive", clearOnPlayed: false),
+        .addEntry(playlistId: "inactive", episodeId: "b", placement: .last)
+    ], at: 1)
+    let outbox = try await db.outbox()
+    #expect(await editor.playFromHere(playlistID: defaultPlaylistId, episodeID: "a") == false)
+    #expect(await editor.playFromQueue(playlistID: "inactive", episodeID: "b") == false)
+    await editor.removeFromQueue(playlistID: "inactive", episodeID: "b")
+    #expect(try await db.outbox() == outbox)
+}

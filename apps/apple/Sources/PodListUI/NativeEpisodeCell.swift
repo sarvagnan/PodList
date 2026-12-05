@@ -82,7 +82,7 @@ class NativeEpisodeCell: NSTableCellView {
     func observeBadge(_ badge: EpisodeBadge) {
         present(badge.text)
         let read: @MainActor () -> String = { badge.text }
-        observe(badge.position == nil ? nil : read) { cell, text in cell.present(text) }
+        observe(badge.isLive ? read : nil) { cell, text in cell.present(text) }
     }
 
     /// Only attached cells watch live values. Recycling a cell cancels its old
@@ -225,7 +225,7 @@ final class NativeEpisodeTitleCell: NativeEpisodeCell {
         let badge = row.badge
         let read: @MainActor () -> Live = { Live(mark: badge.mark, downloaded: isDownloaded?(id) == true) }
         presentLive(read())
-        observe(badge.position != nil || isDownloaded != nil ? read : nil) { cell, value in
+        observe(badge.isLive || isDownloaded != nil ? read : nil) { cell, value in
             (cell as? NativeEpisodeTitleCell)?.presentLive(value)
         }
         updateInk()

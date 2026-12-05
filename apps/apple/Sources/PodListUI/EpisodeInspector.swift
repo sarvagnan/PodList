@@ -145,13 +145,14 @@ struct EpisodeInspector: SwiftUI.View {
         #endif
     }
 
-    @State private var selectionFacts: (ids: [String], facts: PodListData.EpisodeSelectionSummary)?
+    @State private var selectionFacts: (ids: [String], facts: PodListData.EpisodeSelectionSummary, badges: [EpisodeBadge])?
 
     private var selectionSummary: some SwiftUI.View {
+        let prepared = selectionFacts.flatMap { $0.ids == selectedIDs ? $0 : nil }
         let summary = if let storedSelection {
             EpisodeSelectionSummary(ids: selectedIDs, facts: storedSelection.facts)
         } else {
-            EpisodeSelectionSummary(ids: selectedIDs, facts: selectionFacts.flatMap { $0.ids == selectedIDs ? $0.facts : nil })
+            EpisodeSelectionSummary(ids: selectedIDs, facts: prepared?.facts)
         }
         return ScrollView {
             VStack(alignment: .leading, spacing: 16) {
@@ -163,11 +164,11 @@ struct EpisodeInspector: SwiftUI.View {
                     Button("Add to a Playlist…", systemImage: "text.line.last.and.arrowtriangle.forward") {
                         playlistPresentation.present(.add(summary.ids, false), from: origin)
                     }
-                    let allStarred = storedSelection?.allStarred ?? summary.ids.allSatisfy { library.state.episodeStates[$0]?.starred == true }
+                    let allStarred = storedSelection?.allStarred ?? (prepared?.badges.allSatisfy(\.starred) == true)
                     Button(allStarred ? "Unstar" : "Star", systemImage: allStarred ? "star.fill" : "star") {
                         EditOrigin.start(origin) { await editing.setStar(summary.ids, starred: !allStarred) }
                     }
-                    let allPlayed = storedSelection?.allPlayed ?? summary.ids.allSatisfy { library.state.episodeStates[$0]?.played != nil }
+                    let allPlayed = storedSelection?.allPlayed ?? (prepared?.badges.allSatisfy(\.played) == true)
                     Button(allPlayed ? "Mark Unplayed" : "Mark Played", systemImage: "checkmark.circle") {
                         EditOrigin.start(origin) { await editing.markPlayed(summary.ids, played: !allPlayed) }
                     }
@@ -183,11 +184,16 @@ struct EpisodeInspector: SwiftUI.View {
         .task(id: selectedIDs) {
             guard storedSelection == nil, let store = app.database?.episodeStore else { return }
             let ids = selectedIDs
-            if let facts = try? await store.selectionFacts(ids: ids, generation: 0).value, !Task.isCancelled {
-                selectionFacts = (ids, facts)
+            if let facts = try? await store.selectionFacts(ids: ids, generation: 0).value {
+                let badges = await Self.badges(for: ids, in: library)
+                if !Task.isCancelled { selectionFacts = (ids, facts, badges) }
             }
         }
         .accessibilityIdentifier("library.episodeSelectionInspector")
+    }
+
+    @concurrent private static func badges(for ids: [String], in library: LibraryModel) async -> [EpisodeBadge] {
+        ids.map(library.episodeBadge)
     }
 }
 
@@ -259,7 +265,7 @@ private struct InspectorEpisodeDetail: SwiftUI.View {
                 LabeledContent("Length", value: row.durationText)
                 LabeledContent("State", value: row.stateText)
                 if let editing = app.editing {
-                    InspectorActions(row: row, library: library, app: app, editing: editing,
+                    InspectorActions(row: row, app: app, editing: editing,
                                      presentation: playlistPresentation, startedPlayback: startedPlayback)
                 }
                 DownloadStatusText(id: row.id, app: app)
@@ -380,14 +386,13 @@ private struct InspectorShowNotes: SwiftUI.View {
 
 struct InspectorActions: SwiftUI.View {
     let row: EpisodeRow
-    let library: LibraryModel
     @Bindable var app: ApplicationModel
     let editing: PlaylistEditingModel
     let presentation: PlaylistPresentation
     let startedPlayback: () -> Void
     @Environment(\.libraryEditOrigin) private var origin
-    private var starred: Bool { library.state.episodeStates[row.id]?.starred == true }
-    private var played: Bool { library.state.episodeStates[row.id]?.played != nil }
+    private var starred: Bool { row.badge.starred }
+    private var played: Bool { row.badge.played }
     private var playing: Bool { app.playback?.display?.episodeID == row.id && app.playback?.wantsPlayback == true }
     var body: some SwiftUI.View {
         GlassEffectContainer(spacing: 8) {

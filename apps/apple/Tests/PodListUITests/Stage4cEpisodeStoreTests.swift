@@ -204,6 +204,8 @@ func podcastStoreMatchesCataloguePage(seed: UInt64) async throws {
     state.playlists[0].history = [.init(episodeId: "a", finishedAt: 2)]
     try await db.saveState(state)
     try await db.upsertLibrary(subscriptions: [subscription()], episodes: [episode()])
+    let previousRevision = await db.libraryRevision()
+    try await db.record(.setStar(episodeId: "a", starred: true), at: 2)
     var writer: OpaquePointer?
     try #require(sqlite3_open_v2(path, &writer, SQLITE_OPEN_READWRITE, nil) == SQLITE_OK)
     defer { sqlite3_close(writer) }
@@ -211,7 +213,7 @@ func podcastStoreMatchesCataloguePage(seed: UInt64) async throws {
     defer { sqlite3_exec(writer, "ROLLBACK", nil, nil, nil) }
     var completed = false
     let write = Task {
-        try await db.record(.setStar(episodeId: "a", starred: true), at: 3)
+        try await db.record(.setStar(episodeId: "a", starred: false), at: 3)
         completed = true
     }
     defer { write.cancel() }
@@ -227,6 +229,13 @@ func podcastStoreMatchesCataloguePage(seed: UInt64) async throws {
         #expect(!completed)
     }
     #expect(try await db.episodeStore.timeline(playlistID: id, trashed: false, now: 3).value.events.count == 1)
+    var plannedSubscriptions: Set<String>?
+    let plan = Task { plannedSubscriptions = try await db.downloadScope(since: previousRevision).subscriptions }
+    defer { plan.cancel() }
+    try await waitForStage4c { plannedSubscriptions != nil }
+    try await plan.value
+    #expect(plannedSubscriptions == [subscription().id])
+    #expect(!completed)
     try #require(sqlite3_exec(writer, "ROLLBACK", nil, nil, nil) == SQLITE_OK)
     try await write.value
 }

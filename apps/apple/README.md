@@ -62,6 +62,16 @@ In both modes, `memory` samples test-runner startup, pre-sync, post-sync, first 
 
 `sqliteBytes` and `sqlitePeakBytes` report current and interval-peak SQLite allocations across the process. The benchmark enables these counters before opening SQLite. `connections` reports pager, schema and statement memory, cache and mmap settings, and supported temporary-file spill counters for each long-lived connection. `walBytes` is the WAL file size on disk. `orderBytes` and `orderCapacityBytes` give the payload and reserved capacity of the Int64 orders, which the benchmark holds together through the counts sample. Run the same benchmark mode and phase sequence when comparing revisions.
 
+### State-heavy local edit benchmark
+
+Use `synthetic-100k` or `synthetic-1m` with `state-heavy-30` or `state-heavy-80`. The number is the percentage of Played Episodes.
+
+```sh
+apps/apple/scripts/bench-sync.sh synthetic-1m state-heavy-80 /tmp/podlist-state-1m-80.json
+```
+
+The benchmark reopens a synthetic SQLite database with 3,000 Starred Episodes, 24 Playlists of 2,000 Entries, and 40,000 listening totals. It times app model launch, editor actions, Undo, and a playback report with fake audio. It records when the editor publishes an optimistic fact change and when committed State is available. Main-thread CPU time comes from the OS, and a heartbeat and RSS sampler run every 5 ms. The benchmark stops slow edit batches at the next Operation boundary after `PODLIST_STATE_BENCH_BUDGET_SECONDS` (30 by default, 0 for an unlimited run). Aborted batches roll back and have no commit or visibility time.
+
 ### In-process SQLite upsert benchmark
 
 The synthetic Release benchmark runs without an HTTP server.

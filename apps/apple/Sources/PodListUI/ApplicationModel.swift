@@ -122,7 +122,7 @@ public final class ApplicationModel {
     public private(set) var lastSync: Date?
     public private(set) var editing: PlaylistEditingModel?
     public private(set) var playback: PlaybackController?
-    #if DEBUG
+    #if DEBUG || PODLIST_STATE_BENCH
     func installPlaybackForTesting(_ controller: PlaybackController) { playback = controller }
     #endif
     public private(set) var downloadStatuses: [String: DownloadStatus] = [:]
@@ -143,6 +143,10 @@ public final class ApplicationModel {
     @ObservationIgnored private var cleanupTask: Task<Void, Never>?
     @ObservationIgnored private var lastDownloadPlan: (session: UUID, revision: Int64)?
     @ObservationIgnored private var ruleTask: Task<Void, Never>?
+    #if DEBUG
+    func installDownloadsForTesting(_ store: DownloadStore) { downloads = store; scheduleRules() }
+    func settleDownloadPlanForTesting() async { await ruleTask?.value }
+    #endif
     @ObservationIgnored private var episodeSearchTask: Task<Void, Never>?
 
     @ObservationIgnored private let store: any ConnectionStore
@@ -267,9 +271,10 @@ public final class ApplicationModel {
     }
 
     private func install(db: LocalDatabase, address: ServerAddress?, token: UUID, checkedClient: SyncClient? = nil) async throws {
-        try await db.ensureState()
+        try await db.ensureStateExists()
         let device = try await db.installation()
-        let snapshot = try await db.readLibraryMetadata()
+        let initial = try await db.readLibraryUpdate(since: nil)
+        guard case let .snapshot(snapshot) = initial.value else { preconditionFailure("Expected initial Library snapshot") }
         guard generation == token else { return }
         let prepared = await Self.buildLibrary(snapshot, deviceID: device.id)
         guard generation == token else { return }
@@ -282,7 +287,11 @@ public final class ApplicationModel {
         guard generation == token else { return }
         origin = address?.origin.absoluteString
         let source = PodcastLibrary(database: db, transport: address.map { transportFactory($0) })
+        libraryRevision = initial.revision
         library = prepared
+        #if PODLIST_STATE_BENCH
+        StateBenchmarkTrace.current?.visible()
+        #endif
         #if DEBUG
         await beforeInstallingEditor?()
         #endif
@@ -702,7 +711,7 @@ public final class ApplicationModel {
     }
 
     func reloadLocalState() async {
-        do { try await updateLibrary() }
+        do { try await updateLibrary(incremental: true) }
         catch { syncError = ConnectionValidation.message(for: error) }
     }
 
@@ -719,9 +728,14 @@ public final class ApplicationModel {
     }
 
     @ObservationIgnored private var libraryRead: Task<Void, any Error>?
+    @ObservationIgnored private var libraryRevision: Int64?
 
     /// Serialize metadata publication so an older read cannot overwrite newer State.
-    private func updateLibrary() async throws {
+    private func updateLibrary(incremental: Bool = false) async throws {
+        #if PODLIST_STATE_BENCH
+        let start = ContinuousClock.now
+        defer { StateBenchmarkTrace.current?.add("reload", since: start) }
+        #endif
         let interval = PerformanceSignposts.begin("UpdateLibrary")
         defer { PerformanceSignposts.end("UpdateLibrary", interval) }
         guard let database, let library else { return }
@@ -731,21 +745,29 @@ public final class ApplicationModel {
             _ = await previous?.result
             guard let self, self.generation == token else { return }
             let read = PerformanceSignposts.begin("UpdateLibraryRead")
-            let snapshot: LibrarySnapshot
+            let update: LibraryMetadataRead
             do {
                 defer { PerformanceSignposts.end("UpdateLibraryRead", read) }
-                snapshot = try await database.readLibraryMetadata()
+                update = try await database.readLibraryUpdate(since: self.libraryRevision, incremental: incremental)
             }
             guard self.generation == token else { return }
-            let changed = PerformanceSignposts.measure("UpdateLibraryPublish") {
-                library.applyLocalState(snapshot)
+            let changed: Bool
+            switch update.value {
+            case let .snapshot(snapshot):
+                changed = PerformanceSignposts.measure("UpdateLibraryPublish") { library.applyLocalState(snapshot) }
+            case let .patch(patch):
+                let prepared = await library.preparePlaylistChanges(patch.state.playlists)
+                guard self.generation == token else { return }
+                changed = library.applyLocalChanges(patch, playlists: prepared)
             }
+            self.libraryRevision = update.revision
+            if update.affectsDownloads { self.scheduleRules() }
             guard changed else { return }
+            let snapshot = library.snapshot
             self.libraryChanged?(database, snapshot.isReady)
             PerformanceSignposts.measure("UpdateLibraryReconcile") {
                 self.libraryEditing?.reconcile(snapshot)
             }
-            self.scheduleRules()
         }
         libraryRead = task
         try await task.value
