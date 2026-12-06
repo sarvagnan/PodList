@@ -58,7 +58,8 @@ public struct EpisodeRow: Identifiable, Sendable {
     public let ordinal: Int?
     /// Whether the Episode has metadata to show, either its full detail or a stored summary.
     let available: Bool
-    /// Whether the Episode has chapters, known from the summary before its detail arrives.
+    /// Whether the Episode has stored chapters, known from the summary before its detail arrives.
+    /// A chapters URL alone doesn't count: it may resolve to nothing.
     let hasChapters: Bool
     public var durationText: String { length.isFinite ? Presentation.time(length) : "—" }
     public var publishedDate: Date { Date(timeIntervalSince1970: Double(published) / 1000) }
@@ -791,7 +792,7 @@ public final class LibraryModel: Sendable {
             positionSource: source?.display(in: livePlaylistID),
             initialPosition: position, isCursor: cursor == id, ordinal: ordinal,
             available: episode != nil || summary != nil,
-            hasChapters: episode.map { !$0.chapters.isEmpty } ?? summary?.hasChapters ?? false)
+            hasChapters: episode.map { !$0.chapters.isEmpty } ?? summary?.hasStoredChapters ?? false)
     }
     func episodeBadge(_ id: String) -> EpisodeBadge {
         episodeBadge(id, observesProgress: true, playlistID: nil, fixedProgress: false)

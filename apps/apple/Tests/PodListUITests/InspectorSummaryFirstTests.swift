@@ -43,7 +43,8 @@ import Testing
     let gate: DetailReadGate
     let host: NSWindow
 
-    static func make(holding held: Set<String>) async throws -> Self {
+    static func make(holding held: Set<String>,
+                     prepare: (LocalDatabase) async throws -> Void = { _ in }) async throws -> Self {
         let db = try LocalDatabase(path: ":memory:", standalone: true)
         try await db.saveState(fixtureState())
         // No artwork URLs, so nothing in the hosted Inspector reaches the network.
@@ -59,6 +60,7 @@ import Testing
                            audioUrl: "https://example.com/e\(index).mp3", artwork: nil, chapters: [chapter], audioUpdatedAt: 1)
         }
         try await db.upsertLibrary(subscriptions: [podcast], episodes: episodes)
+        try await prepare(db)
         let library = LibraryModel(fixture: try await db.readCatalogueFixture(), deviceID: "test", now: 0)
         let window = WindowModel()
         window.navigate(to: .view("all"))
@@ -124,7 +126,7 @@ import Testing
     let fixture = try await StoredInspectorFixture.make(holding: ["e1", "e2"])
     defer { fixture.close() }
     let rows = fixture.rows
-    try #require(rows.summary(for: "e1") != nil, "The visible row's summary is pinned")
+    try #require(rows.summary(for: "e1")?.hasStoredChapters == true, "The visible row's summary is pinned")
 
     rows.select([1])
     // Same transaction as the selection: no store read or task has run yet.
@@ -174,6 +176,32 @@ import Testing
     #expect(row.shareURL == summaryRow.shareURL)
     #expect(row.hasChapters == summaryRow.hasChapters)
     #expect(fixture.layoutScrollView() === scrollView)
+}
+
+@MainActor @Test func inspectorReservesNoChaptersForAChaptersURLWithoutStoredChapters() async throws {
+    // A feed's <podcast:chapters url=…> before ChapterResolver has fetched anything.
+    let fixture = try await StoredInspectorFixture.make(holding: ["e6"]) { db in
+        try await db.execute("UPDATE episode SET chapters = '[]', chapters_url = 'https://example.com/e6-chapters.json' WHERE id = 'e6'")
+    }
+    defer { fixture.close() }
+    let rows = fixture.rows
+    let summary = try #require(rows.summary(for: "e6"))
+    // The lazy chapters menu still offers to resolve the URL.
+    #expect(summary.hasChapters)
+    #expect(!summary.hasStoredChapters)
+
+    rows.select([6])
+    let before = try #require(fixture.inspectorRow)
+    #expect(before.episode == nil)
+    #expect(!before.hasChapters, "No Chapters section before the detail lands")
+    try await fixture.until { fixture.gate.arrived.contains("e6") }
+
+    fixture.gate.release("e6")
+    try await fixture.until { fixture.gate.finished.contains("e6") && rows.selection.detail != nil }
+    let after = try #require(fixture.inspectorRow)
+    #expect(after.episode?.chapters.isEmpty == true)
+    #expect(rows.selection.detail?.chaptersURL == "https://example.com/e6-chapters.json")
+    #expect(!after.hasChapters, "No Chapters section after the detail lands")
 }
 
 @MainActor @Test func inspectorIgnoresADetailReadForAnEarlierSelection() async throws {

@@ -127,7 +127,10 @@ package struct EpisodeSummary: Equatable, Sendable {
     package let duration: Double?
     package let artworkURL: String?
     package let shareURL: String?
+    /// Chapters stored with the Episode, or a chapters URL that may resolve to them later.
     package let hasChapters: Bool
+    /// Chapters already stored with the Episode, so its detail is sure to include them.
+    package let hasStoredChapters: Bool
     package let played: Bool
     package let starred: Bool
     package let inProgress: Bool
@@ -144,7 +147,8 @@ package struct EpisodeSummary: Equatable, Sendable {
         e.website_url, e.audio_url, e.chapters <> '[]' OR e.chapters_url IS NOT NULL,
         EXISTS (SELECT 1 FROM episode_state st WHERE st.episode_id = \(episodeID) AND st.played_at IS NOT NULL),
         EXISTS (SELECT 1 FROM episode_state st WHERE st.episode_id = \(episodeID) AND st.starred = 1),
-        EXISTS (SELECT 1 FROM entry_index x WHERE x.episode_id = e.id AND x.position > 0)
+        EXISTS (SELECT 1 FROM entry_index x WHERE x.episode_id = e.id AND x.position > 0),
+        e.chapters <> '[]'
         """ }
 
     init(_ row: SQLiteColumns, entry: Bool = false, history: Bool = false) {
@@ -159,11 +163,13 @@ package struct EpisodeSummary: Equatable, Sendable {
         hasChapters = row.int(9) == 1
         played = row.int(10) == 1
         starred = row.int(11) == 1
-        inProgress = (entry ? (row.double(14) ?? 0) > 0 : row.int(12) == 1)
-        entryOrdinal = entry ? row.int(13).map(Int.init) : nil
-        entryPosition = entry ? row.double(14) : nil
-        isCursor = entry && row.int(15) == 1
-        finishedAt = history ? row.int(13) : nil
+        hasStoredChapters = row.int(13) == 1
+        // Entry and History columns follow the base columns.
+        inProgress = (entry ? (row.double(15) ?? 0) > 0 : row.int(12) == 1)
+        entryOrdinal = entry ? row.int(14).map(Int.init) : nil
+        entryPosition = entry ? row.double(15) : nil
+        isCursor = entry && row.int(16) == 1
+        finishedAt = history ? row.int(14) : nil
     }
 }
 
