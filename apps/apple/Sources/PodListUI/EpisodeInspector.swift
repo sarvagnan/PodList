@@ -259,7 +259,7 @@ private struct InspectorEpisodeDetail: SwiftUI.View {
     }
 
     @ViewBuilder private var details: some SwiftUI.View {
-        if let episode = row.episode {
+        if row.available {
             VStack(alignment: .leading, spacing: 8) {
                 LabeledContent("Published", value: row.publishedDate.formatted(date: .abbreviated, time: .omitted))
                 LabeledContent("Length", value: row.durationText)
@@ -290,33 +290,59 @@ private struct InspectorEpisodeDetail: SwiftUI.View {
                 }
             }
             Divider()
-            if !episode.chapters.isEmpty {
+            // The summary says whether chapters exist, so their heading holds its place until the detail lands.
+            if row.hasChapters {
                 Text("Chapters").macContentFont(.headline)
-                ForEach(preparedChapters.flatMap { $0.id == row.id ? $0.rows : nil } ?? []) { chapterRow in
-                    let index = chapterRow.index
-                    let chapter = chapterRow.chapter
-                    HStack {
-                        ArtworkView(url: chapter.artwork.flatMap { URL(string: $0.url) } ?? row.artworkURL,
-                                    title: row.podcast, size: 40)
-                        VStack(alignment: .leading) {
-                            Text(chapter.title.isEmpty ? "Chapter \(index + 1)" : chapter.title)
-                            Text(Presentation.time(chapter.start)).macContentFont(.caption).foregroundStyle(MacReadableSecondaryStyle())
-                        }
-                        Spacer()
-                        Button {
-                            EditOrigin.start(origin) {
-                                await EpisodePlaybackAction.chapter(chapter.start, episodeID: row.id, app: app, started: startedPlayback)
-                            }
-                        } label: { MacIconLabel(title: "Play", systemImage: "play.circle") }
-                        .buttonStyle(.borderless).help("Play this chapter").accessibilityLabel("Play Chapter \(index + 1): \(chapter.title)")
-                    }
+                if let chapterRows {
+                    chapterList(chapterRows)
+                } else {
+                    InspectorPendingSection(label: "Loading Chapters").frame(height: 40)
                 }
                 Divider()
             }
-            InspectorShowNotes(description: episode.description, font: deferDetails ? InspectorLayout.notesFont : .body)
+            InspectorShowNotes(description: row.episode?.description,
+                               font: deferDetails ? InspectorLayout.notesFont : .body)
         } else {
             Text("Episode details will appear when Library sync catches up.").foregroundStyle(MacReadableSecondaryStyle())
         }
+    }
+
+    /// Prepared rows for this Episode's loaded chapters, or nil while its detail or their preparation is pending.
+    private var chapterRows: [ChapterRow]? {
+        guard let chapters = row.episode?.chapters, let prepared = preparedChapters,
+              prepared.id == row.id, prepared.rows.count == chapters.count else { return nil }
+        return prepared.rows
+    }
+
+    private func chapterList(_ chapterRows: [ChapterRow]) -> some SwiftUI.View {
+        ForEach(chapterRows) { chapterRow in
+            let index = chapterRow.index
+            let chapter = chapterRow.chapter
+            HStack {
+                ArtworkView(url: chapter.artwork.flatMap { URL(string: $0.url) } ?? row.artworkURL,
+                            title: row.podcast, size: 40)
+                VStack(alignment: .leading) {
+                    Text(chapter.title.isEmpty ? "Chapter \(index + 1)" : chapter.title)
+                    Text(Presentation.time(chapter.start)).macContentFont(.caption).foregroundStyle(MacReadableSecondaryStyle())
+                }
+                Spacer()
+                Button {
+                    EditOrigin.start(origin) {
+                        await EpisodePlaybackAction.chapter(chapter.start, episodeID: row.id, app: app, started: startedPlayback)
+                    }
+                } label: { MacIconLabel(title: "Play", systemImage: "play.circle") }
+                .buttonStyle(.borderless).help("Play this chapter").accessibilityLabel("Play Chapter \(index + 1): \(chapter.title)")
+            }
+        }
+    }
+}
+
+/// Holds a section's place while the selected Episode's detail is read.
+private struct InspectorPendingSection: SwiftUI.View {
+    let label: String
+    var body: some SwiftUI.View {
+        ProgressView().controlSize(.small).accessibilityLabel(label)
+            .frame(maxWidth: .infinity, alignment: .leading)
     }
 }
 
@@ -358,22 +384,24 @@ struct InspectorArtwork: SwiftUI.View {
 
 /// Keep scanning and stripping publisher descriptions off the main actor.
 private struct InspectorShowNotes: SwiftUI.View {
-    let description: String
+    /// Nil while the selected Episode's detail is still being read.
+    let description: String?
     var font = InspectorLayout.notesFont
     @State private var prepared: (description: String, notes: String)?
 
     var body: some SwiftUI.View {
         VStack(alignment: .leading, spacing: 8) {
             Text("Show Notes").macContentFont(.headline)
-            if let prepared, prepared.description == description {
+            if let prepared, let description, prepared.description == description {
                 Text(prepared.notes.isEmpty ? "No show notes" : prepared.notes)
                     .macContentFont(font).lineSpacing(3)
                     .textSelection(.enabled)
             } else {
-                ProgressView().controlSize(.small).accessibilityLabel("Preparing Show Notes")
+                InspectorPendingSection(label: "Preparing Show Notes")
             }
         }
         .task(id: description) {
+            guard let description else { return }
             let notes = await Self.prepare(description)
             if !Task.isCancelled { prepared = (description, notes) }
         }
