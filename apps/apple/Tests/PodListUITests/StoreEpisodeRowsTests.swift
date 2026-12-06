@@ -10,11 +10,8 @@ import Testing
 
 @MainActor private func until(_ condition: () -> Bool, timeout: Duration = .seconds(20),
                               sourceLocation: SourceLocation = #_sourceLocation) async throws {
-    let deadline = ContinuousClock.now + timeout
-    while !condition(), ContinuousClock.now < deadline {
-        try await Task.sleep(for: .milliseconds(2))
-    }
-    try #require(condition(), "Store Episode rows did not reach the expected state", sourceLocation: sourceLocation)
+    let reached = try await waitForMainActor(budget: timeout, poll: .milliseconds(2), condition)
+    try #require(reached, "Store Episode rows did not reach the expected state", sourceLocation: sourceLocation)
 }
 
 private struct StoreFixtureRandom {

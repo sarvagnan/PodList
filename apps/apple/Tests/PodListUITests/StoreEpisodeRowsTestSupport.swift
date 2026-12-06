@@ -14,15 +14,46 @@ final class StoreTestSignal: Sendable {
                 var iterator = stream.makeAsyncIterator()
                 return await iterator.next() != nil
             }
-            // Fail a broken test without repeatedly waking the main actor.
+            // Fail a broken test without repeatedly waking the main actor. Most
+            // milestones are main-actor publications, so charge each second only
+            // as far as the main actor was free to deliver one; see `waitForMainActor`.
             group.addTask {
-                try? await Task.sleep(for: .seconds(20))
+                var charged = Duration.zero
+                while charged < .seconds(20) {
+                    let start = ContinuousClock.now
+                    do { try await Task.sleep(for: .seconds(1)) } catch { return false }
+                    await MainActor.run {}
+                    charged += min(start.duration(to: .now), .seconds(1) + mainActorTurn)
+                }
                 return false
             }
             defer { group.cancelAll() }
             return await group.next() == true
         }
         try #require(received, "Timed out waiting for \(milestone)", sourceLocation: sourceLocation)
+    }
+}
+
+/// The longest pause a wait charges between two of its main-actor turns.
+let mainActorTurn = Duration.milliseconds(100)
+
+/// Polls a main-actor condition within a budget of time this test could run.
+/// Parallel tests share the main actor, and one can lay out a full SwiftUI window
+/// for seconds at a time. The refresh a condition waits for is queued behind that
+/// work as well, so a wall-clock deadline can expire a few turns before the
+/// condition holds. A longer gap between polls is charged as one turn.
+@MainActor func waitForMainActor(budget: Duration, poll: Duration, _ condition: () -> Bool,
+                                 beforeEachCheck: () -> Void = {}) async throws -> Bool {
+    var charged = Duration.zero
+    var last = ContinuousClock.now
+    while true {
+        beforeEachCheck()
+        if condition() { return true }
+        if charged >= budget { return false }
+        try await Task.sleep(for: poll)
+        let now = ContinuousClock.now
+        charged += min(last.duration(to: now), poll + mainActorTurn)
+        last = now
     }
 }
 

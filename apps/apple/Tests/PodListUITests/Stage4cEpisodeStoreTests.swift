@@ -212,8 +212,17 @@ func podcastStoreMatchesCataloguePage(seed: UInt64) async throws {
     try #require(sqlite3_exec(writer, "BEGIN IMMEDIATE", nil, nil, nil) == SQLITE_OK)
     defer { sqlite3_exec(writer, "ROLLBACK", nil, nil, nil) }
     var completed = false
+    var holding = true
     let write = Task {
-        try await db.record(.setStar(episodeId: "a", starred: false), at: 3)
+        // Keep the write pending until this test rolls back. Its busy timeout is wall-clock
+        // time, which parallel window layout on the main actor can use up before these reads end.
+        while true {
+            do {
+                try await db.record(.setStar(episodeId: "a", starred: false), at: 3)
+                break
+            } catch let failure as DatabaseFailure where holding && !Task.isCancelled &&
+                failure.description == "database is locked" {}
+        }
         completed = true
     }
     defer { write.cancel() }
@@ -236,6 +245,7 @@ func podcastStoreMatchesCataloguePage(seed: UInt64) async throws {
     try await plan.value
     #expect(plannedSubscriptions == [subscription().id])
     #expect(!completed)
+    holding = false
     try #require(sqlite3_exec(writer, "ROLLBACK", nil, nil, nil) == SQLITE_OK)
     try await write.value
 }
@@ -304,9 +314,8 @@ private final class FirstScreenMainQueueProbe {
 }
 
 @MainActor private func waitForStage4c(_ predicate: () -> Bool, sourceLocation: SourceLocation = #_sourceLocation) async throws {
-    let deadline = ContinuousClock.now + .seconds(30)
-    while !predicate(), .now < deadline { try await Task.sleep(for: .milliseconds(2)) }
-    try #require(predicate(), sourceLocation: sourceLocation)
+    let reached = try await waitForMainActor(budget: .seconds(30), poll: .milliseconds(2), predicate)
+    try #require(reached, sourceLocation: sourceLocation)
 }
 @MainActor @Test func reviewLocalPublisherSelectionSuppliesEpisodeMenuMetadata() async throws {
     let db = try LocalDatabase(path: ":memory:", standalone: true)
