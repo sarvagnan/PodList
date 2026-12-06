@@ -81,6 +81,57 @@ private func episode() -> Episode {
     #expect(try await db.loadState().playlists.first?.entries.first?.position == 7)
 }
 
+#if DEBUG
+// Each catalogue commit's writer hold is injected, so the pacing decision is the same on
+// any machine and under parallel tests. The requests are the ones the transport received.
+@Test func slowPageCommitDuringPlaybackPacesOnlyTheNextRequest() async throws {
+    let db = try LocalDatabase(path: ":memory:")
+    try await db.ensureState()
+    await db.setCatalogueWriterHoldsForTesting([.milliseconds(101), .milliseconds(5), .milliseconds(5)])
+    let transport = try ScriptedTransport([
+        Step("/api/devices", .echo),
+        Step("/api/sync/pull?since=0", pull(0), before: {
+            try await db.record(.addEntry(playlistId: defaultPlaylistId, episodeId: "e", placement: .last), at: 1)
+            try await db.recordPlaybackReport([
+                .reportPosition(playlistId: defaultPlaylistId, episodeId: "e", position: 7, listenedAt: 1)
+            ], at: 1, isPlaying: true)
+        }),
+        Step("/api/library/changes?since=0", library(1, subscriptions: [subscription()], episodes: [episode()], more: true)),
+        // The first commit held the writer for 101 ms during playback.
+        Step("/api/library/changes?since=1&limit=250", library(2, more: true), before: {
+            #expect(await db.passiveCheckpointWaits == 0)
+        }),
+        // The paced page waited for checkpoints before its commit, which was short.
+        Step("/api/library/changes?since=2", library(3), before: {
+            #expect(await db.passiveCheckpointWaits == 1)
+        })
+    ])
+    try await SyncClient(db: db, transport: transport).sync()
+    await transport.assertFinished()
+    // The last commit was short, so no checkpoint wait before catalogue statistics either.
+    #expect(await db.passiveCheckpointWaits == 1)
+    #expect(try await db.catalogueProgress().cursor == 3)
+    #expect(try await db.initialCatalogueComplete())
+}
+
+@Test func slowPageCommitsWithoutRecentPlaybackKeepDefaultRequests() async throws {
+    let db = try LocalDatabase(path: ":memory:")
+    try await db.ensureState()
+    await db.setCatalogueWriterHoldsForTesting([.milliseconds(101), .milliseconds(101)])
+    let transport = try ScriptedTransport([
+        Step("/api/devices", .echo),
+        Step("/api/sync/pull?since=0", pull(0)),
+        Step("/api/library/changes?since=0", library(1, subscriptions: [subscription()], episodes: [episode()], more: true)),
+        Step("/api/library/changes?since=1", library(2))
+    ])
+    try await SyncClient(db: db, transport: transport).sync()
+    await transport.assertFinished()
+    #expect(await db.passiveCheckpointWaits == 0)
+    #expect(try await db.catalogueProgress().cursor == 2)
+    #expect(try await db.initialCatalogueComplete())
+}
+#endif
+
 @Test func playbackPacingIgnoresPausedSeeksAndAcceptsListeningOnlyReports() async throws {
     let db = try LocalDatabase(path: ":memory:", standalone: true)
     try await db.ensureState()

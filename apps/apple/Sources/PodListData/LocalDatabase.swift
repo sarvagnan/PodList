@@ -18,6 +18,13 @@ public actor LocalDatabase {
     private var externalChangeObserver: Task<Void, Never>?
     private var lastPlaybackReport: ContinuousClock.Instant?
     var activeCataloguePasses = 0
+    #if DEBUG
+    /// Replaces the measured hold of each successful catalogue page commit, in order, so
+    /// sync pacing tests do not depend on machine speed or parallel test load.
+    private var catalogueWriterHoldsForTesting: [Duration] = []
+    private(set) var passiveCheckpointWaits = 0
+    func setCatalogueWriterHoldsForTesting(_ holds: [Duration]) { catalogueWriterHoldsForTesting = holds }
+    #endif
 
     public init(path: String, standalone: Bool = false) throws {
         let canonical = LibraryWriter.canonicalPath(path)
@@ -226,7 +233,11 @@ public actor LocalDatabase {
         try writeLibrary(subscriptions: subscriptions, episodes: episodes, cursor: cursor, catalogueComplete: complete, fromSync: true) {
             guard try getMeta("catalogueReset") == reset else { throw CancellationError() }
         }
+        #if DEBUG
+        let writerHold = catalogueWriterHoldsForTesting.isEmpty ? started.duration(to: .now) : catalogueWriterHoldsForTesting.removeFirst()
+        #else
         let writerHold = started.duration(to: .now)
+        #endif
         guard measured else { return (writerHold, [:]) }
         var timing = storage.catalogueTimings ?? [:]
         timing["optimize"] = .zero
@@ -335,6 +346,9 @@ public actor LocalDatabase {
     }
 
     package func waitForPassiveCheckpoints() async {
+        #if DEBUG
+        passiveCheckpointWaits += 1
+        #endif
         if let checkpoints = storage.checkpoints { await checkpoints.finishCurrentWork() }
     }
 
