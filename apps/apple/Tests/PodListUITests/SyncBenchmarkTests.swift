@@ -164,7 +164,9 @@ private func observePositions(_ db: LocalDatabase, into samples: borrowing Mutex
             if let id = try await db.episodeStore.firstScreen(.search(""), size: 1, generation: 0).value.first?.id {
                 try await db.record(.addEntry(playlistId: defaultPlaylistId, episodeId: id, placement: .last), at: 1)
                 while !Task.isCancelled {
+                    let began = SyncBenchmarkTrace.now
                     let sample = try await positionSample(db, episodeID: id)
+                    SyncBenchmarkTrace.record("position\t\(began)\t\(SyncBenchmarkTrace.now)")
                     samples.withLock { $0.append(sample) }
                     try await Task.sleep(for: .milliseconds(100))
                 }
@@ -301,7 +303,15 @@ private func runBenchmark(_ mode: BenchmarkMode, transport: any SyncTransport, s
     let positionSamples = Mutex<[Double]>([])
     let heartbeat = monitorSyncResponsiveness()
     let client = SyncClient(db: db, transport: transport, onLibraryPage: { await publication?.publish() })
-    await client.observeMeasurements { sample in measurements.withLock { $0.append(sample) } }
+    await client.observeMeasurements { sample in
+        if case let .page(page) = sample {
+            // Measurements arrive when the page's callback finishes.
+            let phases = page.writerPhases.map { "\($0.key)=\(seconds($0.value))" }.sorted().joined(separator: ",")
+            SyncBenchmarkTrace.record("page\t\(SyncBenchmarkTrace.now)\t\(page.since)\t\(seconds(page.upsert))\t" +
+                "\(seconds(page.writerHold))\t\(seconds(page.callback))\t\(page.paced)\t\(phases)")
+        }
+        measurements.withLock { $0.append(sample) }
+    }
     try await memory?.sample("beforeSync", db: db, path: path)
     let positions = probePlayback ? Task { await observePositions(db, into: positionSamples) } : nil
     defer { positions?.cancel(); heartbeat.cancel() }
@@ -387,6 +397,8 @@ func headlessSyncBenchmark() async throws {
     let mode = try #require(BenchmarkMode(rawValue: environment["PODLIST_SYNC_BENCH_MODE"] ?? "app-like"),
                             "PODLIST_SYNC_BENCH_MODE must be ingest or app-like")
     try SyncBenchmarkMemory.enableSQLiteAccounting()
+    let trace = environment["PODLIST_SYNC_BENCH_VFS_TRACE"]
+    if trace != nil { try SyncBenchmarkTrace.start() }
     let transport: any SyncTransport
     if let count = environment["PODLIST_SYNC_BENCH_SYNTHETIC_COUNT"].flatMap(Int.init), count > 0 {
         transport = SyntheticCatalogueTransport(count: count,
@@ -402,6 +414,7 @@ func headlessSyncBenchmark() async throws {
     let encoder = JSONEncoder()
     encoder.outputFormatting = [.prettyPrinted, .sortedKeys]
     try encoder.encode(report).write(to: URL(fileURLWithPath: output), options: .atomic)
+    if let trace { try SyncBenchmarkTrace.write(to: trace) }
 }
 
 private struct SyntheticCatalogueTransport: SyncTransport {
