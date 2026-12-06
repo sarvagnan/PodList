@@ -381,10 +381,9 @@ private struct ReviewPublisher: PublisherReader {
         .task { await rows.run(.search(""), database: db, window: window) }
     let host = NSWindow(contentViewController: NSHostingController(rootView: content))
     host.isReleasedWhenClosed = false
-    defer { host.close() }
-    host.alphaValue = 0
+    defer { HiddenTestWindows.close(host) }
     host.setContentSize(NSSize(width: 700, height: 510))
-    host.orderFront(nil)
+    HiddenTestWindows.orderIn(host)
     let view = try #require(host.contentView)
     func hasDownloaded(_ node: Any, depth: Int = 0) -> Bool {
         guard depth < 18 else { return false }

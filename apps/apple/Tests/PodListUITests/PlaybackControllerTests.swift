@@ -1012,12 +1012,10 @@ func nowPlayingAddPreservesTheCurrentEpisodeAndDetails(placement: Placement) asy
         .environment(\.scenePhase, .inactive).environment(\.nowPlayingLayoutProbes, true))
     let window = NSWindow(contentViewController: host)
     window.isReleasedWhenClosed = false
-    let display = try #require(NSScreen.main)
-    window.setFrame(NSRect(origin: display.frame.origin, size: NSSize(width: 1180, height: 760)), display: false)
+    window.setFrame(NSRect(origin: .zero, size: NSSize(width: 1180, height: 760)), display: false)
     // Build a real window AX tree without displaying the test window.
-    window.alphaValue = 0
-    window.orderBack(nil)
-    defer { window.close() }
+    HiddenTestWindows.orderIn(window, back: true)
+    defer { HiddenTestWindows.close(window) }
     let enhancedAX = NSAccessibility.Attribute(rawValue: "AXEnhancedUserInterface")
     let previouslyEnhanced = NSApp.accessibilityAttributeValue(enhancedAX) as? Bool ?? false
     NSApp.accessibilitySetValue(true, forAttribute: enhancedAX)
@@ -1130,7 +1128,7 @@ func nowPlayingAddPreservesTheCurrentEpisodeAndDetails(placement: Placement) asy
     #expect(addAX.accessibilityPerformPress?() == true)
     try await layout()
     let addSheet = try #require(window.attachedSheet)
-    addSheet.alphaValue = 0
+    #expect(addSheet.alphaValue == 0, "HiddenTestWindows hides the sheet before AppKit attaches it")
     let submit = try #require(accessibleElement(in: addSheet) {
         $0.accessibilityLabel?() == "Add" || $0.accessibilityTitle?() == "Add"
     })

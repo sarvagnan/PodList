@@ -138,10 +138,9 @@ private struct TextSizePodcastPublisher: PublisherReader {
     let controller = NSHostingController(rootView: Fixture(window: model, settings: settings, app: app, editor: editor, preference: preference))
     let window = NSWindow(contentViewController: controller)
     window.isReleasedWhenClosed = false
-    defer { window.close() }
-    window.alphaValue = 0
+    defer { HiddenTestWindows.close(window) }
     window.setContentSize(NSSize(width: 900, height: 552))
-    window.orderFront(nil)
+    HiddenTestWindows.orderIn(window)
     let root = try #require(window.contentView)
 
     func layoutRows() async throws -> NSTableView {
@@ -176,7 +175,7 @@ private struct TextSizePodcastPublisher: PublisherReader {
     let sheet = try #require(window.attachedSheet ?? NSApp.windows.first {
         $0.isVisible && !openWindows.contains(ObjectIdentifier($0))
     })
-    sheet.alphaValue = 0
+    #expect(sheet.alphaValue == 0, "HiddenTestWindows hides the sheet before AppKit attaches it")
     #expect(actualSize.selectedRow == 0)
 
     for _ in 0..<3 {
