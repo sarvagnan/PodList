@@ -9,6 +9,8 @@ if [ "$#" -ne 3 ] || { [ "$2" != ingest ] && [ "$2" != app-like ] && [ "$2" != s
     echo "Usage: $0 fixture <episode-count>" >&2
     echo "       $0 <origin|synthetic-100k|synthetic-1m> <ingest|app-like> <output.json>" >&2
     echo "       $0 <synthetic-100k|synthetic-1m> <state-heavy-30|state-heavy-80> <output.json>" >&2
+    echo "Set PODLIST_SYNC_BENCH_NO_PLAYBACK=1 to disable position probes in ingest or app-like mode." >&2
+    echo "Set PODLIST_SYNC_BENCH_GENERATED_IDS=1 to use server-style IDs in synthetic ingest or app-like mode." >&2
     exit 2
 fi
 

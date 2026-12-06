@@ -353,8 +353,10 @@ func singleWriterAndExternalCommitWakeAndResetSubscriber() async throws {
     #expect(try await db.catalogueProgress().cursor == 1)
     #expect(try await db.initialCatalogueComplete() == false)
 
-    try await db.commitCataloguePage(subscriptions: [subscription(0)], episodes: validEpisodes + [episode(250)],
-                                     cursor: 2, complete: true, reset: nil)
+    let commit = try await db.commitCataloguePage(subscriptions: [subscription(0)], episodes: validEpisodes + [episode(250)],
+                                                  cursor: 2, complete: true, reset: nil)
+    #expect(commit.writerHold > .zero)
+    #expect(commit.phases.isEmpty)
     #expect(try await db.episodeStore.order(.search(""), generation: 0).value.count == 251)
     #expect(try await db.catalogueProgress().cursor == 2)
     #expect(try await db.initialCatalogueComplete())

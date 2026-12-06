@@ -210,22 +210,29 @@ public actor LocalDatabase {
         lastPlaybackReport.map { $0.duration(to: .now) < .seconds(30) } ?? false
     }
 
+    func shouldPaceCatalogue(after writerHold: Duration) -> Bool {
+        // Writer-stall target for ADR 0015 catalogue sync.
+        writerHold > .milliseconds(100) && hasRecentPlaybackReport
+    }
+
     @discardableResult
     func commitCataloguePage(subscriptions: [Subscription], episodes: [Episode], cursor: Int64?,
-                             complete: Bool, reset: String?, measured: Bool = false) throws -> [String: Duration] {
+                             complete: Bool, reset: String?, measured: Bool = false) throws -> (writerHold: Duration, phases: [String: Duration]) {
         try Task.checkCancellation()
-        let started: ContinuousClock.Instant? = measured ? .now : nil
         if measured { storage.catalogueTimings = [:] }
         defer { storage.catalogueTimings = nil }
+        // Time the work that occupies this actor, where position reports also write.
+        let started = ContinuousClock.now
         try writeLibrary(subscriptions: subscriptions, episodes: episodes, cursor: cursor, catalogueComplete: complete, fromSync: true) {
             guard try getMeta("catalogueReset") == reset else { throw CancellationError() }
         }
-        guard let started else { return [:] }
+        let writerHold = started.duration(to: .now)
+        guard measured else { return (writerHold, [:]) }
         var timing = storage.catalogueTimings ?? [:]
         timing["optimize"] = .zero
-        timing["writer"] = started.duration(to: .now)
-        timing["longestBatch"] = timing["writer"]
-        return timing
+        timing["writer"] = writerHold
+        timing["longestBatch"] = writerHold
+        return (writerHold, timing)
     }
 
     package func seedGettingStarted(_ views: [View], at: Int64) throws -> Bool {
