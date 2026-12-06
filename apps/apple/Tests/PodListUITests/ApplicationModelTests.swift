@@ -125,15 +125,13 @@ private actor FakeTransport: SyncTransport {
     coordinator.attach(to: scroll)
     #expect(coordinator.apply(nativeTableFixture(rows), to: scroll))
     func waitForTitle(_ expected: String) async throws {
-        let deadline = ContinuousClock.now + .seconds(20)
-        while ContinuousClock.now < deadline {
-            scroll.layoutSubtreeIfNeeded()
-            if let index = rows.index(of: "a"),
-               let cell = scroll.table.view(atColumn: 0, row: index, makeIfNecessary: false) as? NativeEpisodeTitleCell,
-               cell.label.stringValue == expected { return }
-            try await Task.sleep(for: .milliseconds(5))
-        }
-        Issue.record("Native table did not display \(expected)")
+        let displayed = try await waitForMainActor(budget: .seconds(20), poll: .milliseconds(5), {
+            guard let index = rows.index(of: "a"),
+                  let cell = scroll.table.view(atColumn: 0, row: index, makeIfNecessary: false) as? NativeEpisodeTitleCell
+            else { return false }
+            return cell.label.stringValue == expected
+        }, beforeEachCheck: { scroll.layoutSubtreeIfNeeded() })
+        if !displayed { Issue.record("Native table did not display \(expected)") }
     }
     try await waitForTitle("Alpha")
     var publications = 0
