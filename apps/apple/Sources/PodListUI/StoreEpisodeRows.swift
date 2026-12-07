@@ -130,6 +130,9 @@ final class StoreEpisodeRows: NativeEpisodeRows {
 
     #if DEBUG
     @ObservationIgnored var beforeSelectionRead: (() async -> Void)?
+    /// Brackets the selected Episode's detail read, whether or not its result is kept.
+    @ObservationIgnored var beforeDetailRead: ((String) async -> Void)?
+    @ObservationIgnored var afterDetailRead: ((String) -> Void)?
     @ObservationIgnored var beforeOrderRead: (() async -> Void)?
     @ObservationIgnored var beforeViewportRead: (() async -> Void)?
     @ObservationIgnored var beforeChangeSubscription: (() async -> Void)?
@@ -1053,6 +1056,10 @@ final class StoreEpisodeRows: NativeEpisodeRows {
                 summaries.fill(result, generation: generation)
                 if selection.summary != result.value.first { selection.summary = result.value.first }
             }
+            #if DEBUG
+            await beforeDetailRead?(id)
+            defer { afterDetailRead?(id) }
+            #endif
             if let result = try? await store.detail(id, generation: generation),
                acceptsMetadata(result), expected == revision, selection.ids == ids {
                 if selection.detail?.episode != result.value?.episode ||

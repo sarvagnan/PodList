@@ -56,7 +56,12 @@ public struct EpisodeRow: Identifiable, Sendable {
     var positionText: String { positionSource?.value.text ?? Presentation.time(initialPosition ?? 0) }
     public let isCursor: Bool
     public let ordinal: Int?
-    public var durationText: String { episode?.duration.map(Presentation.time) ?? "—" }
+    /// Whether the Episode has metadata to show, either its full detail or a stored summary.
+    let available: Bool
+    /// Whether the Episode has stored chapters, known from the summary before its detail arrives.
+    /// A chapters URL alone doesn't count: it may resolve to nothing.
+    let hasChapters: Bool
+    public var durationText: String { length.isFinite ? Presentation.time(length) : "—" }
     public var publishedDate: Date { Date(timeIntervalSince1970: Double(published) / 1000) }
 }
 
@@ -763,23 +768,31 @@ public final class LibraryModel: Sendable {
     func row(_ id: String, detail: EpisodeDetail?, entry summary: EpisodeSummary? = nil, playlistID: String? = nil) -> EpisodeRow {
         let entry = summary?.entryPosition.map { Entry(episodeId: id, position: $0, positionAt: 0) }
         return row(id, entry: entry, cursor: summary?.isCursor == true ? id : nil,
-                   ordinal: summary?.entryOrdinal, livePlaylistID: playlistID, detail: detail)
+                   ordinal: summary?.entryOrdinal, livePlaylistID: playlistID, detail: detail, summary: summary)
     }
 
+    /// A row from the Episode detail, or from its stored summary until the detail arrives (ADR 0015).
     private func row(_ id: String, entry: Entry?, cursor: String?, ordinal: Int?, livePlaylistID: String?,
-                     detail: EpisodeDetail? = nil) -> EpisodeRow {
+                     detail: EpisodeDetail? = nil, summary: EpisodeSummary? = nil) -> EpisodeRow {
         let episode = detail?.episode
+        let summary = episode == nil && summary?.isPlaceholder == false ? summary : nil
         let subscription = episode.flatMap { subscription($0.subscriptionId) }
         let observesProgress = entry == nil || livePlaylistID != nil
         let source = observesProgress ? positions.withLock { $0[id] } : nil
         let position = entry?.position
-        return EpisodeRow(id: id, episode: episode, shareURL: ShareLinks.episode(page: detail?.websiteURL, enclosure: episode?.audioUrl),
-            title: episode?.title ?? "Episode details pending sync", podcast: subscription?.title ?? "Podcast details pending sync",
-            artworkURL: (episode?.artwork ?? subscription?.artwork).flatMap { URL(string: $0.url) },
-            published: episode?.published ?? 0, length: episode?.duration ?? .infinity,
+        let shareURL = episode == nil ? summary?.shareURL.flatMap(URL.init(string:))
+            : ShareLinks.episode(page: detail?.websiteURL, enclosure: episode?.audioUrl)
+        let artwork = episode == nil ? summary?.artworkURL : (episode?.artwork ?? subscription?.artwork)?.url
+        return EpisodeRow(id: id, episode: episode, shareURL: shareURL,
+            title: episode?.title ?? summary?.title ?? "Episode details pending sync",
+            podcast: subscription?.title ?? summary?.podcast ?? "Podcast details pending sync",
+            artworkURL: artwork.flatMap(URL.init(string:)),
+            published: episode?.published ?? summary?.published ?? 0, length: episode?.duration ?? summary?.duration ?? .infinity,
             badge: episodeBadge(id, observesProgress: observesProgress, playlistID: livePlaylistID, fixedProgress: (position ?? 0) > 0),
             positionSource: source?.display(in: livePlaylistID),
-            initialPosition: position, isCursor: cursor == id, ordinal: ordinal)
+            initialPosition: position, isCursor: cursor == id, ordinal: ordinal,
+            available: episode != nil || summary != nil,
+            hasChapters: episode.map { !$0.chapters.isEmpty } ?? summary?.hasStoredChapters ?? false)
     }
     func episodeBadge(_ id: String) -> EpisodeBadge {
         episodeBadge(id, observesProgress: true, playlistID: nil, fixedProgress: false)

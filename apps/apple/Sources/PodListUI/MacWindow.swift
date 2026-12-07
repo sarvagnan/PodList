@@ -1000,13 +1000,12 @@ struct LibraryEpisodeSelection {
         }
     }
 
-    func resolve() -> Selected {
+    /// Only the Inspector reads `rows` from a stored selection, so other callers skip building them.
+    func resolve(includingStoredRow: Bool = false) -> Selected {
         let storedSelection = stored?.selection
         if let stored, let selection = storedSelection, deletedPlaylist == nil,
            stored.matches(window), podcastEpisodes.list == nil || !window.isPodcastPage {
-            let rows = selection.ids.count == 1 && (selection.detail != nil || selection.playlistID != nil)
-                ? selection.ids.first.map { [library.row($0, detail: selection.detail, entry: selection.summary,
-                                                         playlistID: selection.playlistID)] } ?? [] : []
+            let rows = includingStoredRow ? Self.inspectorRow(selection, library: library).map { [$0] } ?? [] : []
             return Selected(ids: [], rows: rows, commandIDs: selection.ids,
                             hasInspectorSelection: !selection.ids.isEmpty, preview: nil, stored: selection)
         }
@@ -1017,6 +1016,16 @@ struct LibraryEpisodeSelection {
         return Selected(ids: ids, rows: rows, commandIDs: selection?.commandIDs ?? [],
                         hasInspectorSelection: selection?.commandIDs.isEmpty == false || selection?.preview != nil, preview: selection?.preview,
                         preparedInspectorIDs: selection?.inspectorIDs, commandMetadata: selection?.commandMetadata)
+    }
+
+    /// The Inspector row for one stored Episode. The pinned summary renders the heading and summary fields
+    /// in the selection's own transaction; show notes and chapters fill in when this Episode's detail arrives.
+    static func inspectorRow(_ selection: StoreEpisodeRows.Selection, library: LibraryModel) -> EpisodeRow? {
+        guard selection.ids.count == 1, let id = selection.ids.first else { return nil }
+        let detail = selection.detail.flatMap { $0.episode.id == id ? $0 : nil }
+        let summary = selection.summary.flatMap { $0.id == id ? $0 : nil }
+        guard detail != nil || summary != nil || selection.playlistID != nil else { return nil }
+        return library.row(id, detail: detail, entry: summary, playlistID: selection.playlistID)
     }
 }
 
@@ -1140,7 +1149,7 @@ private struct EpisodeInspectorHost: ViewModifier {
 
     func body(content: Content) -> some SwiftUI.View {
         let window = selection.window
-        let resolved = selection.resolve()
+        let resolved = selection.resolve(includingStoredRow: true)
         return content.inspector(isPresented: inspector.presentation(resolved.hasInspectorSelection)) {
             makeInspector(resolved)
                 .modifier(NowPlayingBrowsingContent(presentation: window.nowPlaying))
