@@ -1,4 +1,8 @@
 import Foundation
+#if os(macOS)
+import AppKit
+#endif
+import Synchronization
 import Testing
 import PodListData
 import PodListDomain
@@ -13,7 +17,6 @@ import PodListDomain
     }
 }
 
-private struct Offline: Error {}
 private actor FakeTransport: SyncTransport {
     var offline = false
     var updateRequired = false
@@ -50,7 +53,7 @@ private actor FakeTransport: SyncTransport {
     func releasePull() { pausedPull?.resume(); pausedPull = nil }
     func request(method: String, path: String, body: String?) async throws -> String {
         paths.append(path)
-        if offline { throw Offline() }
+        if offline { throw URLError(.notConnectedToInternet) }
         switch path {
         case "/api/health": return healthResponse
         case "/api/devices": return body!
@@ -91,6 +94,83 @@ private actor FakeTransport: SyncTransport {
         }
     }
 }
+
+#if os(macOS)
+@MainActor @Test func idleMaintenanceAndRefreshKeepLibraryAndNativeEpisodeRows() async throws {
+    let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+    try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+    defer { try? FileManager.default.removeItem(at: directory) }
+    let file = directory.appendingPathComponent("library.sqlite")
+    let db = try LocalDatabase(path: file.path)
+    let transport = FakeTransport()
+    let app = ApplicationModel(store: MemoryConnectionStore(), automaticSync: false,
+                               databaseFactory: { _ in db }, transportFactory: { _ in transport })
+    app.serverInput = "https://example.com"
+    await app.connect()
+    let library = try #require(app.library)
+    try #require(library.snapshot.isReady)
+    let browse = WindowModel()
+    browse.navigate(to: .view("all"))
+    let rows = StoreEpisodeRows()
+    let view = try #require(library.savedView("all"))
+    let source = Task { await rows.run(.view(view, now: library.now), database: db, window: browse) }
+    defer { source.cancel() }
+    let coordinator = NativeEpisodeTable.Coordinator()
+    let scroll = NativeEpisodeScrollView(podcast: false)
+    let host = NSWindow(contentRect: CGRect(x: 0, y: 0, width: 660, height: 320),
+                        styleMask: .titled, backing: .buffered, defer: false)
+    host.isReleasedWhenClosed = false
+    host.contentView = scroll
+    defer { host.close() }
+    coordinator.attach(to: scroll)
+    #expect(coordinator.apply(nativeTableFixture(rows), to: scroll))
+    func waitForTitle(_ expected: String) async throws {
+        let displayed = try await waitForMainActor(budget: .seconds(20), poll: .milliseconds(5), {
+            guard let index = rows.index(of: "a"),
+                  let cell = scroll.table.view(atColumn: 0, row: index, makeIfNecessary: false) as? NativeEpisodeTitleCell
+            else { return false }
+            return cell.label.stringValue == expected
+        }, beforeEachCheck: { scroll.layoutSubtreeIfNeeded() })
+        if !displayed { Issue.record("Native table did not display \(expected)") }
+    }
+    try await waitForTitle("Alpha")
+    var publications = 0
+    app.libraryChanged = { _, _ in publications += 1 }
+    defer { app.libraryChanged = nil }
+
+    #expect(try await db.indexPendingEpisodes() == 2)
+    try await db.prepareSpotlightRebuild()
+    _ = try await db.seedSpotlightRebuildChunk()
+    let changes = try await db.spotlightChanges()
+    try #require(!changes.isEmpty)
+    try await db.commitSpotlightCheckpoint("fixture", through: changes.last?.sequence)
+    try await db.setMeta("lastCatalogueOptimize", "0")
+    try await db.setMeta("lastCatalogueOptimizeDailyAttempt", "0")
+    await app.sync()
+    #expect(try await db.getMeta("lastCatalogueOptimize") != "0")
+    // Exceed the WAL hook's 1,000-page threshold without changing the Library.
+    try await db.setMeta("checkpointFixture", String(repeating: "x", count: 5_000_000))
+    await db.waitForPassiveCheckpoints()
+    #expect((try file.resourceValues(forKeys: [.fileSizeKey]).fileSize ?? 0) > 5_000_000)
+    #expect(publications == 0)
+    await app.reloadLocal()
+
+    let refreshed = try #require(app.library)
+    #expect(publications == 0)
+    #expect(refreshed === library)
+    #expect(!coordinator.apply(nativeTableFixture(rows), to: scroll))
+    try await waitForTitle("Alpha")
+
+    var changed = episode()
+    changed.title = "Updated Alpha"
+    try await db.upsertLibrary(subscriptions: [], episodes: [changed])
+    await app.reloadLocal()
+    let updated = try #require(app.library)
+    #expect(publications == 0 && updated === library)
+    try await waitForTitle("Updated Alpha")
+    await app.shutdownPlayback()
+}
+#endif
 
 @MainActor @Test func playlistSettingsRenameUndoesAndRedoesAcrossSyncedLibraryDestinations() async throws {
     let id = "settings-commute"
@@ -239,21 +319,21 @@ private actor FakeTransport: SyncTransport {
     await app.connect()
     #expect(app.origin == "http://127.0.0.1:4040")
     #expect(store.currentOrigin == app.origin)
-    #expect(app.library?.rows(for: .view("all")).count == 2)
+    #expect(try await db.episodeStore.count(.search(""), generation: 0).value == 2)
     #expect(app.lastSync != nil && app.syncError == nil)
     #expect(await transport.paths == ["/api/health", "/api/devices", "/api/sync/pull?since=0", "/api/library/changes?since=0"])
     #expect(try await db.outbox().isEmpty)
     await transport.setOffline(true)
     await app.sync()
-    #expect(app.syncError != nil)
-    #expect(app.library?.snapshot.episodes.count == 2)
+    #expect(app.syncError == "Could not reach the server. Check the address and your connection, then try again.")
+    #expect(try await db.episodeStore.count(.search(""), generation: 0).value == 2)
     await transport.setOffline(false)
     await app.sync()
     #expect(app.syncError == nil)
     #expect(await transport.paths.contains("/api/sync/pull?since=8"))
     app.disconnect()
     #expect(app.origin == nil && app.library == nil && store.currentOrigin == nil)
-    #expect(try await db.readLibrary().episodes.count == 2)
+    #expect(try await db.readCatalogueFixture().episodes.count == 2)
 }
 
 @MainActor @Test func connectedPermanentDeletionChecksFreshSupportAndLeavesOldServerSyncUsable() async throws {
@@ -345,7 +425,7 @@ private actor FakeTransport: SyncTransport {
     var local = episode(); local.id = "local-a"
     try await source.upsertLibrary(subscriptions: [subscription()], episodes: [local])
     try await source.record(.setStar(episodeId: local.id, starred: true), at: 1)
-    let before = try await source.readLibrary()
+    let before = try await source.readCatalogueFixture()
     let store = MemoryConnectionStore(), transport = FakeTransport()
     let app = ApplicationModel(store: store, automaticSync: false, databaseFactory: { $0 == "standalone" ? source : server }, transportFactory: { _ in transport })
     await app.startStandalone()
@@ -356,14 +436,15 @@ private actor FakeTransport: SyncTransport {
     app.declineBringOver()
     #expect(app.bringOverPreview == nil && app.bringOverAvailable)
     #expect(try await server.bringOverJob() == nil)
-    #expect(try await source.readLibrary() == before)
+    #expect(try await source.readCatalogueFixture() == before)
     #expect(try await server.loadState() == fixtureState())
     #expect(await transport.paths.allSatisfy { !$0.contains("bring-over") && !$0.contains("push") })
     await app.offerBringOver()
     #expect(app.bringOverPreview != nil)
     app.declineBringOver(); app.disconnect()
     await app.startStandalone()
-    #expect(app.isStandalone && app.library?.snapshot.episodes.first?.id == "local-a")
+    #expect(app.isStandalone)
+    #expect(try await source.hasEpisode(id: "local-a"))
     app.disconnect()
 }
 
@@ -441,4 +522,140 @@ private actor FakeTransport: SyncTransport {
     #expect(app.feedRefreshProgress == nil && app.feedRefreshIssue == nil)
     #expect(app.canRefreshFeeds)
     #expect(app.libraryEditing?.notice == "Feed refresh cancelled. The server may finish the current feed.")
+}
+
+@MainActor @Test func cancelledServerFeedRefreshReportsCancellationBeforeFollowUpSyncFinishes() async throws {
+    let db = try LocalDatabase(path: ":memory:")
+    let transport = FakeTransport()
+    let app = ApplicationModel(store: MemoryConnectionStore(), automaticSync: false,
+                               databaseFactory: { _ in db }, transportFactory: { _ in transport })
+    app.serverInput = "https://\(UUID().uuidString.lowercased()).example"
+    await app.connect()
+    let editing = try #require(app.libraryEditing)
+    let importKey = "PodList.\(editing.scope).opmlImport"
+    let journal = #"{"name":"Paused.opml","feeds":["https://example.com/rss"],"results":{},"failures":{},"paused":true}"#
+    UserDefaults.standard.set(Data(journal.utf8), forKey: importKey)
+    defer { UserDefaults.standard.removeObject(forKey: importKey) }
+    var announcements: [String] = []
+    app.announcements.post = { text, _ in announcements.append(text) }
+    let notice = "Feed refresh cancelled. The server may finish the current feed."
+
+    await transport.holdNextRefresh()
+    await transport.holdNextPull()
+    let refresh = Task { await app.refreshFeeds(.all) }
+    await transport.waitForPausedRefresh()
+    app.cancelFeedRefresh()
+    await transport.releaseRefresh()
+
+    await transport.waitForPausedPull()
+    #expect(app.syncing)
+    #expect(app.feedRefreshProgress == nil)
+    #expect(editing.notice == notice)
+    #expect(announcements == ["Refreshing All Feeds…", notice])
+    await transport.releasePull()
+    await refresh.value
+
+    #expect(!app.syncing)
+    #expect(app.feedRefreshIssue == nil)
+    #expect(editing.importPaused)
+    #expect(editing.notice == notice)
+    #expect(announcements == ["Refreshing All Feeds…", notice])
+}
+
+
+@MainActor @Test func libraryOpenRunsFactoryOffMainActorWhileConnecting() async throws {
+    let db = try LocalDatabase(path: ":memory:", standalone: true)
+    let entered = Mutex(false)
+    let release = DispatchSemaphore(value: 0)
+    let app = ApplicationModel(store: MemoryConnectionStore(), automaticSync: false, databaseFactory: { _ in
+        #expect(!Thread.isMainThread)
+        entered.withLock { $0 = true }
+        _ = release.wait(timeout: .now() + 10)
+        return db
+    })
+    let opening = Task { await app.startStandalone() }
+    while !entered.withLock({ $0 }) { await Task.yield() }
+    #expect(app.connecting && app.library == nil)
+    release.signal()
+    await opening.value
+    #expect(app.library != nil && !app.connecting)
+    app.disconnect()
+}
+
+#if DEBUG
+private struct NoDownloadTransport: AudioDownloadTransport {
+    func recover() async {}
+    func fetch(_ url: URL, progress: @escaping @Sendable (Int64, Int64) -> Void) async throws -> AudioTransfer {
+        Issue.record("Stored test audio should not trigger a transfer")
+        throw URLError(.resourceUnavailable)
+    }
+}
+
+@MainActor @Test(arguments: [false, true])
+func factOnlyEditsWakeTheDownloadPlanner(protectedInCatalogue: Bool) async throws {
+    let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+    let files = try AudioFiles(directory: directory)
+    defer { try? FileManager.default.removeItem(at: directory) }
+    let db = try LocalDatabase(path: directory.appendingPathComponent("library.sqlite").path, standalone: true)
+    let device = try await db.installation()
+    var state = State.initial()
+    state.episodeStates["protected"] = EpisodeState(episodeId: "protected", played: Played(at: 1, source: .user), starred: true)
+    state.downloadRules = [.init(subscriptionId: "s", deviceId: device.id, mode: .allNew, keepAtMost: nil, since: 0)]
+    try await db.saveState(state)
+    let episodes = [episode("outside")] + (protectedInCatalogue ? [episode("protected")] : [])
+    try await db.upsertLibrary(subscriptions: [subscription()], episodes: episodes)
+    for id in ["outside", "protected"] {
+        try Data([1]).write(to: files.target(id))
+    }
+    let manifest = """
+        {"statuses":{"outside":{"phase":"stored","manual":false,"received":1,"total":1},
+                     "protected":{"phase":"stored","manual":false,"received":1,"total":1}},
+         "sources":{},"legacySince":{}}
+        """
+    try Data(manifest.utf8).write(to: directory.appendingPathComponent("downloads.json"))
+    let downloads = try DownloadStore(directory: directory, identifier: UUID().uuidString, transport: NoDownloadTransport())
+    try await downloads.start()
+    let app = ApplicationModel(store: MemoryConnectionStore(), automaticSync: false, databaseFactory: { _ in db })
+    await app.startStandalone()
+    app.installDownloadsForTesting(downloads)
+    await app.settleDownloadPlanForTesting()
+    try #require(await downloads.stored("outside") != nil)
+    try #require(await downloads.stored("protected") != nil)
+    let library = try #require(app.library)
+    let identity = library.snapshotIdentity
+    let editor = try #require(app.editing)
+    try #require(await editor.markPlayed(["outside"], played: true))
+    await app.settleDownloadPlanForTesting()
+    #expect(await downloads.stored("outside") == nil)
+    #expect(await downloads.stored("protected") != nil)
+    try #require(await editor.setStar(["protected"], starred: false))
+    await app.settleDownloadPlanForTesting()
+    #expect(await downloads.stored("protected") == nil)
+    #expect(library.snapshotIdentity === identity)
+    app.disconnect()
+}
+#endif
+
+@MainActor @Test(arguments: [false, true])
+func incrementalPublicationClearsReadinessAfterCatalogueReset(combinedEdit: Bool) async throws {
+    let db = try LocalDatabase(path: ":memory:")
+    let transport = FakeTransport()
+    let app = ApplicationModel(store: MemoryConnectionStore(), automaticSync: false,
+                               databaseFactory: { _ in db }, transportFactory: { _ in transport })
+    app.serverInput = "https://example.com"
+    await app.connect()
+    let library = try #require(app.library)
+    try #require(library.snapshot.isReady)
+    var publishedReadiness: [Bool] = []
+    app.libraryChanged = { _, ready in publishedReadiness.append(ready) }
+    try await db.resetCatalogueProgress()
+    if combinedEdit {
+        let editor = try #require(app.editing)
+        try #require(await editor.setStar(["a"], starred: true))
+        #expect(library.episodeFact("a")?.starred == true)
+    } else {
+        await app.reloadLocalState()
+    }
+    #expect(!library.snapshot.isReady)
+    #expect(publishedReadiness == [false])
 }

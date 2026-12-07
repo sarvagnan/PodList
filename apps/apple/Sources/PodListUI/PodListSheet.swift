@@ -1,6 +1,14 @@
 #if os(macOS)
 import SwiftUI
 
+/// StateObject evaluates the draft loader once for the mounted form.
+@MainActor
+final class SheetState<Value>: ObservableObject {
+    @Published var value: Value
+
+    init(_ value: Value) { self.value = value }
+}
+
 /// Every task sheet has one reading surface and one pinned control surface.
 /// Keep feedback outside glass, and let only the content scroll at small sizes.
 struct PodListSheet<Content: SwiftUI.View, Status: SwiftUI.View, Secondary: SwiftUI.View>: SwiftUI.View {
@@ -166,7 +174,7 @@ struct PodListSheetSectionHeading: SwiftUI.View {
     }
 }
 
-/// Shared with the modeless Now Playing window's closing controls.
+/// Keeps default actions consistent across PodList sheets.
 struct PodListSheetFooter<Secondary: SwiftUI.View>: SwiftUI.View {
     let actionTitle: String
     var actionEnabled = true

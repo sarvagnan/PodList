@@ -1,4 +1,5 @@
 import Foundation
+import PodListData
 
 /// Stable Library destinations. Resolving a link never changes playback or subscribes.
 public enum PodListLink: Equatable, Sendable {
@@ -35,12 +36,17 @@ public enum PodListLink: Equatable, Sendable {
     public var kindName: String {
         switch self { case .episode: "Episode"; case .playlist: "Playlist"; case .view: "View"; case .podcast: "Subscription" }
     }
-    public func exists(in library: LibraryModel) -> Bool {
+    func exists(in library: LibraryModel, store: EpisodeStore) async -> Bool {
+        if case let .episode(id) = self { return (try? await store.containsInLibrary(id)) == true }
+        return exists(in: library, episodeAvailable: false)
+    }
+
+    func exists(in library: LibraryModel, episodeAvailable: Bool) -> Bool {
         switch self {
-        case let .episode(id): library.libraryEpisodes.contains { $0.id == id }
-        case let .playlist(id): library.state.playlists.contains { $0.id == id }
-        case let .view(id): library.state.views.contains { $0.id == id }
-        case let .podcast(feed): library.subscriptions.contains { $0.feedUrl == feed }
+        case .episode: episodeAvailable
+        case let .playlist(id): library.playlist(id) != nil
+        case let .view(id): library.savedView(id) != nil
+        case let .podcast(feed): library.subscriptionForFeed(feed).map { $0.unsubscribedAt == nil } ?? false
         }
     }
     public static func feedSelection(_ text: String) -> URL? {
@@ -51,46 +57,43 @@ public enum PodListLink: Equatable, Sendable {
     }
 }
 
-/// A complete, testable projection used for index replacement and stale-item deletion.
-public struct SpotlightRecord: Equatable, Sendable {
-    public let link: PodListLink
-    public let title: String
-    public let podcast: String?
-    public let published: Date?
-    public let keywords: [String]
-    public var id: String { link.url.absoluteString }
-
-    public static func library(_ library: LibraryModel) -> [Self] {
-        let episodes = library.libraryEpisodes
-        let latest = Dictionary(grouping: episodes, by: \.subscriptionId).mapValues { $0.map(\.published).max() ?? 0 }
-        return episodes.map { episode in
-            let row = library.row(episode.id)
-            return Self(link: .episode(episode.id), title: row.title, podcast: row.podcast,
-                        published: row.publishedDate, keywords: ["PodList", "Episode", "Podcast", row.podcast])
-        } + library.subscriptions.map { subscription in
-            Self(link: .podcast(subscription.feedUrl), title: subscription.title, podcast: subscription.title,
-                 published: latest[subscription.id].map { Date(timeIntervalSince1970: Double($0) / 1000) },
-                 keywords: ["PodList", "Podcast", "Subscription", subscription.author ?? ""])
-        } + library.state.playlists.map {
-            Self(link: .playlist($0.id), title: $0.name, podcast: nil, published: nil,
-                 keywords: ["PodList", "Playlist", "Episodes"])
+extension SpotlightChange {
+    package var link: PodListLink {
+        switch kind {
+        case .episode: .episode(id)
+        case .podcast: .podcast(id)
+        case .playlist: .playlist(id)
         }
     }
 }
 
 extension WindowModel {
+    func beginLinkRequest() -> UInt64 {
+        linkRequest &+= 1
+        return linkRequest
+    }
+
+    func finishLinkRequest(_ request: UInt64, link: PodListLink, in library: LibraryModel, available: Bool) -> Bool? {
+        guard request == linkRequest else { return nil }
+        guard available, open(link, in: library, episodeAvailable: available) else { return false }
+        nowPlaying.close()
+        if case .playlist = link { showPlaylistTab(.entries) }
+        return true
+    }
+
     /// Only browsing state changes. An unavailable link preserves the current context.
-    @discardableResult func open(_ link: PodListLink, in library: LibraryModel) -> Bool {
-        guard link.exists(in: library) else { return false }
+    @discardableResult func open(_ link: PodListLink, in library: LibraryModel, episodeAvailable: Bool = false) -> Bool {
+        guard link.exists(in: library, episodeAvailable: episodeAvailable) else { return false }
         switch link {
         case let .episode(id):
             navigate(to: .search); selection = [id]
-            let ids = rows(in: library).map(\.id)
-            scrollAnchor = RowAnchor(id: id, index: ids.firstIndex(of: id) ?? 0)
+            // The displayed list resolves the ID when it scrolls. The ordinal is
+            // used only if the Episode disappears before the table is ready.
+            scrollAnchor = RowAnchor(id: id, index: 0)
         case let .playlist(id): navigate(to: .playlist(id))
         case let .view(id): navigate(to: .view(id))
         case let .podcast(feed):
-            guard let subscription = library.subscriptions.first(where: { $0.feedUrl == feed }) else { return false }
+            guard let subscription = library.subscriptionForFeed(feed) else { return false }
             navigate(to: .subscription(subscription.id))
         }
         return true

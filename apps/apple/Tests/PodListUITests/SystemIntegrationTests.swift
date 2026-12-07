@@ -27,35 +27,41 @@ import PodListDomain
     }
 }
 
-@Test func spotlightProjectionKeepsOnlyLibraryObjectsAndTracksRenames() {
+@Test func spotlightProjectionKeepsOnlyLibraryObjectsAndTracksRenames() async throws {
     var state = State.initial()
     state.playlists = [Playlist(id: "p", name: "Commute", isDefault: false, clearOnPlayed: false, entries: [], cursor: nil, history: [], timeline: [])]
     let active = subscription(), removed = subscription("gone", removed: true)
     let orphan = episode("orphan", subscriptionID: "gone")
     state.episodeStates[orphan.id] = EpisodeState(episodeId: orphan.id, played: nil, starred: true)
-    let library = LibraryModel(snapshot: LibrarySnapshot(state: state, subscriptions: [active, removed],
-                                                        episodes: [episode(), orphan, episode("discarded", subscriptionID: "gone")]), deviceID: "d")
-    let records = SpotlightRecord.library(library)
-    #expect(Set(records.map(\.id)) == Set([PodListLink.episode("a").url.absoluteString, PodListLink.episode("orphan").url.absoluteString,
-                                          PodListLink.podcast(active.feedUrl).url.absoluteString, PodListLink.playlist("p").url.absoluteString]))
-    #expect(records.first { $0.link == .episode("a") }?.podcast == "Science")
-    #expect(records.first { $0.link == .episode("a") }?.published == Date(timeIntervalSince1970: 0.1))
-    state.playlists[0].name = "Evening"
-    let renamed = LibraryModel(snapshot: LibrarySnapshot(state: state, subscriptions: [], episodes: []), deviceID: "d")
-    #expect(SpotlightRecord.library(renamed).first?.title == "Evening")
-    #expect(!PodListLink.episode("a").exists(in: renamed))
-    #expect(!PodListLink.podcast(active.feedUrl).exists(in: renamed))
-    #expect(PodListLink.playlist("p").exists(in: renamed))
+    let db = try LocalDatabase(path: ":memory:", standalone: true)
+    try await db.saveState(state)
+    try await db.upsertLibrary(subscriptions: [active, removed], episodes: [episode(), orphan, episode("discarded", subscriptionID: "gone")])
+    let batch = try await db.spotlightChanges()
+    let records = batch.filter { $0.record != nil }
+    #expect(Set(records.map { $0.link.url.absoluteString }) == Set([PodListLink.episode("a").url.absoluteString,
+        PodListLink.episode("orphan").url.absoluteString, PodListLink.podcast(active.feedUrl).url.absoluteString,
+        PodListLink.playlist("p").url.absoluteString]))
+    #expect(records.first { $0.link == .episode("a") }?.record?.podcast == "Science")
+    #expect(records.first { $0.link == .episode("a") }?.record?.published == 100)
+    try await db.commitSpotlightCheckpoint("test", through: batch.last?.sequence)
+    try await db.record(.renamePlaylist(playlistId: "p", name: "Evening"), at: 1)
+    let updated = try await db.spotlightChanges()
+    #expect(updated.count == 1)
+    #expect(updated.first?.record?.title == "Evening")
+    let renamed = LibraryModel(snapshot: LibrarySnapshot(state: try await db.loadState(), subscriptions: []), deviceID: "d")
+    #expect(!PodListLink.episode("a").exists(in: renamed, episodeAvailable: false))
+    #expect(!PodListLink.podcast(active.feedUrl).exists(in: renamed, episodeAvailable: false))
+    #expect(PodListLink.playlist("p").exists(in: renamed, episodeAvailable: false))
 }
 
 #if os(macOS)
 @MainActor @Test func appLinksReopenLibraryAndConsumeOnceWithoutPlaybackOrSheets() {
-    let navigation = NowPlayingLibraryNavigation()
+    let navigation = LibraryNavigation()
     #expect(!navigation.perform(.link(.episode("a"))))
     let window = WindowModel(), presentation = PlaylistPresentation()
     var links: [PodListLink] = []
-    navigation.attach(window: window, presentation: presentation, activate: { true }, openLink: { links.append($0) })
-    navigation.attach(window: window, presentation: presentation, activate: { true }, openLink: { links.append($0) })
+    navigation.attach(window: window, activate: { true }, openLink: { links.append($0) })
+    navigation.attach(window: window, activate: { true }, openLink: { links.append($0) })
     #expect(links == [.episode("a")])
     #expect(presentation.sheet == nil)
     #expect(navigation.perform(.link(.playlist("p"))))
@@ -75,7 +81,7 @@ import PodListDomain
         #expect(!editor.stagePodcastAddress(invalid))
     }
     #expect(editor.podcastDiscovery.query == "https://example.com/feed.xml")
-    #expect(try await db.readLibrary().subscriptions.count == 4)
+    #expect(try await db.readLibraryMetadata().subscriptions.count == 4)
 }
 #endif
 
@@ -83,7 +89,7 @@ import PodListDomain
     let library = try await fixtureModel()
     let window = WindowModel()
     window.search = "previous query"
-    #expect(window.open(.episode("a"), in: library))
+    #expect(window.open(.episode("a"), in: library, episodeAvailable: library.containsInLibrary("a")))
     #expect(window.destination == .search && window.selection == ["a"] && window.search.isEmpty)
     #expect(window.scrollAnchor?.id == "a")
     let playlist = try #require(library.state.playlists.first)
@@ -97,4 +103,37 @@ import PodListDomain
         #expect(!window.open(link, in: library))
         #expect(window.destination == .subscription("s"))
     }
+}
+
+
+@Test func spotlightDeletionSurvivesRelaunchUntilTheMatchingRequestIsAcknowledged() throws {
+    let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+    defer { try? FileManager.default.removeItem(at: directory) }
+    let first = SpotlightJournal(directory: directory)
+    let interrupted = try first.enqueue(.deletion)
+    let second = SpotlightJournal(directory: directory)
+    #expect(try second.pending(.deletion) == interrupted)
+    let later = try second.enqueue(.deletion)
+    try first.acknowledge(.deletion, token: interrupted)
+    #expect(try SpotlightJournal(directory: directory).pending(.deletion) == later)
+    try second.acknowledge(.deletion, token: later)
+    #expect(try first.pending(.deletion) == nil)
+}
+
+
+@Test func spotlightRetryBackoffIsBounded() {
+    #expect([0, 1, 2, 5, 6, 100].map(SpotlightRetry.delay) == [.seconds(1), .seconds(2), .seconds(4),
+        .seconds(32), .seconds(60), .seconds(60)])
+}
+
+
+@MainActor @Test func reviewLateEpisodeLinkCannotReplaceANewerPlaylistLink() async throws {
+    let library = try await fixtureModel()
+    let window = WindowModel()
+    let episode = window.beginLinkRequest()
+    let playlist = window.beginLinkRequest()
+    #expect(window.finishLinkRequest(playlist, link: .playlist("default"), in: library, available: true) == true)
+    #expect(window.finishLinkRequest(episode, link: .episode("a"), in: library, available: true) == nil)
+    #expect(window.finishLinkRequest(episode, link: .episode("missing"), in: library, available: false) == nil)
+    #expect(window.destination == .playlist("default"))
 }

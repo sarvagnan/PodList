@@ -47,18 +47,16 @@ const episodesFor = (query: ViewQuery.CompiledQuery | undefined) =>
     if (query === undefined) return []
     const sql = yield* SqlClient.SqlClient
     const rows = yield* sql.unsafe<EpisodeRowData>(query.sql, [...query.params])
-    return rows.map(
-      (r): ViewEpisode => ({
-        id: r.id,
-        title: r.title,
-        podcast: r.podcast,
-        published: r.published,
-        duration: r.duration,
-        artworkUrl: ArtworkRules.resolveLevels(null, r.artwork_url, r.podcast_artwork_url).artwork,
-        played: r.played_at !== null,
-        starred: r.starred === 1
-      })
-    )
+    return rows.map((r): ViewEpisode => ({
+      id: r.id,
+      title: r.title,
+      podcast: r.podcast,
+      published: r.published,
+      duration: r.duration,
+      artworkUrl: ArtworkRules.resolveLevels(null, r.artwork_url, r.podcast_artwork_url).artwork,
+      played: r.played_at !== null,
+      starred: r.starred === 1
+    }))
   })
 
 /** Today's SQLite reads and offline sync, shared by web and Electron until cutover. */
@@ -100,6 +98,7 @@ export const LocalDataLayer = Layer.effect(
       status: engine.status,
       deviceId: engine.deviceId,
       record: engine.record,
+      recordBatch: engine.recordBatch,
       sync: engine.sync,
       runInBackground: engine.runInBackground,
       entryEpisodes: (ids) =>
@@ -212,6 +211,25 @@ export const LocalDataLayer = Layer.effect(
         }),
       filterEpisodes: (input) =>
         withSql(episodesFor(ViewQuery.compile(input, Units.EpochMillis.make(Date.now())))),
+      episodePage: (source, offset, limit) =>
+        Effect.gen(function* () {
+          const query =
+            typeof source === "string"
+              ? compiled(yield* SubscriptionRef.get(engine.state), source)
+              : ViewQuery.compile(source, Units.EpochMillis.make(Date.now()))
+          if (query === undefined) return { items: [], total: 0 }
+          const [row] = yield* sql.unsafe<{ n: number }>(
+            `SELECT count(*) AS n FROM (${query.sql})`,
+            [...query.params]
+          )
+          const items = yield* withSql(
+            episodesFor({
+              sql: `SELECT * FROM (${query.sql}) LIMIT ? OFFSET ?`,
+              params: [...query.params, limit, offset]
+            })
+          )
+          return { items, total: row?.n ?? 0 }
+        }).pipe(sql.withTransaction),
       viewCounts: Effect.gen(function* () {
         const state = yield* SubscriptionRef.get(engine.state)
         const counts = new Map<string, number>()

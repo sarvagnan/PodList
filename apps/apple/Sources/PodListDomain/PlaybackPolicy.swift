@@ -24,7 +24,7 @@ public enum PlaybackPolicy {
         let end = ended || (skipOutro > 0 && duration.map { position >= $0 - skipOutro } == true)
         switch sleep {
         case let .until(deadline) where uptime >= deadline: return .sleep
-        case let .chapterEnd(end) where position >= end: return .sleep
+        case let .chapterEnd(boundary) where position >= boundary || end: return .sleep
         case .episodeEnd where end: return .sleep
         default: return end ? .advance : .continue
         }

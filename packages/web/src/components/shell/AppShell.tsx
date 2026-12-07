@@ -94,6 +94,7 @@ function TrackTitle({ title, className }: { readonly title: string; readonly cla
     // its height when the title arrives (FLOW-01).
     return (
       <div className="@container min-w-0">
+        {/* oxlint-disable-next-line jsx-a11y/prefer-tag-over-role -- Keep the live region on its existing layout wrapper. */}
         <span role="status" aria-label="Loading Episode" className="block">
           <span className={`flex h-[1lh] items-center font-semibold ${className}`}>
             <span className="block h-3.5 w-40 max-w-full rounded bg-player-track" />
@@ -388,6 +389,7 @@ function NowPlaying({ variant }: { readonly variant: "phone" | "desktop" }) {
 /** Placeholder rows while the Library loads, so headings never sit over nothing (FLOW-06). */
 function SidebarSkeleton() {
   return (
+    // oxlint-disable-next-line jsx-a11y/prefer-tag-over-role -- Keep the live region on its existing layout wrapper.
     <span role="status" aria-label="Loading" className="flex flex-col gap-0.5">
       {[0.7, 0.55, 0.62].map((width) => (
         <span key={width} className="flex min-h-9 items-center px-2.5">
@@ -520,6 +522,7 @@ function Sidebar() {
                   // Said in words on hover and focus too, not only to screen readers.
                   <Tip label="Active Playlist">
                     <span
+                      // oxlint-disable-next-line jsx-a11y/prefer-tag-over-role -- The labelled icon wraps inline vector artwork.
                       role="img"
                       aria-label="Active Playlist"
                       // Forced colours drop backgrounds: it keeps the text colour (APPEAR-03).
@@ -614,7 +617,15 @@ function useMenuBackLayer() {
   useEffect(() => {
     const check = () => setOpen(document.querySelector('[role="menu"]') !== null)
     check()
-    const observer = new MutationObserver(check)
+    const containsMenu = (node: Node) =>
+      node instanceof Element &&
+      (node.matches('[role="menu"]') || node.querySelector('[role="menu"]') !== null)
+    const observer = new MutationObserver((records) => {
+      if (
+        records.some((record) => [...record.addedNodes, ...record.removedNodes].some(containsMenu))
+      )
+        check()
+    })
     observer.observe(document.body, { childList: true, subtree: true })
     return () => observer.disconnect()
   }, [])

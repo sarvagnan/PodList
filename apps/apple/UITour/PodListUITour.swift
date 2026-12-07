@@ -9,9 +9,18 @@ import XCUIAutomation
 final class PodListUITour: XCTestCase {
     private var app: XCUIApplication!
     private var appearance = ""
+    private var entryUndoInput: String?
     private var library: XCUIElement {
         // The scene identifier stays the same when the sidebar is hidden.
         app.windows.matching(NSPredicate(format: "identifier BEGINSWITH %@", "library-AppWindow-")).firstMatch
+    }
+
+    private var nowPlayingClose: XCUIElement { library.buttons["nowPlaying.close"] }
+    private var playerBar: XCUIElement {
+        library.descendants(matching: .any).matching(identifier: "library.player").firstMatch
+    }
+    private var nowPlayingSheet: XCUIElement {
+        library.descendants(matching: .any).matching(identifier: "nowPlaying.sheet").firstMatch
     }
 
     func testLight() throws { try tour("Light") }
@@ -57,7 +66,7 @@ final class PodListUITour: XCTestCase {
         try ready(library.buttons["Open Now Playing"])
         if timingsOnly {
             // A fresh VM and app are cold; the full tour times them about ten minutes in.
-            try recordResponseTimings(from: timings, warmUpRuns: 3)
+            try recordResponseTimings(from: timings, warmUpRuns: 3, includePlayback: true)
             return
         }
         if showBorders {
@@ -96,7 +105,13 @@ final class PodListUITour: XCTestCase {
         app.launchEnvironment["PODLIST_UI_DATA_DIRECTORY"] = data.path
         app.launchEnvironment["PODLIST_UI_WATCHDOG"] = "1"
         if let timings { app.launchEnvironment["PODLIST_UI_TIMINGS_FILE"] = timings.path }
-        if delayEntryUndo { app.launchEnvironment["PODLIST_UI_DELAY_ENTRY_UNDO"] = "1" }
+        if delayEntryUndo {
+            let token = UUID().uuidString
+            entryUndoInput = "app.podlist.uitour.entry-undo.\(token)"
+            app.launchEnvironment["PODLIST_UI_DELAY_ENTRY_UNDO"] = token
+        } else {
+            entryUndoInput = nil
+        }
         if delayOperations { app.launchEnvironment["PODLIST_UI_DELAY_OPERATIONS"] = "1" }
         app.launchArguments = ["-PodList.serverOrigin", origin, "-PodList.appearance", style,
                                "-PodList.mcpEnabled", "NO",
@@ -122,6 +137,9 @@ final class PodListUITour: XCTestCase {
                       "Removing the glyph must retain Clear on Played in the row's accessibility description")
         XCTAssertFalse(library.buttons["Pause"].exists, "The restored player must be paused")
         try capture("01-subscriptions")
+        try ready(text("The long life of a shipping container", in: playerBar))
+        XCTAssertFalse(playerBar.buttons["player.chapter"].exists)
+        try capture("player-bar-no-chapters")
         try checkOPMLOpenShortcut()
 
         try openNewThisWeek()
@@ -656,49 +674,78 @@ final class PodListUITour: XCTestCase {
         assertPopUpNames(["Downloads on This Mac"])
         try capture("25-download-rules", expectsSheet: true)
         try dismissSheet("Cancel")
+
+        // Playing in Now Playing records listening time and replaces the empty state.
+        try checkEmptyListeningStats()
         try navigate("Default")
-        try click(library.buttons["Open Now Playing"])
-        let nowPlaying = app.windows.matching(NSPredicate(format: "title == %@", "Now Playing")).firstMatch
-        try ready(nowPlaying)
+        try firstEpisodePoint().click()
+        XCTAssertTrue(episodeRows.matching(NSPredicate(format: "selected == true")).firstMatch.exists,
+                      "A collapsed player must let an Episode row receive mouse input")
+        try navigate("Subscriptions")
+        try ready(library.buttons["Open Market Hours, Subscription"])
+        try navigate("Default")
+        try openNowPlaying()
+        XCTAssertFalse(library.outlines["Sidebar"].exists, "Covered browsing content must leave the accessibility tree")
         XCTAssertFalse(library.sheets.firstMatch.exists)
-        XCTAssertFalse(nowPlaying.buttons["Close"].exists, "Now Playing uses standard window closing")
-        for name in ["Play", "Episode Details", "Open Active Playlist"] {
-            let control = nowPlaying.buttons[name]
+        XCTAssertFalse(app.windows["Now Playing"].exists, "Now Playing belongs to Library")
+        for name in ["Open Now Playing", "Back 15 Seconds", "Play", "Forward 30 Seconds", "Playback Speed", "Sleep Timer", "Up Next"] {
+            let control = playerBar.buttons[name]
             try ready(control)
-            XCTAssertTrue(nowPlaying.frame.contains(control.frame), "Main playback controls must fit without scrolling")
-            XCTAssertLessThanOrEqual(control.frame.maxY, nowPlaying.frame.maxY - 16)
+            XCTAssertTrue(control.isHittable && library.frame.contains(control.frame),
+                          "Playback controls must remain hittable above the sections")
         }
-        XCTAssertFalse(nowPlaying.scrollViews.staticTexts["Now Playing"].exists, "The title bar already names the window")
-        let playlistLink = nowPlaying.buttons["Open Active Playlist"]
-        if !nowPlaying.buttons["Next Chapter"].exists {
-            XCTAssertLessThan(nowPlaying.frame.maxY - playlistLink.frame.maxY, 80, "Now Playing must fit its content without an empty bottom band")
-        }
-        try capture("26-now-playing", in: nowPlaying)
-        // Playback stays open while the person browses Library.
-        try navigate("Trash")
-        try ready(text("Trash is empty"))
-        XCTAssertTrue(nowPlaying.exists)
-        try navigate("Default")
-        try click(library.buttons["Open Now Playing"])
-        XCTAssertEqual(app.windows.matching(NSPredicate(format: "title == %@", "Now Playing")).count, 1)
-        let playerScroll = nowPlaying.scrollViews.firstMatch
-        let details = nowPlaying.buttons["Episode Details"]
-        try reveal(details, in: playerScroll)
-        XCTAssertLessThanOrEqual(details.frame.maxY, nowPlaying.frame.maxY - 16)
-        try click(details)
-        let addFromDetails = button("Add to a Playlist", in: nowPlaying)
-        try reveal(addFromDetails, in: playerScroll)
-        addFromDetails.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.5)).click()
+
+        let speed = playerBar.buttons["Playback Speed"]
+        try click(speed)
+        assertValue("1.25×", of: speed)
+        try click(playerBar.buttons["Decrease speed by 0.25×"])
+        assertValue("1×", of: speed)
+        let sleep = playerBar.buttons["Sleep Timer"]
+        try click(sleep)
+        XCTAssertTrue(playerBar.buttons["Remove 5 minutes"].wait(for: \.isEnabled, toEqual: true, timeout: 5))
+        try click(playerBar.buttons["Add 5 minutes"])
+        try click(playerBar.buttons["Remove 5 minutes"])
+        for _ in 0..<3 { try click(playerBar.buttons["Remove 5 minutes"]) }
+        assertValue("Off", of: sleep)
+        XCTAssertFalse(playerBar.buttons["Remove 5 minutes"].isEnabled)
+
+        try selectNowPlayingTab("Details")
+        let addFromDetails = button("Add to a Playlist", in: nowPlayingSheet)
+        try ready(addFromDetails)
+        try ready(text("Show Notes", in: nowPlayingSheet))
+        try capture("26-now-playing-details")
+        let detailsTitle = nowPlayingSheet.staticTexts["nowPlaying.episodeTitle"]
+        try ready(detailsTitle)
+        let currentTitle = try XCTUnwrap(detailsTitle.value as? String, "Details must expose the episode title as its AX value")
+        XCTAssertFalse(currentTitle.isEmpty)
+        let barTitle = playerBar.staticTexts.matching(NSPredicate(format: "value == %@", currentTitle)).firstMatch
+        try ready(barTitle)
+        try click(addFromDetails)
         try sheet("to a Playlist")
-        XCTAssertFalse(nowPlaying.sheets.firstMatch.exists, "Playlist edits must present on Library")
-        try dismissSheet("Cancel")
-        try click(library.buttons["Open Now Playing"])
-        nowPlaying.typeKey("w", modifierFlags: .command)
-        XCTAssertTrue(nowPlaying.waitForNonExistence(timeout: 10))
-        try click(library.buttons["Open Now Playing"])
-        try ready(nowPlaying)
-        nowPlaying.typeKey(.escape, modifierFlags: [])
-        XCTAssertTrue(nowPlaying.waitForNonExistence(timeout: 10))
+        let addPicker = library.sheets.firstMatch.popUpButtons.firstMatch
+        try click(addPicker)
+        let workshop = addPicker.menuItems["Workshop"].firstMatch
+        try click(workshop.exists ? workshop : app.menuItems["Workshop"].firstMatch)
+        try dismissSheet("Add") // Add places the Episode last, without starting playback.
+        try ready(addFromDetails)
+        XCTAssertEqual(detailsTitle.value as? String, currentTitle, "Finishing Add must keep the same Episode and Details")
+        try ready(barTitle)
+
+        let position = playerBar.sliders["Position"]
+        try click(playerBar.buttons["Play"])
+        try ready(playerBar.buttons["Pause"])
+        playerBar.coordinate(withNormalizedOffset: .zero).withOffset(CGVector(dx: 10, dy: 8)).click()
+        try waitForNowPlayingToClose()
+        try ready(playerBar.buttons["Pause"])
+        let afterClose = try XCTUnwrap(syncSeconds(position))
+        let advanced = NSPredicate { _, _ in (self.syncSeconds(position) ?? 0) > afterClose }
+        XCTAssertEqual(XCTWaiter.wait(for: [XCTNSPredicateExpectation(predicate: advanced, object: nil)], timeout: 10), .completed,
+                       "Dismissing by the bar background must leave playback advancing")
+        try click(playerBar.buttons["Pause"])
+        try menuCommand("Edit", "Undo Play Last", waitForEnabled: true)
+        try openNowPlaying()
+        library.typeKey(.escape, modifierFlags: [])
+        try waitForNowPlayingToClose()
 
         let settings = try openGeneralSettings()
         assertSettingsControlsNamed(in: settings)
@@ -739,26 +786,9 @@ final class PodListUITour: XCTestCase {
         XCTAssertEqual(XCTWaiter.wait(for: [XCTNSPredicateExpectation(predicate: compactAutomation, object: nil)], timeout: 10), .completed,
                        "Automation must shrink again when MCP configuration disappears")
         settings.typeKey("w", modifierFlags: .command)
+        XCTAssertTrue(settings.waitForNonExistence(timeout: 10))
         try ready(library)
 
-        let stats = app.windows.matching(NSPredicate(format: "title == %@", "Listening Stats")).firstMatch
-        try menuCommand("Window", "Listening Stats", until: stats)
-        XCTAssertFalse(stats.scrollViews.staticTexts["Listening Stats"].exists, "The title bar already names the window")
-        XCTAssertFalse(stats.staticTexts.matching(NSPredicate(format: "label CONTAINS %@", "0:00 listened")).firstMatch.exists,
-                       "Sub-minute listening must use visible seconds rather than round to zero")
-        try ready(stats.buttons["Open Active Playlist"])
-        try capture("31-listening-stats", in: stats)
-        let statsHeading = text("No Listening Time Yet", in: stats)
-        let activeEntry = text("The long life of a shipping container", in: episodeList)
-        try navigate("Trash")
-        try ready(text("Trash is empty"))
-        try click(statsHeading)
-        try menuCommand("Controls", "Open Active Playlist", until: activeEntry, retryFocus: statsHeading)
-        try click(library.buttons["_XCUI:CloseWindow"])
-        XCTAssertTrue(library.waitForNonExistence(timeout: 10))
-        try click(statsHeading)
-        try menuCommand("Controls", "Open Active Playlist", until: activeEntry, retryFocus: statsHeading)
-        try click(stats.buttons["_XCUI:CloseWindow"])
         app.typeKey(",", modifierFlags: .command)
         try ready(settings)
         try click(settingsTab("General", in: settings))
@@ -805,11 +835,13 @@ final class PodListUITour: XCTestCase {
         XCTAssertTrue(library.buttons["Play"].exists)
         XCTAssertFalse(library.buttons["Pause"].exists, "Leave an Episode paused as after relaunch")
 
-        // This completed edit replaces the redo stack. Run it after the earlier
-        // Settings-for-Commute Redo and the menu inventory.
+        // These drops and the edit below replace the redo stack. Run them after the
+        // earlier Settings-for-Commute Redo and the menu inventory.
+        try checkEpisodeTableInteractions()
         try navigate("Commute")
         try checkDelayedEntryUndo()
         try recordResponseTimings(from: timings)
+        try captureChapterPlayer()
 
         // Resize only after the default-size captures and timings.
         // CRITIQUE step 1: the narrowest supported size, and content scrolled beneath the bars.
@@ -844,79 +876,280 @@ final class PodListUITour: XCTestCase {
         try assertClearSearchTarget(windowWidth: 760)
         try captureHalfDisplay()
         if style == "Light" {
+            try checkNowPlayingAcrossLibraryWindows()
             try checkNowPlayingFollowUps()
             try checkFeedRefreshProgress()
             try checkDisconnectedSettingsAddress(reconnectTo: origin)
         }
     }
 
-    private func checkNowPlayingFollowUps() throws {
-        // The numbered captures are complete. Use the disposable demo Library to
-        // exercise Chapters, populated Stats and a connected player without an Entry.
+    private func checkEmptyListeningStats() throws {
+        let stats = app.windows.matching(NSPredicate(format: "title == %@", "Listening Stats")).firstMatch
+        try menuCommand("Window", "Listening Stats", until: stats)
+        XCTAssertFalse(stats.scrollViews.staticTexts["Listening Stats"].exists, "The title bar already names the window")
+        XCTAssertFalse(text("0:00 listened", in: stats).exists, "Sub-minute listening must display seconds")
+        let statsHeading = text("No Listening Time Yet", in: stats)
+        try ready(statsHeading)
+        try ready(stats.buttons["Open Active Playlist"])
+        try capture("31-listening-stats", in: stats)
+
+        let activeEntry = text("The long life of a shipping container", in: episodeList)
+        try navigate("Trash")
+        try ready(text("Trash is empty"))
+        try click(statsHeading)
+        try menuCommand("Controls", "Open Active Playlist", until: activeEntry, retryFocus: statsHeading)
+        try click(library.buttons["_XCUI:CloseWindow"])
+        XCTAssertTrue(library.waitForNonExistence(timeout: 10))
+        try click(statsHeading)
+        try menuCommand("Controls", "Open Active Playlist", until: activeEntry, retryFocus: statsHeading)
+        // The reopened Library covers Stats; bring Stats forward so its close button takes the click.
+        try menuCommand("Window", "Listening Stats", until: stats)
+        try click(stats.buttons["_XCUI:CloseWindow"])
+        XCTAssertTrue(stats.waitForNonExistence(timeout: 10))
+    }
+
+    private func assertValue(_ expected: String, of element: XCUIElement, file: StaticString = #filePath, line: UInt = #line) {
+        let matches = NSPredicate { _, _ in element.value as? String == expected }
+        let result = XCTWaiter.wait(for: [XCTNSPredicateExpectation(predicate: matches, object: nil)], timeout: 5)
+        XCTAssertEqual(result, .completed, "Expected \(element) to show \(expected)", file: file, line: line)
+    }
+
+    private func openNowPlaying() throws {
+        try click(library.buttons["Open Now Playing"])
+        try waitForNowPlayingToExpand()
+    }
+
+    private struct NowPlayingFrames {
+        let library: CGRect
+        let toolbar: CGRect
+        let bar: CGRect
+        let sections: CGRect
+        let barAX: CGRect
+        let sectionsAX: CGRect
+        let playerCount: Int
+        let barLayoutCount: Int
+        let sectionsLayoutCount: Int
+
+        static func layoutFrame(of node: XCUIElementSnapshot?, in window: CGRect) -> CGRect {
+            guard let value = node?.value as? String else { return .null }
+            let numbers = value.split(separator: ",").compactMap { Double($0) }
+            guard numbers.count == 4, numbers.allSatisfy(\.isFinite), numbers[2] > 0, numbers[3] > 0 else { return .null }
+            return CGRect(x: window.minX + numbers[0], y: window.minY + numbers[1],
+                          width: numbers[2], height: numbers[3])
+        }
+
+        var meetsTheToolbarAndSections: Bool {
+            guard playerCount == 1, barLayoutCount == 1, sectionsLayoutCount == 1,
+                [library, toolbar, bar, sections].allSatisfy({ !$0.isEmpty && !$0.isInfinite
+                && $0.minX.isFinite && $0.minY.isFinite && $0.maxX.isFinite && $0.maxY.isFinite }) else { return false }
+            let toolbarGap = bar.minY - toolbar.maxY
+            let seam = sections.minY - bar.maxY
+            let window = library.insetBy(dx: -2, dy: -2)
+            // The surface has an eight-point top inset. Allow two points for pixel rounding.
+            return (0...10).contains(toolbarGap) && abs(seam) <= 2
+                && abs(bar.minX - sections.minX) <= 2 && abs(bar.maxX - sections.maxX) <= 2
+                && window.contains(bar) && window.contains(sections)
+        }
+    }
+
+    private func waitForNowPlayingToExpand() throws {
+        try ready(nowPlayingClose)
+        try ready(nowPlayingSheet)
+        let window = library
+        var lastFrames: NowPlayingFrames?
+        let reachedToolbar = NSPredicate { [self] _, _ in
+            guard let snapshot = try? window.snapshot() else { return false }
+            let nodes = descendants(snapshot)
+            let bars = nodes.filter { $0.identifier == "library.player" }
+            // Semantic group frames can differ from layout. Take both layout
+            // leaves from the same snapshot so they describe one animation frame.
+            let barLayout = nodes.filter { $0.identifier == "nowPlaying.layout.bar" }
+            let sectionsLayout = nodes.filter { $0.identifier == "nowPlaying.layout.sections" }
+            let sectionsAX = nodes.first { $0.identifier == "nowPlaying.sheet" }
+            let frames = NowPlayingFrames(
+                library: snapshot.frame, toolbar: nodes.first { $0.elementType == .toolbar }?.frame ?? .null,
+                bar: NowPlayingFrames.layoutFrame(of: barLayout.first, in: snapshot.frame),
+                sections: NowPlayingFrames.layoutFrame(of: sectionsLayout.first, in: snapshot.frame),
+                barAX: bars.first?.frame ?? .null, sectionsAX: sectionsAX?.frame ?? .null,
+                playerCount: bars.count, barLayoutCount: barLayout.count, sectionsLayoutCount: sectionsLayout.count)
+            lastFrames = frames
+            return frames.meetsTheToolbarAndSections
+        }
+        let result = XCTWaiter.wait(for: [XCTNSPredicateExpectation(predicate: reachedToolbar, object: nil)], timeout: 10)
+        guard result != .completed else { return }
+
+        let screenshot = XCTAttachment(screenshot: window.exists ? window.screenshot() : app.screenshot())
+        screenshot.name = appearance + "--now-playing-geometry-failure.png"
+        screenshot.lifetime = .keepAlways
+        add(screenshot)
+        let report = lastFrames.map { frames in
+            """
+            library=\(frames.library)
+            toolbar=\(frames.toolbar)
+            playerBar=\(frames.bar)
+            nowPlayingSheet=\(frames.sections)
+            playerBarAX=\(frames.barAX)
+            nowPlayingSheetAX=\(frames.sectionsAX)
+            toolbarGap=\(frames.bar.minY - frames.toolbar.maxY)
+            sectionGap=\(frames.sections.minY - frames.bar.maxY)
+            playerCount=\(frames.playerCount) barLayoutCount=\(frames.barLayoutCount) sectionsLayoutCount=\(frames.sectionsLayoutCount)
+            """
+        } ?? "The Library accessibility snapshot was unavailable."
+        attach(report, name: appearance + "--now-playing-geometry-failure.txt")
+        XCTFail("The single player bar and sections must meet just below the toolbar.\n\(report)")
+    }
+
+    private func waitForNowPlayingToClose() throws {
+        XCTAssertTrue(nowPlayingClose.waitForNonExistence(timeout: 10))
+        XCTAssertTrue(nowPlayingSheet.waitForNonExistence(timeout: 10))
+        try ready(library.buttons["Open Now Playing"])
+    }
+
+    private func selectNowPlayingTab(_ title: String) throws {
+        let tab = nowPlayingSheet.descendants(matching: .any).matching(NSPredicate(
+            format: "label == %@ OR title == %@", title, title)).firstMatch
+        try click(tab)
+    }
+
+    private func captureChapterPlayer() throws {
         try navigate("Default")
         let title = "The quiet edge of the solar system"
         try click(library.buttons["Play from Here: \(title)"])
-        try click(library.buttons["Open Now Playing"])
-        let player = app.windows["Now Playing"]
-        try ready(text(title, in: player))
-        let position = player.sliders["Position"]
-        let advanced = NSPredicate { _, _ in
-            guard position.exists, let value = position.value else { return false }
-            return (Double(String(describing: value)) ?? 0) >= 1
-        }
+        try ready(text(title, in: playerBar))
+        try ready(playerBar.buttons["player.chapter"])
+        try menuCommand("Controls", "Pause", until: playerBar.buttons["Play"], waitForEnabled: true)
+        try capture("player-bar-chapters")
+        try click(playerBar.buttons["player.chapter"])
+        try waitForNowPlayingToExpand()
+        try ready(nowPlayingSheet.buttons["Go to The question at 11:18"])
+        try capture("now-playing-chapters")
+        try click(nowPlayingClose)
+        try waitForNowPlayingToClose()
+    }
+
+    private func checkNowPlayingAcrossLibraryWindows() throws {
+        let firstID = library.identifier
+        let first = app.windows[firstID]
+        let firstBar = first.descendants(matching: .any).matching(identifier: "library.player").firstMatch
+        let firstClose = first.buttons["nowPlaying.close"]
+        let firstSheet = first.descendants(matching: .any).matching(identifier: "nowPlaying.sheet").firstMatch
+        let firstSection = first.descendants(matching: .any).matching(identifier: "nowPlaying.section").firstMatch
+        try menuCommand("Controls", "Now Playing", until: firstClose, waitForEnabled: true)
+        XCTAssertTrue(waitForFocus(in: firstSection), "Controls must focus the sheet's section selector")
+
+        let second = app.windows.matching(NSPredicate(format: "identifier BEGINSWITH %@ AND identifier != %@",
+                                                      "library-AppWindow-", firstID)).firstMatch
+        // ⌘N is New View; New Window lives in File.
+        try menuCommand("File", "New Window", until: second)
+        try ready(second)
+        let secondClose = second.buttons["nowPlaying.close"]
+        let secondSheet = second.descendants(matching: .any).matching(identifier: "nowPlaying.sheet").firstMatch
+        XCTAssertFalse(secondClose.exists)
+        XCTAssertFalse(secondSheet.exists)
+        let secondBar = second.descendants(matching: .any).matching(identifier: "library.player").firstMatch
+        let secondQueue = secondBar.buttons["Up Next"]
+        try click(secondQueue)
+        try ready(secondSheet)
+        XCTAssertTrue(waitForFocus(in: second.buttons["nowPlaying.switchPlaylist"]), "The queue button must focus Up Next")
+        second.typeKey(.escape, modifierFlags: [])
+        XCTAssertTrue(secondClose.waitForNonExistence(timeout: 10))
+        XCTAssertTrue(secondSheet.waitForNonExistence(timeout: 10))
+        XCTAssertTrue(waitForFocus(in: secondQueue), "Escape must return focus to the queue button")
+        XCTAssertTrue(firstSheet.exists, "The first Library still owns its open sheet")
+
+        second.typeKey("w", modifierFlags: .command)
+        XCTAssertTrue(second.waitForNonExistence(timeout: 10))
+        try ready(firstClose)
+        try ready(firstSheet)
+        // Use AppKit’s window menu to put the first window in front before its pointer check.
+        // The window's AX title is "Title – Subtitle"; the Window menu lists it as "Title (Subtitle)".
+        let titleParts = first.title.components(separatedBy: " – ")
+        let windowEntry = titleParts.count == 2 ? "\(titleParts[0]) (\(titleParts[1]))" : first.title
+        try menuCommand("Window", windowEntry, until: firstClose)
+        try click(firstClose)
+        XCTAssertTrue(firstClose.waitForNonExistence(timeout: 10))
+        XCTAssertTrue(firstSheet.waitForNonExistence(timeout: 10))
+        XCTAssertTrue(waitForFocus(in: firstBar.buttons["Open Now Playing"]), "Controls uses Artwork as its return target")
+    }
+
+    private func checkNowPlayingFollowUps() throws {
+        try navigate("Default")
+        let title = "The quiet edge of the solar system"
+        try click(library.buttons["Play from Here: \(title)"])
+        try openNowPlaying()
+        try selectNowPlayingTab("Chapters")
+        try ready(text(title, in: playerBar))
+        try ready(playerBar.buttons["Pause"])
+        let position = playerBar.sliders["Position"]
+        let initialPosition = try XCTUnwrap(syncSeconds(position))
+        let advanced = NSPredicate { _, _ in (self.syncSeconds(position) ?? 0) > initialPosition }
         XCTAssertEqual(XCTWaiter.wait(for: [XCTNSPredicateExpectation(predicate: advanced, object: nil)], timeout: 20), .completed)
-        try menuCommand("Controls", "Pause", until: player.buttons["Play"], retryFocus: text(title, in: player),
-                        waitForEnabled: true)
-        let chapter = player.buttons["Go to The question at 11:18"]
-        try ready(chapter)
-        try reveal(chapter, in: player.scrollViews.firstMatch)
-        try click(chapter)
-        let jumped = NSPredicate { _, _ in
-            position.exists && Double(String(describing: position.value ?? "")) == 678
-        }
+        try menuCommand("Controls", "Pause", until: playerBar.buttons["Play"], waitForEnabled: true)
+        try click(nowPlayingSheet.buttons["Go to The question at 11:18"])
+        let jumped = NSPredicate { _, _ in self.syncSeconds(position) == 678 }
         XCTAssertEqual(XCTWaiter.wait(for: [XCTNSPredicateExpectation(predicate: jumped, object: nil)], timeout: 10), .completed,
                        "The chapter row must jump to its named time")
-        player.typeKey("w", modifierFlags: .command)
-        XCTAssertTrue(player.waitForNonExistence(timeout: 10))
+        try click(nowPlayingClose)
+        try waitForNowPlayingToClose()
 
-        // Closing the player returns focus to Library, which owns the seek sheet.
         let seek = library.sheets.textFields["seek.position"].firstMatch
         try menuCommand("Controls", "Go to Time…", until: seek, waitForEnabled: true)
-        // The hint is visible here (round 23 recording); its AX text lookup was flaky in
-        // the VM, so clock input acceptance below is the check.
         try click(seek)
         seek.typeText("11:17")
         let go = library.sheets.buttons["Go"].firstMatch
         XCTAssertTrue(go.wait(for: \.isEnabled, toEqual: true, timeout: 5), "Go to Time must accept clock input")
         try click(go)
         XCTAssertTrue(seek.waitForNonExistence(timeout: 10))
-        try click(library.buttons["Open Now Playing"])
-        try ready(text(title, in: player))
-        let sought = NSPredicate { _, _ in
-            position.exists && Double(String(describing: position.value ?? "")) == 677
-        }
+        let sought = NSPredicate { _, _ in self.syncSeconds(position) == 677 }
         XCTAssertEqual(XCTWaiter.wait(for: [XCTNSPredicateExpectation(predicate: sought, object: nil)], timeout: 10), .completed,
                        "Go to Time must use the position entered while paused")
-        player.typeKey("w", modifierFlags: .command)
-        XCTAssertTrue(player.waitForNonExistence(timeout: 10))
 
         try navigate("Trash")
         let stats = app.windows["Listening Stats"]
         try menuCommand("Window", "Listening Stats", until: stats)
         let populated = text("Time Listened", in: stats)
         try ready(populated)
+        XCTAssertFalse(text("0:00 listened", in: stats).exists, "Sub-minute listening must display seconds")
         try menuCommand("Controls", "Open Active Playlist", until: text(title, in: episodeList), retryFocus: populated)
-        // Open Active Playlist brings Library forward, which can cover the Stats close button.
         try menuCommand("Window", "Listening Stats", until: stats)
         stats.typeKey("w", modifierFlags: .command)
         XCTAssertTrue(stats.waitForNonExistence(timeout: 10), "Listening Stats must close")
 
         try navigate("Trash")
         try ready(text("Trash is empty"))
-        let currentTitle = text(title, in: player)
-        try menuCommand("Controls", "Now Playing", until: currentTitle, waitForEnabled: true)
-        // This action brings Library forward and opens the Playlist from Trash.
-        try menuCommand("Controls", "Open Active Playlist", until: text(title, in: episodeList), retryFocus: currentTitle)
+        try menuCommand("Controls", "Now Playing", until: nowPlayingClose, waitForEnabled: true)
+        try click(button("Open Active Playlist", in: nowPlayingSheet))
+        try waitForNowPlayingToClose()
+        try ready(text(title, in: episodeList))
+
+        // Keep an Entry selected behind the sheet and choose a different one in Up Next.
+        try firstEpisodePoint().click()
+        let covered = episodeRows.matching(NSPredicate(format: "selected == true")).firstMatch
+        let coveredTitle = title
+        try ready(text(coveredTitle, in: covered))
+        try click(playerBar.buttons["Up Next"])
+        try waitForNowPlayingToExpand()
+        let queue = nowPlayingSheet.descendants(matching: .any).matching(identifier: "nowPlaying.queue").firstMatch
+        let upNext = episodeRows(in: queue).firstMatch
+        try ready(upNext)
+        // Artwork and Podcast metadata are also static text in the row.
+        let playPrefix = "Play from Here: "
+        let playUpcoming = upNext.buttons.matching(NSPredicate(format: "label BEGINSWITH %@", playPrefix)).firstMatch
+        try ready(playUpcoming)
+        let upcomingTitle = String(playUpcoming.label.dropFirst(playPrefix.count))
+        XCTAssertFalse(upcomingTitle.isEmpty)
+        XCTAssertNotEqual(coveredTitle, upcomingTitle)
+        // Select the row away from its move and play controls.
+        XCTAssertLessThan(upNext.frame.midX, playUpcoming.frame.minX)
+        upNext.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.5)).click()
+        XCTAssertTrue(upNext.wait(for: \.isSelected, toEqual: true, timeout: 5))
+        try menuCommand("Episode", "Remove from Playlist", waitForEnabled: true)
+        XCTAssertTrue(text(upcomingTitle, in: queue).waitForNonExistence(timeout: 10))
+        try click(nowPlayingClose)
+        try waitForNowPlayingToClose()
+        try ready(text(coveredTitle, in: episodeList))
+        try menuCommand("Edit", "Undo Remove from Playlist", until: text(upcomingTitle, in: episodeList), waitForEnabled: true)
+
         try firstEpisodePoint().click()
         let entryCount = episodeRows.count
         XCTAssertGreaterThan(entryCount, 1, "Exercise Select All with more than one Entry")
@@ -926,13 +1159,11 @@ final class PodListUITour: XCTestCase {
         XCTAssertEqual(XCTWaiter.wait(for: [allSelected], timeout: 10), .completed, "Library must receive Command-A and select all Entries")
         try menuCommand("Episode", "Remove from Playlist")
         try ready(text("No Entries"))
+        XCTAssertTrue(playerBar.waitForNonExistence(timeout: 10))
 
-        try ready(text("Choose an Episode in Library to begin.", in: player))
         try navigate("Trash")
         try ready(text("Trash is empty"))
-        try menuCommand("Window", "Now Playing", until: player)
-        try click(player.buttons["Open Active Playlist"])
-        try ready(text("No Entries"))
+        try menuCommand("Controls", "Open Active Playlist", until: text("No Entries"), waitForEnabled: true)
     }
 
     private func checkFeedRefreshProgress() throws {
@@ -1019,6 +1250,11 @@ final class PodListUITour: XCTestCase {
         try click(undo)
         searchPoint.click()
         app.typeText("Inflation")
+        let input = try XCTUnwrap(entryUndoInput)
+        // Undo can now finish and publish its transient completion notice. The
+        // sandboxed runner can't share files with the app, so post a notification.
+        DistributedNotificationCenter.default().postNotificationName(
+            .init(input), object: nil, userInfo: nil, deliverImmediately: true)
 
         // An unchanged query at completion reveals the Entry immediately, so the
         // recovery action also proves that the edit arrived during the delay.
@@ -1049,6 +1285,224 @@ final class PodListUITour: XCTestCase {
         app.typeKey(.escape, modifierFlags: [])
         try ready(removedRow)
         XCTAssertFalse(removedRow.isSelected)
+    }
+
+    // MARK: AppKit Episode table
+
+    /// What the hosted NSTableView must do that screenshots can't show: what
+    /// VoiceOver reads, Share, the key-view loop, and dragging into a Playlist.
+    private func checkEpisodeTableInteractions() throws {
+        try openNewThisWeek()
+        try checkEpisodeTableAccessibility()
+        try checkEpisodeShare()
+        try checkEpisodeTableFocusOrder()
+        try checkEpisodeDrag(count: 1, into: "Commute")
+        try checkEpisodeDrag(count: 2, into: "Commute")
+    }
+
+    private func checkEpisodeTableAccessibility() throws {
+        try selectFirstEpisode()
+        let table = episodeList
+        XCTAssertEqual(table.label, "Episodes, resizable columns", "VoiceOver must name the Episode table")
+        XCTAssertTrue(table.buttons["Episode"].exists, "VoiceOver must name the Episode column header")
+        let snapshot = try table.snapshot()
+        let visible = visibleEpisodeArea
+        let rows = descendants(snapshot).filter {
+            ($0.elementType == .tableRow || $0.elementType == .outlineRow) && $0.frame.height > 4 && visible.contains($0.frame)
+        }
+        XCTAssertGreaterThan(rows.count, 1, "The Episode table must expose its visible rows")
+        var report: [String] = []
+        for row in rows {
+            let nodes = descendants(row)
+            let texts = nodes.filter { $0.elementType == .staticText }.map(spokenText).filter { !$0.isEmpty }
+            let title = episodeTitle(row)
+            let name = title ?? "untitled row"
+            XCTAssertNotNil(title, "Every Episode row must expose its title as text. Read: \(texts)")
+            XCTAssertGreaterThanOrEqual(texts.count, 2, "\(name) must read its Podcast or date as well as its title. Read: \(texts)")
+            let controls = nodes.filter { $0.elementType == .button || $0.elementType == .image }
+            for control in controls {
+                XCTAssertFalse(control.label.isEmpty, "\(name) has an unnamed \(roleName(control.elementType))")
+            }
+            let actions = controls.filter { $0.elementType == .button }.map(\.label)
+            if let title, !actions.isEmpty {
+                XCTAssertTrue(actions.contains("Add \(title) to a Playlist"), "\(name) row actions: \(actions)")
+                XCTAssertTrue(actions.contains("Play Now: \(title)"), "\(name) row actions: \(actions)")
+            }
+            let marks = nodes.filter { $0.elementType == .image && $0.label == "Playback State" }
+            for mark in marks {
+                XCTAssertFalse(spokenText(mark) == mark.label, "\(name) Playback State must read its value")
+            }
+            report.append(([row.isSelected ? "selected" : ""] + texts + controls.map { "\($0.label) \(String(describing: $0.value ?? ""))" })
+                .filter { !$0.isEmpty }.joined(separator: " | "))
+        }
+        attach(report.joined(separator: "\n"), name: appearance + "--episode-table-voiceover.txt")
+    }
+
+    private func checkEpisodeShare() throws {
+        try selectFirstEpisode()
+        try firstEpisodePoint().rightClick()
+        // Closed menu bar menus also list their items, with empty frames.
+        let items = app.menuItems.matching(NSPredicate(format: "title == %@", "Share Episode…"))
+        func onScreen() -> XCUIElement? { items.allElementsBoundByIndex.first { $0.exists && !$0.frame.isEmpty } }
+        let opened = XCTNSPredicateExpectation(predicate: NSPredicate { _, _ in onScreen() != nil }, object: nil)
+        let result = XCTWaiter.wait(for: [opened], timeout: 10)
+        if result != .completed {
+            let screenshot = XCTAttachment(screenshot: library.screenshot())
+            screenshot.name = appearance + "--episode-row-share-failure.png"
+            screenshot.lifetime = .keepAlways
+            add(screenshot)
+            if let snapshot = try? library.snapshot() {
+                attach(treeText(snapshot), name: appearance + "--episode-row-share-failure.txt")
+            }
+        }
+        XCTAssertEqual(result, .completed, "The row menu must offer Share Episode…")
+        let share = try XCTUnwrap(onScreen())
+        XCTAssertTrue(share.isEnabled, "Share Episode… must be available for an Episode with a link")
+        share.click()
+        let closed = XCTNSPredicateExpectation(predicate: NSPredicate { _, _ in onScreen() == nil }, object: nil)
+        XCTAssertEqual(XCTWaiter.wait(for: [closed], timeout: 5), .completed, "Choosing Share must close the row menu")
+        let picker = app.popovers.firstMatch
+        if !picker.waitForExistence(timeout: 10) {
+            attach(treeText(try app.snapshot()), name: appearance + "--episode-table-share-missing.txt")
+            XCTFail("Share Episode… must open the share picker")
+            return
+        }
+        attach(treeText(try picker.snapshot()), name: appearance + "--episode-table-share.txt")
+        app.typeKey(.escape, modifierFlags: [])
+        XCTAssertTrue(picker.waitForNonExistence(timeout: 5), "Escape must close the share picker")
+    }
+
+    /// Tab and Shift-Tab follow one key-view loop through Search, the table and the Inspector.
+    private func checkEpisodeTableFocusOrder() throws {
+        let table = episodeList
+        let inspector = episodeInspector
+        try selectFirstEpisode()
+        if !inspector.exists { try click(inspectorButton) }
+        try ready(inspector)
+        try firstEpisodePoint().click()
+        XCTAssertTrue(waitForFocus(in: table), "Clicking a row must focus the Episode table")
+        var path = ["Tab from the table:"]
+        defer { attach(path.joined(separator: "\n"), name: appearance + "--episode-table-focus.txt") }
+
+        let toInspector = try XCTUnwrap(tab(until: { self.hasFocus(in: inspector) }, path: &path),
+                                        "Tab from the Episode table must reach the Inspector. Path: \(path)")
+        for _ in 0..<toInspector { app.typeKey(.tab, modifierFlags: .shift) }
+        XCTAssertTrue(waitForFocus(in: table), "\(toInspector) Shift-Tabs from the Inspector must return to the table. Now: \(focusedName())")
+
+        let search = librarySearchField
+        try focusListSearch()
+        assertKeyboardFocus(search)
+        path.append("Tab from Search:")
+        let toTable = try XCTUnwrap(tab(until: { self.hasFocus(in: table) }, avoiding: inspector, path: &path),
+                                    "Tab from Search must reach the Episode table before the Inspector. Path: \(path)")
+        for _ in 0..<toTable { app.typeKey(.tab, modifierFlags: .shift) }
+        XCTAssertTrue(waitForKeyboardFocus(search), "\(toTable) Shift-Tabs from the table must return to Search. Now: \(focusedName())")
+        app.typeKey(.escape, modifierFlags: [])
+    }
+
+    /// Drags rows from New this week onto a sidebar Playlist, checks the new Entries
+    /// are selected there, then undoes the drop.
+    private func checkEpisodeDrag(count: Int, into playlist: String) throws {
+        // A drop skips Episodes the Playlist already has, so drag only new ones.
+        try navigate(playlist)
+        try ready(episodeRows.firstMatch)
+        // Every text in the Entry rows, so this holds whether or not a title names itself.
+        let existing = Set(descendants(try episodeList.snapshot()).filter { $0.elementType == .tableRow || $0.elementType == .outlineRow }
+            .flatMap { descendants($0) }.filter { $0.elementType == .staticText }.map(spokenText))
+        XCTAssertFalse(existing.isEmpty, "\(playlist) must list its Entries before the drop")
+        try openNewThisWeek()
+        try ready(episodeRows.firstMatch)
+        let visible = visibleEpisodeArea
+        let rows = Array(episodeRows.allElementsBoundByIndex.filter {
+            guard $0.frame.height > 4, visible.contains($0.frame), let title = try? episodeTitle($0.snapshot()) else { return false }
+            return !existing.contains(title)
+        }.prefix(count))
+        XCTAssertEqual(rows.count, count, "New this week must show \(count) whole rows that \(playlist) lacks. It has: \(existing)")
+        let points = rows.map { $0.coordinate(withNormalizedOffset: CGVector(dx: 0.08, dy: 0.5)) }
+        points[0].click()
+        for point in points.dropFirst() {
+            XCUIElement.perform(withKeyModifiers: .command) { point.click() }
+        }
+        let selected = episodeRows.matching(NSPredicate(format: "selected == true"))
+        let selectedAll = XCTNSPredicateExpectation(predicate: NSPredicate { _, _ in selected.count == count }, object: nil)
+        XCTAssertEqual(XCTWaiter.wait(for: [selectedAll], timeout: 5), .completed, "Select \(count) rows before dragging")
+        let titles = try rows.map { try XCTUnwrap(episodeTitle(try $0.snapshot()), "Dragged rows must expose titles") }
+
+        let target = sidebarItem(playlist)
+        try ready(target)
+        points[count - 1].click(forDuration: 0.5, thenDragTo: target.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.5)),
+                                withVelocity: .slow, thenHoldForDuration: 0.5)
+        let undo = "Undo Play Last"
+        try ready(library.buttons[undo], timeout: 20)
+
+        try navigate(playlist)
+        let landed = XCTNSPredicateExpectation(predicate: NSPredicate { [self] _, _ in
+            guard selected.count == count else { return false }
+            let read = Set(selected.allElementsBoundByIndex.compactMap { try? $0.snapshot() }
+                .flatMap { descendants($0) }.filter { $0.elementType == .staticText }.map(spokenText))
+            return Set(titles).isSubset(of: read)
+        }, object: nil)
+        XCTAssertEqual(XCTWaiter.wait(for: [landed], timeout: 10), .completed,
+                       "Dropping \(titles) on \(playlist) must add and select them there")
+        let visibleEntries = visibleEpisodeArea
+        for row in selected.allElementsBoundByIndex {
+            XCTAssertTrue(visibleEntries.intersects(row.frame), "\(playlist) must scroll the dropped Entries into view")
+        }
+
+        // Sidebar focus, so a field editor can't take the Undo.
+        try menuCommand("Edit", undo)
+        let undone = XCTNSPredicateExpectation(predicate: NSPredicate { _, _ in selected.count == 0 }, object: nil)
+        XCTAssertEqual(XCTWaiter.wait(for: [undone], timeout: 10), .completed, "\(undo) must remove the dropped Entries")
+    }
+
+    /// The table's own frame covers every row; this is the part on screen,
+    /// below the column headers and above the player.
+    private var visibleEpisodeArea: CGRect {
+        let list = episodeList
+        var top = list.frame.minY
+        for title in ["Episode", "Entry"] where list.buttons[title].firstMatch.exists {
+            top = max(top, list.buttons[title].firstMatch.frame.maxY)
+        }
+        let bottom = min(list.frame.maxY, library.frame.maxY, library.buttons["Open Now Playing"].frame.minY)
+        return CGRect(x: list.frame.minX, y: top, width: list.frame.width, height: max(0, bottom - top)).insetBy(dx: -1, dy: -1)
+    }
+
+    private func tab(until reached: () -> Bool, avoiding other: XCUIElement? = nil, limit: Int = 30,
+                     path: inout [String]) -> Int? {
+        for count in 1...limit {
+            app.typeKey(.tab, modifierFlags: [])
+            if reached() { path.append("\(count): reached"); return count }
+            path.append("\(count): \(focusedName())")
+            if let other, hasFocus(in: other) { return nil }
+        }
+        return nil
+    }
+
+    /// AppKit can report focus on a table or on one of its rows.
+    private func hasFocus(in element: XCUIElement) -> Bool {
+        element.value(forKey: "hasKeyboardFocus") as? Bool == true ||
+            element.descendants(matching: .any).matching(NSPredicate(format: "hasKeyboardFocus == true")).count > 0
+    }
+
+    private func waitForFocus(in element: XCUIElement) -> Bool {
+        let focused = XCTNSPredicateExpectation(predicate: NSPredicate { [self] _, _ in hasFocus(in: element) }, object: nil)
+        return XCTWaiter.wait(for: [focused], timeout: 5) == .completed
+    }
+
+    private func focusedName() -> String {
+        let focused = library.descendants(matching: .any).matching(NSPredicate(format: "hasKeyboardFocus == true")).firstMatch
+        guard focused.exists else { return "nothing in the Library window" }
+        return [roleName(focused.elementType), focused.identifier, focused.label].filter { !$0.isEmpty }.joined(separator: " ")
+    }
+
+    /// The title is the first text that names itself; the Podcast name follows it.
+    private func episodeTitle(_ row: any XCUIElementSnapshot) -> String? {
+        descendants(row).first { $0.elementType == .staticText && !$0.identifier.isEmpty && $0.identifier == spokenText($0) }?.identifier
+    }
+
+    private func spokenText(_ node: any XCUIElementSnapshot) -> String {
+        if let value = node.value as? String, !value.isEmpty { return value }
+        return node.label
     }
 
     private func checkNarrowPaneSwaps() throws {
@@ -1338,12 +1792,24 @@ final class PodListUITour: XCTestCase {
 
     private func captureHalfDisplay() throws {
         let screenWidth = try XCTUnwrap(NSScreen.main, "The VM tour requires a display").frame.width
+        var candidate: CGRect?
+        var stableSince = ContinuousClock.now
         try tileLibraryOnLeft { frame in
             // macOS can inset a tile from the display edge and the centre divider.
-            return abs(frame.minX) <= 32 && abs(frame.width - screenWidth / 2) <= 32
+            guard abs(frame.minX) <= 32 && abs(frame.width - screenWidth / 2) <= 32 else {
+                candidate = nil
+                return false
+            }
+            // An intermediate frame can satisfy the half-display bounds before
+            // AppKit finishes the tile. Use the settled frame for restoration.
+            if candidate != frame {
+                candidate = frame
+                stableSince = .now
+            }
+            return stableSince.duration(to: .now) >= .milliseconds(350)
         }
         XCTAssertFalse(library.outlines["Sidebar"].exists, "Widening must leave the sidebar hidden")
-        let tiledFrame = library.frame
+        let tiledFrame = try XCTUnwrap(candidate)
         func restoreTileIfNeeded() throws {
             try tileLibraryOnLeft { frame in
                 abs(frame.minX - tiledFrame.minX) <= 1 && abs(frame.width - tiledFrame.width) <= 1
@@ -1434,7 +1900,7 @@ final class PodListUITour: XCTestCase {
         XCTFail("Window > Move & Resize > Left must tile the Library to half the display. Found \(library.frame).")
     }
 
-    private func recordResponseTimings(from output: URL, warmUpRuns: Int = 0) throws {
+    private func recordResponseTimings(from output: URL, warmUpRuns: Int = 0, includePlayback: Bool = false) throws {
         let newThisWeek = sidebarItem("New this week")
         let episodeTitle = "Who sets the price of rice?"
         let listedEpisode = text(episodeTitle, in: episodeTable(in: library))
@@ -1500,6 +1966,42 @@ final class PodListUITour: XCTestCase {
             app.typeKey(.escape, modifierFlags: [])
         }
 
+        if includePlayback {
+            try openNewThisWeek()
+            let player = library.descendants(matching: .any).matching(identifier: "library.player").firstMatch
+            let paused = player.buttons["Play"]
+            let playing = player.buttons["Pause"]
+            let targets = [episodeTitle, "The quiet edge of the solar system"]
+            let table = episodeTable(in: library)
+            let started = CACurrentMediaTime()
+            try click(paused)
+            try ready(playing)
+            defer { if playing.exists { playing.click() } }
+            // Establish a different selection before timing the first click.
+            try click(text(targets[1], in: table))
+            try ready(inspectorTitle(targets[1]))
+            recording = true
+            for run in 0..<runCount {
+                if run == 2 {
+                    let report = XCTNSPredicateExpectation(predicate: NSPredicate { _, _ in
+                        let log = (try? String(contentsOf: output, encoding: .utf8)) ?? ""
+                        return log.split(separator: "\n").contains { line in
+                            let fields = line.split(separator: "\t")
+                            guard fields.count == 2, fields[0] == "position-report", let at = Double(fields[1]) else { return false }
+                            return at >= started
+                        }
+                    }, object: nil)
+                    XCTAssertEqual(XCTWaiter.wait(for: [report], timeout: 30), .completed,
+                                   "A position report must commit during the playing timing runs")
+                }
+                let title = targets[run % targets.count]
+                let row = text(title, in: table)
+                try ready(row)
+                XCTAssertTrue(perform("inspector-playing", until: inspectorTitle(title)) { row.click() })
+                XCTAssertTrue(playing.exists, "Selecting another Episode must leave playback running")
+            }
+        }
+
         let log = (try? String(contentsOf: output, encoding: .utf8)) ?? ""
         let samples = log.split(separator: "\n").compactMap { line -> ResponseSample? in
             let fields = line.split(separator: "\t")
@@ -1541,8 +2043,11 @@ final class PodListUITour: XCTestCase {
             summary("playlist", "Shift-Cmd-N → New Playlist sheet"),
             summary("settings", "Cmd-, → Settings window"),
             summary("filter", "Final e in rice → filtered Episode list"),
-        ].joined(separator: "\n")
-        attach(report + "\n", name: appearance + "--timings.txt")
+        ]
+        let playback = includePlayback ? [
+            summary("inspector-playing", "Select Episode → Episode Inspector while another Episode plays", loggedAs: "inspector", phases: true)
+        ] : []
+        attach((report + playback).joined(separator: "\n") + "\n", name: appearance + "--timings.txt")
     }
 
     private struct ResponseSample {
@@ -1608,7 +2113,7 @@ final class PodListUITour: XCTestCase {
     }
 
     private func episodeTable(in window: XCUIElement) -> XCUIElement {
-        window.descendants(matching: .any).matching(NSPredicate(format: "label == %@", "Episodes, sortable columns")).firstMatch
+        window.descendants(matching: .any).matching(NSPredicate(format: "label == %@", "Episodes, resizable columns")).firstMatch
     }
 
     private var librarySearchField: XCUIElement {
@@ -1847,8 +2352,8 @@ final class PodListUITour: XCTestCase {
 
     private func podcastTableGeometry(in window: XCUIElementSnapshot) -> PodcastTableGeometry? {
         guard let scroll = descendants(window).first(where: { node in
-            node.elementType == .scrollView && node.children.contains { $0.label == "Podcast Episodes, sortable and resizable columns" }
-        }), let table = scroll.children.first(where: { $0.label == "Podcast Episodes, sortable and resizable columns" }) else { return nil }
+            node.elementType == .scrollView && node.children.contains { $0.label == "Podcast Episodes, resizable columns" }
+        }), let table = scroll.children.first(where: { $0.label == "Podcast Episodes, resizable columns" }) else { return nil }
         let headings = ["Episode", "Published", "Length", "State"]
         let children = descendants(table)
         var frames: [String: CGRect] = [:]
@@ -1905,7 +2410,11 @@ final class PodListUITour: XCTestCase {
             XCUIElement.ElementType.table.rawValue, XCUIElement.ElementType.outline.rawValue)).firstMatch
     }
     private var episodeRows: XCUIElementQuery {
-        episodeList.descendants(matching: .any).matching(NSPredicate(format: "elementType == %d OR elementType == %d",
+        episodeRows(in: episodeList)
+    }
+
+    private func episodeRows(in list: XCUIElement) -> XCUIElementQuery {
+        list.descendants(matching: .any).matching(NSPredicate(format: "elementType == %d OR elementType == %d",
             XCUIElement.ElementType.tableRow.rawValue, XCUIElement.ElementType.outlineRow.rawValue))
     }
 
@@ -2406,16 +2915,19 @@ final class PodListUITour: XCTestCase {
             "PodList": ["Settings…", "Connection", "Check and Connect", "Start on This Mac", "Disconnect", "Bring Library from This Mac…", "Retry Bring Over", "Automation", "Copy Configuration", "Retry MCP Server"],
             "File": ["New Window", "New View…", "New Playlist…", "Open in New Window", "Add Podcasts…", "Import OPML…", "Export OPML…", "Cancel Import", "Retry Failed Imports", "Show Import Results"],
             "Edit": ["Show Restored Entries", "Show Added Entries", "Search Library", "Clear Search", "Retry Failed Operation"],
-            "View": ["Sort By", "Default Order", "Descending", "Listening Stats", "Show Daily Table"],
+            "View": ["Listening Stats", "Show Daily Table"],
             "Podcast": ["Show Subscriptions", "Open Subscription", "Refresh All Feeds", "Refresh Podcast", "Retry Feed Refresh", "Cancel Feed Refresh", "Back to Library", "Search Podcasts", "Mark All Played", "Subscription Settings…", "Edit Download Rules…"],
             "Saved Views": ["Open View", "Show All Views", "Create View from Search…", "Open Created View", "Edit View…", "Rename View…", "Delete View"],
             "Episode": ["Show Episode Details", "Play Now", "Play Now In", "Play Next In", "Play Last In", "Add to a Playlist…", "Download", "Cancel Download", "Retry Download", "Remove Download", "Move Up", "Move Down", "Remove from Playlist", "Retry Selected Episode Drop", "Retry All Failed Episode Drops", "Remove Failed Episode Drops"],
             "Playlist": ["Show Trash", "Open Playlist", "Entries", "History", "Listening Timeline", "Move Up", "Move Down", "Clear on Played", "Restore", "Delete Permanently…", "Rewind to Here…", "Rename Playlist…", "Delete Playlist"],
-            "Controls": ["Go to Time…", "Back to Now Playing", "Playback Speed", "Sleep Timer", "Go to Chapter", "Open Active Playlist", "Retry Playback"],
-            "Window": ["Now Playing", "Listening Stats"],
+            "Controls": ["Go to Time…", "Now Playing", "Back to Now Playing", "Playback Speed", "Sleep Timer", "Go to Chapter", "Open Active Playlist", "Retry Playback"],
+            "Window": ["Listening Stats"],
             "Help": ["PodList Help", "Getting Started"]
         ]
         XCTAssertTrue(required[name, default: []].isSubset(of: items), "\(name) is missing persistent commands: \(required[name, default: []].subtracting(items))")
+        if name == "Window" {
+            XCTAssertFalse(items.contains("Now Playing"), "The Window menu lists Library windows")
+        }
         if name == "PodList" {
             let configurationItems = titles(menu).filter { ["Settings…", "Connection", "Automation"].contains($0) }
             XCTAssertEqual(configurationItems, ["Settings…", "Connection", "Automation"])
@@ -2447,6 +2959,7 @@ final class PodListUITour: XCTestCase {
         }
         if name == "View" {
             XCTAssertTrue(!items.isDisjoint(with: ["Show Description", "Hide Description"]))
+            XCTAssertTrue(items.isDisjoint(with: ["Sort By", "Default Order", "Descending"]))
         }
         let owners = ["Connection": "PodList", "Refresh All Feeds": "Podcast", "Refresh Podcast": "Podcast", "Retry Feed Refresh": "Podcast", "Cancel Feed Refresh": "Podcast", "Add Podcasts…": "File",
                       "Back to Library": "Podcast", "Clear Search": "Edit", "Show Import Results": "File",
@@ -2669,10 +3182,8 @@ extension PodListUITour {
     }
 
     private func syncOpenPlayer() throws -> XCUIElement {
-        try click(library.buttons["Open Now Playing"])
-        let player = app.windows["Now Playing"]
-        try ready(player)
-        return player
+        try openNowPlaying()
+        return playerBar
     }
 
     private func syncSeconds(_ slider: XCUIElement) -> Double? {
@@ -2680,8 +3191,9 @@ extension PodListUITour {
         let string = String(describing: value)
         if let seconds = Double(string) { return seconds }
         let parts = string.split(separator: ":")
-        guard parts.count == 2, let minutes = Double(parts[0]), let seconds = Double(parts[1]) else { return nil }
-        return minutes * 60 + seconds
+        let time = parts.compactMap { Double($0) }
+        guard (2...3).contains(parts.count), time.count == parts.count else { return nil }
+        return time.reduce(0) { $0 * 60 + $1 }
     }
 
     private func syncPlayAndReport() throws {
@@ -2695,8 +3207,8 @@ extension PodListUITour {
         syncWait("Mac recorded a position after 30 seconds") { (self.syncSeconds(position) ?? 0) >= 30 }
         try menuCommand("Controls", "Pause", until: player.buttons["Play"],
                         retryFocus: text(syncNotebook, in: player), waitForEnabled: true)
-        player.typeKey("w", modifierFlags: .command)
-        XCTAssertTrue(player.waitForNonExistence(timeout: 15))
+        library.typeKey(.escape, modifierFlags: [])
+        try waitForNowPlayingToClose()
     }
 
     private func syncDeleteAndUndo() throws {

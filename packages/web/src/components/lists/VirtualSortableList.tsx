@@ -5,9 +5,11 @@ import {
   type VirtualItem
 } from "@tanstack/react-virtual"
 import {
+  type ComponentProps,
   memo,
   type ReactNode,
   type Ref,
+  type RefObject,
   useEffect,
   useImperativeHandle,
   useLayoutEffect,
@@ -19,6 +21,13 @@ import { KeyboardReorderContext, useKeyboardReorder } from "./useKeyboardReorder
 
 export interface EntryScroller {
   readonly scrollToIndex: (index: number) => void
+}
+
+type GridProps = Pick<ComponentProps<"div">, "onKeyDown" | "onFocus" | "onBlur"> & {
+  readonly ref: RefObject<HTMLDivElement | null>
+  readonly role: "grid"
+  readonly "aria-label": string
+  readonly "aria-rowcount": number
 }
 
 // Measuring and scrolling must not rebuild every row’s menus and tooltips.
@@ -51,6 +60,7 @@ export function VirtualSortableList({
   onMove,
   children,
   scroller,
+  grid,
   drawer = false
 }: {
   readonly ids: ReadonlyArray<string>
@@ -61,6 +71,7 @@ export function VirtualSortableList({
   readonly onMove: (id: string, after: string | null) => void
   readonly children: (id: string, index: number) => ReactNode
   readonly scroller?: Ref<EntryScroller>
+  readonly grid?: GridProps
   readonly drawer?: boolean
 }) {
   const keyboard = useKeyboardReorder({ ids: savedIds, label, onMove, enabled: !drawer })
@@ -162,41 +173,46 @@ export function VirtualSortableList({
   useImperativeHandle(scroller, () => ({
     scrollToIndex: (index) => list.scrollToIndex(index, { align: "auto" })
   }))
+  const { ref: gridRef, ...gridProps } = grid ?? {}
   return (
-    <div
-      ref={(element) => {
-        root.current = element
-        list.containerRef(element)
-      }}
-      className="relative"
-      style={{ height: list.getTotalSize() }}
-      onFocusCapture={(event) =>
-        setFocused(
-          (event.target as HTMLElement).closest<HTMLElement>("[data-entry-id]")?.dataset.entryId ??
-            null
-        )
-      }
-      // Portaled menus temporarily take focus: keep their Entry until focus returns.
-      onContextMenuCapture={(event) =>
-        setFocused(
-          (event.target as HTMLElement).closest<HTMLElement>("[data-entry-id]")?.dataset.entryId ??
-            null
-        )
-      }
-    >
+    <KeyboardReorderContext value={drawer ? null : keyboard.handle}>
       {!drawer && (
         <>
           <span id={keyboard.instructions} className="sr-only">
             To move this Entry, press Space, then the up and down arrows, then Space to drop it, or
             Escape to cancel.
           </span>
+          {/* oxlint-disable-next-line jsx-a11y/prefer-tag-over-role -- Keep the live region on its existing layout wrapper. */}
           <div role="status" aria-live="assertive" aria-atomic="true" className="sr-only">
             {keyboard.announcement}
           </div>
         </>
       )}
-      <KeyboardReorderContext value={drawer ? null : keyboard.handle}>
-        <SortableList ids={ids} label={label} onMove={onMove} onDragChange={setDragged}>
+      {/* The grid owns only rows. The reorder instructions and live regions sit beside it. */}
+      <SortableList ids={ids} label={label} onMove={onMove} onDragChange={setDragged}>
+        <div
+          {...gridProps}
+          ref={(element) => {
+            root.current = element
+            if (gridRef) gridRef.current = element
+            list.containerRef(element)
+          }}
+          className="relative"
+          style={{ height: list.getTotalSize() }}
+          onFocusCapture={(event) =>
+            setFocused(
+              (event.target as HTMLElement).closest<HTMLElement>("[data-entry-id]")?.dataset
+                .entryId ?? null
+            )
+          }
+          // Portaled menus temporarily take focus: keep their Entry until focus returns.
+          onContextMenuCapture={(event) =>
+            setFocused(
+              (event.target as HTMLElement).closest<HTMLElement>("[data-entry-id]")?.dataset
+                .entryId ?? null
+            )
+          }
+        >
           {list.getVirtualItems().map((item) => {
             const id = ids[item.index]
             if (!id) return null
@@ -204,6 +220,7 @@ export function VirtualSortableList({
               <div
                 key={id}
                 ref={list.measureElement}
+                role={grid ? "presentation" : undefined}
                 data-index={item.index}
                 data-entry-id={id}
                 className="absolute inset-x-0 top-0 [contain:layout_style]"
@@ -218,8 +235,8 @@ export function VirtualSortableList({
               </div>
             )
           })}
-        </SortableList>
-      </KeyboardReorderContext>
-    </div>
+        </div>
+      </SortableList>
+    </KeyboardReorderContext>
   )
 }

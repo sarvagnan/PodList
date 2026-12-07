@@ -53,6 +53,20 @@ import Testing
     #expect(probe.handleKey(try key("\r")) == nil)
     #expect(probe.handleKey(try key("\r", modifiers: .command)) != nil)
     #expect(activated == [["25"]])
+    // A store-backed reading List supplies its SQL handler without the legacy
+    // projected-row binding. Select All also bypasses the partial native order.
+    probe.select = nil
+    var typed: [String] = []
+    var all = 0
+    probe.typeSelect = { text, _ in typed.append(text) }
+    probe.selectAllRows = { all += 1 }
+    #expect(probe.handleKey(try key("j")) == nil)
+    #expect(probe.handleKey(try key("j", at: 1.2)) == nil)
+    #expect(typed == ["j", "j"])
+    #expect(probe.handleKey(try key("a", modifiers: .command)) == nil)
+    #expect(all == 1)
+    probe.typeSelect = nil
+    probe.selectAllRows = nil
     let field = NSTextField(frame: NSRect(x: 0, y: 0, width: 100, height: 24))
     root.addSubview(field)
     #expect(window.makeFirstResponder(field))

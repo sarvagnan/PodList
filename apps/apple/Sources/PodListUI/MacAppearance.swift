@@ -2,6 +2,7 @@
 import AppKit
 import Combine
 import SwiftUI
+import Synchronization
 
 public extension Color {
     /// Identity only: artwork placeholders and the Welcome mark. Controls use the
@@ -149,15 +150,40 @@ enum MacAccentContrast {
 }
 
 struct MacAccentForegroundStyle: ShapeStyle {
+    private struct Appearance: Hashable {
+        let scheme: ColorScheme
+        let contrast: ColorSchemeContrast
+    }
+
+    private struct Decision {
+        let systemAccent: Color.Resolved
+        let usesBrand: Bool
+        let foreground: Color?
+    }
+
+    // Keep only the most recent accent for each appearance. Explicit view tints
+    // and changes to the system accent must not reuse a different contrast result.
+    private static let decisions = Mutex<[Appearance: Decision]>([:])
+
     func resolve(in environment: EnvironmentValues) -> AnyShapeStyle {
-        let surfaces: [NSColor] = [.windowBackgroundColor, .underPageBackgroundColor, .unemphasizedSelectedContentBackgroundColor]
-        let usesBrand = UserDefaults.standard.object(forKey: "AppleAccentColor") == nil
-            && MacAccentContrast.isBrandSelection(Color.accentColor.resolve(in: environment))
-        let accent = MacAccentContrast.readableAccent(isMulticolor: usesBrand,
-                                                      scheme: environment.colorScheme, contrast: environment.colorSchemeContrast)
-        let needsPrimary = MacAccentContrast.needsPrimary(accent.resolve(in: environment),
-            on: surfaces.map { Color(nsColor: $0).resolve(in: environment) })
-        return needsPrimary ? AnyShapeStyle(.primary) : AnyShapeStyle(accent)
+        let appearance = Appearance(scheme: environment.colorScheme, contrast: environment.colorSchemeContrast)
+        let systemAccent = Color.accentColor.resolve(in: environment)
+        let usesBrand = MacAccentContrast.isBrandSelection(systemAccent)
+            && UserDefaults.standard.object(forKey: "AppleAccentColor") == nil
+        let foreground = Self.decisions.withLock { cached -> Color? in
+            if let decision = cached[appearance], decision.systemAccent == systemAccent, decision.usesBrand == usesBrand {
+                return decision.foreground
+            }
+            let accent = MacAccentContrast.readableAccent(isMulticolor: usesBrand,
+                                                          scheme: appearance.scheme, contrast: appearance.contrast)
+            let surfaces: [NSColor] = [.windowBackgroundColor, .underPageBackgroundColor, .unemphasizedSelectedContentBackgroundColor]
+            let needsPrimary = MacAccentContrast.needsPrimary(usesBrand ? accent.resolve(in: environment) : systemAccent,
+                on: surfaces.map { Color(nsColor: $0).resolve(in: environment) })
+            let foreground = needsPrimary ? nil : accent
+            cached[appearance] = Decision(systemAccent: systemAccent, usesBrand: usesBrand, foreground: foreground)
+            return foreground
+        }
+        return foreground.map(AnyShapeStyle.init) ?? AnyShapeStyle(.primary)
     }
 }
 

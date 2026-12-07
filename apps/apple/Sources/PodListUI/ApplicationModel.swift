@@ -70,7 +70,7 @@ struct FeedRefreshIssue {
 @MainActor @Observable
 public final class ApplicationModel {
     #if os(macOS)
-    @ObservationIgnored let nowPlayingNavigation = NowPlayingLibraryNavigation()
+    @ObservationIgnored let libraryNavigation = LibraryNavigation()
     #endif
     @ObservationIgnored public lazy var actions = AutomationActions(app: self)
     @ObservationIgnored public lazy var automation = AutomationSettings { [weak self] name, arguments in
@@ -92,9 +92,18 @@ public final class ApplicationModel {
     private(set) var feedRefreshCancelling = false
     @ObservationIgnored private var feedRefreshTask: Task<RefreshSummary?, any Error>?
     private(set) var feedRefreshIssue: FeedRefreshIssue? { didSet { announcements.error(feedRefreshIssue?.message) } }
-    @ObservationIgnored public var libraryChanged: (@MainActor (LibraryModel?, String?) -> Void)?
+    @ObservationIgnored package var libraryWillDisconnect: (@MainActor () -> Void)?
+    @ObservationIgnored package var libraryChanged: (@MainActor (LocalDatabase?, Bool) -> Void)?
+    #if DEBUG
+    enum NowPlayingList { case chapters, upNext }
+    @ObservationIgnored var nowPlayingChapterRowEvaluated: ((Int) -> Void)?
+    @ObservationIgnored var nowPlayingListBodyEvaluated: ((NowPlayingList) -> Void)?
+    @ObservationIgnored var libraryWindowBodyEvaluated: (() -> Void)?
+    @ObservationIgnored var sidebarRowBodyEvaluated: ((Destination) -> Void)?
+    @ObservationIgnored var beforeInstallingEditor: (() async -> Void)?
+    #endif
     public private(set) var library: LibraryModel? {
-        didSet { libraryChanged?(library, origin) }
+        didSet { libraryChanged?(database, library?.snapshot.isReady == true) }
     }
     public private(set) var libraryEditing: LibraryEditingModel?
     public var isStandalone: Bool { library != nil && origin == nil }
@@ -103,10 +112,19 @@ public final class ApplicationModel {
     public private(set) var bringOverError: String? { didSet { announcements.error(bringOverError) } }
     public private(set) var bringOverAvailable = false
     @ObservationIgnored private var bringOver: BringOver?
-    @ObservationIgnored private var bringOverSnapshot: BringOverSnapshot?
+    private struct BringOverSource {
+        let database: LocalDatabase
+        let downloads: [BringOverDownload]
+    }
+
+    @ObservationIgnored private var bringOverSource: BringOverSource?
+    @ObservationIgnored private var acceptingBringOver = false
     public private(set) var lastSync: Date?
     public private(set) var editing: PlaylistEditingModel?
     public private(set) var playback: PlaybackController?
+    #if DEBUG || PODLIST_STATE_BENCH
+    func installPlaybackForTesting(_ controller: PlaybackController) { playback = controller }
+    #endif
     public private(set) var downloadStatuses: [String: DownloadStatus] = [:]
     public private(set) var downloadError: String? { didSet { announcements.error(downloadError) } }
     @ObservationIgnored var announcements = FeedbackAnnouncements()
@@ -123,12 +141,21 @@ public final class ApplicationModel {
     }
     @ObservationIgnored private var downloads: DownloadStore?
     @ObservationIgnored private var cleanupTask: Task<Void, Never>?
+    @ObservationIgnored private var lastDownloadPlan: (session: UUID, revision: Int64)?
     @ObservationIgnored private var ruleTask: Task<Void, Never>?
+    #if DEBUG
+    func installDownloadsForTesting(_ store: DownloadStore) { downloads = store; scheduleRules() }
+    func settleDownloadPlanForTesting() async { await ruleTask?.value }
+    #endif
+    @ObservationIgnored private var episodeSearchTask: Task<Void, Never>?
 
     @ObservationIgnored private let store: any ConnectionStore
     @ObservationIgnored private let databaseFactory: @Sendable (String) throws -> LocalDatabase
     @ObservationIgnored private let transportFactory: @Sendable (ServerAddress) -> any SyncTransport
-    @ObservationIgnored private var database: LocalDatabase?
+    @ObservationIgnored package private(set) var database: LocalDatabase?
+    #if os(macOS)
+    @ObservationIgnored var episodeCountClock = EpisodeCountClock.system
+    #endif
     @ObservationIgnored private var client: SyncClient?
     @ObservationIgnored private var deviceID = ""
     @ObservationIgnored private var generation = UUID()
@@ -151,7 +178,12 @@ public final class ApplicationModel {
     nonisolated public static func openDatabase(_ id: String) throws -> LocalDatabase {
         let directory = try ApplicationStorage.directory()
         try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
-        return try LocalDatabase(path: directory.appendingPathComponent(id + ".sqlite").path, standalone: id == "standalone")
+        return try LocalDatabase.open(path: directory.appendingPathComponent(id + ".sqlite").path, standalone: id == "standalone")
+    }
+
+    private func loadDatabase(_ id: String) async throws -> LocalDatabase {
+        let open = databaseFactory
+        return try await Task.detached { try open(id) }.value
     }
 
     public func start() async {
@@ -164,7 +196,8 @@ public final class ApplicationModel {
         let token = generation
         do {
             let address = try ConnectionValidation.address(saved)
-            let db = try databaseFactory(store.databaseID(for: saved))
+            let db = try await loadDatabase(store.databaseID(for: saved))
+            guard generation == token else { return }
             try await install(db: db, address: address, token: token)
         } catch {
             guard generation == token else { return }
@@ -182,7 +215,8 @@ public final class ApplicationModel {
         let token = generation
         defer { if generation == token { connecting = false } }
         do {
-            let db = try databaseFactory("standalone")
+            let db = try await loadDatabase("standalone")
+            guard generation == token else { return }
             try await install(db: db, address: nil, token: token)
             guard generation == token else { return }
             store.currentOrigin = "standalone"
@@ -204,7 +238,8 @@ public final class ApplicationModel {
             let address: ServerAddress
             do { address = try ConnectionValidation.address(serverInput) }
             catch { connectionError = "Enter an HTTPS server address, or http://127.0.0.1:PORT for the local demo. Use only the address, without a path or sign-in details."; return }
-            let db = try databaseFactory(store.databaseID(for: address.origin.absoluteString))
+            let db = try await loadDatabase(store.databaseID(for: address.origin.absoluteString))
+            guard generation == token else { return }
             let client = SyncClient(db: db, transport: transportFactory(address))
             #if PODLIST_UI_TOUR
             if Self.tourDelaysOperations { try await Task.sleep(for: .seconds(8)) }
@@ -217,9 +252,11 @@ public final class ApplicationModel {
                 resetFeedRefresh(); feedRefreshIssue = nil
                 await playback?.shutdown(); await downloads?.suspend()
                 if let database {
-                    bringOverSnapshot = try await database.bringOverSnapshot(downloads: downloads?.bringOverDownloads() ?? [])
+                    let retainedDownloads = await downloads?.bringOverDownloads() ?? []
+                    bringOverSource = BringOverSource(database: database, downloads: retainedDownloads)
                 }
                 syncTask?.cancel(); monitor?.cancel(); ruleTask?.cancel()
+                pauseEpisodeSearchIndexing()
                 downloads = nil; downloadStatuses = [:]
             }
             try await install(db: db, address: address, token: token, checkedClient: client)
@@ -234,9 +271,12 @@ public final class ApplicationModel {
     }
 
     private func install(db: LocalDatabase, address: ServerAddress?, token: UUID, checkedClient: SyncClient? = nil) async throws {
-        try await db.ensureState()
+        try await db.ensureStateExists()
         let device = try await db.installation()
-        let snapshot = try await db.readLibrary()
+        let initial = try await db.readLibraryUpdate(since: nil)
+        guard case let .snapshot(snapshot) = initial.value else { preconditionFailure("Expected initial Library snapshot") }
+        guard generation == token else { return }
+        let prepared = await Self.buildLibrary(snapshot, deviceID: device.id)
         guard generation == token else { return }
         database = db; deviceID = device.id
         client = address.map { checkedClient ?? SyncClient(db: db, transport: transportFactory($0)) }
@@ -244,9 +284,17 @@ public final class ApplicationModel {
             guard let self else { return }
             await self.libraryPageCommitted(token: token)
         }
+        guard generation == token else { return }
         origin = address?.origin.absoluteString
         let source = PodcastLibrary(database: db, transport: address.map { transportFactory($0) })
-        library = LibraryModel(snapshot: snapshot, deviceID: device.id)
+        libraryRevision = initial.revision
+        library = prepared
+        #if PODLIST_STATE_BENCH
+        StateBenchmarkTrace.current?.visible()
+        #endif
+        #if DEBUG
+        await beforeInstallingEditor?()
+        #endif
         await cleanupTask?.value
         guard generation == token else { return }
         if automaticSync {
@@ -256,7 +304,7 @@ public final class ApplicationModel {
                 Task { @MainActor in
                     guard let self, self.generation == token else { return }
                     guard self.downloadStatuses != statuses else { return }
-                    self.receiveDownloadStatuses(statuses)
+                    await self.receiveDownloadStatuses(statuses)
                     self.scheduleRules()
                 }
             }
@@ -274,26 +322,34 @@ public final class ApplicationModel {
             guard let self, self.generation == token else { return }; self.donations.record(action)
         }) { [weak self] in
             guard let self, self.generation == token else { return }
-            await self.reloadLocal(); self.requestSync()
+            await self.reloadLocalState()
+            if self.generation == token { self.requestSync() }
         }
         editing = PlaylistEditingModel(database: db, drafts: PlaylistDrafts(scope: address?.origin.absoluteString ?? "standalone"),
             player: { [weak self] in self?.generation == token ? self?.playback : nil },
             checkPurgeSupport: { [client = self.client] in try await client?.requirePurgePlaylistSupport() },
             donate: { [weak self] action in
                 guard let self, self.generation == token else { return }; self.donations.record(action)
+            }, externalChanged: { [weak self] in
+                guard let self, self.generation == token else { return }
+                await self.catalogueEdited(token: token, refreshPlayback: false)
             }, changed: { [weak self] in
                 guard let self, self.generation == token else { return }
-                await self.reloadLocal(); self.playback?.refresh(); self.requestSync()
+                await self.reloadLocalState()
+                if self.generation == token { self.requestSync() }
             })
         if let editing { announcements = editing.announcements }
-        libraryEditing = LibraryEditingModel(database: db, source: source, scope: address?.origin.absoluteString ?? "standalone", edits: editing) { [weak self] in
-            guard let self, self.generation == token else { return }
-            await self.reloadLocal(); self.playback?.refresh(); self.requestSync()
-        }
+        libraryEditing = LibraryEditingModel(database: db, source: source, scope: address?.origin.absoluteString ?? "standalone", edits: editing,
+            stateChanged: { [weak self] in
+                guard let self, self.generation == token else { return }
+                await self.reloadLocalState()
+                if self.generation == token { self.requestSync() }
+            }, changed: { [weak self] in await self?.catalogueEdited(token: token) })
         libraryEditing?.reconcile(snapshot)
         playback?.refresh()
         scheduleRules()
         startAutomaticSync(token: token)
+        scheduleEpisodeSearchIndexing()
     }
 
     public func sync(forceRefresh: Bool = false) async {
@@ -380,6 +436,7 @@ public final class ApplicationModel {
         feedRefreshTask = request
         await runSyncPass {
             var message: String?
+            var syncFailure: (any Error)?
             var requestCompleted = false
             do {
                 let summary = try await withTaskCancellationHandler { try await request.value } onCancel: { request.cancel() }
@@ -393,30 +450,40 @@ public final class ApplicationModel {
                     message = LibraryMessages.feedRefreshFailure(error, podcastTitle: podcastTitle)
                 }
             }
-            guard generation == token else { return }
+            guard generation == token else { return nil }
             feedRefreshTask = nil
             let cancelled = feedRefreshCancelling
+            if cancelled && !standalone {
+                resetFeedRefresh()
+                // The notice setter also posts the status announcement.
+                libraryEditing?.notice = "Feed refresh cancelled. The server may finish the current feed."
+                // The server can still commit changes from the current publisher.
+                let failure = await syncLibrary(forceRefresh: true, restoreImportNotice: false)
+                guard generation == token else { return nil }
+                return failure
+            }
             feedRefreshFinishing = target == .all
             if standalone {
                 if target == .all { syncError = nil }
                 await reloadLocal()
-                guard generation == token else { return }
+                guard generation == token else { return nil }
                 playback?.refresh()
                 if target == .all && requestCompleted && !cancelled && message == nil && syncError == nil { lastSync = Date() }
             } else if requestCompleted || target == .all {
                 // Earlier publishers may already have changed the catalogue.
-                await syncLibrary(forceRefresh: true)
-                guard generation == token else { return }
+                syncFailure = await syncLibrary(forceRefresh: true)
+                guard generation == token else { return nil }
             }
             resetFeedRefresh()
             if cancelled {
-                let message = standalone ? "Feed refresh cancelled." : "Feed refresh cancelled. The server may finish the current feed."
+                let message = "Feed refresh cancelled."
                 libraryEditing?.notice = message
                 announcements.status(message)
             } else if let message { feedRefreshIssue = FeedRefreshIssue(target: target, message: message) }
             else if requestCompleted && syncError == nil {
                 announcements.status(target == .all ? "Feeds refreshed." : "Podcast refreshed.")
             }
+            return syncFailure
         }
     }
 
@@ -431,66 +498,76 @@ public final class ApplicationModel {
         feedRefreshCount = FeedRefreshCount(completed: completed, total: total)
     }
 
-    private func runSyncPass(_ operation: () async -> Void) async {
+    private func runSyncPass(_ operation: () async -> (any Error)?) async {
         let scheduleToken = generation
+        pauseEpisodeSearchIndexing()
+        defer { if generation == scheduleToken { scheduleEpisodeSearchIndexing() } }
         syncTask?.cancel(); syncSchedule.begin()
-        defer {
-            if generation == scheduleToken, automaticSync {
-                scheduleSync(after: syncSchedule.finish(), token: scheduleToken)
-            }
+        let heartbeat = PerformanceSignposts.isEnabled ? monitorSyncResponsiveness() : nil
+        let failure = await operation()
+        if let heartbeat {
+            heartbeat.cancel()
+            let stall = await heartbeat.value
+            PerformanceSignposts.syncResources(stallSeconds: stall, rssBytes: peakRSSBytes())
         }
-        await operation()
+        guard generation == scheduleToken, automaticSync else { return }
+        scheduleSync(after: syncSchedule.finish(after: failure), token: scheduleToken)
     }
 
-    private func syncLibrary(forceRefresh: Bool) async {
+    private func syncLibrary(forceRefresh: Bool, restoreImportNotice: Bool = true) async -> (any Error)? {
         if isStandalone, let libraryEditing {
             let token = generation
             syncing = true
             var failure: String?
             do { try await libraryEditing.source.refresh(respectBackoff: !forceRefresh) }
             catch { failure = LibraryMessages.failure(error) }
-            guard generation == token else { return }
+            guard generation == token else { return nil }
             await reloadLocal()
-            guard generation == token else { return }
+            guard generation == token else { return nil }
             syncError = failure; syncing = false
             if failure == nil { lastSync = Date() }
-            return
+            return nil
         }
-        guard let client, let database else { return }
+        guard let client, let database else { return nil }
         let token = generation
         syncing = true
+        defer { if generation == token { syncing = false } }
         if forceRefresh {
             compatibilityFailure = nil
             await client.retry()
-            guard generation == token else { return }
+            guard generation == token else { return nil }
         }
-        var failure: String?
+        var failure: (any Error)?
         do {
             if let compatibilityFailure { throw compatibilityFailure }
             if let bringOver, let job = try await database.bringOverJob(), !job.complete {
                 let result = try await bringOver.resume()
-                guard generation == token else { return }
+                guard generation == token else { return nil }
                 bringOverJob = result
                 bringOverError = LibraryMessages.bringOverIssues(result.issues)
             } else { try await client.sync() }
         } catch {
             if generation == token, let compatibility = error as? SyncCompatibilityFailure { compatibilityFailure = compatibility }
-            failure = ConnectionValidation.message(for: error)
+            failure = error
             if generation == token, let job = try? await database.bringOverJob(), !job.complete {
                 bringOverJob = job; bringOverError = LibraryMessages.failure(error, operation: .bringOver)
             }
         }
         // Read even on failure: either independent pull may already have committed.
         do {
-            let snapshot = try await database.readLibrary()
-            guard generation == token else { return }
-            library = LibraryModel(snapshot: snapshot, deviceID: deviceID)
-            libraryEditing?.reconcile(snapshot)
-            playback?.refresh(); scheduleRules()
-        } catch { failure = ConnectionValidation.message(for: error) }
-        guard generation == token else { return }
-        syncing = false; syncError = compatibilityFailure?.message ?? failure
-        if failure == nil { lastSync = Date(); try? await libraryEditing?.initialize(); libraryEditing?.resumeImport() }
+            try await updateLibrary()
+            guard generation == token else { return nil }
+            playback?.refresh()
+        } catch { failure = error }
+        guard generation == token else { return nil }
+        let syncFailure = compatibilityFailure ?? failure
+        syncError = syncFailure.map { ConnectionValidation.message(for: $0) }
+        if syncFailure == nil {
+            lastSync = Date()
+            try? await libraryEditing?.initialize()
+            if generation == token { libraryEditing?.resumeImport(restorePausedNotice: restoreImportNotice) }
+        }
+        return syncFailure
     }
 
     nonisolated private static func audioDirectory(_ key: String) throws -> URL {
@@ -498,7 +575,7 @@ public final class ApplicationModel {
     }
 
     /// Not now writes no transfer checkpoint; Settings can offer the retained Library again.
-    public func declineBringOver() { bringOverPreview = nil; bringOverSnapshot = nil }
+    public func declineBringOver() { bringOverPreview = nil; bringOverSource = nil }
     public func offerBringOver(showPreview: Bool = true) async {
         guard origin != nil, let database, !syncing else { return }
         let token = generation
@@ -507,34 +584,36 @@ public final class ApplicationModel {
                 guard token == generation else { return }
                 bringOverJob = job; bringOverAvailable = false; return
             }
-            let snapshot: BringOverSnapshot
-            if let saved = bringOverSnapshot { snapshot = saved }
+            let source: BringOverSource
+            if let retained = bringOverSource { source = retained }
             else {
-                let source = try databaseFactory("standalone")
-                try await source.ensureState()
+                let db = try await loadDatabase("standalone")
                 let audio = automaticSync ? try DownloadStore(directory: Self.audioDirectory("standalone"), identifier: "app.podlist.audio.standalone") : nil
-                snapshot = try await source.bringOverSnapshot(downloads: audio?.bringOverDownloads() ?? [])
+                source = BringOverSource(database: db, downloads: await audio?.bringOverDownloads() ?? [])
             }
-            let preview = BringOverPreview(source: snapshot, destination: try await database.readLibrary())
+            let available = try await source.database.hasBringOverData(downloads: source.downloads)
             guard token == generation else { return }
-            bringOverAvailable = snapshot.worthMoving
-            if showPreview && snapshot.worthMoving {
-                guard syncError == nil else { throw SyncResponseFailure("Sync the server Library before previewing bring-over") }
-                bringOverError = nil; bringOverSnapshot = snapshot; bringOverPreview = preview
-            }
+            bringOverAvailable = available
+            guard showPreview, available else { return }
+            guard syncError == nil else { throw SyncResponseFailure("Sync the server Library before previewing bring-over") }
+            let preview = try await database.bringOverPreview(from: source.database, downloads: source.downloads)
+            guard token == generation else { return }
+            bringOverError = nil; bringOverSource = source; bringOverPreview = preview
         } catch {
             guard token == generation else { return }
             bringOverError = LibraryMessages.failure(error, operation: .bringOver)
         }
     }
     public func acceptBringOver() async {
-        guard let database, let snapshot = bringOverSnapshot, bringOverPreview != nil, !syncing else { return }
+        guard let database, let source = bringOverSource, bringOverPreview != nil, !syncing, !acceptingBringOver else { return }
         let token = generation
+        acceptingBringOver = true
+        defer { if generation == token { acceptingBringOver = false } }
         do {
-            try await database.beginBringOver(snapshot)
+            try await database.beginBringOver(from: source.database, downloads: source.downloads)
             guard token == generation else { return }
             bringOverJob = try await database.bringOverJob()
-            bringOverPreview = nil; bringOverSnapshot = nil; bringOverAvailable = false
+            bringOverPreview = nil; bringOverSource = nil; bringOverAvailable = false
             await sync()
         } catch {
             guard token == generation else { return }
@@ -551,7 +630,7 @@ public final class ApplicationModel {
         syncTask?.cancel()
         syncTask = Task { [weak self] in
             do { try await Task.sleep(for: delay) } catch { return }
-            guard let self, self.generation == token else { return }
+            guard !Task.isCancelled, let self, self.generation == token else { return }
             // Release the timer before sync, so a pass never cancels its own network work.
             self.syncTask = nil
             if self.syncSchedule.phase == .waiting {
@@ -562,6 +641,8 @@ public final class ApplicationModel {
     }
 
     private func libraryPageCommitted(token: UUID) async {
+        let interval = PerformanceSignposts.begin("LibraryPageCommitted")
+        defer { PerformanceSignposts.end("LibraryPageCommitted", interval) }
         guard generation == token else { return }
         await reloadLocal()
         guard generation == token else { return }
@@ -585,21 +666,111 @@ public final class ApplicationModel {
         self.monitor = monitor
     }
 
-    public func reloadLocal() async {
-        await reloadLocal(onlyIfChanged: false)
+    private func pauseEpisodeSearchIndexing() {
+        episodeSearchTask?.cancel()
+        episodeSearchTask = nil
     }
 
-    private func reloadLocal(onlyIfChanged: Bool) async {
-        guard let database else { return }
+    private func scheduleEpisodeSearchIndexing() {
+        guard automaticSync, !syncing, refreshingFeeds == nil, episodeSearchTask == nil, let database else { return }
         let token = generation
+        episodeSearchTask = Task(priority: .background) { [weak self] in
+            do {
+                try await Task.sleep(for: .seconds(2))
+                try await database.retryCatalogueStatisticsWhenIdle { @MainActor [weak self] in
+                    guard let self, self.generation == token else { return false }
+                    return !self.syncing && self.refreshingFeeds == nil && self.playback?.wantsPlayback != true
+                }
+            } catch is CancellationError {
+                return
+            } catch {
+                LibraryMessages.log(error, operation: "Analyze Episode catalogue")
+            }
+            await Self.indexPendingEpisodes(in: database)
+            if !Task.isCancelled, self?.generation == token { self?.episodeSearchTask = nil }
+        }
+    }
+
+    @concurrent private nonisolated static func indexPendingEpisodes(in database: LocalDatabase) async {
         do {
-            let snapshot = try await database.readLibrary()
-            guard generation == token else { return }
-            if onlyIfChanged, library?.snapshot == snapshot { return }
-            library = LibraryModel(snapshot: snapshot, deviceID: deviceID)
-            libraryEditing?.reconcile(snapshot)
+            while try await database.indexPendingEpisodes() != 0 {
+                try await Task.sleep(for: .milliseconds(20))
+            }
+        } catch is CancellationError {
+        } catch {
+            LibraryMessages.log(error, operation: "Index Episode Search")
+        }
+    }
+
+    public func reloadLocal() async {
+        do {
+            try await updateLibrary()
+            scheduleEpisodeSearchIndexing()
             scheduleRules()
         } catch { syncError = ConnectionValidation.message(for: error) }
+    }
+
+    func reloadLocalState() async {
+        do { try await updateLibrary(incremental: true) }
+        catch { syncError = ConnectionValidation.message(for: error) }
+    }
+
+    private func catalogueEdited(token: UUID, refreshPlayback: Bool = true) async {
+        guard generation == token else { return }
+        await reloadLocal()
+        guard generation == token else { return }
+        if refreshPlayback { playback?.refresh() }
+        requestSync()
+    }
+
+    @concurrent private nonisolated static func buildLibrary(_ snapshot: LibrarySnapshot, deviceID: String) async -> LibraryModel {
+        PerformanceSignposts.measure("LibraryModelInit") { LibraryModel(snapshot: snapshot, deviceID: deviceID) }
+    }
+
+    @ObservationIgnored private var libraryRead: Task<Void, any Error>?
+    @ObservationIgnored private var libraryRevision: Int64?
+
+    /// Serialize metadata publication so an older read cannot overwrite newer State.
+    private func updateLibrary(incremental: Bool = false) async throws {
+        #if PODLIST_STATE_BENCH
+        let start = ContinuousClock.now
+        defer { StateBenchmarkTrace.current?.add("reload", since: start) }
+        #endif
+        let interval = PerformanceSignposts.begin("UpdateLibrary")
+        defer { PerformanceSignposts.end("UpdateLibrary", interval) }
+        guard let database, let library else { return }
+        let token = generation
+        let previous = libraryRead
+        let task = Task { @MainActor [weak self] in
+            _ = await previous?.result
+            guard let self, self.generation == token else { return }
+            let read = PerformanceSignposts.begin("UpdateLibraryRead")
+            let update: LibraryMetadataRead
+            do {
+                defer { PerformanceSignposts.end("UpdateLibraryRead", read) }
+                update = try await database.readLibraryUpdate(since: self.libraryRevision, incremental: incremental)
+            }
+            guard self.generation == token else { return }
+            let changed: Bool
+            switch update.value {
+            case let .snapshot(snapshot):
+                changed = PerformanceSignposts.measure("UpdateLibraryPublish") { library.applyLocalState(snapshot) }
+            case let .patch(patch):
+                let prepared = await library.preparePlaylistChanges(patch.state.playlists)
+                guard self.generation == token else { return }
+                changed = library.applyLocalChanges(patch, playlists: prepared)
+            }
+            self.libraryRevision = update.revision
+            if update.affectsDownloads { self.scheduleRules() }
+            guard changed else { return }
+            let snapshot = library.snapshot
+            self.libraryChanged?(database, snapshot.isReady)
+            PerformanceSignposts.measure("UpdateLibraryReconcile") {
+                self.libraryEditing?.reconcile(snapshot)
+            }
+        }
+        libraryRead = task
+        try await task.value
     }
     public func record(_ change: Change) async {
         let name: String = switch change {
@@ -610,17 +781,18 @@ public final class ApplicationModel {
         _ = await editing?.edit([change], name: name, reload: true)
     }
     public func resolveEpisodeDetails(_ id: String) async {
-        guard let database, let library, let episode = library.row(id).episode else { return }
+        guard let database else { return }
         let token = generation
-        var readPublisherMetadata = false
-        if library.snapshot.episodeLinks[id] == nil, let sub = library.snapshot.subscriptions.first(where: { $0.id == episode.subscriptionId }) {
-            readPublisherMetadata = (try? await libraryEditing?.source.readPodcast(sub.feedUrl)) != nil
+        let store = database.episodeStore
+        guard let source = try? await store.publisherSource(for: id), generation == token else { return }
+        if source.websiteURL == nil {
+            _ = try? await libraryEditing?.source.readPodcast(source.feedURL)
         }
-        let chapters = try? await ChapterResolver.resolve(episodeID: id, origin: origin.flatMap(URL.init(string:)), database: database)
-        guard token == generation else { return }
-        // The resolver also caches the fetch date. That alone does not change the Library UI.
-        guard readPublisherMetadata || chapters.map({ $0 != episode.chapters }) == true else { return }
-        await reloadLocal(onlyIfChanged: true); playback?.refresh()
+        guard generation == token else { return }
+        _ = try? await ChapterResolver.resolve(episodeID: id, origin: origin.flatMap(URL.init(string:)), database: database)
+        guard generation == token else { return }
+        if source.websiteURL == nil { await reloadLocal() }
+        if generation == token { playback?.refresh() }
     }
     public func setDownloadRule(subscription: String, mode: DownloadMode, cap: Int64?) {
         Task { _ = await setDownloadRules(subscriptions: [subscription], mode: mode, cap: cap) }
@@ -634,15 +806,34 @@ public final class ApplicationModel {
         return await editing.edit(changes, name: "Download Rules")
     }
     private func scheduleRules() {
-        guard let downloads, let library else { return }
+        let interval = PerformanceSignposts.begin("ScheduleDownloadRules")
+        defer { PerformanceSignposts.end("ScheduleDownloadRules", interval) }
+        guard let downloads, let database, let library else { return }
+        let store = database.episodeStore
+        let deviceID = library.deviceID
         let origin = origin.flatMap(URL.init(string:))
+        let token = generation
         ruleTask?.cancel()
         ruleTask = Task { [weak self] in
             do {
                 try await Task.sleep(for: .seconds(1))
-                try await downloads.apply(snapshot: library.snapshot, deviceID: library.deviceID, origin: origin, now: Int64(Date().timeIntervalSince1970 * 1000))
-                if case .rules? = self?.downloadRetry { self?.downloadError = nil; self?.downloadRetry = nil }
+                guard let self, self.generation == token else { return }
+                // A refresh can cancel the debounce. Once applying a plan, keep it
+                // queued and advance its revision only after the files are reconciled.
+                self.ruleTask = nil
+                let previous = self.lastDownloadPlan.flatMap { $0.session == token ? $0.revision : nil }
+                let scope = try await database.downloadScope(since: previous)
+                if scope.subscriptions?.isEmpty != true {
+                    try await downloads.apply(store: store, subscriptions: scope.subscriptions, deviceID: deviceID,
+                                              origin: origin, now: Int64(Date().timeIntervalSince1970 * 1000))
+                }
+                guard self.generation == token else { return }
+                self.lastDownloadPlan = (token, max(scope.revision, self.lastDownloadPlan.flatMap {
+                    $0.session == token ? $0.revision : nil
+                } ?? 0))
+                if case .rules? = self.downloadRetry { self.downloadError = nil; self.downloadRetry = nil }
             } catch is CancellationError {} catch {
+                guard self?.generation == token else { return }
                 self?.downloadRetry = .rules
                 self?.downloadError = LibraryMessages.failure(error, operation: .downloadRules)
             }
@@ -650,20 +841,12 @@ public final class ApplicationModel {
     }
     /// Only transitions from a running download are completion announcements;
     /// loading stored downloads at launch must stay silent.
-    func receiveDownloadStatuses(_ statuses: [String: DownloadStatus]) {
-        for id in statuses.keys.sorted() {
-            guard let next = statuses[id], let previous = downloadStatuses[id] else { continue }
-            let completed = next.phase == .stored && previous.phase != .stored
-            let failed = next.phase == .failed && (previous.phase != .failed || previous.error == nil)
-            guard completed || failed else { continue }
-            let title = library?.snapshot.episodes.first(where: { $0.id == id })?.title ?? "Episode"
-            if completed {
-                editing?.showNotice("Downloaded \(title) on this Mac.")
-            } else {
-                // A failed retry is a new event even when the server repeats its error.
-                announcements.error(nil)
-                announcements.error("Could not download \(title). Check your connection and retry.")
-            }
+    func receiveDownloadStatuses(_ statuses: [String: DownloadStatus]) async {
+        let completed = statuses.keys.sorted().compactMap { id -> (String, Bool)? in
+            guard let next = statuses[id], let previous = downloadStatuses[id] else { return nil }
+            if next.phase == .stored, previous.phase != .stored { return (id, true) }
+            if next.phase == .failed, previous.phase != .failed || previous.error == nil { return (id, false) }
+            return nil
         }
         downloadStatuses = statuses.mapValues { status in
             var safe = status
@@ -673,6 +856,20 @@ public final class ApplicationModel {
             }
             return safe
         }
+        guard !completed.isEmpty else { return }
+        let token = generation
+        let summaries = try? await database?.episodeStore.summaries(ids: completed.map { $0.0 }, generation: 0).value
+        guard generation == token else { return }
+        let titles = Dictionary(uniqueKeysWithValues: (summaries ?? []).map { ($0.id, $0.title) })
+        for (id, stored) in completed {
+            let title = titles[id] ?? "Episode"
+            if stored {
+                editing?.showNotice("Downloaded \(title) on this Mac.")
+            } else {
+                announcements.error(nil)
+                announcements.error("Could not download \(title). Check your connection and retry.")
+            }
+        }
     }
 
     public func download(_ ids: [String]) {
@@ -680,12 +877,12 @@ public final class ApplicationModel {
         for id in ids where seen.insert(id).inserted { download(id) }
     }
     public func download(_ id: String) {
-        guard let downloads else { return }
+        guard let downloads, let database else { return }
         let origin = origin.flatMap(URL.init(string:))
-        let episode = library?.snapshot.episodes.first { $0.id == id }
         Task { [weak self] in
             do {
-                try await downloads.request(id, sources: PlaybackPolicy.sources(stored: nil, host: episode.flatMap { URL(string: $0.audioUrl) }, proxy: origin.map { AudioSource.proxy($0, episodeID: id) }))
+                let audioURL = try await database.episodeAudioURL(id).flatMap(URL.init(string:))
+                try await downloads.request(id, sources: PlaybackPolicy.sources(stored: nil, host: audioURL, proxy: origin.map { AudioSource.proxy($0, episodeID: id) }))
                 self?.downloadError = nil; self?.downloadRetry = nil
             } catch {
                 self?.downloadRetry = .request(id)
@@ -705,7 +902,9 @@ public final class ApplicationModel {
     }
     public func shutdownPlayback() async { await playback?.shutdown() }
     public func disconnect() {
+        if library != nil || store.currentOrigin != nil { libraryWillDisconnect?() }
         libraryEditing?.endSession()
+        pauseEpisodeSearchIndexing()
         let oldPlayback = playback, oldDownloads = downloads, oldBringOver = bringOver
         cleanupTask = Task { await oldBringOver?.suspend(); await oldPlayback?.shutdown(); await oldDownloads?.suspend() }
         editing = nil; playback = nil; downloads = nil; downloadStatuses = [:]; downloadError = nil; downloadRetry = nil; ruleTask?.cancel()
@@ -714,7 +913,7 @@ public final class ApplicationModel {
         syncTask = nil; syncSchedule = SyncSchedule(); monitor = nil
         store.currentOrigin = nil
         database = nil; client = nil; library = nil; libraryEditing = nil; origin = nil
-        bringOver = nil; bringOverSnapshot = nil; bringOverPreview = nil; bringOverJob = nil; bringOverError = nil; bringOverAvailable = false
+        bringOver = nil; bringOverSource = nil; acceptingBringOver = false; bringOverPreview = nil; bringOverJob = nil; bringOverError = nil; bringOverAvailable = false
         connecting = false; syncing = false; connectionError = nil; syncError = nil; compatibilityFailure = nil; lastSync = nil
         resetFeedRefresh(); feedRefreshIssue = nil
     }

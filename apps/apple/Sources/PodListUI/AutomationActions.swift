@@ -1,5 +1,6 @@
 import Foundation
 import PodListAutomation
+import PodListData
 import PodListDomain
 
 /// The sole automation boundary. Domain edits use the same history as Episode menu actions.
@@ -38,12 +39,11 @@ public final class AutomationActions {
         ]
     }()
 
-    public func resolveEpisodes(_ identifiers: [String]) async throws -> [EpisodeRow] {
+    public func resolveEpisodes(_ identifiers: [String]) async throws -> [AutomationEpisode] {
         guard let app else { throw AutomationFailure("PodList is not running.") }
-        await app.start(); await app.reloadLocal()
-        guard let library = app.library else { throw AutomationFailure("Open a Library in PodList first.") }
-        let known = Set(library.snapshot.episodes.map(\.id)).union(library.state.playlists.flatMap { $0.entries.map(\.episodeId) })
-        return identifiers.filter(known.contains).map { library.row($0) }
+        await app.start()
+        guard let database = app.database else { throw AutomationFailure("Open a Library in PodList first.") }
+        return try await database.episodeStore.automationEpisodes(identifiers)
     }
 
     public func performUndoable(_ name: String, arguments: JSONValue = [:], undoManager: UndoManager?) async throws -> JSONValue {
@@ -54,41 +54,58 @@ public final class AutomationActions {
         try Self.validate(name, arguments)
         guard let app else { throw AutomationFailure("PodList is not running.") }
         await app.start()
-        // Re-read local State before resolving ids; sync and other windows can have changed it.
-        await app.reloadLocal()
-        guard let library = app.library else { throw AutomationFailure("Open PodList and start on this Mac or connect to a Library first.") }
+        guard let database = app.database else {
+            throw AutomationFailure("Open PodList and start on this Mac or connect to a Library first.")
+        }
         let editing = app.editing
         let player = app.playback
         func requireEditor() throws -> PlaylistEditingModel {
             guard let editing, !editing.busy else { throw AutomationFailure("An edit is in progress. Retry when it finishes.") }
             return editing
         }
-        func checkEpisodes(_ ids: [String]) throws {
-            let known = Set(library.snapshot.episodes.map(\.id)).union(library.state.playlists.flatMap { $0.entries.map(\.episodeId) })
-            guard ids.allSatisfy(known.contains) else { throw AutomationFailure("An Episode is unavailable. Search or list Episodes again.") }
+        func checkEpisodes(_ ids: [String]) async throws {
+            guard try await database.episodeStore.automationEpisodes(ids).count == ids.count else {
+                throw AutomationFailure("An Episode is unavailable. Search or list Episodes again.")
+            }
         }
-        func playlistID() throws -> String? {
-            let id = arguments["playlist_id"]?.string
-            if let id, !library.state.playlists.contains(where: { $0.id == id }) { throw AutomationFailure("Playlist unavailable. List Playlists again.") }
-            return id
+        func checkPlaylist(_ id: String) async throws {
+            guard try await database.episodeStore.automationPlaylistName(id) != nil else {
+                throw AutomationFailure("Playlist unavailable. List Playlists again.")
+            }
         }
+        let offset = Int(arguments["offset"]?.number ?? 0), limit = Int(arguments["limit"]?.number ?? 100)
+        let now = Int64(Date().timeIntervalSince1970 * 1000)
         switch name {
         case "list_views":
-            return Self.page(library.state.views.map { ["id": .string($0.id), "name": .string($0.name), "count": .number(Double(library.viewEpisodes($0).count))] }, arguments, key: "views")
+            let page = try await database.episodeStore.automationViewList(offset: offset, limit: limit, now: now)
+            let values: [JSONValue] = zip(page.views, page.counts).map { view, count in
+                ["id": .string(view.id), "name": .string(view.name), "count": .number(Double(count))]
+            }
+            return Self.page(values, total: page.total, offset: offset, limit: limit, key: "views")
         case "list_playlists":
-            return Self.page(library.state.playlists.map { ["id": .string($0.id), "name": .string($0.name), "count": .number(Double($0.entries.count)), "active": .bool($0.id == library.state.activePlaylistId)] }, arguments, key: "playlists")
+            let page = try await database.episodeStore.automationPlaylistList(offset: offset, limit: limit)
+            let values: [JSONValue] = page.playlists.map {
+                ["id": .string($0.id), "name": .string($0.name), "count": .number(Double($0.count)), "active": .bool($0.active)]
+            }
+            return Self.page(values, total: page.total, offset: offset, limit: limit, key: "playlists")
         case "list_episodes", "search_episodes":
-            let rows: [EpisodeRow]
-            if name == "search_episodes" { rows = library.rows(for: .search, search: arguments["text"]!.string!) }
-            else if let id = arguments["view_id"]?.string, arguments["playlist_id"] == nil {
-                guard library.state.views.contains(where: { $0.id == id }) else { throw AutomationFailure("View unavailable. List Views again.") }
-                rows = library.rows(for: .view(id))
-            } else if let id = try playlistID(), arguments["view_id"] == nil { rows = library.rows(for: .playlist(id)) }
-            else { throw AutomationFailure("Supply exactly one of view_id or playlist_id.") }
-            return Self.page(rows.map { Self.episode($0, library: library) }, arguments, key: "episodes")
+            let page: AutomationPage
+            if name == "search_episodes" {
+                page = try await database.episodeStore.automationPage(filter: .init(text: arguments["text"]!.string!), sort: .publishedDesc,
+                                                         viewLimit: nil, now: now, offset: offset, limit: limit)
+            } else if let id = arguments["view_id"]?.string, arguments["playlist_id"] == nil {
+                guard let result = try await database.episodeStore.automationPage(viewID: id, now: now, offset: offset, limit: limit) else {
+                    throw AutomationFailure("View unavailable. List Views again.")
+                }
+                page = result
+            } else if let id = arguments["playlist_id"]?.string, arguments["view_id"] == nil {
+                try await checkPlaylist(id)
+                page = try await database.episodeStore.automationPage(playlistID: id, offset: offset, limit: limit)
+            } else { throw AutomationFailure("Supply exactly one of view_id or playlist_id.") }
+            return Self.page(page.episodes.map(Self.episode), total: page.total, offset: offset, limit: limit, key: "episodes")
         case "now_playing":
             await player?.settle()
-            return Self.nowPlaying(player, library: app.library ?? library)
+            return try await Self.nowPlaying(player, database: database)
         case "play", "pause", "toggle", "skip_back", "skip_forward":
             guard let player else { throw AutomationFailure("The player is unavailable.") }
             await player.settle()
@@ -102,11 +119,14 @@ public final class AutomationActions {
             }
             await player.settle()
             if let error = player.error { throw AutomationFailure(error) }
-            return Self.nowPlaying(player, library: app.library ?? library)
+            return try await Self.nowPlaying(player, database: database)
         case "play_in_playlist":
             let editor = try requireEditor(), id = arguments["episode_id"]!.string!
-            guard let target = try playlistID(),
-                  library.state.playlists.first(where: { $0.id == target })?.entries.contains(where: { $0.episodeId == id }) == true else {
+            guard let target = arguments["playlist_id"]?.string else {
+                throw AutomationFailure("The Episode is not in that Playlist.")
+            }
+            try await checkPlaylist(target)
+            guard try await database.episodeStore.automationPlaylistContains(target, episodeID: id) else {
                 throw AutomationFailure("The Episode is not in that Playlist.")
             }
             guard await editor.playFromHere(playlistID: target, episodeID: id, undoManager: undoManager) else { throw AutomationFailure(editor.error ?? "Could not play the Entry. Retry.") }
@@ -120,40 +140,42 @@ public final class AutomationActions {
                 guard let id = player?.display?.episodeID else { throw AutomationFailure("There is no current Episode.") }
                 ids = [id]
             } else { ids = arguments["episode_ids"]!.array!.map { $0.string! } }
-            try checkEpisodes(ids)
-            let target = try playlistID()
+            try await checkEpisodes(ids)
+            let target = arguments["playlist_id"]?.string
+            if let target { try await checkPlaylist(target) }
             let placement: Placement = name == "play_episode" ? .now : arguments["placement"]?.string == "next" ? .next : .last
             guard let result = await editor.add(ids, to: target, placement: placement, undoManager: undoManager) else { throw AutomationFailure(editor.error ?? "Could not add Episodes. Retry.") }
             if name == "play_episode", let error = player?.error { throw AutomationFailure(error) }
             return ["playlist_id": .string(result), "episode_ids": .array(ids.map(JSONValue.string)), "undo": .string(editor.undoTitle)]
         case "set_starred", "set_played":
             let editor = try requireEditor(), ids = arguments["episode_ids"]!.array!.map { $0.string! }
-            try checkEpisodes(ids)
+            try await checkEpisodes(ids)
             let succeeded = name == "set_starred" ? await editor.setStar(ids, starred: arguments["starred"]!.bool!, undoManager: undoManager) : await editor.markPlayed(ids, played: arguments["played"]!.bool!, undoManager: undoManager)
             guard succeeded else { throw AutomationFailure(editor.error ?? "Could not edit Episodes. Retry.") }
             return ["episode_ids": .array(ids.map(JSONValue.string)), "undo": .string(editor.undoTitle)]
         default: throw AutomationFailure("Unknown action.")
         }
     }
-    private static func episode(_ row: EpisodeRow, library: LibraryModel) -> JSONValue {
+    private static func episode(_ row: AutomationEpisode) -> JSONValue {
         ["id": .string(row.id), "title": .string(row.title), "podcast": .string(row.podcast),
-         "position": row.position.map(JSONValue.number) ?? .null,
-         "starred": .bool(library.state.episodeStates[row.id]?.starred == true),
-         "played": .bool(library.state.episodeStates[row.id]?.played != nil)]
+         "position": row.position.map(JSONValue.number) ?? .null, "starred": .bool(row.starred), "played": .bool(row.played)]
     }
-    private static func nowPlaying(_ player: PlaybackController?, library: LibraryModel) -> JSONValue {
-        let active = library.state.playlists.first { $0.id == library.state.activePlaylistId }
+
+    private static func nowPlaying(_ player: PlaybackController?, database: LocalDatabase) async throws -> JSONValue {
+        let id = try await database.activePlaylistID()
+        let name = try await database.episodeStore.automationPlaylistName(id)
         let display = player?.display
         return ["episode_id": display.map { .string($0.episodeID) } ?? .null,
                 "title": display.map { .string($0.title) } ?? .null, "podcast": display.map { .string($0.podcast) } ?? .null,
                 "position": display.map { .number($0.position) } ?? .null, "playing": .bool(display?.playing == true),
-                "active_playlist": ["id": .string(library.state.activePlaylistId), "name": active.map { .string($0.name) } ?? .null]]
+                "active_playlist": ["id": .string(id), "name": name.map(JSONValue.string) ?? .null]]
     }
-    private static func page(_ values: [JSONValue], _ args: JSONValue, key: String) -> JSONValue {
-        let offset = Int(args["offset"]?.number ?? 0), limit = Int(args["limit"]?.number ?? 100)
-        return .object([key: .array(Array(values.dropFirst(offset).prefix(limit))), "total": .number(Double(values.count)),
-                        "offset": .number(Double(offset)), "has_more": .bool(offset + limit < values.count)])
+
+    private static func page(_ values: [JSONValue], total: Int, offset: Int, limit: Int, key: String) -> JSONValue {
+        .object([key: .array(values), "total": .number(Double(total)),
+                 "offset": .number(Double(offset)), "has_more": .bool(offset + limit < total)])
     }
+
     nonisolated private static func validate(_ name: String, _ arguments: JSONValue) throws {
         guard let schema = tools.first(where: { $0["name"]?.string == name })?["inputSchema"],
               let properties = schema["properties"]?.object else { throw AutomationFailure("Unknown action: \(name).") }

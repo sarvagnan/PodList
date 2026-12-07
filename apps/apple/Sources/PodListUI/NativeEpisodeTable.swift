@@ -1,0 +1,767 @@
+#if os(macOS)
+import AppKit
+import PodListData
+import PodListDomain
+import SwiftUI
+import UniformTypeIdentifiers
+
+/// Both sources publish reference-identity snapshots. Selection and scroll use
+/// the lookup index already built alongside each projection.
+@MainActor protocol NativeEpisodeRows: AnyObject {
+    var count: Int { get }
+    func id(at index: Int) -> String?
+    func index(of id: String) -> Int?
+    func indexes(for selection: Set<String>) -> IndexSet
+    func episode(at index: Int) -> any NativeEpisodeRow
+    func podcastName(at index: Int) -> String
+}
+
+protocol ProjectedEpisodeRows: NativeEpisodeRows {
+    var ids: [String] { get }
+    var keyboardRows: [TypeSelectionRow] { get }
+    var physicalIDs: [String?] { get }
+    var rowIndices: [String: Int] { get }
+}
+
+extension ProjectedEpisodeRows {
+    var count: Int { ids.count }
+    func id(at index: Int) -> String? { ids[index] }
+    func index(of id: String) -> Int? { rowIndices[id] }
+    func indexes(for selection: Set<String>) -> IndexSet {
+        if rowIndices.count != ids.count {
+            return IndexSet(ids.indices.filter { selection.contains(ids[$0]) })
+        }
+        return IndexSet(selection.compactMap(index(of:)))
+    }
+}
+
+protocol NativeEpisodeRow {
+    var id: String { get }
+    var actionID: String { get }
+    var title: String { get }
+    var tablePublished: Int64? { get }
+    var durationText: String { get }
+    var positionText: String { get }
+    var badge: EpisodeBadge { get }
+    var ordinal: Int? { get }
+    var isCursor: Bool { get }
+}
+
+extension NativeEpisodeRow { var positionText: String { "—" } }
+
+extension EpisodeRow: NativeEpisodeRow {
+    var actionID: String { id }
+    var tablePublished: Int64? { episode == nil ? nil : published }
+}
+
+extension PodcastPageEpisode: NativeEpisodeRow {
+    var actionID: String { guid }
+    var tablePublished: Int64? { published }
+    var ordinal: Int? { nil }
+    var isCursor: Bool { false }
+}
+
+extension PodcastPageRows: ProjectedEpisodeRows {
+    var rowIndices: [String: Int] { indices }
+    func episode(at index: Int) -> any NativeEpisodeRow { episodes[index] }
+    func podcastName(at index: Int) -> String { podcastTitle }
+}
+
+extension PlaylistTimelineProjection: ProjectedEpisodeRows {
+    var rowIndices: [String: Int] { index }
+    func episode(at index: Int) -> any NativeEpisodeRow { TimelineEpisodeRow(event: rows[index]) }
+    func podcastName(at index: Int) -> String { rows[index].eventText }
+}
+
+private struct TimelineEpisodeRow: NativeEpisodeRow {
+    let event: PlaylistTimelineRow
+    var id: String { event.tag }
+    var actionID: String { id }
+    var title: String { event.title }
+    var tablePublished: Int64? { event.event.at }
+    var durationText: String { "—" }
+    var badge: EpisodeBadge { EpisodeBadge() }
+    var ordinal: Int? { nil }
+    var isCursor: Bool { false }
+}
+
+enum NativeEpisodeColumn: String, CaseIterable {
+    case episode = "Episode", published = "Published", length = "Length", state = "State"
+
+    var identifier: NSUserInterfaceItemIdentifier { .init(rawValue) }
+
+    static func visible(in layout: EpisodeTableLayout) -> [Self] {
+        switch (layout.showsDateOrPosition, layout.showsLength, layout.showsState) {
+        case (_, _, true): allCases
+        case (_, true, _): [.episode, .published, .length]
+        case (true, _, _): [.episode, .published]
+        default: [.episode]
+        }
+    }
+
+    func limits(in layout: EpisodeTableLayout, podcast: Bool) -> EpisodeTableLayout.ColumnWidth {
+        switch self {
+        case .episode: podcast ? layout.podcastTitle : layout.libraryTitle
+        case .published: podcast ? EpisodeTableLayout.published : layout.libraryPublished
+        case .length: podcast ? EpisodeTableLayout.length : layout.libraryLength
+        case .state: podcast ? EpisodeTableLayout.podcastState : layout.libraryState
+        }
+    }
+}
+
+struct NativeEpisodeTable: NSViewRepresentable {
+    enum RowAction { case add, play }
+
+    let rows: any NativeEpisodeRows
+    let layout: EpisodeTableLayout
+    var podcast = false
+    var playlist = false
+    var history = false
+    var timeline = false
+    @Binding var selection: Set<String>
+    @Binding var anchor: RowAnchor?
+    let activate: (Set<String>) -> Void
+    let contextMenu: (Set<String>) -> EpisodeTableContextMenu.Presentation?
+    var copy: (Set<String>) -> [SelectionCopyContent] = { _ in [] }
+    var drag: ((Int) -> EpisodeTransfer)?
+    let rowAction: (Int, RowAction) -> Void
+    var showsRowActions = true
+    var disabledRowIDs: Set<String> = []
+    var isDownloaded: ((String) -> Bool)?
+    var interacted: (() -> Void)?
+    var copyStoredRows: (([String]) -> Void)?
+    var dragStoredRow: ((StoredEpisodeDrag) -> (any NSPasteboardWriting)?)?
+    var activateStoredRows: (([String]) -> Void)?
+    var removeStoredRows: (([String]) -> Void)?
+    var dropStoredRows: (([EpisodeTransfer], Int, Bool) -> Bool)?
+    var accessibilityLabel: String?
+    var dropSlotView: ((EpisodeDropSlot) -> AnyView)?
+    var dropSlotMenu: ((EpisodeDropSlot) -> EpisodeTableContextMenu.Presentation?)?
+    var deleteCommand: (() -> Void)?
+
+    @Environment(\.libraryPlaybackBarInset) private var playbackInset
+    @Environment(\.accessibilityShowButtonShapes) private var showButtonShapes
+
+    func makeCoordinator() -> Coordinator { Coordinator() }
+
+    func makeNSView(context: Context) -> NativeEpisodeScrollView {
+        let scroll = NativeEpisodeScrollView(podcast: podcast)
+        context.coordinator.attach(to: scroll)
+        return scroll
+    }
+
+    func updateNSView(_ scroll: NativeEpisodeScrollView, context: Context) {
+        context.coordinator.apply(self, to: scroll)
+    }
+
+    static func dismantleNSView(_ scroll: NativeEpisodeScrollView, coordinator: Coordinator) {
+        coordinator.detach()
+        scroll.table.coordinator = nil
+    }
+
+    @MainActor final class Coordinator: NSObject, NSTableViewDataSource, NSTableViewDelegate {
+        fileprivate let scrolling = MacRowScroll.Probe(frame: .zero)
+        private var configuration: NativeEpisodeTable?
+        private var appliedSelection: Set<String> = []
+        private var applyingSelection = false
+        private var appliedWidth: CGFloat?
+        private var applyingColumns = false
+        private var userWidths: [NativeEpisodeColumn: CGFloat] = [:]
+        private let dates = NSCache<NSNumber, NSString>()
+        private let historyDates = NSCache<NSNumber, NSString>()
+        private var dateStyle: Date.FormatStyle?
+        private var storeObservation: UUID?
+        private var typeQueue: Task<Void, Never>?
+        #if DEBUG
+        var beforeSelectionCommandRead: (() async -> Void)?
+        var selectionCommandStarted: ((Task<Void, Never>) -> Void)?
+        #endif
+        private var typeGeneration: UInt64?
+
+        func attach(to scroll: NativeEpisodeScrollView) {
+            historyDates.countLimit = 512
+            let table = scroll.table
+            table.coordinator = self
+            table.dataSource = self
+            table.delegate = self
+            table.target = self
+            table.doubleAction = #selector(activateClickedRow(_:))
+            scrolling.directTable = table
+            scrolling.directIndex = { [weak self] id in self?.configuration?.rows.index(of: id) }
+        }
+
+        func detach() {
+            scrolling.stopObserving()
+            typeQueue?.cancel()
+            if let storeObservation, let rows = configuration?.rows as? StoreEpisodeRows {
+                rows.stopObserving(storeObservation)
+            }
+        }
+
+        /// Row identity is the only input that can trigger a full reload.
+        @discardableResult
+        func apply(_ next: NativeEpisodeTable, to scroll: NativeEpisodeScrollView) -> Bool {
+            let previous = configuration
+            let reload = previous?.rows !== next.rows
+            let table = scroll.table
+            configuration = next
+            if reload || previous?.playlist != next.playlist || previous?.history != next.history || previous?.timeline != next.timeline {
+                table.tableColumns[0].title = next.playlist ? "Entry" : "Episode"
+                table.tableColumns[1].title = next.playlist ? "Position" : next.history ? "Finished" : next.timeline ? "Date" : "Published"
+                table.allowsMultipleSelection = !next.timeline
+            }
+            let defaultLabel = next.podcast ? "Podcast Episodes, resizable columns" : "Episodes, resizable columns"
+            table.setAccessibilityLabel(next.accessibilityLabel ?? defaultLabel)
+            if next.dropStoredRows != nil {
+                table.registerForDraggedTypes([.init(UTType.podListEpisode.identifier)])
+                table.setDraggingSourceOperationMask([.move, .copy], forLocal: true)
+            } else {
+                table.unregisterDraggedTypes()
+                table.setDraggingSourceOperationMask(.copy, forLocal: true)
+            }
+            applyingSelection = true
+            scrolling.updatingRows = true
+            defer {
+                applyingSelection = false
+                scrolling.updatingRows = false
+            }
+            scrolling.anchor = next.anchor
+            scrolling.changed = { next.anchor = $0 }
+            scrolling.selection = next.$selection
+            scrolling.select = { next.selection = [$0] }
+            scrolling.reselect = scrolling.select
+            scrolling.activate = next.activate
+            if reload {
+                if let storeObservation, let rows = previous?.rows as? StoreEpisodeRows {
+                    rows.stopObserving(storeObservation)
+                }
+                scrolling.ids = (next.rows as? any ProjectedEpisodeRows)?.physicalIDs ?? []
+                scrolling.titles = (next.rows as? any ProjectedEpisodeRows)?.keyboardRows ?? []
+                scrolling.typing = RowTypeSelection()
+                observeStoredRows(next.rows as? StoreEpisodeRows, in: table)
+                table.reloadData()
+            }
+            updateColumns(in: table, layout: next.layout, podcast: next.podcast, playlist: next.playlist, timeline: next.timeline)
+            if reload || next.selection != appliedSelection {
+                appliedSelection = next.selection
+                let indices = (next.rows as? StoreEpisodeRows)?.selectedIndexes ?? next.rows.indexes(for: appliedSelection)
+                if indices != table.selectedRowIndexes {
+                    table.selectRowIndexes(indices, byExtendingSelection: false)
+                }
+            }
+            if let rows = next.rows as? StoreEpisodeRows {
+                // Selection and SQL results publish outside representable updates.
+                Task { [weak self, weak rows] in
+                    guard let self, let rows, let latest = configuration, latest.rows === rows else { return }
+                    rows.syncSelection(latest.selection)
+                }
+            }
+            if !reload, previous?.showsRowActions != next.showsRowActions || previous?.disabledRowIDs != next.disabledRowIDs
+                || previous?.showButtonShapes != next.showButtonShapes {
+                table.enumerateAvailableRowViews { row, index in
+                    guard let cell = row.view(atColumn: 0) as? NativeEpisodeTitleCell else { return }
+                    self.updateActions(in: cell, row: index, using: next)
+                }
+            }
+            let inset = NSEdgeInsets(top: 0, left: 0, bottom: next.playbackInset ?? 0, right: 0)
+            if scroll.contentInsets.bottom != inset.bottom { scroll.contentInsets = inset }
+            scrolling.scheduleUpdate()
+            return reload
+        }
+
+        private func observeStoredRows(_ rows: StoreEpisodeRows?, in table: NativeEpisodeNSTableView) {
+            scrolling.allowAnchor = rows.map { rows in { [weak rows] in rows?.canRestoreReadingAnchor == true } }
+            scrolling.directCount = rows.map { rows in { [weak rows] in rows?.count ?? 0 } }
+            scrolling.directID = rows.map { rows in { [weak rows] index in rows?.anchorID(at: index) } }
+            scrolling.visibleRowsChanged = rows.map { rows in { [weak rows] range in rows?.loadRows(range) } }
+            scrolling.activateNativeSelection = rows.map { _ in
+                { [weak self, weak table] in
+                    guard let self, let table, canCopy(in: table) else { return false }
+                    activateSelection(in: table)
+                    return true
+                }
+            }
+            scrolling.typeSelect = rows.map { rows in
+                { [weak self, weak rows, weak table] text, time in
+                    guard let self, let rows, let table else { return }
+                    self.typeSelect(text, at: time, rows: rows, table: table)
+                }
+            }
+            storeObservation = rows?.observe { [weak self, weak rows, weak table] update in
+                guard let self, let rows, let table, configuration?.rows === rows else { return }
+                apply(update, in: table)
+            }
+        }
+
+        private func apply(_ update: StoreEpisodeRows.Update, in table: NativeEpisodeNSTableView) {
+            guard let configuration else { return }
+            applyingSelection = true
+            scrolling.updatingRows = true
+            defer {
+                applyingSelection = false
+                scrolling.updatingRows = false
+                scrolling.scheduleUpdate()
+            }
+            switch update {
+            case .order(let change):
+                scrolling.anchor = configuration.anchor
+                if let change {
+                    if !change.removed.isEmpty || !change.inserted.isEmpty {
+                        table.beginUpdates()
+                        if !change.removed.isEmpty { table.removeRows(at: change.removed, withAnimation: []) }
+                        if !change.inserted.isEmpty { table.insertRows(at: change.inserted, withAnimation: []) }
+                        table.endUpdates()
+                        scrolling.restoreAfterReload()
+                    }
+                } else {
+                    table.reloadData()
+                    scrolling.restoreAfterReload()
+                }
+            case .cells(let rows):
+                if !rows.isEmpty {
+                    table.reloadData(forRowIndexes: rows, columnIndexes: IndexSet(table.tableColumns.indices))
+                }
+                return
+            case .selection:
+                break
+            }
+            appliedSelection = configuration.selection
+            let selected = (configuration.rows as? StoreEpisodeRows)?.selectedIndexes
+                ?? configuration.rows.indexes(for: appliedSelection)
+            if table.selectedRowIndexes != selected { table.selectRowIndexes(selected, byExtendingSelection: false) }
+        }
+
+        private func typeSelect(_ text: String, at time: TimeInterval, rows: StoreEpisodeRows, table: NativeEpisodeNSTableView) {
+            if typeGeneration != rows.generation {
+                typeQueue?.cancel()
+                scrolling.typing = RowTypeSelection()
+                typeGeneration = rows.generation
+            }
+            let previous = typeQueue
+            let generation = rows.generation
+            typeQueue = Task { [weak self, weak rows, weak table] in
+                await previous?.value
+                guard let self, let rows, let table, !Task.isCancelled, rows.generation == generation,
+                      configuration?.rows === rows else { return }
+                let input = scrolling.typing.input(text, at: time)
+                let selected = table.selectedRowIndexes
+                let match = await rows.revealTitle(input.prefix, fallback: text, cycling: input.cycling,
+                                                   selectedIndex: selected.count == 1 ? selected.first : nil)
+                guard !Task.isCancelled, configuration?.rows === rows, rows.generation == generation else { return }
+                if match == nil || match?.usedFallback == true { scrolling.typing.useFallback(text) }
+                guard let match else { return }
+                table.selectRowIndexes(IndexSet(integer: match.position), byExtendingSelection: false)
+                table.scrollRowToVisible(match.position)
+            }
+        }
+
+        private func updateColumns(in table: NativeEpisodeNSTableView, layout: EpisodeTableLayout, podcast: Bool, playlist: Bool, timeline: Bool) {
+            guard appliedWidth != layout.width else { return }
+            appliedWidth = layout.width
+            applyingColumns = true
+            defer { applyingColumns = false }
+            let visible: [NativeEpisodeColumn] = timeline ? [.episode, .published] : NativeEpisodeColumn.visible(in: layout)
+            for (kind, column) in zip(NativeEpisodeColumn.allCases, table.tableColumns) {
+                column.isHidden = !visible.contains(kind)
+                let limits = if timeline {
+                    switch kind {
+                    case .episode: EpisodeTableLayout.ColumnWidth(
+                        minimum: EpisodeTableLayout.minimumTitleWidth,
+                        ideal: max(EpisodeTableLayout.minimumTitleWidth, layout.width - 210),
+                        maximum: max(EpisodeTableLayout.minimumTitleWidth, layout.width - 120))
+                    default: EpisodeTableLayout.ColumnWidth(minimum: 100, ideal: 150, maximum: 240)
+                    }
+                } else if playlist {
+                    switch kind {
+                    case .episode: layout.playlistTitle
+                    case .published: EpisodeTableLayout.position
+                    case .length: EpisodeTableLayout.length
+                    case .state: EpisodeTableLayout.state
+                    }
+                } else { kind.limits(in: layout, podcast: podcast) }
+                // Relax old bounds before resizing. Tightening either bound
+                // first can silently clamp the width and skip AppKit's resize.
+                if limits.minimum < column.minWidth { column.minWidth = limits.minimum }
+                if limits.maximum > column.maxWidth { column.maxWidth = limits.maximum }
+                column.width = min(max(userWidths[kind] ?? limits.ideal, limits.minimum), limits.maximum)
+                column.minWidth = limits.minimum
+                column.maxWidth = limits.maximum
+            }
+            fitPodcastColumns(in: table)
+            // Existing title cells need the compact playback mark immediately
+            // when State disappears, independently of any row reload.
+            table.enumerateAvailableRowViews { row, _ in
+                (row.view(atColumn: 0) as? NativeEpisodeTitleCell)?.showsPlaybackMark = !layout.showsState
+            }
+        }
+
+        private func fitPodcastColumns(in table: NSTableView) {
+            guard let configuration, configuration.podcast, let title = table.tableColumns.first else { return }
+            let metadata = table.tableColumns.dropFirst().filter { !$0.isHidden }
+            let chrome = configuration.layout.tableChrome
+            var spare = max(0, configuration.layout.width - chrome - title.minWidth - metadata.reduce(0) { $0 + $1.minWidth })
+            for column in metadata {
+                let extra = min(spare, column.width - column.minWidth)
+                column.width = column.minWidth + extra
+                spare -= extra
+            }
+            let available = configuration.layout.width - metadata.reduce(chrome) { $0 + $1.width }
+            let desired = userWidths[.episode] ?? available
+            title.width = max(title.minWidth, min(desired, available))
+        }
+
+        func tableViewColumnDidResize(_ notification: Notification) {
+            guard !applyingColumns, let table = notification.object as? NSTableView,
+                  let column = notification.userInfo?["NSTableColumn"] as? NSTableColumn,
+                  let kind = NativeEpisodeColumn(rawValue: column.identifier.rawValue) else { return }
+            userWidths[kind] = column.width
+            applyingColumns = true
+            fitPodcastColumns(in: table)
+            applyingColumns = false
+        }
+
+        func numberOfRows(in tableView: NSTableView) -> Int { configuration?.rows.count ?? 0 }
+
+        func tableView(_ tableView: NSTableView, rowViewForRow row: Int) -> NSTableRowView? {
+            let reuseID = NSUserInterfaceItemIdentifier("EpisodeRow")
+            let view = tableView.makeView(withIdentifier: reuseID, owner: self) as? NativeEpisodeRowView ?? NativeEpisodeRowView()
+            view.identifier = reuseID
+            if let configuration, configuration.timeline, configuration.showsRowActions, (0..<configuration.rows.count).contains(row),
+               let timeline = configuration.rows.episode(at: row) as? TimelineEpisodeRow, timeline.event.canRewind {
+                view.setAccessibilityCustomActions([NSAccessibilityCustomAction(name: "Rewind to Here…") { [weak self, weak view, weak tableView] in
+                    guard let self, let view, let tableView, let latest = self.configuration else { return false }
+                    let index = tableView.row(for: view)
+                    guard (0..<latest.rows.count).contains(index) else { return false }
+                    latest.rowAction(index, .play)
+                    return true
+                }])
+            } else { view.setAccessibilityCustomActions(nil) }
+            return view
+        }
+
+        func tableView(_ tableView: NSTableView, viewFor tableColumn: NSTableColumn?, row: Int) -> NSView? {
+            guard let configuration, let tableColumn,
+                  let kind = NativeEpisodeColumn(rawValue: tableColumn.identifier.rawValue),
+                  (0..<configuration.rows.count).contains(row) else { return nil }
+            if let rows = configuration.rows as? StoreEpisodeRows, let slot = rows.dropSlot(at: row) {
+                guard kind == .episode, let content = configuration.dropSlotView?(slot) else { return nil }
+                return NSHostingView(rootView: content)
+            }
+            let episode = configuration.rows.episode(at: row)
+            let cell = tableView.makeView(withIdentifier: kind.identifier, owner: self) as? NativeEpisodeCell
+                ?? (kind == .episode ? NativeEpisodeTitleCell()
+                    : NativeEpisodeCell(column: kind, wraps: configuration.podcast && kind == .state))
+            if let title = cell as? NativeEpisodeTitleCell {
+                let podcast = configuration.rows.podcastName(at: row)
+                let subtitle = configuration.history && !configuration.layout.showsDateOrPosition
+                    ? "\(podcast) · Finished \(finished(episode.tablePublished))" : podcast
+                title.present(episode, podcast: subtitle,
+                              podcastPage: configuration.podcast, inPlaylist: configuration.playlist, showsPlaybackMark: !configuration.layout.showsState,
+                              isDownloaded: configuration.isDownloaded)
+                title.rowSelected = tableView.selectedRowIndexes.contains(row)
+                if let timeline = episode as? TimelineEpisodeRow { title.presentRewind(timeline.event.rewindText) }
+                updateActions(in: title, row: row, using: configuration)
+                title.perform = { [weak self, weak cell, weak tableView] action in
+                    guard let self, let cell, let tableView, let latest = self.configuration else { return }
+                    let row = tableView.row(for: cell)
+                    guard (0..<latest.rows.count).contains(row) else { return }
+                    latest.rowAction(row, action)
+                }
+            } else {
+                switch kind {
+                case .published:
+                    cell.present((episode as? TimelineEpisodeRow)?.event.dateText ??
+                                 (configuration.playlist ? episode.positionText
+                                     : configuration.history ? finished(episode.tablePublished) : published(episode.tablePublished)))
+                case .length: cell.present(episode.durationText)
+                case .state: cell.observeBadge(episode.badge)
+                case .episode: break
+                }
+            }
+            return cell
+        }
+
+        private func updateActions(in cell: NativeEpisodeTitleCell, row: Int, using configuration: NativeEpisodeTable) {
+            guard (0..<configuration.rows.count).contains(row) else { return }
+            let episode = configuration.rows.episode(at: row)
+            let visible = (episode as? TimelineEpisodeRow).map { configuration.showsRowActions && $0.event.canRewind && cell.rowSelected }
+                ?? configuration.showsRowActions
+            cell.setActions(visible: visible,
+                            enabled: configuration.rows.id(at: row) != nil &&
+                                !configuration.disabledRowIDs.contains(configuration.rows.episode(at: row).actionID),
+                            showBorders: configuration.showButtonShapes, inPlaylist: configuration.playlist || configuration.timeline)
+        }
+
+        private func finished(_ timestamp: Int64?) -> String {
+            guard let timestamp else { return "—" }
+            let key = NSNumber(value: timestamp)
+            if let value = historyDates.object(forKey: key) { return value as String }
+            let value = Presentation.timelineDate(timestamp)
+            historyDates.setObject(value as NSString, forKey: key)
+            return value
+        }
+
+        private func published(_ timestamp: Int64?) -> String {
+            guard let timestamp else { return "—" }
+            var style = Date.FormatStyle.dateTime.day().month(.abbreviated).year().locale(.current)
+            style.timeZone = .current
+            if dateStyle != style {
+                dateStyle = style
+                dates.removeAllObjects()
+                dates.countLimit = 512
+            }
+            let key = NSNumber(value: timestamp)
+            if let cached = dates.object(forKey: key) { return cached as String }
+            let text = Date(timeIntervalSince1970: Double(timestamp) / 1000).formatted(style)
+            dates.setObject(text as NSString, forKey: key)
+            return text
+        }
+
+        func tableView(_ tableView: NSTableView, shouldSelectRow row: Int) -> Bool {
+            guard let rows = configuration?.rows as? StoreEpisodeRows, let slot = rows.dropSlot(at: row) else { return true }
+            return slot.failure != nil
+        }
+
+        func tableViewSelectionDidChange(_ notification: Notification) {
+            guard !applyingSelection, let table = notification.object as? NSTableView, let configuration else { return }
+            let interval = PerformanceSignposts.begin("NativeEpisodeSelectionChange")
+            defer { PerformanceSignposts.end("NativeEpisodeSelectionChange", interval) }
+            if let rows = configuration.rows as? StoreEpisodeRows {
+                rows.select(table.selectedRowIndexes)
+                return
+            }
+            if configuration.timeline {
+                table.enumerateAvailableRowViews { row, index in
+                    guard let cell = row.view(atColumn: 0) as? NativeEpisodeTitleCell else { return }
+                    cell.rowSelected = table.selectedRowIndexes.contains(index)
+                    self.updateActions(in: cell, row: index, using: configuration)
+                }
+            }
+            let selection = selectedIDs(in: table)
+            appliedSelection = selection
+            configuration.selection = selection
+        }
+
+        private func selectedIDs(in table: NSTableView) -> Set<String> {
+            guard let rows = configuration?.rows else { return [] }
+            return Set(table.selectedRowIndexes.lazy.filter { (0..<rows.count).contains($0) }.compactMap(rows.id(at:)))
+        }
+
+        @objc private func activateClickedRow(_ table: NSTableView) {
+            guard let configuration, (0..<configuration.rows.count).contains(table.clickedRow) else { return }
+            activateSelection(in: table)
+        }
+
+        func activateSelection(in table: NSTableView) {
+            guard let configuration else { return }
+            if let rows = configuration.rows as? StoreEpisodeRows {
+                let activate = configuration.activateStoredRows ?? { configuration.activate(Set($0)) }
+                resolveSelectionCommand(in: table, rows: rows, perform: activate)
+            } else {
+                configuration.activate(selectedIDs(in: table))
+            }
+        }
+
+        private func resolveSelectionCommand(in table: NSTableView, rows: StoreEpisodeRows,
+                                             requiresCurrentList: Bool = true,
+                                             perform: @escaping ([String]) -> Void) {
+            #if DEBUG
+            let beforeRead = beforeSelectionCommandRead
+            #else
+            let beforeRead: (() async -> Void)? = nil
+            #endif
+            let task = rows.performSelection(in: table.selectedRowIndexes, requiresCurrentList: requiresCurrentList,
+                                             beforeRead: beforeRead, perform: perform)
+            #if DEBUG
+            if let task { selectionCommandStarted?(task) }
+            #else
+            _ = task
+            #endif
+        }
+
+        func menu(in table: NSTableView, at event: NSEvent) -> NSMenu? {
+            guard let configuration else { return nil }
+            let interval = PerformanceSignposts.begin("NativeEpisodeMenuBuild")
+            defer { PerformanceSignposts.end("NativeEpisodeMenuBuild", interval) }
+            let index = table.row(at: table.convert(event.locationInWindow, from: nil))
+            guard (0..<configuration.rows.count).contains(index), let id = configuration.rows.id(at: index) else { return nil }
+            let ids: Set<String>
+            if let rows = configuration.rows as? StoreEpisodeRows {
+                if let slot = rows.dropSlot(at: index) {
+                    return configuration.dropSlotMenu?(slot)?.nativeMenu(anchor: table.rowView(atRow: index, makeIfNecessary: false) ?? table)
+                }
+                ids = rows.menuIDs(clicked: id, row: index, selected: table.selectedRowIndexes)
+            } else {
+                ids = table.selectedRowIndexes.contains(index) ? selectedIDs(in: table) : [id]
+            }
+            return configuration.contextMenu(ids)?.nativeMenu(anchor: table.rowView(atRow: index, makeIfNecessary: false) ?? table)
+        }
+
+        func canCopy(in table: NSTableView) -> Bool {
+            let indexes = table.selectedRowIndexes
+            return (configuration?.rows as? StoreEpisodeRows)?.hasNativeSelection(in: indexes) ?? !indexes.isEmpty
+        }
+
+        func copy(in table: NSTableView) {
+            if let rows = configuration?.rows as? StoreEpisodeRows, let copy = configuration?.copyStoredRows {
+                // Search can replace the native table while a Copy resolves.
+                // Its row source keeps the sequence across table replacements.
+                let request = rows.beginCopy()
+                resolveSelectionCommand(in: table, rows: rows, requiresCurrentList: false) { ids in
+                    guard rows.copySequence == request else { return }
+                    copy(ids)
+                }
+                return
+            }
+            guard let items = configuration?.copy(selectedIDs(in: table)), !items.isEmpty else { return }
+            let pasteboard = NSPasteboard.general
+            pasteboard.clearContents()
+            pasteboard.writeObjects(items.map { $0.pasteboardItem() })
+        }
+
+        func deleteSelection(in table: NSTableView) -> Bool {
+            if let delete = configuration?.deleteCommand { delete(); return true }
+            guard let rows = configuration?.rows as? StoreEpisodeRows,
+                  let remove = configuration?.removeStoredRows else { return false }
+            resolveSelectionCommand(in: table, rows: rows, perform: remove)
+            return true
+        }
+
+        func tableView(_ tableView: NSTableView, validateDrop info: any NSDraggingInfo,
+                       proposedRow row: Int, proposedDropOperation dropOperation: NSTableView.DropOperation) -> NSDragOperation {
+            guard configuration?.dropStoredRows != nil else { return [] }
+            tableView.setDropRow(max(0, row), dropOperation: .above)
+            return info.draggingSource as? NSTableView === tableView && !NSEvent.modifierFlags.contains(.option) ? .move : .copy
+        }
+
+        func tableView(_ tableView: NSTableView, acceptDrop info: any NSDraggingInfo, row: Int,
+                       dropOperation: NSTableView.DropOperation) -> Bool {
+            guard let drop = configuration?.dropStoredRows else { return false }
+            let type = NSPasteboard.PasteboardType(UTType.podListEpisode.identifier)
+            let values = (info.draggingPasteboard.pasteboardItems ?? []).compactMap {
+                $0.data(forType: type).flatMap { try? EpisodeTransfer.decoded($0) }
+            }
+            return !values.isEmpty && drop(values, row, NSEvent.modifierFlags.contains(.option))
+        }
+
+        func interacted() { configuration?.interacted?() }
+        func selectAllStoredRows() -> Bool {
+            guard let rows = configuration?.rows as? StoreEpisodeRows else { return false }
+            rows.selectAll()
+            return true
+        }
+
+        func tableView(_ tableView: NSTableView, pasteboardWriterForRow row: Int) -> (any NSPasteboardWriting)? {
+            guard let configuration, (0..<configuration.rows.count).contains(row) else { return nil }
+            if let rows = configuration.rows as? StoreEpisodeRows, let drag = configuration.dragStoredRow {
+                return rows.dragSnapshot(at: row).flatMap(drag)
+            }
+            return configuration.drag?(row).pasteboardItem()
+        }
+
+        func tableView(_ tableView: NSTableView, draggingSession session: NSDraggingSession,
+                       willBeginAt screenPoint: NSPoint, forRowIndexes rowIndexes: IndexSet) {
+            configuration?.interacted?()
+        }
+    }
+}
+
+final class NativeEpisodeScrollView: NSScrollView {
+    let table = NativeEpisodeNSTableView()
+
+    init(podcast: Bool) {
+        super.init(frame: .zero)
+        drawsBackground = false
+        hasVerticalScroller = !podcast
+        hasHorizontalScroller = false
+        autohidesScrollers = true
+        automaticallyAdjustsContentInsets = false
+        documentView = table
+    }
+
+    required init?(coder: NSCoder) { nil }
+
+    override func viewDidMoveToWindow() {
+        super.viewDidMoveToWindow()
+        if window == nil { table.coordinator?.scrolling.stopObserving() }
+        else { table.coordinator?.scrolling.scheduleUpdate() }
+    }
+
+    override func layout() {
+        super.layout()
+        table.coordinator?.scrolling.scheduleUpdate()
+    }
+}
+
+final class NativeEpisodeNSTableView: NSTableView {
+    weak var coordinator: NativeEpisodeTable.Coordinator?
+    #if DEBUG
+    var presentMouseDownMenu: ((NSMenu, NSPoint) -> Void)?
+    #endif
+
+    init() {
+        super.init(frame: .zero)
+        style = .inset
+        rowSizeStyle = .custom
+        rowHeight = 43
+        intercellSpacing = NSSize(width: 17, height: 0)
+        usesAutomaticRowHeights = false
+        autoresizingMask = [.width]
+        columnAutoresizingStyle = .noColumnAutoresizing
+        allowsMultipleSelection = true
+        allowsColumnReordering = false
+        allowsColumnResizing = true
+        allowsTypeSelect = false // MacRowScroll handles the Episode-specific matching rules.
+        usesAlternatingRowBackgroundColors = false
+        setDraggingSourceOperationMask(.copy, forLocal: true)
+        setDraggingSourceOperationMask(.copy, forLocal: false)
+        for kind in NativeEpisodeColumn.allCases {
+            let column = NSTableColumn(identifier: kind.identifier)
+            column.title = kind.rawValue
+            column.resizingMask = .userResizingMask
+            addTableColumn(column)
+        }
+    }
+
+    required init?(coder: NSCoder) { nil }
+
+    override func menu(for event: NSEvent) -> NSMenu? { coordinator?.menu(in: self, at: event) }
+
+    override func rightMouseDown(with event: NSEvent) {
+        guard let menu = menu(for: event) else {
+            super.rightMouseDown(with: event)
+            return
+        }
+        let point = convert(event.locationInWindow, from: nil)
+        #if DEBUG
+        if let presentMouseDownMenu {
+            presentMouseDownMenu(menu, point)
+            return
+        }
+        #endif
+        // A positioned popup avoids tracking the secondary-button press through its release.
+        menu.popUp(positioning: nil, at: point, in: self)
+    }
+
+    override func mouseDown(with event: NSEvent) {
+        coordinator?.interacted()
+        super.mouseDown(with: event)
+    }
+
+    override func keyDown(with event: NSEvent) {
+        if (event.keyCode == 51 || event.keyCode == 117), coordinator?.deleteSelection(in: self) == true { return }
+        super.keyDown(with: event)
+    }
+
+    @objc func copy(_ sender: Any?) { coordinator?.copy(in: self) }
+
+    override func selectAll(_ sender: Any?) {
+        if coordinator?.selectAllStoredRows() != true { super.selectAll(sender) }
+    }
+
+    override func validateUserInterfaceItem(_ item: any NSValidatedUserInterfaceItem) -> Bool {
+        if item.action == #selector(copy(_:)) { return coordinator?.canCopy(in: self) == true }
+        return super.validateUserInterfaceItem(item)
+    }
+}
+#endif

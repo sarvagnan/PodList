@@ -212,7 +212,10 @@
           }
         ],
         "streak": 2,
-        "podcasts": [["current", 50], ["former", 16]]
+        "podcasts": [
+          ["current", 50],
+          ["former", 16]
+        ]
       }
     },
     {
@@ -355,7 +358,10 @@
           }
         ],
         "streak": 2,
-        "podcasts": [["current", 50], ["former", 16]]
+        "podcasts": [
+          ["current", 50],
+          ["former", 16]
+        ]
       }
     }
   ]

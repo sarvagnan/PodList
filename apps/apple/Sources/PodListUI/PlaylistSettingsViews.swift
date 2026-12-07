@@ -12,6 +12,7 @@ struct NewPlaylistSheet: SwiftUI.View {
     @State private var nameValidation = FormValidationVisibility()
     private var name: Binding<String> { Binding(get: { editing.drafts["new/name"] }, set: { nameValidation.edited(from: editing.drafts["new/name"], to: $0); editing.drafts["new/name"] = $0 }) }
     var body: some SwiftUI.View {
+        let problem = problem
         PodListSheet(title: "New Playlist", width: 420, actionTitle: "Create Playlist",
                      actionEnabled: problem == nil && !editing.busy, cancelEnabled: !editing.busy,
                      cancel: { dismiss() }, action: submit) {
@@ -47,20 +48,29 @@ struct AddPlaylistSheet: SwiftUI.View {
     let app: ApplicationModel
     let editing: PlaylistEditingModel
     let origin: EditOrigin?
+    private let preserveActiveCursor: Bool
     var cancelled: (() -> Void)? = nil
     let done: () -> Void
     @State private var target = ""
     @State private var attemptedPlacement: Placement = .last
     @State private var nameValidation = FormValidationVisibility()
     @Environment(\.dismiss) private var dismiss
-    private var prefix: String { "add/" + ((try? JSONEncoder().encode(ids))?.base64EncodedString() ?? "") }
+    @StateObject private var draftPrefix: SheetState<String>
+    private var prefix: String { draftPrefix.value }
+    init(ids: [String], preferNew: Bool, app: ApplicationModel, editing: PlaylistEditingModel,
+         origin: EditOrigin?, preserveActiveCursor: Bool = false, cancelled: (() -> Void)? = nil, done: @escaping () -> Void) {
+        self.ids = ids; self.preferNew = preferNew; self.app = app; self.editing = editing
+        self.origin = origin; self.preserveActiveCursor = preserveActiveCursor; self.cancelled = cancelled; self.done = done
+        _draftPrefix = StateObject(wrappedValue: SheetState("add/" + ((try? JSONEncoder().encode(ids))?.base64EncodedString() ?? "")))
+    }
     private var name: Binding<String> { Binding(get: { editing.drafts[prefix + "/name"] }, set: { nameValidation.edited(from: editing.drafts[prefix + "/name"], to: $0); editing.drafts[prefix + "/name"] = $0; editing.drafts[prefix + "/open"] = "true" }) }
     private var playlists: [Playlist] { app.library?.state.playlists ?? [] }
     private var problem: String? {
         target == "new" ? PlaylistNames.problem(name.wrappedValue, playlists: playlists) : playlists.contains(where: { $0.id == target }) ? nil : "Choose a Playlist."
     }
     var body: some SwiftUI.View {
-        fields
+        let problem = problem
+        fields(problem: problem)
         .interactiveDismissDisabled(editing.busy)
         .focusedSceneValue(\.podListPanelActions, MenuActionContext(actions: [
             .cancel: editing.busy ? nil : { if let cancelled { cancelled() } else { dismiss() } },
@@ -73,7 +83,7 @@ struct AddPlaylistSheet: SwiftUI.View {
             target = editing.drafts.addTarget(prefix: prefix, active: app.library?.state.activePlaylistId ?? "", playlists: playlists, preferNew: preferNew)
         }
     }
-    private var fields: some SwiftUI.View {
+    private func fields(problem: String?) -> some SwiftUI.View {
         PodListSheet(title: "Add \(CountText.format(ids.count, .episode)) to a Playlist", width: 540,
                      actionTitle: "Add", actionEnabled: problem == nil && !editing.busy,
                      cancelEnabled: !editing.busy, cancel: { if let cancelled { cancelled() } else { dismiss() } },
@@ -108,7 +118,8 @@ struct AddPlaylistSheet: SwiftUI.View {
         nameValidation.submitted()
         guard problem == nil, !editing.busy else { return }
         EditOrigin.start(origin) {
-            if await editing.add(ids, to: target == "new" ? nil : target, newName: target == "new" ? name.wrappedValue : nil, placement: placement) != nil {
+            if await editing.add(ids, to: target == "new" ? nil : target, newName: target == "new" ? name.wrappedValue : nil, placement: placement,
+                                 preserveActiveCursor: preserveActiveCursor) != nil {
                 editing.drafts.remove(prefix + "/name"); editing.drafts.remove(prefix + "/target"); editing.drafts.remove(prefix + "/open"); done()
             }
         }
@@ -119,12 +130,13 @@ struct PlaylistSettingsSheet: SwiftUI.View {
     let id: String
     let app: ApplicationModel
     let editing: PlaylistEditingModel
+    let presentation: PlaylistPresentation
     let origin: EditOrigin?
     let done: () -> Void
     @FocusState private var focused: Bool
     @State private var draft: PlaylistSettingsDraft?
     @State private var retrySave = false
-    private var playlist: Playlist? { app.library?.state.playlists.first { $0.id == id } }
+    private var playlist: Playlist? { app.library?.playlist(id) }
     private var trashedPlaylist: Playlist? { app.library?.trash.first { $0.playlist.id == id }?.playlist }
     private var isDeleted: Bool { trashedPlaylist != nil }
     private var name: Binding<String> { Binding(get: { draft?.name ?? playlist?.name ?? "" }, set: { value in
@@ -134,9 +146,6 @@ struct PlaylistSettingsSheet: SwiftUI.View {
     private var stagedNameProblem: String? {
         guard let stagedName = draft?.name, playlist?.isDefault == false else { return nil }
         return PlaylistNames.problem(stagedName, playlists: app.library?.state.playlists ?? [], excluding: id)
-    }
-    private var restoreAction: (() -> Void)? {
-        PlaylistSettingsCommandContext.restoreAction(isDeleted: isDeleted, busy: editing.busy, perform: restorePlaylist)
     }
     private var canSave: Bool { playlist != nil && draft != nil && stagedNameProblem == nil && !editing.busy }
     private var settingsSheet: some SwiftUI.View {
@@ -157,7 +166,7 @@ struct PlaylistSettingsSheet: SwiftUI.View {
             EditingFeedback(editing: editing, retry: retry, reservesSpace: false)
         } secondary: {
             if isDeleted {
-                Button("Restore Playlist") { restoreAction?() }.disabled(restoreAction == nil)
+                Button("Restore Playlist", action: restorePlaylist).disabled(editing.busy)
             } else if playlist?.isDefault == false {
                 Button("Delete Playlist", role: .destructive, action: deletePlaylist).disabled(editing.busy)
             }
@@ -184,10 +193,15 @@ struct PlaylistSettingsSheet: SwiftUI.View {
             }
         }
         .focusedSceneValue(\.podListPanelActions, panelActions)
-        .focusedSceneValue(\.podListPlaylistSettingsActions, PlaylistSettingsCommandContext(
-            rename: playlist?.isDefault == false && !editing.busy ? { focused = true } : nil,
-            delete: playlist?.isDefault == false && !editing.busy ? { deletePlaylist() } : nil,
-            restore: restoreAction))
+        .onChange(of: presentation.settingsRequest) { _, request in
+            guard let request, request.playlistID == id else { return }
+            switch request.action {
+            case .rename:
+                if playlist?.isDefault == false, !editing.busy { focused = true }
+            case .delete: deletePlaylist()
+            case .restore: restorePlaylist()
+            }
+        }
         .onChange(of: stagedNameProblem) { _, message in editing.announcements.error(message) }
     }
     private var panelActions: MenuActionContext {
@@ -224,7 +238,7 @@ struct PlaylistSettingsSheet: SwiftUI.View {
         } else { Text("Playlist unavailable.") }
     }
     private func deletePlaylist() {
-        guard let playlist, !editing.busy else { return }
+        guard let playlist, !playlist.isDefault, !editing.busy else { return }
         retrySave = false
         EditOrigin.start(origin) { _ = await editing.delete(playlist) }
     }
@@ -260,6 +274,7 @@ struct PlaylistTrashView: SwiftUI.View {
         Binding(get: { selection }, set: { selectedIDs = $0.map { [$0] } ?? [] })
     }
     var body: some SwiftUI.View {
+        let items = library.trash(search: search)
         VStack(alignment: .leading) {
             if library.trash.isEmpty {
                 PodListEmptyState("Trash Is Empty", systemImage: "trash", description: "Deleted Playlists are kept for \(CountText.format(library.state.trashDays ?? 30, .day)), together with their History and Listening Timeline.")
@@ -267,7 +282,7 @@ struct PlaylistTrashView: SwiftUI.View {
             } else {
                 Text("Deleted Playlists are kept for \(CountText.format(library.state.trashDays ?? 30, .day)), together with their History and Listening Timeline.")
                     .macContentFont(.subheadline).foregroundStyle(MacReadableSecondaryStyle()).padding(.vertical, 12).padding(.horizontal, 14)
-                List(library.trash.filter { search.isEmpty || $0.playlist.name.localizedStandardContains(search) }, id: \.playlist.id, selection: selectionBinding) { item in
+                List(items, id: \.playlist.id, selection: selectionBinding) { item in
                     HStack {
                         VStack(alignment: .leading, spacing: 4) {
                             Text(item.playlist.name).macContentFont(.headline)
@@ -283,7 +298,7 @@ struct PlaylistTrashView: SwiftUI.View {
                     }
                 }
                 .playbackBarScrollClearance()
-                .typeSelectingRows(library.trash.filter { search.isEmpty || $0.playlist.name.localizedStandardContains(search) }
+                .typeSelectingRows(items
                     .map { TypeSelectionRow(id: $0.playlist.id, title: $0.playlist.name) }, selection: selectionBinding, anchor: $scrollAnchor)
             }
         }

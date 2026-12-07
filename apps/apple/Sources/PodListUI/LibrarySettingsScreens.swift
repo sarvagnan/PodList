@@ -182,10 +182,12 @@ private struct GeneralLibrarySettingsFields: SwiftUI.View {
     let library: LibraryModel
     @Bindable var editor: LibraryEditingModel
     let editing: PlaylistEditingModel
-    @State private var draft: GeneralSettingsEdits
+    @StateObject private var state: SheetState<GeneralSettingsEdits>
+    private var draft: GeneralSettingsEdits { state.value }
     init(library: LibraryModel, editor: LibraryEditingModel, editing: PlaylistEditingModel) {
         self.library = library; self.editor = editor; self.editing = editing
-        _draft = State(initialValue: GeneralSettingsEdits(playback: library.state.playbackSettings, trashDays: library.state.trashDays ?? 30, drafts: editing.drafts))
+        _state = StateObject(wrappedValue: SheetState(GeneralSettingsEdits(
+            playback: library.state.playbackSettings, trashDays: library.state.trashDays ?? 30, drafts: editing.drafts)))
     }
     var body: some SwiftUI.View {
         Group {
@@ -249,9 +251,13 @@ private struct PersistentNumberField: SwiftUI.View {
     @Bindable var editor: LibraryEditingModel
     let changed: (Double) -> Void
     @Environment(\.locale) private var locale
-    @State private var text: String?
+    @StateObject private var text: SheetState<String?>
     @FocusState private var focused: Bool
-    private var stagedText: String? { text ?? editor.storedDraft(field) }
+    init(label: String, field: String, value: Double, editor: LibraryEditingModel, changed: @escaping (Double) -> Void) {
+        self.label = label; self.field = field; self.value = value; self.editor = editor; self.changed = changed
+        _text = StateObject(wrappedValue: SheetState(editor.storedDraft(field)))
+    }
+    private var stagedText: String? { text.value }
     private var raw: String { stagedText ?? FormNumbers.string(value, locale: locale) }
     private var valid: Bool {
         guard let stagedText else { return value.isFinite && value >= 0 }
@@ -262,7 +268,7 @@ private struct PersistentNumberField: SwiftUI.View {
             VStack(alignment: .leading, spacing: 4) {
                 HStack {
                     TextField(label, text: Binding(get: { raw }, set: { raw in
-                        text = raw; editor.setDraft(raw, field: field)
+                        text.value = raw; editor.setDraft(raw, field: field)
                         if let number = FormNumbers.nonnegative(raw, locale: locale), number != value { changed(number) }
                     }))
                     .labelsHidden()
@@ -272,8 +278,8 @@ private struct PersistentNumberField: SwiftUI.View {
                 if !valid { Text("\(label) must be a nonnegative number of seconds.").macContentFont(.caption).foregroundStyle(Color.podListError).fixedSize(horizontal: false, vertical: true) }
             }
         }
-        .onChange(of: value) { _, _ in if !focused && valid { text = nil; editor.clearDraft(field) } }
-        .onChange(of: focused) { _, active in if !active && valid { text = nil; editor.clearDraft(field) } }
+        .onChange(of: value) { _, _ in if !focused && valid { text.value = nil; editor.clearDraft(field) } }
+        .onChange(of: focused) { _, active in if !active && valid { text.value = nil; editor.clearDraft(field) } }
     }
 }
 
@@ -332,19 +338,38 @@ public struct GettingStartedWindow: SwiftUI.View {
     }
 }
 
+@MainActor
+func observeListeningStats(in database: LocalDatabase, publish: @MainActor (ListeningStatsScreenContent) -> Void) async {
+    let store = database.episodeStore
+    await observeLibraryResults(in: database, affects: { $0.affectsListeningStats }) { minimum, _ in
+        guard let result = try? await store.listeningStatsSnapshot(), result.revision >= minimum else { return nil }
+        let data = result.value
+        let built = await prepareListeningStats(log: data.log, played: data.played, podcastTitles: data.podcastTitles)
+        guard !Task.isCancelled else { return nil }
+        publish(built)
+        return (result.revision, Int64(ceil(built.refreshAt.timeIntervalSince1970 * 1000)))
+    }
+}
+
+@concurrent private func prepareListeningStats(log: ListeningLog, played: [Played], podcastTitles: [String: String])
+    async -> ListeningStatsScreenContent {
+    ListeningStatsScreenContent(log: log, played: played, podcastTitles: podcastTitles)
+}
+
 public struct ListeningStatsScreen: SwiftUI.View {
     @Bindable var app: ApplicationModel
     @Environment(\.openWindow) private var openWindow
     @State private var table = false
+    @State private var content: ListeningStatsScreenContent?
+    @State private var loadedDatabase: LocalDatabase?
+
     public init(app: ApplicationModel) { self.app = app }
     public var body: some SwiftUI.View {
         let openPlaylist = app.activePlaylistLinkAction { openWindow(id: "library") }
+        let database = app.database
         Group {
-            if let library = app.library {
-                let ids = Set(library.snapshot.episodes.map(\.id))
-                let facts = ListeningStats.playedForStoredEpisodes(library.state.episodeStates, ids: ids)
-                let stats = ListeningStats(log: library.state.listeningLog ?? [:], played: facts)
-                if stats.isEmpty {
+            if let content, loadedDatabase === database {
+                if content.isEmpty {
                     PodListEmptyState("No Listening Time Yet", systemImage: "chart.bar",
                                       description: "Stats count the time you spend playing Episodes. Moving an Episode’s Position without playing it doesn’t count.") {
                         if let openPlaylist { Button("Open Active Playlist", action: openPlaylist) }
@@ -353,20 +378,17 @@ public struct ListeningStatsScreen: SwiftUI.View {
                     ScrollView {
                         VStack(alignment: .leading, spacing: 20) {
                             Text("Time Listened").macContentFont(.headline)
-                            ForEach(stats.totals, id: \.name) { total in
-                                LabeledContent(total.name) { Text("\(ListeningStatsPresentation.time(total.seconds)) listened · \(CountText.format(total.finished, .episode)) finished") }
-                            }
+                            ForEach(content.totals) { total in LabeledContent(total.label, value: total.value) }
                             Text("Listening time includes Episodes you have not finished. The finished count includes only Episodes finished by listening; Rewind or Mark Unplayed can reduce it.").macContentFont(.caption).foregroundStyle(MacReadableSecondaryStyle())
-                            Text("Listening Streak: \(CountText.format(stats.streak, .day))").macContentFont(.headline)
-                            if stats.days.contains(where: { $0.seconds > 0 }) {
+                            Text("Listening Streak: \(content.streak)").macContentFont(.headline)
+                            if content.hasDailyData {
                                 Text("Daily Listening").macContentFont(.headline)
-                                let seconds = ListeningStatsPresentation.usesSeconds(stats.days.map(\.seconds))
                                 Toggle("Show Daily Table", isOn: $table)
                                 if table {
-                                    ForEach(stats.days.reversed()) { day in LabeledContent(day.date.formatted(date: .abbreviated, time: .omitted), value: ListeningStatsPresentation.time(day.seconds)) }
+                                    ForEach(content.days) { day in LabeledContent(day.label, value: day.value) }
                                 } else {
-                                    Chart(stats.days) { day in
-                                        BarMark(x: .value("Day", day.date, unit: .day), y: .value(seconds ? "Seconds listened" : "Minutes listened", day.seconds / (seconds ? 1 : 60)))
+                                    Chart(content.bars) { day in
+                                        BarMark(x: .value("Day", day.date, unit: .day), y: .value(content.valueLabel, day.amount))
                                             .foregroundStyle(MacAccentForegroundStyle())
                                     }
                                         .chartXAxis { AxisMarks { _ in
@@ -379,22 +401,31 @@ public struct ListeningStatsScreen: SwiftUI.View {
                                             AxisTick()
                                             AxisValueLabel().foregroundStyle(MacReadableSecondaryStyle())
                                         } }
-                                        .chartYScale(domain: 0...max(1, (stats.days.map(\.seconds).max() ?? 0) / (seconds ? 1 : 60)))
-                                        .chartYAxisLabel { Text(seconds ? "Seconds" : "Minutes").foregroundStyle(MacReadableSecondaryStyle()) }
-                                        .frame(height: 200).accessibilityLabel("Daily listening in \(seconds ? "seconds" : "minutes") for the last 30 days. Use Show Daily Table for exact values.")
+                                        .chartYScale(domain: 0...content.chartMaximum)
+                                        .chartYAxisLabel { Text(content.axisLabel).foregroundStyle(MacReadableSecondaryStyle()) }
+                                        .frame(height: 200).accessibilityLabel(content.chartAccessibility)
                                 }
                             }
-                            if !stats.podcasts.isEmpty {
+                            if !content.podcasts.isEmpty {
                                 Text("Top Podcasts").macContentFont(.headline)
-                                ForEach(stats.podcasts, id: \.id) { item in
-                                    LabeledContent(library.snapshot.subscriptions.first { $0.id == item.id }?.title ?? "Removed Subscription", value: ListeningStatsPresentation.time(item.seconds))
+                                ForEach(content.podcasts) { item in
+                                    LabeledContent(item.label, value: item.value)
                                 }
                             }
                         }.padding(25)
                     }
-                    .focusedSceneValue(\.podListDailyTable, stats.days.contains(where: { $0.seconds > 0 }) ? $table : nil)
+                    .focusedSceneValue(\.podListDailyTable, content.hasDailyData ? $table : nil)
                 }
+            } else if database != nil {
+                ProgressView()
             } else { PodListEmptyState("Open a Library to see Listening Stats", systemImage: "chart.bar") }
+        }
+        .task(id: database.map(ObjectIdentifier.init)) {
+            guard let database else { return }
+            await observeListeningStats(in: database) { built in
+                loadedDatabase = database
+                content = built
+            }
         }
         .focusedSceneValue(\.podListOpenPlaylist, openPlaylist)
         .macContentFont(.body).frame(minWidth: 650, minHeight: 600)

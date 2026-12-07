@@ -27,7 +27,7 @@ app icon is unchanged. See [appearance and contrast](../ui-grade/mac-appearance.
 `NavigationSplitView` with two columns plus an Inspector, and a player bar along the bottom of the window.
 
 - **Sidebar:** sections **Views**, **Playlists** and **Library**, each listing its items with a count. The Active Playlist is marked. Library holds Subscriptions and Search; Trash sits under Playlists. + buttons create a View or Playlist, or open Add podcasts.
-- **Content:** the selected View, Playlist or Library list. Episodes show as a list with sortable columns (title with podcast, Published, length, state), and per-row Add and Play buttons. Selection follows the Mac: click, ⇧-click and ⌘-click; Return opens; Space plays.
+- **Content** shows the selected View, Playlist or Library list. Episode tables have resizable columns for title and podcast, Published, Length and State, plus Add and Play buttons on each row. Views use their saved sort, Playlist Entries follow Playlist order, and Library Search shows newest Episodes first. Click, ⇧-click or ⌘-click to select. Return opens and Space plays.
 - **Inspector:** the selected Episode's detail (Artwork, title, podcast, facts, two rows of icon actions, Chapters, show notes and Playlist memberships). Shown or hidden with ⌘⌥I and the toolbar button, and remembered.
 - **Toolbar:** the current list's title and summary, its edit action (Edit View / Playlist settings), Inspector toggle and Search.
 
@@ -53,22 +53,47 @@ The Podcast page also offers Share podcast and Copy feed address.
 
 Always present at the bottom of the window whenever the Active Playlist has a current Entry, including straight after launch (paused at its Position).
 
-Left to right: **Artwork · back 15 · Play/Pause · forward 30**, then the middle of the bar, then **Speed**, **Sleep** and the Active Playlist's queue (name and Entries after the current one).
+Chosen by the owner on 4 Dec 2026 from the mocked variants: bar **A**, sleep **B**, Now Playing **E3**. The mockups are at `generatedpages…/podlist-mac-playback-mockups/`, with the source kept on the `prototype/mac-playback-mockups` branch. This replaces the 11 Nov sheet and the 15 Nov separate Now Playing window; the owner chose neither.
 
-The middle is three centred lines (owner, 11 Nov 2026): the **Episode name** on top (truncated with an ellipsis only if it doesn't fit the full middle width), the **podcast name** below it in secondary text, then the **seek bar** with elapsed and remaining time. Clicking the artwork opens Now Playing. Media keys and the system Now Playing widget control playback.
+Left to right: **Artwork · back 15 · Play/Pause · forward 30**, then the middle of the bar, then **Sleep**, **Speed** and the Active Playlist's queue (its name and the Entries after the current one).
 
-Milestone 3 decision (11 Nov 2026): **Now Playing is a sheet**, opened from the player Artwork
-or Controls menu. It shows large resolved Artwork, Episode and podcast names, the current
-Chapter, larger transport controls, a scrubbable seek bar with Chapter ticks, Speed and Sleep
-menus, previous/next Chapter and a Chapter list. Done/Escape dismisses it without pausing.
-Episode detail opens inside the same sheet, with Back to Now Playing.
-Its Add sheet opens above it. Adding Next or Last keeps the detail context.
-Starting playback from detail returns to Now Playing.
-Open Active Playlist dismisses the sheet and navigates the owning window.
-Starting playback from that route reopens Now Playing. Navigating elsewhere ends that return route.
-This is the Mac presentation for the shared Episode detail and Entries round trip.
-The player middle
-keeps exactly the three centred lines above. Chapter Artwork overrides Episode, then podcast.
+The middle is a set of centred lines (owner, 11 Nov and 4 Dec 2026):
+- **Chapter row**, shown only when the Episode has Chapters: **Previous Chapter · current Chapter name · Next Chapter**. It is smaller than the title but readable.
+  - Previous Chapter restarts the current Chapter, or goes to the one before if pressed within the first 3 seconds of a Chapter.
+  - Each button is disabled at its end of the list.
+  - Clicking the Chapter name opens Now Playing on Chapters.
+  - Without Chapters, the row is hidden and the bar keeps its height and title position.
+- **Episode name**, the most prominent text on the bar. It is truncated with an ellipsis only if it doesn't fit the full middle width.
+- **Podcast name** in secondary text.
+- **Seek bar** with elapsed and remaining time.
+
+**Speed** is a click-to-cycle value (1× → 1.25× → 1.5× → 2× → 1×) with **+** above it and **−** below it. These step 0.25× at a time, within 0.5–3×. The bar has no speed pop-up menu.
+
+**Sleep** is a moon with its value, always on the bar.
+- Clicking it cycles Off → 15 → 30 → 45 → 60 minutes → End of Chapter → End of Episode → Off.
+- **+** adds 5 minutes to the time left, starting a 5-minute timer if Sleep is off. **−** takes off 5 minutes, turns Sleep off at zero, and is disabled while Sleep is off.
+- While a timer runs, it shows the time left.
+- Other durations (90 and 120 minutes) are in Controls › Sleep Timer.
+
+Clicking the bar outside its controls, or its Artwork, opens Now Playing. Media keys and the system Now Playing widget control playback.
+
+**Now Playing is the playback bar pulled up into a sheet.** The owner decided on 6 Nov 2026: "clicking the playback bar to act as a drawer that goes up that we could dismiss … all operations [remain] in the drawer until we dismiss". On 4 Dec 2026 they chose layout E3: "connected as if we're pulling on the playback bar and all of this comes out".
+- **Opening:** the bar itself, unchanged, slides up to just below the window toolbar and becomes the top edge of one continuous sheet. The rest of the sheet extends beneath it as it rises. The sheet:
+  - is one surface with the same material and width throughout;
+  - has one shadow and rounded top corners only;
+  - has, at most, a hairline between the bar and its sections;
+  - has no gap or separate card between the bar and the sections below it.
+- **Closing:** the sheet retracts into the bar at the bottom. Close it with the chevron on the bar, by pressing Escape, or by clicking the bar outside its controls. Closing does not pause. Controls › Now Playing also opens it. Each Library window opens and closes its own sheet and starts with it collapsed.
+- **Toolbar:** the window toolbar stays in place, and every bar control stays usable while the sheet is open.
+- **Left section:** a **Chapters | Details** switch. Chapters lists the Chapters with the current one highlighted; clicking one seeks. Details shows Episode details and show notes, whose links and timestamps work in place.
+- **Right section:** **Up Next** for the Active Playlist, with Play from Here, reorder and Switch Playlist. The bar's queue button opens this section.
+
+Everything opened from Now Playing stays inside the sheet until it is closed.
+- The Add sheet opens above it. Adding Next or Last keeps the sheet's context.
+- Starting playback from Details or Up Next keeps the sheet open.
+- Open Active Playlist closes the sheet and navigates the owning window.
+
+This is the Mac presentation for the shared Episode detail and Entries round trip. Chapter Artwork overrides Episode Artwork, which overrides podcast Artwork.
 
 Downloads appear as a down-arrow in Episode lists and with progress/cancel/retry/remove actions
 in the Inspector. A Subscription's Episode list has this Device's Download Rule and optional
@@ -90,13 +115,13 @@ The usual shortcuts are shown in the menus: ⌘N New View, ⇧⌘N New Playlist,
 | PodList | Standard About, Settings…, Services, Hide and Quit. **Connection** submenu: Check and Connect, Start on This Mac, Disconnect, Bring Library from this Mac…, Retry Bring Over. **Automation** submenu: Copy Configuration, Retry MCP Server. Commands use the existing operation validation; server options and MCP configuration remain in Settings › General and Automation. |
 | File | New Window, New View…, New Playlist…, Open in New Window; Import OPML…, Export OPML…, Cancel Import, Retry Failed Imports, Show Import Results; standard Close / Close All. Open in New Window opens the current destination. |
 | Edit | Standard text editing, named Undo/Redo, Cut/Copy/Paste and Select All; Search Library and Clear Search. Text editing keeps native Undo and keyboard behavior. |
-| View | Presentation only: sidebar, Inspector, Text Size, Sort By (Default Order, Title, Published, Length, State), Descending, Show/Hide Description, **Listening Stats › Show Daily Table**, and standard full-screen controls. |
+| View | Sidebar, Inspector, Text Size, Show/Hide Description, **Listening Stats › Show Daily Table**, and standard full-screen controls. |
 | Podcast | Subscriptions, Add Podcasts…, Search Podcasts, Open Subscription, Back to Library, Refresh Library; Subscribe/Unsubscribe, Mark All Played, Refresh Episodes, Subscription Settings…, Edit Download Rules…; Share Podcast…, Copy Feed Address, Copy PodList Link. |
 | Saved Views | Open View, All Views, Create View from Search…, Edit View…, Rename View…, Copy PodList Link, Delete View. New View… remains in File. |
 | Episode | Show Episode Details; Play Now, Play Next/Last in the Active Playlist, Play Now/Next/Last in a chosen Playlist (including New Playlist…), Add to a Playlist…, Resume in Playlist, Play Chapter; Download, Cancel Download, Retry Download, Remove Download; Share Episode…, Copy Link, Copy PodList Link, Star/Unstar, Mark Played/Unplayed; Play from Here, Move Up/Down, Remove from Playlist. |
 | Playlist | Open Playlist; Entries, History, Listening Timeline; Clear on Played, Restore, Delete Permanently…, Rewind to Here…; Trash, Play This Playlist, Copy PodList Link, Playlist Settings…, Rename Playlist…, Delete Playlist. New Playlist… remains in File. |
 | Controls | Play/Pause, Resume Playback, Pause Playback, Go to Time…, Back 15 Seconds, Forward 30 Seconds, Stop; speed, sleep, Previous/Next Chapter, Go to Chapter; Now Playing, Open Active Playlist, Back to Now Playing, Retry Playback. |
-| Window | Standard window management and window list, including Now Playing and **Listening Stats**. `Window › Listening Stats` remains the UI tour’s route; it comes from its Window scene, without a duplicate custom command. Getting Started and PodList Help windows also retain their standard scene entries. |
+| Window | Standard window management and window list, including **Listening Stats**. Now Playing is part of the Library window (the pull-up sheet), not a separate window. `Window › Listening Stats` remains the UI tour’s route; it comes from its Window scene, without a duplicate custom command. Getting Started and PodList Help windows also retain their standard scene entries. |
 | Help | Standard Help search, PodList Help, Getting Started. |
 
 ### What changed from round 3
@@ -155,8 +180,9 @@ and no matches. They offer Add podcasts, Edit View or Clear Search as appropriat
 The Playlists section has New Playlist. Each Playlist shows Clear on Played on or off.
 
 The Podcast page uses one Search Episodes field in the toolbar. It searches only that
-podcast and keeps a separate draft for each feed. Its Episodes use sortable columns,
-with Add and Play on each row. A subscribed podcast has its Download Rule above the table.
+podcast and keeps a separate draft for each feed. The table keeps Library order for a subscribed
+podcast and feed order for other podcasts, then appends any Episodes from the other source.
+It has resizable columns and Add and Play on each row. A subscribed podcast has its Download Rule above the table.
 No Episodes yet offers Refresh. No matches offers Clear Search.
 Episode, Entry and Podcast tables disable alternating row backgrounds, including filler rows.
 

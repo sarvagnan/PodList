@@ -32,12 +32,12 @@ private actor ConditionalPublisher: PublisherReader {
     let sub = try await library.subscribe("https://feed.example/rss")
     await http.configure([PublisherResponse(data: Data(pollXML.utf8), etag: "\"version-1\"", lastModified: "Mon, 09 Nov 2026 10:00:00 GMT")])
     try await library.refresh()
-    let before = try await db.readLibrary().episodes
+    let before = try await db.readCatalogueFixture().episodes
     try await db.failFeedPoll(sub.id, at: clock.now(), error: "temporary")
     await http.configure([PublisherResponse(data: Data("not XML".utf8), status: 304)])
     clock.advance(100)
     try await library.refresh() // Explicit refresh bypasses the persisted failure deadline.
-    #expect(try await db.readLibrary().episodes == before)
+    #expect(try await db.readCatalogueFixture().episodes == before)
     let state = try await db.feedPollState(sub.id)
     #expect(state.etag == "\"version-1\"" && state.lastModified == "Mon, 09 Nov 2026 10:00:00 GMT")
     #expect(state.failures == 0 && state.lastError == nil && state.checkedAt == clock.now())
@@ -87,7 +87,7 @@ private actor ConditionalPublisher: PublisherReader {
     await http.configure([PublisherResponse(status: 304)])
     try await restarted.refresh()
     #expect(try await db.feedPollState(id).failures == 0)
-    #expect(try await db.readLibrary().episodes.count == 1)
+    #expect(try await db.readCatalogueFixture().episodes.count == 1)
     let successAttempts = await http.requests.count
     try await restarted.refresh(respectBackoff: true)
     #expect(await http.requests.count == successAttempts)
@@ -100,10 +100,10 @@ private actor ConditionalPublisher: PublisherReader {
     let library = PodcastLibrary(database: db, publisher: http, now: { clock.now() })
     let bad = try await library.subscribe("https://bad.example/rss")
     let good = try await library.subscribe("https://good.example/rss")
-    let before = try await db.readLibrary().episodes
+    let before = try await db.readCatalogueFixture().episodes
     await http.configure(failHosts: ["bad.example"])
     await #expect(throws: (any Error).self) { try await library.refresh() }
-    #expect(try await db.readLibrary().episodes == before)
+    #expect(try await db.readCatalogueFixture().episodes == before)
     #expect(try await db.feedPollState(bad.id).failures == 1)
     #expect(try await db.feedPollState(good.id).failures == 0)
     #expect(try await db.feedPollState(good.id).checkedAt == clock.now())
@@ -130,7 +130,7 @@ private actor ConditionalPublisher: PublisherReader {
     #expect(try await db.feedPollState(target.id).failures == 0)
     #expect(try await db.feedPollState(target.id).etag == "v2")
     #expect(try await db.feedPollState(other.id) == otherState)
-    let snapshot = try await db.readLibrary()
+    let snapshot = try await db.readCatalogueFixture()
     #expect(snapshot.episodes.contains { $0.subscriptionId == target.id && $0.guid == "two" })
     #expect(snapshot.episodes.filter { $0.subscriptionId == other.id }.map(\.guid) == ["one"])
     try await library.unsubscribe(target.id)

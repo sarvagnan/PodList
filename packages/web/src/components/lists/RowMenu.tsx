@@ -1,9 +1,7 @@
 import { ContextMenu } from "@base-ui/react/context-menu"
 import { Check } from "lucide-react"
 import { cloneElement, type ReactElement, type ReactNode, useEffect, useId, useRef } from "react"
-import { useCanEdit } from "../../app/hooks.ts"
 import { inMacApp } from "../../lib/share.ts"
-import { useMinWidth } from "../../lib/useWide.ts"
 import { useCopyLink } from "../feedback/useCopyLink.ts"
 
 // A row's right-click menu, described once: a Base UI menu in a desktop browser, a native
@@ -22,6 +20,8 @@ export type RowCommand =
 
 export interface RowMenuProps {
   readonly commands: ReadonlyArray<RowCommand>
+  readonly canEdit: boolean
+  readonly wide: boolean
   /** The row's page in the app: adds Copy Link, a link to the PodList server (and in the
    * Mac app, Open in Browser). No "Open in New Tab": PodList runs in one tab at a time, so
    * a second would only offer to take over. The browser's own menu on a title link still
@@ -52,12 +52,13 @@ const itemClass =
 /** The commands as menu items, for a row's right-click menu or its More menu. */
 export function RowMenuItems({
   commands,
+  canEdit,
   link
 }: {
   readonly commands: ReadonlyArray<RowCommand>
+  readonly canEdit: boolean
   readonly link?: string
 }) {
-  const canEdit = useCanEdit()
   const copy = useCopyLink()
   const all: ReadonlyArray<RowCommand> =
     link === undefined
@@ -65,7 +66,7 @@ export function RowMenuItems({
       : [...commands, { separator: true }, { label: "Copy link", run: () => void copy(link) }]
   return all.map((command, index) =>
     "separator" in command ? (
-      // biome-ignore lint/suspicious/noArrayIndexKey: separators have no identity of their own.
+      // oxlint-disable-next-line react/no-array-index-key -- Separators have no identity of their own.
       <ContextMenu.Separator key={`separator-${index}`} className="my-1 h-px bg-border" />
     ) : command.checked === undefined ? (
       <ContextMenu.Item
@@ -123,9 +124,7 @@ const keepBrowserMenus = (row: HTMLElement | null) => {
   return () => row.removeEventListener("contextmenu", onContextMenu, { capture: true })
 }
 
-export function RowMenu({ commands, link, render, children }: RowMenuProps) {
-  const canEdit = useCanEdit()
-  const wide = useMinWidth("64rem")
+export function RowMenu({ commands, canEdit, wide, link, render, children }: RowMenuProps) {
   const id = useId()
   // Closing the menu returns focus to the row (WKEY-03): to what had focus in it, or its
   // title. A row that has gone (Mark Played in an Unplayed View) leaves focus to the list.
@@ -197,7 +196,11 @@ export function RowMenu({ commands, link, render, children }: RowMenuProps) {
             finalFocus={backToRow}
             className="min-w-56 rounded-xl border bg-popover p-1 text-row text-popover-foreground shadow-lg"
           >
-            <RowMenuItems commands={commands} {...(link === undefined ? {} : { link })} />
+            <RowMenuItems
+              commands={commands}
+              canEdit={canEdit}
+              {...(link === undefined ? {} : { link })}
+            />
           </ContextMenu.Popup>
         </ContextMenu.Positioner>
       </ContextMenu.Portal>

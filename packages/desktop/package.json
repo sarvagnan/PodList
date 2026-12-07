@@ -1,13 +1,12 @@
 {
   "name": "@podlist/desktop",
-  "productName": "PodList",
   "version": "0.0.0",
   "private": true,
   "type": "module",
   "main": "src/main.ts",
   "scripts": {
     "start": "node scripts/build-mcp.ts && electron .",
-    "typecheck": "tsc -p tsconfig.json",
+    "typecheck": "tsc -p tsconfig.json && tsc -p tsconfig.renderer.json",
     "test:app": "pnpm --filter @podlist/web exec vite build --mode desktop && node scripts/build-mcp.ts && playwright test",
     "ui:capture": "pnpm --filter @podlist/web exec vite build --mode desktop && node scripts/build-mcp.ts && node ui-capture/capture.ts",
     "build:mcp": "node scripts/build-mcp.ts",
@@ -24,5 +23,6 @@
     "playwright": "1.65.0",
     "rolldown": "1.2.16",
     "sharp": "0.35.5"
-  }
+  },
+  "productName": "PodList"
 }

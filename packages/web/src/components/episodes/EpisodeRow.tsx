@@ -1,6 +1,6 @@
 import { Menu } from "@base-ui/react/menu"
 import { RegistryContext, useAtomSet, useAtomValue } from "@effect/atom-react"
-import { Link, useNavigate } from "@tanstack/react-router"
+import { Link } from "@tanstack/react-router"
 import { AsyncResult } from "effect/reactivity"
 import {
   ArrowDownToLine,
@@ -13,23 +13,23 @@ import {
   Star
 } from "lucide-react"
 import type * as React from "react"
-import { Fragment, type ReactNode, useContext, useEffect, useRef, useState } from "react"
+import { Fragment, memo, type ReactNode, useContext, useEffect, useRef, useState } from "react"
 import { localClient } from "#client"
 import { episodeDetailAtom, type ViewEpisode } from "../../app/data.ts"
 import { nextLastTargetAtom } from "../../app/episodeActions.ts"
-import { downloadAtom, stateAtom } from "../../app/runtime.ts"
+import { type DownloadCommand, stateAtom } from "../../app/runtime.ts"
+import type { DownloadStatus } from "../../downloads/DownloadService.ts"
 import { episodeDragSource } from "../../lib/episodeDrag.ts"
+import type { EpisodeAction } from "../../lib/episodeActions.ts"
 import { nextLastTarget } from "../../lib/remembered.ts"
 import { formatLength, formatPublished } from "../../lib/time.ts"
-import { useMinWidth } from "../../lib/useWide.ts"
 import { Tip } from "../feedback/Tip.tsx"
 import { GridCell } from "../lists/Grid.tsx"
 import { type RowCommand, RowMenu, RowMenuItems } from "../lists/RowMenu.tsx"
 import { Artwork } from "../shell/Artwork.tsx"
 import { desktopBuild } from "../shell/DesktopPanes.tsx"
 import { AddToPlaylist } from "./AddToPlaylist.tsx"
-import { DownloadButton, useDownloadStatus } from "./DownloadButton.tsx"
-import { useEpisodeActions } from "./useEpisodeActions.ts"
+import { DownloadButton } from "./DownloadButton.tsx"
 
 function IconButton({
   label,
@@ -75,64 +75,71 @@ const plainClick = (event: React.MouseEvent) =>
  * Download, and Play last of all (docs/design/ui-layout.md); all but Play show on hover,
  * focus or selection, so the list reads as titles. Their states show in the facts line.
  */
-export function EpisodeRow({
-  episode,
+export const EpisodeRow = memo(function EpisodeRow({
+  id,
+  title,
+  podcast,
+  artworkUrl,
+  published,
+  duration,
+  starred,
+  played,
+  downloadStatus,
+  targetId,
+  targetName,
+  canEdit,
+  wide,
+  act,
+  runDownload,
   onOpen,
-  selected = false,
-  checked = false,
+  selected,
+  checked,
   onCheck,
-  showPodcast = true,
+  showPodcast,
   dragEpisodes
-}: {
-  readonly episode: ViewEpisode
-  readonly dragEpisodes?: () => ReadonlyArray<string>
+}: ViewEpisode & {
+  readonly downloadStatus: DownloadStatus | undefined
+  readonly targetId: string | undefined
+  readonly targetName: string | undefined
+  readonly canEdit: boolean
+  readonly wide: boolean
+  readonly act: (action: EpisodeAction) => Promise<void>
+  readonly runDownload: (command: DownloadCommand) => void
+  readonly dragEpisodes: (episodeId: string) => ReadonlyArray<string>
   /** Off on a podcast's own page, whose title already names it. */
-  readonly showPodcast?: boolean
-  /** Wide screens: show the Episode beside the list instead of navigating. */
-  readonly onOpen?: (episodeId: string) => void
+  readonly showPodcast: boolean
+  /** Wide screens show the Episode beside the list. */
+  readonly onOpen: (episodeId: string) => void
   /** Open in the panel beside the list. */
-  readonly selected?: boolean
+  readonly selected: boolean
   /** Desktop: ticked for bulk actions. */
-  readonly checked?: boolean
+  readonly checked: boolean
   /** Desktop: tick or untick; with Shift, the range from the last tick. */
-  readonly onCheck?: (checked: boolean, range: boolean) => void
+  readonly onCheck: (episodeId: string, checked: boolean, range: boolean) => void
 }) {
-  const act = useEpisodeActions()
   const registry = useContext(RegistryContext)
   const prefetched = useRef<(() => void) | null>(null)
   const prefetch = () => {
-    prefetched.current ??= registry.mount(episodeDetailAtom(episode.id))
+    prefetched.current ??= registry.mount(episodeDetailAtom(id))
   }
   // Mounting keeps reactive dependencies alive through the request. Virtual rows
   // release their subscription as they leave; the atom's short TTL handles revisits.
-  // biome-ignore lint/correctness/useExhaustiveDependencies: a recycled row must release the old Episode.
   useEffect(
     () => () => {
       prefetched.current?.()
       prefetched.current = null
     },
-    [registry, episode.id]
+    // oxlint-disable-next-line react/exhaustive-effect-dependencies -- a recycled row must release the old Episode.
+    [registry, id]
   )
-  const navigate = useNavigate()
-  const downloadStatus = useDownloadStatus(episode.id)
   const downloaded = downloadStatus?._tag === "Stored"
-  const runDownload = useAtomSet(downloadAtom)
   const [adding, setAdding] = useState(false)
   const [creating, setCreating] = useState(false)
-  const state = AsyncResult.getOrElse(useAtomValue(stateAtom), () => null)
-  const starred = state?.episodeStates[episode.id]?.starred ?? episode.starred
-  const played = state?.episodeStates[episode.id]
-    ? state.episodeStates[episode.id]?.played != null
-    : episode.played
-  const chosen = useAtomValue(nextLastTargetAtom)
-  const target =
-    state?.playlists.find((p) => p.id === chosen) ??
-    state?.playlists.find((p) => p.id === state.activePlaylistId)
   // Each fact stays in one piece when the line wraps ("26 min", not "26 / min").
   const facts = [
-    ...(showPodcast ? [episode.podcast] : []),
-    formatPublished(episode.published),
-    ...(episode.duration ? [formatLength(episode.duration)] : [])
+    ...(showPodcast ? [podcast] : []),
+    formatPublished(published),
+    ...(duration ? [formatLength(duration)] : [])
   ]
   // The "·" ends a line rather than starting the next when the line wraps.
   const meta = facts.map((fact, i) => (
@@ -151,15 +158,14 @@ export function EpisodeRow({
   const quiet = shown
     ? ""
     : "transition-opacity [@media(hover:hover)]:opacity-0 group-focus-within:opacity-100 group-hover:opacity-100 group-has-[[data-popup-open]]:opacity-100"
-  const wide = useMinWidth("64rem")
   const play = (
     <GridCell className="relative z-10 shrink-0">
       <Tip label="Play Now">
         <button
           type="button"
           data-cell=""
-          aria-label={`Play ${episode.title}`}
-          onClick={() => void act({ _tag: "PlayNow", episodeId: episode.id })}
+          aria-label={`Play ${title}`}
+          onClick={() => void act({ _tag: "PlayNow", episodeId: id })}
           // Quiet until the row is in hand, so a View reads as titles, not a column of buttons.
           className={`grid size-11 place-items-center rounded-full hover:bg-primary hover:text-primary-foreground active:bg-primary/80 ${
             shown
@@ -173,16 +179,13 @@ export function EpisodeRow({
     </GridCell>
   )
   const addTo = (placement: "next" | "last") =>
-    target && void act({ _tag: "Add", episodeId: episode.id, playlistId: target.id, placement })
-  const open = () =>
-    onOpen && (desktopBuild || window.matchMedia("(min-width: 64rem)").matches)
-      ? onOpen(episode.id)
-      : void navigate({ to: "/episodes/$episodeId", params: { episodeId: episode.id } })
+    targetId !== undefined &&
+    void act({ _tag: "Add", episodeId: id, playlistId: targetId, placement })
   // One list of commands for the right-click menu and the narrow row's More menu.
   const commands: ReadonlyArray<RowCommand> = [
-    { label: "Play Now", run: () => void act({ _tag: "PlayNow", episodeId: episode.id }) },
-    { label: `Play Next in ${target?.name ?? "Playlist"}`, run: () => addTo("next") },
-    { label: `Play Last in ${target?.name ?? "Playlist"}`, run: () => addTo("last") },
+    { label: "Play Now", run: () => void act({ _tag: "PlayNow", episodeId: id }) },
+    { label: `Play Next in ${targetName ?? "Playlist"}`, run: () => addTo("next") },
+    { label: `Play Last in ${targetName ?? "Playlist"}`, run: () => addTo("last") },
     { label: "Add to a Playlist…", run: () => setAdding(true) },
     {
       label: "New Playlist…",
@@ -197,7 +200,7 @@ export function EpisodeRow({
       run: () =>
         void act({
           _tag: "Star",
-          episodeId: episode.id,
+          episodeId: id,
           starred: !starred
         })
     },
@@ -206,7 +209,7 @@ export function EpisodeRow({
       run: () =>
         void act({
           _tag: "Played",
-          episodeId: episode.id,
+          episodeId: id,
           played: !played
         })
     },
@@ -216,30 +219,30 @@ export function EpisodeRow({
           downloaded
             ? {
                 label: "Remove Download",
-                run: () => runDownload({ _tag: "remove", episodeId: episode.id })
+                run: () => runDownload({ _tag: "remove", episodeId: id })
               }
             : downloadStatus?._tag === "Downloading"
               ? {
                   label: "Stop Download",
-                  run: () => runDownload({ _tag: "cancel", episodeId: episode.id })
+                  run: () => runDownload({ _tag: "cancel", episodeId: id })
                 }
               : {
                   label: "Download",
-                  run: () => runDownload({ _tag: "download", episodeId: episode.id })
+                  run: () => runDownload({ _tag: "download", episodeId: id })
                 }
         ]
       : []),
     { separator: true },
     {
-      label: desktopBuild && onOpen ? "Show Episode Inspector" : "Open Episode",
+      label: desktopBuild ? "Show Episode Inspector" : "Open Episode",
       run: () => {
-        open()
-        if (desktopBuild && onOpen)
+        onOpen(id)
+        if (desktopBuild)
           document.dispatchEvent(new CustomEvent("podlist:command", { detail: "showInspector" }))
       }
     }
   ]
-  const link = `/episodes/${episode.id}`
+  const link = `/episodes/${id}`
   const rowClass = `episode-row group @container relative mx-1 flex min-h-[76px] items-center gap-3 rounded-lg border-b border-transparent py-2 pr-2 pl-4 lg:cursor-pointer ${
     selected
       ? "selected-row select-bar-tall bg-secondary"
@@ -249,87 +252,83 @@ export function EpisodeRow({
   } data-[popup-open]:bg-secondary`
   const body = (
     <>
-      {onCheck && (
-        <GridCell className="relative z-10 hidden shrink-0 md:block">
-          {/* A 40 px target around the box, clear of the row's link (WTYPE-04). */}
-          <label className="-m-3 grid size-10 cursor-pointer place-items-center">
-            <input
-              type="checkbox"
-              data-cell=""
-              checked={checked}
-              readOnly
-              onClick={(event) => onCheck(event.currentTarget.checked, event.shiftKey)}
-              aria-label={`Select ${episode.title}`}
-              className="block size-4 accent-primary"
-            />
-          </label>
-        </GridCell>
-      )}
-      <Artwork url={episode.artworkUrl} name={episode.podcast} size={48} />
-      <GridCell block className="min-w-0 flex-1">
-        {/* The title opens the Episode: a screen on the phone, a panel beside the View on wide screens. */}
-        <Link
-          to="/episodes/$episodeId"
-          params={{ episodeId: episode.id }}
-          {...(desktopBuild && dragEpisodes ? episodeDragSource(dragEpisodes) : {})}
-          data-cell="title"
-          data-episode-title={episode.id}
-          onClick={(event) => {
-            if (
-              onOpen &&
-              plainClick(event) &&
-              (desktopBuild || window.matchMedia("(min-width: 64rem)").matches)
-            ) {
-              event.preventDefault()
-              onOpen(episode.id)
-            }
-          }}
-          // Phone: stretched over the row, so the whole row opens the Episode (controls sit
-          // above). Desktop: just the title, so it keeps the browser's link menu and text
-          // can be selected; the row opens the Episode from its empty space instead.
-          className={`line-clamp-3 text-row leading-snug font-medium ${desktopBuild && onOpen ? "" : "after:absolute after:inset-0 after:content-[''] lg:after:hidden"} hover:underline ${played ? "text-muted-foreground" : ""} ${selected ? "text-primary" : ""}`}
-        >
-          {episode.title}
-        </Link>
-        {/* One run of text, so a wrapped line starts at the edge, not under a badge; it
-            wraps rather than cut off at large text sizes (WTYPE-02). */}
-        <p className="mt-0.5 line-clamp-2 text-small text-muted-foreground">
-          {played && (
-            <>
-              <span className="font-medium whitespace-nowrap text-positive">
-                <Check aria-hidden="true" className="mr-0.5 inline size-3.5 align-[-2px]" />
-                Played ·
-              </span>{" "}
-            </>
-          )}
-          {starred && (
-            <>
-              <Star
-                aria-label="Starred"
-                className="inline size-3.5 align-[-2px] fill-star text-star"
-              />{" "}
-            </>
-          )}
-          {downloaded && (
-            <>
-              <ArrowDownToLine
-                aria-label="Downloaded"
-                className="inline size-3.5 align-[-2px] text-foreground"
-              />{" "}
-            </>
-          )}
-          {meta}
-        </p>
+      <GridCell className="relative z-10 hidden shrink-0 md:block">
+        {/* A 40 px target around the box, clear of the row's link (WTYPE-04). */}
+        <label className="-m-3 grid size-10 cursor-pointer place-items-center">
+          <input
+            type="checkbox"
+            data-cell=""
+            checked={checked}
+            readOnly
+            onClick={(event) => onCheck(id, event.currentTarget.checked, event.shiftKey)}
+            aria-label={`Select ${title}`}
+            className="block size-4 accent-primary"
+          />
+        </label>
+      </GridCell>
+      <GridCell block className="flex min-w-0 flex-1 items-center gap-3">
+        <Artwork url={artworkUrl} name={podcast} size={48} />
+        <div className="min-w-0 flex-1">
+          {/* The title opens the Episode: a screen on the phone, a panel beside the View on wide screens. */}
+          <Link
+            to="/episodes/$episodeId"
+            params={{ episodeId: id }}
+            {...(desktopBuild ? episodeDragSource(() => dragEpisodes(id)) : {})}
+            data-cell="title"
+            data-episode-title={id}
+            onClick={(event) => {
+              if (plainClick(event) && (desktopBuild || wide)) {
+                event.preventDefault()
+                onOpen(id)
+              }
+            }}
+            // Phone: stretched over the row, so the whole row opens the Episode (controls sit
+            // above). Desktop: just the title, so it keeps the browser's link menu and text
+            // can be selected; the row opens the Episode from its empty space instead.
+            className={`line-clamp-3 text-row leading-snug font-medium ${desktopBuild ? "" : "after:absolute after:inset-0 after:content-[''] lg:after:hidden"} hover:underline ${played ? "text-muted-foreground" : ""} ${selected ? "text-primary" : ""}`}
+          >
+            {title}
+          </Link>
+          {/* One run of text, so a wrapped line starts at the edge, not under a badge; it
+              wraps rather than cut off at large text sizes (WTYPE-02). */}
+          <p className="mt-0.5 line-clamp-2 text-small text-muted-foreground">
+            {played && (
+              <>
+                <span className="font-medium whitespace-nowrap text-positive">
+                  <Check aria-hidden="true" className="mr-0.5 inline size-3.5 align-[-2px]" />
+                  Played ·
+                </span>{" "}
+              </>
+            )}
+            {starred && (
+              <>
+                <Star
+                  aria-label="Starred"
+                  className="inline size-3.5 align-[-2px] fill-star text-star"
+                />{" "}
+              </>
+            )}
+            {downloaded && (
+              <>
+                <ArrowDownToLine
+                  aria-label="Downloaded"
+                  className="inline size-3.5 align-[-2px] text-foreground"
+                />{" "}
+              </>
+            )}
+            {meta}
+          </p>
+        </div>
       </GridCell>
 
-      <div className="flex items-center gap-1 lg:hidden">
-        <IconButton label={`Add ${episode.title} to a Playlist`} onClick={() => setAdding(true)}>
+      <div role="presentation" className="flex items-center gap-1 lg:hidden">
+        <IconButton label={`Add ${title} to a Playlist`} onClick={() => setAdding(true)}>
           <Plus aria-hidden="true" className="size-5" />
         </IconButton>
         {play}
       </div>
 
-      <div className="hidden items-center gap-0.5 lg:flex">
+      <div role="presentation" className="hidden items-center gap-0.5 lg:flex">
         {/* Too narrow for every action (a side panel open, a small window): one menu,
             quiet until the row is in hand, as the actions it stands for are. */}
         <GridCell className={`relative z-10 hidden shrink-0 @max-[46rem]:block ${quiet}`}>
@@ -337,7 +336,7 @@ export function EpisodeRow({
             <Tip label="More actions">
               <Menu.Trigger
                 data-cell=""
-                aria-label={`More actions for ${episode.title}`}
+                aria-label={`More actions for ${title}`}
                 className="grid size-10 place-items-center rounded-full text-muted-foreground hover:bg-secondary hover:text-foreground active:bg-input data-[popup-open]:bg-secondary"
               >
                 <Ellipsis aria-hidden="true" className="size-5" />
@@ -346,13 +345,16 @@ export function EpisodeRow({
             <Menu.Portal>
               <Menu.Positioner sideOffset={6} align="end" className="z-50">
                 <Menu.Popup className="min-w-56 rounded-xl border bg-popover p-1 text-row text-popover-foreground shadow-lg">
-                  <RowMenuItems commands={commands} link={link} />
+                  <RowMenuItems commands={commands} link={link} canEdit={canEdit} />
                 </Menu.Popup>
               </Menu.Positioner>
             </Menu.Portal>
           </Menu.Root>
         </GridCell>
-        <div className={`hidden items-center gap-0.5 @min-[46rem]:flex ${quiet}`}>
+        <div
+          role="presentation"
+          className={`hidden items-center gap-0.5 @min-[46rem]:flex ${quiet}`}
+        >
           <IconButton label="Play Next" onClick={() => addTo("next")}>
             <ListStart aria-hidden="true" className="size-[18px]" />
           </IconButton>
@@ -364,11 +366,11 @@ export function EpisodeRow({
           </IconButton>
           <IconButton
             label="Star"
-            pressed={state?.episodeStates[episode.id]?.starred ?? episode.starred}
+            pressed={starred}
             onClick={() =>
               void act({
                 _tag: "Star",
-                episodeId: episode.id,
+                episodeId: id,
                 starred: !starred
               })
             }
@@ -378,15 +380,11 @@ export function EpisodeRow({
           </IconButton>
           <IconButton
             label="Played"
-            pressed={
-              state?.episodeStates[episode.id]
-                ? state.episodeStates[episode.id]?.played != null
-                : episode.played
-            }
+            pressed={played}
             onClick={() =>
               void act({
                 _tag: "Played",
-                episodeId: episode.id,
+                episodeId: id,
                 played: !played
               })
             }
@@ -395,7 +393,9 @@ export function EpisodeRow({
             <Check aria-hidden="true" className="size-[18px]" />
           </IconButton>
           <DownloadButton
-            episodeId={episode.id}
+            episodeId={id}
+            status={downloadStatus}
+            run={runDownload}
             renderButton={({ icon, label, pressed, onClick, buttonProps }) => (
               <IconButton
                 label={label}
@@ -409,12 +409,14 @@ export function EpisodeRow({
             )}
           />
         </div>
-        <span className="ml-2 flex">{play}</span>
+        <span role="presentation" className="ml-2 flex">
+          {play}
+        </span>
       </div>
 
       {adding && (
         <AddToPlaylist
-          episode={episode}
+          episode={{ id, title }}
           startNew={creating}
           open={adding}
           onOpenChange={(open) => {
@@ -430,7 +432,7 @@ export function EpisodeRow({
     if ((!wide && !desktopBuild) || !plainClick(event)) return
     if ((event.target as Element).closest("a, button, input, label, select")) return
     if (window.getSelection()?.isCollapsed === false) return
-    open()
+    onOpen(id)
     // The click puts keyboard focus in the row too, so the arrows carry on from here.
     ;(event.currentTarget as HTMLElement)
       .querySelector<HTMLElement>("[data-cell=title]")
@@ -439,10 +441,12 @@ export function EpisodeRow({
   return (
     <RowMenu
       commands={commands}
+      canEdit={canEdit}
+      wide={wide}
       link={link}
       render={
-        // biome-ignore lint/a11y/noStaticElementInteractions lint/a11y/useKeyWithClickEvents: the title link is the keyboard way in; this only widens the mouse target.
         <div
+          role="presentation"
           className={rowClass}
           onClick={onRowClick}
           onPointerEnter={prefetch}
@@ -453,7 +457,7 @@ export function EpisodeRow({
       {body}
     </RowMenu>
   )
-}
+})
 
 /** Desktop toolbar: which Playlist Play Next and Play Last go to. */
 export function NextLastTarget() {

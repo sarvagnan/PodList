@@ -44,14 +44,16 @@ public final class AutomationSettings {
         catch { self.error = LibraryMessages.failure(error, operation: .automationStop) }
     }
 
-    public var bridgePath: String {
+    private static let installedBridgePath: String = {
         // Both the development bundle and bare SwiftPM build keep the bridge beside the app executable.
-        Bundle.main.executableURL?.deletingLastPathComponent().appendingPathComponent("podlist-mcp").path ?? "podlist-mcp"
-    }
-    public var clientConfiguration: String {
-        let config: JSONValue = ["mcpServers": ["podlist": ["command": .string(bridgePath)]]]
+        return Bundle.main.executableURL?.deletingLastPathComponent().appendingPathComponent("podlist-mcp").path ?? "podlist-mcp"
+    }()
+    private static let installedClientConfiguration: String = {
+        let config: JSONValue = ["mcpServers": ["podlist": ["command": .string(AutomationSettings.installedBridgePath)]]]
         let encoder = JSONEncoder()
         encoder.outputFormatting = [.prettyPrinted, .sortedKeys, .withoutEscapingSlashes]
         return (try? String(decoding: encoder.encode(config), as: UTF8.self)) ?? ""
-    }
+    }()
+    public var bridgePath: String { Self.installedBridgePath }
+    public var clientConfiguration: String { Self.installedClientConfiguration }
 }

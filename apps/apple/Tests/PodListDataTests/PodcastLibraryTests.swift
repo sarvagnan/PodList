@@ -14,21 +14,21 @@ private struct FeedHTTP: PublisherReader {
     let library = PodcastLibrary(database: db, publisher: FeedHTTP())
     let feed = "https://example.com/rss"
     #expect(try await library.readPodcast(feed).episodes.count == 2)
-    #expect(try await db.readLibrary().episodes.isEmpty)
+    #expect(try await db.readCatalogueFixture().episodes.isEmpty)
     #expect(try await library.search(feed).first?.title == "A & B")
     let id = try await library.bringEpisode(feed, guid: "one")
-    #expect(try await db.readLibrary().episodes.count == 1)
-    #expect(try await db.readLibrary().subscriptions.first?.unsubscribedAt != nil)
+    #expect(try await db.readCatalogueFixture().episodes.count == 1)
+    #expect(try await db.readLibraryMetadata().subscriptions.first?.unsubscribedAt != nil)
     try await db.record(.addEntry(playlistId: defaultPlaylistId, episodeId: id, placement: .last), at: 1)
     let sub = try await library.subscribe(feed)
     #expect(sub.unsubscribedAt == nil)
-    #expect(try await db.readLibrary().episodes.count == 2)
+    #expect(try await db.readCatalogueFixture().episodes.count == 2)
     #expect(try await library.bringEpisode(feed, guid: "one") == id)
     try await library.refresh()
-    #expect(try await db.readLibrary().episodes.count == 2)
+    #expect(try await db.readCatalogueFixture().episodes.count == 2)
     try await library.unsubscribe(sub.id)
     _ = try await library.subscribe(feed)
-    #expect(try await db.readLibrary().subscriptions.first?.id == sub.id)
+    #expect(try await db.readLibraryMetadata().subscriptions.first?.id == sub.id)
     #expect(try await db.outbox().isEmpty)
 }
 @Test func opmlExportEscapesAndOmitsRemovedSubscriptions() throws {
@@ -113,10 +113,29 @@ private actor LibraryHTTPFixture: SyncTransport {
     await #expect(throws: FeedRefreshFailure.publisherFailed) { try await source.refreshSubscription("server/s?") }
     await http.failRefresh(with: 503)
     await #expect(throws: HttpFailure.self) { try await source.refreshSubscription("server/s?") }
-    #expect(HttpTransport.timeout(method: "POST", path: "/api/library/refresh") == 600)
-    #expect(HttpTransport.timeout(method: "POST", path: "/api/subscriptions/server%2Fs%3F/refresh") == 30)
-    #expect(HttpTransport.timeout(method: "GET", path: "/api/library/changes?since=0") == 2)
 }
+
+@Test(arguments: [
+    ("POST", "/api/library/refresh", 600),
+    ("POST", "/api/subscriptions/import", 120),
+    ("POST", "/api/subscriptions/bring-over", 120),
+    ("POST", "/api/subscriptions/server%2Fs%3F/refresh", 30),
+    ("GET", "/api/directory/search?q=Market%20Hours", 30),
+    ("POST", "/api/subscriptions", 30),
+    ("POST", "/api/podcasts/read", 30),
+    ("POST", "/api/podcasts/episodes", 30),
+    ("GET", "/api/sync/pull?since=0", 10),
+    ("POST", "/api/sync/push", 10),
+    ("GET", "/api/library/changes?since=0", 10),
+    ("POST", "/api/devices", 10),
+    ("GET", "/api/health", 2),
+    ("GET", "/api/library/refresh", 2),
+    ("GET", "/api/directory/search-other?q=podcast", 2)
+])
+func serverTimeoutsMatchRequestWork(method: String, path: String, seconds: Int) {
+    #expect(HttpTransport.timeout(method: method, path: path) == TimeInterval(seconds))
+}
+
 @Test func serverLibraryUsesExistingEndpointsAndBringsMetadataBeforeStateEdits() async throws {
     let db = try LocalDatabase(path: ":memory:"); try await db.ensureState()
     let http = LibraryHTTPFixture(), source = PodcastLibrary(database: db, transport: http, publisher: FeedHTTP())
@@ -125,10 +144,10 @@ private actor LibraryHTTPFixture: SyncTransport {
     let sub = try await source.subscribe("https://example.com/rss")
     #expect(sub.id == "server-s")
     let id = try await source.bringEpisode(sub.feedUrl, guid: "one")
-    let imported = try await db.readLibrary()
+    let imported = try await db.readCatalogueFixture()
     #expect(id == "server-e" && imported.episodes.first?.id == id)
     try await source.unsubscribe(sub.id)
-    #expect(try await db.readLibrary().subscriptions.first?.unsubscribedAt == 2)
+    #expect(try await db.readLibraryMetadata().subscriptions.first?.unsubscribedAt == 2)
     #expect(try await db.outbox().isEmpty)
     let paths = await http.paths
     #expect(paths.contains("GET /api/directory/search?q=science%20%26%20stories"))
@@ -160,8 +179,8 @@ private actor PausedPublisher: PublisherReader {
     await publisher.waitForRead()
     try await library.unsubscribe(sub.id)
     await publisher.release(); try await refreshing.value
-    #expect(try await db.readLibrary().subscriptions.first?.unsubscribedAt != nil)
-    #expect(try await db.readLibrary().episodes.count == 2)
+    #expect(try await db.readLibraryMetadata().subscriptions.first?.unsubscribedAt != nil)
+    #expect(try await db.readCatalogueFixture().episodes.count == 2)
 }
 
 private actor EmptyFeedLookup: SyncTransport {

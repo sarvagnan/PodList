@@ -43,6 +43,15 @@ struct EpisodeTransfer: Codable, Equatable, Sendable, Transferable {
         (sourcePlaylistID.map { !$0.isEmpty && episodes.allSatisfy { $0.episodeID != nil } } ?? true)
     }
     func encoded() throws -> Data { try JSONEncoder().encode(self) }
+
+    @MainActor func pasteboardItem() -> NSPasteboardItem? {
+        guard let data = try? encoded() else { return nil }
+        let item = NSPasteboardItem()
+        item.setData(data, forType: .init(UTType.podListEpisode.identifier))
+        if let shareURL { item.setData(shareURL.dataRepresentation, forType: .URL) }
+        item.setString(title, forType: .string)
+        return item
+    }
     static func decoded(_ data: Data) throws -> Self {
         let value = try JSONDecoder().decode(Self.self, from: data)
         guard value.isValid else { throw SyncResponseFailure("Invalid Episode drag") }
@@ -57,11 +66,7 @@ struct EpisodeTransfer: Codable, Equatable, Sendable, Transferable {
         ProxyRepresentation(exporting: \.title)
     }
 
-    @MainActor static func local(_ id: String, sourcePlaylistID: String? = nil, library: LibraryModel) -> Self {
-        let title = library.row(id).title
-        return Self(episodes: [DraggedEpisode(episodeID: id, title: title)],
-                    sourcePlaylistID: sourcePlaylistID, title: title, shareURL: library.episodeShareURL(id))
-    }
+
 }
 
 extension SwiftUI.View {
@@ -100,7 +105,7 @@ enum EpisodeDrop {
 
     @MainActor static func add(_ values: [EpisodeTransfer], to playlistID: String, before beforeID: String? = nil,
                                editor: LibraryEditingModel,
-                               selected: @escaping @MainActor ([String]) -> Void = { _ in }) async -> Bool {
+                               selected: @escaping @MainActor ([String]) async -> Void = { _ in }) async -> Bool {
         guard !editor.busy, !editor.edits.busy, editor.episodeDrop == nil,
               let references = references(values) else { return false }
         let slots = references.map { reference in
@@ -153,7 +158,7 @@ enum EpisodeDrop {
         if added {
             for index in prepared { editor.pendingEpisodeDrops[batchIndex].slots[index].committed = true }
             var seen = Set<String>()
-            batch.selected(insertions.map(\.episodeID).filter { seen.insert($0).inserted })
+            await batch.selected(insertions.map(\.episodeID).filter { seen.insert($0).inserted })
         } else {
             for index in prepared {
                 editor.pendingEpisodeDrops[batchIndex].slots[index].failure = editor.edits.error ?? "Could not add to the Playlist. Try again."
@@ -210,7 +215,7 @@ enum EpisodeDrop {
 
 }
 
-struct EpisodeDropSlot: Identifiable {
+struct EpisodeDropSlot: Identifiable, Equatable, Sendable {
     var id = "episode-drop/" + UUID().uuidString
     let reference: DraggedEpisode
     let title: String
@@ -225,31 +230,43 @@ struct PendingEpisodeDrop: Identifiable {
     let playlistID: String
     let beforeID: String?
     var slots: [EpisodeDropSlot]
-    let selected: @MainActor ([String]) -> Void
+    let selected: @MainActor ([String]) async -> Void
 }
 
-/// One projection drives both the native table and the large-text list. A failed
-/// slot stays before its next successful sibling, even after partial completion.
-struct PlaylistDropRow: Identifiable {
-    let id: String
-    let entry: EpisodeRow?
-    let placeholder: EpisodeDropSlot?
+struct PlaylistDropBatch: Equatable, Sendable {
+    let beforeID: String?
+    let slots: [EpisodeDropSlot]
+}
 
-    static func rows(_ entries: [EpisodeRow], batches: [PendingEpisodeDrop], playlistID: String) -> [Self] {
-        var rows = entries.map { Self(id: $0.id, entry: $0, placeholder: nil) }
-        for batch in batches where batch.playlistID == playlistID {
-            for (index, slot) in batch.slots.enumerated().reversed() {
-                if let resolved = slot.resolvedID ?? slot.reference.episodeID, rows.contains(where: { $0.entry?.id == resolved }) { continue }
+struct PlaylistInlineRows: Sendable {
+    let order: [Int64]
+    let ids: [String]
+    let slots: [Int64: EpisodeDropSlot]
+
+    init(entries: [EpisodeRowIdentity], batches: [PlaylistDropBatch]) {
+        var order = entries.map(\.rowID)
+        var ids = entries.map(\.id)
+        var slots: [Int64: EpisodeDropSlot] = [:]
+        let existing = batches.isEmpty ? [] : Set(ids)
+        for batch in batches {
+            var anchor = batch.beforeID
+            for slot in batch.slots.reversed() {
+                if let resolved = slot.resolvedID ?? slot.reference.episodeID, existing.contains(resolved) {
+                    anchor = resolved
+                    continue
+                }
                 guard !slot.committed else { continue }
-                let next = batch.slots.dropFirst(index + 1).compactMap { sibling in
-                    rows.first { $0.id == sibling.id || (sibling.resolvedID != nil && $0.entry?.id == sibling.resolvedID) }?.id
-                }.first
-                let anchor = next ?? batch.beforeID
-                let boundary = rows.firstIndex { $0.id == anchor } ?? rows.count
-                rows.insert(Self(id: slot.id, entry: nil, placeholder: slot), at: boundary)
+                let index = anchor.flatMap { ids.firstIndex(of: $0) } ?? ids.count
+                let rowID = -Int64(slots.count + 1)
+                slots[rowID] = slot
+                order.insert(rowID, at: index)
+                ids.insert(slot.id, at: index)
+                anchor = slot.id
             }
         }
-        return rows
+        self.order = order
+        self.ids = ids
+        self.slots = slots
     }
 }
 
@@ -275,14 +292,14 @@ struct PlaylistEpisodeDropTarget: ViewModifier {
         if case let .playlist(id) = destination, let editor = app.libraryEditing {
             content.dropDestination(for: EpisodeTransfer.self, isEnabled: !editor.busy && !editor.edits.busy && editor.episodeDrop == nil) { values, _ in
                 if optionCopy, values.allSatisfy({ $0.sourcePlaylistID == id }),
-                   let references = EpisodeDrop.references(values), let library = app.library {
-                    window.didDrop(references.compactMap(\.episodeID), into: id, in: library)
+                   let references = EpisodeDrop.references(values), let database = app.database {
+                    Task { await window.didDrop(references.compactMap(\.episodeID), into: id, store: database.episodeStore) }
                     return
                 }
                 EditOrigin.start(origin) {
                     _ = await EpisodeDrop.add(values, to: id, editor: editor) { ids in
-                        guard app.libraryEditing === editor, let library = app.library else { return }
-                        window.didDrop(ids, into: id, in: library)
+                        guard app.libraryEditing === editor, let database = app.database else { return }
+                        await window.didDrop(ids, into: id, store: database.episodeStore)
                     }
                 }
             }

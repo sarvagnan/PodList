@@ -20,7 +20,10 @@ test("runs its own copy of the web app, with a local database, and opens offline
     const page = await app.firstWindow()
     expect(page.url()).toMatch(/^app:\/\/podlist\//)
     const sidebar = page.getByRole("navigation", { name: "Library and lists" })
-    await expect(page.getByRole("heading", { name: "New this week", level: 1 })).toBeVisible()
+    // The first, cold launch builds the local database before the first View appears.
+    await expect(page.getByRole("heading", { name: "New this week", level: 1 })).toBeVisible({
+      timeout: 20_000
+    })
     // Synced through the app's pass-through into SQLite on OPFS inside Electron.
     await expect(sidebar.getByRole("link", { name: /^Commute/ })).toBeVisible()
 
@@ -28,16 +31,20 @@ test("runs its own copy of the web app, with a local database, and opens offline
     expect(existsSync(join(profile, "mcp.sock"))).toBe(false)
     await sidebar.getByRole("link", { name: "Settings", exact: true }).click()
     const appearance = page.getByRole("combobox", { name: "Appearance" })
+    const themeSource = () => app.evaluate(({ nativeTheme }) => nativeTheme.themeSource)
     await expect(appearance).toHaveValue("system")
     await appearance.selectOption("dark")
+    await expect.poll(themeSource).toBe("dark")
     await expect
       .poll(() => page.evaluate(() => matchMedia("(prefers-color-scheme: dark)").matches))
       .toBe(true)
     await appearance.selectOption("light")
+    await expect.poll(themeSource).toBe("light")
     await expect
       .poll(() => page.evaluate(() => matchMedia("(prefers-color-scheme: dark)").matches))
       .toBe(false)
     await appearance.selectOption("system")
+    await expect.poll(themeSource).toBe("system")
     await page.getByRole("tab", { name: "Automation" }).click()
     const toggle = page.getByRole("checkbox", { name: "Enable MCP server" })
     await expect(toggle).not.toBeChecked()
@@ -177,18 +184,23 @@ test("asks for the server address on first launch and checks it answers", async 
     const app = await launch({ PODLIST_USER_DATA: profile })
     const page = await app.firstWindow()
     await expect(
-      page.getByRole("heading", { name: "Connect to your PodList server" })
+      page.getByRole("heading", { name: "Welcome to PodList", exact: true })
     ).toBeVisible()
-    const address = page.getByRole("textbox", { name: "Server address" })
+    await expect(
+      page.getByRole("heading", { name: "Connect to a Server", exact: true })
+    ).toBeVisible()
+    await expect(page.getByRole("button", { name: /^Start on This (Mac|Computer)$/ })).toBeVisible()
+    const address = page.getByRole("textbox", { name: "Server Address", exact: true })
+    const connectButton = page.getByRole("button", { name: "Check and Connect", exact: true })
     await expect(address).toBeFocused()
-    await address.fill("127.0.0.1:1")
-    await page.getByRole("button", { name: "Connect" }).click()
-    await expect(page.getByRole("alert")).toContainText("Couldn’t reach 127.0.0.1:1")
+    await address.fill("http://127.0.0.1:1")
+    await connectButton.click()
+    await expect(page.getByRole("alert")).toContainText("Could not reach the server")
     await expect(page.getByRole("button", { name: "Cancel" })).toBeHidden()
     await address.fill(demo.base)
     // The server's own profile opens in a new window.
     const opened = app.waitForEvent("window")
-    await page.getByRole("button", { name: "Connect" }).click()
+    await connectButton.click()
     const appPage = await opened
     await expect(appPage.getByRole("heading", { name: "New this week", level: 1 })).toBeVisible()
     expect(app.windows()).toHaveLength(1)
@@ -203,7 +215,9 @@ test("a second launch hands over to the open window", async ({ desktop: { launch
   const profile = mkdtempSync(join(tmpdir(), "podlist-desktop-"))
   try {
     const first = await launch({ PODLIST_URL: demo.base, PODLIST_USER_DATA: profile })
-    await (await first.firstWindow())
+    await (
+      await first.firstWindow()
+    )
       .getByRole("heading", { name: "New this week", level: 1 })
       .waitFor()
     const second = spawn(electronBinary, ["."], {

@@ -62,7 +62,7 @@ export const fromId3 = (bytes: Uint8Array): ReadonlyArray<ChapterData> => {
     if (idEnd < 0 || idEnd + 17 > body.length) continue
     const start = uint32(body, idEnd + 1) / 1000
     let title = ""
-    for (let sub = bodyStart + idEnd + 17; sub + 10 <= bodyEnd; ) {
+    for (let sub = bodyStart + idEnd + 17; sub + 10 <= bodyEnd;) {
       const subSize = frameSize(sub + 4)
       const subEnd = sub + 10 + subSize
       if (subSize <= 0 || subEnd > bodyEnd) break

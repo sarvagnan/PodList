@@ -29,6 +29,74 @@ The second form also keeps SwiftPM's configuration, security directory and manif
 inside `.build/`. It disables SwiftPM's nested sandbox; the enclosing agent sandbox still
 applies. `.build/` and `.swiftpm/` are ignored by git.
 
+## Measure first sync without the app
+
+From the repository root, start a synthetic fixture in one terminal with the workspace's Node dependencies installed:
+
+```sh
+apps/apple/scripts/bench-sync.sh fixture 10000
+# Use 100000 for a larger catalogue, or pass another positive Episode count.
+```
+
+The fixture prints its loopback origin after it has subscribed to the synthetic feeds and verified the Episode count. Keep it running for both modes, then stop it with Ctrl-C. In a second terminal, set `origin` to the printed URL or to the HTTPS origin of a server with the catalogue to measure:
+
+```sh
+origin=http://127.0.0.1:PORT
+apps/apple/scripts/bench-sync.sh "$origin" ingest /tmp/podlist-ingest.json
+apps/apple/scripts/bench-sync.sh "$origin" app-like /tmp/podlist-app-like.json
+```
+
+Both modes use a fresh temporary, disk-backed `LocalDatabase` and the production `SyncClient`. With an origin, `HttpTransport` registers a benchmark Device on that server. Ingest uses a no-op page callback. App-like publishes Subscription and State metadata and includes the targeted playback read. App drawing, downloads and Spotlight are outside the headless benchmark.
+
+The in-process 1M mode generates 500 Episodes per page, with about 2.2 KB of show notes per Episode. It needs no server and deletes its temporary database after the run.
+
+```sh
+apps/apple/scripts/bench-sync.sh synthetic-1m app-like /tmp/podlist-1m.json
+```
+
+Set `PODLIST_SYNC_BENCH_SYNTHETIC_COUNT` with the headless test to try other sizes. Set `PODLIST_SYNC_BENCH_SEARCH` to choose the search text. The default, `episode`, is a dense match for the synthetic fixture.
+
+The JSON reports first-sync wall time and per-page request, decode, filter, upsert and callback times. The `store` section reports first View and Search screenfuls (40 rows), full View and Search order arrival, counts, edit-to-visible, and position commit statistics at idle and during Search. Both modes sample position commits during catalogue sync and report the longest main-actor heartbeat delay and peak test-process RSS. The full Search measures the freshly synced database with its pending notes index, before background indexing.
+
+In both modes, `memory` samples test-runner startup, pre-sync, post-sync, first screens, full View order, full Search order, counts, and the end of the store probes. Read `process.rssBytes` and `process.physFootprintBytes` for current resident and charged memory, and `process.peakRSSBytes` for the cumulative process high-water mark. `process.mallocInUseBytes` measures live bytes in the malloc zones, and `process.mallocAllocatedBytes` includes their spare capacity. SQLite also has its own page-cache accounting.
+
+`sqliteBytes` and `sqlitePeakBytes` report current and interval-peak SQLite allocations across the process. The benchmark enables these counters before opening SQLite. `connections` reports pager, schema and statement memory, cache and mmap settings, and supported temporary-file spill counters for each long-lived connection. `walBytes` is the WAL file size on disk. `orderBytes` and `orderCapacityBytes` give the payload and reserved capacity of the Int64 orders, which the benchmark holds together through the counts sample. Run the same benchmark mode and phase sequence when comparing revisions.
+
+### State-heavy local edit benchmark
+
+Use `synthetic-100k` or `synthetic-1m` with `state-heavy-30` or `state-heavy-80`. The number is the percentage of Played Episodes.
+
+```sh
+apps/apple/scripts/bench-sync.sh synthetic-1m state-heavy-80 /tmp/podlist-state-1m-80.json
+```
+
+The benchmark reopens a synthetic SQLite database with 3,000 Starred Episodes, 24 Playlists of 2,000 Entries, and 40,000 listening totals. It times app model launch, editor actions, Undo, and a playback report with fake audio. It records when the editor publishes an optimistic fact change and when committed State is available. Main-thread CPU time comes from the OS, and a heartbeat and RSS sampler run every 5 ms. The benchmark stops slow edit batches at the next Operation boundary after `PODLIST_STATE_BENCH_BUDGET_SECONDS` (30 by default, 0 for an unlimited run). Aborted batches roll back and have no commit or visibility time.
+
+### In-process SQLite upsert benchmark
+
+The synthetic Release benchmark runs without an HTTP server.
+
+```sh
+cd apps/apple
+swift run --disable-sandbox -c release BenchUpsert 90000 normal index-notes
+```
+
+In sandboxes that block Release dSYM generation, add `--build-system native` to the command. The benchmark generates 500-Episode pages with synthetic show notes of about 2.3 KB per Episode. It excludes fixture generation, HTTP, and decoding from the timed writes. JSON includes per-page and per-statement timings, first-screen query timings, and checkpointed file and live-page sizes. The `index-notes` variant also reports the time, batch latency, and space required to drain the pending Episode search index without the app's idle delay. Use `no-ascending-published` or `no-duration` to measure the corresponding covering indexes, and `inline-checkpoint` to measure SQLite's default checkpoint path. `checkpoint-after-ingest` defers checkpoints until after the timed writes to isolate their effect.
+
+### Instruments interval names
+
+Filter Points of Interest by subsystem `app.podlist` and category `Performance`. Intervals can nest or overlap, so their durations should be compared individually.
+
+| Area | Intervals |
+| --- | --- |
+| Sync | `Sync`, `SyncRegistration`, `SyncState`, `SyncLibrary`, `CataloguePage`, `CatalogueRequest`, `CatalogueDecode`, `CatalogueFilter`, `CatalogueUpsert`, `CatalogueCallback` |
+| SQLite | `DatabaseUpsertLibrary`, `EpisodeFirstScreen`, `SearchFirstScreen`, `EpisodeFullOrder`, `SearchFullOrder`, `EpisodeCounts` |
+| Publication | `LibraryPageCommitted`, `UpdateLibrary`, `UpdateLibraryRead`, `LibraryModelInit`, `UpdateLibraryPublish`, `UpdateLibraryReconcile`, `ScheduleDownloadRules` |
+| Playback and downloads | `PlaybackRefresh` (enqueue), `PlaybackRefreshState` (queued work), `PositionReportCommit`, `DownloadApply` |
+| Sync resources | `SyncResources` reports peak RSS and longest main-actor heartbeat delay |
+| Spotlight | `SpotlightApply`, `SpotlightBuildRecords`, `SpotlightDiff`, `SpotlightBuildItems`, `SpotlightIndexCall` |
+| Window | `EpisodeEditToVisible`, `WindowReconcileSelection`, `LibrarySidebarBuild`, `NativeEpisodeSelectionChange`, `NativeEpisodeMenuBuild` |
+
 ## Run the Mac app
 
 Start the repository's demo server from the repository root:
@@ -56,18 +124,24 @@ local data and Device identity, and never mixes it with another server. Reconnec
 same origin reuses its database. Launch reads the local Library before background sync;
 startup, foreground, network recovery and periodic passes request sync. Failures preserve
 cached data and offer **Try again**. Multiple windows share the session and keep independent
-navigation, Search, sorting and Episode selections.
+navigation, Search and Episode selections.
 
-The sidebar holds Views, Playlists (Active marked, then Trash), and Library. Views and Search
-show sortable Episode tables; Playlist Entries preserve order and mark the Cursor. Subscriptions
-are grouped by this Device's Download Rule and open an Episode table with its rule controls. The Inspector
+The sidebar holds Views, Playlists (Active marked, then Trash), and Library. Views show Episodes
+in their saved sort, and Search shows newest Episodes first. Playlist Entries follow Playlist order
+and mark the Cursor. Subscriptions are grouped by this Device's Download Rule and open an Episode
+table with its rule controls. The Inspector
 (toolbar or ⌘⌥I) shows Artwork, facts, plain-text show notes and Playlist Positions. The player
-bar restores the Active Playlist's current Entry paused at its Position. Its three centred
-lines are Episode name, podcast name and a scrubbable seek bar with Chapter ticks. Click the
-Artwork for the Now Playing sheet, with larger controls and Chapter navigation. The queue
-control opens the Active Playlist. The Controls menu shows Space beside Play or Pause and
-offers Back 15 Seconds (⌘←), Forward 30 Seconds (⌘→), Stop (⌘.), Playback Speed, Sleep Timer,
-Chapters and Now Playing. Space remains available for text entry.
+bar restores the Active Playlist's current Entry paused at its Position. A Chapter row
+sits above the Episode and podcast names when Chapters are available. The seek bar shows
+Chapter boundaries and elapsed and remaining time. Click the bar or Artwork to pull up
+Now Playing inside the Library window. The same controls stay at the top, with Chapters or
+Details on the left and Up Next on the right. The queue button opens Up Next. The chevron
+and Escape collapse Now Playing while playback continues.
+
+Click the bar's speed or sleep value to cycle it, or use its plus and minus buttons to
+adjust it. The Controls menu offers Playback Speed, Sleep Timer, Chapter commands, Now
+Playing and Open Active Playlist, alongside the transport commands. Space remains available
+for text entry.
 
 ## Playback and downloads
 
@@ -139,7 +213,6 @@ manual validation on the Mac. A local development bundle is available below; dis
   Entries, Cursor, History, Trash, Clear on Played, Positions, Listening Timeline,
   Rewind, Views, Download Rules and Playback Settings. `Listening` measures local-day
   listening amounts; `ListeningSession` produces Changes at playback boundaries.
-  `ViewRules` evaluates a Library in memory using the pinned Unicode 17 Mentions fold.
 - **PodListData** imports the SDK's system `SQLite3` module. `LocalDatabase` is an actor
   owning its SQLite connection, scoped migrations, Library upserts, State documents and
   indexes, stable Device identity, sequence, outbox and separate confirmed State/cursors.
@@ -162,8 +235,8 @@ manual validation on the Mac. A local development bundle is available below; dis
 - **PodListUI** holds main-actor observable application/window models, immutable Sendable
   Library projections, connection validation, and the SwiftUI screens. Domain and data stay
   independent of SwiftUI. The Mac presentation is conditionally compiled; models can be reused
-  by the later iPhone/iPad targets. `LocalDatabase.readLibrary()` adds a consistent typed read
-  of State and Library without changing sync or domain behavior.
+  by the later iPhone/iPad targets. `LocalDatabase.readLibraryMetadata()` reads State and
+  Subscription metadata. The Episode store backs catalogue lists and detail queries.
 - **PodListAutomation** contains Sendable JSON values, the MCP message handler and the local
   Unix socket transport. It has no UI or database dependency.
 - **PodListMac** is the SwiftPM executable: `@main App`, WindowGroup, Settings and Help
@@ -560,7 +633,7 @@ signing/notarization are outside this check; no account credentials are requeste
 
 ### Tour coverage and isolation
 
-The 46 main-tour states (01–44, 11a and 34a) cover Subscriptions grouped by Download Rule,
+The 49 main-tour states (01–44, 11a, 34a and three playback captures) cover Subscriptions grouped by Download Rule,
 Views and Inspector, Default Entries/History/Timeline and the Rewind preview,
 Commute/Settings/Rename, New Playlist, Trash, Search, View editors, Market Hours
 and its subscription controls, Add to a Playlist, Add podcasts, Download Rules,
@@ -616,7 +689,7 @@ attachments` produces `light/NN-name.png` and `.txt`, `dark/NN-name.png` and
 New this week with the player bar, the Episode Inspector, the New Playlist sheet,
 and General and Automation Settings in `borders-light/` and `borders-dark/`.
 The Library captures show the borders on row, Inspector, player and sidebar actions.
-The full tour exports 207 required attachments, including menu and timing text.
+The full tour exports 219 required attachments, including menu and timing text.
 Each main pass attempts five runs per task and attaches `light--timings.txt` or
 `dark--timings.txt` (exported as `light/timings.txt` and `dark/timings.txt`). The
 app measures from the mouse-down or key-down event timestamp to the first display
@@ -731,7 +804,7 @@ produces them. `electron-tests.log` contains the guest output. A failing or
 incomplete run returns a nonzero exit status.
 
 The generated README lists every screen and reports any missing required
-attachments out of 207.
+attachments out of 219.
 `Tour.xcresult`, `ShowBorders.xcresult`, raw attachments and build/demo/test logs
 are retained. The tour never opens Apple, Services, Import/Export OPML, Open or Save panels.
 
@@ -749,11 +822,12 @@ seeded demo server. MCP remains off and the demo's
 current Episode stays paused, as after a relaunch. Teardown quits the test app;
 the script removes the temporary bundles, data, defaults, caches and window state
 and stops only its own test/demo processes by PID. The demo API reaps its own
-server child and database. The tour build also accepts `PODLIST_UI_DELAY_ENTRY_UNDO=1` for a disposable
-bundle identity. This delays the first Undo of Remove from Playlist by two
-seconds during the full Light and Dark runs. The hook gives slow VM input up
-to six seconds total to change toolbar Search before letting Undo finish. The
-guest exports Edit-menu dispatch and reversal outcomes to
+server child and database. In the full Light and Dark runs, the runner gives
+the disposable tour bundle a UUID in `PODLIST_UI_DELAY_ENTRY_UNDO`. The first
+Undo of Remove from Playlist waits for the runner to finish typing into toolbar
+Search and post a matching distributed notification. The sandboxed runner can't
+share files with the app, so the signal carries no payload.
+The guest exports Edit-menu dispatch and reversal outcomes to
 `guest-diagnostics/edit-history.log`. Failed menu checks keep a guest screen
 capture, Library debug description and menu item states in the result bundle.
 In the disposable tour app, a background heartbeat samples PodList by PID
@@ -771,11 +845,12 @@ LLDB debugger, or inspect the rendered menus manually. No custom AX utility is
 provided. Menu enabled states in `menus.txt` reflect the final multi-selection in the
 Light tour. The tour separately invokes Podcast → Open Podcast Page from a selected
 Add Podcasts result and Controls → Open Active Playlist from Listening Stats with
-Library open and closed. After the Light captures, the tour follows a named Chapter
-jump and invokes Open Active Playlist from populated Listening Stats. It opens Now
-Playing from Controls while an Entry is current, empties the Active Playlist in
-Library, and uses the existing Now Playing window's empty-state button to return
-to that Playlist.
+Library open and closed. Screen 26 captures the pull-up sheet on Details. Both appearances
+also capture the collapsed bar with and without Chapters and the open sheet on Chapters.
+The tour exercises the speed and sleep controls, Add above Details, and collapse by chevron
+and Escape. After the Light captures it seeks to a named Chapter, checks Go to Time and
+opens the Active Playlist from Listening Stats and from the sheet. It then empties the
+Playlist and verifies it remains reachable from Controls.
 
 The Unsubscribe sequence clicks Subscribed once, captures the armed control, and
 then clicks the Episode count to disarm it. The tour verifies that Subscribed and

@@ -45,16 +45,17 @@ func everyRecordedVectorOperationMatchesSchema(_ name: String) async throws {
 @Test func reopeningRepairsZeroCapAndPreservesLaterEdits() async throws {
     let path = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString + ".sqlite")
     defer { try? FileManager.default.removeItem(at: path) }
-    let db = try LocalDatabase(path: path.path)
-    try await db.ensureState()
+    var db: LocalDatabase? = try LocalDatabase(path: path.path)
+    try await db!.ensureState()
     let bad = Operation(id: "bad", deviceId: "d", sequence: 0, recordedAt: 1,
                         change: .setDownloadRule(rule: .init(subscriptionId: "s", deviceId: "d", mode: .allNew, keepAtMost: 0)))
-    try await db.execute("INSERT INTO outbox(id, operation) VALUES (?, ?)", [.text(bad.id), .text(try ProtocolJSON.encode(bad))])
-    try await db.execute("INSERT INTO download_rule(subscription_id, device_id, mode, keep_at_most) VALUES ('s', 'd', 'allNew', 0)")
+    try await db!.execute("INSERT INTO outbox(id, operation) VALUES (?, ?)", [.text(bad.id), .text(try ProtocolJSON.encode(bad))])
+    try await db!.execute("INSERT INTO download_rule(subscription_id, device_id, mode, keep_at_most) VALUES ('s', 'd', 'allNew', 0)")
     let later = Operation(id: "later", deviceId: "d", sequence: 1, recordedAt: 2, change: .setStar(episodeId: "e", starred: true))
-    try await db.execute("INSERT INTO outbox(id, operation) VALUES (?, ?)", [.text(later.id), .text(try ProtocolJSON.encode(later))])
-    try await db.execute("INSERT INTO outbox(id, operation) VALUES ('unrecoverable', ?)", [.text("{}")])
-    try await db.execute("INSERT INTO episode_state(episode_id, starred) VALUES ('e', 1)")
+    try await db!.execute("INSERT INTO outbox(id, operation) VALUES (?, ?)", [.text(later.id), .text(try ProtocolJSON.encode(later))])
+    try await db!.execute("INSERT INTO outbox(id, operation) VALUES ('unrecoverable', ?)", [.text("{}")])
+    try await db!.execute("INSERT INTO episode_state(episode_id, starred) VALUES ('e', 1)")
+    db = nil
     let reopened = try LocalDatabase(path: path.path)
     let queued = try await reopened.outbox()
     #expect(queued.count == 2)

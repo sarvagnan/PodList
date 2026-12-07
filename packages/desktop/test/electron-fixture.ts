@@ -19,7 +19,7 @@ type DesktopFixture = {
 }
 
 export const test = base.extend<{ desktop: DesktopFixture }>({
-  // biome-ignore lint/correctness/noEmptyPattern: Playwright requires fixture dependency destructuring.
+  // oxlint-disable-next-line eslint/no-empty-pattern -- Playwright requires fixture dependency destructuring.
   desktop: async ({}, use, testInfo) => {
     const evidence = process.env.PODLIST_ELECTRON_TEST_OUTPUT
       ? mkdtempSync(join(tmpdir(), "podlist-electron-evidence-"))
@@ -32,6 +32,8 @@ export const test = base.extend<{ desktop: DesktopFixture }>({
     const launch: DesktopFixture["launch"] = async (env) => {
       const app = await electron.launch({
         args: ["."],
+        // Electron supplies the native appearance. Playwright otherwise emulates light.
+        colorScheme: null,
         cwd: appDir,
         executablePath: electronBinary,
         env: environment(env)

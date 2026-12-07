@@ -1,10 +1,13 @@
 #if os(macOS)
 import SwiftUI
+import PodListData
 import PodListDomain
 
 public struct PodListWindow: SwiftUI.View {
     @Bindable private var app: ApplicationModel
     @State private var window = WindowModel()
+    @State private var storeRows = StoreEpisodeRows()
+    @State private var sidebarCounts = SidebarCounts()
     @State private var linkError: String?
     @State private var playlistPresentation = PlaylistPresentation()
     @FocusState private var viewsFocused: Bool
@@ -14,8 +17,7 @@ public struct PodListWindow: SwiftUI.View {
     @State private var creatingView = false
     @State private var showBulkRules = false
     @State private var showSubscriptionSettings = false
-    @State private var podcastPreviews: [String: PodcastEpisodePreview] = [:]
-    @State private var podcastEpisodeIDs: [String] = []
+    @State private var podcastEpisodes = PodcastEpisodeSelectionSource()
     @State private var playbackBarHeight: CGFloat = 0
     @State private var columns = NavigationSplitViewVisibility.all
     @State private var windowWidth: Double?
@@ -27,8 +29,6 @@ public struct PodListWindow: SwiftUI.View {
     @AppStorage("PodList.inspectorVisible") private var defaultInspectorVisible = true
     @Environment(\.macTextScale) private var textScale
     @Environment(\.locale) private var locale
-    @Environment(\.scenePhase) private var scenePhase
-    @Environment(\.appearsActive) private var appearsActive
     @Environment(\.openWindow) private var openWindow
     private let initialDestination: Destination?
 
@@ -36,7 +36,15 @@ public struct PodListWindow: SwiftUI.View {
         self.app = app; self.initialDestination = initialDestination
     }
 
+    init(app: ApplicationModel, initialDestination: Destination, window: WindowModel) {
+        self.app = app; self.initialDestination = initialDestination
+        _window = State(initialValue: window)
+    }
+
     public var body: some SwiftUI.View {
+        #if DEBUG
+        let _ = app.libraryWindowBodyEvaluated?()
+        #endif
         Group {
             if let library = app.library, contextLoaded {
                 connected(library)
@@ -56,8 +64,8 @@ public struct PodListWindow: SwiftUI.View {
             Button("OK", role: .cancel) { linkError = nil }
         } message: { Text(linkError ?? "") }
         .task { await app.start() }
-        .onChange(of: scenePhase) { _, phase in if phase == .active { app.requestSync() } else { app.playback?.flush() } }
-        .onChange(of: app.library?.snapshot, initial: true) { _, _ in
+        .modifier(LibrarySceneActivity(app: app))
+        .onChange(of: app.library?.snapshotIdentity, initial: true) { _, _ in
             if !contextLoaded, let library = app.library { restoreContext(in: library) }
         }
         .onChange(of: app.origin) { _, _ in
@@ -69,22 +77,34 @@ public struct PodListWindow: SwiftUI.View {
     }
 
     private func openLink(_ link: PodListLink) {
-        guard let library = app.library else { return }
-        guard window.open(link, in: library) else {
-            linkError = "This \(link.kindName) is no longer in this Library. It may have been removed or belong to another Library."
-            return
+        let request = window.beginLinkRequest()
+        linkError = nil
+        Task {
+            guard let library = app.library, let database = app.database else { return }
+            let available = await link.exists(in: library, store: database.episodeStore)
+            guard app.database === database,
+                  let opened = window.finishLinkRequest(request, link: link, in: library, available: available) else { return }
+            if !opened {
+                linkError = "This \(link.kindName) is no longer in this Library. It may have been removed or belong to another Library."
+            }
         }
-        if case .playlist = link { window.showPlaylistTab(.entries) }
+    }
+
+    private func openActivePlaylist() {
+        guard let library = app.library else { return }
+        window.nowPlaying.close()
+        window.navigate(to: .playlist(library.state.activePlaylistId))
+        window.showPlaylistTab(.entries)
     }
 
     private var podcastFeed: String? { window.podcastFeed }
     private var inspectorEnabled: Bool { sceneInspectorEnabled ?? defaultInspectorVisible }
     private var sidebarVisible: Bool { columns != .detailOnly }
 
-    private var sidebarContext: LibrarySidebarContext {
-        LibrarySidebarContext(visible: sidebarVisible) {
-            sidebarPresentation.wrappedValue = sidebarVisible ? .detailOnly : .all
-        }
+    private var sidebarTitle: String { sidebarVisible ? "Hide Sidebar" : "Show Sidebar" }
+
+    private func toggleSidebar() {
+        sidebarPresentation.wrappedValue = sidebarVisible ? .detailOnly : .all
     }
 
     private var sidebarPresentation: Binding<NavigationSplitViewVisibility> {
@@ -136,12 +156,13 @@ public struct PodListWindow: SwiftUI.View {
         }))
     }
 
-    private func showEpisodeInspector() {
-        setInspectorVisible(true)
-    }
-
     private var isPlaylist: Bool {
         if case .playlist = window.destination { return !isPodcastPage }; return false
+    }
+
+    private struct StoreTaskIdentity: Equatable {
+        let request: StoreEpisodeRequest?
+        let origin: WindowModel.RestorationOrigin
     }
 
     private func connected(_ library: LibraryModel) -> some SwiftUI.View {
@@ -149,57 +170,52 @@ public struct PodListWindow: SwiftUI.View {
         let origin = editOrigin(in: library)
         let playbackInset = app.playback?.hasDisplay == true ? playbackBarHeight : 0
         let deletedPlaylist = deletedPlaylistBehindSettings(in: library)
-        let rows = deletedPlaylist.map { library.rows(forTrashedPlaylist: $0, search: window.search) } ?? window.rows(in: library)
-        let selection = window.selection
-        let selectedRows = selection.isEmpty ? [] :
-            selectionRows(library, rows: rows, deletedPlaylist: deletedPlaylist, matching: selection)
-        let selectedIDs = deletedPlaylist == nil ? selectedRows.map(\.id) : []
-        let hasInspectorSelection = !selectedRows.isEmpty ||
-            (isPodcastPage && selection.contains { podcastPreviews[$0] != nil })
-        let inspector = inspectorPresentation(hasSelection: hasInspectorSelection)
-        let canToggleInspector = showsEpisodeInspector &&
-            ((windowWidth ?? 0) < LibraryPanes.threePaneWidth || hasInspectorSelection || !inspectorEnabled)
-        let inspectorToggle = Binding(get: { inspector.wrappedValue }, set: setInspectorVisible)
+        let storeRequest = app.database.flatMap {
+            StoreEpisodeRequest.make(database: $0, destination: window.destination, search: window.search,
+                                     podcastPage: window.isPodcastPage, library: library,
+                                     playlistTab: window.playlistTab, isTrashed: deletedPlaylist != nil, podcastFeed: window.podcastFeed)
+        }
+        let sidebarInput = SidebarCounts.Input(library: library, database: app.database)
+        let stored = storeRequest == nil ? nil : storeRows
+        let episodeSelection = LibraryEpisodeSelection(window: window, library: library,
+                                                       deletedPlaylist: deletedPlaylist, podcastEpisodes: podcastEpisodes, stored: stored)
+        let inspectorState = EpisodeInspectorState(width: windowWidth, enabled: inspectorEnabled,
+                                                   presentation: inspectorPresentation, setVisible: setInspectorVisible)
         let followUp = window.followUpActions(in: library) { app.library }
         return NavigationSplitView(columnVisibility: sidebarPresentation) {
             librarySidebar(library, playbackInset: playbackInset)
+                .modifier(NowPlayingBrowsingContent(presentation: window.nowPlaying))
         } detail: {
-            libraryDetail(library, rows: rows, selectedRows: selectedRows, deletedPlaylist: deletedPlaylist,
-                          origin: origin, inspector: inspector, inspectorToggle: inspectorToggle,
-                          canToggleInspector: canToggleInspector, followUp: followUp)
+            libraryDetail(library, stored: stored, deletedPlaylist: deletedPlaylist, origin: origin,
+                          episodeSelection: episodeSelection, inspectorState: inspectorState, followUp: followUp)
         }
-        .focusedSceneValue(\.podListSidebar, sidebarContext)
+        // Hiding each column's SwiftUI content leaves the native split group in the AX tree.
+        .modifier(NowPlayingBrowsingContent(presentation: window.nowPlaying))
         .modifier(PlaybackSeekHost(app: app))
         .overlay(alignment: .bottom) {
             if let playback = app.playback, playback.hasDisplay {
-                PlayerBar(controller: playback, library: library,
-                          openPlaylist: { window.navigate(to: .playlist(library.state.activePlaylistId)) },
-                          openNowPlaying: { openWindow(id: "now-playing") }, announcements: app.announcements)
+                NowPlayingSurface(presentation: window.nowPlaying, controller: playback, library: library, app: app,
+                    playlistPresentation: playlistPresentation, openPlaylist: openActivePlaylist,
+                    barHeightChanged: { playbackBarHeight = $0 })
                     .environment(\.podListRecoveryIndexed, true)
-                    .onGeometryChange(for: CGFloat.self) {
-                        EpisodeTableLayout.viewportDimension($0.size.height)
-                    } action: { playbackBarHeight = $0 }
             }
         }
         .environment(\.libraryPlaybackBarInset, playbackInset)
-        .background {
-            // Window shortcuts are resolved ahead of the app-wide Find menu.
-            Button(PodListShortcut.searchLibrary.title, action: window.openLibrarySearch)
-                .keyboardShortcut(PodListShortcut.searchLibrary.shortcut).focusable(false)
-                .frame(width: 0, height: 0).opacity(0).accessibilityHidden(true)
-                .disabled(!appearsActive)
-        }
+        .background(LibrarySearchShortcut(window: window))
         .onDrop(of: LibraryWindowDropTarget.types, delegate: LibraryWindowDropTarget(available: app.libraryEditing != nil && app.libraryEditing?.busy == false) { batch in
             await app.libraryEditing?.selectLibraryDrops(batch)
         })
-        .modifier(PlaylistSheetHost(presentation: playlistPresentation, app: app, created: { window.navigate(to: .playlist($0)) }))
-        .focusedSceneValue(\.podListWindowActions, windowMenuActions(origin: origin, followUp: followUp))
-        .focusedSceneValue(\.podListEpisodes, EpisodeCommandContext(ids: selectedIDs, library: library, window: window, presentation: playlistPresentation, showDetails: showEpisodeInspector, editOrigin: origin))
-        .focusedSceneValue(\.podListLibraryActions, LibraryWindowActions(
-            add: { openWindow(id: "add-podcasts") }, newView: { newView() },
-            search: window.openLibrarySearch, editView: { editCurrentView(library) },
-            openInNewWindow: newWindowAction, renameView: renameViewAction(library),
-            selectedViewID: selectedView(library)?.id, deleteView: deleteViewAction(library)))
+        .modifier(PlaylistSheetHost(presentation: playlistPresentation, app: app, nowPlaying: window.nowPlaying, created: { window.navigate(to: .playlist($0)) }))
+        .modifier(LibraryCommandFocus(app: app, selection: episodeSelection, inspector: inspectorState,
+            presentation: playlistPresentation, origin: origin, sidebarVisible: sidebarVisible, locale: locale,
+            availableMenuActions: { windowMenuAvailability(followUp: followUp) },
+            callbacks: .init(add: { openWindow(id: "add-podcasts") }, newView: { newView() },
+                editView: { if let library = app.library { editCurrentView(library) } },
+                openInNewWindow: { if let destination = window.openableInNewWindow { openDestinationInNewWindow(destination) } },
+                renameView: { if let library = app.library { renameViewAction(library)?() } },
+                deleteView: { if let library = app.library { deleteViewAction(library)?() } },
+                toggleSidebar: toggleSidebar, showInspector: { setInspectorVisible(true) },
+                performMenuAction: performWindowMenuAction)))
         .sheet(isPresented: Binding(get: { app.libraryEditing?.importPresented == true }, set: { app.libraryEditing?.importPresented = $0 })) {
             if let editor = app.libraryEditing {
                 PodListSheet(title: editor.groupsDroppedImport ? "Import Podcasts" : "Import OPML", width: 600, actionTitle: editor.importReady ? "Import" : "Close",
@@ -229,14 +245,29 @@ public struct PodListWindow: SwiftUI.View {
                 }
             }
         }
-        .focusedSceneValue(\.podListInspector, canToggleInspector ? inspectorToggle : nil)
         .focusedSceneValue(\.podListEditHistory, EditHistoryCommandContext(restoredEntriesHandler: restoredEntriesHandler))
-        .background(NowPlayingLibraryHost(navigation: app.nowPlayingNavigation, model: window, presentation: playlistPresentation, openPodcast: window.beginPodcastPage, openLink: openLink))
+        .background(LibraryNavigationHost(navigation: app.libraryNavigation, model: window, openPodcast: window.beginPodcastPage, openLink: openLink))
         .background(LibraryPlaybackSpaceHost(toggle: .init(controller: app.playback, library: library)))
-        .focusedSceneValue(\.podListOpenPlaylist, { window.navigate(to: .playlist(library.state.activePlaylistId)) })
-        .focusedSceneValue(\.podListNowPlaying, { openWindow(id: "now-playing") })
-        .onChange(of: app.library?.snapshot) { _, _ in
-            if let library = app.library { reconcileSelection(library) }
+        .focusedSceneValue(\.podListOpenPlaylist, openActivePlaylist)
+        .focusedSceneValue(\.podListNowPlayingPresentation, window.nowPlaying)
+        .focusedSceneValue(\.podListNowPlaying, { window.nowPlaying.open() })
+        .onChange(of: app.playback?.hasDisplay) { _, hasDisplay in
+            if hasDisplay != true { window.nowPlaying.close() }
+        }
+        .task(id: sidebarInput) { await sidebarCounts.run(sidebarInput, library: library, clock: app.episodeCountClock) }
+        .task(id: StoreTaskIdentity(request: storeRequest, origin: window.restorationOrigin)) {
+            guard let storeRequest else { storeRows.deactivate(); return }
+            await storeRows.run(storeRequest.query(now: library.now), database: storeRequest.database,
+                                window: window, ready: library.snapshot.isReady,
+                                clock: app.episodeCountClock)
+        }
+        .modifier(StoredEpisodeEditorBinding(rows: storeRows, editor: storeRequest == nil ? nil : app.editing))
+        .modifier(StoredEpisodeSyncActivity(rows: storeRows, app: app))
+        .onChange(of: library.snapshot.isReady) { _, ready in storeRows.setReady(ready) }
+        .onChange(of: app.library?.snapshotIdentity) { _, _ in
+            if let library = app.library {
+                reconcileSelection(library)
+            }
         }
         .onChange(of: app.libraryEditing?.showGettingStarted == true, initial: true) { _, offer in
             if offer { openWindow(id: "getting-started") }
@@ -248,14 +279,14 @@ public struct PodListWindow: SwiftUI.View {
         .onChange(of: window.listID) { _, _ in reconcileSelection(library) }
         .onChange(of: showsEpisodeInspector) { _, _ in updatePanes(.layoutChanged) }
         .onChange(of: deletedPlaylist?.id) { _, _ in reconcileSelection(library) }
-        .onChange(of: currentContext) { _, context in
-            if contextLoaded, context.libraryID == contextLibraryID { savedContext = context.encoded }
-        }
+        .modifier(LibraryContextPersistence(context: { currentContext }) { context, data in
+            if contextLoaded, context.libraryID == contextLibraryID { savedContext = data }
+        })
         .environment(\.libraryEditOrigin, origin)
     }
 
     private func librarySidebar(_ library: LibraryModel, playbackInset: CGFloat) -> some SwiftUI.View {
-        let sidebar = library.sidebar
+        let sidebar = library.sidebarOutline
         return List(selection: Binding(get: { podcastFeed == nil ? window.sidebarSelection : .subscriptions }, set: {
             if $0 == nil {
                 if !sidebarVisible || deletedPlaylistBehindSettings(in: library) != nil { return }
@@ -267,85 +298,33 @@ public struct PodListWindow: SwiftUI.View {
             }
             window.navigate(to: $0)
         })) {
-            ForEach(sidebar) { section in
-                Section(isExpanded: Binding(get: {
-                    !window.collapsedSidebarSections.contains(section.id)
-                }, set: { expanded in
-                    if expanded { window.collapsedSidebarSections.remove(section.id) }
-                    else { window.collapsedSidebarSections.insert(section.id) }
-                })) {
-                    if section.name == "Views" {
-                        sidebarCommand("New View…", help: "Create a view") { newView() }
-                    }
-                    if section.name == "Playlists" {
-                        sidebarCommand("New Playlist…", help: "Create a playlist") { playlistPresentation.present(.newPlaylist, from: editOrigin(in: library)) }
-                    }
-                    if section.name == "Library" {
-                        sidebarCommand("Add Podcasts…", help: "Find and add podcasts") { openWindow(id: "add-podcasts") }
-                    }
-                    if section.items.isEmpty {
-                        Text("No \(section.name)").foregroundStyle(MacReadableSecondaryStyle())
-                    }
-                    ForEach(section.items) { item in
-                        HStack(spacing: 8) {
-                            Label { Text(item.name) } icon: {
-                                Image(systemName: symbol(item.destination)).foregroundStyle(MacRowAccentStyle())
-                            }
-                                .lineLimit(nil).fixedSize(horizontal: false, vertical: true)
-                            Spacer(minLength: 4)
-                            if item.active {
-                                Image(systemName: "speaker.wave.2.fill")
-                                    .foregroundStyle(MacRowAccentStyle()).accessibilityLabel("Active Playlist").help("Active playlist")
-                            }
-                            if item.destination != .search {
-                                Text(item.count, format: .number).foregroundStyle(MacReadableSecondaryStyle(isSelected: window.sidebarSelection == item.destination)).monospacedDigit()
-                            }
-                        }
-                        .contentShape(Rectangle())
-                        .tag(item.destination)
-                        .simultaneousGesture(TapGesture().onEnded {
-                            // The parent is already selected on a Podcast page; a click
-                            // must still open the Subscriptions list.
-                            if item.destination == .subscriptions, isPodcastPage {
-                                window.navigate(to: .subscriptions)
-                            }
-                        })
-                        .contextMenu { sidebarActions(item.destination, library: library) }
-                        .modifier(PlaylistEpisodeDropTarget(destination: item.destination, app: app, window: window))
-                        .accessibilityElement(children: .combine)
-                        .accessibilityIdentifier("sidebar.\(item.name)")
-                        .accessibilityLabel("\(item.name)\(item.destination == .search ? "" : ", \(item.count)")\(item.active ? ", Active Playlist" : "")\(item.clearOnPlayed.map { $0 ? ", Clear on Played on" : ", Clear on Played off" } ?? "")")
-                    }
-                } header: { MacSidebarSectionHeader(section.name) }
-            }
+            MacSidebarSections(counts: sidebarCounts, app: app, window: window, isPodcastPage: isPodcastPage,
+                newView: { newView() },
+                newPlaylist: { playlistPresentation.present(.newPlaylist, from: editOrigin(in: library)) },
+                addPodcasts: { openWindow(id: "add-podcasts") })
+        }
+        .contextMenu(forSelectionType: Destination.self) { targets in
+            if let destination = targets.first { sidebarActions(destination, library: library) }
         }
         // Sidebar metrics belong to macOS; app Text Size scales content only.
         .environment(\.macTextScale, 1)
         .listStyle(.sidebar)
         // The native sidebar outline takes its scroll content inset from the safe area.
         .safeAreaPadding(.bottom, playbackInset)
-        // Observe AppKit's divider from the background, without wrapping the column
-        // root or feeding live measurements into its ideal width.
-        .background(MacSidebarWidth { window.paneWidths.sidebar = $0 })
         .navigationTitle("PodList")
         .toolbar(removing: .sidebarToggle)
         // Keep the column width outside the toolbar modifier so the split view observes it.
         .navigationSplitViewColumnWidth(min: PaneWidths.sidebarMinimum, ideal: window.initialPaneWidths.sidebar, max: 320)
     }
 
-    private func libraryDetail(_ library: LibraryModel, rows: [EpisodeRow], selectedRows: [EpisodeRow],
-                               deletedPlaylist: Playlist?, origin: EditOrigin, inspector: Binding<Bool>,
-                               inspectorToggle: Binding<Bool>, canToggleInspector: Bool, followUp: MenuActionContext) -> some SwiftUI.View {
+    private func libraryDetail(_ library: LibraryModel, stored: StoreEpisodeRows?, deletedPlaylist: Playlist?, origin: EditOrigin,
+                               episodeSelection: LibraryEpisodeSelection, inspectorState: EpisodeInspectorState,
+                               followUp: MenuActionContext) -> some SwiftUI.View {
         let showsEpisodeInspector = window.supportsEpisodeInspector
-        let selection = window.selection
-        let selectedIDs = selectedRows.map(\.id)
         let playlist = toolbarPlaylist(library)
         let hasPlaylistSections = app.editing != nil && (playlist != nil || deletedPlaylist != nil)
         let sectionsBelowToolbar = hasPlaylistSections && (windowWidth ?? .infinity) <= 1_100
         let title = podcastFeed == nil ? deletedPlaylist?.name ?? library.title(window.destination) : "Podcast"
-        let summaryText = Self.subtitle(summary: isPodcastPage ? "" : summary(library, rowCount: rows.count),
-                                        playbackError: app.playback?.error)
-        let subtitle = deletedPlaylist == nil ? summaryText : "In the Trash · \(summaryText)"
         return VStack(spacing: 0) {
             if sectionsBelowToolbar {
                 playlistSections(isTrashed: deletedPlaylist != nil)
@@ -377,23 +356,27 @@ public struct PodListWindow: SwiftUI.View {
                 let size = EpisodeTableLayout.viewportSize(viewport.size)
                 Group {
                     if let podcastFeed, let editor = app.libraryEditing {
-                        podcastPage(feed: podcastFeed, editor: editor, library: library)
-                    } else { content(library, rows: rows, deletedPlaylist: deletedPlaylist) }
+                        podcastPage(feed: podcastFeed, editor: editor, library: library, stored: stored)
+                    } else { content(library, stored: stored, deletedPlaylist: deletedPlaylist) }
                 }
                 .id(window.destination).id(podcastFeed)
                 .frame(width: size.width, height: size.height)
             }
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)
+        // Keep the native sidebar policy and divider observer attached when the sidebar is collapsed.
+        .background(MacSidebarWidth { window.paneWidths.sidebar = $0 })
         .macContentFont(.body)
+        .modifier(NowPlayingBrowsingContent(presentation: window.nowPlaying))
         .navigationTitle(title)
-        .navigationSubtitle(subtitle)
+        .modifier(LibraryDetailSubtitle(library: library, window: window, rows: stored,
+                                        isTrashed: deletedPlaylist != nil, playback: app.playback))
         .toolbar {
             ToolbarItem(placement: .navigation) {
-                Button(sidebarContext.title, systemImage: "sidebar.left", action: sidebarContext.toggle)
+                Button(sidebarTitle, systemImage: "sidebar.left", action: toggleSidebar)
                     .labelStyle(.iconOnly)
-                    .help(sidebarContext.title)
-                    .accessibilityLabel(sidebarContext.title)
+                    .help(sidebarTitle)
+                    .accessibilityLabel(sidebarTitle)
                     .accessibilityIdentifier("library.sidebar")
             }
             ToolbarItem(placement: .navigation) {
@@ -412,54 +395,22 @@ public struct PodListWindow: SwiftUI.View {
                 ToolbarSpacer(.fixed, placement: .primaryAction)
             }
             if let editing = app.editing, showsEpisodeInspector {
-                // Retain disabled selection controls to keep the action group,
-                // Inspector and Search in the same positions as selection changes.
-                EpisodeActionButtons(ids: deletedPlaylist == nil ? selectedIDs : [], library: library, editing: editing, presentation: playlistPresentation, app: app, origin: origin,
-                    playlist: playlist, editView: toolbarView(library).map { view in { editView(view) } })
+                EpisodeToolbar(selection: episodeSelection, editing: editing, presentation: playlistPresentation,
+                               app: app, origin: origin, playlist: playlist,
+                               editView: toolbarView(library).map { view in { editView(view) } })
             }
             ToolbarSpacer(.fixed, placement: .primaryAction)
             ToolbarItem(placement: .primaryAction) {
                 if showsEpisodeInspector {
-                    Button(inspector.wrappedValue ? "Hide Inspector" : "Show Inspector", systemImage: "sidebar.right") {
-                        inspectorToggle.wrappedValue.toggle()
-                    }
-                    .disabled(!canToggleInspector)
-                    .help("Show or hide Inspector (⌥⌘I)")
-                    .accessibilityLabel(inspector.wrappedValue ? "Hide Inspector" : "Show Inspector")
-                    .accessibilityIdentifier("library.inspector")
+                    EpisodeInspectorToggle(selection: episodeSelection, inspector: inspectorState)
                 }
             }
             ToolbarItem(placement: .primaryAction) {
                 if let scope = toolbarSearchScope { LibraryToolbarSearch(text: $window.search, scope: scope) }
             }
         }
-        .inspector(isPresented: inspector) {
-            let row = selectedRows.first
-            // Publisher rows not yet imported still count toward the selection summary.
-            let inspectorIDs = selectedIDs + selection.subtracting(Set(selectedIDs)).sorted()
-            let preview = isPodcastPage && selection.count == 1 ? selection.first.flatMap { podcastPreviews[$0] } : nil
-            episodeInspector(row: row, library: library, selectedIDs: inspectorIDs, preview: preview)
-                .inspectorColumnWidth(min: PaneWidths.inspectorMinimum,
-                                      ideal: window.initialPaneWidths.inspector, max: PaneWidths.inspectorMaximum)
-                .onGeometryChange(for: Double.self) { $0.size.width } action: { width in
-                    if width != window.paneWidths.inspector,
-                       (PaneWidths.inspectorMinimum...PaneWidths.inspectorMaximum).contains(width) {
-                        window.paneWidths.inspector = width
-                    }
-                }
-        }
-    }
-
-    private func episodeInspector(row: EpisodeRow?, library: LibraryModel, selectedIDs: [String],
-                                  preview: PodcastEpisodePreview?) -> EpisodeInspector {
-        var inspector = EpisodeInspector(row: row, library: library, app: app, playlistPresentation: playlistPresentation,
-                                        selectedIDs: selectedIDs, podcastPreview: preview)
-        #if PODLIST_UI_TOUR
-        if selectedIDs.count == 1 && TourResponseTiming.isActive && tourIsNewThisWeek(library) {
-            inspector.timingKey = row?.id
-        }
-        #endif
-        return inspector
+        .modifier(EpisodeInspectorHost(selection: episodeSelection, inspector: inspectorState,
+                                       app: app, playlistPresentation: playlistPresentation))
     }
 
     private func playlistSections(isTrashed: Bool) -> some SwiftUI.View {
@@ -481,35 +432,46 @@ public struct PodListWindow: SwiftUI.View {
     private func reverseEdit(using editor: LibraryEditingModel, redo: Bool) {
         let restored = restoredEntriesHandler(using: editor)
         #if PODLIST_UI_TOUR
-        if !redo {
-            let origin = window.restorationOrigin
-            editor.edits.prepareTourEntryUndo { [window] in window.restorationOrigin == origin }
-        }
+        if !redo { editor.edits.prepareTourEntryUndoIfRequested() }
         #endif
         Task { await editor.reverse(redo: redo, restored: restored) }
     }
 
-    private func restoredEntriesHandler(using editor: LibraryEditingModel) -> @MainActor ([RestoredEntries]) -> Void {
+    private func restoredEntriesHandler(using editor: LibraryEditingModel) -> @MainActor ([RestoredEntries]) async -> Void {
         let origin = window.restorationOrigin
         return { entries in
-            if app.libraryEditing === editor, let library = app.library {
-                window.revealRestoredEntries(entries, in: library, from: origin)
+            if app.libraryEditing === editor, let library = app.library, let database = app.database {
+                await window.revealRestoredEntries(entries, in: library, store: database.episodeStore, from: origin)
             }
         }
     }
 
-    private func windowMenuActions(origin: EditOrigin, followUp: MenuActionContext) -> MenuActionContext {
-        var actions = app.editing?.busy == false ? followUp.actions : [:]
-        if !window.search.isEmpty { actions[.clearSearch] = { window.search = "" } }
-        if isPodcastPage { actions[.backToLibrary] = { backToLibrary() } }
+    private func windowMenuAvailability(followUp: MenuActionContext) -> Set<MenuAction> {
+        var actions = app.editing?.busy == false ? followUp.enabledActions : []
+        if !window.search.isEmpty { actions.insert(.clearSearch) }
+        if isPodcastPage { actions.insert(.backToLibrary) }
         if let editor = app.libraryEditing {
-            if editor.busy || !editor.importFeeds.isEmpty || editor.importReady { actions[.showImport] = { editor.importPresented = true } }
-            if !editor.busy && !editor.importFailed.isEmpty { actions[.retryImport] = { EditOrigin.start(origin) { await editor.retryImport() } } }
+            if editor.busy || !editor.importFeeds.isEmpty || editor.importReady { actions.insert(.showImport) }
+            if !editor.busy && !editor.importFailed.isEmpty { actions.insert(.retryImport) }
         }
-        return MenuActionContext(actions: actions)
+        return actions
     }
 
-    @ViewBuilder private func content(_ library: LibraryModel, rows: [EpisodeRow], deletedPlaylist: Playlist?) -> some SwiftUI.View {
+    private func performWindowMenuAction(_ action: MenuAction) {
+        guard let library = app.library else { return }
+        let followUp = window.followUpActions(in: library) { app.library }
+        guard windowMenuAvailability(followUp: followUp).contains(action) else { return }
+        switch action {
+        case .clearSearch: window.search = ""
+        case .backToLibrary: backToLibrary()
+        case .showImport: app.libraryEditing?.importPresented = true
+        case .retryImport:
+            if let editor = app.libraryEditing { EditOrigin.start(editOrigin(in: library)) { await editor.retryImport() } }
+        default: followUp[action]?()
+        }
+    }
+
+    @ViewBuilder private func content(_ library: LibraryModel, stored: StoreEpisodeRows?, deletedPlaylist: Playlist?) -> some SwiftUI.View {
         switch window.destination {
         case .views:
             let views = library.savedViews(search: window.search)
@@ -531,7 +493,7 @@ public struct PodListWindow: SwiftUI.View {
                         HStack(spacing: 10) {
                             Label(view.name, systemImage: "line.3.horizontal.decrease")
                             Spacer()
-                            Text(CountText.format(library.viewEpisodes(view).count, .episode)).foregroundStyle(MacReadableSecondaryStyle(isSelected: window.selection.contains(view.id)))
+                            SavedViewCountLabel(counts: sidebarCounts, id: view.id, selected: window.selection.contains(view.id))
                         }.frame(minHeight: 44).padding(.vertical, 4)
                             .accessibilityElement(children: .combine)
                             .tag(view.id)
@@ -566,44 +528,57 @@ public struct PodListWindow: SwiftUI.View {
                                   selectedIDs: window.listBinding(\.selection), scrollAnchor: window.listBinding(\.scrollAnchor))
             }
         case let .playlist(id):
-            if let playlist = deletedPlaylist ?? library.state.playlists.first(where: { $0.id == id }), let editing = app.editing {
-                PlaylistContentView(playlist: playlist, library: library, rows: rows, isTrashed: deletedPlaylist != nil,
+            if let playlist = deletedPlaylist ?? library.playlist(id), let editing = app.editing {
+                PlaylistContentView(playlist: playlist, library: library, stored: stored, isTrashed: deletedPlaylist != nil,
                                     window: window, app: app, editing: editing, presentation: playlistPresentation)
             }
         case let .subscription(id):
-            if let sub = library.snapshot.subscriptions.first(where: { $0.id == id }), let editor = app.libraryEditing {
-                podcastPage(feed: sub.feedUrl, editor: editor, library: library)
+            if let sub = library.subscription(id), let editor = app.libraryEditing {
+                podcastPage(feed: sub.feedUrl, editor: editor, library: library, stored: stored)
             }
         case .view:
-            episodeTable(library, rows: rows)
+            episodeDestination(library, stored: stored)
         case .search:
             VStack(alignment: .leading) {
                 if let editor = app.libraryEditing {
-                    SearchViewCreation(editor: editor, library: library, window: window, count: rows.count) { app.libraryEditing === editor }
+                    LibrarySearchCreation(library: library, window: window, editor: editor, app: app,
+                                          stored: stored)
                 }
-                episodeTable(library, rows: rows)
+                episodeDestination(library, stored: stored)
             }
         case nil:
             PodListEmptyState("Choose a View, Playlist or Library", systemImage: "sidebar.left")
         }
     }
 
-    private func podcastPage(feed: String, editor: LibraryEditingModel, library: LibraryModel) -> some SwiftUI.View {
+    @ViewBuilder private func episodeDestination(_ library: LibraryModel,
+                                                   stored: StoreEpisodeRows?) -> some SwiftUI.View {
+        if let stored {
+            StoredEpisodeList(rows: stored, window: window, library: library, app: app,
+                              presentation: playlistPresentation, origin: editOrigin(in: library),
+                              editView: { editCurrentView(library) }, addPodcasts: { openWindow(id: "add-podcasts") })
+        }
+    }
+
+    private func podcastPage(feed: String, editor: LibraryEditingModel, library: LibraryModel, stored: StoreEpisodeRows?) -> some SwiftUI.View {
         let list = window.listID
-        return PodcastPageScreen(feedURL: feed, app: app, editor: editor, library: library,
+        return PodcastPageScreen(feedURL: feed, app: app, editor: editor, library: library, stored: stored, window: window,
             selection: window.listBinding(\.selection), search: window.listBinding(\.search),
-            savedSort: window.listBinding(\.podcastSort), scrollAnchor: window.listBinding(\.scrollAnchor),
-            displayed: { ids, previews in
-                guard window.listID == list else { return }
-                podcastEpisodeIDs = ids
-                podcastPreviews = previews
+            scrollAnchor: window.listBinding(\.scrollAnchor),
+            selectedPublisher: { selected in
+                if window.listID == list { podcastEpisodes.selection = selected }
+            },
+            displayed: { episodes in
+                guard window.listID == list, podcastEpisodes.list !== episodes else { return }
+                podcastEpisodes.list = episodes
             }).id(feed)
     }
 
     private func subscriptions(_ library: LibraryModel) -> some SwiftUI.View {
-        let groups = library.subscriptionGroups(search: window.search)
+        let list = library.subscriptionList(search: window.search)
+        let groups = list.groups
         let selection = window.listBinding(\.subscriptionSelection)
-        let selected = selection.wrappedValue.intersection(Set(groups.flatMap { $0.subscriptions.map(\.id) }))
+        let selected = selection.wrappedValue.intersection(list.ids)
         return Group {
             if groups.isEmpty {
                 PodListEmptyState(window.search.isEmpty ? "No Subscriptions" : "No Matching Subscriptions", systemImage: "rectangle.stack",
@@ -638,8 +613,7 @@ public struct PodListWindow: SwiftUI.View {
                         }
                     }.listStyle(.inset)
                     .playbackBarScrollClearance()
-                    .typeSelectingRows(groups.flatMap { $0.subscriptions.map { TypeSelectionRow(id: $0.id, title: $0.title) } },
-                        physicalIDs: groups.flatMap { [nil] + $0.subscriptions.map { Optional($0.id) } },
+                    .typeSelectingRows(list.keyboardRows, physicalIDs: list.physicalIDs,
                         selection: selection, anchor: window.listBinding(\.scrollAnchor))
                     .accessibilityIdentifier("subscriptions.list")
                     .contextMenu(forSelectionType: String.self) { ids in
@@ -666,17 +640,13 @@ public struct PodListWindow: SwiftUI.View {
         }
     }
 
-    private func sidebarCommand(_ title: String, help: String, action: @escaping () -> Void) -> some SwiftUI.View {
-        SidebarCommandButton(title: title, help: help, action: action)
-    }
-
     @ViewBuilder private func sidebarActions(_ destination: Destination, library: LibraryModel) -> some SwiftUI.View {
         let origin = editOrigin(in: library)
         switch destination {
         case let .playlist(id):
             Button("Copy PodList Link") { ShareLinks.copy(PodListLink.playlist(id).url) }
             Button("Open in New Window") { openDestinationInNewWindow(destination) }
-            if let playlist = library.state.playlists.first(where: { $0.id == id }), let editing = app.editing {
+            if let playlist = library.playlist(id), let editing = app.editing {
                 Button("Play") {
                     EditOrigin.start(origin) { await editing.playFromHere(playlistID: id, episodeID: playlist.cursor ?? playlist.entries.first?.episodeId) }
                 }
@@ -701,7 +671,7 @@ public struct PodListWindow: SwiftUI.View {
         case let .view(id):
             Button("Copy PodList Link") { ShareLinks.copy(PodListLink.view(id).url) }
             Button("Open in New Window") { openDestinationInNewWindow(destination) }
-            if let view = library.state.views.first(where: { $0.id == id }), let editor = app.libraryEditing {
+            if let view = library.savedView(id), let editor = app.libraryEditing {
                 Button("Edit View…") { editView(view) }.disabled(editor.busy || app.editing?.busy == true)
                 Button("Rename…") {
                     renameView(view)
@@ -733,16 +703,16 @@ public struct PodListWindow: SwiftUI.View {
         if let url = commands.shareURL { ShareLink(item: url) { Text("Share Podcast…") } }
     }
 
-    private func selectedSubscription(_ library: LibraryModel, selection: Set<String>? = nil) -> Subscription? {
-        let visible = Set(library.subscriptionGroups(search: window.search).flatMap { $0.subscriptions.map(\.id) })
-        let ids = (selection ?? window.subscriptionSelection).intersection(visible)
+    private func selectedSubscription(_ library: LibraryModel) -> Subscription? {
+        let visible = library.subscriptionList(search: window.search).ids
+        let ids = window.subscriptionSelection.intersection(visible)
         guard ids.count == 1 else { return nil }
-        return library.subscriptions.first { ids.contains($0.id) }
+        return ids.first.flatMap(library.subscription)
     }
     private func subscriptionCommands(_ library: LibraryModel, selection: Set<String>? = nil) -> PodcastCommandContext {
-        let subscription = selectedSubscription(library, selection: selection)
-        let visible = Set(library.subscriptionGroups(search: window.search).flatMap { $0.subscriptions.map(\.id) })
+        let visible = library.subscriptionList(search: window.search).ids
         let ids = (selection ?? window.subscriptionSelection).intersection(visible)
+        let subscription = ids.count == 1 ? ids.first.flatMap(library.subscription) : nil
         let hasSelection = !ids.isEmpty
         let available = app.libraryEditing != nil && app.libraryEditing?.busy == false && app.editing?.busy == false
         let origin = editOrigin(in: library)
@@ -761,176 +731,13 @@ public struct PodListWindow: SwiftUI.View {
             feedURL: subscription.flatMap { ShareLinks.web($0.feedUrl) })
     }
 
-    private func episodeTable(_ library: LibraryModel, rows: [EpisodeRow]) -> some SwiftUI.View {
-        let ids = rows.map(\.id)
-        let selection = window.episodeSelection(episodeIDs: ids)
-        let activate: (Set<String>) -> Void = { selected in
-            EpisodeRowActivation(orderedIDs: ids, selection: selected)?.start(using: app.editing, origin: editOrigin(in: library))
-        }
-        return VStack(alignment: .leading, spacing: 0) {
-            if case let .view(id) = window.destination, let view = library.state.views.first(where: { $0.id == id }) {
-                Text(ViewDescription.text(view, library: library)).macContentFont(.subheadline).foregroundStyle(MacReadableSecondaryStyle())
-                    .padding(.horizontal, 16).padding(.vertical, 10)
-            }
-            if case let .subscription(id) = window.destination { DownloadRuleEditor(subscriptionID: id, library: library, app: app).padding(12) }
-            if rows.isEmpty {
-                switch library.emptyEpisodes(syncing: app.syncing) {
-                case .loading: ProgressView("Loading Episodes…").frame(maxWidth: .infinity, maxHeight: .infinity)
-                case .noSubscriptions:
-                    PodListEmptyState("No Subscriptions", systemImage: "rectangle.stack",
-                                      description: "Add podcasts to find Episodes.") { Button("Add Podcasts…") { openWindow(id: "add-podcasts") } }
-                case .noMatches:
-                    PodListEmptyState("No Matching Episodes", systemImage: "magnifyingglass",
-                                      description: "Change this View or Search to find Episodes.") {
-                        if case .view = window.destination { Button("Edit View…") { editCurrentView(library) } }
-                        if !window.search.isEmpty { Button("Clear Search") { window.search = "" } }
-                    }
-                }
-            } else {
-                Group {
-                    if textScale > 1 {
-                        List(selection: selection) {
-                            Section {
-                                ForEach(rows) { row in
-                                    MacReadingRow(isSelected: window.selection.contains(row.id)) { episodeTitle(row, rows: rows, library: library) } metadata: {
-                                        "Published \(row.episode == nil ? "—" : row.publishedDate.formatted(date: .abbreviated, time: .omitted)) · Length \(row.durationText) · \(row.stateText)"
-                                    }.episodeDragSource(row.id).tag(row.id)
-                                }
-                            } header: { MacReadingSortControl(sort: Binding(get: { window.sortOrder.compactMap(WindowSort.init) }, set: { window.sortOrder = $0.map(\.comparator) })) }
-                        }
-                        .playbackBarScrollClearance()
-                    } else {
-                        EpisodeTableViewport { layout in
-                            Table(of: EpisodeRow.self, selection: selection, sortOrder: window.listBinding(\.sortOrder)) {
-                                TableColumn("Episode", value: \.title) { row in
-                                    episodeTitle(row, rows: rows, library: library, state: layout.playbackMark(for: row.stateText))
-                                        .episodeDragSource(row.id)
-                                }.width(layout.libraryTitle)
-                                if layout.showsDateOrPosition {
-                                    TableColumn("Published", value: \.published) { row in
-                                        Group {
-                                            if row.episode != nil { Text(row.publishedDate, format: .dateTime.day().month(.abbreviated).year()) }
-                                            else { Text("—") }
-                                        }.episodeDragSource(row.id)
-                                    }.width(layout.libraryPublished)
-                                }
-                                if layout.showsLength {
-                                    TableColumn("Length", value: \.length) { row in
-                                        Text(row.durationText).monospacedDigit().episodeDragSource(row.id)
-                                    }.width(layout.libraryLength)
-                                }
-                                if layout.showsState {
-                                    TableColumn("State", value: \.stateText) { row in
-                                        Text(row.stateText).fixedSize(horizontal: false, vertical: true).episodeDragSource(row.id)
-                                    }.width(layout.libraryState)
-                                }
-                            } rows: {
-                                ForEach(rows) { TableRow($0) }
-                            }
-                            .tableStyle(.inset)
-                            .scrollEdgeEffectHidden(for: .top)
-                            // The native Table ignores scroll-content margins when computing its scroll range.
-                            .playbackBarScrollClearance(usesNativeInsets: true)
-                        }
-                    }
-                }
-                .dragContainer(for: EpisodeTransfer.self, itemID: \.dragID) { (ids: [String]) in
-                    let dragged = Set(ids)
-                    return rows.filter { dragged.contains($0.id) }.map { EpisodeTransfer.local($0.id, library: library) }
-                }
-                .dragContainerSelection(rows.map(\.id).filter { selection.wrappedValue.contains($0) })
-                .typeSelectingRows(rows.map { TypeSelectionRow(id: $0.id, title: $0.title) },
-                    physicalIDs: (textScale > 1 ? [nil] : []) + rows.map { Optional($0.id) },
-                    selection: selection, anchor: window.listBinding(\.scrollAnchor),
-                    reselect: { selection.wrappedValue = [$0] }, activate: activate)
-                .alternatingRowBackgrounds(.disabled)
-                .contextMenu(forSelectionType: String.self) { selection in
-                    if let editing = app.editing {
-                        EpisodeActionItems(ids: rows.map(\.id).filter { selection.contains($0) }, library: library, editing: editing, presentation: playlistPresentation, app: app)
-                            .disabled(selection.isEmpty || editing.busy)
-                    }
-                } primaryAction: { activate($0) }
-                .onCopyCommand(perform: window.selection.isEmpty ? nil : {
-                    SelectionCopyContent.episodeProviders(ids: rows.map(\.id).filter { window.selection.contains($0) }, library: library)
-                })
-                .accessibilityLabel(textScale > 1 ? "Episodes, use Sort By and Descending to change order" : "Episodes, sortable columns")
-                #if DEBUG || PODLIST_UI_TOUR
-                .tourResponse(tourListResult(library, count: rows.count))
-                #endif
-            }
-        }
-        .focusedSceneValue(\.podListSort, Binding(get: { window.sortOrder.compactMap(WindowSort.init) }, set: { window.sortOrder = $0.map(\.comparator) }))
-    }
-
-    #if DEBUG || PODLIST_UI_TOUR
-    private func tourIsNewThisWeek(_ library: LibraryModel) -> Bool {
-        if case .view = window.destination, !isPodcastPage { return library.title(window.destination) == "New this week" }
-        return false
-    }
-
-    private func tourListResult(_ library: LibraryModel, count: Int) -> TourResponseTiming.Step? {
-        guard tourIsNewThisWeek(library) else { return nil }
-        if window.search.isEmpty { return .sidebar }
-        return window.search == "rice" && count == 1 ? .filter : nil
-    }
-    #endif
-
-    private func episodeTitle(_ row: EpisodeRow, rows: [EpisodeRow], library: LibraryModel,
-                              state: EpisodePlaybackMark? = nil) -> some SwiftUI.View {
-        let selected = window.selection.contains(row.id)
-        return HStack(spacing: 8) {
-            if let ordinal = row.ordinal { Text(ordinal, format: .number).foregroundStyle(MacReadableSecondaryStyle(isSelected: window.selection.contains(row.id))).monospacedDigit() }
-            MacEpisodeRowTitle(title: row.title, podcast: row.podcast, isSelected: selected, isCurrentEntry: row.isCursor)
-            Spacer(minLength: 4)
-            if let state { MacEpisodeStateMark(state: state, isSelected: selected) }
-            // A status mark beside the row actions, never drawn over them.
-            if app.downloadStatuses[row.id]?.phase == .stored {
-                Image(systemName: "arrow.down.circle.fill").foregroundStyle(.primary).accessibilityLabel("Downloaded")
-            }
-            if let editing = app.editing {
-                Button { playlistPresentation.present(.add([row.id], false), from: editOrigin(in: library)) } label: {
-                    MacIconLabel(title: "Add to a Playlist", systemImage: "text.line.last.and.arrowtriangle.forward")
-                }
-                    .buttonStyle(.borderless).foregroundStyle(MacRowActionStyle()).accessibilityLabel("Add \(row.title) to a Playlist")
-                    .help("Add to a playlist")
-                Button { EditOrigin.start(editOrigin(in: library)) { await editing.add([row.id], placement: .now) } } label: {
-                    MacIconLabel(title: "Play Now", systemImage: "play.fill")
-                }
-                    .buttonStyle(.borderless).foregroundStyle(MacRowActionStyle()).accessibilityLabel("Play Now: \(row.title)")
-                    .help("Play now")
-            }
-        }
-        .macRowActions(isSelected: window.selection.contains(row.id))
-        .accessibilityElement(children: .contain)
-        .contextMenu {
-            if let editing = app.editing {
-                let selection = window.selection
-                let ids = selection.contains(row.id) ? selectionRows(library, rows: rows, matching: selection).map(\.id) : [row.id]
-                EpisodeActionItems(ids: ids,
-                    library: library, editing: editing, presentation: playlistPresentation, app: app)
-                    .disabled(editing.busy)
-            }
-
-        }
-    }
-
-    private func selectionRows(_ library: LibraryModel, rows: [EpisodeRow], deletedPlaylist: Playlist? = nil,
-                               matching selection: Set<String>) -> [EpisodeRow] {
-        if isPodcastPage {
-            return podcastEpisodeIDs.filter { selection.contains($0) }.map { library.row($0) }.filter { $0.episode != nil }
-        }
-        if case let .playlist(id) = window.destination, window.playlistTab == .history {
-            var seen = Set<String>()
-            let playlist = deletedPlaylist ?? library.state.playlists.first { $0.id == id }
-            return (playlist?.history.reversed().map(\.episodeId) ?? [])
-                .filter { selection.contains($0) && seen.insert($0).inserted }.map { library.row($0) }
-        }
-        return rows.filter { selection.contains($0.id) }
-    }
     private func reconcileSelection(_ library: LibraryModel) {
+        let interval = PerformanceSignposts.begin("WindowReconcileSelection")
+        defer { PerformanceSignposts.end("WindowReconcileSelection", interval) }
         guard deletedPlaylistBehindSettings(in: library) == nil else { return }
-        let context = currentContext.reconciled(in: library)
-        guard context != currentContext else { return }
+        let current = currentContext
+        let context = current.reconciled(in: library)
+        guard context != current else { return }
         window.restore(context)
     }
 
@@ -951,8 +758,9 @@ public struct PodListWindow: SwiftUI.View {
     private func restoreContext(in library: LibraryModel) {
         let saved = WindowContext.decode(savedContext)
         let libraryID = app.origin ?? "standalone"
-        let context = (saved.flatMap { $0.libraryID == libraryID ? $0 : nil } ?? WindowContext(libraryID: libraryID, destination: initialDestination ?? .subscriptions))
-            .reconciled(in: library)
+        let archived = saved.flatMap { $0.libraryID == libraryID ? $0 : nil }
+            ?? WindowContext(libraryID: libraryID, destination: initialDestination ?? .subscriptions)
+        let context = archived.reconciled(in: library)
         window.restore(context)
         columns = context.columns.visibility
         sceneInspectorEnabled = context.inspectorVisible ?? defaultInspectorVisible
@@ -980,7 +788,9 @@ public struct PodListWindow: SwiftUI.View {
     }
     private func selectedView(_ library: LibraryModel) -> PodListDomain.View? {
         guard !isPodcastPage else { return nil }
-        return ViewSelectionAction.view(in: library, destination: window.destination, selection: window.selection)
+        let destination = window.destination
+        return ViewSelectionAction.view(in: library, destination: destination,
+                                        selection: destination == .views ? window.selection : [])
     }
     private func deleteViewAction(_ library: LibraryModel) -> (() -> Void)? {
         guard let view = selectedView(library), let editor = app.libraryEditing,
@@ -1019,18 +829,11 @@ public struct PodListWindow: SwiftUI.View {
     }
     private func toolbarPlaylist(_ library: LibraryModel) -> Playlist? {
         guard !isPodcastPage, case let .playlist(id) = window.destination else { return nil }
-        return library.state.playlists.first { $0.id == id }
+        return library.playlist(id)
     }
     private func toolbarView(_ library: LibraryModel) -> PodListDomain.View? {
         guard !isPodcastPage, case let .view(id) = window.destination else { return nil }
-        return library.state.views.first { $0.id == id }
-    }
-    private var newWindowAction: (() -> Void)? {
-        guard !isPodcastPage, let destination = window.destination else { return nil }
-        switch destination {
-        case .playlist, .view: return { openDestinationInNewWindow(destination) }
-        default: return nil
-        }
+        return library.savedView(id)
     }
     private func openDestinationInNewWindow(_ destination: Destination) {
         openWindow(id: "library", value: LibraryWindowTarget(destination: destination))
@@ -1040,25 +843,465 @@ public struct PodListWindow: SwiftUI.View {
         playbackError == nil ? summary : "Playback stopped"
     }
 
-    private func summary(_ library: LibraryModel, rowCount: Int) -> String {
-        switch window.destination {
-        case .views: CountText.format(library.state.views.count, .view)
-        case .subscriptions: CountText.format(library.subscriptions.count, .subscription)
-        case .trash: CountText.format(library.trash.count, .playlist)
-        case let .playlist(id):
-            CountText.format(rowCount, .entry) + (id == library.state.activePlaylistId ? " · Active Playlist" : "") +
-                (library.state.playlists.first { $0.id == id }.map { !$0.entries.isEmpty && PlaylistRules.hasNoCurrentEntry($0) } == true ? " · No current Entry; past end" : "")
-        default: CountText.format(rowCount, .episode) + (window.selection.isEmpty ? "" : " · \(window.selection.count) selected")
+
+}
+
+private struct MacSidebarSections: SwiftUI.View {
+    let counts: SidebarCounts
+    let app: ApplicationModel
+    let window: WindowModel
+    let isPodcastPage: Bool
+    let newView: () -> Void
+    let newPlaylist: () -> Void
+    let addPodcasts: () -> Void
+
+    var body: some SwiftUI.View {
+        ForEach(counts.sections) { section in
+            Section(isExpanded: Binding(get: {
+                !window.collapsedSidebarSections.contains(section.id)
+            }, set: { expanded in
+                if expanded { window.collapsedSidebarSections.remove(section.id) }
+                else { window.collapsedSidebarSections.insert(section.id) }
+            })) {
+                switch section.name {
+                case "Views": sidebarCommand("New View…", help: "Create a view", action: newView)
+                case "Playlists": sidebarCommand("New Playlist…", help: "Create a playlist", action: newPlaylist)
+                case "Library": sidebarCommand("Add Podcasts…", help: "Find and add podcasts", action: addPodcasts)
+                default: EmptyView()
+                }
+                if section.rows.isEmpty {
+                    Text("No \(section.name)").foregroundStyle(MacReadableSecondaryStyle())
+                }
+                ForEach(section.rows) { row in
+                    MacSidebarRow(row: row, app: app, window: window)
+                        .tag(row.id)
+                        .simultaneousGesture(TapGesture().onEnded {
+                            // A click on the selected parent still opens the Subscriptions list.
+                            if row.id == .subscriptions, isPodcastPage { window.navigate(to: .subscriptions) }
+                        })
+                        .modifier(PlaylistEpisodeDropTarget(destination: row.id, app: app, window: window))
+                }
+            } header: { MacSidebarSectionHeader(section.name) }
         }
     }
-    private func symbol(_ destination: Destination) -> String {
-        switch destination {
-        case .view, .views: "line.3.horizontal.decrease"
-        case .playlist: "music.note.list"
-        case .subscriptions, .subscription: "rectangle.stack"
-        case .search: "magnifyingglass"
-        case .trash: "trash"
+
+    private func sidebarCommand(_ title: String, help: String, action: @escaping () -> Void) -> some SwiftUI.View {
+        SidebarCommandButton(title: title, help: help, action: action)
+    }
+}
+
+private struct MacSidebarRow: SwiftUI.View {
+    let row: SidebarCounts.Row
+    let app: ApplicationModel
+    let window: WindowModel
+
+    var body: some SwiftUI.View {
+        let item = row.item
+        #if DEBUG
+        let _ = app.sidebarRowBodyEvaluated?(row.id)
+        #endif
+        let count = row.count == nil ? item.count : row.count?.value?.number
+        let accessibilityLabel = if let count, row.includesCount {
+            Text("\(item.name), \(count)\(row.accessibilitySuffix)")
+        } else {
+            Text("\(item.name)\(row.accessibilitySuffix)")
         }
+        HStack(spacing: 8) {
+            Label { Text(item.name) } icon: {
+                Image(systemName: row.symbol).foregroundStyle(MacRowAccentStyle())
+            }
+            .lineLimit(nil).fixedSize(horizontal: false, vertical: true)
+            Spacer(minLength: 4)
+            if item.active {
+                Image(systemName: "speaker.wave.2.fill")
+                    .foregroundStyle(MacRowAccentStyle()).accessibilityLabel("Active Playlist").help("Active playlist")
+            }
+            if let count, row.includesCount {
+                Text(count, format: .number)
+                    .foregroundStyle(MacReadableSecondaryStyle(isSelected: window.sidebarSelection == item.destination))
+                    .monospacedDigit()
+            }
+        }
+        .contentShape(Rectangle())
+        .accessibilityElement(children: .combine)
+        .accessibilityIdentifier("sidebar.\(item.name)")
+        .accessibilityLabel(accessibilityLabel)
+    }
+}
+
+private struct LibrarySceneActivity: ViewModifier {
+    @Environment(\.scenePhase) private var scenePhase
+    let app: ApplicationModel
+
+    func body(content: Content) -> some SwiftUI.View {
+        content.onChange(of: scenePhase) { _, phase in
+            if phase == .active { app.requestSync() } else { app.playback?.flush() }
+        }
+    }
+}
+
+private struct LibrarySearchShortcut: SwiftUI.View {
+    @Environment(\.appearsActive) private var appearsActive
+    let window: WindowModel
+
+    var body: some SwiftUI.View {
+        // Window shortcuts are resolved ahead of the app-wide Find menu.
+        Button(PodListShortcut.searchLibrary.title, action: window.openLibrarySearch)
+            .keyboardShortcut(PodListShortcut.searchLibrary.shortcut).focusable(false)
+            .frame(width: 0, height: 0).opacity(0).accessibilityHidden(true)
+            .disabled(!appearsActive)
+    }
+}
+
+@MainActor @Observable
+final class PodcastEpisodeSelectionSource {
+    var list: PodcastPageRows?
+    var selection: PodcastPageSelection?
+}
+
+@MainActor
+struct LibraryEpisodeSelection {
+    let window: WindowModel
+    let library: LibraryModel
+    let deletedPlaylist: Playlist?
+    let podcastEpisodes: PodcastEpisodeSelectionSource
+    let stored: StoreEpisodeRows?
+
+    struct Selected {
+        let ids: Set<String>
+        let rows: [EpisodeRow]
+        let commandIDs: [String]
+        let hasInspectorSelection: Bool
+        let preview: PodcastEpisodePreview?
+        var stored: StoreEpisodeRows.Selection? = nil
+        var preparedInspectorIDs: [String]? = nil
+        var commandMetadata: EpisodeCommandMetadata? = nil
+
+        var inspectorIDs: [String] {
+            if let stored { return stored.ids }
+            if let preparedInspectorIDs { return preparedInspectorIDs }
+            let rowIDs = rows.map(\.id)
+            return rowIDs + ids.subtracting(Set(rowIDs)).sorted()
+        }
+    }
+
+    /// The stored list, when it holds this window's selection. Its binding to the window isn't observed, so
+    /// callers read the stored property they use first: its next write then re-runs them once the list binds.
+    private var storedSource: StoreEpisodeRows? {
+        guard let stored, deletedPlaylist == nil, stored.matches(window),
+              podcastEpisodes.list == nil || !window.isPodcastPage else { return nil }
+        return stored
+    }
+
+    /// Whether the Inspector has an Episode to show. A stored selection is read only for whether it is empty,
+    /// so its later detail and facts don't re-run the Inspector pane, its toggles or their bindings.
+    var hasInspectorSelection: Bool {
+        let hasStoredSelection = stored?.hasSelection
+        if storedSource != nil, let hasStoredSelection { return hasStoredSelection }
+        return resolve().hasInspectorSelection
+    }
+
+    /// Only the Inspector reads `rows` from a stored selection, so other callers skip building them.
+    func resolve(includingStoredRow: Bool = false) -> Selected {
+        let storedSelection = stored?.selection
+        if storedSource != nil, let selection = storedSelection {
+            let rows = includingStoredRow ? Self.inspectorRow(selection, library: library).map { [$0] } ?? [] : []
+            return Selected(ids: [], rows: rows, commandIDs: selection.ids,
+                            hasInspectorSelection: !selection.ids.isEmpty, preview: nil, stored: selection)
+        }
+        let ids = window.selection
+        let prepared = window.isPodcastPage ? podcastEpisodes.selection : nil
+        let selection = prepared?.ids == ids ? prepared : nil
+        let rows = selection?.rows ?? []
+        return Selected(ids: ids, rows: rows, commandIDs: selection?.commandIDs ?? [],
+                        hasInspectorSelection: selection?.commandIDs.isEmpty == false || selection?.preview != nil, preview: selection?.preview,
+                        preparedInspectorIDs: selection?.inspectorIDs, commandMetadata: selection?.commandMetadata)
+    }
+
+    /// The Inspector row for one stored Episode. The pinned summary renders the heading and summary fields
+    /// in the selection's own transaction; show notes and chapters fill in when this Episode's detail arrives.
+    static func inspectorRow(_ selection: StoreEpisodeRows.Selection, library: LibraryModel) -> EpisodeRow? {
+        guard selection.ids.count == 1, let id = selection.ids.first else { return nil }
+        let detail = selection.detail.flatMap { $0.episode.id == id ? $0 : nil }
+        let summary = selection.summary.flatMap { $0.id == id ? $0 : nil }
+        guard detail != nil || summary != nil || selection.playlistID != nil else { return nil }
+        return library.row(id, detail: detail, entry: summary, playlistID: selection.playlistID)
+    }
+}
+
+@MainActor
+private struct EpisodeInspectorState {
+    let width: Double?
+    let enabled: Bool
+    let presentation: (Bool) -> Binding<Bool>
+    let setVisible: (Bool) -> Void
+
+    func canToggle(hasSelection: Bool) -> Bool {
+        (width ?? 0) < LibraryPanes.threePaneWidth || hasSelection || !enabled
+    }
+
+    func toggle(hasSelection: Bool) -> Binding<Bool> {
+        let isPresented = presentation(hasSelection)
+        return Binding(get: { isPresented.wrappedValue }, set: { setVisible($0) })
+    }
+}
+
+private struct LibraryCommandFocus: ViewModifier {
+    @State private var target = LibraryCommandTarget()
+    let app: ApplicationModel
+    let selection: LibraryEpisodeSelection
+    let inspector: EpisodeInspectorState
+    let presentation: PlaylistPresentation
+    let origin: EditOrigin
+    let sidebarVisible: Bool
+    let locale: Locale
+    let availableMenuActions: () -> Set<MenuAction>
+    let callbacks: LibraryCommandTarget.Callbacks
+
+    private struct CallbackContext: Equatable {
+        let app: ObjectIdentifier
+        let window: ObjectIdentifier
+        let locale: Locale
+    }
+
+    func body(content: Content) -> some SwiftUI.View {
+        let window = selection.window
+        let library = selection.library
+        let destination = window.destination
+        let view = window.isPodcastPage ? nil : ViewSelectionAction.view(in: library, destination: destination,
+            selection: destination == .views ? window.selection : [])
+        let playlistBusy = app.editing?.busy
+        let actions = LibraryWindowActions(target: target, window: window, library: library, presentation: presentation,
+            origin: origin, openDestination: window.openableInNewWindow, selectedViewID: view?.id,
+            libraryBusy: app.libraryEditing?.busy, playlistBusy: playlistBusy)
+        return content
+            .focusedSceneValue(\.podListSidebar, LibrarySidebarContext(visible: sidebarVisible, target: target))
+            .focusedSceneValue(\.podListWindowActions,
+                MenuActionContext(enabledActions: availableMenuActions(), source: target.menuActions))
+            .focusedSceneValue(\.podListLibraryActions, actions)
+            .modifier(LibraryEpisodeFocus(selection: selection, presentation: presentation, target: target,
+                                          origin: origin, playlistBusy: playlistBusy))
+            .modifier(LibraryInspectorFocus(selection: selection, inspector: inspector))
+            .onChange(of: CallbackContext(app: ObjectIdentifier(app), window: ObjectIdentifier(window), locale: locale),
+                      initial: true) { _, _ in
+                target.callbacks = callbacks
+            }
+    }
+}
+
+private struct LibraryEpisodeFocus: ViewModifier {
+    let selection: LibraryEpisodeSelection
+    let presentation: PlaylistPresentation
+    let target: LibraryCommandTarget
+    let origin: EditOrigin
+    let playlistBusy: Bool?
+
+    func body(content: Content) -> some SwiftUI.View {
+        let window = selection.window
+        let resolved = selection.resolve()
+        #if DEBUG
+        let _ = window.selectionReaderEvaluated?(.commands, resolved.stored)
+        #endif
+        return content
+            .focusedSceneValue(\.podListEpisodes, EpisodeCommandContext(ids: resolved.commandIDs, library: selection.library,
+                window: window, presentation: presentation, target: target, editOrigin: origin, playlistBusy: playlistBusy,
+                storedSelection: resolved.stored, commandMetadata: resolved.commandMetadata))
+    }
+}
+
+/// Kept apart from the Episode commands: its toggle binding is new on every run, so it re-runs only when the
+/// selection is emptied or filled.
+private struct LibraryInspectorFocus: ViewModifier {
+    let selection: LibraryEpisodeSelection
+    let inspector: EpisodeInspectorState
+
+    func body(content: Content) -> some SwiftUI.View {
+        let hasSelection = selection.hasInspectorSelection
+        #if DEBUG
+        let _ = selection.window.selectionReaderEvaluated?(.inspectorFocus, nil)
+        #endif
+        let toggle = selection.window.supportsEpisodeInspector && inspector.canToggle(hasSelection: hasSelection)
+            ? inspector.toggle(hasSelection: hasSelection) : nil
+        return content.focusedSceneValue(\.podListInspector, toggle)
+    }
+}
+
+private struct EpisodeToolbar: ToolbarContent {
+    let selection: LibraryEpisodeSelection
+    let editing: PlaylistEditingModel
+    let presentation: PlaylistPresentation
+    let app: ApplicationModel
+    let origin: EditOrigin
+    let playlist: Playlist?
+    let editView: (() -> Void)?
+
+    var body: some ToolbarContent {
+        let resolved = selection.resolve()
+        #if DEBUG
+        let _ = selection.window.selectionReaderEvaluated?(.toolbar, resolved.stored)
+        #endif
+        EpisodeActionButtons(ids: resolved.commandIDs, library: selection.library, editing: editing,
+                             presentation: presentation, app: app, origin: origin, playlist: playlist, editView: editView,
+                             storedSelection: resolved.stored, commandMetadata: resolved.commandMetadata, covered: selection.window.nowPlaying.isOpen)
+    }
+}
+
+private struct EpisodeInspectorToggle: SwiftUI.View {
+    let selection: LibraryEpisodeSelection
+    let inspector: EpisodeInspectorState
+
+    var body: some SwiftUI.View {
+        let hasSelection = selection.hasInspectorSelection
+        #if DEBUG
+        let _ = selection.window.selectionReaderEvaluated?(.inspectorToggle, nil)
+        #endif
+        let toggle = inspector.toggle(hasSelection: hasSelection)
+        let title = toggle.wrappedValue ? "Hide Inspector" : "Show Inspector"
+        Button(title, systemImage: "sidebar.right") { toggle.wrappedValue.toggle() }
+            .disabled(!inspector.canToggle(hasSelection: hasSelection))
+            .help("Show or hide Inspector (⌥⌘I)")
+            .accessibilityLabel(title)
+            .accessibilityIdentifier("library.inspector")
+    }
+}
+
+private struct EpisodeInspectorHost: ViewModifier {
+    let selection: LibraryEpisodeSelection
+    let inspector: EpisodeInspectorState
+    let app: ApplicationModel
+    let playlistPresentation: PlaylistPresentation
+
+    func body(content: Content) -> some SwiftUI.View {
+        let window = selection.window
+        #if DEBUG
+        let _ = window.selectionReaderEvaluated?(.inspectorPane, nil)
+        #endif
+        return content.inspector(isPresented: inspector.presentation(selection.hasInspectorSelection)) {
+            EpisodeInspectorContent(selection: selection, app: app, playlistPresentation: playlistPresentation)
+                .modifier(NowPlayingBrowsingContent(presentation: window.nowPlaying))
+                .inspectorColumnWidth(min: PaneWidths.inspectorMinimum,
+                                      ideal: window.initialPaneWidths.inspector, max: PaneWidths.inspectorMaximum)
+                .onGeometryChange(for: Double.self) { $0.size.width } action: { width in
+                    if width != window.paneWidths.inspector,
+                       (PaneWidths.inspectorMinimum...PaneWidths.inspectorMaximum).contains(width) {
+                        window.paneWidths.inspector = width
+                    }
+                }
+        }
+    }
+}
+
+/// Reads the selection inside the pane, so its detail updates the Inspector without re-running the pane.
+private struct EpisodeInspectorContent: SwiftUI.View {
+    let selection: LibraryEpisodeSelection
+    let app: ApplicationModel
+    let playlistPresentation: PlaylistPresentation
+
+    var body: some SwiftUI.View {
+        let resolved = selection.resolve(includingStoredRow: true)
+        #if DEBUG
+        let _ = selection.window.selectionReaderEvaluated?(.inspectorContent, resolved.stored)
+        #endif
+        let library = selection.library
+        let selectedIDs = resolved.inspectorIDs
+        var inspector = EpisodeInspector(row: resolved.rows.first, library: library, app: app,
+                                         playlistPresentation: playlistPresentation, selectedIDs: selectedIDs,
+                                         podcastPreview: resolved.preview, storedSelection: resolved.stored)
+        #if PODLIST_UI_TOUR
+        let window = selection.window
+        if selectedIDs.count == 1, TourResponseTiming.isActive, case .view = window.destination,
+           !window.isPodcastPage, library.title(window.destination) == "New this week" {
+            inspector.timingKey = resolved.rows.first?.id
+        }
+        #endif
+        return inspector
+    }
+}
+
+private struct LibraryDetailSubtitle: ViewModifier {
+    let library: LibraryModel
+    let window: WindowModel
+    let rows: StoreEpisodeRows?
+    let isTrashed: Bool
+    let playback: PlaybackController?
+    @State private var text = ""
+
+    private struct Input: Equatable, Sendable {
+        let snapshot: LibraryProjectionIdentity
+        let destination: Destination?
+        let isPodcast: Bool
+        let tab: PlaylistTab
+        let count: Int
+        let selected: Int
+        let isTrashed: Bool
+        let stopped: Bool
+    }
+
+    func body(content: Content) -> some SwiftUI.View {
+        let input = Input(snapshot: library.snapshotIdentity, destination: window.destination,
+                          isPodcast: window.isPodcastPage, tab: window.playlistTab,
+                          count: rows?.totalCount ?? 0, selected: window.selection.count,
+                          isTrashed: isTrashed, stopped: playback?.error != nil)
+        content.navigationSubtitle(text).task(id: input) {
+            let next = await Self.prepare(input, library: library)
+            if !Task.isCancelled { text = next }
+        }
+    }
+
+    @concurrent private static func prepare(_ input: Input, library: LibraryModel) async -> String {
+        let summary: String
+        if input.stopped {
+            summary = "Playback stopped"
+        } else if input.isPodcast {
+            summary = ""
+        } else {
+            switch input.destination {
+            case .views:
+                summary = CountText.format(library.state.views.count, .view)
+            case .subscriptions:
+                summary = CountText.format(library.subscriptions.count, .subscription)
+            case .trash:
+                summary = CountText.format(library.trash.count, .playlist)
+            case let .playlist(id):
+                let entries = library.playlistEntries(id)
+                let actual = entries?.playlist.entries.count ?? 0
+                let count = input.tab == .entries ? input.count : actual
+                let active = id == library.state.activePlaylistId ? " · Active Playlist" : ""
+                let pastEnd = actual > 0 && entries?.playlist.cursor.flatMap { entries?.index(of: $0) } == nil
+                summary = CountText.format(count, .entry) + active + (pastEnd ? " · No current Entry; past end" : "")
+            default:
+                summary = CountText.format(input.count, .episode) + (input.selected == 0 ? "" : " · \(input.selected) selected")
+            }
+        }
+        return input.isTrashed ? "In the Trash · \(summary)" : summary
+    }
+}
+
+private struct LibraryContextPersistence: ViewModifier {
+    let context: () -> WindowContext
+    let save: (WindowContext, Data?) -> Void
+
+    func body(content: Content) -> some SwiftUI.View {
+        let latest = context()
+        return content.task(id: latest) {
+            let data = await Self.encode(latest)
+            if !Task.isCancelled { save(latest, data) }
+        }
+    }
+
+    @concurrent private static func encode(_ context: WindowContext) async -> Data? { context.encoded }
+}
+
+private struct LibrarySearchCreation: SwiftUI.View {
+    let library: LibraryModel
+    let window: WindowModel
+    let editor: LibraryEditingModel
+    let app: ApplicationModel
+    let stored: StoreEpisodeRows?
+
+    var body: some SwiftUI.View {
+        SearchViewCreation(editor: editor, library: library, window: window,
+                           count: stored?.totalCount ?? 0) { app.libraryEditing === editor }
     }
 }
 
@@ -1142,6 +1385,14 @@ struct LibraryToolbarSearch: SwiftUI.View {
 }
 
 extension WindowModel {
+    var openableInNewWindow: Destination? {
+        guard !isPodcastPage else { return nil }
+        switch destination {
+        case .playlist, .view: return destination
+        default: return nil
+        }
+    }
+
     var supportsEpisodeInspector: Bool {
         if isPodcastPage { return true }
         switch destination {

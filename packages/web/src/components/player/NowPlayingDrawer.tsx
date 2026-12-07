@@ -20,7 +20,7 @@ import { type ReactNode, useEffect, useRef, useState } from "react"
 import { entryEpisodesAtom } from "../../app/data.ts"
 import { type DrawerPage, drawerAtom } from "../../app/drawer.ts"
 import { moveUpcomingEntryAtom } from "../../app/episodeActions.ts"
-import { useAppState, useNowPlaying } from "../../app/hooks.ts"
+import { useAppState, useCanEdit, useNowPlaying } from "../../app/hooks.ts"
 import { playbackAtom, recordAtom } from "../../app/runtime.ts"
 import { useBackLayers } from "../../lib/backLayers.ts"
 import {
@@ -173,6 +173,7 @@ function MainPage({ current }: { readonly current: NowPlaying }) {
         />
       </div>
       {current.note && (
+        // oxlint-disable-next-line jsx-a11y/prefer-tag-over-role -- Keep the live region styled as a paragraph.
         <p role="status" className="mt-3 text-center text-small text-player-muted">
           {current.note}
         </p>
@@ -294,6 +295,7 @@ function ChaptersList({ current }: { readonly current: NowPlaying }) {
 const decodeChange = Schema.decodeUnknownSync(Operation.Change)
 
 function UpNext({ current }: { readonly current: NowPlaying }) {
+  const canEdit = useCanEdit()
   const moveUpcoming = useAtomSet(moveUpcomingEntryAtom, { mode: "promise" })
   const state = useAppState()
   const control = useAtomSet(playbackAtom)
@@ -385,6 +387,7 @@ function UpNext({ current }: { readonly current: NowPlaying }) {
         {!isCurrent && (
           <span className="lg:hidden">
             <MoreMenu
+              canEdit={canEdit}
               label={episode?.title ?? "Entry"}
               className="text-player-muted hover:bg-player-track hover:text-player-foreground"
               commands={(() => {
@@ -474,6 +477,7 @@ function UpNext({ current }: { readonly current: NowPlaying }) {
           memoryKey={playlist.id}
           rowVersion={(id, index) => [
             episodes.get(id),
+            canEdit,
             after[index]?.position,
             current.playlistId,
             current.episodeId,
@@ -508,6 +512,7 @@ function UpNext({ current }: { readonly current: NowPlaying }) {
                           {...sortable.handle}
                           data-cell=""
                           aria-label={`Move ${title(entry.episodeId)}`}
+                          // oxlint-disable-next-line jsx-a11y/role-supports-aria-props -- aria-description is a global ARIA attribute and describes the keyboard action.
                           aria-description="Up and down arrows move it one place"
                           onKeyDown={(event) => {
                             if (event.key !== "ArrowUp" && event.key !== "ArrowDown") return

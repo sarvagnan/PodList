@@ -3,6 +3,33 @@ import Observation
 import PodListData
 import PodListDomain
 
+#if DEBUG || PODLIST_UI_TOUR
+/// A one-shot latch the UI tour sets from its own process, or a test sets directly.
+/// XCTest's runner is sandboxed and can't share files with the app, so the tour
+/// posts a distributed notification without a payload.
+final class TourInputSignal: @unchecked Sendable {
+    static func entryUndoName(token: String) -> String { "app.podlist.uitour.entry-undo.\(token)" }
+    private let lock = NSLock()
+    private var fired = false
+    private var observer: (any NSObjectProtocol)?
+
+    init() {}
+    #if os(macOS)
+    init(distributedName: String) {
+        observer = DistributedNotificationCenter.default().addObserver(
+            forName: .init(distributedName), object: nil, queue: nil) { [weak self] _ in self?.fire() }
+    }
+    #endif
+    deinit {
+        #if os(macOS)
+        if let observer { DistributedNotificationCenter.default().removeObserver(observer) }
+        #endif
+    }
+    func fire() { lock.withLock { fired = true } }
+    var isFired: Bool { lock.withLock { fired } }
+}
+#endif
+
 #if PODLIST_UI_TOUR
 import OSLog
 
@@ -40,6 +67,7 @@ public struct NamedEdit: Sendable {
     public var inverseAction: (@MainActor @Sendable () async throws -> Void)? = nil
     public var message: String? = nil
     var origin: EditOrigin? = nil
+    var changesCatalogue = false
 }
 
 /// Entries newly present after a successful Undo or Redo, in Playlist order.
@@ -47,12 +75,18 @@ public struct RestoredEntries: Equatable, Sendable {
     public let playlistID: String
     public let episodeIDs: [String]
 
+    init(_ entries: RestoredPlaylistEntries) {
+        playlistID = entries.playlistID
+        episodeIDs = entries.episodeIDs
+    }
+
+    init(playlistID: String, episodeIDs: [String]) {
+        self.playlistID = playlistID
+        self.episodeIDs = episodeIDs
+    }
+
     static func between(_ before: State, and after: State) -> [Self] {
-        after.playlists.compactMap { playlist in
-            let previous = Set(before.playlists.first { $0.id == playlist.id }?.entries.map(\.episodeId) ?? [])
-            let ids = playlist.entries.map(\.episodeId).filter { !previous.contains($0) }
-            return ids.isEmpty ? nil : Self(playlistID: playlist.id, episodeIDs: ids)
-        }
+        RestoredPlaylistEntries.between(before, and: after).map(Self.init)
     }
 }
 
@@ -77,6 +111,7 @@ public final class PlaylistEditingModel {
     @ObservationIgnored private var ended = false
     @ObservationIgnored private let database: LocalDatabase
     @ObservationIgnored private let changed: @MainActor () async -> Void
+    @ObservationIgnored private let externalChanged: @MainActor () async -> Void
     @ObservationIgnored private let donate: @MainActor (ActionDonation) -> Void
     @ObservationIgnored private var intentUndoTask: Task<Void, Never>?
     @ObservationIgnored private let player: @MainActor () -> PlaybackController?
@@ -86,14 +121,23 @@ public final class PlaylistEditingModel {
                 player: @escaping @MainActor () -> PlaybackController? = { nil },
                 checkPurgeSupport: @escaping @MainActor () async throws -> Void = {},
                 donate: @escaping @MainActor (ActionDonation) -> Void = { _ in },
+                externalChanged: (@MainActor () async -> Void)? = nil,
                 changed: @escaping @MainActor () async -> Void = {}) {
         self.database = database; self.drafts = drafts; self.donate = donate; self.player = player; self.changed = changed
+        self.externalChanged = externalChanged ?? changed
         self.checkPurgeSupport = checkPurgeSupport
     }
-    public func endSession() { ended = true; history.clear(); retryAction = nil; retryKind = nil }
+    public func endSession() {
+        ended = true; history.clear(); retryAction = nil; retryKind = nil
+        #if DEBUG || PODLIST_UI_TOUR
+        tourUndoInput = nil
+        tourUndoWait?.cancel()
+        #endif
+    }
     /// Share the same serialization and history for metadata requests and State edits.
     /// Return nil when a batch has no successful changes to undo.
-    public func performExternal(recordHistory: Bool = true, _ apply: @MainActor () async throws -> NamedEdit?) async throws {
+    public func performExternal(recordHistory: Bool = true, changesCatalogue: Bool = true,
+                                _ apply: @MainActor () async throws -> NamedEdit?) async throws {
         let origin = EditOrigin.current
         guard !busy else { throw DatabaseFailure(description: "An edit is already in progress. Try again.") }
         busy = true; error = nil; retryAction = nil; retryKind = nil
@@ -101,10 +145,12 @@ public final class PlaylistEditingModel {
         do {
             if var step = try await apply() {
                 step.origin = origin
+                step.changesCatalogue = changesCatalogue
                 if !ended, recordHistory { history.record(step) }
                 status = step.message ?? step.name
             }
-            await changed()
+            await (changesCatalogue ? externalChanged : changed)()
+            if changesCatalogue { player()?.refresh() }
         } catch { self.error = LibraryMessages.failure(error); throw error }
     }
     func showNotice(_ text: String?) { status = text }
@@ -117,20 +163,46 @@ public final class PlaylistEditingModel {
         return redo ? redoTitle : undoTitle
     }
 
+    typealias EpisodeFactObserver = (UUID, [String: EpisodeListFactEdit], Int64?) -> Void
+    @ObservationIgnored private var episodeFactObservers: [UUID: EpisodeFactObserver] = [:]
+
+    func observeEpisodeFacts(_ observer: @escaping EpisodeFactObserver) -> UUID {
+        let id = UUID()
+        episodeFactObservers[id] = observer
+        return id
+    }
+
+    func stopObservingEpisodeFacts(_ id: UUID) { episodeFactObservers[id] = nil }
+
     @discardableResult
     public func edit(_ changes: [Change], name: String, message: String? = nil, reload: Bool = false, undoManager: UndoManager? = nil) async -> Bool {
-        await edit(name: name, message: message, reload: reload, undoManager: undoManager) { _ in changes }
+        await performEdit(name: name, message: message, reload: reload, start: false, undoManager: undoManager,
+                          factChanges: changes) { _ in changes }
     }
     @discardableResult
     public func edit(name: String, message: String? = nil, reload: Bool = false, start: Bool = false, undoManager: UndoManager? = nil,
                      build: @escaping @Sendable (State) throws -> [Change]) async -> Bool {
+        await performEdit(name: name, message: message, reload: reload, start: start, undoManager: undoManager, build: build)
+    }
+
+    private struct StalePlaylistEntry: Error {}
+
+    private func performEdit(name: String, message: String?, reload: Bool, start: Bool, undoManager: UndoManager?,
+                             factChanges: [Change]? = nil, playlistTarget: LocalDatabase.PlaylistEditTarget? = nil,
+                             rewindChanged: ((RewindPreview?) -> Void)? = nil,
+                             build: @escaping @Sendable (State) throws -> [Change]) async -> Bool {
         guard !busy, !ended else { return false }
         let origin = EditOrigin.current
         busy = true; error = nil; retryAction = nil; retryKind = nil
         defer { busy = false }
+        let intent = UUID()
+        let facts = episodeFactObservers.isEmpty ? [:] : await Self.episodeFacts(factChanges ?? [])
+        if !facts.isEmpty { for observer in episodeFactObservers.values { observer(intent, facts, nil) } }
         do {
             let action: @MainActor () async throws -> Void = {
-                let inverse = try await self.database.reversibleEdit(at: Self.now, build: build)
+                let (inverse, revision) = try await self.database.reversibleEditWithRevision(
+                    at: Self.now, changes: factChanges, playlistTarget: playlistTarget, build: build)
+                if !facts.isEmpty { for observer in self.episodeFactObservers.values { observer(intent, [:], revision) } }
                 if !inverse.isEmpty {
                     let step = NamedEdit(name: name, changes: inverse, reload: reload || start, origin: origin)
                     self.history.record(step)
@@ -142,39 +214,70 @@ public final class PlaylistEditingModel {
             else { try await action() }
             await changed()
             return true
+        } catch is StalePlaylistEntry {
+            return false
+        } catch let mismatch as RewindPreviewChanged {
+            rewindChanged?(mismatch.preview)
+            return false
         } catch {
+            if !facts.isEmpty { for observer in episodeFactObservers.values { observer(intent, [:], nil) } }
             self.error = LibraryMessages.failure(error, operation: .playlistEdit)
             retryKind = .edit
             retryAction = { [weak self] in
                 await EditOrigin.$current.withValue(origin) {
-                    _ = await self?.edit(name: name, message: message, reload: reload, start: start, undoManager: undoManager, build: build)
+                    _ = await self?.performEdit(name: name, message: message, reload: reload, start: start, undoManager: undoManager,
+                                                factChanges: factChanges, playlistTarget: playlistTarget, build: build)
                 }
             }
             await changed(); return false
         }
     }
+    @concurrent private static func episodeFacts(_ changes: [Change]) async -> [String: EpisodeListFactEdit] {
+        var facts: [String: EpisodeListFactEdit] = [:]
+        for change in changes {
+            switch change {
+            case let .setStar(id, starred): facts[id, default: .init()].starred = starred
+            case let .markPlayed(id, _): facts[id, default: .init()].played = true
+            case let .markUnplayed(id): facts[id, default: .init()].played = false
+            default: break
+            }
+        }
+        return facts
+    }
+
     func canReverse(redo: Bool) -> Bool {
         !busy && !ended && (redo ? history.redo != nil : history.undo != nil)
     }
 
-    public func reverse(redo: Bool = false, restored: (@MainActor ([RestoredEntries]) -> Void)? = nil) async {
+    public func reverse(redo: Bool = false, restored: (@MainActor ([RestoredEntries]) async -> Void)? = nil) async {
         await beginReverse(redo: redo, restored: restored)?.value
     }
     #if PODLIST_UI_TOUR
-    private static var delaysNextEntryUndo =
-        Bundle.main.bundleIdentifier?.hasPrefix("app.podlist.uitour.") == true &&
-        ProcessInfo.processInfo.environment["PODLIST_UI_DELAY_ENTRY_UNDO"] == "1"
-    @ObservationIgnored private var tourUndoSearchUnchanged: (@MainActor () -> Bool)?
+    private static var nextTourUndoInput: String? = {
+        guard Bundle.main.bundleIdentifier?.hasPrefix("app.podlist.uitour.") == true,
+              let token = ProcessInfo.processInfo.environment["PODLIST_UI_DELAY_ENTRY_UNDO"].flatMap(UUID.init(uuidString:)) else { return nil }
+        return TourInputSignal.entryUndoName(token: token.uuidString)
+    }()
 
-    func prepareTourEntryUndo(whileSearchUnchanged: @escaping @MainActor () -> Bool) {
-        if Self.delaysNextEntryUndo && history.undo?.name == "Remove from Playlist" {
-            tourUndoSearchUnchanged = whileSearchUnchanged
-        }
+    func prepareTourEntryUndoIfRequested() {
+        guard let name = Self.nextTourUndoInput else { return }
+        if prepareTourEntryUndo(waitingFor: TourInputSignal(distributedName: name)) { Self.nextTourUndoInput = nil }
+    }
+    #endif
+
+    #if DEBUG || PODLIST_UI_TOUR
+    @ObservationIgnored private var tourUndoInput: (stepID: UUID, ready: TourInputSignal)?
+    @ObservationIgnored private var tourUndoWait: Task<Void, any Error>?
+
+    @discardableResult func prepareTourEntryUndo(waitingFor ready: TourInputSignal) -> Bool {
+        guard !busy, !ended, let step = history.undo, step.name == "Remove from Playlist" else { return false }
+        tourUndoInput = (step.id, ready)
+        return true
     }
     #endif
 
     private func beginReverse(redo: Bool, expectedID: UUID? = nil,
-                              restored: (@MainActor ([RestoredEntries]) -> Void)? = nil) -> Task<Void, Never>? {
+                              restored: (@MainActor ([RestoredEntries]) async -> Void)? = nil) -> Task<Void, Never>? {
         let candidate = redo ? history.redo : history.undo
         guard !busy, !ended, let step = candidate, expectedID == nil || expectedID == step.id else {
             #if PODLIST_UI_TOUR
@@ -191,42 +294,44 @@ public final class PlaylistEditingModel {
         return Task { @MainActor in
             defer { self.busy = false }
             do {
-                #if PODLIST_UI_TOUR
-                if !redo, restored != nil, step.name == "Remove from Playlist", Self.delaysNextEntryUndo {
-                    Self.delaysNextEntryUndo = false
-                    let searchUnchanged = self.tourUndoSearchUnchanged
-                    self.tourUndoSearchUnchanged = nil
-                    let inputDeadline = ContinuousClock.now + .seconds(6)
-                    try await Task.sleep(for: .seconds(8))
-                    // XCTest may wait for the guest to idle between the Search
-                    // click and typing. Give that input a bounded grace period.
-                    while !self.ended, ContinuousClock.now < inputDeadline, searchUnchanged?() == true {
-                        try await Task.sleep(for: .milliseconds(50))
+                #if DEBUG || PODLIST_UI_TOUR
+                if !redo, restored != nil, let input = self.tourUndoInput, input.stepID == step.id {
+                    self.tourUndoInput = nil
+                    // XCTest signals once it returns from typing, before it looks
+                    // for feedback. The signal is a latch, so either order of
+                    // arrival works. Keep the wait off the main actor while
+                    // XCTest waits for the app to idle and send the next UI event.
+                    let ready = input.ready
+                    let wait = Task.detached(priority: .utility) {
+                        while !ready.isFired {
+                            try await Task.sleep(for: .milliseconds(50))
+                        }
                     }
-                    if searchUnchanged?() == true {
-                        TourEditHistoryTrace.record("\(trace) tour Search input deadline expired")
-                    }
-                    guard !self.ended else {
-                        TourEditHistoryTrace.record("\(trace) result=ended during delay")
-                        return
-                    }
+                    self.tourUndoWait = wait
+                    defer { self.tourUndoWait = nil }
+                    do { try await wait.value }
+                    catch is CancellationError { return }
+                    guard !self.ended else { return }
+                    #if PODLIST_UI_TOUR
+                    TourEditHistoryTrace.record("\(trace) tour Search input arrived")
+                    #endif
                 }
                 #endif
                 // Compare the committed states, including external Undo steps and
                 // Clear on Played side effects. Failed reversals never reveal content.
-                let before = restored == nil ? nil : try? await self.database.loadState()
+                let before = restored == nil || step.action == nil ? nil : try? await self.database.loadState()
                 let feedback = "\(redo ? "Redone" : "Undone"): \(step.name)"
-                var alreadyRestoredIDs = Set<String>()
+                var restoredByUndo: [RestoredEntries]?
                 let action: @MainActor () async throws -> Void = {
                     if let external = step.action, let inverse = step.inverseAction {
                         try await external()
-                        self.history.completeReverse(with: NamedEdit(id: step.id, name: step.name, changes: [], reload: true, action: inverse, inverseAction: external, origin: step.origin), redo: redo)
+                        self.history.completeReverse(with: NamedEdit(id: step.id, name: step.name, changes: [], reload: true, action: inverse, inverseAction: external, origin: step.origin, changesCatalogue: step.changesCatalogue), redo: redo)
                         self.status = feedback
                         return
                     }
-                    let result = try await self.database.reverseEdit(step.changes, at: Self.now)
+                    let result = try await self.database.reverseEdit(step.changes, at: Self.now, collectRestoredEntries: restored != nil)
                     self.history.completeReverse(with: NamedEdit(id: step.id, name: step.name, changes: result.inverse, reload: step.reload, origin: step.origin), redo: redo)
-                    alreadyRestoredIDs = Set(result.alreadyRestoredPlaylists.map(\.id))
+                    restoredByUndo = result.restoredEntries.map(RestoredEntries.init)
                     var messages = [feedback]
                     if !result.restoredPlaylistNames.isEmpty {
                         let names = result.restoredPlaylistNames.map { "“\($0)”" }.joined(separator: ", ")
@@ -235,15 +340,18 @@ public final class PlaylistEditingModel {
                     messages += result.alreadyRestoredPlaylists.map { "“\($0.name)” is already restored." }
                     self.status = messages.joined(separator: " · ")
                 }
-                if step.action != nil { try await action(); player()?.refresh() }
+                if step.action != nil { try await action() }
                 else if let player = player() { try await player.performUserEdit(reload: step.reload, action: action) }
                 else { try await action() }
-                let after = before == nil ? nil : try? await self.database.loadState()
-                await changed()
-                if !self.ended, let before, let after {
-                    // Sync may have restored the Playlist after the first snapshot.
-                    restored?(RestoredEntries.between(before, and: after).filter { !alreadyRestoredIDs.contains($0.playlistID) })
+                let externalRestoration: [RestoredEntries]?
+                if let before, let after = try? await self.database.loadState() {
+                    externalRestoration = RestoredEntries.between(before, and: after)
+                } else {
+                    externalRestoration = nil
                 }
+                await (step.changesCatalogue ? externalChanged : changed)()
+                if step.changesCatalogue { player()?.refresh() }
+                if !self.ended, let entries = restoredByUndo ?? externalRestoration { await restored?(entries) }
                 #if PODLIST_UI_TOUR
                 TourEditHistoryTrace.record("\(trace) result=success changes=\(step.changes.count)")
                 #endif
@@ -254,7 +362,7 @@ public final class PlaylistEditingModel {
                 self.error = LibraryMessages.failure(error, operation: redo ? .redo : .undo)
                 self.retryKind = redo ? .redo : .undo
                 self.retryAction = { [weak self] in await self?.reverse(redo: redo, restored: restored) }
-                await changed()
+                await (step.changesCatalogue ? externalChanged : changed)()
             }
         }
     }
@@ -279,10 +387,14 @@ public final class PlaylistEditingModel {
     }
     func settleIntentUndo() async { await intentUndoTask?.value }
     @discardableResult
-    public func add(_ ids: [String], to target: String? = nil, newName: String? = nil, placement: Placement, undoManager: UndoManager? = nil) async -> String? {
+    public func add(_ ids: [String], to target: String? = nil, newName: String? = nil, placement: Placement, undoManager: UndoManager? = nil,
+                    preserveActiveCursor: Bool = false) async -> String? {
         guard !ids.isEmpty else { return nil }
         let newID = UUID().uuidString
-        let succeeded = await edit(name: placement == .now ? "Play Now" : placement == .next ? "Play Next" : "Play Last", start: placement == .now, undoManager: undoManager) { state in
+        let targetScope: LocalDatabase.PlaylistEditTarget? = newName == nil ? target.map { .id($0) } ?? .active : nil
+        let succeeded = await performEdit(name: placement == .now ? "Play Now" : placement == .next ? "Play Next" : "Play Last",
+                                          message: nil, reload: false, start: placement == .now, undoManager: undoManager,
+                                          playlistTarget: targetScope) { state in
             let id = newName != nil ? newID : target ?? state.activePlaylistId
             var changes: [Change] = []
             let playlist: Playlist
@@ -294,7 +406,9 @@ public final class PlaylistEditingModel {
                 guard let existing = state.playlists.first(where: { $0.id == id }) else { throw DatabaseFailure(description: "Playlist unavailable.") }
                 playlist = existing
             }
-            changes += EpisodeActions.addMany(ids, playlist: playlist, placement: placement)
+            let preservesCursor = preserveActiveCursor && placement != .now && id == state.activePlaylistId
+            let additions = preservesCursor ? ids.filter { $0 != playlist.cursor } : ids
+            changes += EpisodeActions.addMany(additions, playlist: playlist, placement: placement)
             if placement == .now { changes.append(.setActivePlaylist(playlistId: id)) }
             return changes
         }
@@ -302,7 +416,7 @@ public final class PlaylistEditingModel {
         let result: String?
         if newName != nil { result = newID }
         else if let target { result = target }
-        else { result = try? await database.loadState().activePlaylistId }
+        else { result = try? await database.readPlayback().playlistID }
         if let result {
             if placement == .now, let id = ids.first { donate(.playEpisode(id, playlist: result)) }
             else { donate(.add(ids, playlist: result, placement: placement)) }
@@ -312,7 +426,8 @@ public final class PlaylistEditingModel {
     /// Resolve insertion anchors against the latest State and retain copy semantics:
     /// an Episode already in the destination stays in place.
     func addDropped(_ insertions: [DroppedEpisodeInsertion], to playlistID: String, name: String) async -> Bool {
-        let succeeded = await edit(name: name) { state in
+        let succeeded = await performEdit(name: name, message: nil, reload: false, start: false, undoManager: nil,
+                                          playlistTarget: .id(playlistID)) { state in
             guard var playlist = state.playlists.first(where: { $0.id == playlistID }) else {
                 throw DatabaseFailure(description: "Playlist unavailable.")
             }
@@ -364,7 +479,7 @@ public final class PlaylistEditingModel {
     /// Confirmed by the caller. No undo step can recreate purged recovery data.
     public func deletePermanently(_ id: String) async -> Bool {
         do {
-            try await performExternal(recordHistory: false) {
+            try await performExternal(recordHistory: false, changesCatalogue: false) {
                 try await self.checkPurgeSupport()
                 try await self.database.purgePlaylist(id, at: Self.now)
                 // Older Restore undo steps must not offer recovery of purged data.
@@ -392,13 +507,29 @@ public final class PlaylistEditingModel {
         _ = await edit(ids.map { .removeEntry(playlistId: playlistID, episodeId: $0) }, name: "Remove from Playlist", reload: true)
     }
     public func move(_ ids: Set<String>, playlistID: String, to boundary: Int) async {
-        _ = await edit(name: "Move Entries") { state in
+        _ = await performEdit(name: "Move Entries", message: nil, reload: false, start: false,
+                              undoManager: nil, playlistTarget: .id(playlistID)) { state in
             guard let playlist = state.playlists.first(where: { $0.id == playlistID }) else { return [] }
             return EpisodeActions.move(ids, in: playlist, to: boundary)
         }
     }
+    func move(_ ids: Set<String>, playlistID: String, before beforeID: String?) async {
+        _ = await performEdit(name: "Move Entries", message: nil, reload: false, start: false,
+                              undoManager: nil, playlistTarget: .id(playlistID)) { state in
+            guard let playlist = state.playlists.first(where: { $0.id == playlistID }) else { return [] }
+            let boundary: Int
+            if let beforeID {
+                guard let index = playlist.entries.firstIndex(where: { $0.episodeId == beforeID }) else { return [] }
+                boundary = index
+            } else {
+                boundary = playlist.entries.count
+            }
+            return EpisodeActions.move(ids, in: playlist, to: boundary)
+        }
+    }
     public func move(_ ids: Set<String>, playlistID: String, down: Bool) async {
-        _ = await edit(name: down ? "Move Down" : "Move Up") { state in
+        _ = await performEdit(name: down ? "Move Down" : "Move Up", message: nil, reload: false, start: false,
+                              undoManager: nil, playlistTarget: .id(playlistID)) { state in
             guard let playlist = state.playlists.first(where: { $0.id == playlistID }),
                   EpisodeActions.canMove(ids, in: playlist, down: down) else { return [] }
             var order = playlist.entries.map(\.episodeId)
@@ -412,17 +543,79 @@ public final class PlaylistEditingModel {
     }
     @discardableResult
     public func playFromHere(playlistID: String, episodeID: String?, undoManager: UndoManager? = nil) async -> Bool {
-        let succeeded = await edit([.setActivePlaylist(playlistId: playlistID), .setCursor(playlistId: playlistID, episodeId: episodeID)], name: "Play from Here", reload: true, start: episodeID != nil, undoManager: undoManager)
+        await playFromHere(playlistID: playlistID, episodeID: episodeID, requiresActivePlaylist: false, undoManager: undoManager)
+    }
+
+    @discardableResult
+    func playFromQueue(playlistID: String, episodeID: String) async -> Bool {
+        await playFromHere(playlistID: playlistID, episodeID: episodeID, requiresActivePlaylist: true, undoManager: nil)
+    }
+
+    private func playFromHere(playlistID: String, episodeID: String?, requiresActivePlaylist: Bool,
+                              undoManager: UndoManager?) async -> Bool {
+        let succeeded = await performEdit(name: "Play from Here", message: nil, reload: true, start: episodeID != nil,
+                                          undoManager: undoManager, playlistTarget: .id(playlistID)) { state in
+            guard !requiresActivePlaylist || state.activePlaylistId == playlistID,
+                  let playlist = state.playlists.first(where: { $0.id == playlistID }),
+                  episodeID.map({ id in playlist.entries.contains { $0.episodeId == id } }) ?? true else {
+                throw StalePlaylistEntry()
+            }
+            return [.setActivePlaylist(playlistId: playlistID), .setCursor(playlistId: playlistID, episodeId: episodeID)]
+        }
         if succeeded, let episodeID { donate(.playInPlaylist(episodeID, playlist: playlistID)) }
         return succeeded
     }
-    @discardableResult
-    private func edit(_ changes: [Change], name: String, reload: Bool, start: Bool, undoManager: UndoManager? = nil) async -> Bool {
-        await edit(name: name, reload: reload, start: start, undoManager: undoManager) { _ in changes }
+
+    func removeFromQueue(playlistID: String, episodeID: String) async {
+        _ = await performEdit(name: "Remove from Playlist", message: nil, reload: true, start: false,
+                              undoManager: nil, playlistTarget: .id(playlistID)) { state in
+            guard state.activePlaylistId == playlistID,
+                  state.playlists.first(where: { $0.id == playlistID })?.entries.contains(where: { $0.episodeId == episodeID }) == true else {
+                throw StalePlaylistEntry()
+            }
+            return [.removeEntry(playlistId: playlistID, episodeId: episodeID)]
+        }
     }
+    func moveInQueue(playlistID: String, episodeID: String, loaded: PlaybackQueueTarget?, down: Bool) async {
+        _ = await performEdit(name: down ? "Move Down" : "Move Up", message: nil, reload: false, start: false,
+                              undoManager: nil, playlistTarget: .id(playlistID)) { state in
+            guard state.activePlaylistId == playlistID,
+                  let list = state.playlists.first(where: { $0.id == playlistID }) else { return [] }
+            let entries = PlaylistEntryLookup(list)
+            guard let index = entries.index(of: episodeID) else { return [] }
+            let first = PlaybackQueueTarget.firstUpcoming(in: list, loaded: loaded, indexOf: entries.index(of:))
+            let adjacent = index + (down ? 1 : -1)
+            guard index >= first, adjacent >= first, list.entries.indices.contains(adjacent) else { return [] }
+            return EpisodeActions.move([episodeID], in: list, to: down ? adjacent + 1 : adjacent)
+        }
+    }
+
     public func rewind(_ id: String, to: Int64) async -> Bool {
         await edit([.rewind(playlistId: id, to: to)], name: "Rewind", reload: true)
     }
+
+    enum RewindResult: Equatable {
+        case committed
+        case changed(RewindPreview?)
+        case failed
+    }
+
+    private struct RewindPreviewChanged: Error {
+        let preview: RewindPreview?
+    }
+
+    func rewind(_ id: String, to: Int64, confirming preview: RewindPreview) async -> RewindResult {
+        var result = RewindResult.failed
+        let now = Self.now
+        let succeeded = await performEdit(name: "Rewind", message: nil, reload: true, start: false,
+                                          undoManager: nil, rewindChanged: { result = .changed($0) }) { state in
+            let current = TimelinePresentation.preview(state, playlistID: id, to: to, at: now)
+            guard current == preview else { throw RewindPreviewChanged(preview: current) }
+            return [.rewind(playlistId: id, to: to)]
+        }
+        return succeeded ? .committed : result
+    }
+
     private static var now: Int64 { Int64(Date().timeIntervalSince1970 * 1000) }
 }
 

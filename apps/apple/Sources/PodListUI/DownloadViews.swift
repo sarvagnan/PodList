@@ -36,7 +36,7 @@ enum EpisodeDownloadAction: CaseIterable {
         return ids.filter { seen.insert($0).inserted && accepts(phase($0)) }
     }
     static func available(in ids: [String], phase: (String) -> DownloadPhase?) -> [Self] {
-        allCases.filter { !$0.targets(in: ids, phase: phase).isEmpty }
+        allCases.filter { action in ids.contains { action.accepts(phase($0)) } }
     }
     @MainActor func perform(_ ids: [String], app: ApplicationModel) {
         for id in targets(in: ids, phase: { app.downloadStatuses[$0]?.phase }) {
@@ -53,11 +53,11 @@ struct EpisodeDownloadItems: SwiftUI.View {
     @Bindable var app: ApplicationModel
     var keyboardShortcuts = false
     var body: some SwiftUI.View {
-        ForEach(keyboardShortcuts ? EpisodeDownloadAction.allCases
-                : EpisodeDownloadAction.available(in: ids, phase: { app.downloadStatuses[$0]?.phase }), id: \.self) { action in
+        let available = EpisodeDownloadAction.available(in: ids, phase: { app.downloadStatuses[$0]?.phase })
+        ForEach(keyboardShortcuts ? EpisodeDownloadAction.allCases : available, id: \.self) { action in
             Button(action.title) { action.perform(ids, app: app) }
                 .keyboardShortcut(action == .download && keyboardShortcuts ? PodListShortcut.download.shortcut : nil)
-                .disabled(action.targets(in: ids, phase: { app.downloadStatuses[$0]?.phase }).isEmpty)
+                .disabled(!available.contains(action))
         }
     }
 }
@@ -116,7 +116,7 @@ struct DownloadRuleEditor: SwiftUI.View {
     @Bindable var app: ApplicationModel
     var compact = false
     private var rule: DownloadRule? {
-        library.state.downloadRules.first { $0.subscriptionId == subscriptionID && $0.deviceId == library.deviceID }
+        library.downloadRule(subscriptionID)
     }
     var body: some SwiftUI.View {
         DownloadRuleFields(mode: Binding(get: { rule?.mode ?? .never }, set: {
@@ -177,13 +177,17 @@ struct BulkDownloadRuleSheet: SwiftUI.View {
 private struct BulkDownloadRuleEditor: SwiftUI.View {
     @Environment(\.libraryEditOrigin) private var origin
     let editing: PlaylistEditingModel
-    @State private var draft: BulkDownloadRulesDraft
+    @StateObject private var state: SheetState<BulkDownloadRulesDraft>
+    private var draft: BulkDownloadRulesDraft {
+        get { state.value }
+        nonmutating set { state.value = newValue }
+    }
     @State private var saving = false
     @Environment(\.dismiss) private var dismiss
     init(ids: [String], library: LibraryModel, editing: PlaylistEditingModel) {
         self.editing = editing
-        _draft = State(initialValue: editing.drafts.bulkDownloadRules(ids: ids, deviceID: library.deviceID,
-                                                                    rules: library.state.downloadRules))
+        _state = StateObject(wrappedValue: SheetState(editing.drafts.bulkDownloadRules(
+            ids: ids, deviceID: library.deviceID, rules: library.state.downloadRules)))
     }
     var body: some SwiftUI.View {
         PodListSheet(title: "Download Rules for \(CountText.format(draft.subscriptionIDs.count, .subscription))", width: 520,

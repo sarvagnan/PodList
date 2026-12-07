@@ -63,7 +63,18 @@ public final class LibraryEditingModel {
     public var busy = false
     var groupsDroppedImport = false
     #if os(macOS)
-    var pendingEpisodeDrops: [PendingEpisodeDrop] = []
+    var pendingEpisodeDrops: [PendingEpisodeDrop] = [] {
+        didSet {
+            var groups: [String: [PlaylistDropBatch]] = [:]
+            for drop in pendingEpisodeDrops {
+                groups[drop.playlistID, default: []].append(.init(beforeID: drop.beforeID, slots: drop.slots))
+            }
+            dropBatches = groups
+        }
+    }
+    private var dropBatches: [String: [PlaylistDropBatch]] = [:]
+    func playlistDropBatches(_ id: String) -> [PlaylistDropBatch] { dropBatches[id] ?? [] }
+
     var episodeDrop: EpisodeDropProgress?
     var failedEpisodeDrop: FailedEpisodeDrop?
     let podcastDiscovery = PodcastDiscoveryModel()
@@ -115,11 +126,15 @@ public final class LibraryEditingModel {
     @ObservationIgnored private let db: LocalDatabase
     @ObservationIgnored private let defaults: UserDefaults
     @ObservationIgnored private let changed: @MainActor @Sendable () async -> Void
+    @ObservationIgnored private let stateChanged: @MainActor @Sendable () async -> Void
 
     public init(database: LocalDatabase, source: PodcastLibrary, scope: String, defaults: UserDefaults = .standard, edits: PlaylistEditingModel? = nil,
+                stateChanged: (@MainActor @Sendable () async -> Void)? = nil,
                 changed: @escaping @MainActor @Sendable () async -> Void = {}) {
-        self.edits = edits ?? PlaylistEditingModel(database: database, drafts: PlaylistDrafts(scope: scope, defaults: defaults), changed: changed)
+        self.edits = edits ?? PlaylistEditingModel(database: database, drafts: PlaylistDrafts(scope: scope, defaults: defaults),
+                                                  externalChanged: changed, changed: stateChanged ?? changed)
         db = database; self.source = source; self.scope = scope; self.defaults = defaults; self.changed = changed
+        self.stateChanged = stateChanged ?? changed
         let remembered = defaults.object(forKey: "PodList.\(scope).gettingStarted") as? Bool
         gettingStartedEnabled = remembered ?? true
         gettingStartedReopened = remembered == true
@@ -139,19 +154,12 @@ public final class LibraryEditingModel {
     }
     public func initialize() async throws {
         // Only seed after the database is read, once per Library; an empty sync is not first run.
-        guard try await db.getMeta("macGettingStartedSeeded") == nil else { return }
-        let snapshot = try await db.readLibrary()
-        guard snapshot.isReady else { return }
-        if snapshot.state.views.isEmpty && snapshot.subscriptions.isEmpty {
-            let starters: [PodListDomain.View] = [
-                .init(id: "starter-week", name: "New this week", filter: .init(published: .lastDays(days: 7), played: .unplayed), sort: .publishedDesc, limit: nil),
-                .init(id: "starter-short", name: "Under 30 minutes", filter: .init(played: .unplayed, maxDuration: 1800), sort: .durationAsc, limit: nil),
-                .init(id: "starter-starred", name: "Starred", filter: .init(starred: true), sort: .publishedDesc, limit: nil)
-            ]
-            try await db.recordAll(starters.map { .saveView(view: $0) }, at: Self.now)
-        }
-        try await db.setMeta("macGettingStartedSeeded", "true")
-        await changed()
+        let starters: [PodListDomain.View] = [
+            .init(id: "starter-week", name: "New this week", filter: .init(published: .lastDays(days: 7), played: .unplayed), sort: .publishedDesc, limit: nil),
+            .init(id: "starter-short", name: "Under 30 minutes", filter: .init(played: .unplayed, maxDuration: 1800), sort: .durationAsc, limit: nil),
+            .init(id: "starter-starred", name: "Starred", filter: .init(starred: true), sort: .publishedDesc, limit: nil)
+        ]
+        if try await db.seedGettingStarted(starters, at: Self.now) { await stateChanged() }
     }
     private static var now: Int64 { Int64(Date().timeIntervalSince1970 * 1000) }
     public func edit(_ change: Change) async throws {
@@ -162,7 +170,7 @@ public final class LibraryEditingModel {
         default: name = "Library Change"
         }
         if case let .markSubscriptionPlayed(id) = change {
-            let episodes = try await db.readLibrary().episodes.filter { $0.subscriptionId == id }.map(\.id)
+            let episodes = try await db.episodeIDs(subscriptionID: id)
             guard await edits.markPlayed(episodes, played: true) else { throw SyncResponseFailure(edits.error ?? "Could not mark Episodes Played") }
         } else {
             guard await edits.edit([change], name: name, reload: true) else { throw SyncResponseFailure(edits.error ?? "Could not save edit") }
@@ -179,7 +187,7 @@ public final class LibraryEditingModel {
     }
 
     private func commitView(_ write: (LocalDatabase) async throws -> (previous: PodListDomain.View?, saved: PodListDomain.View)?) async throws {
-        try await edits.performExternal {
+        try await edits.performExternal(changesCatalogue: false) {
             let db = self.db
             guard let (previous, saved) = try await write(db) else { return nil }
             return NamedEdit(name: "Edit View", changes: [], reload: false, action: {
@@ -187,7 +195,6 @@ public final class LibraryEditingModel {
                 else { try await db.record(.deleteView(viewId: saved.id), at: Self.now) }
             }, inverseAction: { _ = try await db.saveUniqueView(saved, at: Self.now) })
         }
-        await changed()
     }
     public func clearViewDrafts(_ id: String, creating: Bool) {
         for field in ["view.\(id)", "rename.\(id)", "limit.\(id)", "days.\(id)", "\(id).Minimum length (minutes)", "\(id).Maximum length (minutes)"] {
@@ -196,14 +203,14 @@ public final class LibraryEditingModel {
         if creating { clearDraft("newViewID") }
     }
     public func deleteView(_ view: PodListDomain.View) async throws {
-        try await edits.performExternal {
+        try await edits.performExternal(changesCatalogue: false) {
             try await self.db.record(.deleteView(viewId: view.id), at: Self.now)
             let db = self.db
             return NamedEdit(name: "Delete View", changes: [], reload: false,
                 action: { _ = try await db.saveUniqueView(view, at: Self.now) },
                 inverseAction: { try await db.record(.deleteView(viewId: view.id), at: Self.now) })
         }
-        notice = "Deleted View “\(view.name)”"; await changed()
+        notice = "Deleted View “\(view.name)”"
     }
     public func subscribe(_ feed: String) async throws {
         try await edits.performExternal {
@@ -211,7 +218,6 @@ public final class LibraryEditingModel {
             return NamedEdit(name: "Subscribe", changes: [], reload: true,
                 action: { try await source.unsubscribe(sub.id) }, inverseAction: { _ = try await source.subscribe(feed) }, message: "Subscribed to \(sub.title)")
         }
-        await changed()
     }
     public func unsubscribe(_ sub: Subscription) async throws {
         try await edits.performExternal {
@@ -220,7 +226,6 @@ public final class LibraryEditingModel {
             return NamedEdit(name: "Unsubscribe", changes: [], reload: true,
                 action: { _ = try await source.subscribe(sub.feedUrl) }, inverseAction: { try await source.unsubscribe(sub.id) }, message: "Unsubscribed from \(sub.title)")
         }
-        await changed()
     }
     public func prepareEpisode(_ feed: String, guid: String) async throws -> String {
         let id = try await source.bringEpisode(feed, guid: guid)
@@ -231,16 +236,15 @@ public final class LibraryEditingModel {
         let id = try await prepareEpisode(feed, guid: guid)
         _ = await edits.add([id], placement: play ? .now : .last)
     }
-    public func undo(restored: (@MainActor ([RestoredEntries]) -> Void)? = nil) async {
+    public func undo(restored: (@MainActor ([RestoredEntries]) async -> Void)? = nil) async {
         await reverse(redo: false, restored: restored)
     }
-    public func redo(restored: (@MainActor ([RestoredEntries]) -> Void)? = nil) async {
+    public func redo(restored: (@MainActor ([RestoredEntries]) async -> Void)? = nil) async {
         await reverse(redo: true, restored: restored)
     }
-    func reverse(redo: Bool, restored: (@MainActor ([RestoredEntries]) -> Void)?) async {
+    func reverse(redo: Bool, restored: (@MainActor ([RestoredEntries]) async -> Void)?) async {
         await edits.reverse(redo: redo, restored: restored)
         error = edits.error
-        await changed()
     }
     public func run(_ action: @escaping @MainActor () async throws -> Void) {
         run(origin: EditOrigin.current, action)
@@ -262,7 +266,7 @@ public final class LibraryEditingModel {
         groupsDroppedImport = droppedBatch
         let version = importSelectionVersion
         do {
-            let known = Set(try await db.readLibrary().subscriptions.filter { $0.unsubscribedAt == nil }.map(\.feedUrl))
+            let known = Set(try await db.readSubscriptions(activeOnly: true).map(\.feedUrl))
             guard version == importSelectionVersion, !busy else { return }
             importFeeds = feeds; importTotal = feeds.count
             importExisting = feeds.filter { known.contains($0) }.count; importReady = !feeds.isEmpty
@@ -298,7 +302,7 @@ public final class LibraryEditingModel {
             defaults.set(data, forKey: key("opmlImport"))
         }
     }
-    public func resumeImport() {
+    public func resumeImport(restorePausedNotice: Bool = true) {
         guard !busy, importTask == nil, let data = defaults.data(forKey: key("opmlImport")),
               let job = try? JSONDecoder().decode(ImportJournal.self, from: data) else { return }
         groupsDroppedImport = job.droppedBatch == true
@@ -307,7 +311,7 @@ public final class LibraryEditingModel {
         importTotal = job.feeds.count; importCompleted = job.results.count
         if job.paused == true {
             importPaused = true; importReady = importCompleted < importTotal
-            notice = cancelledImportSummary
+            if restorePausedNotice { notice = cancelledImportSummary }
             return
         }
         startImport(resuming: true)
@@ -343,7 +347,7 @@ public final class LibraryEditingModel {
         } catch { self.error = LibraryMessages.failure(error) }
     }
     private func performImportFeeds(group: DroppedSubscriptionEdit?) async throws {
-        var known = Set(try await db.readLibrary().subscriptions.filter { $0.unsubscribedAt == nil }.map(\.feedUrl))
+        var known = Set(try await db.readSubscriptions(activeOnly: true).map(\.feedUrl))
         for feed in importFeeds where importResults[feed] == nil {
             if importCancellationRequested { break }
             if known.contains(feed) { importResults[feed] = "Already in the Library" }

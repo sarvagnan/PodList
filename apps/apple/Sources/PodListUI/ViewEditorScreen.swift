@@ -1,5 +1,6 @@
 #if os(macOS)
 import SwiftUI
+import PodListData
 import PodListDomain
 
 struct ViewEditorScreen: SwiftUI.View {
@@ -34,14 +35,18 @@ struct ViewEditorScreen: SwiftUI.View {
         app.libraryEditing === editor ? app.library ?? initialLibrary : initialLibrary
     }
     private var draft: PodListDomain.View { session.value }
-    private var current: PodListDomain.View? { library.state.views.first { $0.id == draft.id } }
-    private var count: Int { library.viewEpisodes(draft).count }
+    private var current: PodListDomain.View? { library.savedView(draft.id) }
     var body: some SwiftUI.View {
+        let nameProblem = nameProblem
+        let fieldProblems = fieldProblems
+        let canFinish = !saving && fieldProblems.isEmpty && nameProblem == nil
         PodListSheet(title: creating ? "New View" : "Edit View", width: 600,
                      actionTitle: creating ? "Create View" : "Save", actionEnabled: canFinish, floating: true,
                      cancelEnabled: !saving,
                      cancel: cancel, action: finish) {
-            Text(CountText.format(count, .matchingEpisode)).monospacedDigit()
+            DraftEpisodeCountLabel(library: library, draft: draft,
+                database: app.libraryEditing === editor ? app.database : nil,
+                clock: app.episodeCountClock)
             Form {
                 Section {
                     LabeledContent("Name") {
@@ -121,8 +126,8 @@ struct ViewEditorScreen: SwiftUI.View {
                             Text("Any").tag(false); Text("Not in Any Playlist").tag(true)
                         }.labelsHidden().frame(maxWidth: .infinity, alignment: .leading)
                     }
-                    optionalNumber("Minimum Length", field: .minimumLength, path: \.filter.minDuration)
-                    optionalNumber("Maximum Length", field: .maximumLength, path: \.filter.maxDuration)
+                    optionalNumber("Minimum Length", field: .minimumLength, path: \.filter.minDuration, problem: fieldProblems[.minimumLength])
+                    optionalNumber("Maximum Length", field: .maximumLength, path: \.filter.maxDuration, problem: fieldProblems[.maximumLength])
                 } header: {
                     PodListSheetSectionHeading("All conditions must match")
                 }
@@ -215,7 +220,7 @@ struct ViewEditorScreen: SwiftUI.View {
         session.numbers[field] ?? draft[keyPath: path].map { FormNumbers.string($0 / 60, locale: locale) } ?? ""
     }
     private func optionalNumber(_ label: String, field: ViewEditorDraft.Field,
-                                path: WritableKeyPath<PodListDomain.View, Double?>) -> some SwiftUI.View {
+                                path: WritableKeyPath<PodListDomain.View, Double?>, problem: String?) -> some SwiftUI.View {
         LabeledContent("\(label) (optional)") {
             VStack(alignment: .leading, spacing: 4) {
                 HStack {
@@ -225,7 +230,7 @@ struct ViewEditorScreen: SwiftUI.View {
                         .textFieldStyle(.roundedBorder).frame(width: 88)
                     Text("min").foregroundStyle(.primary)
                 }
-                validation(field == .minimumLength ? fieldProblems[.minimumLength] : fieldProblems[.maximumLength])
+                validation(problem)
             }
         }
     }
@@ -272,6 +277,48 @@ struct ViewEditorScreen: SwiftUI.View {
         saving = true
         editor.discardViewDraft(draft.id, in: windowID, creating: creating)
         finished(nil)
+    }
+}
+
+private struct DraftEpisodeCountLabel: SwiftUI.View {
+    let library: LibraryModel
+    let draft: PodListDomain.View
+    let database: LocalDatabase?
+    let clock: EpisodeCountClock
+    @State private var result: (Input, String)?
+
+    private struct Input: Equatable {
+        let database: LocalDatabase?
+        let filter: ViewFilter
+        let limit: Int64?
+
+        static func == (lhs: Self, rhs: Self) -> Bool {
+            lhs.database === rhs.database && lhs.filter == rhs.filter && lhs.limit == rhs.limit
+        }
+    }
+
+    var body: some SwiftUI.View {
+        let input = Input(database: database, filter: draft.filter, limit: draft.limit)
+        let text = if let (request, text) = result, request == input { text } else { "Counting matching Episodes…" }
+        Text(text)
+            .monospacedDigit()
+            .task(id: input) {
+                do {
+                    try await Task.sleep(for: .milliseconds(150))
+                    try Task.checkCancellation()
+                    if let database = input.database {
+                        await observeDraftEpisodeCount(in: database, filter: input.filter, limit: input.limit, clock: clock) { count in
+                            let text = await Self.countText(count)
+                            if !Task.isCancelled { result = (input, text) }
+                        }
+
+                    }
+                } catch { }
+            }
+    }
+
+    @concurrent private static func countText(_ count: Int) async -> String {
+        CountText.format(count, .matchingEpisode)
     }
 }
 #endif

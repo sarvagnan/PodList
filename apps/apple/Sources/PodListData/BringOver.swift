@@ -19,8 +19,6 @@ public struct BringOverSnapshot: Codable, Sendable {
     public var worthMoving: Bool { !subscriptions.isEmpty || !operations.isEmpty || !downloads.isEmpty }
 }
 
-private struct EpisodeIdentity: Hashable { let subscriptionID: String; let guid: String }
-
 public struct BringOverPreview: Sendable, Equatable {
     public let addedSubscriptions: Int
     public let mergedSubscriptions: Int
@@ -35,25 +33,34 @@ public struct BringOverPreview: Sendable, Equatable {
     public let downloads: Int
     public let views: Int
 
-    public init(source: BringOverSnapshot, destination: LibrarySnapshot) {
-        let feeds = Dictionary(uniqueKeysWithValues: destination.subscriptions.map { ($0.feedUrl, $0.id) })
-        mergedSubscriptions = source.subscriptions.filter { feeds[$0.feedUrl] != nil }.count
-        addedSubscriptions = source.subscriptions.count - mergedSubscriptions
-        let sourceFeeds = Dictionary(uniqueKeysWithValues: source.subscriptions.map { ($0.id, $0.feedUrl) })
-        let identities = Set(destination.episodes.map { EpisodeIdentity(subscriptionID: $0.subscriptionId, guid: $0.guid) })
-        mergedEpisodes = source.episodes.filter { episode in
-            guard let feed = sourceFeeds[episode.subscriptionId], let sub = feeds[feed] else { return false }
-            return identities.contains(EpisodeIdentity(subscriptionID: sub, guid: episode.guid))
-        }.count
-        addedEpisodes = source.episodes.count - mergedEpisodes
+    init(source: BringOverSnapshot, mergedSubscriptions: Int, mergedEpisodes: Int) {
         let all = source.state.playlists + (source.state.trash ?? []).map(\.playlist)
-        playlists = all.filter { !$0.isDefault }.count
-        entries = all.flatMap(\.entries).count
-        positions = all.flatMap(\.entries).filter { $0.position > 0 }.count
-        played = source.state.episodeStates.values.filter { $0.played != nil }.count
-        starred = source.state.episodeStates.values.filter(\.starred).count
-        listeningSeconds = (source.state.listeningLog ?? [:]).values.flatMap(\.values).reduce(0, +)
-        downloads = source.downloads.count; views = source.state.views.count
+        self.init(
+            subscriptions: source.subscriptions.count, episodes: source.episodes.count, mergedSubscriptions: mergedSubscriptions,
+            mergedEpisodes: mergedEpisodes, playlists: all.filter { !$0.isDefault }.count, entries: all.flatMap(\.entries).count,
+            positions: all.flatMap(\.entries).filter { $0.position > 0 }.count,
+            played: source.state.episodeStates.values.filter { $0.played != nil }.count,
+            starred: source.state.episodeStates.values.filter(\.starred).count,
+            listeningSeconds: (source.state.listeningLog ?? [:]).values.flatMap(\.values).reduce(0, +),
+            downloads: source.downloads.count, views: source.state.views.count
+        )
+    }
+
+    fileprivate init(subscriptions: Int, episodes: Int, mergedSubscriptions: Int, mergedEpisodes: Int,
+                     playlists: Int, entries: Int, positions: Int, played: Int, starred: Int,
+                     listeningSeconds: Double, downloads: Int, views: Int) {
+        self.mergedSubscriptions = mergedSubscriptions
+        self.mergedEpisodes = mergedEpisodes
+        addedSubscriptions = subscriptions - mergedSubscriptions
+        addedEpisodes = episodes - mergedEpisodes
+        self.playlists = playlists
+        self.entries = entries
+        self.positions = positions
+        self.played = played
+        self.starred = starred
+        self.listeningSeconds = listeningSeconds
+        self.downloads = downloads
+        self.views = views
     }
 }
 
@@ -68,29 +75,209 @@ public struct BringOverJob: Codable, Sendable {
 }
 
 extension LocalDatabase {
-    public func bringOverSnapshot(downloads: [BringOverDownload] = []) throws -> BringOverSnapshot {
+    package func hasBringOverData(downloads: [BringOverDownload]) throws -> Bool {
+        if !downloads.isEmpty { return true }
+        return try storage.read("""
+            SELECT EXISTS(SELECT 1 FROM subscription) OR EXISTS(SELECT 1 FROM local_operation)
+            """) { $0.int(0) == 1 }.first ?? false
+    }
+
+    private func bringOverManifest(downloads: [BringOverDownload]) throws -> (BringOverSnapshot, SQLite.ChangeStamp) {
         try storage.transaction {
-            let library = try readLibrary()
-            return BringOverSnapshot(device: try installation(), subscriptions: library.subscriptions, episodes: library.episodes,
-                state: library.state, operations: try query("SELECT operation FROM local_operation ORDER BY seq").map {
-                    try ProtocolJSON.decode(Operation.self, from: $0["operation"]!.string!)
+            let device = try installation()
+            let manifest = BringOverSnapshot(device: device, subscriptions: try readSubscriptions(), episodes: [],
+                state: try loadState(), operations: try storage.read("SELECT operation FROM local_operation ORDER BY seq") {
+                    try ProtocolJSON.decode(Operation.self, from: $0.text(0)!)
                 }, downloads: downloads)
+            return (manifest, try storage.changeStamp())
         }
     }
+
+    private func captureStamp() throws -> SQLite.ChangeStamp { try storage.changeStamp() }
+
+    private func bringOverEpisodes(_ subscriptionID: String) throws -> [Episode] {
+        try episodeRecords(where: "e.subscription_id = ?", params: [.text(subscriptionID)]).map(\.episode)
+    }
+
+    package func beginBringOver(from source: LocalDatabase, downloads: [BringOverDownload]) async throws {
+        let capture = UUID().uuidString
+        let reserved = try storage.transaction {
+            guard try bringOverJob() == nil else { return false }
+            try discardBringOverCapture()
+            try setMeta("bringOverCapture", capture)
+            return true
+        }
+        guard reserved else { return }
+        do {
+            let (manifest, stamp) = try await source.bringOverManifest(downloads: downloads)
+            for subscription in manifest.subscriptions {
+                try Task.checkCancellation()
+                let episodes = try await source.bringOverEpisodes(subscription.id)
+                try storage.transaction {
+                    try checkBringOverCapture(capture)
+                    try stageEpisodes(episodes, subscriptionID: subscription.id)
+                }
+            }
+            // Keep one coherent source library even if another connection edits it
+            // while the per-Subscription payloads are being staged.
+            guard try await source.captureStamp() == stamp else {
+                throw SyncResponseFailure("The Standalone Library changed during bring-over. Try again.")
+            }
+            try Task.checkCancellation()
+            try storage.transaction {
+                try checkBringOverCapture(capture)
+                try setMeta("bringOverSnapshot", ProtocolJSON.encode(manifest))
+                try saveBringOver(BringOverJob())
+                try storage.execute("DELETE FROM sync_meta WHERE key = 'bringOverCapture'")
+            }
+        } catch {
+            try? storage.transaction {
+                if try getMeta("bringOverCapture") == capture { try discardBringOverCapture() }
+            }
+            throw error
+        }
+    }
+
+    private func checkBringOverCapture(_ capture: String) throws {
+        guard try getMeta("bringOverCapture") == capture else { throw CancellationError() }
+    }
+
+    private func discardBringOverCapture() throws {
+        try storage.execute("DELETE FROM bring_over_episodes")
+        try storage.execute("DELETE FROM sync_meta WHERE key = 'bringOverCapture'")
+    }
+
     public func bringOverJob() throws -> BringOverJob? {
         try getMeta("bringOver").map { try ProtocolJSON.decode(BringOverJob.self, from: $0) }
     }
     public func beginBringOver(_ snapshot: BringOverSnapshot) throws {
         try storage.transaction {
             guard try bringOverJob() == nil else { return }
-            try setMeta("bringOverSnapshot", ProtocolJSON.encode(snapshot))
+            try discardBringOverCapture()
+            try stageBringOver(snapshot)
             try saveBringOver(BringOverJob())
         }
     }
-    func savedBringOverSnapshot() throws -> BringOverSnapshot {
-        guard let text = try getMeta("bringOverSnapshot") else { throw SyncResponseFailure("Bring-over must be accepted first") }
-        return try ProtocolJSON.decode(from: text)
+    private func stageBringOver(_ snapshot: BringOverSnapshot) throws {
+        for (id, episodes) in Dictionary(grouping: snapshot.episodes, by: \.subscriptionId) {
+            try stageEpisodes(episodes, subscriptionID: id)
+        }
+        let manifest = BringOverSnapshot(device: snapshot.device, subscriptions: snapshot.subscriptions, episodes: [],
+                                         state: snapshot.state, operations: snapshot.operations, downloads: snapshot.downloads)
+        try setMeta("bringOverSnapshot", ProtocolJSON.encode(manifest))
     }
+
+    private func stageEpisodes(_ episodes: [Episode], subscriptionID: String) throws {
+        guard !episodes.isEmpty else { return }
+        try storage.execute("INSERT INTO bring_over_episodes (subscription_id, doc) VALUES (?, ?)",
+                            [.text(subscriptionID), .text(try ProtocolJSON.encode(episodes))])
+    }
+
+    func savedBringOverSnapshot() throws -> BringOverSnapshot {
+        try storage.transaction {
+            guard let text = try getMeta("bringOverSnapshot") else { throw SyncResponseFailure("Bring-over must be accepted first") }
+            let snapshot = try ProtocolJSON.decode(BringOverSnapshot.self, from: text)
+            // Jobs from earlier versions keep their imported, subscribed, queued and copied checkpoints.
+            if !snapshot.episodes.isEmpty { try stageBringOver(snapshot) }
+            return BringOverSnapshot(device: snapshot.device, subscriptions: snapshot.subscriptions, episodes: [],
+                                     state: snapshot.state, operations: snapshot.operations, downloads: snapshot.downloads)
+        }
+    }
+
+    func stagedBringOverEpisodes(_ subscriptionID: String) throws -> [Episode] {
+        try storage.read("SELECT doc FROM bring_over_episodes WHERE subscription_id = ?", [.text(subscriptionID)]) {
+            try ProtocolJSON.decode([Episode].self, from: $0.text(0)!)
+        }.first ?? []
+    }
+
+    package func bringOverPreview(from source: LocalDatabase, downloads: [BringOverDownload]) async throws -> BringOverPreview {
+        let feeds = try await source.bringOverFeeds()
+        var mergedSubscriptions = 0, mergedEpisodes = 0, episodes = 0
+        for (id, feed) in feeds {
+            try Task.checkCancellation()
+            guard let destination = try bringOverSubscriptionID(feedURL: feed) else {
+                episodes += try await source.bringOverEpisodeCount(id)
+                continue
+            }
+            mergedSubscriptions += 1
+            let guids = try await source.bringOverEpisodeGUIDs(id)
+            episodes += guids.count
+            mergedEpisodes += try matchingBringOverEpisodeCount(destination, guids: guids)
+        }
+        let totals = try await source.bringOverStateTotals()
+        return BringOverPreview(subscriptions: feeds.count, episodes: episodes, mergedSubscriptions: mergedSubscriptions,
+                                mergedEpisodes: mergedEpisodes, playlists: totals.playlists, entries: totals.entries,
+                                positions: totals.positions, played: totals.played, starred: totals.starred,
+                                listeningSeconds: totals.listening, downloads: downloads.count, views: totals.views)
+    }
+
+    private func bringOverFeeds() throws -> [(String, String)] {
+        try storage.read("SELECT id, feed_url FROM subscription") { ($0.text(0)!, $0.text(1)!) }
+    }
+
+    private func bringOverEpisodeCount(_ id: String) throws -> Int {
+        try storage.read("SELECT count(*) FROM episode WHERE subscription_id = ?", [.text(id)]) { Int($0.int(0)!) }.first!
+    }
+
+    private func bringOverEpisodeGUIDs(_ id: String) throws -> [String] {
+        try storage.read("SELECT guid FROM episode WHERE subscription_id = ?", [.text(id)]) { $0.text(0)! }
+    }
+
+    private func matchingBringOverEpisodeCount(_ subscriptionID: String, guids: [String]) throws -> Int {
+        try stride(from: 0, to: guids.count, by: 500).reduce(0) { count, start in
+            let batch = guids[start..<min(start + 500, guids.count)]
+            let placeholders = batch.map { _ in "?" }.joined(separator: ",")
+            return count + (try storage.read("""
+                SELECT count(*) FROM episode WHERE subscription_id = ? AND guid IN (\(placeholders))
+                """, [.text(subscriptionID)] + batch.map(SQLValue.text)) { Int($0.int(0)!) }.first!)
+        }
+    }
+
+    private func bringOverStateTotals() throws -> (playlists: Int, entries: Int, positions: Int, played: Int, starred: Int, listening: Double, views: Int) {
+        try storage.read("""
+            WITH lists(doc) AS (
+                SELECT doc FROM playlist UNION ALL
+                SELECT json_extract(value, '$.playlist') FROM json_each((SELECT value FROM setting WHERE key = 'trash'))
+            )
+            SELECT (SELECT count(*) FROM lists WHERE json_extract(doc, '$.isDefault') = 0),
+                   coalesce((SELECT sum(json_array_length(doc, '$.entries')) FROM lists), 0),
+                   (SELECT count(*) FROM lists, json_each(doc, '$.entries') WHERE json_extract(value, '$.position') > 0),
+                   (SELECT count(*) FROM episode_state WHERE played_at IS NOT NULL),
+                   (SELECT count(*) FROM episode_state WHERE starred = 1),
+                   coalesce((SELECT sum(amount.value) FROM json_each((SELECT value FROM setting WHERE key = 'listeningLog')) day,
+                            json_each(day.value) amount), 0),
+                   (SELECT count(*) FROM view)
+            """) { (Int($0.int(0)!), Int($0.int(1)!), Int($0.int(2)!), Int($0.int(3)!), Int($0.int(4)!), $0.double(5)!, Int($0.int(6)!)) }.first!
+    }
+
+    private func bringOverSubscriptionID(feedURL: String) throws -> String? {
+        try storage.read("SELECT id FROM subscription WHERE feed_url = ?", [.text(feedURL)]) { $0.text(0)! }.first
+    }
+
+    private func bringOverGUIDs(subscriptionID: String) throws -> [String: String] {
+        let pairs = try storage.read("SELECT guid, id FROM episode WHERE subscription_id = ?", [.text(subscriptionID)]) {
+            ($0.text(0)!, $0.text(1)!)
+        }
+        return Dictionary(uniqueKeysWithValues: pairs)
+    }
+
+    func bringOverIDs(_ manifest: BringOverSnapshot) throws -> BringOverIDs {
+        var subscriptions: [String: String] = [:], episodes: [String: String] = [:]
+        for sub in manifest.subscriptions {
+            guard let target = try bringOverSubscriptionID(feedURL: sub.feedUrl) else {
+                throw SyncResponseFailure("Subscription is still missing: \(sub.title)")
+            }
+            subscriptions[sub.id] = target
+            let guids = try bringOverGUIDs(subscriptionID: target)
+            for episode in try stagedBringOverEpisodes(sub.id) {
+                guard let mapped = guids[episode.guid] else { throw SyncResponseFailure("Episode is still missing: \(episode.title)") }
+                episodes[episode.id] = mapped
+            }
+        }
+        return try BringOverIDs.make(manifest, subscriptions: subscriptions, episodes: episodes,
+                                     destination: loadState(), device: installation().id)
+    }
+
     func saveBringOver(_ job: BringOverJob) throws { try setMeta("bringOver", ProtocolJSON.encode(job)) }
 
     /// Enqueue and checkpoint together. A crash cannot leave a partial replay or enqueue twice.
@@ -199,32 +386,22 @@ struct BringOverIDs: Codable, Sendable {
         case .setPlaybackSettings, .setTrashDays: return change
         }
     }
-    static func make(_ source: BringOverSnapshot, destination: LibrarySnapshot, device: String) throws -> BringOverIDs {
+    static func make(_ source: BringOverSnapshot, subscriptions: [String: String], episodes: [String: String],
+                     destination: State, device: String) -> BringOverIDs {
         func distinct(_ kind: String, _ id: String) -> String {
             "bring-over-" + SHA256.hash(data: Data("\(source.device.id)/\(kind)/\(id)".utf8)).map { String(format: "%02x", $0) }.joined()
         }
-        let feeds = Dictionary(uniqueKeysWithValues: destination.subscriptions.map { ($0.feedUrl, $0.id) })
-        let identities = Dictionary(uniqueKeysWithValues: destination.episodes.map { (EpisodeIdentity(subscriptionID: $0.subscriptionId, guid: $0.guid), $0.id) })
-        var subscriptions: [String: String] = [:], episodes: [String: String] = [:]
-        for sub in source.subscriptions {
-            guard let target = feeds[sub.feedUrl] else { throw SyncResponseFailure("Subscription is still missing: \(sub.title)") }
-            subscriptions[sub.id] = target
-        }
-        for episode in source.episodes {
-            guard let sub = subscriptions[episode.subscriptionId], let target = identities[EpisodeIdentity(subscriptionID: sub, guid: episode.guid)] else { throw SyncResponseFailure("Episode is still missing: \(episode.title)") }
-            episodes[episode.id] = target
-        }
         var playlists = [defaultPlaylistId: defaultPlaylistId], views: [String: String] = [:]
-        let occupied = Set((destination.state.playlists + (destination.state.trash ?? []).map(\.playlist)).map(\.id))
+        let occupied = Set((destination.playlists + (destination.trash ?? []).map(\.playlist)).map(\.id))
         for operation in source.operations {
             if case let .createPlaylist(id, _, _) = operation.change { playlists[id] = occupied.contains(id) ? distinct("playlist", id) : id }
             switch operation.change {
-            case let .saveView(view): views[view.id] = destination.state.views.contains { $0.id == view.id } ? distinct("view", view.id) : view.id
-            case let .deleteView(id): views[id] = destination.state.views.contains { $0.id == id } ? distinct("view", id) : id
+            case let .saveView(view): views[view.id] = destination.views.contains { $0.id == view.id } ? distinct("view", view.id) : view.id
+            case let .deleteView(id): views[id] = destination.views.contains { $0.id == id } ? distinct("view", id) : id
             default: break
             }
         }
-        for view in source.state.views where views[view.id] == nil { views[view.id] = destination.state.views.contains { $0.id == view.id } ? distinct("view", view.id) : view.id }
+        for view in source.state.views where views[view.id] == nil { views[view.id] = destination.views.contains { $0.id == view.id } ? distinct("view", view.id) : view.id }
         return BringOverIDs(subscriptions: subscriptions, episodes: episodes, playlists: playlists, views: views, sourceDevice: source.device.id, destinationDevice: device)
     }
 }
@@ -268,7 +445,8 @@ public actor BringOver {
                 for sub in snapshot.subscriptions where !job.imported.contains(sub.id) {
                     try Task.checkCancellation()
                     do {
-                        let body = try metadata(snapshot, subscription: sub)
+                        let episodes = try await destination.stagedBringOverEpisodes(sub.id)
+                        let body = try metadata(episodes, subscription: sub)
                         _ = try await transport.request(method: "POST", path: "/api/subscriptions/bring-over", body: body)
                         job.imported.insert(sub.id); try await destination.saveBringOver(job)
                     } catch let error as HttpFailure where error.status == 404 {
@@ -279,11 +457,10 @@ public actor BringOver {
                 job.issues = failures; try await destination.saveBringOver(job)
                 try await sync.sync()
                 // Metadata import never changes existing server rows. Follow active local Subscriptions explicitly.
-                let library = try await destination.readLibrary()
                 for sub in snapshot.subscriptions where sub.unsubscribedAt == nil && !job.subscribed.contains(sub.id) {
                     guard job.imported.contains(sub.id) else { continue }
                     do {
-                        if library.subscriptions.first(where: { $0.feedUrl == sub.feedUrl })?.unsubscribedAt != nil {
+                        if try await destination.readSubscription(feedURL: sub.feedUrl)?.unsubscribedAt != nil {
                             _ = try await transport.request(method: "POST", path: "/api/subscriptions", body: ProtocolJSON.encode(["feedUrl": sub.feedUrl]))
                         }
                         job.subscribed.insert(sub.id); try await destination.saveBringOver(job)
@@ -293,7 +470,7 @@ public actor BringOver {
                 if !failures.isEmpty { job.issues = failures; try await destination.saveBringOver(job); return job }
                 try await sync.sync()
                 try Task.checkCancellation()
-                let ids = try await BringOverIDs.make(snapshot, destination: destination.readLibrary(), device: destination.installation().id)
+                let ids = try await destination.bringOverIDs(snapshot)
                 // Register the source Device before pushing its original stable Operation ids and sequences.
                 _ = try await transport.request(method: "POST", path: "/api/devices", body: ProtocolJSON.encode(snapshot.device))
                 job = try await destination.queueBringOver(snapshot, ids: ids)
@@ -315,10 +492,10 @@ public actor BringOver {
             throw error
         }
     }
-    private func metadata(_ snapshot: BringOverSnapshot, subscription: Subscription) throws -> String {
+    private func metadata(_ staged: [Episode], subscription: Subscription) throws -> String {
         var sub = try JSONSerialization.jsonObject(with: Data(ProtocolJSON.encode(subscription).utf8)) as! [String: Any]
         sub.removeValue(forKey: "id")
-        let episodes = try snapshot.episodes.filter { $0.subscriptionId == subscription.id }.map { episode in
+        let episodes = try staged.map { episode in
             var value = try JSONSerialization.jsonObject(with: Data(ProtocolJSON.encode(episode).utf8)) as! [String: Any]
             value.removeValue(forKey: "id"); value.removeValue(forKey: "subscriptionId"); value["feedUrl"] = subscription.feedUrl
             return value

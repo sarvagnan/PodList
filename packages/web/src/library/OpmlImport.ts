@@ -54,7 +54,10 @@ export class OpmlImport {
   }
   async selectFiles(
     files: ReadonlyArray<Pick<File, "name" | "size" | "arrayBuffer">>,
-    known: () => Promise<ReadonlySet<string>>
+    known: () => Promise<ReadonlySet<string>>,
+    parse: (
+      text: string
+    ) => ReadonlyArray<ImportPodcast> | Promise<ReadonlyArray<ImportPodcast>> = readOpml
   ) {
     if (this.state.phase === "running" || !files.length) return
     const name = files.length === 1 ? (files[0]?.name ?? "") : `${files.length} OPML files`
@@ -73,7 +76,7 @@ export class OpmlImport {
         } catch {
           throw new Error("Save the OPML file as UTF-8 and try again.")
         }
-        for (const podcast of readOpml(xml)) {
+        for (const podcast of await parse(xml)) {
           if (!podcasts.has(podcast.feedUrl)) podcasts.set(podcast.feedUrl, podcast)
         }
       }
@@ -94,7 +97,8 @@ export class OpmlImport {
   async run(
     known: () => Promise<ReadonlySet<string>>,
     subscribe: (feed: string) => Promise<unknown>,
-    retry = false
+    retry = false,
+    refresh?: () => Promise<unknown>
   ) {
     if (retry ? this.state.phase !== "finished" : this.state.phase !== "ready") return
     const targets = new Set(
@@ -116,9 +120,16 @@ export class OpmlImport {
       event.returnValue = ""
     }
     window.addEventListener("beforeunload", warn)
+    const podcasts = [...this.state.podcasts]
+    let progress: ReturnType<typeof setTimeout> | undefined
+    const publishProgress = () => {
+      clearTimeout(progress)
+      progress = undefined
+      this.update({ ...this.state, podcasts: [...podcasts] })
+    }
     try {
       const existing = new Set(await known())
-      for (const podcast of this.state.podcasts) {
+      for (const [index, podcast] of podcasts.entries()) {
         if (!targets.has(podcast.feedUrl)) continue
         let result: ImportPodcast
         if (existing.has(podcast.feedUrl)) result = { ...podcast, result: "already in the Library" }
@@ -131,15 +142,21 @@ export class OpmlImport {
             result = { ...podcast, result: "failed", reason: reason(error) }
           }
         }
-        this.update({
-          ...this.state,
-          podcasts: this.state.podcasts.map((p) => (p.feedUrl === podcast.feedUrl ? result : p))
-        })
+        podcasts[index] = result
+        if (refresh) progress ??= setTimeout(publishProgress, 100)
+        else publishProgress()
       }
+      if (progress !== undefined) publishProgress()
+      if (
+        refresh &&
+        podcasts.some((podcast) => podcast.result === "added" && targets.has(podcast.feedUrl))
+      )
+        await refresh().catch(() => {})
     } catch (error) {
+      if (progress !== undefined) publishProgress()
       this.update({
         ...this.state,
-        podcasts: this.state.podcasts.map((p) =>
+        podcasts: podcasts.map((p) =>
           targets.has(p.feedUrl) ? { ...p, result: "failed", reason: reason(error) } : p
         )
       })

@@ -8,7 +8,7 @@ import type * as React from "react"
 import { useEffect, useRef, useState } from "react"
 import { localClient } from "#client"
 import { entryEpisodesAtom } from "../../app/data.ts"
-import { useAppState, useLibraryReady, useNowPlaying } from "../../app/hooks.ts"
+import { useAppState, useCanEdit, useLibraryReady, useNowPlayingValue } from "../../app/hooks.ts"
 import { restoredSelectionAtom } from "../../app/restoredEntries.ts"
 import { playbackAtom, recordAtom } from "../../app/runtime.ts"
 import { AddToPlaylist } from "../../components/episodes/AddToPlaylist.tsx"
@@ -38,6 +38,7 @@ import { focusAfterRemoval } from "../../lib/focusAfterRemoval.ts"
 import { useRowGrid } from "../../lib/rowGrid.ts"
 import { useScrollMemory } from "../../lib/scrollMemory.ts"
 import { formatLength, formatTime } from "../../lib/time.ts"
+import { useMinWidth } from "../../lib/useWide.ts"
 
 export const Route = createFileRoute("/playlists/$playlistId")({
   component: PlaylistDetail,
@@ -57,11 +58,13 @@ function PlaylistDetail() {
   const { playlistId } = Route.useParams()
   const state = useAppState()
   const ready = useLibraryReady()
+  const canEdit = useCanEdit()
+  const wide = useMinWidth("64rem")
   const episodes = AsyncResult.getOrElse(useAtomValue(entryEpisodesAtom), () => new Map())
   const record = useAtomSet(recordAtom)
   const recordMove = useAtomSet(recordAtom, { mode: "promise" })
   const control = useAtomSet(playbackAtom)
-  const playing = useNowPlaying()
+  const playing = useNowPlayingValue((now) => (now?.playlistId === playlistId ? now : null))
   const act = useEpisodeActions()
   const [adding, setAdding] = useState<{ id: string; title: string } | null>(null)
   const confirm = useConfirm()
@@ -402,23 +405,22 @@ function PlaylistDetail() {
         </div>
       ) : (
         <div className={desktopBuild ? undefined : "lg:grid lg:grid-cols-[minmax(0,1fr)_400px]"}>
-          {/* biome-ignore lint/a11y/useSemanticElements: a grid of flex rows (components/lists/Grid.tsx). */}
-          <div
-            ref={listRef}
-            role="grid"
-            aria-label={`${playlist.name} Entries`}
-            aria-rowcount={entries.length}
-            onKeyDown={grid.onKeyDown}
-            onFocus={grid.onFocus}
-            onBlur={grid.onBlur}
-            className="px-3 md:px-6"
-          >
+          <div className="px-3 md:px-6">
             <VirtualSortableList
+              grid={{
+                ...grid,
+                role: "grid",
+                ref: listRef,
+                "aria-label": `${playlist.name} Entries`,
+                "aria-rowcount": entries.length
+              }}
               key={playlist.id}
               memoryKey={playlist.id}
               rowVersion={(id, index) => [
                 episodes.get(id),
                 ready,
+                canEdit,
+                wide,
                 playlist.name,
                 id === playlist.cursor,
                 id === selected,
@@ -517,8 +519,7 @@ function PlaylistDetail() {
                   {
                     label: desktopBuild ? "Show Episode Inspector" : "Open Episode",
                     run: () => {
-                      if (desktopBuild || window.matchMedia("(min-width: 64rem)").matches)
-                        selectEpisode(entry.episodeId)
+                      if (desktopBuild || wide) selectEpisode(entry.episodeId)
                       else
                         void navigate({
                           to: "/episodes/$episodeId",
@@ -559,12 +560,15 @@ function PlaylistDetail() {
                     {(sortable) => (
                       <RowMenu
                         commands={commands}
+                        canEdit={canEdit}
+                        wide={wide}
                         link={`/episodes/${entry.episodeId}`}
                         render={
-                          // biome-ignore lint/a11y/useSemanticElements lint/a11y/useFocusableInteractive lint/a11y/useKeyWithClickEvents: a row of the grid above; its click only widens the title's mouse target.
+                          // oxlint-disable-next-line jsx-a11y/click-events-have-key-events -- This row’s click only widens the title’s mouse target.
                           <div
                             ref={sortable.ref}
                             style={sortable.style}
+                            // oxlint-disable-next-line jsx-a11y/prefer-tag-over-role -- A row of the sortable grid above.
                             role="row"
                             data-row={index}
                             aria-rowindex={index + 1}
@@ -572,11 +576,7 @@ function PlaylistDetail() {
                             aria-selected={opened}
                             // Desktop: a click in the row's empty space opens the Episode too.
                             onClick={(event: React.MouseEvent) => {
-                              if (
-                                !plainClick(event) ||
-                                (!desktopBuild && !window.matchMedia("(min-width: 64rem)").matches)
-                              )
-                                return
+                              if (!plainClick(event) || (!desktopBuild && !wide)) return
                               if (
                                 (event.target as Element).closest("a, button, input, label, select")
                               )
@@ -609,7 +609,6 @@ function PlaylistDetail() {
                             </button>
                           </Tip>
                         </GridCell>
-                        {/* Every child of a grid row is a cell (its number, its artwork). */}
                         <GridCell
                           className={`hidden w-15 shrink-0 text-center text-xs font-semibold tracking-wider @min-[30rem]:block ${current ? "text-primary" : "text-muted-foreground"}`}
                         >
@@ -621,92 +620,91 @@ function PlaylistDetail() {
                                 : "HERE"
                             : index + 1}
                         </GridCell>
-                        <GridCell className="shrink-0">
+                        <GridCell block className="flex min-w-0 flex-1 items-center gap-3">
                           {episode === undefined ? (
                             // A neutral tile while the details arrive: it shows on the NOW
                             // row's tint too (APPEAR-11).
                             <span
                               aria-hidden="true"
-                              className="block size-11 rounded-lg bg-secondary"
+                              className="block size-11 shrink-0 rounded-lg bg-secondary"
                             />
                           ) : (
                             <Artwork url={episode.artworkUrl} name={episode.podcast} size={44} />
                           )}
-                        </GridCell>
-                        <GridCell block className="min-w-0 flex-1">
-                          {current && (
-                            <span className="block text-xs font-semibold tracking-wider text-primary @min-[30rem]:hidden">
-                              {active ? "NOW" : position > 0 ? "RESUME" : "HERE"}
-                            </span>
-                          )}
-                          {title === undefined && !ready ? (
-                            // Title lines (two where the row is narrow, as titles wrap there) and
-                            // below a facts line, each the height of the real one, so nothing
-                            // moves when the details arrive (APPEAR-11).
-                            <span role="status" aria-label="Loading Episode" className="block">
-                              <span className="flex h-[1.5em] items-center text-row">
-                                <span className="block h-3.5 w-2/3 rounded bg-secondary" />
-                              </span>
-                              <span className="hidden h-[1.5em] items-center text-row @max-[26rem]:flex">
-                                <span className="block h-3.5 w-1/3 rounded bg-secondary" />
-                              </span>
-                            </span>
-                          ) : title === undefined ? (
-                            <span className="line-clamp-2 text-row font-medium">
-                              Episode unavailable
-                            </span>
-                          ) : (
-                            <Link
-                              to="/episodes/$episodeId"
-                              params={{ episodeId: entry.episodeId }}
-                              {...(desktopBuild
-                                ? episodeDragSource(() => [entry.episodeId], playlist.id)
-                                : {})}
-                              data-cell="title"
-                              data-episode-title={entry.episodeId}
-                              onClick={(event) => {
-                                if (
-                                  plainClick(event) &&
-                                  (desktopBuild || window.matchMedia("(min-width: 64rem)").matches)
-                                ) {
-                                  event.preventDefault()
-                                  selectEpisode(entry.episodeId)
-                                }
-                              }}
-                              // The whole row on the phone; on desktop only the title is the link, so the
-                              // rest of the row keeps the row's own menu (BROWSER-06).
-                              className={`line-clamp-3 text-row font-medium hover:underline ${desktopBuild ? "" : "max-lg:after:absolute max-lg:after:inset-0 max-lg:after:rounded-xl max-lg:after:content-['']"} ${opened ? "text-primary" : ""}`}
-                            >
-                              {title}
-                            </Link>
-                          )}
-                          <span className="mt-1.5 flex flex-wrap items-center gap-x-2 gap-y-1">
-                            {/* Only a started Entry has progress to show. Too narrow for both on
-                                one line, the time goes under the bar rather than squeeze it. */}
-                            {position > 0 && (
-                              <span className="progress-track h-1 min-w-12 flex-1 basis-12 overflow-hidden rounded-full bg-border">
-                                <span
-                                  className="progress-fill block h-1 bg-primary"
-                                  style={{ width: `${progress}%` }}
-                                />
+                          <div className="min-w-0 flex-1">
+                            {current && (
+                              <span className="block text-xs font-semibold tracking-wider text-primary @min-[30rem]:hidden">
+                                {active ? "NOW" : position > 0 ? "RESUME" : "HERE"}
                               </span>
                             )}
-                            <span className="text-small whitespace-nowrap text-muted-foreground tabular-nums">
-                              {title === undefined && !ready ? (
-                                <span
-                                  aria-hidden="true"
-                                  className="flex h-[1.5em] w-16 items-center"
-                                >
-                                  <span className="block h-3 w-full rounded bg-secondary" />
+                            {title === undefined && !ready ? (
+                              // Title lines (two where the row is narrow, as titles wrap there) and
+                              // below a facts line, each the height of the real one, so nothing
+                              // moves when the details arrive (APPEAR-11).
+                              // oxlint-disable-next-line jsx-a11y/prefer-tag-over-role -- Keep the live region on its existing layout wrapper.
+                              <span role="status" aria-label="Loading Episode" className="block">
+                                <span className="flex h-[1.5em] items-center text-row">
+                                  <span className="block h-3.5 w-2/3 rounded bg-secondary" />
                                 </span>
-                              ) : (
-                                time
+                                <span className="hidden h-[1.5em] items-center text-row @max-[26rem]:flex">
+                                  <span className="block h-3.5 w-1/3 rounded bg-secondary" />
+                                </span>
+                              </span>
+                            ) : title === undefined ? (
+                              <span className="line-clamp-2 text-row font-medium">
+                                Episode unavailable
+                              </span>
+                            ) : (
+                              <Link
+                                to="/episodes/$episodeId"
+                                params={{ episodeId: entry.episodeId }}
+                                {...(desktopBuild
+                                  ? episodeDragSource(() => [entry.episodeId], playlist.id)
+                                  : {})}
+                                data-cell="title"
+                                data-episode-title={entry.episodeId}
+                                onClick={(event) => {
+                                  if (plainClick(event) && (desktopBuild || wide)) {
+                                    event.preventDefault()
+                                    selectEpisode(entry.episodeId)
+                                  }
+                                }}
+                                // The whole row on the phone; on desktop only the title is the link, so the
+                                // rest of the row keeps the row's own menu (BROWSER-06).
+                                className={`line-clamp-3 text-row font-medium hover:underline ${desktopBuild ? "" : "max-lg:after:absolute max-lg:after:inset-0 max-lg:after:rounded-xl max-lg:after:content-['']"} ${opened ? "text-primary" : ""}`}
+                              >
+                                {title}
+                              </Link>
+                            )}
+                            <span className="mt-1.5 flex flex-wrap items-center gap-x-2 gap-y-1">
+                              {/* Only a started Entry has progress to show. Too narrow for both on
+                                  one line, the time goes under the bar rather than squeeze it. */}
+                              {position > 0 && (
+                                <span className="progress-track h-1 min-w-12 flex-1 basis-12 overflow-hidden rounded-full bg-border">
+                                  <span
+                                    className="progress-fill block h-1 bg-primary"
+                                    style={{ width: `${progress}%` }}
+                                  />
+                                </span>
                               )}
+                              <span className="text-small whitespace-nowrap text-muted-foreground tabular-nums">
+                                {title === undefined && !ready ? (
+                                  <span
+                                    aria-hidden="true"
+                                    className="flex h-[1.5em] w-16 items-center"
+                                  >
+                                    <span className="block h-3 w-full rounded bg-secondary" />
+                                  </span>
+                                ) : (
+                                  time
+                                )}
+                              </span>
                             </span>
-                          </span>
+                          </div>
                         </GridCell>
                         {/* Inert until the Entry's details arrive: nothing to act on yet. */}
                         <div
+                          role="presentation"
                           inert={title === undefined && !ready}
                           // Narrow for its text (200% on a phone): Play and Remove stack beside the
                           // title rather than on a line of their own between rows.
@@ -750,6 +748,7 @@ function PlaylistDetail() {
                           <GridCell className="lg:hidden">
                             <MoreMenu
                               commands={commands}
+                              canEdit={canEdit}
                               label={title ?? "Entry"}
                               link={`/episodes/${entry.episodeId}`}
                             />

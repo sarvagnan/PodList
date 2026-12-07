@@ -34,6 +34,7 @@ export function BringOverSettings() {
     )
   if (status.kind === "pending")
     return (
+      // oxlint-disable-next-line jsx-a11y/prefer-tag-over-role -- Keep the live region styled as a paragraph.
       <p role="status" className="text-row">
         Bringing over: {status.progress.feeds} feeds transferred, {status.progress.downloads}{" "}
         downloads copied. Progress is saved.
@@ -41,6 +42,7 @@ export function BringOverSettings() {
     )
   if (status.kind === "complete")
     return (
+      // oxlint-disable-next-line jsx-a11y/prefer-tag-over-role -- Keep the live region styled as a paragraph.
       <p role="status" className="text-row">
         Library brought over. The original Library is retained on this computer.
       </p>

@@ -132,22 +132,68 @@ private actor HeldAudioTransport: AudioDownloadTransport {
     try await store.start()
     let episode = Episode(id: "e", subscriptionId: "s", guid: "e", title: "Episode", description: "", published: 150, duration: 100,
         audioUrl: "https://host/audio", artwork: nil, chapters: [], audioUpdatedAt: nil)
-    var state = State.initial()
-    state.downloadRules = [.init(subscriptionId: "s", deviceId: "mac", mode: .allNew, keepAtMost: 1, since: 100)]
+    let db = try LocalDatabase(path: ":memory:", standalone: true)
+    try await db.ensureState()
+    let subscription = Subscription(id: "s", feedUrl: "https://host/feed", title: "Podcast", author: nil,
+        description: nil, artwork: nil, subscribedAt: 100, unsubscribedAt: nil, playedThreshold: nil, playbackSettings: .init())
+    let rule = DownloadRule(subscriptionId: "s", deviceId: "mac", mode: .allNew, keepAtMost: 1, since: 100)
+    var other = subscription
+    other.id = "other"; other.feedUrl = "https://host/other"
+    var unrelated = episode
+    unrelated.id = "unrelated"; unrelated.subscriptionId = other.id
+    let otherRule = DownloadRule(subscriptionId: other.id, deviceId: "mac", mode: .allNew, keepAtMost: 1, since: 100)
+    try await db.recordAll([.setDownloadRule(rule: rule), .setDownloadRule(rule: otherRule)], at: 100)
     let origin = URL(string: "https://server")!
-    try await store.apply(snapshot: .init(state: state, subscriptions: [], episodes: []), deviceID: "mac", origin: origin, now: 200)
+    try await store.apply(store: db.episodeStore, deviceID: "mac", origin: origin, now: 200)
     #expect(await transport.requests.isEmpty)
-    // No State change: receiving an Episode alone is sufficient to plan its download.
-    try await store.apply(snapshot: .init(state: state, subscriptions: [], episodes: [episode]), deviceID: "mac", origin: origin, now: 200)
+    try await db.upsertLibrary(subscriptions: [subscription, other], episodes: [episode, unrelated])
+    try await store.apply(store: db.episodeStore, deviceID: "mac", origin: origin, now: 200)
     await store.settle()
     #expect(await store.stored("e") != nil)
+    #expect(await store.stored("unrelated") != nil)
     try await store.request("manual", sources: [URL(string: "https://host/manual")!], manual: true)
     await store.settle()
-    let starred = StateRules.apply(state, change: .setStar(episodeId: "e", starred: true), at: 201)
-    try await store.apply(snapshot: .init(state: starred, subscriptions: [], episodes: []), deviceID: "mac", origin: origin, now: 202)
-    #expect(await store.stored("e") != nil)
-    state.downloadRules = []
-    try await store.apply(snapshot: .init(state: state, subscriptions: [], episodes: [episode]), deviceID: "mac", origin: origin, now: 300)
+    let beforeRules = await db.libraryRevision()
+    try await db.record(.setDownloadRule(rule: .init(subscriptionId: "s", deviceId: "mac", mode: .never, keepAtMost: nil, since: nil)), at: 300)
+    try await db.record(.setDownloadRule(rule: .init(subscriptionId: other.id, deviceId: "mac", mode: .never, keepAtMost: nil, since: nil)), at: 300)
+    try await store.apply(store: db.episodeStore, subscriptions: [subscription.id], deviceID: "mac", origin: origin, now: 300)
     #expect(await store.stored("e") == nil)
+    #expect(await store.stored("unrelated") != nil)
+    #expect(try await db.downloadScope(since: beforeRules).subscriptions == [subscription.id, other.id])
+    async let first: Void = store.apply(store: db.episodeStore, subscriptions: [subscription.id],
+                                      deviceID: "mac", origin: origin, now: 301)
+    async let second: Void = store.apply(store: db.episodeStore, subscriptions: [other.id],
+                                       deviceID: "mac", origin: origin, now: 301)
+    _ = try await (first, second)
+    #expect(await store.stored("unrelated") == nil)
     #expect(await store.stored("manual") != nil)
+}
+
+
+@Test func orphanedDownloadsAreDiscardedOnlyByACompleteFullPlan() async throws {
+    let directory = temporaryAudioDirectory()
+    defer { try? FileManager.default.removeItem(at: directory) }
+    let store = try DownloadStore(directory: directory, identifier: UUID().uuidString, transport: FakeAudioTransport())
+    try await store.start()
+    let audio = URL(string: "https://example.test/audio")!
+    try await store.request("orphan", sources: [audio], manual: false)
+    try await store.request("manual", sources: [audio])
+    // A synced Star can arrive before the Episode's catalogue row (client duties section 6).
+    let starred = "ep_5f2a9c0d1e3b4a6978c2d4e1"
+    try await store.request(starred, sources: [audio], manual: false)
+    await store.settle()
+    let db = try LocalDatabase(path: ":memory:")
+    try await db.ensureState()
+    try await db.record(.setStar(episodeId: starred, starred: true), at: 1)
+    try await store.apply(store: db.episodeStore, deviceID: "d", origin: nil, now: 1)
+    #expect(await store.stored("orphan") != nil)
+    try await db.upsertLibrary(subscriptions: [], episodes: [], cursor: 0, catalogueComplete: true)
+    try await store.apply(store: db.episodeStore, subscriptions: ["other"], deviceID: "d", origin: nil, now: 2)
+    #expect(await store.stored("orphan") != nil)
+    async let full: Void = store.apply(store: db.episodeStore, deviceID: "d", origin: nil, now: 3)
+    async let partial: Void = store.apply(store: db.episodeStore, subscriptions: ["other"], deviceID: "d", origin: nil, now: 3)
+    _ = try await (full, partial)
+    #expect(await store.stored("orphan") == nil)
+    #expect(await store.stored("manual") != nil)
+    #expect(await store.stored(starred) != nil)
 }

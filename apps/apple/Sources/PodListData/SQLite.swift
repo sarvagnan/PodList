@@ -1,4 +1,6 @@
 import Foundation
+import os
+import PodListDomain
 import SQLite3
 
 public enum SQLValue: Equatable, Sendable {
@@ -17,29 +19,374 @@ public struct DatabaseFailure: Error, Sendable, CustomStringConvertible {
     public init(description: String) { self.description = description }
 }
 
-/// Owned exclusively by LocalDatabase's actor. Never escapes its isolation boundary.
+/// Connection use is confined to an actor or one maintenance task.
 final class SQLite {
     private var connection: OpaquePointer?
     private var depth = 0
+    private(set) var checkpoints: WALCheckpoint?
+    private(set) var libraryJournal: LibraryChangeJournal?
+    var writerReservation: LibraryWriter?
+    private var pendingLibraryChanges: LibraryChanges?
+    private var catalogueInserts: [Int64] = []
+    private var externalVersion: Int64?
+    private var resetChangesOnCommit = false
+    private var revisionWrites: Int64 = 0
+    var suppressSpotlightWakeup = false
+    var episodeCounts = EpisodeCountCache()
+    var lastStatementChanges: Int32 { sqlite3_changes(connection) }
 
-    init(path: String) throws {
-        let status = sqlite3_open_v2(path, &connection, SQLITE_OPEN_READWRITE | SQLITE_OPEN_CREATE | SQLITE_OPEN_FULLMUTEX, nil)
+    var statementTimings: [String: Duration]?
+    var catalogueTimings: [String: Duration]?
+
+    func catalogueTimingStart() -> ContinuousClock.Instant? {
+        catalogueTimings == nil ? nil : .now
+    }
+
+    func recordCatalogueTime(_ phase: String, since start: inout ContinuousClock.Instant?) {
+        guard let began = start else { return }
+        let now = ContinuousClock.now
+        catalogueTimings?[phase, default: .zero] += began.duration(to: now)
+        start = now
+    }
+    private var statements: [String: OpaquePointer] = [:]
+
+    struct MemoryUsage: Encodable, Sendable {
+        let cacheBytes: Int32
+        let schemaBytes: Int32
+        let statementBytes: Int32
+        let tempSpillBytes: Int32?
+        let cacheSize: Int64?
+        let mmapSize: Int64?
+        let tempStore: Int64?
+        let pageSize: Int64?
+    }
+
+    func memoryUsage() throws -> MemoryUsage {
+        func status(_ operation: Int32) -> Int32? {
+            var current: Int32 = 0
+            var highWater: Int32 = 0
+            return sqlite3_db_status(connection, operation, &current, &highWater, 0) == SQLITE_OK ? current : nil
+        }
+        func pragma(_ name: String) throws -> Int64? {
+            try read("PRAGMA \(name)") { $0.int(0) }.first ?? nil
+        }
+        return try MemoryUsage(cacheBytes: status(SQLITE_DBSTATUS_CACHE_USED) ?? 0,
+                               schemaBytes: status(SQLITE_DBSTATUS_SCHEMA_USED) ?? 0,
+                               statementBytes: status(SQLITE_DBSTATUS_STMT_USED) ?? 0,
+                               tempSpillBytes: status(SQLITE_DBSTATUS_TEMPBUF_SPILL),
+                               cacheSize: pragma("cache_size"), mmapSize: pragma("mmap_size"),
+                               tempStore: pragma("temp_store"), pageSize: pragma("page_size"))
+    }
+
+    init(path: String, readOnly: Bool = false, create: Bool = true, busyTimeout: Int32 = 2_000) throws {
+        let mode = readOnly ? SQLITE_OPEN_READONLY : SQLITE_OPEN_READWRITE | (create ? SQLITE_OPEN_CREATE : 0)
+        let status = sqlite3_open_v2(path, &connection, mode | SQLITE_OPEN_FULLMUTEX, nil)
         guard status == SQLITE_OK else {
             let error = failure()
             sqlite3_close(connection)
             connection = nil
             throw error
         }
-        sqlite3_busy_timeout(connection, 2_000)
+        sqlite3_busy_timeout(connection, busyTimeout)
+        do { try registerSearchFunctions() }
+        catch {
+            sqlite3_close(connection)
+            connection = nil
+            throw error
+        }
     }
-    deinit { sqlite3_close(connection) }
+
+    func startLibraryJournal(publishedRevision: PublishedLibraryRevision) throws {
+        let revision = try libraryRevision()
+        publishedRevision.publish(revision)
+        libraryJournal = LibraryChangeJournal(revision: revision, publishedRevision: publishedRevision)
+        externalVersion = try dataVersion()
+        sqlite3_update_hook(connection, { context, operation, database, table, rowID in
+            guard let context, let database, let table, strcmp(database, "main") == 0 else { return }
+            Unmanaged<SQLite>.fromOpaque(context).takeUnretainedValue()
+                .captureLibraryChange(operation, table: table, rowID: rowID)
+        }, Unmanaged.passUnretained(self).toOpaque())
+        try startEpisodeCountTracking()
+    }
+
+    func libraryRevision() throws -> Int64 {
+        try read("SELECT revision FROM library_revision WHERE singleton = 1") { $0.int(0)! }.first!
+    }
+
+    func markCataloguePage(complete: Bool) {
+        pendingLibraryChanges?.cataloguePage = true
+        pendingLibraryChanges?.catalogueComplete = complete
+    }
+
+    func markStatePartChanged(_ table: String) { pendingLibraryChanges?.stateParts.insert(table) }
+
+    func requireStateSnapshot() { pendingLibraryChanges?.requiresStateSnapshot = true }
+
+    func trackStateMetadata(_ table: String, row: Row) {
+        if pendingLibraryChanges?.stateMetadataKeys == nil { pendingLibraryChanges?.stateMetadataKeys = StateMetadataKeys() }
+        switch table {
+        case "episode_state":
+            pendingLibraryChanges?.stateMetadataKeys?.episodes.insert(row["episode_id"]!.string!)
+        case "playlist":
+            pendingLibraryChanges?.stateMetadataKeys?.playlists.insert(row["id"]!.string!)
+        case "setting":
+            pendingLibraryChanges?.stateMetadataKeys?.settings.insert(row["key"]!.string!)
+        default: break
+        }
+    }
+
+    func markDownloadScopeReset() { pendingLibraryChanges?.downloadScopeReset = true }
+    func markDownloadStateResolved() { pendingLibraryChanges?.downloadStateResolved = true }
+
+    func trackStateImpact(table: String, old: Row?, new: Row?) {
+        switch table {
+        case "entry_index":
+            let crossedZero = ((old?["position"]?.double ?? 0) > 0) != ((new?["position"]?.double ?? 0) > 0)
+            let changedMembership = old == nil || new == nil
+            if let id = (new ?? old)?["episode_id"]?.string {
+                if crossedZero { pendingLibraryChanges?.countChanges.progress.insert(id) }
+                if changedMembership, let playlist = (new ?? old)?["playlist_id"]?.string {
+                    pendingLibraryChanges?.countChanges.entryDeltas[id, default: 0] += old == nil ? 1 : -1
+                    pendingLibraryChanges?.countChanges.playlists.insert(playlist)
+                }
+            }
+            if old == nil || new == nil || crossedZero { pendingLibraryChanges?.episodeListFactsChanged = true }
+        case "episode_state":
+            let played = (old?["played_at"]?.int != nil) != (new?["played_at"]?.int != nil)
+            let starred = (old?["starred"]?.int == 1) != (new?["starred"]?.int == 1)
+            if played || starred {
+                pendingLibraryChanges?.episodeListFactsChanged = true
+                if let id = (new ?? old)?["episode_id"]?.string {
+                    if played { pendingLibraryChanges?.countChanges.played.insert(id) }
+                    if starred, pendingLibraryChanges?.countChanges.starredBefore[id] == nil {
+                        pendingLibraryChanges?.countChanges.starredBefore[id] = old?["starred"]?.int == 1
+                    }
+                }
+            }
+        default: break
+        }
+        switch table {
+        case "entry_index" where old == nil || new == nil,
+             "episode_state" where (old?["played_at"]?.int != nil) != (new?["played_at"]?.int != nil)
+                || old?["starred"]?.int != new?["starred"]?.int:
+            if let id = (new ?? old)?["episode_id"]?.string { pendingLibraryChanges?.downloadEpisodeIDs.insert(id) }
+        case "download_rule":
+            if let id = (new ?? old)?["subscription_id"]?.string { pendingLibraryChanges?.downloadSubscriptionIDs.insert(id) }
+        default: break
+        }
+    }
+
+    /// Only fields used by COUNT predicates contribute to this part of the feed.
+    /// The triggers are private to this writer connection, including bulk upserts.
+    private func startEpisodeCountTracking() throws {
+        let context = Unmanaged.passUnretained(self).toOpaque()
+        let status = sqlite3_create_function_v2(connection, "podlist_count_impact", 2, SQLITE_UTF8, context, { ctx, _, args in
+            guard let context = sqlite3_user_data(ctx), let args, let id = SQLite.textArgument(args) else { return }
+            let db = Unmanaged<SQLite>.fromOpaque(context).takeUnretainedValue()
+            let impact = EpisodeCountFields(rawValue: Int(sqlite3_value_int(args[1])))
+            db.pendingLibraryChanges?.countChanges.catalogue[id, default: []].formUnion(impact)
+        }, nil, nil, nil)
+        guard status == SQLITE_OK else { throw failure() }
+
+        let fields = EpisodeCountFields.self
+        try execute("""
+            CREATE TEMP TRIGGER count_episode_update AFTER UPDATE OF subscription_id, title_folded, published, duration ON episode
+            WHEN old.subscription_id IS NOT new.subscription_id OR old.title_folded IS NOT new.title_folded
+                 OR old.published IS NOT new.published OR old.duration IS NOT new.duration
+            BEGIN
+                SELECT podlist_count_impact(old.subscription_id, \(fields.membership.rawValue))
+                WHERE old.subscription_id IS NOT new.subscription_id;
+                SELECT podlist_count_impact(new.subscription_id, CASE WHEN old.subscription_id IS NOT new.subscription_id
+                    THEN \(fields.membership.rawValue) ELSE
+                    (old.title_folded IS NOT new.title_folded) * \(fields.text.rawValue) +
+                    (old.published IS NOT new.published) * \(fields.date.rawValue) +
+                    (old.duration IS NOT new.duration) * \(fields.duration.rawValue) END);
+            END
+            """)
+        try execute("""
+            CREATE TEMP TRIGGER count_subscription_update AFTER UPDATE OF title_folded, unsubscribed_at ON subscription
+            WHEN old.title_folded IS NOT new.title_folded OR (old.unsubscribed_at IS NULL) != (new.unsubscribed_at IS NULL)
+            BEGIN
+                SELECT podlist_count_impact(new.id, CASE WHEN (old.unsubscribed_at IS NULL) != (new.unsubscribed_at IS NULL)
+                    THEN \(fields.membership.rawValue) ELSE \(fields.text.rawValue) END);
+            END
+            """)
+        try execute("""
+            CREATE TEMP TRIGGER count_notes_update AFTER UPDATE OF description ON episode_notes
+            WHEN old.description IS NOT new.description
+            BEGIN
+                SELECT podlist_count_impact(subscription_id, \(fields.text.rawValue)) FROM episode WHERE id = new.episode_id;
+            END
+            """)
+    }
+
+    func refreshExternalChanges() throws {
+        let version = try dataVersion()
+        guard version != externalVersion, let journal = libraryJournal else { return }
+        let revision = try libraryRevision()
+        if revision > journal.revision {
+            // A different PodList process already journaled this commit. Adopting
+            // it without another write prevents observers waking each other.
+            externalVersion = version
+            journal.reset(to: revision)
+        } else {
+            try transaction { resetChangesOnCommit = true }
+        }
+    }
+
+    private func dataVersion() throws -> Int64 {
+        try read("PRAGMA data_version") { $0.int(0)! }.first!
+    }
+
+    func markEpisodeNotesChanged(_ id: String) throws {
+        if let rowID = try read("SELECT rowid FROM episode WHERE id = ?", [.text(id)], map: { $0.int(0)! }).first,
+           pendingLibraryChanges?.insertedEpisodes.contains(rowID) == false {
+            pendingLibraryChanges?.updatedEpisodes.insert(rowID)
+        }
+    }
+
+    private static let stateParts = Set(StateIndex.tables)
+
+    private func captureLibraryChange(_ operation: Int32, table: UnsafePointer<CChar>, rowID: Int64) {
+        guard pendingLibraryChanges != nil else { return }
+        if strcmp(table, "episode") == 0 {
+            switch operation {
+            case SQLITE_INSERT:
+                if pendingLibraryChanges?.cataloguePage == true {
+                    catalogueInserts.append(rowID)
+                } else {
+                    pendingLibraryChanges?.deletedEpisodes.remove(rowID)
+                    pendingLibraryChanges?.insertedEpisodes.insert(rowID)
+                }
+            case SQLITE_UPDATE:
+                if pendingLibraryChanges?.insertedEpisodes.contains(rowID) == false {
+                    pendingLibraryChanges?.updatedEpisodes.insert(rowID)
+                }
+            case SQLITE_DELETE:
+                pendingLibraryChanges?.insertedEpisodes.formUnion(catalogueInserts)
+                catalogueInserts.removeAll(keepingCapacity: true)
+                pendingLibraryChanges?.updatedEpisodes.remove(rowID)
+                if pendingLibraryChanges?.insertedEpisodes.remove(rowID) == nil {
+                    pendingLibraryChanges?.deletedEpisodes.insert(rowID)
+                }
+            default: break
+            }
+        } else if strcmp(table, "episode_notes") == 0 {
+            // The notes upsert reports description changes separately. Search maintenance
+            // writes folded text in this table without changing any logical Episode data.
+            return
+        } else if strcmp(table, "subscription") == 0 {
+            pendingLibraryChanges?.subscriptions.insert(rowID)
+        } else if strcmp(table, "spotlight_pending") == 0 {
+            if operation != SQLITE_DELETE, !suppressSpotlightWakeup { pendingLibraryChanges?.spotlightChanged = true }
+        } else {
+            switch String(cString: table) {
+            case let part where Self.stateParts.contains(part):
+                pendingLibraryChanges?.stateParts.insert(part)
+            default: break
+            }
+        }
+    }
+
+    private typealias ScalarFunction = @convention(c) (OpaquePointer?, Int32, UnsafeMutablePointer<OpaquePointer?>?) -> Void
+    private static let transient = unsafeBitCast(-1, to: sqlite3_destructor_type.self)
+
+    private func registerSearchFunctions() throws {
+        try register("podlist_fold") { context, _, values in
+            guard let input = SQLite.textArgument(values) else { sqlite3_result_null(context); return }
+            SQLite.resultText(Mentions.fold(input), context: context)
+        }
+        try register("podlist_contains", arguments: 2) { context, _, values in
+            guard let haystack = SQLite.textArgument(values), let needle = SQLite.textArgument(values?.advanced(by: 1)) else {
+                sqlite3_result_int(context, 0)
+                return
+            }
+            sqlite3_result_int(context, haystack.contains(needle) ? 1 : 0)
+        }
+        try register("podlist_store_folded_notes") { context, _, values in
+            guard let input = SQLite.textArgument(values) else { sqlite3_result_null(context); return }
+            let folded = Mentions.fold(input)
+            // Keep short notes plain. Pack the folded copy when both values
+            // together would likely spill out of a 4 KiB SQLite page.
+            if input.utf8.count + folded.utf8.count >= 3_800 {
+                let bytes = Data(folded.utf8) as NSData
+                if let packed = try? bytes.compressed(using: .lzfse), packed.length < bytes.length {
+                    sqlite3_result_blob(context, packed.bytes, Int32(packed.length), SQLite.transient)
+                    return
+                }
+            }
+            SQLite.resultText(folded, context: context)
+        }
+        try register("podlist_unpack_folded_notes") { context, _, values in
+            guard let value = values?[0], let bytes = sqlite3_value_blob(value) else {
+                sqlite3_result_null(context)
+                return
+            }
+            let packed = NSData(bytes: bytes, length: Int(sqlite3_value_bytes(value)))
+            guard let plain = try? packed.decompressed(using: .lzfse) else {
+                sqlite3_result_error(context, "Invalid packed Episode notes", -1)
+                return
+            }
+            SQLite.resultText(String(decoding: plain as Data, as: UTF8.self), context: context)
+        }
+    }
+
+    private func register(_ name: String, arguments: Int32 = 1, _ function: ScalarFunction) throws {
+        guard sqlite3_create_function_v2(connection, name, arguments, SQLITE_UTF8 | SQLITE_DETERMINISTIC,
+                                         nil, function, nil, nil, nil) == SQLITE_OK else { throw failure() }
+    }
+
+    private static func textArgument(_ values: UnsafeMutablePointer<OpaquePointer?>?) -> String? {
+        guard let value = values?[0], let bytes = sqlite3_value_text(value) else { return nil }
+        return String(decoding: UnsafeBufferPointer(start: bytes, count: Int(sqlite3_value_bytes(value))), as: UTF8.self)
+    }
+
+    private static func resultText(_ text: String, context: OpaquePointer?) {
+        text.withCString { sqlite3_result_text(context, $0, Int32(text.utf8.count), transient) }
+    }
+
+    func usePassiveCheckpoints(path: String) {
+        let checkpointer = WALCheckpoint(path: path)
+        self.checkpoints = checkpointer
+        // Registering the hook replaces the default checkpoint on this connection.
+        sqlite3_wal_hook(connection, { context, _, _, frames in
+            if let context {
+                Unmanaged<WALCheckpoint>.fromOpaque(context).takeUnretainedValue().committed(frames: frames)
+            }
+            return SQLITE_OK
+        }, Unmanaged.passUnretained(checkpointer).toOpaque())
+    }
+
+    deinit {
+        for statement in statements.values { sqlite3_finalize(statement) }
+        sqlite3_close(connection)
+    }
     private func failure() -> DatabaseFailure {
         DatabaseFailure(description: connection.map { String(cString: sqlite3_errmsg($0)) } ?? "SQLite is closed")
     }
-    func query(_ sql: String, _ params: [SQLValue] = []) throws -> [Row] {
-        var statement: OpaquePointer?
-        guard sqlite3_prepare_v2(connection, sql, -1, &statement, nil) == SQLITE_OK, let statement else { throw failure() }
-        defer { sqlite3_finalize(statement) }
+    private func withStatement<T>(_ sql: String, _ params: [SQLValue], _ body: (OpaquePointer) throws -> T) throws -> T {
+        let started = statementTimings == nil ? nil : ContinuousClock.now
+        defer {
+            if let started { statementTimings?[sql, default: .zero] += started.duration(to: .now) }
+        }
+        let statement: OpaquePointer
+        if let prepared = statements[sql] {
+            statement = prepared
+        } else {
+            var prepared: OpaquePointer?
+            guard sqlite3_prepare_v2(connection, sql, -1, &prepared, nil) == SQLITE_OK, let prepared else { throw failure() }
+            // Bound the cache, including statements with dynamically sized IN clauses.
+            if statements.count >= 128, let key = statements.keys.first,
+               let evicted = statements.removeValue(forKey: key) {
+                sqlite3_finalize(evicted)
+            }
+            statements[sql] = prepared
+            statement = prepared
+        }
+        defer {
+            sqlite3_reset(statement)
+            sqlite3_clear_bindings(statement)
+        }
         guard sqlite3_bind_parameter_count(statement) == params.count else { throw DatabaseFailure(description: "SQLite parameter count mismatch") }
         for (index, value) in params.enumerated() {
             let i = Int32(index + 1)
@@ -54,11 +401,51 @@ final class SQLite {
             }
             guard status == SQLITE_OK else { throw failure() }
         }
-        var rows: [Row] = []
-        while true {
-            let status = sqlite3_step(statement)
-            if status == SQLITE_DONE { return rows }
-            guard status == SQLITE_ROW else { throw failure() }
+        return try body(statement)
+    }
+
+    func read<T>(_ sql: String, _ params: [SQLValue] = [], map: (SQLiteColumns) throws -> T) throws -> [T] {
+        var rows: [T] = []
+        try scan(sql, params) { rows.append(try map($0)) }
+        return rows
+    }
+
+    func readRowIDs(_ sql: String, _ params: [SQLValue]) throws -> [Int64] {
+        var rows: [Int64] = []
+        try scan(sql, params) { row in
+            // Once an order is large, avoid doubling its unused capacity.
+            if rows.count >= 16_384, rows.count == rows.capacity {
+                rows.reserveCapacity(rows.count + rows.count / 4)
+            }
+            rows.append(row.int(0)!)
+        }
+        return rows
+    }
+
+    func scan(_ sql: String, _ params: [SQLValue], consume: (SQLiteColumns) throws -> Void) throws {
+        try withStatement(sql, params) { statement in
+            while true {
+                let status = sqlite3_step(statement)
+                if status == SQLITE_DONE { return }
+                if status == SQLITE_INTERRUPT { throw CancellationError() }
+                guard status == SQLITE_ROW else { throw failure() }
+                try consume(SQLiteColumns(statement: statement))
+            }
+        }
+    }
+
+    func cancellable<T>(_ body: () throws -> T) throws -> T {
+        try Task.checkCancellation()
+        sqlite3_progress_handler(connection, 1024, { _ in Task.isCancelled ? 1 : 0 }, nil)
+        defer { sqlite3_progress_handler(connection, 0, nil, nil) }
+        let result = try body()
+        try Task.checkCancellation()
+        return result
+    }
+
+    func query(_ sql: String, _ params: [SQLValue] = []) throws -> [Row] {
+        try read(sql, params) { columns in
+            let statement = columns.statement
             var row: Row = [:]
             for i in 0..<sqlite3_column_count(statement) {
                 let name = String(cString: sqlite3_column_name(statement, i))
@@ -66,28 +453,140 @@ final class SQLite {
                 case SQLITE_INTEGER: row[name] = .integer(sqlite3_column_int64(statement, i))
                 case SQLITE_FLOAT: row[name] = .real(sqlite3_column_double(statement, i))
                 case SQLITE_TEXT:
-                    let count = Int(sqlite3_column_bytes(statement, i))
-                    row[name] = .text(String(decoding: UnsafeBufferPointer(start: sqlite3_column_text(statement, i), count: count), as: UTF8.self))
+                    row[name] = .text(columns.text(i)!)
                 case SQLITE_BLOB:
                     row[name] = .blob(Data(bytes: sqlite3_column_blob(statement, i), count: Int(sqlite3_column_bytes(statement, i))))
                 default: row[name] = .null
                 }
             }
-            rows.append(row)
+            return row
         }
     }
-    func execute(_ sql: String, _ params: [SQLValue] = []) throws { _ = try query(sql, params) }
-    func transaction<T>(_ body: () throws -> T) throws -> T {
+    /// Execute caller SQL with the same journal as typed mutations.
+    func withJournal<T>(_ sql: String, _ params: [SQLValue], _ body: () throws -> T) throws -> T {
+        if depth > 0 { return try body() }
+        let readonly = try withStatement(sql, params) { sqlite3_stmt_readonly($0) != 0 }
+        if readonly { return try body() }
+        return try transaction {
+            pendingLibraryChanges?.catalogueNeedsReload = true
+            pendingLibraryChanges?.downloadScopeReset = true
+            return try body()
+        }
+    }
+
+    func execute(_ sql: String, _ params: [SQLValue] = []) throws {
+        try withStatement(sql, params) { statement in
+            while true {
+                let status = sqlite3_step(statement)
+                if status == SQLITE_DONE { return }
+                if status == SQLITE_INTERRUPT { throw CancellationError() }
+                guard status == SQLITE_ROW else { throw failure() }
+            }
+        }
+    }
+
+    func execute(_ sql: String, within milliseconds: Int) throws {
+        guard let connection else { throw failure() }
+        guard milliseconds > 0 else { throw CancellationError() }
+        let deadline = DispatchTime.now() + .milliseconds(milliseconds)
+        let target = OSAllocatedUnfairLock<UInt?>(initialState: UInt(bitPattern: connection))
+        // A single SQLite opcode can walk an entire B-tree. Interrupt from
+        // outside the statement as well as checking between opcodes.
+        DispatchQueue.global(qos: .userInitiated).asyncAfter(deadline: deadline) {
+            target.withLock { address in
+                if let address { sqlite3_interrupt(OpaquePointer(bitPattern: address)) }
+            }
+        }
+        // Disarm before the next statement can start or the connection closes.
+        defer { target.withLock { $0 = nil } }
+
+        var deadlineNanos = deadline.uptimeNanoseconds
+        try withUnsafeMutablePointer(to: &deadlineNanos) { context in
+            sqlite3_progress_handler(connection, 16, { context in
+                guard let context else { return 0 }
+                return Task.isCancelled || DispatchTime.now().uptimeNanoseconds >= context.load(as: UInt64.self) ? 1 : 0
+            }, context)
+            defer { sqlite3_progress_handler(connection, 0, nil, nil) }
+            try execute(sql)
+        }
+    }
+
+    func cacheSpills() -> Int {
+        var current: Int32 = 0
+        var highWater: Int32 = 0
+        sqlite3_db_status(connection, SQLITE_DBSTATUS_CACHE_SPILL, &current, &highWater, 0)
+        return Int(current)
+    }
+
+    struct ChangeStamp: Equatable, Sendable {
+        let otherWriters: Int64
+        let localChanges: Int64
+    }
+
+    func changeStamp() throws -> ChangeStamp {
+        let otherWriters = try dataVersion()
+        // A capture can read its stamp inside its own transaction. The revision
+        // row written at COMMIT does not modify the captured Library.
+        return ChangeStamp(otherWriters: otherWriters, localChanges: sqlite3_total_changes64(connection) - revisionWrites)
+    }
+
+    func transaction<T>(readOnly: Bool = false, _ body: () throws -> T) throws -> T {
         let outer = depth == 0
         let savepoint = "apple_nested_\(depth)"
-        try execute(outer ? "BEGIN IMMEDIATE" : "SAVEPOINT \(savepoint)")
+        var timing = outer ? catalogueTimingStart() : nil
+        try execute(outer ? (readOnly ? "BEGIN" : "BEGIN IMMEDIATE") : "SAVEPOINT \(savepoint)")
+        recordCatalogueTime("begin", since: &timing)
+        let previousChanges = outer ? nil : pendingLibraryChanges
+        let priorCatalogueInsertCount = catalogueInserts.count
+        if outer, !readOnly, libraryJournal != nil {
+            pendingLibraryChanges = LibraryChanges(revision: 0)
+        }
         depth += 1
-        defer { depth -= 1 }
+        defer {
+            depth -= 1
+            if outer {
+                pendingLibraryChanges = nil
+                catalogueInserts.removeAll(keepingCapacity: true)
+                resetChangesOnCommit = false
+            }
+        }
         do {
             let result = try body()
-            try execute(outer ? "COMMIT" : "RELEASE SAVEPOINT \(savepoint)")
+            if outer, var changes = pendingLibraryChanges {
+                timing = catalogueTimingStart()
+                let version = try dataVersion()
+                let reset = resetChangesOnCommit || version != externalVersion
+                changes.insertedEpisodes.formUnion(catalogueInserts)
+                changes.updatedEpisodes.subtract(changes.insertedEpisodes)
+                changes.revision = try read("""
+                    UPDATE library_revision SET revision = revision + 1,
+                        catalogue = CASE WHEN ? THEN revision + 1 ELSE catalogue END,
+                        episode_state = CASE WHEN ? THEN revision + 1 ELSE episode_state END,
+                        entries = CASE WHEN ? THEN revision + 1 ELSE entries END,
+                        episode_lists = CASE WHEN ? THEN revision + 1 ELSE episode_lists END
+                    WHERE singleton = 1 RETURNING revision
+                    """, [.integer(reset || changes.catalogueNeedsReload || !changes.insertedEpisodes.isEmpty || !changes.updatedEpisodes.isEmpty ||
+                                    !changes.deletedEpisodes.isEmpty || !changes.subscriptions.isEmpty ? 1 : 0),
+                           .integer(reset || changes.catalogueNeedsReload || changes.stateParts.contains("episode_state") ? 1 : 0),
+                           .integer(reset || changes.catalogueNeedsReload || changes.stateParts.contains("entry_index") ? 1 : 0),
+                           .integer(reset || changes.affectsEpisodeRows ? 1 : 0)]) { $0.int(0)! }.first!
+                revisionWrites += 1
+                recordCatalogueTime("revision", since: &timing)
+                try execute("COMMIT")
+                recordCatalogueTime("commit", since: &timing)
+                externalVersion = version
+                if reset { libraryJournal?.reset(to: changes.revision) }
+                else { libraryJournal?.publish(changes) }
+                recordCatalogueTime("publish", since: &timing)
+            } else {
+                try execute(outer ? "COMMIT" : "RELEASE SAVEPOINT \(savepoint)")
+            }
             return result
         } catch {
+            pendingLibraryChanges = previousChanges
+            if !outer, catalogueInserts.count > priorCatalogueInsertCount {
+                catalogueInserts.removeLast(catalogueInserts.count - priorCatalogueInsertCount)
+            }
             if outer { try? execute("ROLLBACK") }
             else { try? execute("ROLLBACK TO SAVEPOINT \(savepoint)"); try? execute("RELEASE SAVEPOINT \(savepoint)") }
             throw error
@@ -96,7 +595,11 @@ final class SQLite {
     func insert(_ table: String, _ row: Row, upsert: Bool = false) throws {
         let columns = row.keys.sorted()
         var sql = "INSERT INTO \(table) (\(columns.joined(separator: ", "))) VALUES (\(columns.map { _ in "?" }.joined(separator: ", ")))"
-        if upsert { sql += " ON CONFLICT (id) DO UPDATE SET " + columns.filter { $0 != "id" }.map { "\($0) = excluded.\($0)" }.joined(separator: ", ") }
+        if upsert {
+            let fields = columns.filter { $0 != "id" }
+            sql += " ON CONFLICT (id) DO UPDATE SET " + fields.map { "\($0) = excluded.\($0)" }.joined(separator: ", ")
+            sql += " WHERE " + fields.map { "\(table).\($0) IS NOT excluded.\($0)" }.joined(separator: " OR ")
+        }
         try execute(sql, columns.map { row[$0]! })
     }
 }
@@ -105,4 +608,56 @@ extension SQLValue {
     static func optional(_ value: String?) -> SQLValue { value.map(Self.text) ?? .null }
     static func optional(_ value: Int64?) -> SQLValue { value.map(Self.integer) ?? .null }
     static func optional(_ value: Double?) -> SQLValue { value.map(Self.real) ?? .null }
+}
+
+struct SQLiteColumns {
+    fileprivate let statement: OpaquePointer
+
+    func text(_ index: Int32) -> String? {
+        guard let bytes = sqlite3_column_text(statement, index) else { return nil }
+        return String(decoding: UnsafeBufferPointer(start: bytes, count: Int(sqlite3_column_bytes(statement, index))), as: UTF8.self)
+    }
+
+    func int(_ index: Int32) -> Int64? {
+        sqlite3_column_type(statement, index) == SQLITE_NULL ? nil : sqlite3_column_int64(statement, index)
+    }
+
+    func double(_ index: Int32) -> Double? {
+        sqlite3_column_type(statement, index) == SQLITE_NULL ? nil : sqlite3_column_double(statement, index)
+    }
+}
+
+actor CatalogueReader {
+    private(set) var storage: SQLite
+    private let path: String
+    private let cacheKiB: Int
+    private let statistics: CatalogueStatisticsRevision?
+    private var statisticsRevision: Int
+
+    init(path: String, cacheKiB: Int, statistics: CatalogueStatisticsRevision? = nil) throws {
+        self.path = path
+        self.cacheKiB = cacheKiB
+        self.statistics = statistics
+        statisticsRevision = statistics?.value ?? 0
+        storage = try Self.open(path, cacheKiB: cacheKiB)
+    }
+
+    private static func open(_ path: String, cacheKiB: Int) throws -> SQLite {
+        let connection = try SQLite(path: path, readOnly: true)
+        try connection.execute("PRAGMA cache_size = -\(cacheKiB)")
+        return connection
+    }
+
+    func refreshStatistics() throws {
+        guard let current = statistics?.value, current != statisticsRevision else { return }
+        storage = try Self.open(path, cacheKiB: cacheKiB)
+        statisticsRevision = current
+    }
+
+    func memoryUsage() throws -> SQLite.MemoryUsage { try storage.memoryUsage() }
+
+    func query(_ compiled: CompiledQuery) throws -> [Row] {
+        try refreshStatistics()
+        return try storage.cancellable { try storage.query(compiled.sql, compiled.params) }
+    }
 }

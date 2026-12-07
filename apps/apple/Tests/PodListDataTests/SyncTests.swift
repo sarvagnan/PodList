@@ -2,7 +2,7 @@ import Foundation
 import Testing
 import PodListDomain
 import struct PodListDomain.Operation
-import PodListData
+@testable import PodListData
 import ProtocolTestSupport
 
 private struct Offline: Error {}
@@ -51,6 +51,107 @@ private func subscription() -> Subscription {
 private func episode() -> Episode {
     Episode(id: "e", subscriptionId: "s", guid: "guid", title: "Episode", description: "", published: 1,
             duration: 60, audioUrl: "https://test/audio", artwork: nil, chapters: [], audioUpdatedAt: nil)
+}
+
+@Test func syncKeepsDefaultAtomicPagesDuringPlaybackWithoutContention() async throws {
+    let db = try LocalDatabase(path: ":memory:")
+    try await db.ensureState()
+    let transport = try ScriptedTransport([
+        Step("/api/devices", .echo),
+        Step("/api/sync/pull?since=0", pull(0), before: {
+            try await db.record(.addEntry(playlistId: defaultPlaylistId, episodeId: "e", placement: .last), at: 1)
+            try await db.recordPlaybackReport([
+                .reportPosition(playlistId: defaultPlaylistId, episodeId: "e", position: 7, listenedAt: 1)
+            ], at: 1, isPlaying: true)
+        }),
+        Step("/api/library/changes?since=0", library(1, subscriptions: [subscription()], episodes: [episode()], more: true)),
+        Step("/api/library/changes?since=1", library(2), before: {
+            let hasEpisode = try await db.hasEpisode(id: "e")
+            let progress = try await db.catalogueProgress()
+            let complete = try await db.initialCatalogueComplete()
+            #expect(hasEpisode)
+            #expect(progress.cursor == 1)
+            #expect(!complete)
+        })
+    ])
+    try await SyncClient(db: db, transport: transport).sync()
+    await transport.assertFinished()
+    #expect(try await db.catalogueProgress().cursor == 2)
+    #expect(try await db.initialCatalogueComplete())
+    #expect(try await db.loadState().playlists.first?.entries.first?.position == 7)
+}
+
+#if DEBUG
+// Each catalogue commit's writer hold is injected, so the pacing decision is the same on
+// any machine and under parallel tests. The requests are the ones the transport received.
+@Test func slowPageCommitDuringPlaybackPacesOnlyTheNextRequest() async throws {
+    let db = try LocalDatabase(path: ":memory:")
+    try await db.ensureState()
+    await db.setCatalogueWriterHoldsForTesting([.milliseconds(101), .milliseconds(5), .milliseconds(5)])
+    let transport = try ScriptedTransport([
+        Step("/api/devices", .echo),
+        Step("/api/sync/pull?since=0", pull(0), before: {
+            try await db.record(.addEntry(playlistId: defaultPlaylistId, episodeId: "e", placement: .last), at: 1)
+            try await db.recordPlaybackReport([
+                .reportPosition(playlistId: defaultPlaylistId, episodeId: "e", position: 7, listenedAt: 1)
+            ], at: 1, isPlaying: true)
+        }),
+        Step("/api/library/changes?since=0", library(1, subscriptions: [subscription()], episodes: [episode()], more: true)),
+        // The first commit held the writer for 101 ms during playback.
+        Step("/api/library/changes?since=1&limit=250", library(2, more: true), before: {
+            #expect(await db.passiveCheckpointWaits == 0)
+        }),
+        // The paced page waited for checkpoints before its commit, which was short.
+        Step("/api/library/changes?since=2", library(3), before: {
+            #expect(await db.passiveCheckpointWaits == 1)
+        })
+    ])
+    try await SyncClient(db: db, transport: transport).sync()
+    await transport.assertFinished()
+    // The last commit was short, so no checkpoint wait before catalogue statistics either.
+    #expect(await db.passiveCheckpointWaits == 1)
+    #expect(try await db.catalogueProgress().cursor == 3)
+    #expect(try await db.initialCatalogueComplete())
+}
+
+@Test func slowPageCommitsWithoutRecentPlaybackKeepDefaultRequests() async throws {
+    let db = try LocalDatabase(path: ":memory:")
+    try await db.ensureState()
+    await db.setCatalogueWriterHoldsForTesting([.milliseconds(101), .milliseconds(101)])
+    let transport = try ScriptedTransport([
+        Step("/api/devices", .echo),
+        Step("/api/sync/pull?since=0", pull(0)),
+        Step("/api/library/changes?since=0", library(1, subscriptions: [subscription()], episodes: [episode()], more: true)),
+        Step("/api/library/changes?since=1", library(2))
+    ])
+    try await SyncClient(db: db, transport: transport).sync()
+    await transport.assertFinished()
+    #expect(await db.passiveCheckpointWaits == 0)
+    #expect(try await db.catalogueProgress().cursor == 2)
+    #expect(try await db.initialCatalogueComplete())
+}
+#endif
+
+@Test func playbackPacingIgnoresPausedSeeksAndAcceptsListeningOnlyReports() async throws {
+    let db = try LocalDatabase(path: ":memory:", standalone: true)
+    try await db.ensureState()
+    try await db.record(.addEntry(playlistId: defaultPlaylistId, episodeId: "e", placement: .last), at: 1)
+    try await db.recordPlaybackReport([
+        .reportPosition(playlistId: defaultPlaylistId, episodeId: "e", position: 7, listenedAt: 1)
+    ], at: 1, isPlaying: false)
+    #expect(!(await db.hasRecentPlaybackReport))
+    #expect(!(await db.shouldPaceCatalogue(after: .milliseconds(101))))
+    #expect(try await db.loadState().playlists.first?.entries.first?.position == 7)
+
+    try await db.recordPlaybackReport([
+        .recordListening(amounts: [.init(day: "2026-12-05", subscriptionId: "s", seconds: 15)])
+    ], at: 2, isPlaying: true)
+    #expect(await db.hasRecentPlaybackReport)
+    #expect(!(await db.shouldPaceCatalogue(after: .zero)))
+    #expect(!(await db.shouldPaceCatalogue(after: .milliseconds(99))))
+    #expect(!(await db.shouldPaceCatalogue(after: .milliseconds(100))))
+    #expect(await db.shouldPaceCatalogue(after: .milliseconds(101)))
+    #expect(!(await db.shouldPaceCatalogue(after: .milliseconds(100))))
 }
 
 @Test func purgeRequiresAnExplicitServerCapabilityBeforeItCanEnterTheOutbox() async throws {
@@ -156,6 +257,18 @@ private func episode() -> Episode {
     await transport.assertFinished()
 }
 
+@Test func catalogueTimeoutDoesNotMaskAnUnreadableStateResponse() async throws {
+    let db = try LocalDatabase(path: ":memory:")
+    try await db.ensureState(); try await db.setMeta("registered", "true")
+    let transport = ScriptedTransport([
+        Step("/api/sync/pull?since=0", .text("{}")),
+        Step("/api/library/changes?since=0", .offline, before: { throw URLError(.timedOut) })
+    ])
+    let sync = SyncClient(db: db, transport: transport)
+    await #expect(throws: DecodingError.self) { try await sync.sync() }
+    await transport.assertFinished()
+}
+
 @Test func lostPushRetriesExactSnapshotAndRetainsConcurrentEdit() async throws {
     let db = try LocalDatabase(path: ":memory:")
     try await db.ensureState()
@@ -195,9 +308,11 @@ private func episode() -> Episode {
     ])
     await #expect(throws: Offline.self) { try await SyncClient(db: db, transport: transport).sync() }
     #expect(try await db.getMeta("catalogueCursor") == nil)
+    #expect(try await db.initialCatalogueComplete() == false)
     #expect(try await db.query("SELECT id FROM episode").isEmpty)
     try await SyncClient(db: db, transport: transport).sync()
     #expect(try await db.getMeta("catalogueCursor") == "18")
+    #expect(try await db.initialCatalogueComplete())
     #expect(try await db.query("SELECT id FROM episode").count == 1)
     #expect(await transport.requests.filter { $0.path == "/api/library/changes?since=0" }.count == 2)
     await transport.assertFinished()
@@ -243,15 +358,24 @@ private func episode() -> Episode {
         await #expect(throws: Offline.self) { try await SyncClient(db: db, transport: transport).sync() }
         #expect(try await db.getMeta("userCursor") == "5")
         #expect(try await db.getMeta("catalogueCursor") == "17")
+        #expect(try await db.initialCatalogueComplete() == false)
         return try await db.installation().id
     }
     let id = try await firstRun()
-    let db = try LocalDatabase(path: path.path)
-    try await SyncClient(db: db, transport: transport).sync()
-    #expect(try await db.installation().id == id)
-    #expect(try await db.getMeta("catalogueCursor") == "44")
+    do {
+        let db = try LocalDatabase(path: path.path)
+        try await SyncClient(db: db, transport: transport).sync()
+        #expect(try await db.installation().id == id)
+        #expect(try await db.getMeta("catalogueCursor") == "44")
+    }
+    let reopened = try LocalDatabase(path: path.path)
+    #expect(try await reopened.initialCatalogueComplete())
     let view = View(id: "v", name: "All", filter: .init(), sort: .publishedDesc, limit: nil)
-    #expect(try await db.evaluate(view, now: 10).compactMap { $0["id"]?.string } == ["e"])
+    #expect(try await reopened.evaluate(view, now: 10).compactMap { $0["id"]?.string } == ["e"])
+    try await reopened.resetCatalogueProgress()
+    #expect(try await reopened.initialCatalogueComplete() == false)
+    #expect(try await reopened.getMeta("catalogueCursor") == nil)
+    #expect(try await reopened.evaluate(view, now: 10).compactMap { $0["id"]?.string } == ["e"])
     await transport.assertFinished()
 }
 
@@ -272,7 +396,7 @@ private func episode() -> Episode {
     let client = SyncClient(db: db, transport: transport)
     for step in fixture["steps"].array {
         try await client.sync()
-        let snapshot = try await db.readLibrary()
+        let snapshot = try await db.readCatalogueFixture()
         #expect(snapshot.podcastLinks[initial["subscriptions"].array[0]["id"].string] == step["expected"]["podcast"].nullableString)
         #expect(snapshot.episodeLinks[initial["episodes"].array[0]["id"].string] == step["expected"]["episode"].nullableString)
         #expect(try await db.getMeta("catalogueCursor") == String(step["page"]["cursor"].int))
@@ -323,6 +447,7 @@ private func episode() -> Episode {
         ])
         await #expect(throws: SyncResponseFailure.self) { try await SyncClient(db: db, transport: transport).sync() }
         #expect(try await db.getMeta("catalogueCursor") == nil)
+        #expect(try await db.initialCatalogueComplete() == false)
         await transport.assertFinished()
     }
 }
@@ -341,7 +466,9 @@ private func episode() -> Episode {
         })
     ])
     let sync = SyncClient(db: db, transport: transport, onLibraryPage: {
-        #expect((try? await db.readLibrary().episodes.map(\.id)) == ["e"])
+        let snapshot = try? await db.readCatalogueFixture()
+        #expect(snapshot?.episodes.map(\.id) == ["e"])
+        #expect(snapshot?.isReady == false)
         #expect((try? await db.getMeta("catalogueCursor")) == "10")
         await notifications.set()
     })
@@ -378,4 +505,137 @@ private func episode() -> Episode {
         #expect(try await db.getMeta("userCursor") == "3")
         await transport.assertFinished()
     }
+}
+
+
+@Test func spotlightPendingWritesPersistAndUpdateEligibility() async throws {
+    let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+    try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: false)
+    defer { try? FileManager.default.removeItem(at: directory) }
+    let path = directory.appendingPathComponent("library.sqlite").path
+    var db: LocalDatabase? = try LocalDatabase(path: path, standalone: true)
+    try await db!.ensureState()
+    var sub = subscription()
+    sub.unsubscribedAt = nil
+    try await db!.upsertLibrary(subscriptions: [sub], episodes: [episode()])
+    let batch = try await db!.spotlightChanges()
+    #expect(batch.count == 3)
+    #expect(try await db!.spotlightChanges(limit: 1).count == 1)
+    #expect(batch.first { $0.kind == .episode }?.record?.podcast == "Podcast")
+    try await db!.record(.setStar(episodeId: "e", starred: true), at: 1)
+    try await db!.commitSpotlightCheckpoint("first", through: batch.last?.sequence)
+    db = nil
+    let reopened = try LocalDatabase(path: path, standalone: true)
+    #expect(try await reopened.spotlightCheckpoint() == "first")
+    #expect(try await reopened.spotlightChanges().map(\.id) == ["e"])
+
+    sub.title = "Renamed"
+    sub.unsubscribedAt = 2
+    try await reopened.upsertLibrary(subscriptions: [sub], episodes: [])
+    let renamed = try await reopened.spotlightChanges()
+    let renamedEpisode = try #require(renamed.first { $0.kind == .episode })
+    #expect(renamedEpisode.record?.podcast == "Renamed")
+    let removedPodcast = try #require(renamed.first { $0.kind == .podcast })
+    #expect(removedPodcast.record == nil)
+    try await reopened.commitSpotlightCheckpoint("second", through: renamed.last?.sequence)
+
+    try await reopened.recordAll([
+        .addEntry(playlistId: defaultPlaylistId, episodeId: "e", placement: .last),
+        .setStar(episodeId: "e", starred: false)
+    ], at: 3)
+    let retained = try #require(try await reopened.spotlightChanges().first)
+    #expect(retained.record != nil)
+    try await reopened.commitSpotlightCheckpoint("third", through: retained.sequence)
+    try await reopened.record(.removeEntry(playlistId: defaultPlaylistId, episodeId: "e"), at: 4)
+    let removal = try #require(try await reopened.spotlightChanges().first)
+    #expect(removal.record == nil)
+    try await reopened.commitSpotlightCheckpoint("fourth", through: removal.sequence)
+    #expect(try await reopened.spotlightChanges().isEmpty)
+    try await reopened.prepareSpotlightRebuild()
+    #expect(try await reopened.spotlightCheckpoint() == nil)
+    #expect(try await reopened.spotlightChanges().isEmpty)
+    while try await reopened.seedSpotlightRebuildChunk(limit: 1) {}
+    #expect(try await reopened.spotlightChanges().map(\.kind) == [.playlist])
+}
+
+
+@Test func resetRejectsAnInFlightFinalCataloguePage() async throws {
+    let db = try LocalDatabase(path: ":memory:")
+    try await db.ensureState()
+    try await db.setMeta("registered", "true")
+    let transport = try ScriptedTransport([
+        Step("/api/sync/pull?since=0", pull(1, snapshot: .initial())),
+        Step("/api/library/changes?since=0", library(1, subscriptions: [subscription()], episodes: [episode()]), before: {
+            try await db.resetCatalogueProgress()
+        })
+    ])
+    await #expect(throws: CancellationError.self) { try await SyncClient(db: db, transport: transport).sync() }
+    #expect(try await db.initialCatalogueComplete() == false)
+    #expect(try await db.getMeta("catalogueCursor") == nil)
+    #expect(try await db.hasEpisode(id: "e") == false)
+    await transport.assertFinished()
+}
+
+
+@Test func spotlightRepairResumesBoundedSeedingAndRequeuesJournaledIdentifiers() async throws {
+    let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+    try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: false)
+    defer { try? FileManager.default.removeItem(at: directory) }
+    let path = directory.appendingPathComponent("library.sqlite").path
+    var db: LocalDatabase? = try LocalDatabase(path: path, standalone: true)
+    try await db!.ensureState()
+    var sub = subscription()
+    sub.unsubscribedAt = nil
+    var other = episode()
+    other.id = "second"
+    other.guid = "second"
+    try await db!.upsertLibrary(subscriptions: [sub], episodes: [episode(), other])
+
+    let first = try await db!.spotlightChanges()
+    try await db!.requeueSpotlightItems([(.episode, "e")])
+    try await db!.commitSpotlightCheckpoint("journaled", through: first.last?.sequence)
+    let requeued = try #require(try await db!.spotlightChanges().first)
+    #expect(requeued.id == "e" && requeued.sequence > (first.last?.sequence ?? 0))
+    try await db!.commitSpotlightCheckpoint("repaired", through: requeued.sequence)
+    try await db!.requestSpotlightRepair()
+
+    db = nil
+    var reopened: LocalDatabase? = try LocalDatabase(path: path, standalone: true)
+    #expect(try await reopened!.spotlightRepairRequested())
+    try await reopened!.prepareSpotlightRebuild()
+    #expect(try await reopened!.spotlightChanges().isEmpty)
+    #expect(try await reopened!.seedSpotlightRebuildChunk(limit: 1))
+    #expect(try await reopened!.spotlightChanges().map(\.id) == ["e"])
+    try await reopened!.record(.addEntry(playlistId: defaultPlaylistId, episodeId: "e", placement: .last), at: 2)
+    try await reopened!.record(.reportPosition(playlistId: defaultPlaylistId, episodeId: "e", position: 3, listenedAt: 4), at: 4)
+    reopened = nil
+    let resumed = try LocalDatabase(path: path, standalone: true)
+    #expect(try await resumed.seedSpotlightRebuildChunk(limit: 1))
+    #expect(try await resumed.spotlightChanges().map(\.id) == ["e", "second"])
+    #expect(try await resumed.loadState().playlists.first?.entries.first?.position == 3)
+}
+
+@Test func separateConnectionCannotCommitPageWithResetEpoch() async throws {
+    let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+    try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: false)
+    defer { try? FileManager.default.removeItem(at: directory) }
+    let path = directory.appendingPathComponent("library.sqlite").path
+    let db = try LocalDatabase(path: path)
+    let other = try SQLite(path: path)
+    try await db.upsertLibrary(subscriptions: [], episodes: [], cursor: 5)
+    let progress = try await db.catalogueProgress()
+    #expect(progress.cursor == 5)
+    try other.transaction {
+        try other.execute("DELETE FROM sync_meta WHERE key IN ('catalogueCursor', 'catalogueReaderV6', 'initialCatalogueComplete')")
+        try other.execute("INSERT INTO sync_meta(key, value) VALUES ('catalogueReset', 'external-reset')")
+    }
+
+    await #expect(throws: CancellationError.self) {
+        try await db.commitCataloguePage(subscriptions: [subscription()], episodes: [episode()], cursor: 8,
+                                         complete: true, reset: progress.reset)
+    }
+    let reset = try await db.catalogueProgress()
+    #expect(reset.cursor == 0 && reset.reset != progress.reset)
+    #expect(try await db.initialCatalogueComplete() == false)
+    #expect(try await db.hasEpisode(id: "e") == false)
 }

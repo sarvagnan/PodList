@@ -25,10 +25,12 @@ let package = Package(
                           swiftSettings: [.unsafeFlags(["-application-extension"], .when(platforms: [.macOS]))],
                           linkerSettings: [.unsafeFlags(["-Xlinker", "-e", "-Xlinker", "_NSExtensionMain",
                                                         "-Xlinker", "-application_extension"], .when(platforms: [.macOS]))]),
-        .target(name: "ProtocolTestSupport", path: "Tests/ProtocolTestSupport"),
+        .executableTarget(name: "BenchUpsert", dependencies: ["PodListData", "PodListDomain"], path: "Benchmarks/Upsert"),
+        .target(name: "ProtocolTestSupport", dependencies: ["PodListDomain"], path: "Tests/ProtocolTestSupport"),
+        .target(name: "SyncBenchmarkSupport", path: "Tests/SyncBenchmarkSupport", linkerSettings: [.linkedLibrary("sqlite3")]),
         .testTarget(name: "PodListDomainTests", dependencies: ["PodListDomain", "ProtocolTestSupport"]),
         .testTarget(name: "PodListDataTests", dependencies: ["PodListData", "ProtocolTestSupport"]),
-        .testTarget(name: "PodListUITests", dependencies: ["PodListUI", "PodListData", "PodListDomain", "PodListAutomation"])
+        .testTarget(name: "PodListUITests", dependencies: ["PodListUI", "PodListData", "PodListDomain", "PodListAutomation", "ProtocolTestSupport", "SyncBenchmarkSupport"])
     ],
     swiftLanguageModes: [.v6]
 )

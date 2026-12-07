@@ -102,14 +102,9 @@ func expandedPodcastHeaderLeavesControlsAndEpisodeSpaceAbovePlayer(scale: CGFloa
 }
 
 @MainActor @Test func nativeEpisodeTableCanScrollItsLastRowAboveThePlayer() throws {
-    struct Row: Identifiable { let id: Int }
     let inset: CGFloat = 108
-    let root = Table((0..<30).map { Row(id: $0) }) {
-        TableColumn("Episode") { row in Text("Episode \(row.id)") }
-    }
-    .tableStyle(.inset)
-    .playbackBarScrollClearance()
-    .environment(\.libraryPlaybackBarInset, inset)
+    let root = nativeTableFixture(podcastTableRows(30), width: 600, podcast: true)
+        .environment(\.libraryPlaybackBarInset, inset)
     let host = NSHostingView(rootView: root)
     host.frame = CGRect(x: 0, y: 0, width: 600, height: 350)
     host.layoutSubtreeIfNeeded()
@@ -125,22 +120,7 @@ func expandedPodcastHeaderLeavesControlsAndEpisodeSpaceAbovePlayer(scale: CGFloa
 
 @MainActor @Test(arguments: [400.0, 480.0, 640.0, 735.0, 955.0])
 func podcastColumnsFitAndStayStableWhenTheViewportHeightChanges(width: CGFloat) throws {
-    struct Row: Identifiable { let id: Int }
-    let layout = EpisodeTableLayout(width: width)
-    let rows = (0..<6).map { Row(id: $0) }
-    let root = Table(rows) {
-        TableColumn("Episode") { row in Text("Episode \(row.id)") }.width(layout.podcastTitle)
-        if layout.showsDateOrPosition {
-            TableColumn("Published") { _ in Text("Nov 23, 2026") }.width(EpisodeTableLayout.published)
-        }
-        if layout.showsLength {
-            TableColumn("Length") { _ in Text("25:34") }.width(EpisodeTableLayout.length)
-        }
-        if layout.showsState {
-            TableColumn("State") { _ in Text("In progress") }.width(EpisodeTableLayout.podcastState)
-        }
-    }.tableStyle(.inset)
-        .scrollIndicators(.never, axes: .vertical)
+    let root = nativeTableFixture(podcastTableRows(6), width: width, podcast: true)
     let host = NSHostingView(rootView: root)
     host.frame = CGRect(x: 0, y: 0, width: width, height: 393)
     host.layoutSubtreeIfNeeded()
@@ -148,7 +128,7 @@ func podcastColumnsFitAndStayStableWhenTheViewportHeightChanges(width: CGFloat) 
     let scroll = try #require(table.enclosingScrollView)
     scroll.scrollerStyle = .legacy
     #expect(table.tableColumns.allSatisfy { $0.resizingMask.contains(.userResizingMask) })
-    let columns = 0..<table.numberOfColumns
+    let columns = table.tableColumns.indices.filter { !table.tableColumns[$0].isHidden }
     var initialFrames: [CGRect]?
     for height: CGFloat in [393, 100, 393] {
         host.frame.size.height = height
@@ -175,11 +155,18 @@ func podcastColumnsFitAndStayStableWhenTheViewportHeightChanges(width: CGFloat) 
     host.frame.size.height = 100
     host.layoutSubtreeIfNeeded()
     let clip = scroll.contentView
-    clip.scroll(to: CGPoint(x: 0, y: table.rect(ofRow: rows.count - 1).maxY))
+    clip.scroll(to: CGPoint(x: 0, y: table.rect(ofRow: table.numberOfRows - 1).maxY))
     #expect(scroll.documentVisibleRect.minY > 0, "The table must still scroll when the rows overflow")
 }
 
-@MainActor private func descendants(_ view: NSView) -> [NSView] {
+@MainActor private func podcastTableRows(_ count: Int) -> PodcastPageRows {
+    PodcastPageRows((0..<count).map {
+        PodcastPageEpisode(guid: "episode-\($0)", title: "Episode \($0)", description: "", published: 0,
+                           duration: 723, localID: nil, badge: EpisodeBadge())
+    }, title: "A podcast", artworkURL: nil)
+}
+
+private func descendants(_ view: NSView) -> [NSView] {
     view.subviews.flatMap { [$0] + descendants($0) }
 }
 #endif

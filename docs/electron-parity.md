@@ -20,7 +20,7 @@ Baseline: `t3/electron-device-kind` (63dd7f1), 25 November 2026. The native refe
 | Subscription list, grouping, unread counts and Episode sorting | **Has it** | Library groups by Download Rule and can open and sort Episodes. |
 | Subscription Playback Settings and Played threshold | **Has it** | The existing Subscription route writes overrides through the sync engine. |
 | Publisher audio and Artwork, with server fallback on connected Devices | **Partial** | Playback tries publisher audio and configured fallback. Artwork uses the server thumbnail path in some cases. Standalone media needs publisher-only handling. |
-| Playback controls, Now Playing, Speed, skip, volume boost and Sleep Timer | **Has it** | Shared Playback, player bar and drawer provide these. The native menu and separate Now Playing window have gaps below. |
+| Playback controls, Now Playing, Speed, skip, volume boost and Sleep Timer | **Has it** | Shared Playback, player bar and drawer provide these. Native menu differences are listed below. |
 | Chapters, offline Chapters and publisher website links | **Partial** | Stored and server-resolved Chapters exist. Mac also resolves downloaded ID3 Chapters. Electron needs standalone chapter-source handling and full publisher-link coverage. |
 | Media keys, system Now Playing and playback with window closed | **Partial** | Chromium Media Session is implemented. Window closure currently hides the page only with MCP enabled. System behavior needs platform verification. |
 | Listening log, Listening Timeline, History, Rewind and Listening stats | **Has it** | Separate Playlist tabs, Rewind preview, permanent log, and stats screen with periods, streak, chart and table. |

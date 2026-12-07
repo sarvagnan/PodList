@@ -63,6 +63,7 @@ export function StatusBadge({ status }: { readonly status: "Playing" | "Paused" 
 export function LoadingRows({ label }: { readonly label: string }) {
   return (
     <div
+      // oxlint-disable-next-line jsx-a11y/prefer-tag-over-role -- Keep the live region on its existing layout wrapper.
       role="status"
       aria-label={label}
       className="mx-5 max-w-[920px] space-y-3 py-2 md:mx-8 md:max-w-[896px]"

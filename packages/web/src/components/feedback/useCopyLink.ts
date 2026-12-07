@@ -27,6 +27,7 @@ export function useCopyText() {
         })
       }
     },
+    // oxlint-disable-next-line react/memo-dependencies -- Retry calls this same memoized callback.
     [toasts]
   )
   return copy
