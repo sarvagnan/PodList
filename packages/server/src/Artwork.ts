@@ -1,5 +1,5 @@
 import { createHash } from "node:crypto"
-import { mkdir, readFile, rename, writeFile } from "node:fs/promises"
+import { mkdir, readFile, rename, stat, writeFile } from "node:fs/promises"
 import { join } from "node:path"
 import { Media as MediaContract } from "@podlist/api"
 import { Effect } from "effect"
@@ -17,6 +17,11 @@ import { Upstream } from "./Media.ts"
 export const sizes = [64, 128, 256, 512] as const
 const largestDownload = 25 * 1024 * 1024
 const userAgent = "PodList/0.1 (self-hosted podcast client)"
+
+/** How long an image the publisher failed to serve is answered from that failure, rather
+ * than asked for again: a broken image is not refetched on every request. A feed that fixes
+ * it usually names a new URL, which is fetched at once. */
+export const failureRetryMillis = 24 * 60 * 60 * 1000
 
 const sizeFor = (requested: number) => sizes.find((s) => s >= requested) ?? 512
 
@@ -44,21 +49,58 @@ export const ArtworkRoute = (cacheDir: string) =>
           Effect.orDie
         )
 
-      const resize = (url: string, size: number) =>
-        Effect.tryPromise(async () => {
-          const response = await upstream(
-            new Request(url, { headers: { "user-agent": userAgent }, redirect: "follow" })
-          )
-          if (!response.ok) throw new Error(`upstream ${response.status}`)
-          if (Number(response.headers.get("content-length") ?? 0) > largestDownload) {
-            throw new Error("image too large")
+      const fileFor = (url: string, suffix: string) =>
+        join(cacheDir, `${createHash("sha256").update(url).digest("hex").slice(0, 32)}-${suffix}`)
+      // Write then rename, so a concurrent reader never sees half a file.
+      const save = async (file: string, bytes: Uint8Array) => {
+        const partial = `${file}.${process.pid}.part`
+        await writeFile(partial, bytes)
+        await rename(partial, file)
+      }
+
+      // One publisher fetch per image makes every size, so later sizes come from disk.
+      // Concurrent first requests share it; a failure is remembered on disk.
+      const inFlight = new Map<string, Promise<ReadonlyMap<number, Buffer>>>()
+      const fetchAll = (url: string) => {
+        const running = inFlight.get(url)
+        if (running) return running
+        const work = (async () => {
+          try {
+            const response = await upstream(
+              new Request(url, { headers: { "user-agent": userAgent }, redirect: "follow" })
+            )
+            if (!response.ok) throw new Error(`upstream ${response.status}`)
+            if (Number(response.headers.get("content-length") ?? 0) > largestDownload) {
+              throw new Error("image too large")
+            }
+            const original = sharp(Buffer.from(await response.arrayBuffer()))
+            const resized = new Map<number, Buffer>()
+            for (const size of sizes) {
+              const bytes = await original
+                .clone()
+                .resize(size, size, { fit: "cover" })
+                .webp({ quality: 80 })
+                .toBuffer()
+              resized.set(size, bytes)
+              await save(fileFor(url, `${size}.webp`), bytes).catch(() => undefined)
+            }
+            return resized
+          } catch (error) {
+            await save(fileFor(url, "failed"), new Uint8Array()).catch(() => undefined)
+            throw error
+          } finally {
+            inFlight.delete(url)
           }
-          const original = Buffer.from(await response.arrayBuffer())
-          return sharp(original)
-            .resize(size, size, { fit: "cover" })
-            .webp({ quality: 80 })
-            .toBuffer()
-        })
+        })()
+        inFlight.set(url, work)
+        return work
+      }
+      const recentlyFailed = (url: string) =>
+        Effect.tryPromise(() => stat(fileFor(url, "failed"))).pipe(
+          Effect.map((failed) => Date.now() - failed.mtimeMs < failureRetryMillis),
+          Effect.orElseSucceed(() => false)
+        )
+      const unavailable = () => HttpServerResponse.text("Image unavailable", { status: 502 })
 
       yield* router.add(
         "GET",
@@ -71,29 +113,21 @@ export const ArtworkRoute = (cacheDir: string) =>
             return HttpServerResponse.text("Missing image url", { status: 400 })
           }
           const size = sizeFor(Number(query.get("size") ?? 512))
-          const file = join(
-            cacheDir,
-            `${createHash("sha256").update(url).digest("hex").slice(0, 32)}-${size}.webp`
-          )
-          const cached = yield* Effect.tryPromise(() => readFile(file)).pipe(Effect.option)
+          const cached = yield* Effect.tryPromise(() =>
+            readFile(fileFor(url, `${size}.webp`))
+          ).pipe(Effect.option)
           if (cached._tag === "Some") return webp(cached.value)
+          if (yield* recentlyFailed(url)) return unavailable()
 
           if (!(yield* inCatalogue(url))) {
             return HttpServerResponse.text("Not a catalogue image", { status: 404 })
           }
-          return yield* resize(url, size).pipe(
-            Effect.tap((bytes) =>
-              Effect.tryPromise(async () => {
-                // Write then rename, so a concurrent reader never sees half a file.
-                const partial = `${file}.${process.pid}.part`
-                await writeFile(partial, bytes)
-                await rename(partial, file)
-              }).pipe(Effect.ignore)
-            ),
-            Effect.map(webp),
-            Effect.catch(() =>
-              Effect.succeed(HttpServerResponse.text("Image unavailable", { status: 502 }))
-            )
+          return yield* Effect.tryPromise(() => fetchAll(url)).pipe(
+            Effect.map((resized) => {
+              const bytes = resized.get(size)
+              return bytes ? webp(bytes) : unavailable()
+            }),
+            Effect.catch(() => Effect.succeed(unavailable()))
           )
         })
       )

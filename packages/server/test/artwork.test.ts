@@ -14,12 +14,14 @@ const podcastArt = "http://art.example.test/podcast.svg"
 const chapterArt = "https://art.example.test/chapter-2.png"
 const svg = `<svg xmlns="http://www.w3.org/2000/svg" width="3000" height="2000"><rect width="3000" height="2000" fill="#2b50c8"/></svg>`
 
+const sharedArt = "https://art.example.test/shared.png"
 const fetched: Array<string> = []
-const upstream = (request: Request) => {
+const upstream = async (request: Request) => {
   fetched.push(request.url)
-  if (request.url.endsWith("broken.png"))
-    return Promise.resolve(new Response("nope", { status: 500 }))
-  return Promise.resolve(new Response(svg, { headers: { "content-type": "image/svg+xml" } }))
+  // Long enough for concurrent first requests to overlap.
+  await new Promise((resolve) => setTimeout(resolve, 20))
+  if (request.url.endsWith("broken.png")) return new Response("nope", { status: 500 })
+  return new Response(svg, { headers: { "content-type": "image/svg+xml" } })
 }
 
 const seeded = Layer.effectDiscard(
@@ -42,6 +44,17 @@ const seeded = Layer.effectDiscard(
       audio_url: "https://cdn.example.test/ep1.mp3",
       artwork_url: "https://art.example.test/broken.png",
       chapters: JSON.stringify([{ start: 0, title: "Two", artwork: { url: chapterArt } }])
+    })}`
+    yield* sql`INSERT INTO episode ${sql.insert({
+      id: "ep2",
+      subscription_id: "s",
+      guid: "g2",
+      title: "t",
+      description: "",
+      published: 0,
+      audio_url: "https://cdn.example.test/ep2.mp3",
+      artwork_url: sharedArt,
+      chapters: "[]"
     })}`
   })
 )
@@ -84,7 +97,25 @@ describe("artwork", () => {
     expect(fetched).not.toContain("http://169.254.169.254/latest/meta-data")
   })
 
-  it("answers 502 when the image host fails", async () => {
-    expect((await get("https://art.example.test/broken.png", 64)).status).toBe(502)
+  it("makes every size from one publisher fetch", async () => {
+    expect((await get(podcastArt, 256)).status).toBe(200)
+    const large = await get(podcastArt, 512)
+    expect(large.status).toBe(200)
+    const image = await sharp(Buffer.from(await large.arrayBuffer())).metadata()
+    expect([image.width, image.height]).toEqual([512, 512])
+    expect(fetched.filter((u) => u === podcastArt)).toHaveLength(1)
+  })
+
+  it("shares one publisher fetch between concurrent first requests", async () => {
+    const responses = await Promise.all([get(sharedArt, 64), get(sharedArt, 256), get(sharedArt, 512)])
+    expect(responses.map((r) => r.status)).toEqual([200, 200, 200])
+    expect(fetched.filter((u) => u === sharedArt)).toHaveLength(1)
+  })
+
+  it("answers 502 when the image host fails, and remembers it instead of asking again", async () => {
+    const broken = "https://art.example.test/broken.png"
+    expect((await get(broken, 64)).status).toBe(502)
+    expect((await get(broken, 256)).status).toBe(502)
+    expect(fetched.filter((u) => u === broken)).toHaveLength(1)
   })
 })
