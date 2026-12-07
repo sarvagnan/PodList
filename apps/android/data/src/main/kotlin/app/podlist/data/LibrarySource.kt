@@ -3,6 +3,7 @@ package app.podlist.data
 import app.podlist.domain.*
 import kotlinx.serialization.encodeToString
 import java.io.File
+import java.io.IOException
 import java.net.URLEncoder
 import java.security.MessageDigest
 import java.util.UUID
@@ -271,8 +272,9 @@ class DeviceLibrary(private val db: LocalDatabase, private val http: PublisherTr
                 id3Chapters(response.bytes ?: byteArrayOf())
             }.getOrElse { failed = true; emptyList() }
         }
-        // Chapters found despite a failure are kept, and the lookup retried on the next play or download.
-        if (failed && chapters.isEmpty()) return@synchronized chapters
+        // Nothing found because a source couldn't be asked is not an answer: the caller retries at
+        // the next play or download. Chapters found despite a failure are kept meanwhile.
+        if (failed && chapters.isEmpty()) throw IOException("Could not read Chapters")
         db.execute("UPDATE episode SET chapters = ?, chapters_fetched_at = ? WHERE id = ?", listOf(ProtocolJson.encodeToString(chapters), if (failed) null else now(), episodeId))
         db.notifyChanged()
         chapters
