@@ -107,7 +107,11 @@ describe("artwork", () => {
   })
 
   it("shares one publisher fetch between concurrent first requests", async () => {
-    const responses = await Promise.all([get(sharedArt, 64), get(sharedArt, 256), get(sharedArt, 512)])
+    const responses = await Promise.all([
+      get(sharedArt, 64),
+      get(sharedArt, 256),
+      get(sharedArt, 512)
+    ])
     expect(responses.map((r) => r.status)).toEqual([200, 200, 200])
     expect(fetched.filter((u) => u === sharedArt)).toHaveLength(1)
   })

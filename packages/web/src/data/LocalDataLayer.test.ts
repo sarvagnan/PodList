@@ -336,7 +336,9 @@ describe("Chapters from a download", () => {
       file.stored = true
       yield* SubscriptionRef.set(
         downloads.status,
-        new Map([[episodeId, { _tag: "Stored", bytes: id3.length, manual: true } as DownloadStatus]])
+        new Map([
+          [episodeId, { _tag: "Stored", bytes: id3.length, manual: true } as DownloadStatus]
+        ])
       )
       yield* Effect.promise(() => stored)
 
