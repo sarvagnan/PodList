@@ -72,6 +72,12 @@
       "feedUrls": ["https://example.test/café"]
     },
     {
+      "name": "ISO-8859-1 declaration with a Windows-1252 quote",
+      "bytes": "PD94bWwgdmVyc2lvbj0iMS4wIiBlbmNvZGluZz0iSVNPLTg4NTktMSI/Pgo8b3BtbCB2ZXJzaW9uPSIyLjAiPjxib2R5PjxvdXRsaW5lIHRleHQ9IpIiIHhtbFVybD0iaHR0cHM6Ly9leGFtcGxlLnRlc3QvcXVvdGWSIi8+PC9ib2R5Pjwvb3BtbD4=",
+      "text": "<?xml version=\"1.0\" encoding=\"ISO-8859-1\"?>\n<opml version=\"2.0\"><body><outline text=\"’\" xmlUrl=\"https://example.test/quote’\"/></body></opml>",
+      "feedUrls": ["https://example.test/quote’"]
+    },
+    {
       "name": "Windows-1252 declaration",
       "bytes": "PD94bWwgdmVyc2lvbj0iMS4wIiBlbmNvZGluZz0id2luZG93cy0xMjUyIj8+CjxvcG1sIHZlcnNpb249IjIuMCI+PGJvZHk+PG91dGxpbmUgdGV4dD0iSXSScyBvbiIgeG1sVXJsPSJodHRwczovL2V4YW1wbGUudGVzdC9pdJJzIi8+PC9ib2R5Pjwvb3BtbD4=",
       "text": "<?xml version=\"1.0\" encoding=\"windows-1252\"?>\n<opml version=\"2.0\"><body><outline text=\"It’s on\" xmlUrl=\"https://example.test/it’s\"/></body></opml>",

@@ -32,6 +32,10 @@ export function buildOpmlVectors() {
       `<?xml version="1.0" encoding="ISO-8859-1"?>
 <opml version="2.0"><body><outline text="Café" xmlUrl="https://example.test/café"/></body></opml>`
     ),
+    "ISO-8859-1 declaration with a Windows-1252 quote": singleByte(
+      `<?xml version="1.0" encoding="ISO-8859-1"?>
+<opml version="2.0"><body><outline text="’" xmlUrl="https://example.test/quote’"/></body></opml>`
+    ),
     "Windows-1252 declaration": singleByte(
       `<?xml version="1.0" encoding="windows-1252"?>
 <opml version="2.0"><body><outline text="It’s on" xmlUrl="https://example.test/it’s"/></body></opml>`
