@@ -9,6 +9,24 @@ import { type SubscriptionRow, toSubscription } from "./Subscriptions.ts"
 // deletes then inserts rather than relying on ON CONFLICT REPLACE, because SQLite
 // applies the outer statement's conflict policy inside triggers.
 
+/** Every episode column except the chapters cache (`chapters`, `chapters_fetched_at`). */
+export const episodeCatalogueColumns = [
+  "id",
+  "subscription_id",
+  "guid",
+  "title",
+  "title_folded",
+  "description",
+  "description_folded",
+  "published",
+  "duration",
+  "audio_url",
+  "artwork_url",
+  "audio_updated_at",
+  "chapters_url",
+  "website_url"
+] as const
+
 export const migrations = {
   "0003_catalogue_changes": Effect.gen(function* () {
     const sql = yield* SqlClient.SqlClient
@@ -41,6 +59,18 @@ export const migrations = {
           INSERT INTO catalogue_change (kind, row_id) VALUES ('${table}', OLD.id);
         END`)
     }
+  }),
+  "0006_chapters_cache_is_not_a_change": Effect.gen(function* () {
+    const sql = yield* SqlClient.SqlClient
+    // Storing fetched chapters fills a cache; it must not advance the Library cursor and
+    // make every client reload. Clients fetch an Episode's chapters when they show them.
+    yield* sql`DROP TRIGGER episode_update_change`
+    yield* sql.unsafe(`CREATE TRIGGER episode_update_change
+      AFTER UPDATE OF ${episodeCatalogueColumns.join(", ")} ON episode
+      BEGIN
+        DELETE FROM catalogue_change WHERE kind = 'episode' AND row_id = NEW.id;
+        INSERT INTO catalogue_change (kind, row_id) VALUES ('episode', NEW.id);
+      END`)
   })
 } satisfies Record<string, Effect.Effect<void, unknown, SqlClient.SqlClient>>
 

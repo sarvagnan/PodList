@@ -22,7 +22,8 @@ it.effect(
       SqliteMigrator.layer({
         loader: Migrator.fromRecord({
           ...syncMigrations,
-          ...catalogueMigrations,
+          "0003_catalogue_changes": catalogueMigrations["0003_catalogue_changes"],
+          "0004_catalogue_deletes": catalogueMigrations["0004_catalogue_deletes"],
           "0002_feed_state": libraryMigrations["0002_feed_state"]
         }),
         table: "server_migrations"
