@@ -39,16 +39,22 @@ private struct FeedHTTP: PublisherReader {
 
 @Test(arguments: try Fixtures.document("opml.json")["cases"].array)
 func opmlImportVector(_ vector: JSON) throws {
-    let xml = vector["xml"].string
+    // Byte cases are files saved in another encoding; they go through the file import decode.
+    func read() throws -> String {
+        guard let bytes = vector.object["bytes"] else { return vector["xml"].string }
+        let text = try OPML.decode(try #require(Data(base64Encoded: bytes.string)))
+        if let expected = vector.object["text"] { #expect(text == expected.string) }
+        return text
+    }
     if let reason = vector.object["rejection"] {
         do {
-            _ = try OPML.parse(xml)
+            _ = try OPML.parse(read())
             Issue.record("Accepted malformed OPML: \(vector["name"].string)")
         } catch let failure as OPMLFailure {
             #expect(failure.message == reason.string)
         }
     } else {
-        #expect(try OPML.parse(xml) == vector["feedUrls"].array.map(\.string))
+        #expect(try OPML.parse(read()) == vector["feedUrls"].array.map(\.string))
     }
 }
 

@@ -297,10 +297,20 @@ describe("Subscriptions", () => {
   for (const vector of vectors.cases) {
     it.effect(`imports shared OPML case: ${vector.name}`, () =>
       Effect.gen(function* () {
+        // Files on disk are decoded by the uploading client (Opml.decode); the server reads text.
+        const decoded =
+          vector.bytes === undefined
+            ? { text: vector.xml }
+            : Opml.decode(Buffer.from(vector.bytes, "base64"))
+        if ("error" in decoded) {
+          assert.strictEqual(decoded.error, vector.rejection)
+          return
+        }
+        assert.strictEqual(decoded.text, vector.text ?? vector.xml)
         const client = yield* HttpApiTest.groups(PodListApi, ["subscriptions"])
         const subscriptions = client.subscriptions
         const run = subscriptions.importOpml({
-          payload: new Api.ImportRequest({ opml: vector.xml })
+          payload: new Api.ImportRequest({ opml: decoded.text })
         })
         if (vector.rejection !== undefined) {
           const failure = yield* run.pipe(Effect.flip)

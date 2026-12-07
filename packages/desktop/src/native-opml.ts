@@ -5,7 +5,7 @@ import { fileURLToPath } from "node:url"
 
 export const opmlByteLimit = 8 * 1024 * 1024
 export type OpenedOpml =
-  | { readonly name: string; readonly contents: string }
+  | { readonly name: string; readonly bytes: Uint8Array }
   | { readonly name: string; readonly error: string }
 
 export function opmlPath(input: string): string | null {
@@ -34,14 +34,12 @@ export async function readOpmlFile(path: string, limit = opmlByteLimit): Promise
       }
       if (bytesRead !== stat.size || (await handle.stat()).mtimeMs !== stat.mtimeMs)
         return { name, error: "This file changed while PodList was reading it. Try again." }
-      return {
-        name,
-        contents: new TextDecoder("utf-8", { fatal: true }).decode(buffer.subarray(0, bytesRead))
-      }
+      // The renderer decodes with the shared OPML rule (Opml.decode), honouring the declaration.
+      return { name, bytes: new Uint8Array(buffer.subarray(0, bytesRead)) }
     } finally {
       await handle.close()
     }
   } catch {
-    return { name, error: "Could not read this OPML file. Choose a readable UTF-8 file." }
+    return { name, error: "Could not read this OPML file. Choose a readable OPML file." }
   }
 }

@@ -100,11 +100,7 @@ internal class OpmlActions(private val model: AppModel, private val session: Ses
                             val xml = resolver.openInputStream(request.uri)!!.use { input ->
                                 val bytes = input.readNBytes(8 * 1024 * 1024 + 1)
                                 if (bytes.size > 8 * 1024 * 1024) throw InvalidOpml(OpmlProblem.TooLarge)
-                                try { bytes.decodeToString(throwOnInvalidSequence = true) }
-                                catch (e: java.nio.charset.CharacterCodingException) {
-                                    failureResource = R.string.opml_encoding_error
-                                    throw e
-                                }
+                                Opml.decode(bytes)
                             }
                             val name = resolver.query(request.uri, arrayOf(OpenableColumns.DISPLAY_NAME), null, null, null)?.use { cursor ->
                                 if (cursor.moveToFirst()) cursor.getString(0) else null
@@ -142,6 +138,8 @@ internal class OpmlActions(private val model: AppModel, private val session: Ses
                     OpmlProblem.MissingBody -> AppMessage(R.string.opml_missing_body)
                     OpmlProblem.Declarations -> AppMessage(R.string.opml_declarations_error)
                     OpmlProblem.TooLarge -> AppMessage(R.string.opml_size_error)
+                    OpmlProblem.InvalidEncoding -> AppMessage(R.string.opml_encoding_error, formatArgs = listOf(error.encoding))
+                    OpmlProblem.UnsupportedEncoding -> AppMessage(R.string.opml_encoding_unsupported, formatArgs = listOf(error.encoding))
                 }
                 mutable.update { it.copy(error = message) }
             }

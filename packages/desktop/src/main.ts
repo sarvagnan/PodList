@@ -1008,7 +1008,7 @@ if (!app.requestSingleInstanceLock()) {
       const files: OpenedOpml[] = []
       for (const path of pendingOpml.splice(0)) {
         const file = await readOpmlFile(path, budget)
-        if ("contents" in file) budget -= Buffer.byteLength(file.contents)
+        if ("bytes" in file) budget -= file.bytes.byteLength
         files.push(file)
       }
       return files

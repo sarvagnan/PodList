@@ -69,14 +69,9 @@ export class OpmlImport {
         throw new Error("Choose OPML files totalling at most 8 MiB.")
       const podcasts = new Map<string, ImportPodcast>()
       for (const file of files) {
-        const bytes = await file.arrayBuffer()
-        let xml: string
-        try {
-          xml = new TextDecoder("utf-8", { fatal: true }).decode(bytes)
-        } catch {
-          throw new Error("Save the OPML file as UTF-8 and try again.")
-        }
-        for (const podcast of await parse(xml)) {
+        const decoded = Opml.decode(new Uint8Array(await file.arrayBuffer()))
+        if ("error" in decoded) throw new Error(decoded.error)
+        for (const podcast of await parse(decoded.text)) {
           if (!podcasts.has(podcast.feedUrl)) podcasts.set(podcast.feedUrl, podcast)
         }
       }

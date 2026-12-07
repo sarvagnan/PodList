@@ -34,10 +34,53 @@ class PodcastDirectory(private val http: PublisherTransport = PublisherHttp()) {
 
 @Serializable data class ImportFailure(val feedUrl: String, val message: String? = null, val error: LookupError = LookupError.Response)
 @Serializable data class ImportSummary(val added: Int, val alreadySubscribed: Int, val failed: List<ImportFailure>)
-enum class OpmlProblem { Syntax, WrongDocument, MissingBody, Declarations, TooLarge }
-class InvalidOpml(val problem: OpmlProblem, val line: Int = 1) : Exception()
+enum class OpmlProblem { Syntax, WrongDocument, MissingBody, Declarations, TooLarge, InvalidEncoding, UnsupportedEncoding }
+class InvalidOpml(val problem: OpmlProblem, val line: Int = 1, val encoding: String = "") : Exception()
 
 object Opml {
+    private val declaration = Regex("""^<\?xml\s[^?]*?\bencoding\s*=\s*["']([^"']+)["']""")
+    private val utf8Names = setOf("utf-8", "utf8", "us-ascii", "ascii")
+    // A declaration readable as ASCII bytes cannot belong to a UTF-16 document without a BOM.
+    private val utf16Names = setOf("utf-16", "utf-16le", "utf-16be")
+
+    /** The encoding named in an ASCII-compatible XML declaration, as written. */
+    fun declaredEncoding(bytes: ByteArray): String? {
+        val prefix = buildString {
+            for (byte in bytes.take(256)) { if (byte == '>'.code.toByte()) break; append((byte.toInt() and 0xFF).toChar()) }
+        }
+        return declaration.find(prefix)?.groupValues?.get(1)
+    }
+
+    /** The one place OPML bytes become text. A BOM decides first (UTF-8 or UTF-16), then the
+     * encoding named in the XML declaration, then UTF-8. Invalid bytes are rejected, never replaced. */
+    fun decode(bytes: ByteArray): String {
+        fun at(index: Int) = bytes.getOrNull(index)?.toInt()?.and(0xFF)
+        var name = "UTF-8"
+        var charset: java.nio.charset.Charset = Charsets.UTF_8
+        var start = 0
+        if (at(0) == 0xEF && at(1) == 0xBB && at(2) == 0xBF) start = 3
+        else if (at(0) == 0xFF && at(1) == 0xFE) { name = "UTF-16LE"; charset = Charsets.UTF_16LE; start = 2 }
+        else if (at(0) == 0xFE && at(1) == 0xFF) { name = "UTF-16BE"; charset = Charsets.UTF_16BE; start = 2 }
+        else {
+            val declared = declaredEncoding(bytes)
+            if (declared != null) {
+                name = declared
+                val key = declared.lowercase(java.util.Locale.ROOT)
+                if (key in utf16Names) throw InvalidOpml(OpmlProblem.InvalidEncoding, encoding = declared)
+                if (key !in utf8Names) charset = try { java.nio.charset.Charset.forName(declared) }
+                    catch (_: IllegalArgumentException) { throw InvalidOpml(OpmlProblem.UnsupportedEncoding, encoding = declared) }
+            }
+        }
+        return try {
+            charset.newDecoder()
+                .onMalformedInput(java.nio.charset.CodingErrorAction.REPORT)
+                .onUnmappableCharacter(java.nio.charset.CodingErrorAction.REPORT)
+                .decode(java.nio.ByteBuffer.wrap(bytes, start, bytes.size - start)).toString()
+        } catch (_: java.nio.charset.CharacterCodingException) {
+            throw InvalidOpml(OpmlProblem.InvalidEncoding, encoding = name)
+        }
+    }
+
     fun parse(xml: String): List<String> {
         val root = try { safeXml(xml) } catch (e: org.xml.sax.SAXParseException) {
             throw InvalidOpml(OpmlProblem.Syntax, e.lineNumber.coerceAtLeast(1))

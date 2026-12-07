@@ -30,7 +30,7 @@ export function DesktopOpenOpml() {
           const opened = await bridge.take()
           if (!active || !opened.length) continue
           const files = opened.flatMap((file) => {
-            if ("contents" in file) return [new File([file.contents], file.name)]
+            if ("bytes" in file) return [new File([new Uint8Array(file.bytes)], file.name)]
             toast.add({ description: `${file.name}: ${file.error}`, timeout: 5000 })
             return []
           })

@@ -374,7 +374,8 @@ extension LocalDatabase {
 }
 
 public enum OPMLFailure: Error, Equatable {
-    case tooLarge, declarations, wrongDocument, missingBody, invalidEncoding
+    case tooLarge, declarations, wrongDocument, missingBody
+    case invalidEncoding(String), unsupportedEncoding(String)
     case syntax(line: Int)
 
     public var message: String {
@@ -383,7 +384,8 @@ public enum OPMLFailure: Error, Equatable {
         case .declarations: "This OPML file contains a DTD or entity declaration. Export it without these declarations."
         case .wrongDocument: "This is not an OPML file. Export an OPML file from your other podcast app."
         case .missingBody: "This OPML file is missing its body. Export it again from your other podcast app."
-        case .invalidEncoding: "Save the OPML file as UTF-8 and try again."
+        case let .invalidEncoding(name): "This OPML file contains characters that are not valid \(name). Save it as UTF-8 and try again."
+        case let .unsupportedEncoding(name): "This OPML file uses the \(name) encoding, which PodList cannot read. Save it as UTF-8 and try again."
         case let .syntax(line): "This file is not valid OPML. Check the XML near line \(line)."
         }
     }
@@ -396,12 +398,42 @@ public enum OPML {
         }
         return "<?xml version=\"1.0\" encoding=\"UTF-8\"?><opml version=\"2.0\"><head><title>PodList subscriptions</title></head><body>" + subscriptions.filter { $0.unsubscribedAt == nil }.map { "<outline type=\"rss\" text=\"\(escape($0.title))\" xmlUrl=\"\(escape($0.feedUrl))\"/>" }.joined() + "</body></opml>"
     }
+    /// The encoding named in an ASCII-compatible XML declaration, as written.
+    static func declaredEncoding(_ data: Data) -> String? {
+        let declaration = String(String.UnicodeScalarView(data.prefix(256).prefix { $0 != 0x3E }.map { Unicode.Scalar($0) }))
+        return declaration.firstMatch(of: #/^<\?xml\s[^?]*?\bencoding\s*=\s*["']([^"']+)["']/#).map { String($0.1) }
+    }
+
+    /// The one place OPML bytes become text. A BOM decides first (UTF-8 or UTF-16), then the
+    /// encoding named in the XML declaration, then UTF-8. Invalid bytes are rejected, never replaced.
+    public static func decode(_ data: Data) throws -> String {
+        var name = "UTF-8", encoding = String.Encoding.utf8, body = data
+        if data.starts(with: [0xEF, 0xBB, 0xBF]) { body = data.dropFirst(3) }
+        else if data.starts(with: [0xFF, 0xFE]) { name = "UTF-16LE"; encoding = .utf16LittleEndian; body = data.dropFirst(2) }
+        else if data.starts(with: [0xFE, 0xFF]) { name = "UTF-16BE"; encoding = .utf16BigEndian; body = data.dropFirst(2) }
+        else if let declared = declaredEncoding(data) {
+            name = declared
+            let key = declared.lowercased()
+            // A declaration readable as ASCII bytes cannot belong to a UTF-16 document without a BOM.
+            if ["utf-16", "utf-16le", "utf-16be"].contains(key) { throw OPMLFailure.invalidEncoding(declared) }
+            if !["utf-8", "utf8", "us-ascii", "ascii"].contains(key) {
+                let named = CFStringConvertIANACharSetNameToEncoding(declared as CFString)
+                guard named != kCFStringEncodingInvalidId else { throw OPMLFailure.unsupportedEncoding(declared) }
+                encoding = String.Encoding(rawValue: CFStringConvertEncodingToNSStringEncoding(named))
+            }
+        }
+        guard let text = String(data: body, encoding: encoding) else { throw OPMLFailure.invalidEncoding(name) }
+        return text
+    }
+
     public static func parse(_ xml: String) throws -> [String] {
         guard xml.utf8.count <= 8 * 1024 * 1024 else { throw OPMLFailure.tooLarge }
         guard !xml.uppercased().contains("<!DOCTYPE"), !xml.uppercased().contains("<!ENTITY") else {
             throw OPMLFailure.declarations
         }
-        let reader = OPMLReader(), parser = XMLParser(data: Data(xml.utf8))
+        // The text is already decoded and goes to XMLParser as UTF-8, so its declaration must say so.
+        let utf8 = xml.replacing(#/^(<\?xml\s[^?]*?\bencoding\s*=\s*)["'][^"']+["']/#, maxReplacements: 1) { "\($0.1)\"UTF-8\"" }
+        let reader = OPMLReader(), parser = XMLParser(data: Data(utf8.utf8))
         parser.shouldResolveExternalEntities = false
         parser.delegate = reader
         let finished = parser.parse()

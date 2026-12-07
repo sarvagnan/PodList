@@ -1,3 +1,4 @@
+import { Opml } from "@podlist/domain"
 import { Effect } from "effect"
 import { describe, expect, it, vi } from "vitest"
 import vectors from "../../../domain/protocol/opml.json" with { type: "json" }
@@ -142,9 +143,16 @@ describe("confirmed OPML import", () => {
   })
   it.each(vectors.cases)("reads the shared OPML case $name", async (vector) => {
     const job = new OpmlImport()
-    await job.select(file(vector.xml), known)
+    // Byte cases are files saved in another encoding; they go through the file picker's decode.
+    const bytes =
+      vector.bytes === undefined
+        ? undefined
+        : Uint8Array.from(atob(vector.bytes), (c) => c.charCodeAt(0))
+    await job.select(bytes ? new File([bytes], "Subscriptions.opml") : file(vector.xml), known)
+    if (bytes && vector.text !== undefined)
+      expect(Opml.decode(bytes)).toEqual({ text: vector.text })
     const state = job.getSnapshot()
-    if ("rejection" in vector) {
+    if (vector.rejection !== undefined) {
       expect(state.phase).toBe("error")
       expect(state.error).toBe(vector.rejection)
       expect(state.podcasts).toEqual([])
@@ -156,15 +164,14 @@ describe("confirmed OPML import", () => {
       expect(state.podcasts.map((p) => p.feedUrl)).toEqual(vector.feedUrls)
     }
   })
-  it("rejects invalid UTF-8 before opening the preview", async () => {
+  it("reads titles in the encoding the file declares", async () => {
     const job = new OpmlImport()
-    const invalid = new File(
-      ['<opml><body><outline xmlUrl="', new Uint8Array([255]), '"/></body></opml>'],
-      "invalid.opml"
+    const latin1 = Uint8Array.from(
+      '<?xml version="1.0" encoding="ISO-8859-1"?><opml><body><outline text="Café" xmlUrl="https://example.test/a"/></body></opml>',
+      (c) => c.charCodeAt(0)
     )
-    await job.select(invalid, known)
-    expect(job.getSnapshot().error).toBe("Save the OPML file as UTF-8 and try again.")
-    expect(job.getSnapshot().podcasts).toEqual([])
+    await job.select(new File([latin1], "latin1.opml"), known)
+    expect(job.getSnapshot().podcasts.map((p) => p.title)).toEqual(["Café"])
   })
   it("keeps the first outline title for the preview", () => {
     expect(readOpml(xml).map((p) => p.title)).toEqual(["Known", "Good", "bad"])

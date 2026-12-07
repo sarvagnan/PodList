@@ -27,7 +27,7 @@ On transport failure, keep local edits and downloads usable, retain pending oper
 
 Browser adapter only: DOM `online` and `visibilitychange` callbacks drive the above triggers. Electron keeps the local database lock and OPFS downloads. The retired PWA also used a service worker. Those are not native requirements. The online web build uses server APIs and browser-profile sequence allocation instead. [TabGate.tsx](../../packages/web/src/app/TabGate.tsx), [TabLock.ts](../../packages/web/src/platform/TabLock.ts), [main.tsx](../../packages/web/src/main.tsx), [DownloadStore.ts](../../packages/web/src/platform/DownloadStore.ts), [ADR 0011](../adr/0011-a-client-per-platform-and-an-online-only-web-client.md).
 
-Validate the entire OPML document before subscribing to any feed. If it is malformed, reject the file and explain the problem in plain language. Read feed addresses from outlines under the OPML body in document order. Trim each address, skip empty addresses, and keep the first occurrence of each trimmed address.
+Decode an OPML file in the encoding its XML declaration names (a UTF-8 or UTF-16 byte order mark takes precedence, and a file with no declaration is UTF-8), and reject the file if its bytes are invalid for that encoding or the encoding is unsupported. Validate the entire OPML document before subscribing to any feed. If it is malformed, reject the file and explain the problem in plain language. Read feed addresses from outlines under the OPML body in document order. Trim each address, skip empty addresses, and keep the first occurrence of each trimmed address.
 
 ## 3. Report Position and Played
 

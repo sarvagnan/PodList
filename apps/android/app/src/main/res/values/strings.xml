@@ -495,7 +495,8 @@
     <string name="edit_redone_specific">Redid: %1$s</string>
     <string name="opml_read_error">Couldn’t read this file. Choose an accessible OPML file and try again.</string>
     <string name="opml_size_error">Choose an OPML file under 8 MiB.</string>
-    <string name="opml_encoding_error">Save the OPML file as UTF-8 and try again.</string>
+    <string name="opml_encoding_error">This OPML file contains characters that are not valid %1$s. Save it as UTF-8 and try again.</string>
+    <string name="opml_encoding_unsupported">This OPML file uses the %1$s encoding, which PodList cannot read. Save it as UTF-8 and try again.</string>
     <string name="opml_syntax_error">This file is not valid OPML. Check the XML near line %1$d.</string>
     <string name="opml_wrong_document">This is not an OPML file. Export an OPML file from your other podcast app.</string>
     <string name="opml_missing_body">This OPML file is missing its body. Export it again from your other podcast app.</string>
