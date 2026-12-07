@@ -39,7 +39,8 @@ export const makeStandaloneChapters = (
             )
           )
         const chapters = yield* resolveLocalChapters({
-          cached,
+          // Chapters kept from an incomplete lookup don't stop it being retried.
+          cached: row.chapters_fetched_at === null ? [] : cached,
           preferDownload: chaptersUrl === null,
           readPrefix: (bytes) =>
             readPrefix(id, bytes).pipe(
@@ -62,15 +63,18 @@ export const makeStandaloneChapters = (
                 })
               })
         })
-        // A network failure stays retryable, until the next play or download. Having read
-        // the audio, from the publisher or a stored file, an empty answer is final. A
-        // refresh can replace either source while a read is in flight.
-        if (failed || (!chapters.length && !probedAudio && !readStored)) return chapters
+        // Chapters kept from an earlier, incomplete lookup stand until one finds others.
+        const found = chapters.length ? chapters : cached
+        // A network failure stays retryable, until the next play or download; Chapters found
+        // despite it are kept meanwhile. Having read the audio, from the publisher or a stored
+        // file, an empty answer is final. A refresh can replace either source while a read is
+        // in flight.
+        if (failed ? !chapters.length : !found.length && !probedAudio && !readStored) return found
         const saved = yield* sql<{ id: string }>`UPDATE episode SET
-          chapters = ${JSON.stringify(chapters)}, chapters_fetched_at = ${Date.now()}
+          chapters = ${JSON.stringify(found)}, chapters_fetched_at = ${failed ? null : Date.now()}
           WHERE id = ${id} AND chapters_url IS ${chaptersUrl} AND audio_url = ${row.audio_url}
           RETURNING id`
-        return saved.length ? chapters : []
+        return saved.length ? found : []
       }).pipe(
         requests.withPermits(1),
         Effect.mapError(() => new Offline("Could not read Chapters. Try again."))
