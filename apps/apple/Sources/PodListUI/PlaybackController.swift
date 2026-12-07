@@ -118,6 +118,9 @@ public final class PlaybackController {
     @ObservationIgnored private var tail: Task<Void, Never>?
     @ObservationIgnored private var timerTask: Task<Void, Never>?
     @ObservationIgnored private var chaptersTask: Task<Void, Never>?
+    @ObservationIgnored private let lookUpChapters: @Sendable (_ episodeID: String, _ stored: URL?) async throws -> [Chapter]
+    /// The loaded Episode whose Chapters lookup answered or is running; cleared by a new load.
+    @ObservationIgnored private var chaptersLookup: String?
     private struct PendingReport {
         let session: ListeningSession
         let changes: [Change]
@@ -149,8 +152,12 @@ public final class PlaybackController {
     public init(database: LocalDatabase, origin: URL?, downloads: DownloadStore? = nil,
                 audio: any PlayerAudio = AVPlayerAudio(), clock: PlayerClock = PlayerClock(),
                 systemIntegration: Bool = true,
-                donate: @escaping @MainActor (ActionDonation) -> Void = { _ in }, changed: @escaping @MainActor () async -> Void = {}) {
+                donate: @escaping @MainActor (ActionDonation) -> Void = { _ in }, changed: @escaping @MainActor () async -> Void = {},
+                chapters: (@Sendable (_ episodeID: String, _ stored: URL?) async throws -> [Chapter])? = nil) {
         self.donate = donate; db = database; self.origin = origin; self.downloads = downloads; self.audio = audio; self.clock = clock; self.changed = changed
+        lookUpChapters = chapters ?? { id, stored in
+            try await ChapterResolver.resolve(episodeID: id, origin: origin, database: database, stored: stored)
+        }
         audio.event = { [weak self] event in self?.enqueue { try await $0.audioEvent(event) } }
         if systemIntegration { system = SystemPlayback(controller: self) }
         timerTask = Task { [weak self] in
@@ -416,9 +423,10 @@ public final class PlaybackController {
         ended = false; error = nil
         if case .until = sleep {} else { sleep = nil }
         await chooseSources(); wantsPlayback = play
+        chaptersTask?.cancel(); chaptersLookup = nil
         // Intro skipping is applied on Play, so merely opening the app creates no Operation.
-        if play { try await prepareAndPlay() }
-        resolveChapters(); publish()
+        if play { try await prepareAndPlay(); resolveChapters() }
+        publish()
     }
     private func chooseSources() async {
         let stored = if let episodeID { await downloads?.stored(episodeID) } else { nil as URL? }
@@ -449,7 +457,7 @@ public final class PlaybackController {
         guard episodeID != nil else { return }
         wantsPlayback = true
         if prepared { audio.play(speed: settings.speed) } else { try await prepareAndPlay() }
-        publish()
+        resolveChapters(); publish()
     }
     private func pauseAudio() async throws {
         try await sample(); try await event(.pause)
@@ -516,14 +524,21 @@ public final class PlaybackController {
         if decision == .sleep { sleep = nil; sleepMinutes = nil; if episodeEnd { try await follow(force: true) } }
         else { try await follow(force: true, play: true) }
     }
+    /// Called when playback starts, never on a paused load: a lookup can reach the publisher. An
+    /// answer, even none, stands for this load; a failure is retried at the next play.
     private func resolveChapters() {
-        chaptersTask?.cancel()
-        guard let id = episodeID, episode?.chapters.isEmpty != false else { return }
-        let db = db, origin = origin, downloads = downloads
+        guard let id = episodeID, episode?.chapters.isEmpty != false, chaptersLookup != id else { return }
+        chaptersLookup = id
+        let downloads = downloads, lookUp = lookUpChapters
         chaptersTask = Task { [weak self] in
             let stored = await downloads?.stored(id)
-            guard let chapters = try? await ChapterResolver.resolve(episodeID: id, origin: origin, database: db, stored: stored), !chapters.isEmpty, !Task.isCancelled else { return }
-            self?.refresh()
+            do {
+                let chapters = try await lookUp(id, stored)
+                guard !chapters.isEmpty, !Task.isCancelled else { return }
+                self?.refresh()
+            } catch {
+                if self?.chaptersLookup == id { self?.chaptersLookup = nil }
+            }
         }
     }
     private func publish() {

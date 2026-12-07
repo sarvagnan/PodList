@@ -79,7 +79,9 @@ private func chapterDatabase() async throws -> LocalDatabase {
 @Test func standaloneStreamedID3FallbackAndFailedLookupsRetry() async throws {
     let db = try await chapterDatabase(), publisher = PublisherChaptersFixture()
     await publisher.setOffline(true)
-    #expect(try await ChapterResolver.resolve(episodeID: "e", origin: nil, database: db, publisher: publisher).isEmpty)
+    await #expect(throws: ChapterResolver.ChapterLookupFailure.self) {
+        try await ChapterResolver.resolve(episodeID: "e", origin: nil, database: db, publisher: publisher)
+    }
     #expect(try await db.query("SELECT chapters_fetched_at FROM episode").first?["chapters_fetched_at"] == .null)
     await publisher.setOffline(false); await publisher.setJSON(#"{"chapters":[]}"#)
     let chapters = try await ChapterResolver.resolve(episodeID: "e", origin: nil, database: db, publisher: publisher)

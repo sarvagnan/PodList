@@ -43,6 +43,9 @@ public enum ChapterResolver {
         }
         chapters = chapters.filter { $0.start.isFinite && $0.start >= 0 }.sorted { $0.start < $1.start }
         if chapters.isEmpty && !cached.isEmpty { return cached }
+        // Nothing found because a source couldn't be asked is not an answer: the caller retries
+        // at the next play or download.
+        if chapters.isEmpty && failed { throw ChapterLookupFailure() }
         if !failed || !chapters.isEmpty {
             try await database.execute("UPDATE episode SET chapters = ?, chapters_fetched_at = ? WHERE id = ? AND chapters_url IS ? AND audio_url IS ?", [
                 .text(try ProtocolJSON.encode(chapters)), failed ? .null : .integer(Int64(Date().timeIntervalSince1970 * 1000)), .text(episodeID),
@@ -50,6 +53,7 @@ public enum ChapterResolver {
         }
         return chapters
     }
+    public struct ChapterLookupFailure: Error {}
     public static func publisherChapters(_ data: Data) throws -> [Chapter] {
         struct Item: Decodable { let startTime: Double; let title: String?; let img: String?; let url: String?; let toc: Bool? }
         struct Document: Decodable { let chapters: [Item] }
