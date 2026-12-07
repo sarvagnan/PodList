@@ -76,18 +76,35 @@ export const LocalDataLayer = Layer.effect(
       standaloneChapters ??
       ((id: string) =>
         Effect.gen(function* () {
-          const [row] = yield* sql<{ chapters: string; chapters_url: string | null }>`
-          SELECT chapters, chapters_url FROM episode WHERE id = ${id}
+          const [row] = yield* sql<{
+            chapters: string
+            chapters_url: string | null
+            audio_url: string
+          }>`
+          SELECT chapters, chapters_url, audio_url FROM episode WHERE id = ${id}
         `.pipe(Effect.orDie)
           if (!row) return []
           const cached = yield* Effect.try(() => decodeChapters(JSON.parse(row.chapters))).pipe(
             Effect.orElseSucceed(() => [])
           )
+          // Keep what the server found, as Standalone does: its cache fill is not a Library
+          // change, so it never arrives in a catalogue page. A failed request saves nothing,
+          // and nor do Chapters for audio a catalogue page replaced meanwhile. Writing the row
+          // invalidates nothing, so an open pane doesn't ask again.
+          const remote = transport.chapters(id).pipe(
+            Effect.tap((found) =>
+              found.length === 0
+                ? Effect.void
+                : sql`UPDATE episode SET chapters = ${JSON.stringify(found)},
+                    chapters_fetched_at = ${Date.now()}
+                    WHERE id = ${id} AND audio_url = ${row.audio_url}`.pipe(Effect.orDie)
+            )
+          )
           return yield* resolveLocalChapters({
             cached,
             preferDownload: row.chapters_url === null,
             readPrefix: (bytes) => readPrefix(id, bytes),
-            remote: transport.chapters(id)
+            remote
           })
         }))
     const withSql = <A, E>(effect: Effect.Effect<A, E, SqlClient.SqlClient>) =>
