@@ -8,8 +8,10 @@ import {
   entryMembershipKey,
   episodeFactsKey,
   playedKey,
-  progressMembershipKey
+  progressMembershipKey,
+  serverStateKey
 } from "../data/DataLayer.ts"
+import { toPlayerChapter } from "../lib/chapters.ts"
 import { downloadsAtom, runtime, stateAtom } from "./runtime.ts"
 
 // React bindings only. Storage, query compilation and sync live behind DataLayer.
@@ -45,21 +47,19 @@ export const entryEpisodesAtom = runtime
   })
   .pipe(Atom.withReactivity([catalogueKey]))
 
+// The online adapter invalidates `serverStateKey` once the server has a State change, in
+// the same invalidation as a Library change, so each read is fetched once per sync.
+const subscriptionRows = localClient ? [catalogueKey, playedKey] : [catalogueKey, serverStateKey]
+
 export const subscriptionsAtom = runtime
-  .atom((get) => {
-    if (!localClient) get(stateAtom)
-    return Effect.flatMap(DataLayer, (data) => data.subscriptions)
-  })
-  .pipe(Atom.withReactivity(localClient ? [catalogueKey, playedKey] : [catalogueKey]))
+  .atom(Effect.flatMap(DataLayer, (data) => data.subscriptions))
+  .pipe(Atom.withReactivity(subscriptionRows))
 
 /** One Subscription, with its overrides, for its settings screen. */
 export const subscriptionAtom = Atom.family((subscriptionId: string) =>
   runtime
-    .atom((get) => {
-      if (!localClient) get(stateAtom)
-      return Effect.flatMap(DataLayer, (data) => data.subscription(subscriptionId))
-    })
-    .pipe(Atom.withReactivity(localClient ? [catalogueKey, playedKey] : [catalogueKey]))
+    .atom(Effect.flatMap(DataLayer, (data) => data.subscription(subscriptionId)))
+    .pipe(Atom.withReactivity(subscriptionRows))
 )
 
 export const activePlaylist = (state: State.State) =>
@@ -71,12 +71,13 @@ const viewAtom = Atom.family((id: string) =>
   )
 )
 const viewsAtom = Atom.make((get) => AsyncResult.getOrElse(get(stateAtom), () => null)?.views)
+const stateReadyAtom = Atom.make((get) => AsyncResult.isSuccess(get(stateAtom)))
 
 // Every query includes orphaned Entries and reports Played and Starred facts.
 // Only in-progress membership depends on the Position crossing zero.
 const libraryRows = localClient
   ? [catalogueKey, entryMembershipKey, episodeFactsKey]
-  : [catalogueKey]
+  : [catalogueKey, serverStateKey]
 const progressRevision = runtime
   .atom(Effect.flatMap(DataLayer, () => Effect.sync(() => ({}))))
   .pipe(Atom.withReactivity([progressMembershipKey]))
@@ -97,10 +98,9 @@ export const viewEpisodesAtom = Atom.family((viewId: string) =>
           ? Effect.flatMap(DataLayer, (data) => data.viewEpisodes(viewId))
           : Effect.succeed([])
       }
-      const state = get(stateAtom)
-      return Effect.flatMap(DataLayer, (data) =>
-        AsyncResult.isSuccess(state) ? data.viewEpisodes(viewId) : Effect.succeed([])
-      )
+      return get(stateReadyAtom)
+        ? Effect.flatMap(DataLayer, (data) => data.viewEpisodes(viewId))
+        : Effect.succeed([])
     })
     .pipe(Atom.withReactivity(libraryRows))
 )
@@ -110,7 +110,6 @@ export const filterEpisodesAtom = Atom.family((key: string) => {
   const input = JSON.parse(key) as ViewQuery.ViewQueryInput
   return runtime
     .atom((get) => {
-      if (!localClient) get(stateAtom)
       if (localClient && input.filter.played === "inProgress") get(progressRevision)
       if (localClient && input.filter.published?._tag === "LastDays") get(relativeDateRevision)
       return Effect.flatMap(DataLayer, (data) => data.filterEpisodes(input))
@@ -130,10 +129,9 @@ export const viewCountsAtom = runtime
         ? Effect.flatMap(DataLayer, (data) => data.viewCounts)
         : Effect.succeed(new Map<string, number>())
     }
-    const state = get(stateAtom)
-    return Effect.flatMap(DataLayer, (data) =>
-      AsyncResult.isSuccess(state) ? data.viewCounts : Effect.succeed(new Map<string, number>())
-    )
+    return get(stateReadyAtom)
+      ? Effect.flatMap(DataLayer, (data) => data.viewCounts)
+      : Effect.succeed(new Map<string, number>())
   })
   .pipe(Atom.withReactivity(libraryRows))
 
@@ -146,15 +144,26 @@ const episodeStoredAtom = Atom.family((episodeId: string) =>
 
 export const episodeDetailAtom = Atom.family((episodeId: string) =>
   runtime
-    .atom((get) => {
-      // Existing inspector results may predate the download. Progress alone is not a change.
-      if (localClient) get(episodeStoredAtom(episodeId))
-      return Effect.flatMap(DataLayer, (data) => data.episodeDetail(episodeId))
-    })
+    .atom(Effect.flatMap(DataLayer, (data) => data.episodeDetail(episodeId)))
     // Hover/focus warms this same atom. Keep it briefly after leaving the row so the
     // panel reuses the pending request or result, without retaining the whole Library.
     .pipe(Atom.withReactivity([catalogueKey]), Atom.setIdleTTL("30 seconds"))
 )
+
+/** An Episode's Chapters, for its open pane only: never warmed by a row, because finding
+ * them can mean a publisher fetch. Playback loads its own. */
+export const episodeChaptersAtom = Atom.family((episodeId: string) => {
+  const chapters = runtime.atom((get) => {
+    // A local download can hold ID3 Chapters. Progress alone is not a change.
+    if (localClient) get(episodeStoredAtom(episodeId))
+    return Effect.flatMap(DataLayer, (data) => data.chapters(episodeId)).pipe(
+      Effect.map((found) => found.map(toPlayerChapter))
+    )
+  })
+  // The server's Chapters change only with the Episode's audio; a local reader may first
+  // see the Episode, and its stored Chapters, when the catalogue arrives.
+  return localClient ? chapters.pipe(Atom.withReactivity([catalogueKey])) : chapters
+})
 
 /** Stats include stored Episodes and names of former Subscriptions. */
 export const statsCatalogueAtom = runtime

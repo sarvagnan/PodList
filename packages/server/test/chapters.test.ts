@@ -4,7 +4,9 @@ import { HttpClient, HttpClientResponse } from "effect/http"
 import { SqlClient } from "effect/sql"
 import vectors from "../../domain/protocol/id3-chapters.json" with { type: "json" }
 import { Chapters, fromId3, fromJsonChapters } from "../src/Chapters.ts"
+import { episodeCatalogueColumns } from "../src/Catalogue.ts"
 import * as Database from "../src/Database.ts"
+import { cursors } from "../src/Reads.ts"
 
 /** An ID3v2.4 tag with one CHAP frame (start ms, TIT2 title) per chapter. */
 const id3 = (chapters: ReadonlyArray<readonly [number, string]>) => {
@@ -128,5 +130,56 @@ describe("Chapters.forEpisode", () => {
         )
       )
     })
+  )
+})
+
+describe("chapters cache", () => {
+  const subscriptionId = "sub_6f1d2c3b-8a4e-4f5a-9b7c-0d1e2f3a4b5c"
+  const episodeId = "ep_3fa2c1d0b9e8f7a6c5d4e3f2"
+  const services = Chapters.layer.pipe(
+    Layer.provide(network(Ref.makeUnsafe<Array<string>>([]))),
+    Layer.provideMerge(Database.layer(":memory:"))
+  )
+
+  it.effect("fetching an Episode's chapters does not advance the Library cursor", () =>
+    Effect.gen(function* () {
+      const sql = yield* SqlClient.SqlClient
+      yield* sql`INSERT INTO subscription ${sql.insert({ id: subscriptionId, feed_url: "https://feed.test/rss", title: "Show", subscribed_at: 0 })}`
+      yield* sql`INSERT INTO episode ${sql.insert({
+        id: episodeId,
+        subscription_id: subscriptionId,
+        guid: "guid-1",
+        title: "Episode",
+        description: "",
+        published: 0,
+        audio_url: "https://cdn.test/1.mp3",
+        chapters_url: "https://c.test/ch.json"
+      })}`
+      const before = yield* cursors
+      const chapters = yield* (yield* Chapters).forEpisode(episodeId)
+      assert.deepStrictEqual(
+        chapters.map((c) => c.title),
+        ["From JSON"]
+      )
+      const [stored] = yield* sql<{ fetched: number | null }>`
+        SELECT chapters_fetched_at AS fetched FROM episode WHERE id = ${episodeId}`
+      assert.isNotNull(stored?.fetched)
+      assert.strictEqual((yield* cursors).library, before.library)
+
+      // A catalogue edit still advances it.
+      yield* sql`UPDATE episode SET title = 'Renamed' WHERE id = ${episodeId}`
+      assert.isAbove((yield* cursors).library, before.library)
+    }).pipe(Effect.provide(services))
+  )
+
+  it.effect("every other episode column still records a catalogue change", () =>
+    Effect.gen(function* () {
+      const sql = yield* SqlClient.SqlClient
+      const columns = yield* sql<{ name: string }>`SELECT name FROM pragma_table_info('episode')`
+      assert.sameMembers(
+        [...episodeCatalogueColumns, "chapters", "chapters_fetched_at"],
+        columns.map((c) => c.name)
+      )
+    }).pipe(Effect.provide(services))
   )
 })

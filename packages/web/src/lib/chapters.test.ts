@@ -1,8 +1,10 @@
 import { ArtworkRules } from "@podlist/domain"
+import { AsyncResult } from "effect/reactivity"
 import { describe, expect, it } from "vitest"
 import fixture from "../../../domain/protocol/artwork.json"
 import {
   chapterAt,
+  paneChapters,
   nextChapterStart,
   playingArtwork,
   previousChapterStart,
@@ -37,4 +39,17 @@ it.each(fixture.cases)("$name", (v) => {
   expect(v.position === null ? catalogue : playingArtwork(chapters, v.position, catalogue)).toBe(
     v.expected
   )
+})
+
+describe("paneChapters", () => {
+  const stored = [{ start: 0, title: "Stored", artworkUrl: null }]
+  const found = [{ start: 0, title: "Found", artworkUrl: null }]
+  it("shows the stored Chapters while loading or if the request fails", () => {
+    expect(paneChapters(AsyncResult.initial(true), stored)).toBe(stored)
+    expect(paneChapters(AsyncResult.fail(new Error("offline")), stored)).toBe(stored)
+  })
+  it("shows the server's answer once it has one, even none", () => {
+    expect(paneChapters(AsyncResult.success(found), stored)).toBe(found)
+    expect(paneChapters(AsyncResult.success([]), stored)).toEqual([])
+  })
 })

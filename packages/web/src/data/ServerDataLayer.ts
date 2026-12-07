@@ -1,13 +1,13 @@
 import { PodListApi, Reads } from "@podlist/api"
 import { Device, Operation, type PlaybackSettings, Protocol, State, Units } from "@podlist/domain"
-import { Effect, Layer, Queue, Schema, Semaphore, SubscriptionRef } from "effect"
+import { Effect, Layer, Option, Queue, Schema, Semaphore, SubscriptionRef } from "effect"
 import { FetchHttpClient, HttpClient, HttpClientRequest } from "effect/http"
 import { HttpApiClient } from "effect/http-api"
 import * as Reactivity from "effect/reactivity/Reactivity"
 import { toPlayerChapter } from "../lib/chapters.ts"
 import { Offline, SyncBlocked, Transport } from "../sync/Transport.ts"
 import { BrowserDevice } from "./BrowserDevice.ts"
-import { catalogueKey, DataLayer, type DataStatus } from "./DataLayer.ts"
+import { catalogueKey, DataLayer, type DataStatus, serverStateKey } from "./DataLayer.ts"
 import { LiveConnection } from "./LiveConnection.ts"
 import { PagedRead } from "./PagedRead.ts"
 
@@ -55,15 +55,16 @@ export const serverDataLayer = (options: {
       const triggers = yield* Queue.sliding<void>(1)
       const lock = yield* Semaphore.make(1)
       const edits = yield* Semaphore.make(1)
+      // Publish only a different State: readers re-render, and every publish is a change to them.
       const updateState = () =>
-        SubscriptionRef.set(
-          state,
-          pending.reduce(
+        SubscriptionRef.updateSome(state, (shown) => {
+          const next = pending.reduce(
             (current, edit) =>
               State.apply(current, edit.change, { at: Units.EpochMillis.make(edit.recordedAt) }),
             confirmed
           )
-        )
+          return next === shown ? Option.none() : Option.some(next)
+        })
       const failure = (error: unknown) => {
         if (error instanceof SyncBlocked) blocked = error
         knownOffline = true
@@ -114,6 +115,7 @@ export const serverDataLayer = (options: {
             })
           )
         )
+        const previous = confirmed
         yield* Effect.gen(function* () {
           confirmed = pulled.snapshot ?? State.applyOperations(confirmed, pulled.operations).state
           cursor = pulled.cursor
@@ -133,10 +135,13 @@ export const serverDataLayer = (options: {
             writable: !knownOffline
           }))
         }).pipe(edits.withPermits(1))
-        if (refresh) {
-          refresh = false
-          yield* reactivity.invalidate([catalogueKey])
-        }
+        // One invalidation per sync, so a read that depends on both keys is fetched once.
+        const changed = [
+          ...(refresh ? [catalogueKey] : []),
+          ...(confirmed !== previous ? [serverStateKey] : [])
+        ]
+        refresh = false
+        if (changed.length > 0) yield* reactivity.invalidate(changed)
       }).pipe(lock.withPermits(1), Effect.tapError(failure))
 
       const record = (change: Operation.Change) =>
@@ -309,19 +314,13 @@ export const serverDataLayer = (options: {
           .counts()
           .pipe(Effect.map((result) => new Map(result.counts.map((row) => [row.id, row.count])))),
         episodeDetail: (id) =>
-          Effect.gen(function* () {
-            const detail = yield* episode(id).pipe(
-              Effect.catchTag("ReadNotFound", () => Effect.succeed(null))
-            )
-            if (!detail) return null
-            const chapters = yield* transport
-              .chapters(id)
-              .pipe(Effect.orElseSucceed(() => detail.chapters))
-            return {
+          episode(id).pipe(
+            Effect.map(({ chapters, ...detail }) => ({
               ...detail,
-              chapters: (chapters.length ? chapters : detail.chapters).map(toPlayerChapter)
-            }
-          }),
+              storedChapters: chapters.map(toPlayerChapter)
+            })),
+            Effect.catchTag("ReadNotFound", () => Effect.succeed(null))
+          ),
         statsCatalogue: Effect.gen(function* () {
           const podcasts = yield* stats("podcasts")
           const episodes = yield* stats("episodes")

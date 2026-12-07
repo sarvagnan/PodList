@@ -2,12 +2,13 @@ import { describe, expect, it } from "@effect/vitest"
 import { Library, Operation, PlaybackSettings, Units } from "@podlist/domain"
 import { Effect, Layer, Schema, SubscriptionRef } from "effect"
 import * as Reactivity from "effect/reactivity/Reactivity"
+import { SqlClient } from "effect/sql"
 import { DownloadStore } from "../platform/DownloadStore.ts"
 import * as LocalDb from "../platform/LocalDb.ts"
 import { upsertEpisodes, upsertSubscriptions } from "../sync/Catalogue.ts"
 import { SyncEngine } from "../sync/SyncEngine.ts"
 import { Offline, Transport } from "../sync/Transport.ts"
-import { DataLayer } from "./DataLayer.ts"
+import { catalogueKey, DataLayer } from "./DataLayer.ts"
 import { LocalDataLayer } from "./LocalDataLayer.ts"
 
 const defaults = new PlaybackSettings.PlaybackSettings({
@@ -135,8 +136,9 @@ describe("LocalDataLayer", () => {
             title: "Episode e1",
             description: "Notes about café",
             artworkUrl: "https://img.test/podcast.jpg",
-            chapters: [{ start: 0, title: "Opening" }]
+            storedChapters: [{ start: 0, title: "Opening" }]
           })
+          expect(yield* client.chapters("e1")).toMatchObject([{ start: 0, title: "Opening" }])
           expect(yield* client.episodeDetail("missing")).toBeNull()
           expect(yield* client.playbackEpisode("e1")).toMatchObject({
             audioUrl: "https://cdn.test/e1.mp3",
@@ -158,5 +160,94 @@ describe("LocalDataLayer", () => {
           expect((yield* SubscriptionRef.get(client.status)).error).toBe("offline")
         }).pipe(Effect.provideService(DataLayer, data))
       }).pipe(Effect.provide(layer))
+  )
+})
+
+describe("Connected Chapters", () => {
+  const episodeId = "ep_5e7a9c1b3d2f4e6a8c0b1d3f"
+  const found = [{ start: 0, title: "From the server", artwork: null, url: null }]
+  const server = {
+    requests: 0,
+    online: true,
+    answer: found as ReadonlyArray<unknown>,
+    during: Effect.void as Effect.Effect<void>
+  }
+  const connected = LocalDataLayer.pipe(
+    Layer.provide(DownloadStore.layerWeb),
+    Layer.provideMerge(SyncEngine.layer({ defaults, deviceName: "test" })),
+    Layer.provideMerge(LocalDb.layerMemory),
+    Layer.provideMerge(Reactivity.layer),
+    Layer.provide(
+      Layer.succeed(
+        Transport,
+        Transport.of({
+          ...transport,
+          chapters: () =>
+            Effect.suspend(() => {
+              server.requests++
+              return server.during.pipe(
+                Effect.andThen(
+                  server.online
+                    ? Effect.succeed(
+                        Schema.decodeUnknownSync(Schema.Array(Library.Chapter))(server.answer)
+                      )
+                    : Effect.fail(new Offline("offline"))
+                )
+              )
+            })
+        })
+      )
+    )
+  )
+  const episode = Schema.decodeUnknownSync(Library.Episode)({
+    ...Schema.encodeSync(Library.Episode)(episodes[0]!),
+    id: episodeId,
+    chapters: []
+  })
+
+  it.effect("keeps Chapters the server found for offline use, without a reload", () =>
+    Effect.gen(function* () {
+      Object.assign(server, { requests: 0, online: true, answer: found, during: Effect.void })
+      yield* upsertSubscriptions([subscription])
+      yield* upsertEpisodes([episode])
+      const data = yield* DataLayer
+      const reactivity = yield* Reactivity.Reactivity
+      let reloads = 0
+      reactivity.registerUnsafe([catalogueKey], () => reloads++)
+
+      expect(yield* data.chapters(episodeId)).toMatchObject([{ title: "From the server" }])
+      expect(server.requests).toBe(1)
+      // Saving them is not a Library change, so an open pane doesn't ask again.
+      expect(reloads).toBe(0)
+
+      server.online = false
+      expect(yield* data.chapters(episodeId)).toMatchObject([{ title: "From the server" }])
+      expect(server.requests).toBe(1)
+    }).pipe(Effect.provide(connected))
+  )
+
+  it.effect("doesn't save a failed request, or Chapters for audio replaced meanwhile", () =>
+    Effect.gen(function* () {
+      Object.assign(server, { requests: 0, online: false, answer: found, during: Effect.void })
+      const sql = yield* SqlClient.SqlClient
+      yield* upsertSubscriptions([subscription])
+      yield* upsertEpisodes([episode])
+      const data = yield* DataLayer
+      expect(yield* data.chapters(episodeId)).toEqual([])
+
+      // The catalogue replaces the audio while the request is in flight.
+      server.online = true
+      server.during = upsertEpisodes([
+        Schema.decodeUnknownSync(Library.Episode)({
+          ...Schema.encodeSync(Library.Episode)(episode),
+          audioUrl: "https://cdn.test/replaced.mp3"
+        })
+      ]).pipe(Effect.provideService(SqlClient.SqlClient, sql), Effect.orDie)
+      expect(yield* data.chapters(episodeId)).toMatchObject([{ title: "From the server" }])
+      server.during = Effect.void
+      server.online = false
+      expect(yield* data.chapters(episodeId)).toEqual([])
+      expect(server.requests).toBe(3)
+    }).pipe(Effect.provide(connected))
   )
 })

@@ -8,7 +8,7 @@ import {
 } from "@podlist/domain"
 import { Effect, Layer, Schema, SubscriptionRef } from "effect"
 import { SqlClient } from "effect/sql"
-import { fromStoredChapters, toPlayerChapter } from "../lib/chapters.ts"
+import { fromStoredChapters } from "../lib/chapters.ts"
 import { desktopStandalone } from "../lib/desktopSession.ts"
 import { storedOverride } from "../lib/playbackSettings.ts"
 import { resolveLocalChapters } from "../library/DownloadedChapters.ts"
@@ -76,18 +76,35 @@ export const LocalDataLayer = Layer.effect(
       standaloneChapters ??
       ((id: string) =>
         Effect.gen(function* () {
-          const [row] = yield* sql<{ chapters: string; chapters_url: string | null }>`
-          SELECT chapters, chapters_url FROM episode WHERE id = ${id}
+          const [row] = yield* sql<{
+            chapters: string
+            chapters_url: string | null
+            audio_url: string
+          }>`
+          SELECT chapters, chapters_url, audio_url FROM episode WHERE id = ${id}
         `.pipe(Effect.orDie)
           if (!row) return []
           const cached = yield* Effect.try(() => decodeChapters(JSON.parse(row.chapters))).pipe(
             Effect.orElseSucceed(() => [])
           )
+          // Keep what the server found, as Standalone does: its cache fill is not a Library
+          // change, so it never arrives in a catalogue page. A failed request saves nothing,
+          // and nor do Chapters for audio a catalogue page replaced meanwhile. Writing the row
+          // invalidates nothing, so an open pane doesn't ask again.
+          const remote = transport.chapters(id).pipe(
+            Effect.tap((found) =>
+              found.length === 0
+                ? Effect.void
+                : sql`UPDATE episode SET chapters = ${JSON.stringify(found)},
+                    chapters_fetched_at = ${Date.now()}
+                    WHERE id = ${id} AND audio_url = ${row.audio_url}`.pipe(Effect.orDie)
+            )
+          )
           return yield* resolveLocalChapters({
             cached,
             preferDownload: row.chapters_url === null,
             readPrefix: (bytes) => readPrefix(id, bytes),
-            remote: transport.chapters(id)
+            remote
           })
         }))
     const withSql = <A, E>(effect: Effect.Effect<A, E, SqlClient.SqlClient>) =>
@@ -246,25 +263,25 @@ export const LocalDataLayer = Layer.effect(
       episodeDetail: (episodeId) =>
         Effect.gen(function* () {
           const [row] = yield* sql<
-            Omit<EpisodeDetail, "chapters" | "artworkUrl"> & {
+            Omit<EpisodeDetail, "storedChapters" | "artworkUrl"> & {
               website_url: string | null
               artwork_url: string | null
               podcast_artwork_url: string | null
+              chapters: string
             }
           >`
           SELECT e.id, e.title, s.title AS podcast, e.published, e.duration, e.description,
-            e.artwork_url, s.artwork_url AS podcast_artwork_url,
+            e.artwork_url, s.artwork_url AS podcast_artwork_url, e.chapters,
             ${sql.literal(desktopStandalone ? "e.website_url" : "NULL")} AS website_url
           FROM episode e JOIN subscription s ON s.id = e.subscription_id
           WHERE e.id = ${episodeId}`
           if (row === undefined) return null
-          const chapters = (yield* chaptersFor(episodeId)).map(toPlayerChapter)
-          const { artwork_url, podcast_artwork_url, website_url, ...rest } = row
+          const { artwork_url, podcast_artwork_url, website_url, chapters, ...rest } = row
           return {
             ...rest,
             artworkUrl: ArtworkRules.resolveLevels(null, artwork_url, podcast_artwork_url).artwork,
             ...(website_url ? { websiteUrl: website_url } : {}),
-            chapters
+            storedChapters: fromStoredChapters(chapters)
           }
         }),
       statsCatalogue: Effect.gen(function* () {

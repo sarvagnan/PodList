@@ -7,10 +7,11 @@ import {
   State,
   Units
 } from "@podlist/domain"
-import { Deferred, Effect, Fiber, Layer, Schema, SubscriptionRef } from "effect"
+import { Deferred, Effect, Fiber, Layer, Schema, Stream, SubscriptionRef } from "effect"
+import { FetchHttpClient } from "effect/http"
 import * as Reactivity from "effect/reactivity/Reactivity"
 import { Offline, SyncBlocked, Transport } from "../sync/Transport.ts"
-import { DataLayer } from "./DataLayer.ts"
+import { catalogueKey, DataLayer, serverStateKey } from "./DataLayer.ts"
 import { serverDataLayer } from "./ServerDataLayer.ts"
 
 const defaults = new PlaybackSettings.PlaybackSettings({
@@ -29,6 +30,7 @@ const setup = () => {
   let offline = false
   let blocked = false
   let pulls = 0
+  let chapterRequests = 0
   let loseResponse = false
   let delay: Effect.Effect<void> = Effect.void
   const committed = new Set<string>()
@@ -63,11 +65,15 @@ const setup = () => {
           : Effect.succeed(new Sync.PullResponse({ cursor, snapshot: confirmed, operations: [] }))
       }),
     catalogue: () => Effect.die("Web must never pull the local Library"),
-    chapters: () => Effect.succeed([])
+    chapters: () =>
+      Effect.sync(() => {
+        chapterRequests++
+        return []
+      })
   })
   const layer = serverDataLayer({ defaults, deviceName: "Browser", origin: location.origin }).pipe(
     Layer.provide(Layer.succeed(Transport, transport)),
-    Layer.provide(Reactivity.layer)
+    Layer.provideMerge(Reactivity.layer)
   )
   return {
     layer,
@@ -88,6 +94,7 @@ const setup = () => {
       blocked = value
     },
     pulls: () => pulls,
+    chapterRequests: () => chapterRequests,
     confirmed: () => confirmed
   }
 }
@@ -235,5 +242,84 @@ it.effect("pauses background sync, retains pending edits and only resumes on man
       (yield* SubscriptionRef.get(data.state)).playlists.some((p) => p.id === "pending-update")
     ).toBe(true)
     yield* Fiber.interrupt(background)
+  }).pipe(Effect.provide(server.layer), Effect.scoped)
+})
+
+it.effect("each sync publishes State only when it changed and invalidates reads once", () => {
+  const server = setup()
+  return Effect.gen(function* () {
+    const data = yield* DataLayer
+    const reactivity = yield* Reactivity.Reactivity
+    const calls = { catalogue: 0, state: 0, both: 0 }
+    reactivity.registerUnsafe([catalogueKey], () => calls.catalogue++)
+    reactivity.registerUnsafe([serverStateKey], () => calls.state++)
+    // A View or the Subscriptions list depends on both keys.
+    reactivity.registerUnsafe([catalogueKey, serverStateKey], () => calls.both++)
+    let published = 0
+    yield* SubscriptionRef.changes(data.state).pipe(
+      Stream.drop(1),
+      Stream.runForEach(() => Effect.sync(() => published++)),
+      Effect.forkScoped
+    )
+    yield* Effect.yieldNow
+
+    // The first sync reloads the Library and receives the server's State.
+    yield* data.sync
+    yield* Effect.yieldNow
+    expect(calls).toEqual({ catalogue: 1, state: 1, both: 1 })
+    expect(published).toBe(1)
+
+    // Nothing changed: no reload, and readers see no new State.
+    yield* data.sync
+    yield* Effect.yieldNow
+    expect(calls).toEqual({ catalogue: 1, state: 1, both: 1 })
+    expect(published).toBe(1)
+
+    // An edit shows at once; its reads reload after the server has it.
+    yield* data.record(create("edit"))
+    yield* Effect.yieldNow
+    expect(published).toBe(2)
+    expect(calls.both).toBe(1)
+    yield* data.sync
+    yield* Effect.yieldNow
+    expect(calls).toEqual({ catalogue: 1, state: 2, both: 2 })
+  }).pipe(Effect.provide(server.layer), Effect.scoped)
+})
+
+it.effect("the Episode read returns without asking for chapters", () => {
+  const server = setup()
+  const id = "ep_9c4b2a1f0e3d5c6b7a8f9e0d"
+  const requested: Array<string> = []
+  const fetch: typeof globalThis.fetch = async (input) => {
+    const url = new URL(input instanceof Request ? input.url : String(input))
+    requested.push(url.pathname)
+    return Response.json({
+      id,
+      title: "Episode",
+      podcast: "Show",
+      duration: 60,
+      artworkUrl: null,
+      published: 0,
+      description: "Notes",
+      audioUrl: "https://cdn.test/1.mp3",
+      subscriptionId: "sub_0b9f6a52-3c1d-4e8f-a7b6-5d4c3b2a1f0e",
+      threshold: null,
+      override: {},
+      chapters: [{ start: 0, title: "Stored", artwork: null, url: null }]
+    })
+  }
+  return Effect.gen(function* () {
+    const data = yield* DataLayer
+    const detail = yield* data
+      .episodeDetail(id)
+      .pipe(Effect.provideService(FetchHttpClient.Fetch, fetch))
+    expect(detail).toMatchObject({
+      title: "Episode",
+      description: "Notes",
+      storedChapters: [{ start: 0, title: "Stored" }]
+    })
+    expect(detail).not.toHaveProperty("chapters")
+    expect(requested).toEqual([`/api/reads/episodes/${id}`])
+    expect(server.chapterRequests()).toBe(0)
   }).pipe(Effect.provide(server.layer), Effect.scoped)
 })

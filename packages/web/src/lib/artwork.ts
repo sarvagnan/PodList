@@ -1,15 +1,12 @@
 import { desktopStandalone } from "./desktopSession.ts"
 
-/** Sizes the server's artwork route serves (packages/server/src/Artwork.ts). */
-const sizes = [64, 128, 256, 512]
-
 /**
- * A feed image through the server: resized to the next size up from what is drawn
- * (at 2× for sharp screens), same-origin and cacheable offline.
+ * A feed image through the server: same-origin, resized and cacheable offline. Everything
+ * drawn at up to 128 px (rows, the Episode pane, the mini player) shares one 256 px version,
+ * so the browser fetches each image once and scales it. Larger artwork asks for 512 px.
  */
 export const artworkSrc = (url: string, drawnAt: number) => {
   if (desktopStandalone) return `/publisher/artwork?url=${encodeURIComponent(url)}`
-  const wanted = drawnAt * 2
-  const size = sizes.find((s) => s >= wanted) ?? 512
+  const size = drawnAt > 128 ? 512 : 256
   return `/api/artwork?size=${size}&url=${encodeURIComponent(url)}`
 }

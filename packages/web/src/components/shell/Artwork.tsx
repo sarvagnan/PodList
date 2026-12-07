@@ -20,7 +20,7 @@ export function Artwork({
 }: {
   readonly url: string | null
   readonly name: string
-  /** The size it is drawn at, in CSS px; picks the image size. */
+  /** The size it is drawn at, in CSS px. Up to 128 px shares one 256 px image. */
   readonly size: number
   /** Replaces the fixed size, for artwork that fills its container. */
   readonly className?: string
