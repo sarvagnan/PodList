@@ -6,6 +6,7 @@ import { vi } from "vitest"
 import vectors from "../../../domain/protocol/id3-chapters.json" with { type: "json" }
 import * as LocalDb from "../platform/LocalDb.ts"
 import { upsertEpisodes, upsertSubscriptions } from "../sync/Catalogue.ts"
+import { Offline } from "../sync/Transport.ts"
 import { desktopPublisher } from "./DesktopPublisher.ts"
 import { makeStandaloneChapters } from "./StandaloneChapters.ts"
 
@@ -38,7 +39,141 @@ const episode = Schema.decodeUnknownSync(Library.Episode)({
   audioUpdatedAt: null
 })
 
+const chaptersUrl = "https://publisher.test/chapters.json"
+const fromFile = vector.chapters.map((c) => ({ start: c.start, title: c.title }))
+
+/** The Episode stored, and a count of the UPDATEs that touch it from here on. */
+const seed = (columns: { chapters?: string; chaptersUrl?: string; fetchedAt?: number }) =>
+  Effect.gen(function* () {
+    const sql = yield* SqlClient.SqlClient
+    yield* upsertSubscriptions([subscription])
+    yield* upsertEpisodes([episode])
+    yield* sql`UPDATE episode SET chapters = ${columns.chapters ?? "[]"},
+      chapters_url = ${columns.chaptersUrl ?? null},
+      chapters_fetched_at = ${columns.fetchedAt ?? null} WHERE id = ${id}`
+    yield* sql`CREATE TABLE updates (n INTEGER NOT NULL)`
+    yield* sql`INSERT INTO updates VALUES (0)`
+    yield* sql`CREATE TRIGGER count_updates AFTER UPDATE ON episode
+      BEGIN UPDATE updates SET n = n + 1; END`
+    return {
+      updates: sql<{ n: number }>`SELECT n FROM updates`.pipe(Effect.map(([row]) => row!.n)),
+      stored: sql<{ chapters: string; chapters_fetched_at: number | null }>`
+        SELECT chapters, chapters_fetched_at FROM episode WHERE id = ${id}`.pipe(
+        Effect.map(([row]) => row!)
+      )
+    }
+  })
+
+const spyPublisher = () => ({
+  json: vi.spyOn(desktopPublisher, "chapters").mockResolvedValue([]),
+  audio: vi.spyOn(desktopPublisher, "audioChapters").mockResolvedValue([])
+})
+
 describe("Standalone Chapters", () => {
+  it.effect("a fetched empty answer is final: no file read, request or write", () =>
+    Effect.gen(function* () {
+      const { updates, stored } = yield* seed({ chaptersUrl })
+      const { json, audio } = spyPublisher()
+      try {
+        let file: Uint8Array | null = null
+        const readPrefix = vi.fn((_: string, bytes: number) =>
+          Effect.succeed(file?.subarray(0, bytes) ?? null)
+        )
+        const find = yield* makeStandaloneChapters(readPrefix)
+        // Streamed: the publisher's JSON and audio both answer "none".
+        expect(yield* find(id)).toEqual([])
+        expect((yield* stored).chapters_fetched_at).not.toBeNull()
+        expect(audio).toHaveBeenCalledTimes(1)
+        const written = yield* updates
+
+        // A download lands; it holds the same bytes the audio probe already read.
+        file = id3
+        readPrefix.mockClear()
+        json.mockClear()
+        audio.mockClear()
+        expect(yield* find(id)).toEqual([])
+        expect(readPrefix).not.toHaveBeenCalled()
+        expect(json).not.toHaveBeenCalled()
+        expect(audio).not.toHaveBeenCalled()
+        expect(yield* updates).toBe(written)
+      } finally {
+        json.mockRestore()
+        audio.mockRestore()
+      }
+    }).pipe(Effect.provide(LocalDb.layerMemoryStandalone))
+  )
+
+  it.effect("returns fetched Chapters unchanged", () =>
+    Effect.gen(function* () {
+      const saved = [{ start: 0, title: "Saved", artwork: null, url: null }]
+      const { updates } = yield* seed({
+        chapters: JSON.stringify(saved),
+        chaptersUrl,
+        fetchedAt: 1
+      })
+      const { json, audio } = spyPublisher()
+      try {
+        const readPrefix = vi.fn((_: string, bytes: number) =>
+          Effect.succeed(id3.subarray(0, bytes))
+        )
+        const find = yield* makeStandaloneChapters(readPrefix)
+        expect(yield* find(id)).toEqual(saved)
+        expect(readPrefix).not.toHaveBeenCalled()
+        expect(json).not.toHaveBeenCalled()
+        expect(audio).not.toHaveBeenCalled()
+        expect(yield* updates).toBe(0)
+      } finally {
+        json.mockRestore()
+        audio.mockRestore()
+      }
+    }).pipe(Effect.provide(LocalDb.layerMemoryStandalone))
+  )
+
+  it.effect("looks up unfetched Chapters and saves them as fetched", () =>
+    Effect.gen(function* () {
+      const { stored } = yield* seed({})
+      const { json, audio } = spyPublisher()
+      try {
+        const readPrefix = vi.fn((_: string, bytes: number) =>
+          Effect.succeed(id3.subarray(0, bytes))
+        )
+        const find = yield* makeStandaloneChapters(readPrefix)
+        expect(yield* find(id)).toMatchObject(fromFile)
+        expect(readPrefix).toHaveBeenCalledTimes(1)
+        // No chapters_url, and the stored file answered for the audio.
+        expect(json).not.toHaveBeenCalled()
+        expect(audio).not.toHaveBeenCalled()
+        const row = yield* stored
+        expect(JSON.parse(row.chapters)).toMatchObject(fromFile)
+        expect(row.chapters_fetched_at).not.toBeNull()
+      } finally {
+        json.mockRestore()
+        audio.mockRestore()
+      }
+    }).pipe(Effect.provide(LocalDb.layerMemoryStandalone))
+  )
+
+  it.effect("a network failure that found nothing stays retryable", () =>
+    Effect.gen(function* () {
+      const { stored } = yield* seed({})
+      const { json, audio } = spyPublisher()
+      audio.mockRejectedValue(new Error("offline"))
+      try {
+        const find = yield* makeStandaloneChapters(() => Effect.succeed(null))
+        const error = yield* Effect.flip(find(id))
+        expect(error).toBeInstanceOf(Offline)
+        expect((yield* stored).chapters_fetched_at).toBeNull()
+
+        yield* Effect.flip(find(id))
+        expect(audio).toHaveBeenCalledTimes(2)
+        expect((yield* stored).chapters_fetched_at).toBeNull()
+      } finally {
+        json.mockRestore()
+        audio.mockRestore()
+      }
+    }).pipe(Effect.provide(LocalDb.layerMemoryStandalone))
+  )
+
   it.effect(
     "keeps a download's Chapters when the publisher's JSON fails, and asks again next time",
     () =>
