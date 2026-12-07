@@ -7,10 +7,10 @@ import {
   State,
   Units
 } from "@podlist/domain"
-import { Deferred, Effect, Fiber, Layer, Schema, SubscriptionRef } from "effect"
+import { Deferred, Effect, Fiber, Layer, Schema, Stream, SubscriptionRef } from "effect"
 import * as Reactivity from "effect/reactivity/Reactivity"
 import { Offline, SyncBlocked, Transport } from "../sync/Transport.ts"
-import { DataLayer } from "./DataLayer.ts"
+import { catalogueKey, DataLayer, serverStateKey } from "./DataLayer.ts"
 import { serverDataLayer } from "./ServerDataLayer.ts"
 
 const defaults = new PlaybackSettings.PlaybackSettings({
@@ -67,7 +67,7 @@ const setup = () => {
   })
   const layer = serverDataLayer({ defaults, deviceName: "Browser", origin: location.origin }).pipe(
     Layer.provide(Layer.succeed(Transport, transport)),
-    Layer.provide(Reactivity.layer)
+    Layer.provideMerge(Reactivity.layer)
   )
   return {
     layer,
@@ -235,5 +235,46 @@ it.effect("pauses background sync, retains pending edits and only resumes on man
       (yield* SubscriptionRef.get(data.state)).playlists.some((p) => p.id === "pending-update")
     ).toBe(true)
     yield* Fiber.interrupt(background)
+  }).pipe(Effect.provide(server.layer), Effect.scoped)
+})
+
+it.effect("each sync publishes State only when it changed and invalidates reads once", () => {
+  const server = setup()
+  return Effect.gen(function* () {
+    const data = yield* DataLayer
+    const reactivity = yield* Reactivity.Reactivity
+    const calls = { catalogue: 0, state: 0, both: 0 }
+    reactivity.registerUnsafe([catalogueKey], () => calls.catalogue++)
+    reactivity.registerUnsafe([serverStateKey], () => calls.state++)
+    // A View or the Subscriptions list depends on both keys.
+    reactivity.registerUnsafe([catalogueKey, serverStateKey], () => calls.both++)
+    let published = 0
+    yield* SubscriptionRef.changes(data.state).pipe(
+      Stream.drop(1),
+      Stream.runForEach(() => Effect.sync(() => published++)),
+      Effect.forkScoped
+    )
+    yield* Effect.yieldNow
+
+    // The first sync reloads the Library and receives the server's State.
+    yield* data.sync
+    yield* Effect.yieldNow
+    expect(calls).toEqual({ catalogue: 1, state: 1, both: 1 })
+    expect(published).toBe(1)
+
+    // Nothing changed: no reload, and readers see no new State.
+    yield* data.sync
+    yield* Effect.yieldNow
+    expect(calls).toEqual({ catalogue: 1, state: 1, both: 1 })
+    expect(published).toBe(1)
+
+    // An edit shows at once; its reads reload after the server has it.
+    yield* data.record(create("edit"))
+    yield* Effect.yieldNow
+    expect(published).toBe(2)
+    expect(calls.both).toBe(1)
+    yield* data.sync
+    yield* Effect.yieldNow
+    expect(calls).toEqual({ catalogue: 1, state: 2, both: 2 })
   }).pipe(Effect.provide(server.layer), Effect.scoped)
 })
