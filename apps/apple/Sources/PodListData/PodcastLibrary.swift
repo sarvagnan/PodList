@@ -66,19 +66,65 @@ public struct PublisherHTTP: PublisherReader {
         request.cachePolicy = .reloadIgnoringLocalCacheData
         let configuration = URLSessionConfiguration.ephemeral
         configuration.httpCookieStorage = nil; configuration.urlCredentialStorage = nil
-        let session = URLSession(configuration: configuration)
-        defer { session.invalidateAndCancel() }
         // Bound publisher responses while reading; a feed never allocates unbounded memory.
-        let (bytes, response) = try await session.bytes(for: request)
+        let body = BoundedBody(limit: limit, prefix: prefix)
+        let session = URLSession(configuration: configuration, delegate: body, delegateQueue: nil)
+        defer { session.invalidateAndCancel() }
+        let task = session.dataTask(with: request)
+        let (data, response) = try await withTaskCancellationHandler {
+            try await withCheckedThrowingContinuation { body.start(task, $0) }
+        } onCancel: { task.cancel() }
         guard let http = response as? HTTPURLResponse else { throw SyncResponseFailure("Invalid publisher response") }
         if http.statusCode == 304 { return PublisherResponse(status: 304) }
         guard (200...299).contains(http.statusCode) else { throw SyncResponseFailure("Could not read the feed. Try again") }
-        var data = Data()
-        for try await byte in bytes {
-            if data.count >= limit { if prefix { break }; throw SyncResponseFailure("Publisher response is too large") }
-            data.append(byte)
-        }
         return PublisherResponse(data: data, status: http.statusCode, etag: http.value(forHTTPHeaderField: "ETag"), lastModified: http.value(forHTTPHeaderField: "Last-Modified"))
+    }
+}
+
+/// A publisher's response body, read in the chunks URLSession delivers and never past `limit` bytes.
+/// A prefix read stops at `limit`; any other read over it fails. A response that is not 2xx is not read.
+private final class BoundedBody: NSObject, URLSessionDataDelegate, @unchecked Sendable {
+    private let limit: Int, prefix: Bool
+    private let lock = NSLock()
+    private var data = Data(), response: URLResponse?
+    private var continuation: CheckedContinuation<(Data, URLResponse), any Error>?
+    init(limit: Int, prefix: Bool) { self.limit = limit; self.prefix = prefix }
+
+    func start(_ task: URLSessionDataTask, _ continuation: CheckedContinuation<(Data, URLResponse), any Error>) {
+        lock.withLock { self.continuation = continuation }
+        task.resume()
+    }
+    private func finish(_ result: Result<(Data, URLResponse), any Error>) {
+        lock.withLock { () -> CheckedContinuation<(Data, URLResponse), any Error>? in
+            defer { continuation = nil }
+            return continuation
+        }?.resume(with: result)
+    }
+    func urlSession(_ session: URLSession, dataTask: URLSessionDataTask, didReceive response: URLResponse,
+                    completionHandler: @escaping @Sendable (URLSession.ResponseDisposition) -> Void) {
+        guard let status = (response as? HTTPURLResponse)?.statusCode, (200...299).contains(status) else {
+            finish(.success((Data(), response))); completionHandler(.cancel); return
+        }
+        lock.withLock { self.response = response }
+        completionHandler(.allow)
+    }
+    func urlSession(_ session: URLSession, dataTask: URLSessionDataTask, didReceive chunk: Data) {
+        let outcome: Result<(Data, URLResponse), any Error>? = lock.withLock {
+            let room = limit - data.count
+            if chunk.count <= room { data.append(chunk); return nil }
+            guard prefix, let response else { return .failure(SyncResponseFailure("Publisher response is too large")) }
+            data.append(chunk.prefix(room))
+            return .success((data, response))
+        }
+        guard let outcome else { return }
+        dataTask.cancel()
+        finish(outcome)
+    }
+    func urlSession(_ session: URLSession, task: URLSessionTask, didCompleteWithError error: (any Error)?) {
+        let (data, response) = lock.withLock { (data, response) }
+        if let error { finish(.failure(error)) }
+        else if let response { finish(.success((data, response))) }
+        else { finish(.failure(SyncResponseFailure("Invalid publisher response"))) }
     }
 }
 
