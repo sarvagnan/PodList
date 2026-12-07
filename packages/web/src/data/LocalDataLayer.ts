@@ -8,7 +8,7 @@ import {
 } from "@podlist/domain"
 import { Effect, Layer, Schema, SubscriptionRef } from "effect"
 import { SqlClient } from "effect/sql"
-import { fromStoredChapters, toPlayerChapter } from "../lib/chapters.ts"
+import { fromStoredChapters } from "../lib/chapters.ts"
 import { desktopStandalone } from "../lib/desktopSession.ts"
 import { storedOverride } from "../lib/playbackSettings.ts"
 import { resolveLocalChapters } from "../library/DownloadedChapters.ts"
@@ -246,25 +246,25 @@ export const LocalDataLayer = Layer.effect(
       episodeDetail: (episodeId) =>
         Effect.gen(function* () {
           const [row] = yield* sql<
-            Omit<EpisodeDetail, "chapters" | "artworkUrl"> & {
+            Omit<EpisodeDetail, "storedChapters" | "artworkUrl"> & {
               website_url: string | null
               artwork_url: string | null
               podcast_artwork_url: string | null
+              chapters: string
             }
           >`
           SELECT e.id, e.title, s.title AS podcast, e.published, e.duration, e.description,
-            e.artwork_url, s.artwork_url AS podcast_artwork_url,
+            e.artwork_url, s.artwork_url AS podcast_artwork_url, e.chapters,
             ${sql.literal(desktopStandalone ? "e.website_url" : "NULL")} AS website_url
           FROM episode e JOIN subscription s ON s.id = e.subscription_id
           WHERE e.id = ${episodeId}`
           if (row === undefined) return null
-          const chapters = (yield* chaptersFor(episodeId)).map(toPlayerChapter)
-          const { artwork_url, podcast_artwork_url, website_url, ...rest } = row
+          const { artwork_url, podcast_artwork_url, website_url, chapters, ...rest } = row
           return {
             ...rest,
             artworkUrl: ArtworkRules.resolveLevels(null, artwork_url, podcast_artwork_url).artwork,
             ...(website_url ? { websiteUrl: website_url } : {}),
-            chapters
+            storedChapters: fromStoredChapters(chapters)
           }
         }),
       statsCatalogue: Effect.gen(function* () {

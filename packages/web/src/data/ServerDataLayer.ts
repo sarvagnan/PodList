@@ -314,19 +314,13 @@ export const serverDataLayer = (options: {
           .counts()
           .pipe(Effect.map((result) => new Map(result.counts.map((row) => [row.id, row.count])))),
         episodeDetail: (id) =>
-          Effect.gen(function* () {
-            const detail = yield* episode(id).pipe(
-              Effect.catchTag("ReadNotFound", () => Effect.succeed(null))
-            )
-            if (!detail) return null
-            const chapters = yield* transport
-              .chapters(id)
-              .pipe(Effect.orElseSucceed(() => detail.chapters))
-            return {
+          episode(id).pipe(
+            Effect.map(({ chapters, ...detail }) => ({
               ...detail,
-              chapters: (chapters.length ? chapters : detail.chapters).map(toPlayerChapter)
-            }
-          }),
+              storedChapters: chapters.map(toPlayerChapter)
+            })),
+            Effect.catchTag("ReadNotFound", () => Effect.succeed(null))
+          ),
         statsCatalogue: Effect.gen(function* () {
           const podcasts = yield* stats("podcasts")
           const episodes = yield* stats("episodes")

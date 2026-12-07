@@ -135,8 +135,9 @@ describe("LocalDataLayer", () => {
             title: "Episode e1",
             description: "Notes about café",
             artworkUrl: "https://img.test/podcast.jpg",
-            chapters: [{ start: 0, title: "Opening" }]
+            storedChapters: [{ start: 0, title: "Opening" }]
           })
+          expect(yield* client.chapters("e1")).toMatchObject([{ start: 0, title: "Opening" }])
           expect(yield* client.episodeDetail("missing")).toBeNull()
           expect(yield* client.playbackEpisode("e1")).toMatchObject({
             audioUrl: "https://cdn.test/e1.mp3",

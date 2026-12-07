@@ -90,7 +90,9 @@ export interface EpisodeDetail {
   readonly duration: number | null
   readonly description: string
   readonly artworkUrl: string | null
-  readonly chapters: ReadonlyArray<PlayerChapter>
+  /** Chapters the Library already holds, possibly none yet. They hold the Chapters section's
+   * place while the open pane asks `chapters` for the current ones. */
+  readonly storedChapters: ReadonlyArray<PlayerChapter>
 }
 
 export interface StatsCatalogue {
@@ -151,12 +153,14 @@ export class DataLayer extends Context.Service<
       unknown
     >
     readonly viewCounts: Effect.Effect<Map<string, number>, unknown>
+    /** The Episode alone: what a row's hover warms and the pane shows first. */
     readonly episodeDetail: (id: string) => Effect.Effect<EpisodeDetail | null, unknown>
     readonly statsCatalogue: Effect.Effect<StatsCatalogue, unknown>
     readonly hasLibraryEpisode?: (id: string) => Effect.Effect<boolean, unknown>
     readonly episodeTitle: (id: string) => Effect.Effect<string | undefined, unknown>
     readonly playbackEpisode: (id: string) => Effect.Effect<PlaybackEpisode>
-    /** Resolve Chapters without delaying the initial player load. */
+    /** Resolve Chapters for the open pane and the player, apart from the Episode read. They
+     * may need a publisher fetch, so nothing else waits for them. */
     readonly chapters: (id: string) => Effect.Effect<ReadonlyArray<Library.Chapter>, Offline>
   }
 >()("@podlist/web/DataLayer") {}

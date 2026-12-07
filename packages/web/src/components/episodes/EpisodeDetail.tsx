@@ -5,7 +5,7 @@ import { AsyncResult } from "effect/reactivity"
 import { Check, ListEnd, ListStart, Pause, Play, Plus, Share, Star } from "lucide-react"
 import type * as React from "react"
 import { type ReactNode, useMemo, useState } from "react"
-import { episodeDetailAtom, type ViewEpisode } from "../../app/data.ts"
+import { episodeChaptersAtom, episodeDetailAtom, type ViewEpisode } from "../../app/data.ts"
 import { useAppState, useCanEdit, useNextLastTarget, useNowPlayingValue } from "../../app/hooks.ts"
 import { downloadAtom, playbackAtom } from "../../app/runtime.ts"
 import { chapterAt, type PlayerChapter } from "../../lib/chapters.ts"
@@ -123,10 +123,6 @@ export function EpisodeDetail({
   const state = useAppState()
   const loaded = useNowPlayingValue((now) => now?.episodeId === episodeId)
   const playing = useNowPlayingValue((now) => now?.episodeId === episodeId && now.playing)
-  const chapters = fetched?.chapters ?? noChapters
-  const playingChapter = useNowPlayingValue((now) =>
-    now?.episodeId === episodeId ? chapterAt(chapters, now.position) : -1
-  )
   const description = fetched?.description ?? ""
   const notes = useMemo(() => showNotes(description), [description])
   const act = useEpisodeActions()
@@ -353,43 +349,14 @@ export function EpisodeDetail({
         </section>
       )}
 
-      {chapters.length > 0 && (
-        <section className="mt-8">
-          <h3 className={`text-xs font-semibold tracking-[0.08em] uppercase ${t.muted}`}>
-            Chapters
-          </h3>
-          <ol className="mt-2">
-            {chapters.map((c, i) => (
-              <li key={c.start}>
-                {loaded ? (
-                  <button
-                    type="button"
-                    aria-current={i === playingChapter ? "true" : undefined}
-                    onClick={() => control({ _tag: "seek", seconds: c.start })}
-                    className={`flex min-h-11 w-full items-center gap-3 rounded-lg px-2 text-left ${t.row} ${i === playingChapter ? t.current : ""}`}
-                  >
-                    <span
-                      className={`min-w-14 shrink-0 text-small whitespace-nowrap tabular-nums ${t.muted}`}
-                    >
-                      {formatTime(c.start)}
-                    </span>
-                    <span className="text-row">{c.title}</span>
-                  </button>
-                ) : (
-                  <div className="flex min-h-11 items-center gap-3 px-2">
-                    <span
-                      className={`min-w-14 shrink-0 text-small whitespace-nowrap tabular-nums ${t.muted}`}
-                    >
-                      {formatTime(c.start)}
-                    </span>
-                    <span className="text-row">{c.title}</span>
-                  </div>
-                )}
-              </li>
-            ))}
-          </ol>
-        </section>
-      )}
+      {/* Above the show notes, which arrive with the Episode. Stored Chapters hold the
+          section's place while the pane asks for the current ones. */}
+      {fetched &&
+        (loaded ? (
+          <PlayingChapters tone={tone} />
+        ) : (
+          <LibraryChapters episodeId={episodeId} stored={fetched.storedChapters} tone={tone} />
+        ))}
 
       {!fetched ? (
         <div className={`mt-8 text-row ${t.muted}`}>
@@ -501,5 +468,79 @@ function PlaylistPosition({
         {playing ? "Pause" : started ? "Resume" : "Play"}
       </button>
     </li>
+  )
+}
+
+/** The player already has the loaded Episode's Chapters; asking again would repeat its request. */
+function PlayingChapters({ tone }: { readonly tone: Tone }) {
+  const chapters = useNowPlayingValue((now) => now?.chapters ?? noChapters)
+  return <ChapterList chapters={chapters} loaded tone={tone} />
+}
+
+/** Mounted only by an open pane, never by a row's hover: finding Chapters can mean a
+ * publisher fetch. Shows the stored ones until the current ones arrive, or if they can't. */
+function LibraryChapters({
+  episodeId,
+  stored,
+  tone
+}: {
+  readonly episodeId: string
+  readonly stored: ReadonlyArray<PlayerChapter>
+  readonly tone: Tone
+}) {
+  const found = AsyncResult.getOrElse(useAtomValue(episodeChaptersAtom(episodeId)), () => stored)
+  return <ChapterList chapters={found.length > 0 ? found : stored} loaded={false} tone={tone} />
+}
+
+function ChapterList({
+  chapters,
+  loaded,
+  tone
+}: {
+  readonly chapters: ReadonlyArray<PlayerChapter>
+  /** Seekable, with the playing Chapter marked, while this Episode is loaded. */
+  readonly loaded: boolean
+  readonly tone: Tone
+}) {
+  const t = tones[tone]
+  const control = useAtomSet(playbackAtom)
+  const playingChapter = useNowPlayingValue((now) =>
+    loaded && now ? chapterAt(chapters, now.position) : -1
+  )
+  if (chapters.length === 0) return null
+  return (
+    <section className="mt-8">
+      <h3 className={`text-xs font-semibold tracking-[0.08em] uppercase ${t.muted}`}>Chapters</h3>
+      <ol className="mt-2">
+        {chapters.map((c, i) => (
+          <li key={c.start}>
+            {loaded ? (
+              <button
+                type="button"
+                aria-current={i === playingChapter ? "true" : undefined}
+                onClick={() => control({ _tag: "seek", seconds: c.start })}
+                className={`flex min-h-11 w-full items-center gap-3 rounded-lg px-2 text-left ${t.row} ${i === playingChapter ? t.current : ""}`}
+              >
+                <span
+                  className={`min-w-14 shrink-0 text-small whitespace-nowrap tabular-nums ${t.muted}`}
+                >
+                  {formatTime(c.start)}
+                </span>
+                <span className="text-row">{c.title}</span>
+              </button>
+            ) : (
+              <div className="flex min-h-11 items-center gap-3 px-2">
+                <span
+                  className={`min-w-14 shrink-0 text-small whitespace-nowrap tabular-nums ${t.muted}`}
+                >
+                  {formatTime(c.start)}
+                </span>
+                <span className="text-row">{c.title}</span>
+              </div>
+            )}
+          </li>
+        ))}
+      </ol>
+    </section>
   )
 }

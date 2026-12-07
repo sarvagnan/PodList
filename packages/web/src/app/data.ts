@@ -11,6 +11,7 @@ import {
   progressMembershipKey,
   serverStateKey
 } from "../data/DataLayer.ts"
+import { toPlayerChapter } from "../lib/chapters.ts"
 import { downloadsAtom, runtime, stateAtom } from "./runtime.ts"
 
 // React bindings only. Storage, query compilation and sync live behind DataLayer.
@@ -143,15 +144,26 @@ const episodeStoredAtom = Atom.family((episodeId: string) =>
 
 export const episodeDetailAtom = Atom.family((episodeId: string) =>
   runtime
-    .atom((get) => {
-      // Existing inspector results may predate the download. Progress alone is not a change.
-      if (localClient) get(episodeStoredAtom(episodeId))
-      return Effect.flatMap(DataLayer, (data) => data.episodeDetail(episodeId))
-    })
+    .atom(Effect.flatMap(DataLayer, (data) => data.episodeDetail(episodeId)))
     // Hover/focus warms this same atom. Keep it briefly after leaving the row so the
     // panel reuses the pending request or result, without retaining the whole Library.
     .pipe(Atom.withReactivity([catalogueKey]), Atom.setIdleTTL("30 seconds"))
 )
+
+/** An Episode's Chapters, for its open pane only: never warmed by a row, because finding
+ * them can mean a publisher fetch. Playback loads its own. */
+export const episodeChaptersAtom = Atom.family((episodeId: string) => {
+  const chapters = runtime.atom((get) => {
+    // A local download can hold ID3 Chapters. Progress alone is not a change.
+    if (localClient) get(episodeStoredAtom(episodeId))
+    return Effect.flatMap(DataLayer, (data) => data.chapters(episodeId)).pipe(
+      Effect.map((found) => found.map(toPlayerChapter))
+    )
+  })
+  // The server's Chapters change only with the Episode's audio; a local reader may first
+  // see the Episode, and its stored Chapters, when the catalogue arrives.
+  return localClient ? chapters.pipe(Atom.withReactivity([catalogueKey])) : chapters
+})
 
 /** Stats include stored Episodes and names of former Subscriptions. */
 export const statsCatalogueAtom = runtime
