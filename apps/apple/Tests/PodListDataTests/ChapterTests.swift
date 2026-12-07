@@ -119,3 +119,72 @@ private func chapterDatabase() async throws -> LocalDatabase {
     #expect(try await ChapterResolver.resolve(episodeID: "e", origin: nil, database: db, stored: file, publisher: publisher).isEmpty)
     #expect(await publisher.reads.count == 1)
 }
+
+private actor CountingChapterTransport: SyncTransport {
+    var offline = false
+    var requests = 0
+    var body = #"[{"start":0,"title":"Server chapter","artwork":null,"url":null}]"#
+    func set(offline: Bool = false, body: String) { self.offline = offline; self.body = body }
+    func request(method: String, path: String, body: String?) async throws -> String {
+        requests += 1
+        if offline { throw URLError(.notConnectedToInternet) }
+        return self.body
+    }
+}
+private func connectedChapterDatabase() async throws -> LocalDatabase {
+    let db = try LocalDatabase(path: ":memory:")
+    try await db.ensureState()
+    let source = try await chapterDatabase().readCatalogueFixture()
+    try await db.upsertLibrary(subscriptions: source.subscriptions, episodes: source.episodes)
+    return db
+}
+private func storedFile(_ data: Data) throws -> URL {
+    let file = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+    try data.write(to: file)
+    return file
+}
+private func fetchedAt(_ db: LocalDatabase) async throws -> SQLValue? {
+    try await db.query("SELECT chapters_fetched_at FROM episode").first?["chapters_fetched_at"]
+}
+
+@Test func connectedStoredFileWithChaptersAnswersWithoutTheServer() async throws {
+    let db = try await connectedChapterDatabase(), server = CountingChapterTransport()
+    let file = try storedFile(id3Tag()); defer { try? FileManager.default.removeItem(at: file) }
+    let chapters = try await ChapterResolver.resolve(episodeID: "e", origin: nil, database: db, stored: file, transport: server)
+    #expect(chapters.map(\.title) == ["Chapter Two"])
+    #expect(await server.requests == 0)
+    #expect(try await fetchedAt(db) != .null)
+}
+@Test func connectedStoredFileWithoutChaptersAsksTheServerOnce() async throws {
+    let db = try await connectedChapterDatabase(), server = CountingChapterTransport()
+    let file = try storedFile(Data(count: 64)); defer { try? FileManager.default.removeItem(at: file) }
+    let chapters = try await ChapterResolver.resolve(episodeID: "e", origin: nil, database: db, stored: file, transport: server)
+    #expect(chapters.map(\.title) == ["Server chapter"])
+    #expect(await server.requests == 1)
+    #expect(try await ChapterResolver.resolve(episodeID: "e", origin: nil, database: db, stored: file, transport: server) == chapters)
+    #expect(await server.requests == 1)
+}
+@Test func connectedDefiniteNoneIsSavedAndNotAskedAgain() async throws {
+    let db = try await connectedChapterDatabase(), server = CountingChapterTransport()
+    await server.set(body: "[]")
+    let file = try storedFile(Data(count: 64)); defer { try? FileManager.default.removeItem(at: file) }
+    #expect(try await ChapterResolver.resolve(episodeID: "e", origin: nil, database: db, stored: file, transport: server).isEmpty)
+    #expect(try await fetchedAt(db) != .null)
+    #expect(try await ChapterResolver.resolve(episodeID: "e", origin: nil, database: db, stored: file, transport: server).isEmpty)
+    #expect(await server.requests == 1)
+}
+@Test func connectedUnreadableFileAndUnreachableServerRetry() async throws {
+    let db = try await connectedChapterDatabase(), server = CountingChapterTransport()
+    await server.set(offline: true, body: "[]")
+    let missing = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+    await #expect(throws: ChapterResolver.ChapterLookupFailure.self) {
+        try await ChapterResolver.resolve(episodeID: "e", origin: nil, database: db, stored: missing, transport: server)
+    }
+    #expect(try await fetchedAt(db) == .null)
+    // The file read but the server could not be asked: still not an answer.
+    let file = try storedFile(Data(count: 64)); defer { try? FileManager.default.removeItem(at: file) }
+    await #expect(throws: ChapterResolver.ChapterLookupFailure.self) {
+        try await ChapterResolver.resolve(episodeID: "e", origin: nil, database: db, stored: file, transport: server)
+    }
+    #expect(try await fetchedAt(db) == .null)
+}
