@@ -10,6 +10,8 @@ export const catalogueKey = "catalogue"
 export const serverStateKey = "server:state"
 export const playedKey = "local:played"
 export const episodeFactsKey = "local:episode-facts"
+/** Invalidated when a local reader stores an Episode's Chapters, found from its download. */
+export const storedChaptersKey = (episodeId: string) => `local:chapters:${episodeId}`
 export const entryMembershipKey = "local:entry-membership"
 export const progressMembershipKey = "local:progress-membership"
 

@@ -6,11 +6,13 @@ import {
   Units,
   ViewQuery
 } from "@podlist/domain"
-import { Effect, Layer, Schema, SubscriptionRef } from "effect"
+import { Effect, Layer, Schema, Stream, SubscriptionRef } from "effect"
+import * as Reactivity from "effect/reactivity/Reactivity"
 import { SqlClient } from "effect/sql"
 import { fromStoredChapters } from "../lib/chapters.ts"
 import { desktopStandalone } from "../lib/desktopSession.ts"
 import { storedOverride } from "../lib/playbackSettings.ts"
+import { type DownloadStatus, Downloads } from "../downloads/DownloadService.ts"
 import { resolveLocalChapters } from "../library/DownloadedChapters.ts"
 import { makeStandaloneChapters } from "../library/StandaloneChapters.ts"
 import { DownloadStore } from "../platform/DownloadStore.ts"
@@ -22,6 +24,7 @@ import {
   type EpisodeSummary,
   type SubscriptionDetail,
   type SubscriptionSummary,
+  storedChaptersKey,
   type ViewEpisode
 } from "./DataLayer.ts"
 
@@ -87,26 +90,54 @@ export const LocalDataLayer = Layer.effect(
           const cached = yield* Effect.try(() => decodeChapters(JSON.parse(row.chapters))).pipe(
             Effect.orElseSucceed(() => [])
           )
-          // Keep what the server found, as Standalone does: its cache fill is not a Library
-          // change, so it never arrives in a catalogue page. A failed request saves nothing,
-          // and nor do Chapters for audio a catalogue page replaced meanwhile. Writing the row
-          // invalidates nothing, so an open pane doesn't ask again.
-          const remote = transport.chapters(id).pipe(
-            Effect.tap((found) =>
-              found.length === 0
-                ? Effect.void
-                : sql`UPDATE episode SET chapters = ${JSON.stringify(found)},
-                    chapters_fetched_at = ${Date.now()}
-                    WHERE id = ${id} AND audio_url = ${row.audio_url}`.pipe(Effect.orDie)
-            )
-          )
-          return yield* resolveLocalChapters({
+          if (cached.length) return cached
+          const found = yield* resolveLocalChapters({
             cached,
             preferDownload: row.chapters_url === null,
             readPrefix: (bytes) => readPrefix(id, bytes),
-            remote
+            remote: transport.chapters(id)
           })
+          // Keep what the server or a stored file found, as Standalone does: the server's
+          // cache fill is not a Library change, so it never arrives in a catalogue page. A
+          // failed request saves nothing, and nor do Chapters for audio a catalogue page
+          // replaced meanwhile.
+          if (found.length)
+            yield* sql`UPDATE episode SET chapters = ${JSON.stringify(found)},
+              chapters_fetched_at = ${Date.now()}
+              WHERE id = ${id} AND audio_url = ${row.audio_url}`.pipe(Effect.orDie)
+          return found
         }))
+    // Chapters are found when playback starts or a download lands, never on reading an
+    // Episode: each find can be a request to its publisher. A landed file answers for the
+    // audio, so its ID3 Chapters are read now; panes show what this stores.
+    const watched = yield* Effect.serviceOption(Downloads)
+    if (watched._tag === "Some") {
+      const reactivity = yield* Reactivity.Reactivity
+      const scope = yield* Effect.scope
+      // What was already stored at launch; the stream replays the latest value.
+      let before: ReadonlyMap<string, DownloadStatus> = yield* SubscriptionRef.get(
+        watched.value.status
+      )
+      yield* SubscriptionRef.changes(watched.value.status).pipe(
+        Stream.runForEach((now) => {
+          const landed = [...now].flatMap(([id, status]) =>
+            status._tag === "Stored" && before.get(id)?._tag !== "Stored" ? [id] : []
+          )
+          before = now
+          return Effect.forEach(
+            landed,
+            (id) =>
+              chaptersFor(id).pipe(
+                Effect.andThen(reactivity.invalidate([storedChaptersKey(id)])),
+                Effect.ignore,
+                Effect.forkIn(scope)
+              ),
+            { discard: true }
+          )
+        }),
+        Effect.forkIn(scope)
+      )
+    }
     const withSql = <A, E>(effect: Effect.Effect<A, E, SqlClient.SqlClient>) =>
       Effect.provideService(effect, SqlClient.SqlClient, sql)
 

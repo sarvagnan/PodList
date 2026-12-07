@@ -5,10 +5,10 @@ import { AsyncResult } from "effect/reactivity"
 import { Check, ListEnd, ListStart, Pause, Play, Plus, Share, Star } from "lucide-react"
 import type * as React from "react"
 import { type ReactNode, useMemo, useState } from "react"
-import { episodeChaptersAtom, episodeDetailAtom, type ViewEpisode } from "../../app/data.ts"
+import { episodeDetailAtom, type ViewEpisode } from "../../app/data.ts"
 import { useAppState, useCanEdit, useNextLastTarget, useNowPlayingValue } from "../../app/hooks.ts"
 import { downloadAtom, playbackAtom } from "../../app/runtime.ts"
-import { chapterAt, type PlayerChapter, paneChapters } from "../../lib/chapters.ts"
+import { chapterAt, type PlayerChapter } from "../../lib/chapters.ts"
 import { feedAddress } from "../../lib/podListLink.ts"
 import { episodeLink } from "../../lib/share.ts"
 import { showNotes } from "../../lib/showNotes.ts"
@@ -349,13 +349,13 @@ export function EpisodeDetail({
         </section>
       )}
 
-      {/* Above the show notes, which arrive with the Episode. Stored Chapters hold the
-          section's place while the pane asks for the current ones. */}
+      {/* Above the show notes, which arrive with the Episode. Only Chapters already found:
+          finding them is a request to the publisher, made when the Episode plays or downloads. */}
       {fetched &&
         (loaded ? (
           <PlayingChapters tone={tone} />
         ) : (
-          <LibraryChapters episodeId={episodeId} stored={fetched.storedChapters} tone={tone} />
+          <ChapterList chapters={fetched.storedChapters} loaded={false} tone={tone} />
         ))}
 
       {!fetched ? (
@@ -475,21 +475,6 @@ function PlaylistPosition({
 function PlayingChapters({ tone }: { readonly tone: Tone }) {
   const chapters = useNowPlayingValue((now) => now?.chapters ?? noChapters)
   return <ChapterList chapters={chapters} loaded tone={tone} />
-}
-
-/** Mounted only by an open pane, never by a row's hover: finding Chapters can mean a
- * publisher fetch. Shows the stored ones until the server answers, or if it can't. */
-function LibraryChapters({
-  episodeId,
-  stored,
-  tone
-}: {
-  readonly episodeId: string
-  readonly stored: ReadonlyArray<PlayerChapter>
-  readonly tone: Tone
-}) {
-  const chapters = paneChapters(useAtomValue(episodeChaptersAtom(episodeId)), stored)
-  return <ChapterList chapters={chapters} loaded={false} tone={tone} />
 }
 
 function ChapterList({

@@ -74,3 +74,18 @@ test.each(vectors.cases)(
     expect(result).toEqual(chapters)
   }
 )
+
+test("doesn't read the publisher's audio when a stored file has no Chapters", async () => {
+  const audioFallback = vi.fn(() => [])
+  const result = await Effect.runPromise(
+    resolveLocalChapters({
+      cached: [],
+      preferDownload: true,
+      readPrefix: () => Effect.succeed(new Uint8Array(16)),
+      remote: Effect.succeed([]),
+      audioFallback: Effect.sync(audioFallback)
+    })
+  )
+  expect(result).toEqual([])
+  expect(audioFallback).not.toHaveBeenCalled()
+})
