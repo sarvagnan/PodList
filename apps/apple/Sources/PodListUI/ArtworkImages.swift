@@ -15,9 +15,10 @@ import UniformTypeIdentifiers
     static let shared = ArtworkImages()
 
     enum Size: Int, Sendable, CaseIterable {
-        case standard = 256, large = 512
-        /// The large version only for artwork drawn above 128 points.
-        init(points: CGFloat) { self = points > 128 ? .large : .standard }
+        /// Every size the app draws, the Inspector's included.
+        case standard = 256
+        /// The large Now Playing artwork and the system's Now Playing image only.
+        case large = 512
     }
     /// How long an image the publisher failed to serve is not asked for again, as on the server.
     nonisolated static let failureRetry: TimeInterval = 24 * 60 * 60

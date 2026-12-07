@@ -114,3 +114,15 @@ private let art = URL(string: "https://publisher.example/art.png")!
     #expect(server.count == 2)
 }
 #endif
+
+#if os(macOS)
+/// The Library's Inspector draws the 256 px version; 512 px is only for artwork inside Now Playing.
+@MainActor @Test func inspectorArtworkUsesTheSmallVersionOutsideNowPlaying() async throws {
+    let db = try await fixtureDatabase()
+    let library = LibraryModel(fixture: try await db.readCatalogueFixture(), deviceID: "test", now: 0)
+    let app = ApplicationModel(store: MemoryConnectionStore(), automaticSync: false)
+    let row = library.row("a", detail: nil)
+    #expect(InspectorArtwork(row: row, app: app, loadsArtwork: true).resolution == .standard)
+    #expect(InspectorArtwork(row: row, app: app, loadsArtwork: true, inNowPlaying: true).resolution == .large)
+}
+#endif
