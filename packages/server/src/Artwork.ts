@@ -59,21 +59,28 @@ export const ArtworkRoute = (cacheDir: string) =>
       }
 
       // One publisher fetch per image makes every size, so later sizes come from disk.
-      // Concurrent first requests share it; a failure is remembered on disk.
+      // Concurrent first requests share it; a publisher's refusal is remembered on disk.
       const inFlight = new Map<string, Promise<ReadonlyMap<number, Buffer>>>()
       const fetchAll = (url: string) => {
         const running = inFlight.get(url)
         if (running) return running
         const work = (async () => {
+          // Only a publisher's answer is remembered: a network failure stays retryable.
+          let answered = false
           try {
             const response = await upstream(
               new Request(url, { headers: { "user-agent": userAgent }, redirect: "follow" })
             )
-            if (!response.ok) throw new Error(`upstream ${response.status}`)
-            if (Number(response.headers.get("content-length") ?? 0) > largestDownload) {
-              throw new Error("image too large")
+            if (
+              !response.ok ||
+              Number(response.headers.get("content-length") ?? 0) > largestDownload
+            ) {
+              answered = true
+              throw new Error(response.ok ? "image too large" : `upstream ${response.status}`)
             }
-            const original = sharp(Buffer.from(await response.arrayBuffer()))
+            const body = Buffer.from(await response.arrayBuffer())
+            answered = true
+            const original = sharp(body)
             const resized = new Map<number, Buffer>()
             for (const size of sizes) {
               const bytes = await original
@@ -86,7 +93,8 @@ export const ArtworkRoute = (cacheDir: string) =>
             }
             return resized
           } catch (error) {
-            await save(fileFor(url, "failed"), new Uint8Array()).catch(() => undefined)
+            if (answered)
+              await save(fileFor(url, "failed"), new Uint8Array()).catch(() => undefined)
             throw error
           } finally {
             inFlight.delete(url)

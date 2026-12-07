@@ -15,9 +15,14 @@ const chapterArt = "https://art.example.test/chapter-2.png"
 const svg = `<svg xmlns="http://www.w3.org/2000/svg" width="3000" height="2000"><rect width="3000" height="2000" fill="#2b50c8"/></svg>`
 
 const sharedArt = "https://art.example.test/shared.png"
+const offlineArt = "https://art.example.test/offline.png"
+const garbledArt = "https://art.example.test/garbled.png"
+const unreachable = new Set([offlineArt])
 const fetched: Array<string> = []
 const upstream = async (request: Request) => {
   fetched.push(request.url)
+  if (unreachable.has(request.url)) throw new TypeError("fetch failed")
+  if (request.url === garbledArt) return new Response("not an image")
   // Long enough for concurrent first requests to overlap.
   await new Promise((resolve) => setTimeout(resolve, 20))
   if (request.url.endsWith("broken.png")) return new Response("nope", { status: 500 })
@@ -55,6 +60,17 @@ const seeded = Layer.effectDiscard(
       audio_url: "https://cdn.example.test/ep2.mp3",
       artwork_url: sharedArt,
       chapters: "[]"
+    })}`
+    yield* sql`INSERT INTO episode ${sql.insert({
+      id: "ep3",
+      subscription_id: "s",
+      guid: "g3",
+      title: "t",
+      description: "",
+      published: 0,
+      audio_url: "https://cdn.example.test/ep3.mp3",
+      artwork_url: offlineArt,
+      chapters: JSON.stringify([{ start: 0, title: "Bad", artwork: { url: garbledArt } }])
     })}`
   })
 )
@@ -121,5 +137,18 @@ describe("artwork", () => {
     expect((await get(broken, 64)).status).toBe(502)
     expect((await get(broken, 256)).status).toBe(502)
     expect(fetched.filter((u) => u === broken)).toHaveLength(1)
+  })
+
+  it("remembers an image the publisher can't decode", async () => {
+    expect((await get(garbledArt, 64)).status).toBe(502)
+    expect((await get(garbledArt, 64)).status).toBe(502)
+    expect(fetched.filter((u) => u === garbledArt)).toHaveLength(1)
+  })
+
+  it("asks again after a network failure, which says nothing about the image", async () => {
+    expect((await get(offlineArt, 64)).status).toBe(502)
+    unreachable.delete(offlineArt)
+    expect((await get(offlineArt, 64)).status).toBe(200)
+    expect(fetched.filter((u) => u === offlineArt)).toHaveLength(2)
   })
 })
