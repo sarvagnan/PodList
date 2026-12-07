@@ -17,12 +17,12 @@ private fun id3(version: Int): ByteArray {
     // Both fixture tags are small enough for syncsafe and big-endian sizes to agree.
     return "ID3".toByteArray() + byteArrayOf(version.toByte(), 0, 0) + size(chap.size) + chap
 }
+private val connectedEpisode = Episode("e", "s", "g", "Episode", "", 0, 100.0, "https://test/audio", null, emptyList(), null)
 /** A connected source over one Episode, counting requests to the server's Chapters endpoint. */
 private fun connected(serverChapters: () -> String, block: (LocalDatabase, ServerLibrary, () -> Int) -> Unit) =
     LocalDatabase(":memory:").use { db ->
         db.ensureState()
-        db.upsertLibrary(listOf(Subscription("s", "https://test/rss", "Show", null, null, null, 0, null, null, PlaybackSettingsOverride())),
-            listOf(Episode("e", "s", "g", "Episode", "", 0, 100.0, "https://test/audio", null, emptyList(), null)))
+        db.upsertLibrary(listOf(Subscription("s", "https://test/rss", "Show", null, null, null, 0, null, null, PlaybackSettingsOverride())), listOf(connectedEpisode))
         var requests = 0
         val library = ServerLibrary(db, ServerAddress.parse("https://podlist.test", false), SyncTransport { _, path, _ ->
             assertEquals("/api/episodes/e/chapters", path)
@@ -90,6 +90,31 @@ class Id3ChaptersTest {
             assertEquals(0, requests())
             assertNotNull(fetchedAt(db))
         }
+    }
+    @Test fun `connected saved Chapters answer without the file or the server`() = connected({ serverChapter }) { db, library, requests ->
+        val saved = """[{"start":0,"title":"Saved","artwork":{"url":"https://publisher/art.png"},"url":"https://publisher/link"}]"""
+        db.execute("UPDATE episode SET chapters = ? WHERE id = 'e'", listOf(saved))
+        withStored(id3(3) + ByteArray(64)) { stored ->
+            assertEquals("https://publisher/art.png", library.chapters("e", stored).single().artwork?.url)
+            assertEquals(0, requests())
+            assertEquals(saved, db.query("SELECT chapters FROM episode").single()["chapters"])
+        }
+    }
+    @Test fun `connected streamed lookup asks the server once`() = connected({ serverChapter }) { db, library, requests ->
+        assertEquals("Server chapter", library.chapters("e", null).single().title)
+        assertEquals(1, requests())
+        assertNotNull(fetchedAt(db))
+    }
+    @Test fun `catalogue sync keeps Chapters read from the file until the audio is replaced`() = connected({ "[]" }) { db, library, _ ->
+        withStored(id3(3) + ByteArray(64)) { stored -> library.chapters("e", stored) }
+        fun chapters() = ProtocolJson.decodeFromString<List<Chapter>>(db.query("SELECT chapters FROM episode").single()["chapters"] as String)
+        // A feed edit resends the Episode without Chapters: the server never learned the file's.
+        db.upsertLibrary(emptyList(), listOf(connectedEpisode.copy(title = "Edited")))
+        assertEquals("Chapter café", chapters().single().title)
+        assertNotNull(fetchedAt(db))
+        db.upsertLibrary(emptyList(), listOf(connectedEpisode.copy(audioUpdatedAt = 100)))
+        assertTrue(chapters().isEmpty())
+        assertNull(fetchedAt(db))
     }
     @Test fun `connected stored file without Chapters asks the server once`() = connected({ serverChapter }) { db, library, requests ->
         withStored(ByteArray(64)) { stored ->

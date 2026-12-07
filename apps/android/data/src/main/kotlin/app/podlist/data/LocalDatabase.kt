@@ -6,6 +6,13 @@ import app.podlist.domain.*
 import kotlinx.serialization.encodeToString
 import java.util.UUID
 
+// The server never learns Chapters read from a stored file: an empty catalogue answer for the
+// same audio keeps them, and replaced audio clears the lookup (as the Mac does).
+private const val sameAudio = "episode.audio_url = excluded.audio_url AND episode.audio_updated_at IS excluded.audio_updated_at"
+private val keptChapters = mapOf(
+    "chapters" to "CASE WHEN excluded.chapters = '[]' AND episode.chapters_fetched_at IS NOT NULL AND $sameAudio THEN episode.chapters ELSE excluded.chapters END",
+    "chapters_fetched_at" to "CASE WHEN $sameAudio THEN episode.chapters_fetched_at END")
+
 /** Native bundled SQLite on both Android and JVM. A connection is serialized by this owner.
  * HTTP runs outside transactions; readers and durable commits share this lock.
  */
@@ -163,17 +170,17 @@ class LocalDatabase(path: String, private val standalone: Boolean = false) : Aut
             "description" to e.description, "published" to e.published, "duration" to e.duration,
             "audio_url" to e.audioUrl, "artwork_url" to e.artwork?.url,
             "chapters" to ProtocolJson.encodeToString(e.chapters), "audio_updated_at" to e.audioUpdatedAt
-        ).apply { (e.websiteUrl as? WebsiteUrl.Published)?.let { put("website_url", it.value) } })
+        ).apply { (e.websiteUrl as? WebsiteUrl.Published)?.let { put("website_url", it.value) } }, keptChapters)
         cursor?.let {
             setMeta("catalogueCursor", it.toString())
             setMeta("catalogueReaderV6", "true")
         }
     }
 
-    private fun upsert(table: String, row: Row) {
+    private fun upsert(table: String, row: Row, set: Map<String, String> = emptyMap()) {
         val columns = row.keys.joinToString(", ")
         val placeholders = row.keys.joinToString(", ") { "?" }
-        val updates = row.keys.filterNot { it == "id" }.joinToString(", ") { "$it = excluded.$it" }
+        val updates = (row.keys.filterNot { it == "id" } + set.keys).distinct().joinToString(", ") { "$it = ${set[it] ?: "excluded.$it"}" }
         execute("INSERT INTO $table ($columns) VALUES ($placeholders) ON CONFLICT (id) DO UPDATE SET $updates", row.values.toList())
     }
 

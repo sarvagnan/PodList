@@ -173,10 +173,41 @@ private func fetchedAt(_ db: LocalDatabase) async throws -> SQLValue? {
     #expect(try await ChapterResolver.resolve(episodeID: "e", origin: nil, database: db, stored: file, transport: server).isEmpty)
     #expect(await server.requests == 1)
 }
+@Test func connectedSavedChaptersAnswerWithoutTheFileOrServer() async throws {
+    let db = try await connectedChapterDatabase(), server = CountingChapterTransport()
+    let saved = #"[{"start":0,"title":"Saved","artwork":{"url":"https://publisher/art.png"},"url":"https://publisher/link"}]"#
+    try await db.execute("UPDATE episode SET chapters = ? WHERE id = 'e'", [.text(saved)])
+    let file = try storedFile(id3Tag()); defer { try? FileManager.default.removeItem(at: file) }
+    let chapters = try await ChapterResolver.resolve(episodeID: "e", origin: nil, database: db, stored: file, transport: server)
+    #expect(chapters.map(\.title) == ["Saved"])
+    #expect(chapters.first?.artwork?.url == "https://publisher/art.png")
+    #expect(await server.requests == 0)
+    #expect(try await db.query("SELECT chapters FROM episode").first?["chapters"] == .text(saved))
+}
+@Test func connectedStreamedLookupAsksTheServerOnce() async throws {
+    let db = try await connectedChapterDatabase(), server = CountingChapterTransport()
+    let chapters = try await ChapterResolver.resolve(episodeID: "e", origin: nil, database: db, transport: server)
+    #expect(chapters.map(\.title) == ["Server chapter"])
+    #expect(await server.requests == 1)
+    #expect(try await fetchedAt(db) != .null)
+}
+@Test func connectedUnreadableFileTakesTheServersChapters() async throws {
+    let db = try await connectedChapterDatabase(), server = CountingChapterTransport()
+    let missing = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+    let chapters = try await ChapterResolver.resolve(episodeID: "e", origin: nil, database: db, stored: missing, transport: server)
+    #expect(chapters.map(\.title) == ["Server chapter"])
+    #expect(try await fetchedAt(db) != .null)
+}
 @Test func connectedUnreadableFileAndUnreachableServerRetry() async throws {
     let db = try await connectedChapterDatabase(), server = CountingChapterTransport()
-    await server.set(offline: true, body: "[]")
     let missing = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+    // The server has none, but the file couldn't be asked: not an answer.
+    await server.set(body: "[]")
+    await #expect(throws: ChapterResolver.ChapterLookupFailure.self) {
+        try await ChapterResolver.resolve(episodeID: "e", origin: nil, database: db, stored: missing, transport: server)
+    }
+    #expect(try await fetchedAt(db) == .null)
+    await server.set(offline: true, body: "[]")
     await #expect(throws: ChapterResolver.ChapterLookupFailure.self) {
         try await ChapterResolver.resolve(episodeID: "e", origin: nil, database: db, stored: missing, transport: server)
     }

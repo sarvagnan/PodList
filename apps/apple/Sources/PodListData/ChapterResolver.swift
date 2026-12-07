@@ -16,8 +16,10 @@ public enum ChapterResolver {
         }
         let cached = try row.map { try ProtocolJSON.decode([Chapter].self, from: $0.chapters) } ?? []
         if row?.fetched != nil { return cached }
-        var chapters: [Chapter] = [], failed = false, readStored = false
         let transport = try transport ?? origin.map { try HttpTransport(address: ServerAddress($0.absoluteString, allowInsecureLocalhost: true)) }
+        // Connected: saved Chapters (the server's, with art and links, or an earlier lookup's) already answer.
+        if transport != nil, !cached.isEmpty { return cached }
+        var chapters: [Chapter] = [], failed = false, readStored = false
         func readStoredFile(_ stored: URL) {
             do {
                 let handle = try FileHandle(forReadingFrom: stored)
@@ -32,8 +34,11 @@ public enum ChapterResolver {
         if let transport, chapters.isEmpty {
             var allowed = CharacterSet.urlPathAllowed; allowed.remove(charactersIn: "/?#%")
             let encoded = episodeID.addingPercentEncoding(withAllowedCharacters: allowed) ?? ""
-            do { chapters = try ProtocolJSON.decode([Chapter].self, from: await transport.request(method: "GET", path: "/api/episodes/\(encoded)/chapters", body: nil)) }
-            catch { failed = true }
+            do {
+                chapters = try ProtocolJSON.decode([Chapter].self, from: await transport.request(method: "GET", path: "/api/episodes/\(encoded)/chapters", body: nil))
+                // The server's Chapters answer even when the file couldn't be read.
+                if !chapters.isEmpty { failed = false }
+            } catch { failed = true }
         } else if transport == nil, let raw = row?.chaptersURL, let url = URL(string: raw) {
             do { chapters = try publisherChapters(await publisher.read(url)) }
             catch { failed = true }
