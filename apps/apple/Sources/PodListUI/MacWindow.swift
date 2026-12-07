@@ -409,23 +409,8 @@ public struct PodListWindow: SwiftUI.View {
                 if let scope = toolbarSearchScope { LibraryToolbarSearch(text: $window.search, scope: scope) }
             }
         }
-        .modifier(EpisodeInspectorHost(selection: episodeSelection, inspector: inspectorState) { selection in
-            episodeInspector(row: selection.rows.first, library: library, selectedIDs: selection.inspectorIDs,
-                             preview: selection.preview, stored: selection.stored)
-        })
-    }
-
-    private func episodeInspector(row: EpisodeRow?, library: LibraryModel, selectedIDs: [String],
-                                  preview: PodcastEpisodePreview?, stored: StoreEpisodeRows.Selection?) -> EpisodeInspector {
-        var inspector = EpisodeInspector(row: row, library: library, app: app, playlistPresentation: playlistPresentation,
-                                        selectedIDs: selectedIDs, podcastPreview: preview, storedSelection: stored)
-        #if PODLIST_UI_TOUR
-        if selectedIDs.count == 1, TourResponseTiming.isActive, case .view = window.destination,
-           !isPodcastPage, library.title(window.destination) == "New this week" {
-            inspector.timingKey = row?.id
-        }
-        #endif
-        return inspector
+        .modifier(EpisodeInspectorHost(selection: episodeSelection, inspector: inspectorState,
+                                       app: app, playlistPresentation: playlistPresentation))
     }
 
     private func playlistSections(isTrashed: Bool) -> some SwiftUI.View {
@@ -1000,11 +985,26 @@ struct LibraryEpisodeSelection {
         }
     }
 
+    /// The stored list, when it holds this window's selection. Its binding to the window isn't observed, so
+    /// callers read the stored property they use first: its next write then re-runs them once the list binds.
+    private var storedSource: StoreEpisodeRows? {
+        guard let stored, deletedPlaylist == nil, stored.matches(window),
+              podcastEpisodes.list == nil || !window.isPodcastPage else { return nil }
+        return stored
+    }
+
+    /// Whether the Inspector has an Episode to show. A stored selection is read only for whether it is empty,
+    /// so its later detail and facts don't re-run the Inspector pane, its toggles or their bindings.
+    var hasInspectorSelection: Bool {
+        let hasStoredSelection = stored?.hasSelection
+        if storedSource != nil, let hasStoredSelection { return hasStoredSelection }
+        return resolve().hasInspectorSelection
+    }
+
     /// Only the Inspector reads `rows` from a stored selection, so other callers skip building them.
     func resolve(includingStoredRow: Bool = false) -> Selected {
         let storedSelection = stored?.selection
-        if let stored, let selection = storedSelection, deletedPlaylist == nil,
-           stored.matches(window), podcastEpisodes.list == nil || !window.isPodcastPage {
+        if storedSource != nil, let selection = storedSelection {
             let rows = includingStoredRow ? Self.inspectorRow(selection, library: library).map { [$0] } ?? [] : []
             return Selected(ids: [], rows: rows, commandIDs: selection.ids,
                             hasInspectorSelection: !selection.ids.isEmpty, preview: nil, stored: selection)
@@ -1079,8 +1079,9 @@ private struct LibraryCommandFocus: ViewModifier {
             .focusedSceneValue(\.podListWindowActions,
                 MenuActionContext(enabledActions: availableMenuActions(), source: target.menuActions))
             .focusedSceneValue(\.podListLibraryActions, actions)
-            .modifier(LibraryEpisodeFocus(selection: selection, inspector: inspector,
-                                          presentation: presentation, target: target, origin: origin, playlistBusy: playlistBusy))
+            .modifier(LibraryEpisodeFocus(selection: selection, presentation: presentation, target: target,
+                                          origin: origin, playlistBusy: playlistBusy))
+            .modifier(LibraryInspectorFocus(selection: selection, inspector: inspector))
             .onChange(of: CallbackContext(app: ObjectIdentifier(app), window: ObjectIdentifier(window), locale: locale),
                       initial: true) { _, _ in
                 target.callbacks = callbacks
@@ -1090,7 +1091,6 @@ private struct LibraryCommandFocus: ViewModifier {
 
 private struct LibraryEpisodeFocus: ViewModifier {
     let selection: LibraryEpisodeSelection
-    let inspector: EpisodeInspectorState
     let presentation: PlaylistPresentation
     let target: LibraryCommandTarget
     let origin: EditOrigin
@@ -1099,13 +1099,30 @@ private struct LibraryEpisodeFocus: ViewModifier {
     func body(content: Content) -> some SwiftUI.View {
         let window = selection.window
         let resolved = selection.resolve()
-        let toggle = window.supportsEpisodeInspector && inspector.canToggle(hasSelection: resolved.hasInspectorSelection)
-            ? inspector.toggle(hasSelection: resolved.hasInspectorSelection) : nil
+        #if DEBUG
+        let _ = window.selectionReaderEvaluated?(.commands, resolved.stored)
+        #endif
         return content
             .focusedSceneValue(\.podListEpisodes, EpisodeCommandContext(ids: resolved.commandIDs, library: selection.library,
                 window: window, presentation: presentation, target: target, editOrigin: origin, playlistBusy: playlistBusy,
                 storedSelection: resolved.stored, commandMetadata: resolved.commandMetadata))
-            .focusedSceneValue(\.podListInspector, toggle)
+    }
+}
+
+/// Kept apart from the Episode commands: its toggle binding is new on every run, so it re-runs only when the
+/// selection is emptied or filled.
+private struct LibraryInspectorFocus: ViewModifier {
+    let selection: LibraryEpisodeSelection
+    let inspector: EpisodeInspectorState
+
+    func body(content: Content) -> some SwiftUI.View {
+        let hasSelection = selection.hasInspectorSelection
+        #if DEBUG
+        let _ = selection.window.selectionReaderEvaluated?(.inspectorFocus, nil)
+        #endif
+        let toggle = selection.window.supportsEpisodeInspector && inspector.canToggle(hasSelection: hasSelection)
+            ? inspector.toggle(hasSelection: hasSelection) : nil
+        return content.focusedSceneValue(\.podListInspector, toggle)
     }
 }
 
@@ -1120,6 +1137,9 @@ private struct EpisodeToolbar: ToolbarContent {
 
     var body: some ToolbarContent {
         let resolved = selection.resolve()
+        #if DEBUG
+        let _ = selection.window.selectionReaderEvaluated?(.toolbar, resolved.stored)
+        #endif
         EpisodeActionButtons(ids: resolved.commandIDs, library: selection.library, editing: editing,
                              presentation: presentation, app: app, origin: origin, playlist: playlist, editView: editView,
                              storedSelection: resolved.stored, commandMetadata: resolved.commandMetadata, covered: selection.window.nowPlaying.isOpen)
@@ -1131,7 +1151,10 @@ private struct EpisodeInspectorToggle: SwiftUI.View {
     let inspector: EpisodeInspectorState
 
     var body: some SwiftUI.View {
-        let hasSelection = selection.resolve().hasInspectorSelection
+        let hasSelection = selection.hasInspectorSelection
+        #if DEBUG
+        let _ = selection.window.selectionReaderEvaluated?(.inspectorToggle, nil)
+        #endif
         let toggle = inspector.toggle(hasSelection: hasSelection)
         let title = toggle.wrappedValue ? "Hide Inspector" : "Show Inspector"
         Button(title, systemImage: "sidebar.right") { toggle.wrappedValue.toggle() }
@@ -1145,13 +1168,16 @@ private struct EpisodeInspectorToggle: SwiftUI.View {
 private struct EpisodeInspectorHost: ViewModifier {
     let selection: LibraryEpisodeSelection
     let inspector: EpisodeInspectorState
-    let makeInspector: (LibraryEpisodeSelection.Selected) -> EpisodeInspector
+    let app: ApplicationModel
+    let playlistPresentation: PlaylistPresentation
 
     func body(content: Content) -> some SwiftUI.View {
         let window = selection.window
-        let resolved = selection.resolve(includingStoredRow: true)
-        return content.inspector(isPresented: inspector.presentation(resolved.hasInspectorSelection)) {
-            makeInspector(resolved)
+        #if DEBUG
+        let _ = window.selectionReaderEvaluated?(.inspectorPane, nil)
+        #endif
+        return content.inspector(isPresented: inspector.presentation(selection.hasInspectorSelection)) {
+            EpisodeInspectorContent(selection: selection, app: app, playlistPresentation: playlistPresentation)
                 .modifier(NowPlayingBrowsingContent(presentation: window.nowPlaying))
                 .inspectorColumnWidth(min: PaneWidths.inspectorMinimum,
                                       ideal: window.initialPaneWidths.inspector, max: PaneWidths.inspectorMaximum)
@@ -1162,6 +1188,33 @@ private struct EpisodeInspectorHost: ViewModifier {
                     }
                 }
         }
+    }
+}
+
+/// Reads the selection inside the pane, so its detail updates the Inspector without re-running the pane.
+private struct EpisodeInspectorContent: SwiftUI.View {
+    let selection: LibraryEpisodeSelection
+    let app: ApplicationModel
+    let playlistPresentation: PlaylistPresentation
+
+    var body: some SwiftUI.View {
+        let resolved = selection.resolve(includingStoredRow: true)
+        #if DEBUG
+        let _ = selection.window.selectionReaderEvaluated?(.inspectorContent, resolved.stored)
+        #endif
+        let library = selection.library
+        let selectedIDs = resolved.inspectorIDs
+        var inspector = EpisodeInspector(row: resolved.rows.first, library: library, app: app,
+                                         playlistPresentation: playlistPresentation, selectedIDs: selectedIDs,
+                                         podcastPreview: resolved.preview, storedSelection: resolved.stored)
+        #if PODLIST_UI_TOUR
+        let window = selection.window
+        if selectedIDs.count == 1, TourResponseTiming.isActive, case .view = window.destination,
+           !window.isPodcastPage, library.title(window.destination) == "New this week" {
+            inspector.timingKey = resolved.rows.first?.id
+        }
+        #endif
+        return inspector
     }
 }
 

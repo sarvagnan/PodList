@@ -234,4 +234,142 @@ import Testing
     #expect(guarded.title == "Episode 5")
     #expect(guarded.episode == nil)
 }
+
+/// With the Inspector open, changing the selected Episode re-runs only the window parts that show it: once for the
+/// selection and once for its summary, detail and facts together. The pane, its toggles and their bindings stay
+/// put, since re-running them lays out the whole window again (pod-ncf.10).
+@MainActor @Test func changingTheSelectedEpisodeRerunsOnlyItsReadersOncePerRead() async throws {
+    let db = try LocalDatabase(path: ":memory:", standalone: true)
+    var state = State.initial()
+    state.views = [.init(id: "all", name: "All Episodes", filter: .init(), sort: .publishedDesc, limit: nil)]
+    try await db.saveState(state)
+    let podcast = Subscription(id: "s", feedUrl: "https://example.com/s", title: "Science", author: "Author",
+                               description: "", artwork: nil, subscribedAt: 1, unsubscribedAt: nil,
+                               playedThreshold: 20, playbackSettings: .init(speed: 1))
+    let episodes = (0..<12).map { (index: Int) -> Episode in
+        Episode(id: "e\(index)", subscriptionId: "s", guid: "guid-\(index)", title: "Episode \(index)",
+                description: "<p>Notes for Episode \(index)</p>", published: 100_000 - Int64(index) * 1_000, duration: 600,
+                audioUrl: "https://example.com/e\(index).mp3", artwork: nil,
+                chapters: [Chapter(start: 0, title: "Opening \(index)", artwork: nil, url: nil)], audioUpdatedAt: 1)
+    }
+    try await db.upsertLibrary(subscriptions: [podcast], episodes: episodes)
+    let app = ApplicationModel(store: MemoryConnectionStore(), automaticSync: false, databaseFactory: { _ in db })
+    await app.startStandalone()
+    await app.playback?.settle()
+
+    let model = WindowModel()
+    var reads: [WindowModel.SelectionReader: Int] = [:]
+    var shown: StoreEpisodeRows.Selection?
+    model.selectionReaderEvaluated = { reader, stored in
+        reads[reader, default: 0] += 1
+        if reader == .commands { shown = stored }
+    }
+    defer { model.selectionReaderEvaluated = nil }
+    let host = NSWindow(contentViewController: NSHostingController(
+        rootView: PodListWindow(app: app, initialDestination: .view("all"), window: model).environment(\.scenePhase, .inactive)))
+    host.isReleasedWhenClosed = false
+    host.setContentSize(NSSize(width: 1400, height: 900))
+    defer { host.close() }
+    func settle() async throws {
+        for _ in 0..<8 {
+            host.contentView?.superview?.layoutSubtreeIfNeeded()
+            try await Task.sleep(for: .milliseconds(15))
+        }
+    }
+    func loaded(_ id: String) async throws {
+        let reached = try await waitForMainActor(budget: .seconds(20), poll: .milliseconds(5), {
+            shown?.ids == [id] && shown?.detail?.episode.id == id && shown?.facts != nil
+        }, beforeEachCheck: { host.contentView?.superview?.layoutSubtreeIfNeeded() })
+        try #require(reached, "The selection's detail and facts reach the commands")
+        try await settle()
+    }
+    try await settle()
+    func descendants(_ view: NSView) -> [NSView] { view.subviews.flatMap { [$0] + descendants($0) } }
+    let table = try #require(descendants(host.contentView!).compactMap { $0 as? NSTableView }.first { $0.numberOfRows == 12 })
+    table.selectRowIndexes([0], byExtendingSelection: false)
+    try await loaded("e0")
+    try #require(reads[.inspectorContent, default: 0] > 0, "The Inspector is open")
+
+    reads.removeAll()
+    table.selectRowIndexes([1], byExtendingSelection: false)
+    try await loaded("e1")
+    #expect(reads[.inspectorPane, default: 0] == 0)
+    #expect(reads[.inspectorToggle, default: 0] == 0)
+    #expect(reads[.inspectorFocus, default: 0] == 0)
+    // Before pod-ncf.10 the summary, detail and facts reads each published, so these ran three times.
+    #expect(reads[.inspectorContent, default: 0] <= 2)
+    #expect(reads[.toolbar, default: 0] <= 2)
+    #expect(reads[.commands, default: 0] <= 2)
+    #expect(!host.isVisible)
+    await app.shutdownPlayback()
+}
+
+/// Returning to a View restores its selection before the stored list is bound to it again. The Inspector,
+/// toolbar and commands must still pick up the selection once the list binds and publishes it.
+@MainActor @Test func returningToAViewShowsItsRestoredSelectionInTheInspectorAndCommands() async throws {
+    let db = try LocalDatabase(path: ":memory:", standalone: true)
+    var state = State.initial()
+    state.views = [.init(id: "all", name: "All Episodes", filter: .init(), sort: .publishedDesc, limit: nil),
+                   .init(id: "short", name: "Short", filter: .init(maxDuration: 300), sort: .publishedDesc, limit: nil)]
+    try await db.saveState(state)
+    let podcast = Subscription(id: "s", feedUrl: "https://example.com/s", title: "Science", author: "Author",
+                               description: "", artwork: nil, subscribedAt: 1, unsubscribedAt: nil,
+                               playedThreshold: 20, playbackSettings: .init(speed: 1))
+    let episodes = (0..<12).map { (index: Int) -> Episode in
+        Episode(id: "e\(index)", subscriptionId: "s", guid: "guid-\(index)", title: "Episode \(index)",
+                description: "<p>Notes for Episode \(index)</p>", published: 100_000 - Int64(index) * 1_000, duration: 600,
+                audioUrl: "https://example.com/e\(index).mp3", artwork: nil, chapters: [], audioUpdatedAt: 1)
+    }
+    try await db.upsertLibrary(subscriptions: [podcast], episodes: episodes)
+    let app = ApplicationModel(store: MemoryConnectionStore(), automaticSync: false, databaseFactory: { _ in db })
+    await app.startStandalone()
+    await app.playback?.settle()
+
+    let model = WindowModel()
+    var reads: [WindowModel.SelectionReader: Int] = [:]
+    var commands: [String] = []
+    var inspector: [String] = []
+    model.selectionReaderEvaluated = { reader, stored in
+        reads[reader, default: 0] += 1
+        if reader == .commands { commands = stored?.ids ?? [] }
+        if reader == .inspectorContent { inspector = stored?.ids ?? [] }
+    }
+    defer { model.selectionReaderEvaluated = nil }
+    let host = NSWindow(contentViewController: NSHostingController(
+        rootView: PodListWindow(app: app, initialDestination: .view("all"), window: model).environment(\.scenePhase, .inactive)))
+    host.isReleasedWhenClosed = false
+    host.setContentSize(NSSize(width: 1400, height: 900))
+    defer { host.close() }
+    func settle() async throws {
+        for _ in 0..<8 {
+            host.contentView?.superview?.layoutSubtreeIfNeeded()
+            try await Task.sleep(for: .milliseconds(15))
+        }
+    }
+    func descendants(_ view: NSView) -> [NSView] { view.subviews.flatMap { [$0] + descendants($0) } }
+    func allEpisodes() -> NSTableView? {
+        descendants(host.contentView!).compactMap { $0 as? NSTableView }.first { $0.numberOfRows == 12 }
+    }
+    func until(_ condition: () -> Bool) async throws -> Bool {
+        try await waitForMainActor(budget: .seconds(10), poll: .milliseconds(5), condition,
+                                   beforeEachCheck: { host.contentView?.superview?.layoutSubtreeIfNeeded() })
+    }
+    try await settle()
+    let table = try #require(allEpisodes())
+    table.selectRowIndexes([1], byExtendingSelection: false)
+    try #require(try await until { commands == ["e1"] && inspector == ["e1"] }, "The first selection reaches its readers")
+
+    model.navigate(to: .view("short"))
+    try #require(try await until { allEpisodes() == nil && commands.isEmpty }, "The other View is shown")
+    try await settle()
+    reads.removeAll()
+
+    model.navigate(to: .view("all"))
+    try #require(try await until { allEpisodes()?.selectedRowIndexes == [1] }, "All Episodes restores its selected row")
+    let shown = try await until { commands == ["e1"] && inspector == ["e1"] }
+    #expect(shown, "Inspector \(inspector), commands \(commands)")
+    #expect(reads[.inspectorPane, default: 0] > 0, "The Inspector pane re-runs for the restored selection")
+    #expect(!host.isVisible)
+    await app.shutdownPlayback()
+}
 #endif
