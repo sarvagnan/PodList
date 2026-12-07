@@ -44,4 +44,24 @@ class Id3ChaptersTest {
             assertEquals(2, requests.size)
         }
     }
+    @Test fun `a download answers for the audio without a publisher request`() {
+        LocalDatabase(":memory:", standalone = true).use { db ->
+            db.ensureState()
+            val requests = mutableListOf<String>()
+            val library = DeviceLibrary(db, PublisherTransport { url, _ ->
+                requests += url
+                if (url.endsWith("rss")) PublisherResponse(200, "<rss><channel><title>S</title><item><enclosure url='https://test/audio'/></item></channel></rss>")
+                else PublisherResponse(206, "", bytes = id3(4))
+            })
+            library.subscribe("https://test/rss")
+            val episode = db.query("SELECT id FROM episode").single()["id"] as String
+            val stored = Files.createTempFile("podlist-download-", ".audio").toFile()
+            try {
+                stored.writeBytes(id3(3) + ByteArray(64))
+                assertEquals("Chapter café", library.chapters(episode, stored).single().title)
+                assertEquals(listOf("https://test/rss"), requests)
+                assertNotNull(db.query("SELECT chapters_fetched_at FROM episode").single()["chapters_fetched_at"])
+            } finally { stored.delete() }
+        }
+    }
 }

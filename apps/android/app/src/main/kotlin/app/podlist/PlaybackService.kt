@@ -447,7 +447,10 @@ class PlaybackService : MediaLibraryService(), PlaybackHost {
         }
     }
     private fun resolveChapters(session: Session, episode: String) {
-        scope.launch { withContext(Dispatchers.IO) { runCatching { session.source.chapters(episode) } } }
+        scope.launch {
+            val stored = model.downloads(session).storedFile(episode)
+            withContext(Dispatchers.IO) { runCatching { session.source.chapters(episode, stored) } }
+        }
     }
     private suspend fun refreshQueueSummary() {
         val session = loadedSession ?: return

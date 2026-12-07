@@ -612,7 +612,6 @@ internal fun EpisodeDetail(data: ScreenData, session: Session,
     val started = LocalPlaybackStarted.current
     val id = row["id"] as String
     fun act(action: (String) -> Unit) { if (resolve != null) resolve(row, action) else action(id) }
-    LaunchedEffect(session, id) { if (resolve == null) withContext(Dispatchers.IO) { runCatching { session.source.chapters(id) } } }
     val chapterJson = row["chapters"] as? String
     val chapters = remember(chapterJson) { chapterJson?.let { ProtocolJson.decodeFromString<List<Chapter>>(it) }.orEmpty() }
     val notes = showNotes(row["description"] as? String ?: "")

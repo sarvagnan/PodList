@@ -47,6 +47,7 @@ class AndroidDownloads(private val context: Context, private val model: AppModel
     }
 
     internal suspend fun audioFiles(): AudioFiles = withContext(Dispatchers.IO) { files }
+    internal suspend fun storedFile(episode: String): File? = withContext(Dispatchers.IO) { files.stored(episode) }
     private val invalidations = MutableSharedFlow<Unit>(extraBufferCapacity = 1)
     private var work = emptyList<WorkInfo>()
     private val refreshLock = Mutex()
@@ -263,6 +264,9 @@ class AudioDownloadWorker(context: Context, params: WorkerParameters) : Coroutin
                     }
                 }
                 session.db.notifyChanged()
+                // The download answers for the audio: read its Chapters now, so the Episode shows them
+                // without a lookup of its own. A failure waits for the next play or download.
+                runCatching { session.source.chapters(episode, files.stored(episode)) }
                 Result.success()
             } catch (error: CancellationException) {
                 throw error
