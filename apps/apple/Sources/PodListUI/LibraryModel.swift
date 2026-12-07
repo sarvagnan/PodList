@@ -825,6 +825,11 @@ public final class WindowModel {
     #if os(macOS)
     let nowPlaying = NowPlayingPresentation()
     #endif
+    #if os(macOS) && DEBUG
+    /// The window parts that read the Episode selection, for tests that count their re-runs.
+    enum SelectionReader: Hashable { case inspectorPane, inspectorContent, inspectorToggle, inspectorFocus, toolbar, commands }
+    @ObservationIgnored var selectionReaderEvaluated: ((SelectionReader, StoreEpisodeRows.Selection?) -> Void)?
+    #endif
 
     enum ListID: Hashable {
         case destination(Destination?)

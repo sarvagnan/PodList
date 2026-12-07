@@ -88,6 +88,9 @@ final class StoreEpisodeRows: NativeEpisodeRows {
     private(set) var totalCount: Int?
     private(set) var loaded = false
     private(set) var selection = Selection()
+    /// Whether any Episode is selected, observed apart from `selection`. The Inspector pane, its toggles and
+    /// their bindings read only this, so the selected Episode's later detail read re-runs only its readers.
+    private(set) var hasSelection = false
     private(set) var selectedDropIDs = Set<String>()
     private(set) var hasSelectionCommand = false
 
@@ -199,7 +202,7 @@ final class StoreEpisodeRows: NativeEpisodeRows {
         selectedDropIDs = []
         hasSelectionCommand = false
         store = nil
-        selection = Selection()
+        replaceSelection(Selection())
         selectionTarget = .ids([])
         selectionPending = false
         boundSelection = []
@@ -335,7 +338,7 @@ final class StoreEpisodeRows: NativeEpisodeRows {
         selectionByIndex = [:]
         selectionPositions = [:]
         selectedIndexes = []
-        selection = Selection()
+        replaceSelection(Selection())
         visibleIDs = [:]
         visibleSummaries = [:]
         visiblePositions = [:]
@@ -1027,7 +1030,7 @@ final class StoreEpisodeRows: NativeEpisodeRows {
         if !keepsWindowSelection { selectionTarget = .ids(selected.idSet) }
         if selection.ids != ids {
             let playlistID: String? = if case let .playlist(id, _) = query { id } else { nil }
-            selection = Selection(ids: ids, summary: ids.count == 1 ? summaries[ids[0]] : nil, store: store, playlistID: playlistID)
+            replaceSelection(Selection(ids: ids, summary: ids.count == 1 ? summaries[ids[0]] : nil, store: store, playlistID: playlistID))
         }
         summaries.pin(ids.count <= 40 ? selected.idSet : [], for: .selected)
         if !keepsWindowSelection, window.selection != selected.idSet {
@@ -1040,10 +1043,19 @@ final class StoreEpisodeRows: NativeEpisodeRows {
         if notify { event?(.selection) }
     }
 
+    private func replaceSelection(_ next: Selection) {
+        selection = next
+        if hasSelection == next.ids.isEmpty { hasSelection = !next.ids.isEmpty }
+    }
+
+    /// Reads the selection's summary, detail and facts, then publishes what changed in one update,
+    /// since every reader of `selection` re-runs on each write.
     private func loadSelectionFacts(generation: UInt64) async {
         guard let store, !selection.ids.isEmpty else { return }
         let ids = selection.ids
         let expected = revision
+        var summary: EpisodeSummary??
+        var detail: (value: EpisodeDetail?, chapters: [ChapterRow])?
         if ids.count == 1, let id = ids.first {
             let summaryRead: EpisodeQueryResult<[EpisodeSummary]>?
             if let query, query.usesEntryIdentity, let index = selectedIndexes.first, order.indices.contains(index) {
@@ -1054,30 +1066,39 @@ final class StoreEpisodeRows: NativeEpisodeRows {
             if let result = summaryRead,
                acceptsMetadata(result), expected == revision, selection.ids == ids {
                 summaries.fill(result, generation: generation)
-                if selection.summary != result.value.first { selection.summary = result.value.first }
+                summary = .some(result.value.first)
             }
             #if DEBUG
             await beforeDetailRead?(id)
             defer { afterDetailRead?(id) }
             #endif
             if let result = try? await store.detail(id, generation: generation),
-               acceptsMetadata(result), expected == revision, selection.ids == ids {
-                if selection.detail?.episode != result.value?.episode ||
-                    selection.detail?.websiteURL != result.value?.websiteURL ||
-                    selection.detail?.chaptersURL != result.value?.chaptersURL {
-                    let chapters = await Self.chapterRows(result.value?.episode.chapters ?? [])
-                    guard acceptsMetadata(result), expected == revision, selection.ids == ids else { return }
-                    var updated = selection
-                    updated.detail = result.value
-                    updated.chapters = chapters
-                    selection = updated
-                }
+               acceptsMetadata(result), expected == revision, selection.ids == ids,
+               selection.detail?.episode != result.value?.episode ||
+                selection.detail?.websiteURL != result.value?.websiteURL ||
+                selection.detail?.chaptersURL != result.value?.chaptersURL {
+                let chapters = await Self.chapterRows(result.value?.episode.chapters ?? [])
+                if acceptsMetadata(result) { detail = (result.value, chapters) }
             }
         }
-        if let facts = try? await store.selectionFacts(ids: ids, generation: generation),
-           acceptsMetadata(facts), expected == revision, selection.ids == ids, selection.facts != facts.value {
-            selection.facts = facts.value
+        let facts = try? await store.selectionFacts(ids: ids, generation: generation)
+        guard expected == revision, selection.ids == ids else { return }
+        var updated = selection
+        var changed = false
+        if let summary, updated.summary != summary {
+            updated.summary = summary
+            changed = true
         }
+        if let detail {
+            updated.detail = detail.value
+            updated.chapters = detail.chapters
+            changed = true
+        }
+        if let facts, acceptsMetadata(facts), updated.facts != facts.value {
+            updated.facts = facts.value
+            changed = true
+        }
+        if changed { selection = updated }
     }
 
     @concurrent private static func chapterRows(_ chapters: [Chapter]) async -> [ChapterRow] {
