@@ -235,7 +235,8 @@ describe("Connected Chapters", () => {
       yield* upsertSubscriptions([subscription])
       yield* upsertEpisodes([episode])
       const data = yield* DataLayer
-      expect(yield* data.chapters(episodeId)).toEqual([])
+      // Not an answer: playback asks again at the next play.
+      expect(yield* data.chapters(episodeId).pipe(Effect.flip)).toBeInstanceOf(Offline)
 
       // The catalogue replaces the audio while the request is in flight.
       server.online = true
@@ -248,7 +249,7 @@ describe("Connected Chapters", () => {
       expect(yield* data.chapters(episodeId)).toMatchObject([{ title: "From the server" }])
       server.during = Effect.void
       server.online = false
-      expect(yield* data.chapters(episodeId)).toEqual([])
+      expect(yield* data.chapters(episodeId).pipe(Effect.flip)).toBeInstanceOf(Offline)
       expect(server.requests).toBe(3)
     }).pipe(Effect.provide(connected))
   )

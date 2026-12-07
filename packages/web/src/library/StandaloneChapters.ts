@@ -69,7 +69,10 @@ export const makeStandaloneChapters = (
         // despite it are kept meanwhile. Having read the audio, from the publisher or a stored
         // file, an empty answer is final. A refresh can replace either source while a read is
         // in flight.
-        if (failed ? !chapters.length : !found.length && !probedAudio && !readStored) return found
+        // Nothing found because the publisher couldn't be asked is not an answer.
+        if (failed && !chapters.length)
+          return yield* Effect.fail(new Offline("Could not read Chapters. Try again."))
+        if (!failed && !found.length && !probedAudio && !readStored) return found
         const saved = yield* sql<{ id: string }>`UPDATE episode SET
           chapters = ${JSON.stringify(found)}, chapters_fetched_at = ${failed ? null : Date.now()}
           WHERE id = ${id} AND chapters_url IS ${chaptersUrl} AND audio_url = ${row.audio_url}

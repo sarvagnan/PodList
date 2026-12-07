@@ -12,6 +12,7 @@ import * as Reactivity from "effect/reactivity/Reactivity"
 import { SqlClient } from "effect/sql"
 import listeningContract from "../../../domain/protocol/listening.json"
 import playbackContract from "../../../domain/protocol/playback-sessions.json"
+import { chaptersFound, storedChaptersKey } from "../data/DataLayer.ts"
 import { LocalDataLayer } from "../data/LocalDataLayer.ts"
 import * as LocalDb from "../platform/LocalDb.ts"
 import {
@@ -531,34 +532,120 @@ describe("Playback", () => {
     )
   )
 
-  it.live("fetches the loaded Episode's Chapters from the server", () =>
-    withDevice(
+  const chapterLookups = (answers: Array<"offline" | ReadonlyArray<string>>) => {
+    const asked: Array<string> = []
+    const transport = Transport.of({
+      ...offline,
+      chapters: (id) =>
+        Effect.suspend(() => {
+          asked.push(id)
+          const answer = answers[Math.min(asked.length, answers.length) - 1]!
+          return answer === "offline"
+            ? Effect.fail(new Offline("offline"))
+            : Effect.succeed(
+                answer.map((title, i) =>
+                  Schema.decodeUnknownSync(Library.Chapter)({
+                    start: i * 95,
+                    title,
+                    artwork: null,
+                    url: null
+                  })
+                )
+              )
+        })
+    })
+    return { asked, transport }
+  }
+  const settle = Effect.sleep("30 millis")
+
+  it.live("looks the Episode's Chapters up when it starts playing, not when it loads", () => {
+    const server = chapterLookups([["Cold open", "The interview"]])
+    return withDevice(
       () =>
         Effect.gen(function* () {
+          const playback = yield* Playback
+          yield* eventually(now, (n) => n?.episodeId === "e2")
+          yield* settle
+          expect(server.asked).toEqual([])
+          yield* playback.play
           const loaded = yield* eventually(now, (n) => (n?.chapters.length ?? 0) > 0)
           expect(loaded?.chapters.map((c) => [c.start, c.title])).toEqual([
             [0, "Cold open"],
             [95, "The interview"]
           ])
+          expect(server.asked).toEqual(["e2"])
         }),
-      {
-        transport: Transport.of({
-          ...offline,
-          chapters: (id) =>
-            Effect.succeed(
-              id === "e2"
-                ? [0, 95].map((start, i) =>
-                    Schema.decodeUnknownSync(Library.Chapter)({
-                      start,
-                      title: ["Cold open", "The interview"][i],
-                      artwork: null,
-                      url: null
-                    })
-                  )
-                : []
-            )
-        })
-      }
+      { transport: server.transport }
+    )
+  })
+
+  it.live("asks again on the next play after a failed lookup, and not after an answer", () => {
+    const server = chapterLookups(["offline", [], ["Never asked"]])
+    return withDevice(
+      () =>
+        Effect.gen(function* () {
+          const playback = yield* Playback
+          yield* eventually(now, (n) => n?.episodeId === "e2")
+          yield* playback.play
+          yield* eventually(
+            Effect.sync(() => server.asked.length),
+            (n) => n === 1
+          )
+          yield* settle
+          yield* playback.pause
+          yield* eventually(now, (n) => n?.playing === false)
+          yield* playback.play
+          yield* eventually(
+            Effect.sync(() => server.asked.length),
+            (n) => n === 2
+          )
+          yield* settle
+          // None is an answer: pausing and playing again doesn't ask a third time.
+          yield* playback.pause
+          yield* eventually(now, (n) => n?.playing === false)
+          yield* playback.play
+          yield* eventually(now, (n) => n?.playing === true)
+          yield* settle
+          expect(server.asked).toEqual(["e2", "e2"])
+        }),
+      { transport: server.transport }
+    )
+  })
+
+  it.live("refreshes an open Episode pane once playback has found its Chapters", () => {
+    const server = chapterLookups([["Cold open"]])
+    return withDevice(
+      () =>
+        Effect.gen(function* () {
+          const playback = yield* Playback
+          const reactivity = yield* Reactivity.Reactivity
+          let refreshed = 0
+          reactivity.registerUnsafe([storedChaptersKey("e2")], () => refreshed++)
+          yield* eventually(now, (n) => n?.episodeId === "e2")
+          yield* playback.play
+          yield* eventually(
+            Effect.sync(() => refreshed),
+            (n) => n > 0
+          )
+        }),
+      { transport: server.transport }
+    )
+  })
+
+  it.live("shows Chapters stored for the loaded Episode when its download lands", () =>
+    withDevice(() =>
+      Effect.gen(function* () {
+        const sql = yield* SqlClient.SqlClient
+        const reactivity = yield* Reactivity.Reactivity
+        yield* eventually(now, (n) => n?.episodeId === "e2")
+        // What the download watcher does when e2's file holds Chapters.
+        yield* sql`UPDATE episode SET chapters = ${JSON.stringify([
+          { start: 0, title: "From the file", artwork: null, url: null }
+        ])} WHERE id = 'e2'`
+        yield* reactivity.invalidate(chaptersFound("e2"))
+        const loaded = yield* eventually(now, (n) => (n?.chapters.length ?? 0) > 0)
+        expect(loaded?.chapters.map((c) => c.title)).toEqual(["From the file"])
+      })
     )
   )
 

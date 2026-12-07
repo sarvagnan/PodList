@@ -21,7 +21,7 @@ import {
   SubscriptionRef
 } from "effect"
 import * as Reactivity from "effect/reactivity/Reactivity"
-import { catalogueKey, DataLayer } from "../data/DataLayer.ts"
+import { catalogueKey, chaptersKey, DataLayer, storedChaptersKey } from "../data/DataLayer.ts"
 import { nextChapterStart, type PlayerChapter, toPlayerChapter } from "../lib/chapters.ts"
 import { effectiveSettings } from "../lib/playbackSettings.ts"
 import { Player } from "../platform/Player.ts"
@@ -225,20 +225,8 @@ export class Playback extends Context.Service<
             })
             yield* player.setRate(settings.speed)
             yield* player.setVolumeBoost(settings.volumeBoost)
-            // Ask the server too: it finds Chapters the first time anyone asks.
-            yield* engine.chapters(track.episodeId).pipe(
-              Effect.flatMap((chapters) =>
-                chapters.length === 0
-                  ? Effect.void
-                  : update((n) =>
-                      n.episodeId === track.episodeId
-                        ? { ...n, chapters: chapters.map(toPlayerChapter) }
-                        : n
-                    )
-              ),
-              Effect.ignore,
-              Effect.forkIn(scope)
-            )
+            // Stored Chapters show now; looking for others waits until it plays.
+            chaptersLookup = null
           }).pipe(loading.withPermits(1))
 
         const report = (position: number) =>
@@ -277,6 +265,37 @@ export class Playback extends Context.Service<
 
         const update = (f: (n: NowPlaying) => NowPlaying) =>
           SubscriptionRef.update(now, (n) => (n === null ? n : f(n)))
+
+        // Chapters are looked up when the loaded Episode starts playing, never when it only
+        // loads: a lookup can reach its publisher. An answer, even none, stands for this load;
+        // a failure is retried at the next play.
+        let chaptersLookup: string | null = null
+        const lookUpChapters = (episodeId: string) =>
+          Effect.gen(function* () {
+            if (chaptersLookup === episodeId) return
+            chaptersLookup = episodeId
+            yield* engine.chapters(episodeId).pipe(
+              Effect.flatMap((chapters) =>
+                Effect.gen(function* () {
+                  if (chapters.length > 0) {
+                    yield* update((n) =>
+                      n.episodeId === episodeId
+                        ? { ...n, chapters: chapters.map(toPlayerChapter) }
+                        : n
+                    )
+                  }
+                  // An open pane for this Episode shows what was found.
+                  yield* reactivity.invalidate([storedChaptersKey(episodeId)])
+                })
+              ),
+              Effect.catch(() =>
+                Effect.sync(() => {
+                  if (chaptersLookup === episodeId) chaptersLookup = null
+                })
+              ),
+              Effect.forkIn(scope)
+            )
+          })
 
         /** Marks the loaded Episode Played from its Playlist; the domain then moves the
          * Cursor on, records History and applies Clear on Played. */
@@ -404,6 +423,7 @@ export class Playback extends Context.Service<
                     current === null
                       ? null
                       : { at: yield* Clock.currentTimeMillis, position: current.position }
+                  if (current !== null) yield* lookUpChapters(current.episodeId)
                   return yield* update((n) => ({ ...n, playing: true, error: null }))
                 }
                 case "Paused": {
@@ -558,10 +578,10 @@ export class Playback extends Context.Service<
         )
 
         // A fresh Device can receive its State before the catalogue: fill in the loaded
-        // Entry's details once the Episode arrives.
+        // Entry's details once the Episode arrives, and Chapters stored once its download lands.
         yield* reactivity
           .stream(
-            [catalogueKey],
+            [catalogueKey, chaptersKey],
             Effect.gen(function* () {
               const current = yield* SubscriptionRef.get(now)
               if (current === null) return

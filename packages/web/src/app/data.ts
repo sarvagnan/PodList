@@ -140,11 +140,9 @@ export const episodeDetailAtom = Atom.family((episodeId: string) =>
     .atom(Effect.flatMap(DataLayer, (data) => data.episodeDetail(episodeId)))
     // Hover/focus warms this same atom. Keep it briefly after leaving the row so the
     // panel reuses the pending request or result, without retaining the whole Library.
-    // A local reader also stores Chapters when a download lands.
+    // Chapters found by playback, or from a landed download, refresh it.
     .pipe(
-      Atom.withReactivity(
-        localClient ? [catalogueKey, storedChaptersKey(episodeId)] : [catalogueKey]
-      ),
+      Atom.withReactivity([catalogueKey, storedChaptersKey(episodeId)]),
       Atom.setIdleTTL("30 seconds")
     )
 )

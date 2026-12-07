@@ -17,14 +17,14 @@ import { resolveLocalChapters } from "../library/DownloadedChapters.ts"
 import { makeStandaloneChapters } from "../library/StandaloneChapters.ts"
 import { DownloadStore } from "../platform/DownloadStore.ts"
 import { SyncEngine } from "../sync/SyncEngine.ts"
-import { Transport } from "../sync/Transport.ts"
+import { Offline, Transport } from "../sync/Transport.ts"
 import {
   DataLayer,
   type EpisodeDetail,
   type EpisodeSummary,
   type SubscriptionDetail,
   type SubscriptionSummary,
-  storedChaptersKey,
+  chaptersFound,
   type ViewEpisode
 } from "./DataLayer.ts"
 
@@ -91,12 +91,23 @@ export const LocalDataLayer = Layer.effect(
             Effect.orElseSucceed(() => [])
           )
           if (cached.length) return cached
+          let failed = false
           const found = yield* resolveLocalChapters({
             cached,
             preferDownload: row.chapters_url === null,
             readPrefix: (bytes) => readPrefix(id, bytes),
-            remote: transport.chapters(id)
+            remote: transport.chapters(id).pipe(
+              Effect.tapError(() =>
+                Effect.sync(() => {
+                  failed = true
+                })
+              )
+            )
           })
+          // Nothing found because the server couldn't be asked: not an answer, so playback
+          // asks again at the next play.
+          if (!found.length && failed)
+            return yield* Effect.fail(new Offline("Could not read Chapters. Try again."))
           // Keep what the server or a stored file found, as Standalone does: the server's
           // cache fill is not a Library change, so it never arrives in a catalogue page. A
           // failed request saves nothing, and nor do Chapters for audio a catalogue page
@@ -128,7 +139,7 @@ export const LocalDataLayer = Layer.effect(
             landed,
             (id) =>
               chaptersFor(id).pipe(
-                Effect.andThen(reactivity.invalidate([storedChaptersKey(id)])),
+                Effect.andThen(reactivity.invalidate(chaptersFound(id))),
                 Effect.ignore,
                 Effect.forkIn(scope)
               ),
