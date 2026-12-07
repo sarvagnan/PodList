@@ -137,7 +137,7 @@ describe("chapters cache", () => {
   const subscriptionId = "sub_6f1d2c3b-8a4e-4f5a-9b7c-0d1e2f3a4b5c"
   const episodeId = "ep_3fa2c1d0b9e8f7a6c5d4e3f2"
   const services = Chapters.layer.pipe(
-    Layer.provide(network(Ref.makeUnsafe([]))),
+    Layer.provide(network(Ref.makeUnsafe<Array<string>>([]))),
     Layer.provideMerge(Database.layer(":memory:"))
   )
 
