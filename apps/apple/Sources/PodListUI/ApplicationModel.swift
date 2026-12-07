@@ -781,19 +781,6 @@ public final class ApplicationModel {
         }
         _ = await editing?.edit([change], name: name, reload: true)
     }
-    /// Fills in the Episode's website from its feed. Chapters are not looked up here: finding them
-    /// is a request to the publisher, made only when the Episode plays or its download lands.
-    public func resolveEpisodeDetails(_ id: String) async {
-        guard let database else { return }
-        let token = generation
-        let store = database.episodeStore
-        guard let source = try? await store.publisherSource(for: id), generation == token,
-              source.websiteURL == nil else { return }
-        _ = try? await libraryEditing?.source.readPodcast(source.feedURL)
-        guard generation == token else { return }
-        await reloadLocal()
-        if generation == token { playback?.refresh() }
-    }
     /// A landed download answers for the audio: read its ID3 Chapters now, so panes and menus show
     /// them without a request of their own. A failed lookup waits for the next play or download.
     private func resolveDownloadedChapters(_ ids: [String]) {

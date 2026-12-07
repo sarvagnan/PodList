@@ -1,6 +1,7 @@
 import Foundation
 #if os(macOS)
 import AppKit
+import class SwiftUI.NSHostingController
 #endif
 import Synchronization
 import Testing
@@ -632,6 +633,30 @@ func factOnlyEditsWakeTheDownloadPlanner(protectedInCatalogue: Bool) async throw
     await app.settleDownloadPlanForTesting()
     #expect(await downloads.stored("protected") == nil)
     #expect(library.snapshotIdentity === identity)
+    app.disconnect()
+}
+
+/// pod-i9y: an Episode's website link comes from feed refresh. Showing an Episode without one asks no
+/// one for the feed.
+@MainActor @Test func inspectingAnEpisodeWithoutAWebsiteFetchesNoFeed() async throws {
+    let db = try LocalDatabase(path: ":memory:")
+    let transport = FakeTransport()
+    let app = ApplicationModel(store: MemoryConnectionStore(), automaticSync: false,
+                               databaseFactory: { _ in db }, transportFactory: { _ in transport })
+    app.serverInput = "https://example.com"
+    await app.connect()
+    let library = try #require(app.library)
+    try #require(try await db.query("SELECT website_url FROM episode WHERE id = 'a'").first?["website_url"] == .null)
+    let window = NSWindow(contentViewController: NSHostingController(rootView:
+        EpisodeInspector(row: library.row("a", detail: nil), library: library, app: app,
+                         playlistPresentation: PlaylistPresentation(), selectedIDs: ["a"])))
+    window.isReleasedWhenClosed = false
+    window.setContentSize(NSSize(width: 300, height: 700))
+    HiddenTestWindows.orderIn(window)
+    defer { HiddenTestWindows.close(window) }
+    window.contentView?.layoutSubtreeIfNeeded()
+    try await Task.sleep(for: .milliseconds(300))
+    #expect(await !transport.paths.contains("/api/podcasts/read"))
     app.disconnect()
 }
 

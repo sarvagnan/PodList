@@ -249,7 +249,6 @@ private struct InspectorEpisodeDetail: SwiftUI.View {
                 guard !Task.isCancelled else { return }
                 readyEpisodeID = episodeID
             }
-            await app.resolveEpisodeDetails(episodeID)
         }
         .task(id: ChapterInput(id: row.id, chapters: row.episode?.chapters ?? [])) {
             let id = row.id
