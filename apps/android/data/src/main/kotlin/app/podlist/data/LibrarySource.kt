@@ -72,10 +72,17 @@ class ServerLibrary(private val db: LocalDatabase, override val server: ServerAd
     override fun importOpml(xml: String): ImportSummary = ProtocolJson.decodeFromString(http.request("POST", "/api/subscriptions/import", ProtocolJson.encodeToString(mapOf("opml" to xml))))
     override fun exportOpml(): String = http.request("GET", "/api/subscriptions/export", null)
     override fun chapters(episodeId: String, stored: File?): List<Chapter> {
-        val fromServer = runCatching { ProtocolJson.decodeFromString<List<Chapter>>(http.request("GET", episodePath(episodeId) + "/chapters", null)) }
-        // Offline, a download still holds its own Chapters.
-        val chapters = fromServer.getOrNull().orEmpty().ifEmpty { stored?.let(::storedChapters).orEmpty() }
-        if (chapters.isEmpty()) fromServer.getOrThrow()
+        // Saved Chapters (the server's, with art and links, or an earlier lookup's) already answer.
+        val saved = db.query("SELECT chapters FROM episode WHERE id = ?", listOf(episodeId)).firstOrNull()?.get("chapters") as? String
+        saved?.let { ProtocolJson.decodeFromString<List<Chapter>>(it) }?.takeIf { it.isNotEmpty() }?.let { return it }
+        // A stored file answers first; the server is asked only when the file holds none. Catalogue
+        // rows carry no chapters_url to tell feed JSON apart (pod-b91).
+        val fromFile = stored?.let { runCatching { storedChapters(it) } }
+        val chapters = fromFile?.getOrNull().orEmpty().ifEmpty {
+            // Nothing found because a source couldn't be asked is not an answer: retry at the next play or download.
+            ProtocolJson.decodeFromString<List<Chapter>>(http.request("GET", episodePath(episodeId) + "/chapters", null))
+                .ifEmpty { fromFile?.getOrThrow().orEmpty() }
+        }
         db.execute("UPDATE episode SET chapters = ?, chapters_fetched_at = ? WHERE id = ?", listOf(ProtocolJson.encodeToString(chapters), System.currentTimeMillis(), episodeId))
         db.notifyChanged()
         return chapters

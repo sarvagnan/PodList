@@ -16,19 +16,11 @@ public enum ChapterResolver {
         }
         let cached = try row.map { try ProtocolJSON.decode([Chapter].self, from: $0.chapters) } ?? []
         if row?.fetched != nil { return cached }
-        var chapters: [Chapter] = [], failed = false
         let transport = try transport ?? origin.map { try HttpTransport(address: ServerAddress($0.absoluteString, allowInsecureLocalhost: true)) }
-        if let transport {
-            var allowed = CharacterSet.urlPathAllowed; allowed.remove(charactersIn: "/?#%")
-            let encoded = episodeID.addingPercentEncoding(withAllowedCharacters: allowed) ?? ""
-            do { chapters = try ProtocolJSON.decode([Chapter].self, from: await transport.request(method: "GET", path: "/api/episodes/\(encoded)/chapters", body: nil)) }
-            catch { failed = true }
-        } else if let raw = row?.chaptersURL, let url = URL(string: raw) {
-            do { chapters = try publisherChapters(await publisher.read(url)) }
-            catch { failed = true }
-        }
-        var readStored = false
-        if chapters.isEmpty, let stored {
+        // Connected: saved Chapters (the server's, with art and links, or an earlier lookup's) already answer.
+        if transport != nil, !cached.isEmpty { return cached }
+        var chapters: [Chapter] = [], failed = false, readStored = false
+        func readStoredFile(_ stored: URL) {
             do {
                 let handle = try FileHandle(forReadingFrom: stored)
                 defer { try? handle.close() }
@@ -36,6 +28,22 @@ public enum ChapterResolver {
                 readStored = true
             } catch { failed = true }
         }
+        // Connected: a stored file answers first, so the server is asked only when the file holds
+        // none. Catalogue rows carry no chapters_url to tell feed JSON apart (pod-b91).
+        if transport != nil, let stored { readStoredFile(stored) }
+        if let transport, chapters.isEmpty {
+            var allowed = CharacterSet.urlPathAllowed; allowed.remove(charactersIn: "/?#%")
+            let encoded = episodeID.addingPercentEncoding(withAllowedCharacters: allowed) ?? ""
+            do {
+                chapters = try ProtocolJSON.decode([Chapter].self, from: await transport.request(method: "GET", path: "/api/episodes/\(encoded)/chapters", body: nil))
+                // The server's Chapters answer even when the file couldn't be read.
+                if !chapters.isEmpty { failed = false }
+            } catch { failed = true }
+        } else if transport == nil, let raw = row?.chaptersURL, let url = URL(string: raw) {
+            do { chapters = try publisherChapters(await publisher.read(url)) }
+            catch { failed = true }
+        }
+        if chapters.isEmpty, transport == nil, let stored { readStoredFile(stored) }
         // A stored file already answered for the audio; the publisher's copy has the same bytes.
         if chapters.isEmpty, !readStored, transport == nil, let raw = row?.audioURL, let url = URL(string: raw) {
             do { chapters = ID3Chapters.parse(try await publisher.readPrefix(url, bytes: ID3Chapters.probeBytes)) }
