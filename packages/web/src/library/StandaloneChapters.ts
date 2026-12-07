@@ -20,7 +20,9 @@ export const makeStandaloneChapters = (
           chapters_url: string | null
           chapters_fetched_at: number | null
           audio_url: string
-        }>`SELECT chapters, chapters_url, chapters_fetched_at, audio_url FROM episode WHERE id = ${id}`
+          audio_updated_at: number | null
+        }>`SELECT chapters, chapters_url, chapters_fetched_at, audio_url, audio_updated_at
+          FROM episode WHERE id = ${id}`
         if (!row) return []
         const cached = yield* Effect.try(() => decode(JSON.parse(row.chapters))).pipe(
           Effect.orElseSucceed(() => [])
@@ -63,6 +65,7 @@ export const makeStandaloneChapters = (
         const saved = yield* sql<{ id: string }>`UPDATE episode SET
           chapters = ${JSON.stringify(found)}, chapters_fetched_at = ${failed ? null : Date.now()}
           WHERE id = ${id} AND chapters_url IS ${chaptersUrl} AND audio_url = ${row.audio_url}
+            AND audio_updated_at IS ${row.audio_updated_at}
           RETURNING id`
         return saved.length ? found : []
       }).pipe(

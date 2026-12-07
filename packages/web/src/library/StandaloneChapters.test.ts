@@ -86,7 +86,8 @@ describe("Standalone Chapters", () => {
         expect(audio).toHaveBeenCalledTimes(1)
         const written = yield* updates
 
-        // A download lands; it holds the same bytes the audio probe already read.
+        // A download lands. Even a file with ID3 Chapters isn't read: the probe already
+        // answered for this audio, and a refresh that replaces it clears the answer.
         file = id3
         readPrefix.mockClear()
         json.mockClear()
@@ -146,6 +147,57 @@ describe("Standalone Chapters", () => {
         const row = yield* stored
         expect(JSON.parse(row.chapters)).toMatchObject(fromFile)
         expect(row.chapters_fetched_at).not.toBeNull()
+      } finally {
+        json.mockRestore()
+        audio.mockRestore()
+      }
+    }).pipe(Effect.provide(LocalDb.layerMemoryStandalone))
+  )
+
+  it.effect("a downloaded file without Chapters is read once, then final", () =>
+    Effect.gen(function* () {
+      const { updates, stored } = yield* seed({})
+      const { json, audio } = spyPublisher()
+      try {
+        const readPrefix = vi.fn((_: string, bytes: number) =>
+          Effect.succeed(new Uint8Array(16).subarray(0, bytes))
+        )
+        const find = yield* makeStandaloneChapters(readPrefix)
+        expect(yield* find(id)).toEqual([])
+        expect(readPrefix).toHaveBeenCalledTimes(1)
+        expect(audio).not.toHaveBeenCalled()
+        expect((yield* stored).chapters_fetched_at).not.toBeNull()
+        const written = yield* updates
+
+        expect(yield* find(id)).toEqual([])
+        expect(readPrefix).toHaveBeenCalledTimes(1)
+        expect(json).not.toHaveBeenCalled()
+        expect(audio).not.toHaveBeenCalled()
+        expect(yield* updates).toBe(written)
+      } finally {
+        json.mockRestore()
+        audio.mockRestore()
+      }
+    }).pipe(Effect.provide(LocalDb.layerMemoryStandalone))
+  )
+
+  it.effect("doesn't save an answer for audio replaced during the lookup", () =>
+    Effect.gen(function* () {
+      const sql = yield* SqlClient.SqlClient
+      const { stored } = yield* seed({})
+      const { json, audio } = spyPublisher()
+      // A refresh replaces the audio at the same URL while the probe is in flight.
+      audio.mockImplementation(async () => {
+        await Effect.runPromise(
+          sql`UPDATE episode SET audio_updated_at = 5, chapters = '[]', chapters_fetched_at = NULL
+            WHERE id = ${id}`.pipe(Effect.orDie)
+        )
+        return []
+      })
+      try {
+        const find = yield* makeStandaloneChapters(() => Effect.succeed(null))
+        expect(yield* find(id)).toEqual([])
+        expect((yield* stored).chapters_fetched_at).toBeNull()
       } finally {
         json.mockRestore()
         audio.mockRestore()

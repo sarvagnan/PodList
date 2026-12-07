@@ -175,3 +175,39 @@ for (const vector of directory.cases) {
     }).pipe(Effect.provide(memory))
   )
 }
+
+it.effect("a refresh keeps a Chapters answer for the same audio and clears it otherwise", () =>
+  Effect.gen(function* () {
+    const sql = yield* SqlClient.SqlClient
+    let current = { ...episode("first"), chaptersUrl: null as string | null }
+    const publisher = {
+      ...publisherFeeds(unexpectedFetch),
+      read: async (): Promise<FeedRead> => {
+        const read = feed([])
+        return read.kind === "updated"
+          ? { ...read, feed: { ...read.feed, episodes: [current] } }
+          : read
+      }
+    }
+    const library = yield* makeStandaloneLibrary(publisher)
+    yield* library.subscribe(feedUrl)
+    const answer = sql`UPDATE episode SET chapters = '[]', chapters_fetched_at = 1`
+    const fetched = sql<{ chapters_fetched_at: number | null }>`
+      SELECT chapters_fetched_at FROM episode`.pipe(Effect.map(([row]) => row!.chapters_fetched_at))
+    const after = (next: typeof current) =>
+      Effect.gen(function* () {
+        yield* answer
+        current = next
+        yield* library.refresh()
+        return yield* fetched
+      })
+
+    expect(yield* after({ ...current, title: "Renamed" })).toBe(1)
+    expect(yield* after({ ...current, duration: 80 })).toBe(1)
+    expect(yield* after({ ...current, duration: 200 })).toBeNull()
+    expect(yield* after({ ...current, audioUrl: "https://example.com/new.mp3" })).toBeNull()
+    expect(
+      yield* after({ ...current, chaptersUrl: "https://example.com/chapters.json" })
+    ).toBeNull()
+  }).pipe(Effect.provide(memory))
+)
