@@ -1,5 +1,6 @@
 import Foundation
 import Testing
+import ProtocolTestSupport
 import PodListDomain
 import struct PodListDomain.Operation
 @testable import PodListData
@@ -299,6 +300,37 @@ private extension BringOverServer {
     }
 }
 
+@Test func sharedEpisodeIdentityAcrossPollsAndBringOver() async throws {
+    let fixture = try Fixtures.document("episode-identity.json")
+    let poll = fixture["poll"], db = try LocalDatabase(path: ":memory:", standalone: true)
+    try await db.ensureState()
+    let feed = "https://example.test/feed"
+    _ = try await db.storePodcast(feed, parsed: FeedParser.parse(poll["first"].string), subscribe: true, guid: nil)
+    let before = try await db.readCatalogueFixture().episodes
+    _ = try await db.storePodcast(feed, parsed: FeedParser.parse(poll["next"].string), subscribe: true, guid: nil)
+    let after = try await db.readCatalogueFixture().episodes
+    for match in poll["matches"].array {
+        let found = try #require(after.first { $0.guid == match["guid"].string })
+        #expect(before.first { $0.id == found.id }?.guid == match["previous"].nullableString)
+    }
+    let transfer = fixture["transfer"], source = transfer["source"], dest = transfer["destination"]
+    let snapshot = try BringOverSnapshot(device: Device(id: "phone", name: "Phone", kind: .android, registeredAt: 0),
+        subscriptions: source["subscriptions"].decode(), episodes: source["episodes"].decode(),
+        state: source["state"].decode(), operations: source["operations"].decode(), downloads: [])
+    let destination = try LocalDatabase(path: ":memory:")
+    try await destination.ensureState()
+    try await destination.upsertLibrary(subscriptions: dest["subscriptions"].decode(), episodes: dest["episodes"].decode())
+    try await destination.beginBringOver(snapshot)
+    let ids = try await destination.bringOverIDs(destination.savedBringOverSnapshot())
+    #expect(try ids.episodes == transfer["episodes"].decode([String:String].self))
+    #expect(try ids.subscriptions == transfer["subscriptions"].decode([String:String].self))
+    let mapped = try snapshot.operations.map { operation in
+        var copy = operation
+        copy.change = try ids.rewrite(operation.change)
+        return copy
+    }
+    #expect(try mapped == transfer["operations"].decode([Operation].self))
+}
 
 @Test func bringOverOffersAndPreviewsWithoutReadingEpisodePayloadsThenStagesPerSubscription() async throws {
     let (source, expected) = try await transferSource()

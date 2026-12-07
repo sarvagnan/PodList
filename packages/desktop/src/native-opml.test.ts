@@ -14,16 +14,23 @@ test("accepts only absolute OPML arguments and file URLs", () => {
   expect(opmlPath(join(tmpdir(), "downloads.xml"))).toBeNull()
 })
 
-test("reads native OPML as bounded UTF-8", async () => {
+test("reads native OPML as bounded bytes for the shared decoder", async () => {
   const root = await mkdtemp(join(tmpdir(), "podlist-opml-"))
   try {
     const path = join(root, "subscriptions.opml")
     const contents = "<opml><body/></opml>"
     await writeFile(path, contents)
-    expect(await readOpmlFile(path)).toEqual({ name: "subscriptions.opml", contents })
+    expect(await readOpmlFile(path)).toEqual({
+      name: "subscriptions.opml",
+      bytes: new TextEncoder().encode(contents)
+    })
     expect(await readOpmlFile(path, 10)).toHaveProperty("error")
-    await writeFile(path, new Uint8Array([0xff]))
-    expect(await readOpmlFile(path)).toHaveProperty("error")
+    // Latin-1 bytes reach the renderer unchanged; Opml.decode reads the declaration there.
+    await writeFile(path, new Uint8Array([0xe9]))
+    expect(await readOpmlFile(path)).toEqual({
+      name: "subscriptions.opml",
+      bytes: new Uint8Array([0xe9])
+    })
     expect(await readOpmlFile(root)).toHaveProperty("error")
   } finally {
     await rm(root, { recursive: true, force: true })

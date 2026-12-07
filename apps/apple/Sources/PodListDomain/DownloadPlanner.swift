@@ -19,6 +19,9 @@ public struct DownloadPlan: Equatable, Sendable {
     public let legacySince: [String: Int64]
 }
 public enum DownloadPlanner {
+    public static func activeEntries(_ state: State) -> Set<String> {
+        Set(state.playlists.flatMap(\.entries).map(\.episodeId))
+    }
     public static func plan(deviceId: String, rules: [DownloadRule], episodes: [DownloadEpisode],
                             stored: [StoredDownload], legacySince: [String: Int64], now: Int64) -> DownloadPlan {
         let mine = rules.filter { $0.deviceId == deviceId }

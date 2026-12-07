@@ -20,7 +20,7 @@ declare global {
       }
       readonly opml?: {
         readonly take: () => Promise<
-          ReadonlyArray<{ name: string; contents: string } | { name: string; error: string }>
+          ReadonlyArray<{ name: string; bytes: Uint8Array } | { name: string; error: string }>
         >
         readonly onAvailable: (listener: () => void) => () => void
       }

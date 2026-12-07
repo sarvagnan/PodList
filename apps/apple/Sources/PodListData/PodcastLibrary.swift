@@ -48,14 +48,16 @@ public extension PublisherReader {
 }
 public struct PublisherHTTP: PublisherReader {
     public init() {}
+    static func accepts(_ url: URL) -> Bool {
+        ["http", "https"].contains(url.scheme?.lowercased() ?? "") && url.host?.isEmpty == false && url.user == nil && url.password == nil
+    }
     public func read(_ url: URL) async throws -> Data { try await fetch(url, limit: FeedParser.sizeLimit, prefix: false).data }
     public func readPrefix(_ url: URL, bytes: Int) async throws -> Data { try await fetch(url, limit: bytes, prefix: true).data }
     public func readFeed(_ url: URL, etag: String?, lastModified: String?) async throws -> PublisherResponse {
         try await fetch(url, limit: FeedParser.sizeLimit, prefix: false, etag: etag, lastModified: lastModified)
     }
     private func fetch(_ url: URL, limit: Int, prefix: Bool, etag: String? = nil, lastModified: String? = nil) async throws -> PublisherResponse {
-        guard ["http", "https"].contains(url.scheme?.lowercased() ?? ""), url.host != nil,
-              url.user == nil, url.password == nil else { throw SyncResponseFailure("Enter an HTTP or HTTPS feed address") }
+        guard Self.accepts(url) else { throw SyncResponseFailure("Enter an HTTP or HTTPS feed address") }
         var request = URLRequest(url: url); request.timeoutInterval = 30
         if prefix { request.setValue("bytes=0-\(limit - 1)", forHTTPHeaderField: "Range") }
         request.setValue("PodList/1.0", forHTTPHeaderField: "User-Agent")
@@ -109,11 +111,19 @@ public actor PodcastLibrary {
             let feed = try await readPodcast(text)
             return [DirectoryPodcast(title: feed.title, author: feed.author, feedUrl: text, artworkUrl: feed.artworkUrl)]
         }
-        struct Result: Decodable { let collectionName: String?; let artistName: String?; let feedUrl: String?; let artworkUrl600: String? }
+        struct Result: Decodable { let collectionName: String?; let artistName: String?; let feedUrl: String?; let artworkUrl600: String?; let artworkUrl100: String? }
         struct Response: Decodable { let results: [Result] }
         let url = URL(string: "https://itunes.apple.com/search?media=podcast&entity=podcast&limit=30&term=" + escaped(text))!
+        var seen = Set<String>()
+        func nonBlank(_ value: String?) -> String? {
+            guard let value, !value.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else { return nil }
+            return value
+        }
         return try JSONDecoder().decode(Response.self, from: await publisher.read(url)).results.compactMap { result in
-            result.feedUrl.map { DirectoryPodcast(title: result.collectionName ?? $0, author: result.artistName, feedUrl: $0, artworkUrl: result.artworkUrl600) }
+            guard let feed = result.feedUrl, let address = URL(string: feed), PublisherHTTP.accepts(address),
+                  seen.insert(feed).inserted else { return nil }
+            return DirectoryPodcast(title: nonBlank(result.collectionName) ?? feed, author: nonBlank(result.artistName),
+                                    feedUrl: feed, artworkUrl: nonBlank(result.artworkUrl600) ?? nonBlank(result.artworkUrl100))
         }
     }
     public func readPodcast(_ feed: String) async throws -> ParsedFeed {
@@ -255,8 +265,7 @@ public actor PodcastLibrary {
         for sub in subscriptions {
             try Task.checkCancellation()
             let state = try await db.feedPollState(sub.id)
-            if respectBackoff, let checked = state.checkedAt,
-               now() < checked + max(FeedPollState.interval, state.backoff) { continue }
+            if respectBackoff, let next = state.nextCheckAt, now() < next { continue }
             do {
                 switch try await poll(sub, state: state) {
                 case .updated: updated += 1
@@ -330,11 +339,15 @@ extension LocalDatabase {
             let byAudio = Dictionary(grouping: previousOnly, by: { $0.episode.audioUrl })
             struct Release: Hashable { let title: String; let published: Int64 }
             let byRelease = Dictionary(grouping: previousOnly) { Release(title: $0.episode.title, published: $0.episode.published) }
+            // ADR 0012: a stored Episode keeps one identity, so only the first incoming GUID claims it.
+            var claimedBy: [String: String] = [:]
             let episodes = parsed.episodes.filter { guid == nil || $0.guid == guid }.reduce(into: [String: Episode]()) { result, e in
                 let previous = byGUID[e.guid] ?? {
                     guard guid == nil else { return nil }
                     let matches = (byAudio[e.audioUrl] ?? []) + (byRelease[Release(title: e.title, published: e.published)] ?? [])
-                    guard let first = matches.first, matches.allSatisfy({ $0.episode.id == first.episode.id }) else { return nil }
+                    guard let first = matches.first, matches.allSatisfy({ $0.episode.id == first.episode.id }),
+                          claimedBy[first.episode.id, default: e.guid] == e.guid else { return nil }
+                    claimedBy[first.episode.id] = e.guid
                     return first
                 }()
                 let old = previous?.episode
@@ -360,6 +373,24 @@ extension LocalDatabase {
     }
 }
 
+public enum OPMLFailure: Error, Equatable {
+    case tooLarge, declarations, wrongDocument, missingBody
+    case invalidEncoding(String), unsupportedEncoding(String)
+    case syntax(line: Int)
+
+    public var message: String {
+        switch self {
+        case .tooLarge: "Choose an OPML file under 8 MiB."
+        case .declarations: "This OPML file contains a DTD or entity declaration. Export it without these declarations."
+        case .wrongDocument: "This is not an OPML file. Export an OPML file from your other podcast app."
+        case .missingBody: "This OPML file is missing its body. Export it again from your other podcast app."
+        case let .invalidEncoding(name): "This OPML file contains characters that are not valid \(name). Save it as UTF-8 and try again."
+        case let .unsupportedEncoding(name): "This OPML file uses the \(name) encoding, which PodList cannot read. Save it as UTF-8 and try again."
+        case let .syntax(line): "This file is not valid OPML. Check the XML near line \(line)."
+        }
+    }
+}
+
 public enum OPML {
     public static func generate(_ subscriptions: [Subscription]) -> String {
         func escape(_ value: String) -> String {
@@ -367,20 +398,95 @@ public enum OPML {
         }
         return "<?xml version=\"1.0\" encoding=\"UTF-8\"?><opml version=\"2.0\"><head><title>PodList subscriptions</title></head><body>" + subscriptions.filter { $0.unsubscribedAt == nil }.map { "<outline type=\"rss\" text=\"\(escape($0.title))\" xmlUrl=\"\(escape($0.feedUrl))\"/>" }.joined() + "</body></opml>"
     }
+    /// The encoding named in an ASCII-compatible XML declaration, as written.
+    static func declaredEncoding(_ data: Data) -> String? {
+        let declaration = String(String.UnicodeScalarView(data.prefix(256).prefix { $0 != 0x3E }.map { Unicode.Scalar($0) }))
+        return declaration.firstMatch(of: #/^<\?xml\s[^?]*?\bencoding\s*=\s*["']([^"']+)["']/#).map { String($0.1) }
+    }
+
+    /// The one place OPML bytes become text. A BOM decides first (UTF-8 or UTF-16), then the
+    /// encoding named in the XML declaration, then UTF-8. Invalid bytes are rejected, never replaced.
+    public static func decode(_ data: Data) throws -> String {
+        var name = "UTF-8", encoding = String.Encoding.utf8, body = data
+        if data.starts(with: [0xEF, 0xBB, 0xBF]) { body = data.dropFirst(3) }
+        else if data.starts(with: [0xFF, 0xFE]) { name = "UTF-16LE"; encoding = .utf16LittleEndian; body = data.dropFirst(2) }
+        else if data.starts(with: [0xFE, 0xFF]) { name = "UTF-16BE"; encoding = .utf16BigEndian; body = data.dropFirst(2) }
+        else if let declared = declaredEncoding(data) {
+            name = declared
+            let key = declared.lowercased()
+            // A declaration readable as ASCII bytes cannot belong to a UTF-16 document without a BOM.
+            if ["utf-16", "utf-16le", "utf-16be"].contains(key) { throw OPMLFailure.invalidEncoding(declared) }
+            if windows1252Labels.contains(key) { return windows1252(body) }
+            if !["utf-8", "utf8", "us-ascii", "ascii"].contains(key) {
+                let named = CFStringConvertIANACharSetNameToEncoding(declared as CFString)
+                guard named != kCFStringEncodingInvalidId else { throw OPMLFailure.unsupportedEncoding(declared) }
+                encoding = String.Encoding(rawValue: CFStringConvertEncodingToNSStringEncoding(named))
+            }
+        }
+        guard let text = String(data: body, encoding: encoding) else { throw OPMLFailure.invalidEncoding(name) }
+        return text
+    }
+
+    /// The labels WHATWG TextDecoder reads as Windows-1252, so ISO-8859-1 files with smart quotes
+    /// match the web and desktop clients. US-ASCII is read as UTF-8 on every client.
+    static let windows1252Labels: Set<String> = ["ansi_x3.4-1968", "cp1252", "cp819", "csisolatin1", "ibm819", "iso-8859-1", "iso-ir-100", "iso8859-1", "iso88591", "iso_8859-1", "iso_8859-1:1987", "l1", "latin1", "windows-1252", "x-cp1252"]
+
+    /// WHATWG windows-1252: never rejects; 0x80-0x9F use its table, other bytes are Latin-1.
+    static func windows1252(_ data: Data) -> String {
+        let high: [UInt16] = [
+            0x20AC, 0x0081, 0x201A, 0x0192, 0x201E, 0x2026, 0x2020, 0x2021, 0x02C6, 0x2030, 0x0160, 0x2039, 0x0152, 0x008D, 0x017D, 0x008F,
+            0x0090, 0x2018, 0x2019, 0x201C, 0x201D, 0x2022, 0x2013, 0x2014, 0x02DC, 0x2122, 0x0161, 0x203A, 0x0153, 0x009D, 0x017E, 0x0178
+        ]
+        var scalars = String.UnicodeScalarView()
+        for byte in data {
+            scalars.append(Unicode.Scalar(byte >= 0x80 && byte < 0xA0 ? high[Int(byte) - 0x80] : UInt16(byte))!)
+        }
+        return String(scalars)
+    }
+
     public static func parse(_ xml: String) throws -> [String] {
-        guard xml.utf8.count <= 8 * 1024 * 1024, !xml.uppercased().contains("<!DOCTYPE"), !xml.uppercased().contains("<!ENTITY") else { throw SyncResponseFailure("Unsafe or oversized OPML") }
-        let delegate = OPMLReader(), parser = XMLParser(data: Data(xml.utf8))
-        parser.shouldResolveExternalEntities = false; parser.delegate = delegate
-        guard parser.parse(), delegate.root == "opml", delegate.hasBody else { throw SyncResponseFailure("Choose a valid OPML document") }
-        return delegate.feeds
+        guard xml.utf8.count <= 8 * 1024 * 1024 else { throw OPMLFailure.tooLarge }
+        guard !xml.uppercased().contains("<!DOCTYPE"), !xml.uppercased().contains("<!ENTITY") else {
+            throw OPMLFailure.declarations
+        }
+        // The text is already decoded and goes to XMLParser as UTF-8, so its declaration must say so.
+        let utf8 = xml.replacing(#/^(<\?xml\s[^?]*?\bencoding\s*=\s*)["'][^"']+["']/#, maxReplacements: 1) { "\($0.1)\"UTF-8\"" }
+        let reader = OPMLReader(), parser = XMLParser(data: Data(utf8.utf8))
+        parser.shouldResolveExternalEntities = false
+        parser.delegate = reader
+        let finished = parser.parse()
+        guard finished, reader.errorLine == nil else {
+            throw OPMLFailure.syntax(line: reader.errorLine ?? max(1, parser.lineNumber))
+        }
+        guard reader.root == "opml" else { throw OPMLFailure.wrongDocument }
+        guard reader.hasBody else { throw OPMLFailure.missingBody }
+        return reader.feeds
     }
 }
+
 private final class OPMLReader: NSObject, XMLParserDelegate {
-    var root: String?; var hasBody = false; var feeds: [String] = []; var bodyDepth = 0
-    func parser(_ parser: XMLParser, didStartElement name: String, namespaceURI: String?, qualifiedName: String?, attributes: [String: String]) {
-        if root == nil { root = name }
-        if name == "body" { hasBody = true; bodyDepth += 1 }
-        if bodyDepth > 0, name == "outline", let feed = attributes["xmlUrl"], !feed.isEmpty, !feeds.contains(feed) { feeds.append(feed) }
+    var root: String?
+    var hasBody = false
+    var feeds: [String] = []
+    var errorLine: Int?
+    private var seen = Set<String>()
+    private var depth = 0
+    private var inBody = false
+
+    func parser(_ parser: XMLParser, parseErrorOccurred error: any Error) {
+        if errorLine == nil { errorLine = max(1, parser.lineNumber) }
     }
-    func parser(_ parser: XMLParser, didEndElement name: String, namespaceURI: String?, qualifiedName: String?) { if name == "body" { bodyDepth -= 1 } }
+
+    func parser(_ parser: XMLParser, didStartElement name: String, namespaceURI: String?, qualifiedName: String?, attributes: [String: String]) {
+        depth += 1
+        if depth == 1 { root = name }
+        if depth == 2, name == "body" { inBody = true; hasBody = true }
+        if inBody, name == "outline", let url = attributes["xmlUrl"]?.trimmingCharacters(in: .whitespacesAndNewlines),
+           !url.isEmpty, seen.insert(url).inserted { feeds.append(url) }
+    }
+
+    func parser(_ parser: XMLParser, didEndElement name: String, namespaceURI: String?, qualifiedName: String?) {
+        if depth == 2 { inBody = false }
+        depth -= 1
+    }
 }

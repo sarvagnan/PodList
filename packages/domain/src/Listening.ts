@@ -101,3 +101,13 @@ export const stats = (
       .sort((a, b) => b[1] - a[1] || a[0].localeCompare(b[0]))
   }
 }
+
+/** Every stored Episode counts, including Episodes from unsubscribed podcasts. */
+export function playedForStoredEpisodes<T>(
+  facts: Iterable<{ readonly episodeId: string; readonly played: T | null }>,
+  stored: { has(id: string): boolean }
+): T[] {
+  return Array.from(facts).flatMap((e) =>
+    stored.has(e.episodeId) && e.played !== null ? [e.played] : []
+  )
+}

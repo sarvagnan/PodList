@@ -1,3 +1,4 @@
+import { ArtworkRules } from "@podlist/domain"
 /** A Chapter as the player uses it. */
 export interface PlayerChapter {
   readonly start: number
@@ -43,3 +44,9 @@ export const fromStoredChapters = (json: string): ReadonlyArray<PlayerChapter> =
     return []
   }
 }
+
+export const playingArtwork = (
+  chapters: ReadonlyArray<PlayerChapter>,
+  position: number,
+  catalogueArt: string | null
+) => ArtworkRules.chapterAtPosition(chapters, position)?.artworkUrl ?? catalogueArt

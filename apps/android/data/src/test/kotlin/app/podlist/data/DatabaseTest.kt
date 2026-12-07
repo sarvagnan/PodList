@@ -56,24 +56,42 @@ class DatabaseTest {
 
     @Test
     fun `Mentions backfills a populated older schema and survives reopening`() {
+        val fixture = document(protocol.resolve("migrations.json")).jsonObject.getValue("mentions").jsonObject
         val path = Files.createTempFile("podlist-mentions-", ".sqlite")
         try {
             androidx.sqlite.driver.bundled.BundledSQLiteDriver().open(path.toString()).use { connection ->
                 fun execute(sql: String) = connection.prepare(sql).use { it.step() }
                 execute("CREATE TABLE android_migration (scope TEXT NOT NULL, id INTEGER NOT NULL, name TEXT NOT NULL, PRIMARY KEY (scope, id))")
-                for ((scope, migrations) in listOf("shared" to SharedSchema.migrations.filter { it.id <= 3 }, "client" to SharedSchema.clientMigrations)) {
+                for ((scope, migrations) in listOf("shared" to SharedSchema.migrations.filter { it.id <= fixture.getValue("schemaVersion").jsonPrimitive.int }, "client" to SharedSchema.clientMigrations)) {
                     for (migration in migrations) {
                         for (statement in migration.statements) execute(statement)
                         execute("INSERT INTO android_migration (scope, id, name) VALUES ('$scope', ${migration.id}, '${migration.name}')")
                     }
                 }
                 execute("INSERT INTO subscription (id, feed_url, title, subscribed_at) VALUES ('s', 'f', 'ПОДКАСТ', 0)")
+                for (table in listOf("subscription", "episode")) {
+                    val row = fixture.getValue(table).jsonObject
+                    val columns = row.keys.joinToString(",")
+                    val placeholders = row.keys.joinToString(",") { "?" }
+                    connection.prepare("INSERT INTO $table ($columns) VALUES ($placeholders)").use { stmt ->
+                        row.values.forEachIndexed { index, v ->
+                            val value = v.jsonPrimitive
+                            if (value.isString) stmt.bindText(index + 1, value.content) else stmt.bindLong(index + 1, value.long)
+                        }
+                        stmt.step()
+                    }
+                }
                 for (i in 0 until 260) execute("INSERT INTO episode (id, subscription_id, guid, title, description, published, audio_url) VALUES ('$i', 's', '$i', 'Café', 'Straße é', 1, 'audio')")
                 execute("INSERT INTO sync_meta (key, value) VALUES ('ruleSince:s', '123')")
                 execute("INSERT INTO download_rule (subscription_id, device_id, mode, keep_at_most) VALUES ('s', 'phone', 'allNew', NULL)")
             }
             repeat(2) {
                 LocalDatabase(path.toString()).use { db ->
+                    for (table in listOf("subscription", "episode")) {
+                        val expected = fixture.getValue("expected").jsonObject.getValue(table).jsonObject
+                        val row = db.query("SELECT * FROM $table WHERE id = ?", listOf(expected.getValue("id").jsonPrimitive.content)).single()
+                        for ((key, value) in expected) assertEquals(value.jsonPrimitive.content, row[key])
+                    }
                     val compiled = ViewQuery.compile(ViewFilter(text = "CAFE STRASSE ПОДКАСТ É"), ViewSort.PublishedDesc, null, 1L)
                     assertEquals(260, db.query(compiled.sql, compiled.params).size)
                     assertEquals("Café", db.query("SELECT title FROM episode WHERE id = '0'").single()["title"])

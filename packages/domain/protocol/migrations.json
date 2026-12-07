@@ -1,0 +1,192 @@
+{
+  "protocolVersion": 7,
+  "mentions": {
+    "schemaVersion": 3,
+    "subscription": {
+      "id": "fold-sub",
+      "feed_url": "https://feed.test/fold",
+      "title": "Straße Café",
+      "subscribed_at": 0
+    },
+    "episode": {
+      "id": "fold-ep",
+      "subscription_id": "fold-sub",
+      "guid": "guid",
+      "title": "FİŁM",
+      "description": "Café Æß",
+      "published": 1,
+      "audio_url": "https://audio.test/1"
+    },
+    "expected": {
+      "subscription": {
+        "id": "fold-sub",
+        "title_folded": "strasse cafe"
+      },
+      "episode": {
+        "id": "fold-ep",
+        "title_folded": "film",
+        "description_folded": "cafe aess"
+      }
+    }
+  },
+  "catalogueReplay": {
+    "initial": {
+      "subscriptions": [
+        {
+          "id": "fold-sub",
+          "feedUrl": "https://feed.test/fold",
+          "title": "Straße Café",
+          "subscribedAt": 0,
+          "unsubscribedAt": null,
+          "artwork": null,
+          "author": null,
+          "description": null,
+          "playedThreshold": null,
+          "playbackSettings": {}
+        }
+      ],
+      "episodes": [
+        {
+          "id": "fold-ep",
+          "subscriptionId": "fold-sub",
+          "guid": "guid",
+          "title": "FİŁM",
+          "description": "Café Æß",
+          "published": 1,
+          "audioUrl": "https://audio.test/1",
+          "artwork": null,
+          "duration": null,
+          "chapters": [],
+          "audioUpdatedAt": null
+        }
+      ],
+      "catalogueCursor": 8
+    },
+    "steps": [
+      {
+        "since": 0,
+        "page": {
+          "cursor": 8,
+          "subscriptions": [
+            {
+              "id": "fold-sub",
+              "feedUrl": "https://feed.test/fold",
+              "title": "Straße Café",
+              "subscribedAt": 0,
+              "unsubscribedAt": null,
+              "artwork": null,
+              "author": null,
+              "description": null,
+              "playedThreshold": null,
+              "playbackSettings": {},
+              "websiteUrl": "https://publisher.test/podcast"
+            }
+          ],
+          "episodes": [
+            {
+              "id": "fold-ep",
+              "subscriptionId": "fold-sub",
+              "guid": "guid",
+              "title": "FİŁM",
+              "description": "Café Æß",
+              "published": 1,
+              "audioUrl": "https://audio.test/1",
+              "artwork": null,
+              "duration": null,
+              "chapters": [],
+              "audioUpdatedAt": null,
+              "websiteUrl": "https://publisher.test/episode"
+            }
+          ],
+          "more": false
+        },
+        "expected": {
+          "podcast": "https://publisher.test/podcast",
+          "episode": "https://publisher.test/episode"
+        }
+      },
+      {
+        "since": 8,
+        "page": {
+          "cursor": 9,
+          "subscriptions": [
+            {
+              "id": "fold-sub",
+              "feedUrl": "https://feed.test/fold",
+              "title": "Straße Café",
+              "subscribedAt": 0,
+              "unsubscribedAt": null,
+              "artwork": null,
+              "author": null,
+              "description": null,
+              "playedThreshold": null,
+              "playbackSettings": {}
+            }
+          ],
+          "episodes": [
+            {
+              "id": "fold-ep",
+              "subscriptionId": "fold-sub",
+              "guid": "guid",
+              "title": "FİŁM",
+              "description": "Café Æß",
+              "published": 1,
+              "audioUrl": "https://audio.test/1",
+              "artwork": null,
+              "duration": null,
+              "chapters": [],
+              "audioUpdatedAt": null
+            }
+          ],
+          "more": false
+        },
+        "expected": {
+          "podcast": "https://publisher.test/podcast",
+          "episode": "https://publisher.test/episode"
+        }
+      },
+      {
+        "since": 9,
+        "page": {
+          "cursor": 10,
+          "subscriptions": [
+            {
+              "id": "fold-sub",
+              "feedUrl": "https://feed.test/fold",
+              "title": "Straße Café",
+              "subscribedAt": 0,
+              "unsubscribedAt": null,
+              "artwork": null,
+              "author": null,
+              "description": null,
+              "playedThreshold": null,
+              "playbackSettings": {},
+              "websiteUrl": null
+            }
+          ],
+          "episodes": [
+            {
+              "id": "fold-ep",
+              "subscriptionId": "fold-sub",
+              "guid": "guid",
+              "title": "FİŁM",
+              "description": "Café Æß",
+              "published": 1,
+              "audioUrl": "https://audio.test/1",
+              "artwork": null,
+              "duration": null,
+              "chapters": [],
+              "audioUpdatedAt": null,
+              "websiteUrl": null
+            }
+          ],
+          "more": false
+        },
+        "expected": {
+          "podcast": null,
+          "episode": null
+        }
+      }
+    ]
+  }
+}

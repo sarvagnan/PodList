@@ -1,0 +1,238 @@
+{
+  "protocolVersion": 7,
+  "deviceId": "device",
+  "state": {
+    "playlists": [
+      {
+        "id": "default",
+        "name": "Default",
+        "isDefault": true,
+        "clearOnPlayed": true,
+        "entries": [
+          {
+            "episodeId": "entry",
+            "position": 0,
+            "positionAt": 1
+          },
+          {
+            "episodeId": "played",
+            "position": 0,
+            "positionAt": 1
+          }
+        ],
+        "cursor": "entry",
+        "history": [],
+        "timeline": [],
+        "edits": [
+          {
+            "at": 1,
+            "kind": "added",
+            "episodeId": "entry"
+          },
+          {
+            "at": 1,
+            "kind": "added",
+            "episodeId": "played"
+          }
+        ]
+      }
+    ],
+    "activePlaylistId": "default",
+    "episodeStates": {},
+    "views": [],
+    "downloadRules": [],
+    "playbackSettings": {
+      "speed": 1,
+      "skipIntro": 0,
+      "skipOutro": 0,
+      "volumeBoost": false
+    },
+    "trash": [
+      {
+        "playlist": {
+          "id": "gone",
+          "name": "Gone",
+          "isDefault": false,
+          "clearOnPlayed": true,
+          "entries": [
+            {
+              "episodeId": "trash",
+              "position": 0,
+              "positionAt": 1
+            }
+          ],
+          "cursor": "trash",
+          "history": [],
+          "timeline": [],
+          "edits": [
+            {
+              "at": 1,
+              "kind": "added",
+              "episodeId": "trash"
+            }
+          ]
+        },
+        "deletedAt": 1
+      }
+    ]
+  },
+  "episodes": [
+    {
+      "id": "entry",
+      "subscriptionId": "s",
+      "published": 0,
+      "played": false,
+      "starred": false
+    },
+    {
+      "id": "old",
+      "subscriptionId": "s",
+      "published": 49,
+      "played": false,
+      "starred": false
+    },
+    {
+      "id": "since",
+      "subscriptionId": "s",
+      "published": 50,
+      "played": false,
+      "starred": false
+    },
+    {
+      "id": "new",
+      "subscriptionId": "s",
+      "published": 100,
+      "played": false,
+      "starred": false
+    },
+    {
+      "id": "played",
+      "subscriptionId": "s",
+      "published": 150,
+      "played": true,
+      "starred": false
+    },
+    {
+      "id": "trash",
+      "subscriptionId": "s",
+      "published": 1,
+      "played": false,
+      "starred": false
+    },
+    {
+      "id": "star",
+      "subscriptionId": "s",
+      "published": 1,
+      "played": false,
+      "starred": true
+    },
+    {
+      "id": "manual",
+      "subscriptionId": "s",
+      "published": 1,
+      "played": false,
+      "starred": false
+    },
+    {
+      "id": "removed",
+      "subscriptionId": "s",
+      "published": 1,
+      "played": false,
+      "starred": false
+    }
+  ],
+  "stored": [
+    {
+      "episodeId": "played",
+      "manual": false
+    },
+    {
+      "episodeId": "trash",
+      "manual": false
+    },
+    {
+      "episodeId": "star",
+      "manual": false
+    },
+    {
+      "episodeId": "manual",
+      "manual": true
+    },
+    {
+      "episodeId": "removed",
+      "manual": false
+    }
+  ],
+  "cases": [
+    {
+      "name": "Stream cleanup",
+      "rule": {
+        "subscriptionId": "s",
+        "deviceId": "device",
+        "mode": "never",
+        "keepAtMost": null,
+        "since": 50
+      },
+      "expected": {
+        "fetch": [],
+        "discard": ["played", "trash", "removed"]
+      }
+    },
+    {
+      "name": "Entries exclude Trash",
+      "rule": {
+        "subscriptionId": "s",
+        "deviceId": "device",
+        "mode": "onEntry",
+        "keepAtMost": null,
+        "since": 50
+      },
+      "expected": {
+        "fetch": ["entry"],
+        "discard": ["played", "trash", "removed"]
+      }
+    },
+    {
+      "name": "All New capped plus Entries",
+      "rule": {
+        "subscriptionId": "s",
+        "deviceId": "device",
+        "mode": "allNew",
+        "keepAtMost": 1,
+        "since": 50
+      },
+      "expected": {
+        "fetch": ["entry", "new"],
+        "discard": ["played", "trash", "removed"]
+      }
+    },
+    {
+      "name": "All New includes activation boundary",
+      "rule": {
+        "subscriptionId": "s",
+        "deviceId": "device",
+        "mode": "allNew",
+        "keepAtMost": null,
+        "since": 50
+      },
+      "expected": {
+        "fetch": ["entry", "new", "since"],
+        "discard": ["played", "trash", "removed"]
+      }
+    },
+    {
+      "name": "Other Device",
+      "rule": {
+        "subscriptionId": "s",
+        "deviceId": "another",
+        "mode": "onEntry",
+        "keepAtMost": null,
+        "since": 50
+      },
+      "expected": {
+        "fetch": [],
+        "discard": ["played", "trash", "removed"]
+      }
+    }
+  ]
+}

@@ -1,11 +1,24 @@
 package app.podlist.data
 
 import app.podlist.domain.*
+import java.nio.file.Files
+import java.nio.file.Path
+import kotlinx.serialization.json.*
 import org.junit.jupiter.api.Test
 import kotlinx.serialization.encodeToString
 import kotlin.test.*
 
 class PodcastDirectoryTest {
+    @Test fun `shared recorded Apple directory responses`() {
+        val file = Path.of(System.getProperty("podlist.protocol"), "directory-search.json")
+        for (value in ProtocolJson.parseToJsonElement(Files.readString(file)).jsonObject.getValue("cases").jsonArray) {
+            val row = value.jsonObject
+            val directory = PodcastDirectory { _, _ -> PublisherResponse(200, row.getValue("response").toString()) }
+            assertEquals(ProtocolJson.decodeFromJsonElement<List<DirectoryResult>>(row.getValue("standalone")),
+                directory.search("podcasts"), row.getValue("name").jsonPrimitive.content)
+        }
+    }
+
     @Test fun `iTunes search encodes the name and maps only results with feed addresses`() {
         var requested = ""
         val directory = PodcastDirectory { url, _ ->

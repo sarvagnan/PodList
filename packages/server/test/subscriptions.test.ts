@@ -1,17 +1,18 @@
 import { readFileSync } from "node:fs"
 import { assert, describe, it } from "@effect/vitest"
 import { Subscriptions as Api, PodListApi } from "@podlist/api"
-import { Operation } from "@podlist/domain"
+import { Operation, Opml } from "@podlist/domain"
 import { Effect, Exit, Layer, Schema } from "effect"
 import { HttpClient, HttpClientResponse, HttpServer } from "effect/http"
 import { HttpApiTest } from "effect/http-api"
 import { SqlClient } from "effect/sql"
+import vectors from "../../domain/protocol/opml.json" with { type: "json" }
 import { Catalogue } from "../src/Catalogue.ts"
 import * as Database from "../src/Database.ts"
 import { SubscriptionsHandlers } from "../src/Http.ts"
 import { Library } from "../src/Library.ts"
 import { Poller } from "../src/Poller.ts"
-import { feedUrlsFromOpml, Subscriptions } from "../src/Subscriptions.ts"
+import { Subscriptions } from "../src/Subscriptions.ts"
 import { SyncStore } from "../src/SyncStore.ts"
 
 const xml = readFileSync(new URL("fixtures/night-shift.xml", import.meta.url), "utf8")
@@ -293,6 +294,47 @@ describe("Subscriptions", () => {
       }).pipe(Effect.provide(services))
   )
 
+  for (const vector of vectors.cases) {
+    it.effect(`imports shared OPML case: ${vector.name}`, () =>
+      Effect.gen(function* () {
+        // Files on disk are decoded by the uploading client (Opml.decode); the server reads text.
+        const decoded =
+          vector.bytes === undefined
+            ? { text: vector.xml }
+            : Opml.decode(Buffer.from(vector.bytes, "base64"))
+        if ("error" in decoded) {
+          assert.strictEqual(decoded.error, vector.rejection)
+          return
+        }
+        assert.strictEqual(decoded.text, vector.text ?? vector.xml)
+        const client = yield* HttpApiTest.groups(PodListApi, ["subscriptions"])
+        const subscriptions = client.subscriptions
+        const run = subscriptions.importOpml({
+          payload: new Api.ImportRequest({ opml: decoded.text })
+        })
+        if (vector.rejection !== undefined) {
+          const failure = yield* run.pipe(Effect.flip)
+          assert.include(failure, { _tag: "InvalidOpml", message: vector.rejection })
+          assert.deepStrictEqual(yield* subscriptions.list({ headers: {} }), [])
+        } else {
+          const result = yield* run
+          assert.strictEqual(result.added, vector.feedUrls.length)
+          assert.isEmpty(result.failed)
+          assert.sameMembers(
+            (yield* subscriptions.list({ headers: {} })).map((p) => p.feedUrl),
+            vector.feedUrls
+          )
+        }
+      }).pipe(
+        Effect.provide(
+          Layer.mergeAll(SubscriptionsHandlers, HttpServer.layerServices).pipe(
+            Layer.provideMerge(services)
+          )
+        )
+      )
+    )
+  }
+
   it.effect("imports OPML, reporting duplicates and failures, and exports it back", () =>
     Effect.gen(function* () {
       const subs = yield* Subscriptions
@@ -311,9 +353,10 @@ describe("Subscriptions", () => {
         summary.failed.map((f) => f.feedUrl),
         ["https://example.test/broken.xml"]
       )
-      const exported = yield* subs.exportOpml
+      const exported = Opml.read(yield* subs.exportOpml)
+      if ("error" in exported) throw new Error(exported.error)
       assert.sameMembers(
-        [...feedUrlsFromOpml(exported)],
+        exported.podcasts.map((p) => p.feedUrl),
         ["https://example.test/a.xml", "https://example.test/b.xml"]
       )
     }).pipe(Effect.provide(services))

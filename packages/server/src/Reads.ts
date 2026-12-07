@@ -1,6 +1,6 @@
 import { createHash, createHmac, randomBytes, timingSafeEqual } from "node:crypto"
 import { Reads as Api } from "@podlist/api"
-import { type PlaybackSettings, Units, View, ViewQuery } from "@podlist/domain"
+import { ArtworkRules, type PlaybackSettings, Units, View, ViewQuery } from "@podlist/domain"
 import { Context, Effect, Schema } from "effect"
 import { SqlClient } from "effect/sql"
 
@@ -43,7 +43,7 @@ const summary = (r: Omit<EpisodeRow, "published" | "played_at" | "starred">) => 
   title: r.title,
   podcast: r.podcast,
   duration: r.duration,
-  artworkUrl: r.artwork_url ?? r.podcast_artwork_url
+  artworkUrl: ArtworkRules.resolveLevels(null, r.artwork_url, r.podcast_artwork_url).artwork
 })
 const viewEpisode = (r: EpisodeRow) =>
   new Api.ViewEpisode({

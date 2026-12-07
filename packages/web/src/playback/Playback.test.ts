@@ -1,9 +1,17 @@
 import { describe, expect, it } from "@effect/vitest"
-import { Library, Operation, PlaybackSettings, type State, Units } from "@podlist/domain"
+import {
+  Library,
+  Operation,
+  PlaybackSession,
+  PlaybackSettings,
+  type State,
+  Units
+} from "@podlist/domain"
 import { Clock, Effect, Layer, Queue, Schema, Stream, SubscriptionRef } from "effect"
 import * as Reactivity from "effect/reactivity/Reactivity"
 import { SqlClient } from "effect/sql"
 import listeningContract from "../../../domain/protocol/listening.json"
+import playbackContract from "../../../domain/protocol/playback-sessions.json"
 import { LocalDataLayer } from "../data/LocalDataLayer.ts"
 import * as LocalDb from "../platform/LocalDb.ts"
 import {
@@ -164,7 +172,111 @@ const state = Effect.gen(function* () {
   return yield* SubscriptionRef.get((yield* SyncEngine).state)
 })
 
+const playbackClock = (real: Clock.Clock, at: () => number): Clock.Clock => ({
+  ...real,
+  sleep: (duration) => real.sleep(duration),
+  currentTimeNanosUnsafe: () => real.currentTimeNanosUnsafe(),
+  monotonicTimeNanosUnsafe: () => real.monotonicTimeNanosUnsafe(),
+  currentTimeMillisUnsafe: at,
+  currentTimeMillis: Effect.sync(at)
+})
+
 describe("Playback", () => {
+  for (const session of playbackContract.sessions) {
+    it.live(session.name, () =>
+      Effect.gen(function* () {
+        const base = Date.now() + 86400000
+        let at = base
+        const real = yield* Clock.Clock
+        const clock = playbackClock(real, () => at)
+        yield* withDevice(
+          (fake) =>
+            Effect.gen(function* () {
+              const engine = yield* SyncEngine
+              const playback = yield* Playback
+              const sql = yield* SqlClient.SqlClient
+              yield* eventually(now, (n) => n?.episodeId === "e2")
+              for (const step of session.steps) {
+                const [before] = yield* sql<{ seq: number }>`SELECT MAX(seq) AS seq FROM outbox`
+                at = base + step.at
+                switch (step.action) {
+                  case "play":
+                    yield* playback.play
+                    break
+                  case "position":
+                    fake.emit(
+                      PlayerEvent.Position({
+                        seconds: Schema.decodeUnknownSync(Schema.Number)(step.position),
+                        duration: playbackContract.initial.duration
+                      })
+                    )
+                    break
+                  case "pause":
+                    yield* playback.pause
+                    break
+                  case "speed":
+                    yield* playback.setSpeed(Schema.decodeUnknownSync(Schema.Number)(step.position))
+                    break
+                  case "seek":
+                    yield* playback.seek(Schema.decodeUnknownSync(Schema.Number)(step.position))
+                    break
+                  case "hidden":
+                    window.dispatchEvent(new Event("pagehide"))
+                    break
+                  case "changeEntry":
+                    yield* playback.playEntry("default", "e1")
+                    break
+                  case "cursor":
+                    yield* engine.record(
+                      change({ _tag: "SetCursor", playlistId: "default", episodeId: "e1" })
+                    )
+                    break
+                  case "sleep":
+                    yield* playback.setSleep({ _tag: "EndOfEpisode" })
+                    break
+                  case "ended":
+                    fake.emit(PlayerEvent.Ended())
+                    break
+                  default:
+                    throw new Error(step.action)
+                }
+                yield* Effect.sleep("15 millis")
+                const ops = yield* sql<{
+                  operation: string
+                }>`SELECT operation FROM outbox WHERE seq > ${before?.seq ?? 0} ORDER BY seq`
+                expect(
+                  ops
+                    .map((row) => JSON.parse(row.operation).change._tag)
+                    .filter((tag) =>
+                      ["ReportPosition", "RecordListening", "MarkPlayed"].includes(tag)
+                    ),
+                  step.action
+                ).toEqual(step.reports)
+                if (step.action === "ended") {
+                  expect((yield* now)?.episodeId).toBe("e1")
+                  expect((yield* now)?.playing).toBe(session.endAction === "advance")
+                } else if (step.action === "cursor" || step.reports.includes("MarkPlayed")) {
+                  expect((yield* now)?.episodeId).toBe("e2")
+                }
+              }
+            }),
+          { reportEveryMillis: playbackContract.reportEveryMillis }
+        ).pipe(Effect.provideService(Clock.Clock, clock))
+      })
+    )
+  }
+  it("uses the shared audio source order", () => {
+    for (const s of playbackContract.sources) {
+      expect(
+        PlaybackSession.sourceCandidates(s.stored ?? s.host ?? s.proxy, s.proxy, true)
+      ).toEqual(s.webWithVolumeBoost)
+      expect(
+        PlaybackSession.sourceCandidates(s.stored ?? s.host ?? s.proxy, s.proxy, false).map(
+          (c) => c.url
+        )
+      ).toEqual(s.expected)
+    }
+  })
   for (const session of listeningContract.sessions) {
     it.live(`Listening lifecycle vector: ${session.name}`, () => {
       const start = new Date()
@@ -174,14 +286,7 @@ describe("Playback", () => {
       const base = at
       return Effect.gen(function* () {
         const real = yield* Clock.Clock
-        const clock: Clock.Clock = {
-          ...real,
-          sleep: (duration) => real.sleep(duration),
-          currentTimeNanosUnsafe: () => real.currentTimeNanosUnsafe(),
-          monotonicTimeNanosUnsafe: () => real.monotonicTimeNanosUnsafe(),
-          currentTimeMillisUnsafe: () => at,
-          currentTimeMillis: Effect.sync(() => at)
-        }
+        const clock = playbackClock(real, () => at)
         return yield* withDevice((fake) =>
           Effect.gen(function* () {
             const playback = yield* Playback

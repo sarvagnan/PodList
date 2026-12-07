@@ -1,5 +1,7 @@
+import { Opml } from "@podlist/domain"
 import { Effect } from "effect"
 import { describe, expect, it, vi } from "vitest"
+import vectors from "../../../domain/protocol/opml.json" with { type: "json" }
 import { LocalWork } from "../platform/LocalWork.ts"
 import { localWorkLayer } from "../platform/LocalWorkLive.ts"
 import { OpmlImport, readOpml } from "./OpmlImport.ts"
@@ -83,8 +85,15 @@ describe("confirmed OPML import", () => {
             '<opml><body><outline xmlUrl="&unknown;"/></body></opml>',
             '<opml><body><outline xmlUrl="a" xmlUrl="b"/></body></opml>'
           ]) {
-            expect(() => readOpml(invalid)).toThrow()
-            await expect(parse(invalid)).rejects.toThrow("This file is not valid OPML.")
+            const rejection = (() => {
+              try {
+                readOpml(invalid)
+              } catch (error) {
+                return (error as Error).message
+              }
+              throw new Error(`Accepted ${invalid}`)
+            })()
+            await expect(parse(invalid)).rejects.toThrow(rejection)
           }
           const job = new OpmlImport()
           const existing = async () => new Set<string>()
@@ -132,24 +141,40 @@ describe("confirmed OPML import", () => {
     window.dispatchEvent(finished)
     expect(finished.defaultPrevented).toBe(false)
   })
-  it("rejects unreadable or unsafe files before Import", async () => {
-    for (const text of [
-      "not XML",
-      "<opml/>",
-      "<opml><body></opml>",
-      "<!DOCTYPE opml><opml><body/></opml>"
-    ]) {
-      const job = new OpmlImport()
-      await job.select(file(text), known)
+  it.each(vectors.cases)("reads the shared OPML case $name", async (vector) => {
+    const job = new OpmlImport()
+    // Byte cases are files saved in another encoding; they go through the file picker's decode.
+    const bytes =
+      vector.bytes === undefined
+        ? undefined
+        : Uint8Array.from(atob(vector.bytes), (c) => c.charCodeAt(0))
+    await job.select(bytes ? new File([bytes], "Subscriptions.opml") : file(vector.xml), known)
+    if (bytes && vector.text !== undefined)
+      expect(Opml.decode(bytes)).toEqual({ text: vector.text })
+    const state = job.getSnapshot()
+    if (vector.rejection !== undefined) {
+      expect(state.phase).toBe("error")
+      expect(state.error).toBe(vector.rejection)
+      expect(state.podcasts).toEqual([])
       const subscribe = vi.fn()
       await job.run(known, subscribe)
-      expect(job.getSnapshot().phase).toBe("error")
-      expect(job.getSnapshot().error).toBeTruthy()
       expect(subscribe).not.toHaveBeenCalled()
+    } else {
+      expect(state.phase).toBe("ready")
+      expect(state.podcasts.map((p) => p.feedUrl)).toEqual(vector.feedUrls)
     }
-    expect(
-      readOpml('<opml><body><outline text="Folder"><outline xmlUrl="x"/></outline></body></opml>')
-    ).toHaveLength(1)
+  })
+  it("reads titles in the encoding the file declares", async () => {
+    const job = new OpmlImport()
+    const latin1 = Uint8Array.from(
+      '<?xml version="1.0" encoding="ISO-8859-1"?><opml><body><outline text="Café" xmlUrl="https://example.test/a"/></body></opml>',
+      (c) => c.charCodeAt(0)
+    )
+    await job.select(new File([latin1], "latin1.opml"), known)
+    expect(job.getSnapshot().podcasts.map((p) => p.title)).toEqual(["Café"])
+  })
+  it("keeps the first outline title for the preview", () => {
+    expect(readOpml(xml).map((p) => p.title)).toEqual(["Known", "Good", "bad"])
   })
   it("does not restore a cancelled or replaced slow selection", async () => {
     const job = new OpmlImport()

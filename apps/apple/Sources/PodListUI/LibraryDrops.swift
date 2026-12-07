@@ -114,10 +114,8 @@ extension LibraryEditingModel {
         let file = try FileHandle(forReadingFrom: url)
         defer { try? file.close() }
         let bytes = try file.read(upToCount: 8 * 1024 * 1024 + 1) ?? Data()
-        guard bytes.count <= 8 * 1024 * 1024, let text = String(data: bytes, encoding: .utf8) else {
-            throw SyncResponseFailure("Choose UTF-8 OPML under 8 MiB")
-        }
-        return text
+        guard bytes.count <= 8 * 1024 * 1024 else { throw OPMLFailure.tooLarge }
+        return try OPML.decode(bytes)
     }
 }
 #endif

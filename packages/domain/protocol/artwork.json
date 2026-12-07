@@ -1,0 +1,117 @@
+{
+  "protocolVersion": 7,
+  "chapters": [
+    {
+      "start": 10,
+      "title": "Opening",
+      "artwork": {
+        "url": "chapter-a.jpg"
+      },
+      "url": null
+    },
+    {
+      "start": 20,
+      "title": "No image",
+      "artwork": null,
+      "url": null
+    },
+    {
+      "start": 30,
+      "title": "Closing",
+      "artwork": {
+        "url": "chapter-c.jpg"
+      },
+      "url": null
+    }
+  ],
+  "cases": [
+    {
+      "name": "Before first Chapter",
+      "position": 9.9,
+      "episode": "episode.jpg",
+      "podcast": "podcast.jpg",
+      "expected": "episode.jpg",
+      "level": "episode"
+    },
+    {
+      "name": "First Chapter begins",
+      "position": 10,
+      "episode": "episode.jpg",
+      "podcast": "podcast.jpg",
+      "expected": "chapter-a.jpg",
+      "level": "chapter"
+    },
+    {
+      "name": "Until next Chapter",
+      "position": 19.99,
+      "episode": "episode.jpg",
+      "podcast": "podcast.jpg",
+      "expected": "chapter-a.jpg",
+      "level": "chapter"
+    },
+    {
+      "name": "Chapter without image falls back to Episode",
+      "position": 20,
+      "episode": "episode.jpg",
+      "podcast": "podcast.jpg",
+      "expected": "episode.jpg",
+      "level": "episode"
+    },
+    {
+      "name": "Chapter without image falls back to podcast",
+      "position": 20,
+      "episode": null,
+      "podcast": "podcast.jpg",
+      "expected": "podcast.jpg",
+      "level": "podcast"
+    },
+    {
+      "name": "No artwork",
+      "position": 20,
+      "episode": null,
+      "podcast": null,
+      "expected": null,
+      "level": null
+    },
+    {
+      "name": "At final Chapter",
+      "position": 30,
+      "episode": null,
+      "podcast": null,
+      "expected": "chapter-c.jpg",
+      "level": "chapter"
+    },
+    {
+      "name": "Past final Chapter",
+      "position": 150,
+      "episode": null,
+      "podcast": null,
+      "expected": "chapter-c.jpg",
+      "level": "chapter"
+    },
+    {
+      "name": "No playback position",
+      "position": null,
+      "episode": "episode.jpg",
+      "podcast": "podcast.jpg",
+      "expected": "episode.jpg",
+      "level": "episode"
+    },
+    {
+      "name": "Podcast only",
+      "position": null,
+      "episode": null,
+      "podcast": "podcast.jpg",
+      "expected": "podcast.jpg",
+      "level": "podcast"
+    },
+    {
+      "name": "Empty catalogue art",
+      "position": null,
+      "episode": null,
+      "podcast": null,
+      "expected": null,
+      "level": null
+    }
+  ]
+}

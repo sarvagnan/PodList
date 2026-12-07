@@ -2,10 +2,13 @@ import { mkdtempSync, rmSync } from "node:fs"
 import { tmpdir } from "node:os"
 import { join } from "node:path"
 import { DatabaseSync } from "node:sqlite"
+import * as SqliteClient from "@effect/sql-sqlite-node/SqliteClient"
 import { describe, expect, it } from "@effect/vitest"
 import { Sql, Units, ViewQuery } from "@podlist/domain"
 import { Effect } from "effect"
 import { SqlClient } from "effect/sql"
+import fixture from "../../domain/protocol/migrations.json" with { type: "json" }
+import { migrateFixture } from "../../domain/test/support/migration-fixture.ts"
 import * as Database from "../src/Database.ts"
 
 describe("Mentions migration", () => {
@@ -49,3 +52,10 @@ describe("Mentions migration", () => {
     }).pipe(Effect.ensuring(Effect.sync(() => rmSync(directory, { recursive: true, force: true }))))
   })
 })
+
+it.effect("migrates the shared pre-upgrade rows", () =>
+  migrateFixture.pipe(
+    Effect.tap((rows) => Effect.sync(() => expect(rows).toEqual(fixture.mentions.expected))),
+    Effect.provide(SqliteClient.layer({ filename: ":memory:" }))
+  )
+)

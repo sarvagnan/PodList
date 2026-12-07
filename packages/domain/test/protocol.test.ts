@@ -1,15 +1,28 @@
 import { readdirSync, readFileSync } from "node:fs"
 import { describe, expect, it } from "@effect/vitest"
 import { Schema } from "effect"
+import { buildArtworkVectors } from "../scripts/artwork-vectors.ts"
 import { operationCoverage } from "../scripts/coverage.ts"
 import { buildDeviceVectors } from "../scripts/device-vectors.ts"
+import { buildDirectoryVectors } from "../scripts/directory-search-vectors.ts"
+import { buildDownloadVectors } from "../scripts/download-vectors.ts"
+import { buildIdentityVectors } from "../scripts/episode-identity-vectors.ts"
+import { buildPollingVectors } from "../scripts/feed-polling-vectors.ts"
+import { buildId3Vectors } from "../scripts/id3-chapters-vectors.ts"
+import { buildMigrationVectors } from "../scripts/migration-vectors.ts"
+import { buildOpmlVectors } from "../scripts/opml-vectors.ts"
+import { buildPlaybackVectors } from "../scripts/playback-vectors.ts"
 import { buildVectors, operationJsonSchema } from "../scripts/protocol.ts"
+import { sharedRuleCoverage } from "../scripts/shared-rules.ts"
+import { buildStatsVectors } from "../scripts/stats-vectors.ts"
 import {
   compatibilityVectors,
+  dutiesVersion,
   kotlinProtocol,
   swiftProtocol,
   versionTable
 } from "../scripts/sync-compatibility.ts"
+import { buildSyncEngineVectors } from "../scripts/sync-engine-vectors.ts"
 import { Device, Operation, Protocol, State } from "../src/index.ts"
 
 const protocolDir = new URL("../protocol/", import.meta.url)
@@ -95,5 +108,56 @@ it("version boundaries, native constants, docs and compatibility vectors share o
   expect(
     source("../../../apps/android/domain/src/main/kotlin/app/podlist/domain/SyncProtocol.kt")
   ).toBe(kotlinProtocol())
+  expect(source("../../../docs/protocol/client-duties.md")).toContain(dutiesVersion())
   expect(source("../../../docs/protocol/README.md")).toContain(versionTable())
+})
+
+it("audits shared rule fixtures and their coverage table", () => {
+  expect(
+    readFileSync(new URL("../../../docs/protocol/shared-rule-coverage.md", import.meta.url), "utf8")
+  ).toBe(sharedRuleCoverage())
+})
+
+it("sync-engine.json matches the reference", () => {
+  expect(read("sync-engine.json")).toEqual(JSON.parse(JSON.stringify(buildSyncEngineVectors())))
+})
+
+it("downloads.json matches the reference", () => {
+  expect(read("downloads.json")).toEqual(JSON.parse(JSON.stringify(buildDownloadVectors())))
+})
+
+it("playback-sessions.json matches the reference", () => {
+  expect(read("playback-sessions.json")).toEqual(JSON.parse(JSON.stringify(buildPlaybackVectors())))
+})
+
+it("migrations.json matches the reference", () => {
+  expect(read("migrations.json")).toEqual(JSON.parse(JSON.stringify(buildMigrationVectors())))
+})
+
+it("listening-stats.json matches the reference", () => {
+  expect(read("listening-stats.json")).toEqual(JSON.parse(JSON.stringify(buildStatsVectors())))
+})
+
+it("artwork.json matches the reference", () => {
+  expect(read("artwork.json")).toEqual(JSON.parse(JSON.stringify(buildArtworkVectors())))
+})
+
+it("opml.json matches the reference", () => {
+  expect(read("opml.json")).toEqual(buildOpmlVectors())
+})
+
+it("episode-identity.json matches the reference", () => {
+  expect(read("episode-identity.json")).toEqual(JSON.parse(JSON.stringify(buildIdentityVectors())))
+})
+
+it("feed-polling.json matches the reference", () => {
+  expect(read("feed-polling.json")).toEqual(JSON.parse(JSON.stringify(buildPollingVectors())))
+})
+
+it("id3-chapters.json matches the reference", () => {
+  expect(read("id3-chapters.json")).toEqual(JSON.parse(JSON.stringify(buildId3Vectors())))
+})
+
+it("directory-search.json matches the reference", () => {
+  expect(read("directory-search.json")).toEqual(JSON.parse(JSON.stringify(buildDirectoryVectors())))
 })

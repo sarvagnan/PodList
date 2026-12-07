@@ -5,13 +5,15 @@ import java.net.URI
 
 data class PublisherResponse(val status: Int, val body: String, val etag: String? = null, val lastModified: String? = null, val bytes: ByteArray? = null)
 fun interface PublisherTransport { fun get(url: String, headers: Map<String, String>): PublisherResponse }
+internal fun URI.isPublisherAddress() = scheme?.lowercase() in listOf("http", "https") && host != null && userInfo == null
+
 /** Publisher-only boundary: bounded bodies, bounded redirects, no credentials, generic identity. */
 class PublisherHttp : PublisherTransport {
     override fun get(url: String, headers: Map<String, String>): PublisherResponse {
         var target = url
         repeat(6) {
             val uri = URI(target)
-            require(uri.scheme in listOf("http", "https") && uri.host != null && uri.userInfo == null)
+            require(uri.isPublisherAddress())
             val connection = uri.toURL().openConnection() as HttpURLConnection
             try {
                 connection.connectTimeout = 10_000

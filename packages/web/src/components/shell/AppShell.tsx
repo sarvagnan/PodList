@@ -28,7 +28,12 @@ import {
 import { Automation } from "../../automation/Automation.tsx"
 import { useBackLayers } from "../../lib/backLayers.ts"
 import { cameFrom, sectionOf } from "../../lib/cameFrom.ts"
-import { chapterAt, nextChapterStart, previousChapterStart } from "../../lib/chapters.ts"
+import {
+  chapterAt,
+  nextChapterStart,
+  playingArtwork,
+  previousChapterStart
+} from "../../lib/chapters.ts"
 import { singleKeyShortcuts } from "../../lib/remembered.ts"
 import { leftFrom, selectorFor } from "../../lib/returnFocus.ts"
 import { inMacApp } from "../../lib/share.ts"
@@ -315,7 +320,7 @@ function NowPlaying({ variant }: { readonly variant: "phone" | "desktop" }) {
         >
           {/* Chapter artwork, then the Episode's, then the podcast's. */}
           <Artwork
-            url={chapter?.artworkUrl ?? current.artworkUrl}
+            url={playingArtwork(current.chapters, current.position, current.artworkUrl)}
             name={current.podcast}
             size={48}
           />

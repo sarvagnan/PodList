@@ -1,0 +1,246 @@
+{
+  "poll": {
+    "first": "<rss><channel><title>Identity</title><item><guid>stable</guid><title>Exact</title><pubDate>Mon, 09 Nov 2026 00:00:00 GMT</pubDate><enclosure url=\"https://example.test/one.mp3\"/></item><item><guid>old-audio</guid><title>Renamed</title><pubDate>Mon, 09 Nov 2026 00:00:00 GMT</pubDate><enclosure url=\"https://example.test/two.mp3\"/></item><item><guid>old-title</guid><title>Same title</title><pubDate>Mon, 09 Nov 2026 00:00:00 GMT</pubDate><enclosure url=\"https://example.test/three.mp3\"/></item><item><guid>left</guid><title>Left</title><pubDate>Mon, 09 Nov 2026 00:00:00 GMT</pubDate><enclosure url=\"https://example.test/shared.mp3\"/></item><item><guid>right</guid><title>Right</title><pubDate>Mon, 09 Nov 2026 00:00:00 GMT</pubDate><enclosure url=\"https://example.test/shared.mp3\"/></item><item><guid>old-claim</guid><title>Old claim</title><pubDate>Mon, 09 Nov 2026 00:00:00 GMT</pubDate><enclosure url=\"https://example.test/collision.mp3\"/></item></channel></rss>",
+    "next": "<rss><channel><title>Identity</title><item><guid>stable</guid><title>Changed</title><pubDate>Mon, 09 Nov 2026 00:00:00 GMT</pubDate><enclosure url=\"https://example.test/new.mp3\"/></item><item><guid>new-audio</guid><title>Different</title><pubDate>Mon, 09 Nov 2026 00:00:00 GMT</pubDate><enclosure url=\"https://example.test/two.mp3\"/></item><item><guid>new-title</guid><title>Same title</title><pubDate>Mon, 09 Nov 2026 00:00:00 GMT</pubDate><enclosure url=\"https://example.test/another.mp3\"/></item><item><guid>ambiguous</guid><title>No title match</title><pubDate>Mon, 09 Nov 2026 00:00:00 GMT</pubDate><enclosure url=\"https://example.test/shared.mp3\"/></item><item><guid>separate</guid><title>Exact</title><pubDate>Mon, 09 Nov 2026 00:00:00 GMT</pubDate><enclosure url=\"https://example.test/one.mp3\"/></item><item><guid>first-claim</guid><title>First</title><pubDate>Mon, 09 Nov 2026 00:00:00 GMT</pubDate><enclosure url=\"https://example.test/collision.mp3\"/></item><item><guid>second-claim</guid><title>Second</title><pubDate>Mon, 09 Nov 2026 00:00:00 GMT</pubDate><enclosure url=\"https://example.test/collision.mp3\"/></item></channel></rss>",
+    "matches": [
+      {
+        "guid": "stable",
+        "previous": "stable"
+      },
+      {
+        "guid": "new-audio",
+        "previous": "old-audio"
+      },
+      {
+        "guid": "new-title",
+        "previous": "old-title"
+      },
+      {
+        "guid": "ambiguous",
+        "previous": null
+      },
+      {
+        "guid": "separate",
+        "previous": null
+      },
+      {
+        "guid": "first-claim",
+        "previous": "old-claim"
+      },
+      {
+        "guid": "second-claim",
+        "previous": null
+      }
+    ]
+  },
+  "transfer": {
+    "source": {
+      "subscriptions": [
+        {
+          "id": "local-feed",
+          "feedUrl": "https://example.test/one",
+          "title": "one",
+          "author": null,
+          "description": null,
+          "artwork": null,
+          "subscribedAt": 0,
+          "unsubscribedAt": null,
+          "playedThreshold": null,
+          "playbackSettings": {}
+        }
+      ],
+      "episodes": [
+        {
+          "id": "local-episode",
+          "subscriptionId": "local-feed",
+          "guid": "shared-guid",
+          "title": "Episode",
+          "description": "",
+          "published": 1,
+          "duration": null,
+          "audioUrl": "https://example.test/audio",
+          "artwork": null,
+          "chapters": [],
+          "audioUpdatedAt": null
+        }
+      ],
+      "operations": [
+        {
+          "id": "transfer-0",
+          "deviceId": "phone",
+          "sequence": 1,
+          "recordedAt": 100,
+          "change": {
+            "_tag": "AddEntry",
+            "playlistId": "default",
+            "episodeId": "local-episode",
+            "placement": "last"
+          }
+        },
+        {
+          "id": "transfer-1",
+          "deviceId": "phone",
+          "sequence": 2,
+          "recordedAt": 101,
+          "change": {
+            "_tag": "ReportPosition",
+            "playlistId": "default",
+            "episodeId": "local-episode",
+            "position": 17,
+            "listenedAt": 100,
+            "listening": [
+              {
+                "day": "2026-11-09",
+                "subscriptionId": "local-feed",
+                "seconds": 7
+              }
+            ]
+          }
+        },
+        {
+          "id": "transfer-2",
+          "deviceId": "phone",
+          "sequence": 3,
+          "recordedAt": 102,
+          "change": {
+            "_tag": "SetStar",
+            "episodeId": "local-episode",
+            "starred": true
+          }
+        }
+      ],
+      "state": {
+        "playlists": [
+          {
+            "id": "default",
+            "name": "Default",
+            "isDefault": true,
+            "clearOnPlayed": true,
+            "entries": [],
+            "cursor": null,
+            "history": [],
+            "timeline": []
+          }
+        ],
+        "activePlaylistId": "default",
+        "episodeStates": {},
+        "views": [],
+        "downloadRules": [],
+        "playbackSettings": {
+          "speed": 1,
+          "skipIntro": 0,
+          "skipOutro": 0,
+          "volumeBoost": false
+        }
+      },
+      "downloads": []
+    },
+    "destination": {
+      "subscriptions": [
+        {
+          "id": "other",
+          "feedUrl": "https://example.test/two",
+          "title": "two",
+          "author": null,
+          "description": null,
+          "artwork": null,
+          "subscribedAt": 0,
+          "unsubscribedAt": null,
+          "playedThreshold": null,
+          "playbackSettings": {}
+        },
+        {
+          "id": "remote-feed",
+          "feedUrl": "https://example.test/one",
+          "title": "one",
+          "author": null,
+          "description": null,
+          "artwork": null,
+          "subscribedAt": 0,
+          "unsubscribedAt": null,
+          "playedThreshold": null,
+          "playbackSettings": {}
+        }
+      ],
+      "episodes": [
+        {
+          "id": "wrong",
+          "subscriptionId": "other",
+          "guid": "shared-guid",
+          "title": "Episode",
+          "description": "",
+          "published": 1,
+          "duration": null,
+          "audioUrl": "https://example.test/audio",
+          "artwork": null,
+          "chapters": [],
+          "audioUpdatedAt": null
+        },
+        {
+          "id": "remote-episode",
+          "subscriptionId": "remote-feed",
+          "guid": "shared-guid",
+          "title": "Episode",
+          "description": "",
+          "published": 1,
+          "duration": null,
+          "audioUrl": "https://example.test/audio",
+          "artwork": null,
+          "chapters": [],
+          "audioUpdatedAt": null
+        }
+      ]
+    },
+    "subscriptions": {
+      "local-feed": "remote-feed"
+    },
+    "episodes": {
+      "local-episode": "remote-episode"
+    },
+    "operations": [
+      {
+        "id": "transfer-0",
+        "deviceId": "phone",
+        "sequence": 1,
+        "recordedAt": 100,
+        "change": {
+          "_tag": "AddEntry",
+          "playlistId": "default",
+          "episodeId": "remote-episode",
+          "placement": "last"
+        }
+      },
+      {
+        "id": "transfer-1",
+        "deviceId": "phone",
+        "sequence": 2,
+        "recordedAt": 101,
+        "change": {
+          "_tag": "ReportPosition",
+          "playlistId": "default",
+          "episodeId": "remote-episode",
+          "position": 17,
+          "listenedAt": 100,
+          "listening": [
+            {
+              "day": "2026-11-09",
+              "subscriptionId": "remote-feed",
+              "seconds": 7
+            }
+          ]
+        }
+      },
+      {
+        "id": "transfer-2",
+        "deviceId": "phone",
+        "sequence": 3,
+        "recordedAt": 102,
+        "change": {
+          "_tag": "SetStar",
+          "episodeId": "remote-episode",
+          "starred": true
+        }
+      }
+    ]
+  }
+}

@@ -1,0 +1,109 @@
+{
+  "protocolVersion": 7,
+  "cases": [
+    {
+      "name": "exported subscriptions",
+      "xml": "<?xml version=\"1.0\"?>\n<opml version=\"2.0\"><head><title>Subscriptions</title></head><body>\n<outline text=\"A\" xmlUrl=\"https://example.test/a?one=1&amp;two=2\"/>\n<outline title=\"B\" xmlUrl=\"https://example.test/b\"/>\n</body></opml>",
+      "feedUrls": ["https://example.test/a?one=1&two=2", "https://example.test/b"]
+    },
+    {
+      "name": "nested folders in document order",
+      "xml": "<opml><body>\n<outline xmlUrl=\"https://example.test/first\"><outline><outline xmlUrl=\"https://example.test/second\"/></outline></outline>\n<outline xmlUrl=\"https://example.test/third\"/></body></opml>",
+      "feedUrls": [
+        "https://example.test/first",
+        "https://example.test/second",
+        "https://example.test/third"
+      ]
+    },
+    {
+      "name": "trim before deduplication",
+      "xml": "<opml><body><outline xmlUrl=\"  https://example.test/a  \"/>\n<outline xmlUrl=\"https://example.test/b\"/><outline xmlUrl=\"https://example.test/a\"/>\n<outline xmlUrl=\"&#9;https://example.test/b&#10;\"/><outline xmlUrl=\"   \"/><outline/></body></opml>",
+      "feedUrls": ["https://example.test/a", "https://example.test/b"]
+    },
+    {
+      "name": "only body outlines supply feeds",
+      "xml": "<opml><head><outline xmlUrl=\"https://example.test/head\"/></head><body xmlUrl=\"https://example.test/body\"><outline xmlUrl=\"https://example.test/feed\"/></body></opml>",
+      "feedUrls": ["https://example.test/feed"]
+    },
+    {
+      "name": "empty body",
+      "xml": "<opml><body/></opml>",
+      "feedUrls": []
+    },
+    {
+      "name": "mismatched close after a valid outline",
+      "xml": "<opml>\n<body>\n<outline xmlUrl=\"https://example.test/early\"/>\n</opml>",
+      "rejection": "This file is not valid OPML. Check the XML near line 4."
+    },
+    {
+      "name": "truncated after a valid outline",
+      "xml": "<opml><body><outline xmlUrl=\"https://example.test/early\"/>",
+      "rejection": "This file is not valid OPML. Check the XML near line 1."
+    },
+    {
+      "name": "second root after a complete document",
+      "xml": "<opml><body><outline xmlUrl=\"https://example.test/early\"/></body></opml><extra/>",
+      "rejection": "This file is not valid OPML. Check the XML near line 1."
+    },
+    {
+      "name": "undeclared entity in a feed address",
+      "xml": "<opml><body><outline xmlUrl=\"https://example.test/?v=&missing;\"/></body></opml>",
+      "rejection": "This file is not valid OPML. Check the XML near line 1."
+    },
+    {
+      "name": "wrong kind of file",
+      "xml": "<rss><channel/></rss>",
+      "rejection": "This is not an OPML file. Export an OPML file from your other podcast app."
+    },
+    {
+      "name": "body missing from root",
+      "xml": "<opml><head><body/></head></opml>",
+      "rejection": "This OPML file is missing its body. Export it again from your other podcast app."
+    },
+    {
+      "name": "forbidden declarations",
+      "xml": "<!DOCTYPE opml><opml><body/></opml>",
+      "rejection": "This OPML file contains a DTD or entity declaration. Export it without these declarations."
+    },
+    {
+      "name": "ISO-8859-1 declaration",
+      "bytes": "PD94bWwgdmVyc2lvbj0iMS4wIiBlbmNvZGluZz0iSVNPLTg4NTktMSI/Pgo8b3BtbCB2ZXJzaW9uPSIyLjAiPjxib2R5PjxvdXRsaW5lIHRleHQ9IkNhZukiIHhtbFVybD0iaHR0cHM6Ly9leGFtcGxlLnRlc3QvY2Fm6SIvPjwvYm9keT48L29wbWw+",
+      "text": "<?xml version=\"1.0\" encoding=\"ISO-8859-1\"?>\n<opml version=\"2.0\"><body><outline text=\"Café\" xmlUrl=\"https://example.test/café\"/></body></opml>",
+      "feedUrls": ["https://example.test/café"]
+    },
+    {
+      "name": "ISO-8859-1 declaration with a Windows-1252 quote",
+      "bytes": "PD94bWwgdmVyc2lvbj0iMS4wIiBlbmNvZGluZz0iSVNPLTg4NTktMSI/Pgo8b3BtbCB2ZXJzaW9uPSIyLjAiPjxib2R5PjxvdXRsaW5lIHRleHQ9IpIiIHhtbFVybD0iaHR0cHM6Ly9leGFtcGxlLnRlc3QvcXVvdGWSIi8+PC9ib2R5Pjwvb3BtbD4=",
+      "text": "<?xml version=\"1.0\" encoding=\"ISO-8859-1\"?>\n<opml version=\"2.0\"><body><outline text=\"’\" xmlUrl=\"https://example.test/quote’\"/></body></opml>",
+      "feedUrls": ["https://example.test/quote’"]
+    },
+    {
+      "name": "Windows-1252 declaration",
+      "bytes": "PD94bWwgdmVyc2lvbj0iMS4wIiBlbmNvZGluZz0id2luZG93cy0xMjUyIj8+CjxvcG1sIHZlcnNpb249IjIuMCI+PGJvZHk+PG91dGxpbmUgdGV4dD0iSXSScyBvbiIgeG1sVXJsPSJodHRwczovL2V4YW1wbGUudGVzdC9pdJJzIi8+PC9ib2R5Pjwvb3BtbD4=",
+      "text": "<?xml version=\"1.0\" encoding=\"windows-1252\"?>\n<opml version=\"2.0\"><body><outline text=\"It’s on\" xmlUrl=\"https://example.test/it’s\"/></body></opml>",
+      "feedUrls": ["https://example.test/it’s"]
+    },
+    {
+      "name": "UTF-8 with a BOM",
+      "bytes": "77u/PD94bWwgdmVyc2lvbj0iMS4wIiBlbmNvZGluZz0iVVRGLTgiPz4KPG9wbWwgdmVyc2lvbj0iMi4wIj48Ym9keT48b3V0bGluZSB0ZXh0PSJDYWbDqSIgeG1sVXJsPSJodHRwczovL2V4YW1wbGUudGVzdC9ib20iLz48L2JvZHk+PC9vcG1sPg==",
+      "text": "<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n<opml version=\"2.0\"><body><outline text=\"Café\" xmlUrl=\"https://example.test/bom\"/></body></opml>",
+      "feedUrls": ["https://example.test/bom"]
+    },
+    {
+      "name": "UTF-16LE with a BOM",
+      "bytes": "//48AD8AeABtAGwAIAB2AGUAcgBzAGkAbwBuAD0AIgAxAC4AMAAiACAAZQBuAGMAbwBkAGkAbgBnAD0AIgBVAFQARgAtADEANgAiAD8APgAKADwAbwBwAG0AbAAgAHYAZQByAHMAaQBvAG4APQAiADIALgAwACIAPgA8AGIAbwBkAHkAPgA8AG8AdQB0AGwAaQBuAGUAIAB0AGUAeAB0AD0AIgBDAGEAZgDpACIAIAB4AG0AbABVAHIAbAA9ACIAaAB0AHQAcABzADoALwAvAGUAeABhAG0AcABsAGUALgB0AGUAcwB0AC8AYwBhAGYA6QAtADEANgAiAC8APgA8AC8AYgBvAGQAeQA+ADwALwBvAHAAbQBsAD4A",
+      "text": "<?xml version=\"1.0\" encoding=\"UTF-16\"?>\n<opml version=\"2.0\"><body><outline text=\"Café\" xmlUrl=\"https://example.test/café-16\"/></body></opml>",
+      "feedUrls": ["https://example.test/café-16"]
+    },
+    {
+      "name": "invalid UTF-8 without a declaration",
+      "bytes": "PG9wbWw+PGJvZHk+PG91dGxpbmUgdGV4dD0iQ2Fm6SIgeG1sVXJsPSJodHRwczovL2V4YW1wbGUudGVzdC9sYXRpbiIvPjwvYm9keT48L29wbWw+",
+      "rejection": "This OPML file contains characters that are not valid UTF-8. Save it as UTF-8 and try again."
+    },
+    {
+      "name": "unsupported declared encoding",
+      "bytes": "PD94bWwgdmVyc2lvbj0iMS4wIiBlbmNvZGluZz0ieC1wb2RsaXN0LXVua25vd24iPz48b3BtbCB2ZXJzaW9uPSIyLjAiPjxib2R5Lz48L29wbWw+",
+      "rejection": "This OPML file uses the x-podlist-unknown encoding, which PodList cannot read. Save it as UTF-8 and try again."
+    }
+  ]
+}

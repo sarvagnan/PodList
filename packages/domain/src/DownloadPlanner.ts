@@ -1,3 +1,8 @@
+import type { State } from "./State.ts"
+
+export const activeEntries = (state: State) =>
+  new Set<string>(state.playlists.flatMap((p) => p.entries.map((e) => e.episodeId)))
+
 // What Download Rules want on this Device (CONTEXT.md › Download Rule, Manual Download).
 // A pure plan from the facts; the Downloads service carries it out.
 //

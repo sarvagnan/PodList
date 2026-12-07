@@ -188,7 +188,7 @@ class DeviceLibrary(private val db: LocalDatabase, private val http: PublisherTr
         val state = db.query("SELECT * FROM feed_state WHERE subscription_id = ?", listOf(id)).firstOrNull()
         val checked = (state?.get("checked_at") as? Number)?.toLong()
         val failures = (state?.get("failures") as? Number)?.toInt() ?: 0
-        if (respectBackoff && checked != null && now() < checked + backoffMillis(failures)) return@synchronized null
+        if (respectBackoff && checked != null && now() < nextFeedCheck(checked, failures)) return@synchronized null
 
         val etag = state?.get("etag") as? String
         val lastModified = state?.get("last_modified") as? String
@@ -269,6 +269,7 @@ class DeviceLibrary(private val db: LocalDatabase, private val http: PublisherTr
     }
     companion object {
         const val PollMillis = 30 * 60 * 1000L
+        fun nextFeedCheck(checked: Long, failures: Int) = checked + maxOf(PollMillis, backoffMillis(failures))
         fun backoffMillis(failures: Int): Long = if (failures <= 0) 0 else (PollMillis * (1L shl (failures - 1).coerceAtMost(6))).coerceAtMost(24 * 60 * 60 * 1000L)
     }
 }

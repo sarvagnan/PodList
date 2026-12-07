@@ -1,6 +1,7 @@
 import { id3ProbeBytes } from "@podlist/feeds/id3"
 import { Effect } from "effect"
 import { expect, test, vi } from "vitest"
+import vectors from "../../../domain/protocol/id3-chapters.json" with { type: "json" }
 import { resolveLocalChapters } from "./DownloadedChapters.ts"
 
 const frame = (id: string, body: number[]) => [
@@ -57,3 +58,19 @@ test("skips incomplete CHAP frames", async () => {
   )
   expect(result).toEqual([])
 })
+
+test.each(vectors.cases)(
+  "reads shared ID3 case $name from downloaded audio",
+  async ({ base64, chapters }) => {
+    const bytes = Uint8Array.from(atob(base64), (char) => char.charCodeAt(0))
+    const result = await Effect.runPromise(
+      resolveLocalChapters({
+        cached: [],
+        preferDownload: true,
+        readPrefix: () => Effect.succeed(bytes),
+        remote: Effect.succeed([])
+      })
+    )
+    expect(result).toEqual(chapters)
+  }
+)

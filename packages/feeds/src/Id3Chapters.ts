@@ -23,7 +23,13 @@ const decodeText = (body: Uint8Array): string => {
   const encoding = body[0]
   const bytes = body.subarray(1)
   const label =
-    encoding === 1 ? "utf-16" : encoding === 2 ? "utf-16be" : encoding === 3 ? "utf-8" : "latin1"
+    encoding === 2 || (encoding === 1 && bytes[0] === 0xfe && bytes[1] === 0xff)
+      ? "utf-16be"
+      : encoding === 1
+        ? "utf-16le"
+        : encoding === 3
+          ? "utf-8"
+          : "latin1"
   return new TextDecoder(label).decode(bytes).split("\u0000")[0] ?? ""
 }
 

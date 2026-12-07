@@ -1,4 +1,4 @@
-import { checkOpml, invalidOpml } from "./opmlFormat.ts"
+import { Opml } from "@podlist/domain"
 
 export interface ImportPodcast {
   readonly feedUrl: string
@@ -14,27 +14,9 @@ export interface ImportState {
 }
 
 export function readOpml(xml: string): ReadonlyArray<ImportPodcast> {
-  checkOpml(xml)
-  const doc = new DOMParser().parseFromString(xml, "application/xml")
-  if (
-    doc.querySelector("parsererror") ||
-    doc.documentElement.tagName !== "opml" ||
-    !doc.querySelector("opml > body")
-  )
-    throw invalidOpml()
-  const seen = new Set<string>()
-  return [...doc.querySelectorAll("body outline[xmlUrl]")].flatMap((outline) => {
-    const feedUrl = outline.getAttribute("xmlUrl")?.trim()
-    if (!feedUrl || seen.has(feedUrl)) return []
-    seen.add(feedUrl)
-    return [
-      {
-        feedUrl,
-        title: outline.getAttribute("text") || outline.getAttribute("title") || feedUrl,
-        result: "pending" as const
-      }
-    ]
-  })
+  const result = Opml.read(xml)
+  if ("error" in result) throw new Error(result.error)
+  return result.podcasts.map((podcast) => ({ ...podcast, result: "pending" }))
 }
 
 const reason = (error: unknown) =>
@@ -65,13 +47,13 @@ export class OpmlImport {
     }
   }
   async select(
-    file: Pick<File, "name" | "size" | "text">,
+    file: Pick<File, "name" | "size" | "arrayBuffer">,
     known: () => Promise<ReadonlySet<string>>
   ) {
     await this.selectFiles([file], known)
   }
   async selectFiles(
-    files: ReadonlyArray<Pick<File, "name" | "size" | "text">>,
+    files: ReadonlyArray<Pick<File, "name" | "size" | "arrayBuffer">>,
     known: () => Promise<ReadonlySet<string>>,
     parse: (
       text: string
@@ -82,11 +64,14 @@ export class OpmlImport {
     const generation = ++this.generation
     this.update({ name, podcasts: [], phase: "reading" })
     try {
-      if (files.reduce((bytes, file) => bytes + file.size, 0) > 8 * 1024 * 1024)
+      if (files.some((file) => file.size > Opml.sizeLimit)) throw new Error(Opml.sizeMessage)
+      if (files.reduce((bytes, file) => bytes + file.size, 0) > Opml.sizeLimit)
         throw new Error("Choose OPML files totalling at most 8 MiB.")
       const podcasts = new Map<string, ImportPodcast>()
       for (const file of files) {
-        for (const podcast of await parse(await file.text())) {
+        const decoded = Opml.decode(new Uint8Array(await file.arrayBuffer()))
+        if ("error" in decoded) throw new Error(decoded.error)
+        for (const podcast of await parse(decoded.text)) {
           if (!podcasts.has(podcast.feedUrl)) podcasts.set(podcast.feedUrl, podcast)
         }
       }

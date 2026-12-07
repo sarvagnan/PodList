@@ -10,7 +10,7 @@ fun id3Chapters(bytes: ByteArray): List<Chapter> {
     fun syncsafe(at: Int): Long = (0..3).fold(0L) { n, index -> (n shl 7) or (bytes[at + index].toLong() and 127) }
     if (bytes.size < 10 || ascii(0, 3) != "ID3") return emptyList()
     val version = bytes[3].toInt()
-    if (version !in 3..4) return emptyList()
+    if (version !in 3..4 || (bytes[5].toInt() and 0xC0) != 0) return emptyList()
     val end = minOf(bytes.size.toLong(), Id3ProbeBytes.toLong(), 10 + syncsafe(6)).toInt()
     fun size(at: Int) = if (version == 4) syncsafe(at) else u32(at)
     val chapters = mutableListOf<Chapter>()
@@ -21,7 +21,7 @@ fun id3Chapters(bytes: ByteArray): List<Chapter> {
         if (!Regex("[A-Z0-9]{4}").matches(id) || length <= 0 || at + 10L + length > end) break
         val body = at + 10
         val bodyEnd = (body + length).toInt()
-        if (id == "CHAP") {
+        if (id == "CHAP" && bytes[at + 9].toInt() == 0) {
             var idEnd = body
             while (idEnd < bodyEnd && bytes[idEnd].toInt() != 0) idEnd++
             if (idEnd + 17 <= bodyEnd) {
@@ -31,7 +31,7 @@ fun id3Chapters(bytes: ByteArray): List<Chapter> {
                 while (sub + 10 <= bodyEnd) {
                     val subSize = size(sub + 4)
                     if (subSize <= 0 || sub + 10L + subSize > bodyEnd) break
-                    if (ascii(sub, 4) == "TIT2") {
+                    if (ascii(sub, 4) == "TIT2" && bytes[sub + 9].toInt() == 0) {
                         val encoding = bytes[sub + 10].toInt()
                         val charset = when (encoding) { 1 -> Charsets.UTF_16; 2 -> Charsets.UTF_16BE; 3 -> Charsets.UTF_8; else -> Charsets.ISO_8859_1 }
                         title = String(bytes, sub + 11, subSize.toInt() - 1, charset).substringBefore('\u0000')

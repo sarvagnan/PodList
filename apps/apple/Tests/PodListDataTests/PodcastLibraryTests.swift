@@ -1,5 +1,6 @@
 import Foundation
 import Testing
+import ProtocolTestSupport
 import PodListDomain
 @testable import PodListData
 
@@ -30,12 +31,31 @@ private struct FeedHTTP: PublisherReader {
     #expect(try await db.readLibraryMetadata().subscriptions.first?.id == sub.id)
     #expect(try await db.outbox().isEmpty)
 }
-@Test func opmlRoundTripNestedOutlinesDeduplicatesAndEscapes() throws {
+@Test func opmlExportEscapesAndOmitsRemovedSubscriptions() throws {
     let sub = Subscription(id: "s", feedUrl: "https://example.com/feed?a=1&b=2", title: "A < B & ‘C’ \"D\"", author: nil, description: nil, artwork: nil, subscribedAt: 0, unsubscribedAt: nil, playedThreshold: nil, playbackSettings: .init())
     var removed = sub; removed.id = "r"; removed.feedUrl = "https://removed"; removed.unsubscribedAt = 2
     #expect(try OPML.parse(OPML.generate([sub, removed])) == [sub.feedUrl])
-    #expect(try OPML.parse("<opml><body><outline text='Folder'><outline xmlUrl='https://a'/><outline xmlUrl='https://a'/></outline></body></opml>") == ["https://a"])
-    for xml in ["<rss/>", "<opml>", "<!DOCTYPE opml [<!ENTITY x SYSTEM 'file:///etc/passwd'>]><opml><body/></opml>"] { #expect(throws: (any Error).self) { try OPML.parse(xml) } }
+}
+
+@Test(arguments: try Fixtures.document("opml.json")["cases"].array)
+func opmlImportVector(_ vector: JSON) throws {
+    // Byte cases are files saved in another encoding; they go through the file import decode.
+    func read() throws -> String {
+        guard let bytes = vector.object["bytes"] else { return vector["xml"].string }
+        let text = try OPML.decode(try #require(Data(base64Encoded: bytes.string)))
+        if let expected = vector.object["text"] { #expect(text == expected.string) }
+        return text
+    }
+    if let reason = vector.object["rejection"] {
+        do {
+            _ = try OPML.parse(read())
+            Issue.record("Accepted malformed OPML: \(vector["name"].string)")
+        } catch let failure as OPMLFailure {
+            #expect(failure.message == reason.string)
+        }
+    } else {
+        #expect(try OPML.parse(read()) == vector["feedUrls"].array.map(\.string))
+    }
 }
 
 private actor LibraryHTTPFixture: SyncTransport {
@@ -190,4 +210,20 @@ private actor EmptyFeedLookup: SyncTransport {
     #expect(try await source.search("https://example.com/rss").first?.title == "Recovered")
     #expect(try await source.search("no directory matches").isEmpty)
     #expect(await transport.paths.filter { $0 == "/api/podcasts/read" }.count == 2)
+}
+
+private struct RecordedDirectory: PublisherReader {
+    let body: Data
+    func read(_ url: URL) async throws -> Data {
+        #expect(url.host == "itunes.apple.com")
+        return body
+    }
+}
+
+@Test(arguments: try Fixtures.document("directory-search.json")["cases"].array)
+func sharedAppleDirectoryResults(_ vector: JSON) async throws {
+    let db = try LocalDatabase(path: ":memory:", standalone: true)
+    let publisher = try RecordedDirectory(body: JSONEncoder().encode(vector["response"]))
+    let library = PodcastLibrary(database: db, publisher: publisher)
+    #expect(try await library.search("podcasts") == vector["standalone"].decode([DirectoryPodcast].self))
 }

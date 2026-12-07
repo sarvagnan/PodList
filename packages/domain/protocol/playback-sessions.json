@@ -1,0 +1,254 @@
+{
+  "protocolVersion": 7,
+  "initial": {
+    "position": 20,
+    "speed": 1.5,
+    "duration": 100
+  },
+  "reportEveryMillis": 15000,
+  "sessions": [
+    {
+      "name": "Cadence from load, pause and subsecond suppression",
+      "steps": [
+        {
+          "at": 0,
+          "action": "play",
+          "position": null,
+          "reports": []
+        },
+        {
+          "at": 14999,
+          "action": "position",
+          "position": 34,
+          "reports": []
+        },
+        {
+          "at": 15000,
+          "action": "position",
+          "position": 35,
+          "reports": ["ReportPosition"]
+        },
+        {
+          "at": 16000,
+          "action": "position",
+          "position": 36,
+          "reports": []
+        },
+        {
+          "at": 16000,
+          "action": "pause",
+          "position": null,
+          "reports": ["ReportPosition"]
+        },
+        {
+          "at": 17000,
+          "action": "seek",
+          "position": 36.5,
+          "reports": []
+        }
+      ]
+    },
+    {
+      "name": "Seek flushes both boundaries, speed and page exit flush the latest position",
+      "steps": [
+        {
+          "at": 0,
+          "action": "play",
+          "position": null,
+          "reports": []
+        },
+        {
+          "at": 2000,
+          "action": "position",
+          "position": 22,
+          "reports": []
+        },
+        {
+          "at": 2000,
+          "action": "seek",
+          "position": 30,
+          "reports": ["ReportPosition", "ReportPosition"]
+        },
+        {
+          "at": 3000,
+          "action": "position",
+          "position": 31,
+          "reports": []
+        },
+        {
+          "at": 3000,
+          "action": "speed",
+          "position": 2,
+          "reports": ["ReportPosition"]
+        },
+        {
+          "at": 4000,
+          "action": "position",
+          "position": 33,
+          "reports": []
+        },
+        {
+          "at": 4000,
+          "action": "hidden",
+          "position": null,
+          "reports": ["ReportPosition"]
+        }
+      ]
+    },
+    {
+      "name": "Changing Entry flushes the old Entry",
+      "steps": [
+        {
+          "at": 0,
+          "action": "play",
+          "position": null,
+          "reports": []
+        },
+        {
+          "at": 1000,
+          "action": "position",
+          "position": 21,
+          "reports": []
+        },
+        {
+          "at": 1000,
+          "action": "changeEntry",
+          "position": null,
+          "reports": ["ReportPosition"]
+        }
+      ]
+    },
+    {
+      "endAction": "advance",
+      "name": "Advance at actual end",
+      "steps": [
+        {
+          "at": 0,
+          "action": "play",
+          "position": null,
+          "reports": []
+        },
+        {
+          "at": 100,
+          "action": "cursor",
+          "position": null,
+          "reports": []
+        },
+        {
+          "at": 1000,
+          "action": "position",
+          "position": 70,
+          "reports": ["ReportPosition", "MarkPlayed"]
+        },
+        {
+          "at": 2000,
+          "action": "position",
+          "position": 71,
+          "reports": []
+        },
+        {
+          "at": 2000,
+          "action": "ended",
+          "position": null,
+          "reports": ["RecordListening"]
+        }
+      ]
+    },
+    {
+      "endAction": "sleep",
+      "name": "Sleep at actual end",
+      "steps": [
+        {
+          "at": 0,
+          "action": "play",
+          "position": null,
+          "reports": []
+        },
+        {
+          "at": 100,
+          "action": "cursor",
+          "position": null,
+          "reports": []
+        },
+        {
+          "at": 200,
+          "action": "sleep",
+          "position": null,
+          "reports": []
+        },
+        {
+          "at": 1000,
+          "action": "position",
+          "position": 70,
+          "reports": ["ReportPosition", "MarkPlayed"]
+        },
+        {
+          "at": 2000,
+          "action": "position",
+          "position": 71,
+          "reports": []
+        },
+        {
+          "at": 2000,
+          "action": "ended",
+          "position": null,
+          "reports": ["RecordListening"]
+        }
+      ]
+    }
+  ],
+  "sources": [
+    {
+      "stored": "blob:stored",
+      "host": "https://host.test/audio",
+      "proxy": "https://server.test/proxy",
+      "webWithVolumeBoost": [
+        {
+          "url": "blob:stored",
+          "boost": true
+        }
+      ],
+      "expected": ["blob:stored"]
+    },
+    {
+      "stored": null,
+      "host": "https://host.test/audio",
+      "proxy": "https://server.test/proxy",
+      "webWithVolumeBoost": [
+        {
+          "url": "https://server.test/proxy",
+          "boost": true
+        },
+        {
+          "url": "https://host.test/audio",
+          "boost": false
+        }
+      ],
+      "expected": ["https://host.test/audio", "https://server.test/proxy"]
+    },
+    {
+      "stored": null,
+      "host": null,
+      "proxy": "https://server.test/proxy",
+      "webWithVolumeBoost": [
+        {
+          "url": "https://server.test/proxy",
+          "boost": true
+        }
+      ],
+      "expected": ["https://server.test/proxy"]
+    },
+    {
+      "stored": null,
+      "host": "https://host.test/audio",
+      "proxy": "https://host.test/audio",
+      "webWithVolumeBoost": [
+        {
+          "url": "https://host.test/audio",
+          "boost": true
+        }
+      ],
+      "expected": ["https://host.test/audio"]
+    }
+  ]
+}

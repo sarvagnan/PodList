@@ -1,3 +1,4 @@
+import { PlaybackSession } from "@podlist/domain"
 import { Context, Data, Effect, Layer, Queue, Stream } from "effect"
 
 // The Player seam (ADR 0007). The web implementation drives an <audio> element and the
@@ -247,19 +248,11 @@ export class Player extends Context.Service<
         const prepare = (next: Track) => {
           track = next
           source = 0
-          const local = next.url.startsWith("blob:")
-          candidates =
-            local || !next.proxyUrl || next.proxyUrl === next.url
-              ? [{ url: next.url, boost: next.volumeBoost ?? false }]
-              : next.volumeBoost
-                ? [
-                    { url: next.proxyUrl, boost: true },
-                    { url: next.url, boost: false }
-                  ]
-                : [
-                    { url: next.url, boost: false },
-                    { url: next.proxyUrl, boost: false }
-                  ]
+          candidates = PlaybackSession.sourceCandidates(
+            next.url,
+            next.proxyUrl ?? undefined,
+            next.volumeBoost ?? false
+          )
         }
         const load = (next: Track) =>
           Effect.gen(function* () {

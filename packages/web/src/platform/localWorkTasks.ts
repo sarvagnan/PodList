@@ -1,9 +1,7 @@
 import { Library as LibraryApi } from "@podlist/api"
 import { type Library, Mentions, Sql, State } from "@podlist/domain"
-import { parseOpml } from "@podlist/feeds/opml"
 import { Schema } from "effect"
-import type { ImportPodcast } from "../library/OpmlImport.ts"
-import { checkOpml, invalidOpml } from "../library/opmlFormat.ts"
+import { type ImportPodcast, readOpml } from "../library/OpmlImport.ts"
 import { episodeRow, subscriptionRow } from "../sync/Catalogue.ts"
 
 const StateJson = Schema.fromJsonString(State.State)
@@ -48,12 +46,7 @@ export const execute = (request: Request) => {
     case "decodeRows":
       return Sql.rowsToState(request.rows)
     case "opml":
-      checkOpml(request.xml)
-      try {
-        return parseOpml(request.xml).map((podcast) => ({ ...podcast, result: "pending" as const }))
-      } catch {
-        throw invalidOpml()
-      }
+      return readOpml(request.xml)
   }
 }
 

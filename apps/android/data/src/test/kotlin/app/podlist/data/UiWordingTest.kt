@@ -1,5 +1,7 @@
 package app.podlist.data
 
+import app.podlist.domain.ProtocolJson
+import kotlinx.serialization.json.*
 import org.junit.jupiter.api.Test
 import org.w3c.dom.Element
 import java.nio.file.Path
@@ -209,6 +211,39 @@ class UiWordingTest {
         assertTrue(text("opml_invalid_error").contains("isn’t valid OPML"))
         assertTrue(text("opml_export_error").contains("connection"))
         assertTrue(text("opml_write_error").contains("another location"))
+    }
+
+    @Test fun `OPML selections match the shared feeds or rejection message`() {
+        val file = Path.of(System.getProperty("podlist.protocol"), "opml.json").toFile()
+        for (entry in ProtocolJson.parseToJsonElement(file.readText()).jsonObject.getValue("cases").jsonArray) {
+            val vector = entry.jsonObject
+            val name = vector.getValue("name").jsonPrimitive.content
+            val expected = vector["rejection"]?.jsonPrimitive?.content
+            // Byte cases are files saved in another encoding; they go through the file picker's decode.
+            val read = {
+                val bytes = vector["bytes"]?.jsonPrimitive?.content
+                val xml = if (bytes == null) vector.getValue("xml").jsonPrimitive.content
+                    else Opml.decode(java.util.Base64.getDecoder().decode(bytes)).also { text ->
+                        vector["text"]?.let { assertEquals(it.jsonPrimitive.content, text, name) }
+                    }
+                ImportSelection.read(name, xml, emptySet())
+            }
+            if (expected == null) {
+                assertEquals(vector.getValue("feedUrls").jsonArray.map { it.jsonPrimitive.content }, read().urls, name)
+            } else {
+                val failure = assertFailsWith<InvalidOpml>(name) { read() }
+                val reason = when (failure.problem) {
+                    OpmlProblem.Syntax -> text("opml_syntax_error").format(failure.line)
+                    OpmlProblem.WrongDocument -> text("opml_wrong_document")
+                    OpmlProblem.MissingBody -> text("opml_missing_body")
+                    OpmlProblem.Declarations -> text("opml_declarations_error")
+                    OpmlProblem.TooLarge -> text("opml_size_error")
+                    OpmlProblem.InvalidEncoding -> text("opml_encoding_error").format(failure.encoding)
+                    OpmlProblem.UnsupportedEncoding -> text("opml_encoding_unsupported").format(failure.encoding)
+                }
+                assertEquals(expected, reason, name)
+            }
+        }
     }
 
     @Test fun `bulk and import messages name counts objects and scope`() {

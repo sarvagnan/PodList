@@ -1,0 +1,600 @@
+{
+  "standalone": [
+    {
+      "now": 1000,
+      "status": 200,
+      "automatic": true,
+      "etag": "\"v1\"",
+      "lastModified": "Mon, 09 Nov 2026 10:00:00 GMT",
+      "due": true,
+      "headers": {},
+      "expected": {
+        "checkedAt": 1000,
+        "failures": 0,
+        "etag": "\"v1\"",
+        "lastModified": "Mon, 09 Nov 2026 10:00:00 GMT",
+        "backoff": 0,
+        "nextCheckAt": 1801000
+      }
+    },
+    {
+      "now": 1800999,
+      "status": 304,
+      "automatic": true,
+      "etag": null,
+      "lastModified": null,
+      "due": false,
+      "headers": {
+        "if-none-match": "\"v1\"",
+        "if-modified-since": "Mon, 09 Nov 2026 10:00:00 GMT"
+      },
+      "expected": {
+        "checkedAt": 1000,
+        "failures": 0,
+        "etag": "\"v1\"",
+        "lastModified": "Mon, 09 Nov 2026 10:00:00 GMT",
+        "backoff": 0,
+        "nextCheckAt": 1801000
+      }
+    },
+    {
+      "now": 1801000,
+      "status": 304,
+      "automatic": true,
+      "etag": null,
+      "lastModified": null,
+      "due": true,
+      "headers": {
+        "if-none-match": "\"v1\"",
+        "if-modified-since": "Mon, 09 Nov 2026 10:00:00 GMT"
+      },
+      "expected": {
+        "checkedAt": 1801000,
+        "failures": 0,
+        "etag": "\"v1\"",
+        "lastModified": "Mon, 09 Nov 2026 10:00:00 GMT",
+        "backoff": 0,
+        "nextCheckAt": 3601000
+      }
+    },
+    {
+      "now": 3601000,
+      "status": 503,
+      "automatic": true,
+      "etag": null,
+      "lastModified": null,
+      "due": true,
+      "headers": {
+        "if-none-match": "\"v1\"",
+        "if-modified-since": "Mon, 09 Nov 2026 10:00:00 GMT"
+      },
+      "expected": {
+        "checkedAt": 3601000,
+        "failures": 1,
+        "etag": "\"v1\"",
+        "lastModified": "Mon, 09 Nov 2026 10:00:00 GMT",
+        "backoff": 1800000,
+        "nextCheckAt": 5401000
+      }
+    },
+    {
+      "now": 5400999,
+      "status": 503,
+      "automatic": true,
+      "etag": null,
+      "lastModified": null,
+      "due": false,
+      "headers": {
+        "if-none-match": "\"v1\"",
+        "if-modified-since": "Mon, 09 Nov 2026 10:00:00 GMT"
+      },
+      "expected": {
+        "checkedAt": 3601000,
+        "failures": 1,
+        "etag": "\"v1\"",
+        "lastModified": "Mon, 09 Nov 2026 10:00:00 GMT",
+        "backoff": 1800000,
+        "nextCheckAt": 5401000
+      }
+    },
+    {
+      "now": 5401000,
+      "status": 503,
+      "automatic": true,
+      "etag": null,
+      "lastModified": null,
+      "due": true,
+      "headers": {
+        "if-none-match": "\"v1\"",
+        "if-modified-since": "Mon, 09 Nov 2026 10:00:00 GMT"
+      },
+      "expected": {
+        "checkedAt": 5401000,
+        "failures": 2,
+        "etag": "\"v1\"",
+        "lastModified": "Mon, 09 Nov 2026 10:00:00 GMT",
+        "backoff": 3600000,
+        "nextCheckAt": 9001000
+      }
+    },
+    {
+      "now": 5401001,
+      "status": 503,
+      "automatic": false,
+      "etag": null,
+      "lastModified": null,
+      "due": true,
+      "headers": {
+        "if-none-match": "\"v1\"",
+        "if-modified-since": "Mon, 09 Nov 2026 10:00:00 GMT"
+      },
+      "expected": {
+        "checkedAt": 5401001,
+        "failures": 3,
+        "etag": "\"v1\"",
+        "lastModified": "Mon, 09 Nov 2026 10:00:00 GMT",
+        "backoff": 7200000,
+        "nextCheckAt": 12601001
+      }
+    },
+    {
+      "now": 5401002,
+      "status": 503,
+      "automatic": false,
+      "etag": null,
+      "lastModified": null,
+      "due": true,
+      "headers": {
+        "if-none-match": "\"v1\"",
+        "if-modified-since": "Mon, 09 Nov 2026 10:00:00 GMT"
+      },
+      "expected": {
+        "checkedAt": 5401002,
+        "failures": 4,
+        "etag": "\"v1\"",
+        "lastModified": "Mon, 09 Nov 2026 10:00:00 GMT",
+        "backoff": 14400000,
+        "nextCheckAt": 19801002
+      }
+    },
+    {
+      "now": 5401003,
+      "status": 503,
+      "automatic": false,
+      "etag": null,
+      "lastModified": null,
+      "due": true,
+      "headers": {
+        "if-none-match": "\"v1\"",
+        "if-modified-since": "Mon, 09 Nov 2026 10:00:00 GMT"
+      },
+      "expected": {
+        "checkedAt": 5401003,
+        "failures": 5,
+        "etag": "\"v1\"",
+        "lastModified": "Mon, 09 Nov 2026 10:00:00 GMT",
+        "backoff": 28800000,
+        "nextCheckAt": 34201003
+      }
+    },
+    {
+      "now": 5401004,
+      "status": 503,
+      "automatic": false,
+      "etag": null,
+      "lastModified": null,
+      "due": true,
+      "headers": {
+        "if-none-match": "\"v1\"",
+        "if-modified-since": "Mon, 09 Nov 2026 10:00:00 GMT"
+      },
+      "expected": {
+        "checkedAt": 5401004,
+        "failures": 6,
+        "etag": "\"v1\"",
+        "lastModified": "Mon, 09 Nov 2026 10:00:00 GMT",
+        "backoff": 57600000,
+        "nextCheckAt": 63001004
+      }
+    },
+    {
+      "now": 5401005,
+      "status": 503,
+      "automatic": false,
+      "etag": null,
+      "lastModified": null,
+      "due": true,
+      "headers": {
+        "if-none-match": "\"v1\"",
+        "if-modified-since": "Mon, 09 Nov 2026 10:00:00 GMT"
+      },
+      "expected": {
+        "checkedAt": 5401005,
+        "failures": 7,
+        "etag": "\"v1\"",
+        "lastModified": "Mon, 09 Nov 2026 10:00:00 GMT",
+        "backoff": 86400000,
+        "nextCheckAt": 91801005
+      }
+    },
+    {
+      "now": 5401006,
+      "status": 503,
+      "automatic": false,
+      "etag": null,
+      "lastModified": null,
+      "due": true,
+      "headers": {
+        "if-none-match": "\"v1\"",
+        "if-modified-since": "Mon, 09 Nov 2026 10:00:00 GMT"
+      },
+      "expected": {
+        "checkedAt": 5401006,
+        "failures": 8,
+        "etag": "\"v1\"",
+        "lastModified": "Mon, 09 Nov 2026 10:00:00 GMT",
+        "backoff": 86400000,
+        "nextCheckAt": 91801006
+      }
+    },
+    {
+      "now": 91801005,
+      "status": 304,
+      "automatic": true,
+      "etag": null,
+      "lastModified": null,
+      "due": false,
+      "headers": {
+        "if-none-match": "\"v1\"",
+        "if-modified-since": "Mon, 09 Nov 2026 10:00:00 GMT"
+      },
+      "expected": {
+        "checkedAt": 5401006,
+        "failures": 8,
+        "etag": "\"v1\"",
+        "lastModified": "Mon, 09 Nov 2026 10:00:00 GMT",
+        "backoff": 86400000,
+        "nextCheckAt": 91801006
+      }
+    },
+    {
+      "now": 91801006,
+      "status": 304,
+      "automatic": true,
+      "etag": null,
+      "lastModified": null,
+      "due": true,
+      "headers": {
+        "if-none-match": "\"v1\"",
+        "if-modified-since": "Mon, 09 Nov 2026 10:00:00 GMT"
+      },
+      "expected": {
+        "checkedAt": 91801006,
+        "failures": 0,
+        "etag": "\"v1\"",
+        "lastModified": "Mon, 09 Nov 2026 10:00:00 GMT",
+        "backoff": 0,
+        "nextCheckAt": 93601006
+      }
+    },
+    {
+      "now": 91801007,
+      "status": 200,
+      "automatic": false,
+      "etag": null,
+      "lastModified": null,
+      "due": true,
+      "headers": {
+        "if-none-match": "\"v1\"",
+        "if-modified-since": "Mon, 09 Nov 2026 10:00:00 GMT"
+      },
+      "expected": {
+        "checkedAt": 91801007,
+        "failures": 0,
+        "etag": null,
+        "lastModified": null,
+        "backoff": 0,
+        "nextCheckAt": 93601007
+      }
+    }
+  ],
+  "server": [
+    {
+      "now": 1000,
+      "status": 200,
+      "automatic": true,
+      "etag": "\"v1\"",
+      "lastModified": "Mon, 09 Nov 2026 10:00:00 GMT",
+      "due": true,
+      "headers": {},
+      "expected": {
+        "checkedAt": 1000,
+        "failures": 0,
+        "etag": "\"v1\"",
+        "lastModified": "Mon, 09 Nov 2026 10:00:00 GMT",
+        "backoff": 0,
+        "nextCheckAt": 1000
+      }
+    },
+    {
+      "now": 1800999,
+      "status": 304,
+      "automatic": true,
+      "etag": null,
+      "lastModified": null,
+      "due": true,
+      "headers": {
+        "if-none-match": "\"v1\"",
+        "if-modified-since": "Mon, 09 Nov 2026 10:00:00 GMT"
+      },
+      "expected": {
+        "checkedAt": 1800999,
+        "failures": 0,
+        "etag": "\"v1\"",
+        "lastModified": "Mon, 09 Nov 2026 10:00:00 GMT",
+        "backoff": 0,
+        "nextCheckAt": 1800999
+      }
+    },
+    {
+      "now": 1801000,
+      "status": 304,
+      "automatic": true,
+      "etag": null,
+      "lastModified": null,
+      "due": true,
+      "headers": {
+        "if-none-match": "\"v1\"",
+        "if-modified-since": "Mon, 09 Nov 2026 10:00:00 GMT"
+      },
+      "expected": {
+        "checkedAt": 1801000,
+        "failures": 0,
+        "etag": "\"v1\"",
+        "lastModified": "Mon, 09 Nov 2026 10:00:00 GMT",
+        "backoff": 0,
+        "nextCheckAt": 1801000
+      }
+    },
+    {
+      "now": 3601000,
+      "status": 503,
+      "automatic": true,
+      "etag": null,
+      "lastModified": null,
+      "due": true,
+      "headers": {
+        "if-none-match": "\"v1\"",
+        "if-modified-since": "Mon, 09 Nov 2026 10:00:00 GMT"
+      },
+      "expected": {
+        "checkedAt": 3601000,
+        "failures": 1,
+        "etag": "\"v1\"",
+        "lastModified": "Mon, 09 Nov 2026 10:00:00 GMT",
+        "backoff": 1800000,
+        "nextCheckAt": 5401000
+      }
+    },
+    {
+      "now": 5400999,
+      "status": 503,
+      "automatic": true,
+      "etag": null,
+      "lastModified": null,
+      "due": false,
+      "headers": {
+        "if-none-match": "\"v1\"",
+        "if-modified-since": "Mon, 09 Nov 2026 10:00:00 GMT"
+      },
+      "expected": {
+        "checkedAt": 3601000,
+        "failures": 1,
+        "etag": "\"v1\"",
+        "lastModified": "Mon, 09 Nov 2026 10:00:00 GMT",
+        "backoff": 1800000,
+        "nextCheckAt": 5401000
+      }
+    },
+    {
+      "now": 5401000,
+      "status": 503,
+      "automatic": true,
+      "etag": null,
+      "lastModified": null,
+      "due": true,
+      "headers": {
+        "if-none-match": "\"v1\"",
+        "if-modified-since": "Mon, 09 Nov 2026 10:00:00 GMT"
+      },
+      "expected": {
+        "checkedAt": 5401000,
+        "failures": 2,
+        "etag": "\"v1\"",
+        "lastModified": "Mon, 09 Nov 2026 10:00:00 GMT",
+        "backoff": 3600000,
+        "nextCheckAt": 9001000
+      }
+    },
+    {
+      "now": 5401001,
+      "status": 503,
+      "automatic": false,
+      "etag": null,
+      "lastModified": null,
+      "due": true,
+      "headers": {
+        "if-none-match": "\"v1\"",
+        "if-modified-since": "Mon, 09 Nov 2026 10:00:00 GMT"
+      },
+      "expected": {
+        "checkedAt": 5401001,
+        "failures": 3,
+        "etag": "\"v1\"",
+        "lastModified": "Mon, 09 Nov 2026 10:00:00 GMT",
+        "backoff": 7200000,
+        "nextCheckAt": 12601001
+      }
+    },
+    {
+      "now": 5401002,
+      "status": 503,
+      "automatic": false,
+      "etag": null,
+      "lastModified": null,
+      "due": true,
+      "headers": {
+        "if-none-match": "\"v1\"",
+        "if-modified-since": "Mon, 09 Nov 2026 10:00:00 GMT"
+      },
+      "expected": {
+        "checkedAt": 5401002,
+        "failures": 4,
+        "etag": "\"v1\"",
+        "lastModified": "Mon, 09 Nov 2026 10:00:00 GMT",
+        "backoff": 14400000,
+        "nextCheckAt": 19801002
+      }
+    },
+    {
+      "now": 5401003,
+      "status": 503,
+      "automatic": false,
+      "etag": null,
+      "lastModified": null,
+      "due": true,
+      "headers": {
+        "if-none-match": "\"v1\"",
+        "if-modified-since": "Mon, 09 Nov 2026 10:00:00 GMT"
+      },
+      "expected": {
+        "checkedAt": 5401003,
+        "failures": 5,
+        "etag": "\"v1\"",
+        "lastModified": "Mon, 09 Nov 2026 10:00:00 GMT",
+        "backoff": 28800000,
+        "nextCheckAt": 34201003
+      }
+    },
+    {
+      "now": 5401004,
+      "status": 503,
+      "automatic": false,
+      "etag": null,
+      "lastModified": null,
+      "due": true,
+      "headers": {
+        "if-none-match": "\"v1\"",
+        "if-modified-since": "Mon, 09 Nov 2026 10:00:00 GMT"
+      },
+      "expected": {
+        "checkedAt": 5401004,
+        "failures": 6,
+        "etag": "\"v1\"",
+        "lastModified": "Mon, 09 Nov 2026 10:00:00 GMT",
+        "backoff": 57600000,
+        "nextCheckAt": 63001004
+      }
+    },
+    {
+      "now": 5401005,
+      "status": 503,
+      "automatic": false,
+      "etag": null,
+      "lastModified": null,
+      "due": true,
+      "headers": {
+        "if-none-match": "\"v1\"",
+        "if-modified-since": "Mon, 09 Nov 2026 10:00:00 GMT"
+      },
+      "expected": {
+        "checkedAt": 5401005,
+        "failures": 7,
+        "etag": "\"v1\"",
+        "lastModified": "Mon, 09 Nov 2026 10:00:00 GMT",
+        "backoff": 86400000,
+        "nextCheckAt": 91801005
+      }
+    },
+    {
+      "now": 5401006,
+      "status": 503,
+      "automatic": false,
+      "etag": null,
+      "lastModified": null,
+      "due": true,
+      "headers": {
+        "if-none-match": "\"v1\"",
+        "if-modified-since": "Mon, 09 Nov 2026 10:00:00 GMT"
+      },
+      "expected": {
+        "checkedAt": 5401006,
+        "failures": 8,
+        "etag": "\"v1\"",
+        "lastModified": "Mon, 09 Nov 2026 10:00:00 GMT",
+        "backoff": 86400000,
+        "nextCheckAt": 91801006
+      }
+    },
+    {
+      "now": 91801005,
+      "status": 304,
+      "automatic": true,
+      "etag": null,
+      "lastModified": null,
+      "due": false,
+      "headers": {
+        "if-none-match": "\"v1\"",
+        "if-modified-since": "Mon, 09 Nov 2026 10:00:00 GMT"
+      },
+      "expected": {
+        "checkedAt": 5401006,
+        "failures": 8,
+        "etag": "\"v1\"",
+        "lastModified": "Mon, 09 Nov 2026 10:00:00 GMT",
+        "backoff": 86400000,
+        "nextCheckAt": 91801006
+      }
+    },
+    {
+      "now": 91801006,
+      "status": 304,
+      "automatic": true,
+      "etag": null,
+      "lastModified": null,
+      "due": true,
+      "headers": {
+        "if-none-match": "\"v1\"",
+        "if-modified-since": "Mon, 09 Nov 2026 10:00:00 GMT"
+      },
+      "expected": {
+        "checkedAt": 91801006,
+        "failures": 0,
+        "etag": "\"v1\"",
+        "lastModified": "Mon, 09 Nov 2026 10:00:00 GMT",
+        "backoff": 0,
+        "nextCheckAt": 91801006
+      }
+    },
+    {
+      "now": 91801007,
+      "status": 200,
+      "automatic": false,
+      "etag": null,
+      "lastModified": null,
+      "due": true,
+      "headers": {
+        "if-none-match": "\"v1\"",
+        "if-modified-since": "Mon, 09 Nov 2026 10:00:00 GMT"
+      },
+      "expected": {
+        "checkedAt": 91801007,
+        "failures": 0,
+        "etag": null,
+        "lastModified": null,
+        "backoff": 0,
+        "nextCheckAt": 91801007
+      }
+    }
+  ]
+}

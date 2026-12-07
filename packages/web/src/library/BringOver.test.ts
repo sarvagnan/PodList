@@ -3,6 +3,7 @@ import { Library as LibraryApi, Sync } from "@podlist/api"
 import { Library, Operation, PlaybackSettings, State } from "@podlist/domain"
 import { Effect, Layer, Schema, SubscriptionRef } from "effect"
 import * as Reactivity from "effect/reactivity/Reactivity"
+import identity from "../../../domain/protocol/episode-identity.json" with { type: "json" }
 import { type DownloadStatus, Downloads } from "../downloads/DownloadService.ts"
 import { DownloadError } from "../platform/DownloadStore.ts"
 import * as LocalDb from "../platform/LocalDb.ts"
@@ -180,4 +181,25 @@ describe("Bring Over", () => {
       expect(pushed.map(({ id }) => id)).toEqual([operation.id])
     })
   )
+})
+
+it("maps the shared queued operations by feed and GUID", () => {
+  const { source, destination, operations } = identity.transfer
+  const decode = (catalogue: typeof destination) => ({
+    subscriptions: Schema.decodeUnknownSync(Schema.Array(Library.Subscription))(
+      catalogue.subscriptions
+    ),
+    episodes: Schema.decodeUnknownSync(Schema.Array(Library.Episode))(catalogue.episodes)
+  })
+  const result = mapBringOver(
+    {
+      ...decode(source),
+      state: Schema.decodeUnknownSync(State.State)(source.state),
+      operations: Schema.decodeUnknownSync(Schema.Array(Operation.Operation))(source.operations),
+      downloads: []
+    },
+    decode(destination),
+    options
+  )
+  expect(result.operations).toEqual(operations)
 })

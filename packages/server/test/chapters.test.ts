@@ -2,6 +2,7 @@ import { assert, describe, expect, it } from "@effect/vitest"
 import { Effect, Layer, Ref } from "effect"
 import { HttpClient, HttpClientResponse } from "effect/http"
 import { SqlClient } from "effect/sql"
+import vectors from "../../domain/protocol/id3-chapters.json" with { type: "json" }
 import { Chapters, fromId3, fromJsonChapters } from "../src/Chapters.ts"
 import * as Database from "../src/Database.ts"
 
@@ -55,19 +56,10 @@ describe("chapter parsing", () => {
     ])
   })
 
-  it("reads ID3 CHAP frames", () => {
-    expect(
-      fromId3(
-        id3([
-          [0, "Cold open"],
-          [1_085_000, "Blackout at the switch house"]
-        ])
-      )
-    ).toEqual([
-      { start: 0, title: "Cold open", artworkUrl: null, url: null },
-      { start: 1085, title: "Blackout at the switch house", artworkUrl: null, url: null }
-    ])
-    expect(fromId3(new Uint8Array([1, 2, 3]))).toEqual([])
+  it.each(vectors.cases)("reads $name", ({ base64, chapters }) => {
+    expect(fromId3(Buffer.from(base64, "base64"))).toEqual(
+      chapters.map(({ artwork, ...chapter }) => ({ ...chapter, artworkUrl: artwork }))
+    )
   })
 })
 

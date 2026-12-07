@@ -48,7 +48,7 @@ internal fun readScreen(db: LocalDatabase, route: String?, addFlowOpen: Boolean?
         }
     }
     val stats = if (route == "listening-stats") {
-        val played = data.episodes.mapNotNull { data.state.episodeStates[it["id"] as String]?.played }
+        val played = ListeningStats.playedForStoredEpisodes(data.state.episodeStates, data.episodes.mapNotNull { it["id"] as? String }.toSet())
         ListeningStats.calculate(data.state.listeningLog.orEmpty(), played, Instant.now(), ZoneId.systemDefault())
     } else null
     return data.copy(episodePositions = positions, listeningStats = stats)

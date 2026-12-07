@@ -1,6 +1,7 @@
-import { assert, describe, it } from "@effect/vitest"
+import { assert, describe, expect, it } from "@effect/vitest"
 import { ConfigProvider, Effect, Layer, Ref } from "effect"
 import { HttpClient, HttpClientResponse } from "effect/http"
+import vectors from "../../domain/protocol/directory-search.json" with { type: "json" }
 import { Directory } from "../src/Directory.ts"
 
 const podcastIndexBody = {
@@ -110,3 +111,26 @@ describe("directory search", () => {
     })
   )
 })
+
+for (const vector of vectors.cases) {
+  it.effect(vector.name, () =>
+    Effect.gen(function* () {
+      const results = yield* (yield* Directory).search("podcasts")
+      expect(results).toEqual(vector.server)
+    }).pipe(
+      Effect.provide(
+        Directory.layer.pipe(
+          Layer.provide(withEnv({})),
+          Layer.provide(
+            Layer.succeed(
+              HttpClient.HttpClient,
+              HttpClient.make((req) =>
+                Effect.succeed(HttpClientResponse.fromWeb(req, Response.json(vector.response)))
+              )
+            )
+          )
+        )
+      )
+    )
+  )
+}

@@ -38,9 +38,9 @@ function ListeningStats() {
   const listeningLog = state?.listeningLog
   const played = useMemo(
     () =>
-      Object.values(facts ?? {}).flatMap((episode) =>
-        episodes?.has(episode.episodeId) && episode.played !== null ? [episode.played] : []
-      ),
+      episodes === undefined
+        ? []
+        : Listening.playedForStoredEpisodes(Object.values(facts ?? {}), episodes),
     [facts, episodes]
   )
   const stats = useMemo(

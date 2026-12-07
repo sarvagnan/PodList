@@ -1,3 +1,4 @@
+import ProtocolTestSupport
 import Foundation
 import Testing
 import PodListDomain
@@ -53,4 +54,55 @@ import PodListDomain
     #expect(PlaybackPolicy.artwork(chapters, position: 5, episode: .init(url: "episode"), podcast: nil)?.url == "episode")
     #expect(PlaybackPolicy.chapterSleep(chapters, position: 5) == .chapterEnd(position: 60))
     #expect(PlaybackPolicy.chapterSleep(chapters, position: 70) == .episodeEnd)
+}
+
+@Test(arguments: try Fixtures.document("playback-sessions.json")["sessions"].array)
+func sharedPlaybackSession(_ vector: JSON) throws {
+    let initial = try Fixtures.document("playback-sessions.json")["initial"]
+    var session = ListeningSession(playlistId: "default", episodeId: "e2", subscriptionId: "s",
+        initialPosition: initial["position"].double, initialSpeed: initial["speed"].double, initialDuration: initial["duration"].double)
+    var sleep: SleepTimer?
+    var playing = false
+    for step in vector["steps"].array {
+        let event: ListeningSession.Event
+        switch step["action"].string {
+        case "play": event = .play; playing = true
+        case "pause": event = .pause; playing = false
+        case "position": event = .position(seconds: step["position"].double, duration: initial["duration"].double)
+        case "seek": event = .seek(seconds: step["position"].double)
+        case "speed": event = .speed(step["position"].double)
+        case "hidden", "changeEntry": event = .flush
+        case "cursor":
+            #expect(PlaybackPolicy.holdLoaded(playing: playing, finished: session.finished, ended: false))
+            continue
+        case "sleep": sleep = .episodeEnd; continue
+        case "ended":
+            event = .ended
+            let boundary = PlaybackPolicy.boundary(position: 100, duration: 100, skipOutro: 0, ended: true, sleep: sleep, uptime: 0)
+            #expect(boundary == (vector["endAction"].string == "advance" ? .advance : .sleep))
+        default: Issue.record("Unknown playback action"); return
+        }
+        let changes = session.accept(event, at: step["at"].int, offsetMinutes: 0)
+        #expect(try changes.map { try JSON.encoded($0)["_tag"].string } == step["reports"].decode([String].self))
+        if session.finished && step["action"].string == "position" {
+            #expect(PlaybackPolicy.holdLoaded(playing: playing, finished: true, ended: false))
+            #expect(PlaybackPolicy.boundary(position: step["position"].double, duration: 100, skipOutro: 0, ended: false, sleep: sleep, uptime: 0) == .continue)
+        }
+    }
+}
+
+@Test(arguments: try Fixtures.document("playback-sessions.json")["sources"].array)
+func sharedSourceOrder(_ vector: JSON) throws {
+    func url(_ key: String) -> URL? { vector[key].nullableString.flatMap(URL.init(string:)) }
+    #expect(try PlaybackPolicy.sources(stored: url("stored"), host: url("host"), proxy: url("proxy")).map(\.absoluteString) == vector["expected"].decode([String].self))
+}
+
+@Test(arguments: try Fixtures.document("artwork.json")["cases"].array)
+func sharedArtworkResolution(_ vector: JSON) throws {
+    let chapters = try Fixtures.document("artwork.json")["chapters"].decode([Chapter].self)
+    let position = vector["position"].nullableDouble
+    let resolved = PlaybackPolicy.artwork(position == nil ? [] : chapters, position: position ?? 0,
+        episode: vector["episode"].nullableString.map(Artwork.init(url:)),
+        podcast: vector["podcast"].nullableString.map(Artwork.init(url:)))
+    #expect(resolved?.url == vector["expected"].nullableString)
 }

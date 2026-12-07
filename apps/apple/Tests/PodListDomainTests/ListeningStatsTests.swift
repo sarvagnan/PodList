@@ -1,3 +1,4 @@
+import ProtocolTestSupport
 import Foundation
 import Testing
 @testable import PodListDomain
@@ -41,4 +42,26 @@ import Testing
     #expect(stats.totals[1].seconds == 30 && stats.totals[1].finished == 1)
     #expect(stats.days.last?.seconds == 10)
     #expect(ListeningStats(log: [:], played: [], now: now).totals.allSatisfy { $0.finished == 0 })
+}
+
+@Test(arguments: try Fixtures.document("listening-stats.json")["cases"].array)
+func sharedListeningStats(_ vector: JSON) throws {
+    let f = try Fixtures.document("listening-stats.json")
+    let now = try #require(ISO8601DateFormatter().date(from: vector["localNow"].string + "Z"))
+    let at = Int64(now.timeIntervalSince1970 * 1000)
+    let ids = Set(f["episodes"].array.map { $0["id"].string })
+    let rows = try f["facts"].array.map { row in
+        let played = try Played(at: at + row["offsetMillis"].int, source: row["source"].decode())
+        return (row["episodeId"].string, EpisodeState(episodeId: row["episodeId"].string, played: played, starred: false))
+    }
+    let played = ListeningStats.playedForStoredEpisodes(Dictionary(uniqueKeysWithValues: rows), ids: ids)
+    let stats = try ListeningStats(log: f["log"].decode(), played: played, now: now, timeZone: TimeZone(secondsFromGMT: 0)!)
+    let expected = vector["expected"]
+    #expect(stats.totals.map(\.seconds) == expected["totals"].array.map { $0["seconds"].double })
+    #expect(stats.totals.map(\.finished) == expected["totals"].array.map { Int($0["finished"].int) })
+    #expect(stats.streak == Int(expected["streak"].int))
+    #expect(stats.days.map(\.seconds) == expected["days"].array.map { $0["seconds"].double })
+    #expect(stats.days.map { String(ISO8601DateFormatter().string(from: $0.date).prefix(10)) } == expected["days"].array.map { $0["day"].string })
+    #expect(stats.podcasts.map(\.id) == expected["podcasts"].array.map { $0.array[0].string })
+    #expect(stats.podcasts.map(\.seconds) == expected["podcasts"].array.map { $0.array[1].double })
 }

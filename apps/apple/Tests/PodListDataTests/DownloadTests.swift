@@ -178,9 +178,13 @@ private actor HeldAudioTransport: AudioDownloadTransport {
     let audio = URL(string: "https://example.test/audio")!
     try await store.request("orphan", sources: [audio], manual: false)
     try await store.request("manual", sources: [audio])
+    // A synced Star can arrive before the Episode's catalogue row (client duties section 6).
+    let starred = "ep_5f2a9c0d1e3b4a6978c2d4e1"
+    try await store.request(starred, sources: [audio], manual: false)
     await store.settle()
     let db = try LocalDatabase(path: ":memory:")
     try await db.ensureState()
+    try await db.record(.setStar(episodeId: starred, starred: true), at: 1)
     try await store.apply(store: db.episodeStore, deviceID: "d", origin: nil, now: 1)
     #expect(await store.stored("orphan") != nil)
     try await db.upsertLibrary(subscriptions: [], episodes: [], cursor: 0, catalogueComplete: true)
@@ -191,4 +195,5 @@ private actor HeldAudioTransport: AudioDownloadTransport {
     _ = try await (full, partial)
     #expect(await store.stored("orphan") == nil)
     #expect(await store.stored("manual") != nil)
+    #expect(await store.stored(starred) != nil)
 }

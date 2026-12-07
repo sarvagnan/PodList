@@ -1,12 +1,14 @@
 import { assert, describe, it } from "@effect/vitest"
 import { Subscriptions as Api, PodListApi } from "@podlist/api"
-import { Library as Domain, Operation, Units, ViewQuery } from "@podlist/domain"
+import { Library as Domain, Ids, Operation, Units, ViewQuery } from "@podlist/domain"
 import { Effect, Layer, Schema } from "effect"
 import { HttpClient, HttpServer } from "effect/http"
 import { HttpApiTest } from "effect/http-api"
 import { SqlClient } from "effect/sql"
+import fixture from "../../domain/protocol/episode-identity.json" with { type: "json" }
 import { Catalogue } from "../src/Catalogue.ts"
 import * as Database from "../src/Database.ts"
+import { parseFeed } from "../src/FeedParser.ts"
 import { SubscriptionsHandlers } from "../src/Http.ts"
 import { episodeId, Library } from "../src/Library.ts"
 import { Poller } from "../src/Poller.ts"
@@ -280,3 +282,53 @@ describe("bring-over metadata", () => {
     )
   )
 })
+
+it.effect("preserves the shared Episode identities across feed polls", () =>
+  Effect.gen(function* () {
+    const sql = yield* SqlClient.SqlClient
+    const library = yield* Library
+    yield* sql`INSERT INTO subscription (id, feed_url, title, subscribed_at) VALUES ('s','https://example.test/feed','Feed',0)`
+    yield* library.store("s", parseFeed(fixture.poll.first))
+    const rows = sql<{ id: string; guid: string }>`SELECT id, guid FROM episode`
+    const before = yield* rows
+    yield* library.store("s", parseFeed(fixture.poll.next))
+    const after = yield* rows
+    for (const match of fixture.poll.matches) {
+      const id = after.find((e) => e.guid === match.guid)?.id
+      assert.isDefined(id)
+      assert.strictEqual(before.find((e) => e.id === id)?.guid ?? null, match.previous)
+    }
+  }).pipe(Effect.provide(services))
+)
+
+it.effect("accepts the mapped Bring Over operations against the destination catalogue", () =>
+  Effect.gen(function* () {
+    const { destination, source, operations } = fixture.transfer
+    const sql = yield* SqlClient.SqlClient
+    for (const sub of destination.subscriptions)
+      yield* sql`INSERT INTO subscription (id, feed_url, title, subscribed_at) VALUES (${sub.id},${sub.feedUrl},${sub.title},0)`
+    for (const e of destination.episodes)
+      yield* sql`INSERT INTO episode (id,subscription_id,guid,title,description,published,audio_url) VALUES (${e.id},${e.subscriptionId},${e.guid},${e.title},'',1,${e.audioUrl})`
+    const subs = yield* Subscriptions
+    const feed = source.subscriptions[0]
+    assert.isDefined(feed)
+    yield* subs.bringOver(
+      request(
+        feed,
+        source.episodes.map((e) => ({ ...e, feedUrl: feed.feedUrl }))
+      )
+    )
+    assert.lengthOf(yield* sql`SELECT id FROM episode`, destination.episodes.length)
+    const store = yield* SyncStore
+    const mapped = Schema.decodeUnknownSync(Schema.Array(Operation.Operation))(operations)
+    yield* store.push(mapped)
+    const state = (yield* store.pull(0)).snapshot
+    assert.isNotNull(state)
+    const target = Ids.EpisodeId.make(fixture.transfer.episodes["local-episode"])
+    assert.isTrue(state.episodeStates[target]?.starred)
+    assert.strictEqual(
+      state.playlists[0]?.entries.find((e) => e.episodeId === target)?.position,
+      17
+    )
+  }).pipe(Effect.provide(services))
+)

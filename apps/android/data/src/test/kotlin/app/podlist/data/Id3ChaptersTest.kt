@@ -1,6 +1,11 @@
 package app.podlist.data
 
 import app.podlist.domain.Chapter
+import app.podlist.domain.ProtocolJson
+import kotlinx.serialization.json.*
+import java.util.Base64
+import java.nio.file.Files
+import java.nio.file.Path
 import org.junit.jupiter.api.Test
 import kotlin.test.*
 
@@ -14,13 +19,13 @@ private fun id3(version: Int): ByteArray {
     return "ID3".toByteArray() + byteArrayOf(version.toByte(), 0, 0) + size(chap.size) + chap
 }
 class Id3ChaptersTest {
-    @Test fun `reads ID3v23 and v24 CHAP frames with UTF8 titles`() {
-        for (version in listOf(3, 4)) assertEquals(listOf(Chapter(1.0, "Chapter café", null, null)), id3Chapters(id3(version)))
-    }
-    @Test fun `truncated and unrelated audio never become Chapters`() {
-        assertTrue(id3Chapters(byteArrayOf(1, 2, 3)).isEmpty())
-        assertTrue(id3Chapters(id3(4).copyOf(20)).isEmpty())
-        assertTrue(id3Chapters(id3(4).also { it[14] = 127; it[15] = 127; it[16] = 127; it[17] = 127 }).isEmpty())
+    @Test fun `shared ID3 chapter probes`() {
+        val file = Path.of(System.getProperty("podlist.protocol"), "id3-chapters.json")
+        for (value in ProtocolJson.parseToJsonElement(Files.readString(file)).jsonObject.getValue("cases").jsonArray) {
+            val row = value.jsonObject
+            val bytes = Base64.getDecoder().decode(row.getValue("base64").jsonPrimitive.content)
+            assertEquals(ProtocolJson.decodeFromJsonElement<List<Chapter>>(row.getValue("chapters")), id3Chapters(bytes), row.getValue("name").jsonPrimitive.content)
+        }
     }
     @Test fun `missing JSON falls back to bounded publisher audio and caches the result`() {
         LocalDatabase(":memory:", standalone = true).use { db ->

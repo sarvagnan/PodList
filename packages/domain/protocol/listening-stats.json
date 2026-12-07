@@ -1,0 +1,368 @@
+{
+  "protocolVersion": 7,
+  "subscriptions": [
+    {
+      "id": "former",
+      "unsubscribed": true
+    },
+    {
+      "id": "current",
+      "unsubscribed": false
+    }
+  ],
+  "episodes": [
+    {
+      "id": "old",
+      "subscription": "former"
+    },
+    {
+      "id": "manual",
+      "subscription": "current"
+    },
+    {
+      "id": "future",
+      "subscription": "current"
+    }
+  ],
+  "log": {
+    "2026-10-31": {
+      "former": 5
+    },
+    "2026-11-08": {
+      "current": 7
+    },
+    "2026-11-09": {
+      "former": 11
+    },
+    "2026-11-11": {
+      "current": 43
+    }
+  },
+  "facts": [
+    {
+      "episodeId": "old",
+      "offsetMillis": -1000,
+      "source": {
+        "_tag": "Playback",
+        "playlistId": "default"
+      }
+    },
+    {
+      "episodeId": "manual",
+      "offsetMillis": -1000,
+      "source": {
+        "_tag": "User"
+      }
+    },
+    {
+      "episodeId": "missing",
+      "offsetMillis": -1000,
+      "source": {
+        "_tag": "Playback",
+        "playlistId": "default"
+      }
+    },
+    {
+      "episodeId": "future",
+      "offsetMillis": 1000,
+      "source": {
+        "_tag": "Playback",
+        "playlistId": "default"
+      }
+    }
+  ],
+  "cases": [
+    {
+      "localNow": "2026-11-09T12:00:00",
+      "expected": {
+        "totals": [
+          {
+            "seconds": 11,
+            "finished": 1
+          },
+          {
+            "seconds": 18,
+            "finished": 1
+          },
+          {
+            "seconds": 66,
+            "finished": 1
+          }
+        ],
+        "days": [
+          {
+            "day": "2026-10-11",
+            "seconds": 0
+          },
+          {
+            "day": "2026-10-12",
+            "seconds": 0
+          },
+          {
+            "day": "2026-10-13",
+            "seconds": 0
+          },
+          {
+            "day": "2026-10-14",
+            "seconds": 0
+          },
+          {
+            "day": "2026-10-15",
+            "seconds": 0
+          },
+          {
+            "day": "2026-10-16",
+            "seconds": 0
+          },
+          {
+            "day": "2026-10-17",
+            "seconds": 0
+          },
+          {
+            "day": "2026-10-18",
+            "seconds": 0
+          },
+          {
+            "day": "2026-10-19",
+            "seconds": 0
+          },
+          {
+            "day": "2026-10-20",
+            "seconds": 0
+          },
+          {
+            "day": "2026-10-21",
+            "seconds": 0
+          },
+          {
+            "day": "2026-10-22",
+            "seconds": 0
+          },
+          {
+            "day": "2026-10-23",
+            "seconds": 0
+          },
+          {
+            "day": "2026-10-24",
+            "seconds": 0
+          },
+          {
+            "day": "2026-10-25",
+            "seconds": 0
+          },
+          {
+            "day": "2026-10-26",
+            "seconds": 0
+          },
+          {
+            "day": "2026-10-27",
+            "seconds": 0
+          },
+          {
+            "day": "2026-10-28",
+            "seconds": 0
+          },
+          {
+            "day": "2026-10-29",
+            "seconds": 0
+          },
+          {
+            "day": "2026-10-30",
+            "seconds": 0
+          },
+          {
+            "day": "2026-10-31",
+            "seconds": 5
+          },
+          {
+            "day": "2026-11-01",
+            "seconds": 0
+          },
+          {
+            "day": "2026-11-02",
+            "seconds": 0
+          },
+          {
+            "day": "2026-11-03",
+            "seconds": 0
+          },
+          {
+            "day": "2026-11-04",
+            "seconds": 0
+          },
+          {
+            "day": "2026-11-05",
+            "seconds": 0
+          },
+          {
+            "day": "2026-11-06",
+            "seconds": 0
+          },
+          {
+            "day": "2026-11-07",
+            "seconds": 0
+          },
+          {
+            "day": "2026-11-08",
+            "seconds": 7
+          },
+          {
+            "day": "2026-11-09",
+            "seconds": 11
+          }
+        ],
+        "streak": 2,
+        "podcasts": [
+          ["current", 50],
+          ["former", 16]
+        ]
+      }
+    },
+    {
+      "localNow": "2026-11-10T12:00:00",
+      "expected": {
+        "totals": [
+          {
+            "seconds": 11,
+            "finished": 1
+          },
+          {
+            "seconds": 18,
+            "finished": 1
+          },
+          {
+            "seconds": 66,
+            "finished": 1
+          }
+        ],
+        "days": [
+          {
+            "day": "2026-10-12",
+            "seconds": 0
+          },
+          {
+            "day": "2026-10-13",
+            "seconds": 0
+          },
+          {
+            "day": "2026-10-14",
+            "seconds": 0
+          },
+          {
+            "day": "2026-10-15",
+            "seconds": 0
+          },
+          {
+            "day": "2026-10-16",
+            "seconds": 0
+          },
+          {
+            "day": "2026-10-17",
+            "seconds": 0
+          },
+          {
+            "day": "2026-10-18",
+            "seconds": 0
+          },
+          {
+            "day": "2026-10-19",
+            "seconds": 0
+          },
+          {
+            "day": "2026-10-20",
+            "seconds": 0
+          },
+          {
+            "day": "2026-10-21",
+            "seconds": 0
+          },
+          {
+            "day": "2026-10-22",
+            "seconds": 0
+          },
+          {
+            "day": "2026-10-23",
+            "seconds": 0
+          },
+          {
+            "day": "2026-10-24",
+            "seconds": 0
+          },
+          {
+            "day": "2026-10-25",
+            "seconds": 0
+          },
+          {
+            "day": "2026-10-26",
+            "seconds": 0
+          },
+          {
+            "day": "2026-10-27",
+            "seconds": 0
+          },
+          {
+            "day": "2026-10-28",
+            "seconds": 0
+          },
+          {
+            "day": "2026-10-29",
+            "seconds": 0
+          },
+          {
+            "day": "2026-10-30",
+            "seconds": 0
+          },
+          {
+            "day": "2026-10-31",
+            "seconds": 5
+          },
+          {
+            "day": "2026-11-01",
+            "seconds": 0
+          },
+          {
+            "day": "2026-11-02",
+            "seconds": 0
+          },
+          {
+            "day": "2026-11-03",
+            "seconds": 0
+          },
+          {
+            "day": "2026-11-04",
+            "seconds": 0
+          },
+          {
+            "day": "2026-11-05",
+            "seconds": 0
+          },
+          {
+            "day": "2026-11-06",
+            "seconds": 0
+          },
+          {
+            "day": "2026-11-07",
+            "seconds": 0
+          },
+          {
+            "day": "2026-11-08",
+            "seconds": 7
+          },
+          {
+            "day": "2026-11-09",
+            "seconds": 11
+          },
+          {
+            "day": "2026-11-10",
+            "seconds": 0
+          }
+        ],
+        "streak": 2,
+        "podcasts": [
+          ["current", 50],
+          ["former", 16]
+        ]
+      }
+    }
+  ]
+}

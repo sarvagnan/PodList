@@ -1,10 +1,10 @@
+import { DownloadPlanner } from "@podlist/domain"
 import { Duration, Effect, Layer, Stream, SubscriptionRef } from "effect"
 import * as Reactivity from "effect/reactivity/Reactivity"
 import { SqlClient } from "effect/sql"
 import { entryMembershipKey, episodeFactsKey } from "../data/DataLayer.ts"
 import { catalogueKey, SyncEngine } from "../sync/SyncEngine.ts"
 import { Downloads } from "./DownloadService.ts"
-import { type EpisodeFacts, planDownloads, type RuleFacts } from "./plan.ts"
 
 // Replans this Device's Download Rules when rules, eligible Episodes, or downloads
 // change. Automatic fetches use the available slots. Manual Downloads keep ownership.
@@ -41,7 +41,7 @@ export const DownloadRulesLive = Layer.effectDiscard(
       )
       for (const row of legacy)
         if (!active.has(row.key)) yield* sql`DELETE FROM sync_meta WHERE key = ${row.key}`
-      const rules: Array<RuleFacts> = []
+      const rules: Array<DownloadPlanner.RuleFacts> = []
       for (const r of mine) {
         rules.push({
           subscriptionId: r.subscriptionId,
@@ -54,9 +54,7 @@ export const DownloadRulesLive = Layer.effectDiscard(
       const stored = [...status].flatMap(([episodeId, s]) =>
         s._tag === "Stored" ? [{ episodeId, manual: s.manual }] : []
       )
-      const entries = new Set<string>(
-        state.playlists.flatMap((p) => p.entries.map((e) => e.episodeId))
-      )
+      const entries = DownloadPlanner.activeEntries(state)
       const subscriptions = rules.filter((r) => r.mode !== "never").map((r) => r.subscriptionId)
       const rows =
         subscriptions.length === 0
@@ -64,7 +62,7 @@ export const DownloadRulesLive = Layer.effectDiscard(
           : yield* sql<{ id: string; subscription_id: string; published: number }>`
               SELECT id, subscription_id, published FROM episode
               WHERE ${sql.in("subscription_id", subscriptions)}`
-      const episodes: Array<EpisodeFacts> = rows.map((r) => ({
+      const episodes: Array<DownloadPlanner.EpisodeFacts> = rows.map((r) => ({
         id: r.id,
         subscriptionId: r.subscription_id,
         published: r.published,
@@ -86,7 +84,7 @@ export const DownloadRulesLive = Layer.effectDiscard(
           })
         }
       }
-      const plan = planDownloads(rules, episodes, stored)
+      const plan = DownloadPlanner.planDownloads(rules, episodes, stored)
       for (const id of plan.discard) yield* downloads.remove(id)
       const busy = [...status.values()].filter((s) => s._tag === "Downloading").length
       const slots = Math.max(0, atOnce - busy)
