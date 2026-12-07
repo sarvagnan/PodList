@@ -985,7 +985,8 @@ struct LibraryEpisodeSelection {
         }
     }
 
-    /// The stored list, when it holds this window's selection.
+    /// The stored list, when it holds this window's selection. Its binding to the window isn't observed, so
+    /// callers read the stored property they use first: its next write then re-runs them once the list binds.
     private var storedSource: StoreEpisodeRows? {
         guard let stored, deletedPlaylist == nil, stored.matches(window),
               podcastEpisodes.list == nil || !window.isPodcastPage else { return nil }
@@ -995,14 +996,15 @@ struct LibraryEpisodeSelection {
     /// Whether the Inspector has an Episode to show. A stored selection is read only for whether it is empty,
     /// so its later detail and facts don't re-run the Inspector pane, its toggles or their bindings.
     var hasInspectorSelection: Bool {
-        if let stored = storedSource { return stored.hasSelection }
+        let hasStoredSelection = stored?.hasSelection
+        if storedSource != nil, let hasStoredSelection { return hasStoredSelection }
         return resolve().hasInspectorSelection
     }
 
     /// Only the Inspector reads `rows` from a stored selection, so other callers skip building them.
     func resolve(includingStoredRow: Bool = false) -> Selected {
-        if let stored = storedSource {
-            let selection = stored.selection
+        let storedSelection = stored?.selection
+        if storedSource != nil, let selection = storedSelection {
             let rows = includingStoredRow ? Self.inspectorRow(selection, library: library).map { [$0] } ?? [] : []
             return Selected(ids: [], rows: rows, commandIDs: selection.ids,
                             hasInspectorSelection: !selection.ids.isEmpty, preview: nil, stored: selection)
