@@ -5,28 +5,33 @@ import PodListDomain
 
 /// Resolved artwork, or the podcast's initials when there is none. Callers pass the podcast title, since
 /// Episode artwork falls back to the podcast's.
+/// Images come from ``ArtworkImages``: one small version of each, kept on disk, never the feed's original.
 struct ArtworkView: SwiftUI.View {
     let url: URL?
     let title: String
     let size: CGFloat
     var initials: String? = nil
+    @State private var loaded: Loaded?
+
+    private struct Loaded { let url: URL; let image: NSImage }
+
     var body: some SwiftUI.View {
         Group {
-            if let url, Self.canLoad(url) {
-                AsyncImage(url: url) { phase in
-                    if let image = phase.image {
-                        image.resizable().scaledToFill()
-                            .frame(width: size, height: size)
-                            .clipShape(RoundedRectangle(cornerRadius: min(12, size / 8)))
-                    } else {
-                        placeholder
-                    }
-                }
+            if let loaded, loaded.url == url {
+                Image(nsImage: loaded.image).resizable().scaledToFill()
+                    .frame(width: size, height: size)
+                    .clipShape(RoundedRectangle(cornerRadius: min(12, size / 8)))
             } else {
                 placeholder
             }
         }
         .accessibilityLabel("Artwork for \(title)")
+        .task(id: url) {
+            guard let url, Self.canLoad(url) else { loaded = nil; return }
+            if let image = await ArtworkImages.shared.image(url, size: .init(points: size)), !Task.isCancelled {
+                loaded = Loaded(url: url, image: image)
+            }
+        }
     }
 
     static func canLoad(_ url: URL) -> Bool {

@@ -286,6 +286,7 @@ public final class ApplicationModel {
         }
         guard generation == token else { return }
         origin = address?.origin.absoluteString
+        ArtworkImages.shared.origin = address?.origin
         let source = PodcastLibrary(database: db, transport: address.map { transportFactory($0) })
         libraryRevision = initial.revision
         library = prepared
@@ -928,7 +929,7 @@ public final class ApplicationModel {
         syncTask?.cancel(); monitor?.cancel()
         syncTask = nil; syncSchedule = SyncSchedule(); monitor = nil
         store.currentOrigin = nil
-        database = nil; client = nil; library = nil; libraryEditing = nil; origin = nil
+        database = nil; client = nil; library = nil; libraryEditing = nil; origin = nil; ArtworkImages.shared.origin = nil
         bringOver = nil; bringOverSource = nil; acceptingBringOver = false; bringOverPreview = nil; bringOverJob = nil; bringOverError = nil; bringOverAvailable = false
         connecting = false; syncing = false; connectionError = nil; syncError = nil; compatibilityFailure = nil; lastSync = nil
         resetFeedRefresh(); feedRefreshIssue = nil
