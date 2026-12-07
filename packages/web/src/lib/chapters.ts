@@ -1,10 +1,18 @@
 import { ArtworkRules } from "@podlist/domain"
+import { AsyncResult } from "effect/reactivity"
 /** A Chapter as the player uses it. */
 export interface PlayerChapter {
   readonly start: number
   readonly title: string
   readonly artworkUrl: string | null
 }
+
+/** An Episode pane's Chapters: the server's answer once there is one, even none (the
+ * publisher may have dropped them); the stored ones while it loads or if it fails. */
+export const paneChapters = (
+  result: AsyncResult.AsyncResult<ReadonlyArray<PlayerChapter>, unknown>,
+  stored: ReadonlyArray<PlayerChapter>
+) => (AsyncResult.isSuccess(result) ? result.value : stored)
 
 /** The index of the Chapter playing at a Position, or -1 before the first. */
 export const chapterAt = (chapters: ReadonlyArray<PlayerChapter>, position: number) => {

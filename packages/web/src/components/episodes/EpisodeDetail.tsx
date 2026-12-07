@@ -8,7 +8,7 @@ import { type ReactNode, useMemo, useState } from "react"
 import { episodeChaptersAtom, episodeDetailAtom, type ViewEpisode } from "../../app/data.ts"
 import { useAppState, useCanEdit, useNextLastTarget, useNowPlayingValue } from "../../app/hooks.ts"
 import { downloadAtom, playbackAtom } from "../../app/runtime.ts"
-import { chapterAt, type PlayerChapter } from "../../lib/chapters.ts"
+import { chapterAt, type PlayerChapter, paneChapters } from "../../lib/chapters.ts"
 import { feedAddress } from "../../lib/podListLink.ts"
 import { episodeLink } from "../../lib/share.ts"
 import { showNotes } from "../../lib/showNotes.ts"
@@ -478,7 +478,7 @@ function PlayingChapters({ tone }: { readonly tone: Tone }) {
 }
 
 /** Mounted only by an open pane, never by a row's hover: finding Chapters can mean a
- * publisher fetch. Shows the stored ones until the current ones arrive, or if they can't. */
+ * publisher fetch. Shows the stored ones until the server answers, or if it can't. */
 function LibraryChapters({
   episodeId,
   stored,
@@ -488,8 +488,8 @@ function LibraryChapters({
   readonly stored: ReadonlyArray<PlayerChapter>
   readonly tone: Tone
 }) {
-  const found = AsyncResult.getOrElse(useAtomValue(episodeChaptersAtom(episodeId)), () => stored)
-  return <ChapterList chapters={found.length > 0 ? found : stored} loaded={false} tone={tone} />
+  const chapters = paneChapters(useAtomValue(episodeChaptersAtom(episodeId)), stored)
+  return <ChapterList chapters={chapters} loaded={false} tone={tone} />
 }
 
 function ChapterList({
