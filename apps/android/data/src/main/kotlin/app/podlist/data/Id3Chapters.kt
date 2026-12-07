@@ -1,6 +1,7 @@
 package app.podlist.data
 
 import app.podlist.domain.Chapter
+import java.io.File
 
 const val Id3ProbeBytes = 512 * 1024
 /** Bounded ID3v2.3/v2.4 CHAP probe, matching the server's fallback after JSON Chapters. */
@@ -44,4 +45,16 @@ fun id3Chapters(bytes: ByteArray): List<Chapter> {
         at = bodyEnd
     }
     return chapters.sortedBy { it.start }
+}
+
+/** The ID3 Chapters at the start of downloaded audio. */
+fun storedChapters(file: File): List<Chapter> = file.inputStream().use { input ->
+    val bytes = ByteArray(minOf(file.length(), Id3ProbeBytes.toLong()).toInt())
+    var read = 0
+    while (read < bytes.size) {
+        val count = input.read(bytes, read, bytes.size - read)
+        if (count < 0) break
+        read += count
+    }
+    id3Chapters(bytes.copyOf(read))
 }

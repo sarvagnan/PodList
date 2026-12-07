@@ -135,7 +135,7 @@ extension PodcastPageRows {
                                published: episode.published, duration: episode.duration, localID: episode.id,
                                badge: library.episodeBadge(episode.id),
                                shareURL: ShareLinks.episode(page: detail.websiteURL, enclosure: episode.audioUrl),
-                               hasChapters: !episode.chapters.isEmpty || detail.chaptersURL != nil)
+                               hasChapters: !episode.chapters.isEmpty)
         }
         let localByGUID = Dictionary(local.map { ($0.guid, $0) }, uniquingKeysWith: { first, _ in first })
         let remote = (publisher?.value.episodes ?? []).map { episode in

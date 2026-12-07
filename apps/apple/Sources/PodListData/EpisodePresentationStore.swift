@@ -60,14 +60,6 @@ extension EpisodeStore {
         }
     }
 
-    package func publisherSource(for id: String) async throws -> (feedURL: String, websiteURL: String?)? {
-        try await read { db in
-            try db.read("""
-                SELECT s.feed_url, e.website_url FROM episode e JOIN subscription s ON s.id = e.subscription_id WHERE e.id = ?
-                """, [.text(id)]) { (feedURL: $0.text(0)!, websiteURL: $0.text(1)) }.first
-        }
-    }
-
     package func snapshotAndSubscribe(_ list: EpisodeListQuery, firstScreenSize: Int, generation: UInt64) async throws
         -> (snapshot: EpisodeQueryResult<[EpisodeSummary]>, subscription: LibraryChangeSubscription) {
         let subscription = await database.subscribeToLibraryChanges()

@@ -29,6 +29,7 @@ export const makeStandaloneChapters = (
         const chaptersUrl = row.chapters_url
         let failed = false
         let probedAudio = false
+        let readStored = false
         const publisher = (read: (signal: AbortSignal) => Promise<unknown>) =>
           Effect.tryPromise(async (signal) => decode(await read(signal))).pipe(
             Effect.tapError(() =>
@@ -38,9 +39,17 @@ export const makeStandaloneChapters = (
             )
           )
         const chapters = yield* resolveLocalChapters({
-          cached,
+          // Chapters kept from an incomplete lookup don't stop it being retried.
+          cached: row.chapters_fetched_at === null ? [] : cached,
           preferDownload: chaptersUrl === null,
-          readPrefix: (bytes) => readPrefix(id, bytes),
+          readPrefix: (bytes) =>
+            readPrefix(id, bytes).pipe(
+              Effect.tap((found) =>
+                Effect.sync(() => {
+                  readStored ||= found !== null
+                })
+              )
+            ),
           remote:
             chaptersUrl && row.chapters_fetched_at === null
               ? publisher((signal) => desktopPublisher.chapters(chaptersUrl, signal))
@@ -54,14 +63,21 @@ export const makeStandaloneChapters = (
                 })
               })
         })
-        // A network failure stays retryable. Do not cache a download's empty probe as an
-        // online result. A refresh can replace either source while a read is in flight.
-        if (failed || (!chapters.length && !probedAudio)) return chapters
+        // Chapters kept from an earlier, incomplete lookup stand until one finds others.
+        const found = chapters.length ? chapters : cached
+        // A network failure stays retryable, until the next play or download; Chapters found
+        // despite it are kept meanwhile. Having read the audio, from the publisher or a stored
+        // file, an empty answer is final. A refresh can replace either source while a read is
+        // in flight.
+        // Nothing found because the publisher couldn't be asked is not an answer.
+        if (failed && !chapters.length)
+          return yield* Effect.fail(new Offline("Could not read Chapters. Try again."))
+        if (!failed && !found.length && !probedAudio && !readStored) return found
         const saved = yield* sql<{ id: string }>`UPDATE episode SET
-          chapters = ${JSON.stringify(chapters)}, chapters_fetched_at = ${Date.now()}
+          chapters = ${JSON.stringify(found)}, chapters_fetched_at = ${failed ? null : Date.now()}
           WHERE id = ${id} AND chapters_url IS ${chaptersUrl} AND audio_url = ${row.audio_url}
           RETURNING id`
-        return saved.length ? chapters : []
+        return saved.length ? found : []
       }).pipe(
         requests.withPermits(1),
         Effect.mapError(() => new Offline("Could not read Chapters. Try again."))

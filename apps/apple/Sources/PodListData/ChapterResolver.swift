@@ -2,7 +2,8 @@ import Foundation
 import PodListDomain
 
 public enum ChapterResolver {
-    /// Both paths use the Episode cache. Failed publisher reads remain retryable after going online.
+    /// Both paths use the Episode cache. Failed publisher reads remain retryable, on the next play or
+    /// download: call this only then, never on selection or opening details (pod-i18).
     public static func resolve(episodeID: String, origin: URL?, database: LocalDatabase, stored: URL? = nil,
                                transport: (any SyncTransport)? = nil, publisher: any PublisherReader = PublisherHTTP()) async throws -> [Chapter] {
         let row = try await database.episodeStore.read { db in
@@ -26,19 +27,25 @@ public enum ChapterResolver {
             do { chapters = try publisherChapters(await publisher.read(url)) }
             catch { failed = true }
         }
+        var readStored = false
         if chapters.isEmpty, let stored {
             do {
                 let handle = try FileHandle(forReadingFrom: stored)
                 defer { try? handle.close() }
                 chapters = ID3Chapters.parse(try handle.read(upToCount: ID3Chapters.probeBytes) ?? Data())
+                readStored = true
             } catch { failed = true }
         }
-        if chapters.isEmpty, transport == nil, let raw = row?.audioURL, let url = URL(string: raw) {
+        // A stored file already answered for the audio; the publisher's copy has the same bytes.
+        if chapters.isEmpty, !readStored, transport == nil, let raw = row?.audioURL, let url = URL(string: raw) {
             do { chapters = ID3Chapters.parse(try await publisher.readPrefix(url, bytes: ID3Chapters.probeBytes)) }
             catch { failed = true }
         }
         chapters = chapters.filter { $0.start.isFinite && $0.start >= 0 }.sorted { $0.start < $1.start }
         if chapters.isEmpty && !cached.isEmpty { return cached }
+        // Nothing found because a source couldn't be asked is not an answer: the caller retries
+        // at the next play or download.
+        if chapters.isEmpty && failed { throw ChapterLookupFailure() }
         if !failed || !chapters.isEmpty {
             try await database.execute("UPDATE episode SET chapters = ?, chapters_fetched_at = ? WHERE id = ? AND chapters_url IS ? AND audio_url IS ?", [
                 .text(try ProtocolJSON.encode(chapters)), failed ? .null : .integer(Int64(Date().timeIntervalSince1970 * 1000)), .text(episodeID),
@@ -46,6 +53,7 @@ public enum ChapterResolver {
         }
         return chapters
     }
+    public struct ChapterLookupFailure: Error {}
     public static func publisherChapters(_ data: Data) throws -> [Chapter] {
         struct Item: Decodable { let startTime: Double; let title: String?; let img: String?; let url: String?; let toc: Bool? }
         struct Document: Decodable { let chapters: [Item] }

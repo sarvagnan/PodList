@@ -1239,3 +1239,31 @@ func nowPlayingAddPreservesTheCurrentEpisodeAndDetails(placement: Placement) asy
 }
 
 #endif
+
+/// pod-i18: a paused load shows stored Chapters only; the lookup runs when playback starts, again
+/// at the next play after a failure, and not again after an answer, even none.
+@MainActor @Test func chaptersAreLookedUpWhenPlaybackStartsNotOnAPausedLoad() async throws {
+    let db = try LocalDatabase(path: ":memory:")
+    var state = State.initial()
+    state.playlists[0].entries = [.init(episodeId: "a", position: 0, positionAt: 0)]
+    state.playlists[0].cursor = "a"
+    try await db.saveState(state)
+    var first = episode(duration: 100); first.chapters = []
+    try await db.upsertLibrary(subscriptions: [subscription()], episodes: [first])
+    let lookups = Mutex<[String]>([])
+    let player = PlaybackController(database: db, origin: nil, audio: FakeAudio(), clock: FakePlayerClock().clock,
+                                    systemIntegration: false, chapters: { id, _ in
+        let count = lookups.withLock { $0.append(id); return $0.count }
+        if count == 1 { throw URLError(.notConnectedToInternet) }
+        return []
+    })
+    player.refresh(); await player.settle()
+    try await Task.sleep(for: .milliseconds(30))
+    #expect(lookups.withLock { $0 }.isEmpty, "Restoring the paused Entry asks no one")
+    for _ in 0..<3 {
+        player.play(); await player.settle()
+        try await Task.sleep(for: .milliseconds(30))
+        player.pause(); await player.settle()
+    }
+    #expect(lookups.withLock { $0 } == ["a", "a"], "Failed once, then answered none: not asked again")
+}

@@ -75,10 +75,7 @@ struct NowPlayingDetails: SwiftUI.View {
             let prepared = await Self.prepare(metadata, library: library)
             if !Task.isCancelled { details = prepared }
         }
-        .task(id: input.episodeID) {
-            resource = nil
-            if let id = input.episodeID { await app.resolveEpisodeDetails(id) }
-        }
+        .onChange(of: input.episodeID) { resource = nil }
     }
 
     private func showNotes(_ input: Input) -> some SwiftUI.View {

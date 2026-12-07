@@ -114,15 +114,11 @@ struct EpisodeActionItems: SwiftUI.View {
         }
         if ids.count == 1, let id = ids.first {
             if lazyChapters {
-                if storedSelection?.summary?.hasChapters != false,
+                // Stored Chapters only: a menu never asks the publisher for them.
+                if storedSelection?.summary?.hasStoredChapters != false,
                    let store = storedSelection?.store ?? app.database?.episodeStore {
                     items.append(.lazySubmenu("Play Chapter", enabled: enabled) {
-                        if let chapters = try? await store.chapters(for: id, generation: 0).value, !chapters.isEmpty {
-                            return chapterActions(ChapterRow.rows(chapters), id: id)
-                        }
-                        guard let database = app.database else { return [] }
-                        let chapters = try? await ChapterResolver.resolve(episodeID: id,
-                            origin: app.origin.flatMap(URL.init(string:)), database: database)
+                        let chapters = try? await store.chapters(for: id, generation: 0).value
                         return chapterActions(ChapterRow.rows(chapters ?? []), id: id)
                     })
                 }

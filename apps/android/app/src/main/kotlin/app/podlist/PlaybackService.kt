@@ -118,6 +118,7 @@ class PlaybackService : MediaLibraryService(), PlaybackHost {
                         recordEvent(ListeningSession.Event.Flush)
                     }
                     recordEvent(if (isPlaying) ListeningSession.Event.Play else if (audio.playWhenReady) ListeningSession.Event.Discontinuity else ListeningSession.Event.Pause)
+                    if (isPlaying) resolveChapters()
                     publish()
                 }
             }
@@ -275,7 +276,8 @@ class PlaybackService : MediaLibraryService(), PlaybackHost {
         candidate = 0
         loadSource(start, settings.speed.toFloat(), play)
         if (start != entry.position) event(ListeningSession.Event.Seek(start))
-        resolveChapters(session, entry.episodeId)
+        // Stored Chapters show now; looking for others waits until it plays.
+        chapterLookups.load(entry.episodeId)
         refreshQueueSummary()
         publish()
     }
@@ -446,8 +448,18 @@ class PlaybackService : MediaLibraryService(), PlaybackHost {
             loadSource(position(), audio.playbackParameters.speed, audio.playWhenReady)
         }
     }
-    private fun resolveChapters(session: Session, episode: String) {
-        scope.launch { withContext(Dispatchers.IO) { runCatching { session.source.chapters(episode) } } }
+    private val chapterLookups = ChapterLookups()
+    /** At a play start: the loaded Episode's Chapters, unless it has some or a lookup answered. */
+    private fun resolveChapters() {
+        val session = loadedSession ?: return
+        val metadata = info ?: return
+        val episode = metadata.episodeId
+        if (metadata.chapters.isNotEmpty() || !chapterLookups.claim(episode)) return
+        scope.launch {
+            val stored = model.downloads(session).storedFile(episode)
+            val found = withContext(Dispatchers.IO) { runCatching { session.source.chapters(episode, stored) } }
+            if (found.isFailure) chapterLookups.failed(episode)
+        }
     }
     private suspend fun refreshQueueSummary() {
         val session = loadedSession ?: return

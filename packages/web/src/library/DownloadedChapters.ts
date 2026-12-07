@@ -13,13 +13,14 @@ export function resolveLocalChapters<E>(options: {
 }) {
   return Effect.gen(function* () {
     if (options.cached.length) return options.cached
-    const downloaded = Effect.map(options.readPrefix(id3ProbeBytes), (bytes) =>
-      bytes === null
-        ? []
-        : fromId3(bytes).map(({ start, title }) =>
-            decode({ start, title, artwork: null, url: null })
-          )
-    )
+    let stored = false
+    const downloaded = Effect.map(options.readPrefix(id3ProbeBytes), (bytes) => {
+      if (bytes === null) return []
+      stored = true
+      return fromId3(bytes).map(({ start, title }) =>
+        decode({ start, title, artwork: null, url: null })
+      )
+    })
     const remote = options.remote.pipe(Effect.orElseSucceed(() => []))
     // Prefer publisher JSON where the feed explicitly declares it. Otherwise a complete
     // local copy can answer immediately, including for a device that has gone offline.
@@ -27,7 +28,9 @@ export function resolveLocalChapters<E>(options: {
     const found = yield* first
     if (found.length) return found
     const alternative = yield* fallback
-    if (alternative.length || !options.audioFallback) return alternative
+    // A stored file already answered for the audio: reading the publisher's copy would
+    // fetch the same bytes again.
+    if (alternative.length || stored || !options.audioFallback) return alternative
     return yield* options.audioFallback.pipe(Effect.orElseSucceed(() => []))
   })
 }

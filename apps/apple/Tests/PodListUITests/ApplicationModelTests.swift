@@ -1,6 +1,7 @@
 import Foundation
 #if os(macOS)
 import AppKit
+import class SwiftUI.NSHostingController
 #endif
 import Synchronization
 import Testing
@@ -632,6 +633,74 @@ func factOnlyEditsWakeTheDownloadPlanner(protectedInCatalogue: Bool) async throw
     await app.settleDownloadPlanForTesting()
     #expect(await downloads.stored("protected") == nil)
     #expect(library.snapshotIdentity === identity)
+    app.disconnect()
+}
+
+/// pod-i9y: an Episode's website link comes from feed refresh. Showing an Episode without one asks no
+/// one for the feed.
+@MainActor @Test func inspectingAnEpisodeWithoutAWebsiteFetchesNoFeed() async throws {
+    let db = try LocalDatabase(path: ":memory:")
+    let transport = FakeTransport()
+    let app = ApplicationModel(store: MemoryConnectionStore(), automaticSync: false,
+                               databaseFactory: { _ in db }, transportFactory: { _ in transport })
+    app.serverInput = "https://example.com"
+    await app.connect()
+    let library = try #require(app.library)
+    try #require(try await db.query("SELECT website_url FROM episode WHERE id = 'a'").first?["website_url"] == .null)
+    let window = NSWindow(contentViewController: NSHostingController(rootView:
+        EpisodeInspector(row: library.row("a", detail: nil), library: library, app: app,
+                         playlistPresentation: PlaylistPresentation(), selectedIDs: ["a"])))
+    window.isReleasedWhenClosed = false
+    window.setContentSize(NSSize(width: 300, height: 700))
+    HiddenTestWindows.orderIn(window)
+    defer { HiddenTestWindows.close(window) }
+    window.contentView?.layoutSubtreeIfNeeded()
+    try await Task.sleep(for: .milliseconds(300))
+    #expect(await !transport.paths.contains("/api/podcasts/read"))
+    app.disconnect()
+}
+
+/// pod-i18: Chapters are read from a download when it lands, so panes and menus can show them
+/// without a request of their own.
+@MainActor @Test func landedDownloadStoresItsID3Chapters() async throws {
+    let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+    let files = try AudioFiles(directory: directory)
+    defer { try? FileManager.default.removeItem(at: directory) }
+    let db = try LocalDatabase(path: directory.appendingPathComponent("library.sqlite").path, standalone: true)
+    try await db.ensureState()
+    var landed = episode("landed"); landed.chapters = []
+    try await db.upsertLibrary(subscriptions: [subscription()], episodes: [landed])
+    func big(_ n: Int) -> [UInt8] { [UInt8((n >> 24) & 255), UInt8((n >> 16) & 255), UInt8((n >> 8) & 255), UInt8(n & 255)] }
+    func frame(_ name: String, _ body: [UInt8]) -> [UInt8] { Array(name.utf8) + big(body.count) + [0, 0] + body }
+    let chapter = frame("CHAP", Array("c".utf8) + [0] + big(60_000) + big(120_000) + big(0) + big(0)
+        + frame("TIT2", [3] + Array("From the file".utf8)))
+    let tag = Data(Array("ID3".utf8) + [3, 0, 0] + [0, 0, UInt8(chapter.count >> 7), UInt8(chapter.count & 127)] + chapter)
+    try tag.write(to: files.target("landed"))
+    let manifest = """
+        {"statuses":{"landed":{"phase":"stored","manual":true,"received":\(tag.count),"total":\(tag.count)}},
+         "sources":{},"legacySince":{}}
+        """
+    try Data(manifest.utf8).write(to: directory.appendingPathComponent("downloads.json"))
+    let downloads = try DownloadStore(directory: directory, identifier: UUID().uuidString, transport: NoDownloadTransport())
+    try await downloads.start()
+    let app = ApplicationModel(store: MemoryConnectionStore(), automaticSync: false, databaseFactory: { _ in db })
+    await app.startStandalone()
+    app.installDownloadsForTesting(downloads)
+    func status(_ phase: DownloadPhase) throws -> DownloadStatus {
+        try JSONDecoder().decode(DownloadStatus.self, from: Data(#"{"phase":"\#(phase.rawValue)","manual":true,"received":0,"total":0}"#.utf8))
+    }
+    func stored() async throws -> String? {
+        try await db.query("SELECT chapters FROM episode WHERE id = 'landed'").first?["chapters"]?.string
+    }
+    // Already stored at launch: not a landing, so nothing is read.
+    await app.receiveDownloadStatuses(["landed": try status(.stored)])
+    try await Task.sleep(for: .milliseconds(50))
+    #expect(try await stored() == "[]")
+    await app.receiveDownloadStatuses(["landed": try status(.transferring)])
+    await app.receiveDownloadStatuses(["landed": try status(.stored)])
+    var waits = 0
+    while try await stored() == "[]", waits < 200 { waits += 1; try await Task.sleep(for: .milliseconds(10)) }
+    #expect(try await stored()?.contains("From the file") == true)
     app.disconnect()
 }
 #endif

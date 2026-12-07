@@ -219,7 +219,8 @@ class DeviceLibraryTest {
         library.subscribe(feedUrl)
         val id = db.query("SELECT id FROM episode").single()["id"] as String
         network.status = 503
-        assertTrue(library.chapters(id).isEmpty())
+        // Not an answer: playback asks again at the next play.
+        assertFailsWith<java.io.IOException> { library.chapters(id) }
         assertNull(db.query("SELECT chapters_fetched_at FROM episode").single()["chapters_fetched_at"])
         network.status = 200
         network.body = """{"chapters":[{"startTime":0,"title":"First"}]}"""

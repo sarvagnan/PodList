@@ -2,6 +2,8 @@ package app.podlist.data
 
 import app.podlist.domain.*
 import kotlinx.serialization.encodeToString
+import java.io.File
+import java.io.IOException
 import java.net.URLEncoder
 import java.security.MessageDigest
 import java.util.UUID
@@ -19,7 +21,10 @@ interface LibrarySource {
     fun bringEpisode(feedUrl: String, guid: String): String
     fun subscribe(feedUrl: String): Subscription
     fun unsubscribe(id: String)
-    fun chapters(episodeId: String): List<Chapter>
+    /** Finds an Episode's Chapters: call only when it starts playing or its download lands, never
+     * to show an Episode, since each lookup can be a request to its publisher. [stored] is the
+     * downloaded audio, read in place of the publisher's copy. */
+    fun chapters(episodeId: String, stored: File? = null): List<Chapter>
     fun artwork(url: String, size: Int): String
     fun importOpml(xml: String): ImportSummary
     fun exportOpml(): String
@@ -66,8 +71,11 @@ class ServerLibrary(private val db: LocalDatabase, override val server: ServerAd
     }
     override fun importOpml(xml: String): ImportSummary = ProtocolJson.decodeFromString(http.request("POST", "/api/subscriptions/import", ProtocolJson.encodeToString(mapOf("opml" to xml))))
     override fun exportOpml(): String = http.request("GET", "/api/subscriptions/export", null)
-    override fun chapters(episodeId: String): List<Chapter> {
-        val chapters = ProtocolJson.decodeFromString<List<Chapter>>(http.request("GET", episodePath(episodeId) + "/chapters", null))
+    override fun chapters(episodeId: String, stored: File?): List<Chapter> {
+        val fromServer = runCatching { ProtocolJson.decodeFromString<List<Chapter>>(http.request("GET", episodePath(episodeId) + "/chapters", null)) }
+        // Offline, a download still holds its own Chapters.
+        val chapters = fromServer.getOrNull().orEmpty().ifEmpty { stored?.let(::storedChapters).orEmpty() }
+        if (chapters.isEmpty()) fromServer.getOrThrow()
         db.execute("UPDATE episode SET chapters = ?, chapters_fetched_at = ? WHERE id = ?", listOf(ProtocolJson.encodeToString(chapters), System.currentTimeMillis(), episodeId))
         db.notifyChanged()
         return chapters
@@ -244,7 +252,7 @@ class DeviceLibrary(private val db: LocalDatabase, private val http: PublisherTr
                     if (replaced) now() else existing?.get("audio_updated_at"), if (resetChapters) null else existing?.get("chapters_fetched_at"), e.link))
         }
     }
-    override fun chapters(episodeId: String): List<Chapter> = synchronized(lock) {
+    override fun chapters(episodeId: String, stored: File?): List<Chapter> = synchronized(lock) {
         val row = db.query("SELECT chapters, chapters_url, chapters_fetched_at, audio_url FROM episode WHERE id = ?", listOf(episodeId)).single()
         if (row["chapters_fetched_at"] != null) return@synchronized ProtocolJson.decodeFromString(row["chapters"] as String)
         val url = row["chapters_url"] as? String
@@ -256,14 +264,18 @@ class DeviceLibrary(private val db: LocalDatabase, private val http: PublisherTr
             jsonChapters(response.body)
         }.getOrElse { failed = true; emptyList() }
         val chapters = fromJson.ifEmpty {
+            // A download answers for the audio; the publisher's copy has the same bytes.
+            if (stored != null) return@ifEmpty runCatching { storedChapters(stored) }.getOrElse { failed = true; emptyList() }
             runCatching {
                 val response = http.get(row["audio_url"] as String, mapOf("Range" to "bytes=0-${Id3ProbeBytes - 1}"))
                 require(response.status in 200..299)
                 id3Chapters(response.bytes ?: byteArrayOf())
             }.getOrElse { failed = true; emptyList() }
         }
-        if (failed) return@synchronized chapters
-        db.execute("UPDATE episode SET chapters = ?, chapters_fetched_at = ? WHERE id = ?", listOf(ProtocolJson.encodeToString(chapters), now(), episodeId))
+        // Nothing found because a source couldn't be asked is not an answer: the caller retries at
+        // the next play or download. Chapters found despite a failure are kept meanwhile.
+        if (failed && chapters.isEmpty()) throw IOException("Could not read Chapters")
+        db.execute("UPDATE episode SET chapters = ?, chapters_fetched_at = ? WHERE id = ?", listOf(ProtocolJson.encodeToString(chapters), if (failed) null else now(), episodeId))
         db.notifyChanged()
         chapters
     }

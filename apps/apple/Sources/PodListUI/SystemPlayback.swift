@@ -82,8 +82,8 @@ public enum NowPlayingMapping {
             #if os(macOS)
             if let url = value.artwork, ["http", "https"].contains(url.scheme ?? "") {
                 artworkTask = Task { [weak self] in
-                    guard let (data, _) = try? await URLSession.shared.data(from: url), data.count <= 8 * 1024 * 1024,
-                          !Task.isCancelled, let image = NSImage(data: data), let self, self.artworkURL == url else { return }
+                    guard let image = await ArtworkImages.shared.image(url, size: .large),
+                          !Task.isCancelled, let self, self.artworkURL == url else { return }
                     self.artwork = Self.artwork(image)
                     self.publish()
                 }

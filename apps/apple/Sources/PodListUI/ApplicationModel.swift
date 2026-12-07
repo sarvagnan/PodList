@@ -286,6 +286,7 @@ public final class ApplicationModel {
         }
         guard generation == token else { return }
         origin = address?.origin.absoluteString
+        ArtworkImages.shared.origin = address?.origin
         let source = PodcastLibrary(database: db, transport: address.map { transportFactory($0) })
         libraryRevision = initial.revision
         library = prepared
@@ -780,19 +781,21 @@ public final class ApplicationModel {
         }
         _ = await editing?.edit([change], name: name, reload: true)
     }
-    public func resolveEpisodeDetails(_ id: String) async {
-        guard let database else { return }
-        let token = generation
-        let store = database.episodeStore
-        guard let source = try? await store.publisherSource(for: id), generation == token else { return }
-        if source.websiteURL == nil {
-            _ = try? await libraryEditing?.source.readPodcast(source.feedURL)
+    /// A landed download answers for the audio: read its ID3 Chapters now, so panes and menus show
+    /// them without a request of their own. A failed lookup waits for the next play or download.
+    private func resolveDownloadedChapters(_ ids: [String]) {
+        guard let database, let downloads, !ids.isEmpty else { return }
+        let token = generation, origin = origin.flatMap(URL.init(string:))
+        Task { [weak self] in
+            var found = false
+            for id in ids {
+                guard let file = await downloads.stored(id) else { continue }
+                let chapters = try? await ChapterResolver.resolve(episodeID: id, origin: origin, database: database, stored: file)
+                found = found || chapters?.isEmpty == false
+            }
+            guard found, let self, self.generation == token else { return }
+            self.playback?.refresh()
         }
-        guard generation == token else { return }
-        _ = try? await ChapterResolver.resolve(episodeID: id, origin: origin.flatMap(URL.init(string:)), database: database)
-        guard generation == token else { return }
-        if source.websiteURL == nil { await reloadLocal() }
-        if generation == token { playback?.refresh() }
     }
     public func setDownloadRule(subscription: String, mode: DownloadMode, cap: Int64?) {
         Task { _ = await setDownloadRules(subscriptions: [subscription], mode: mode, cap: cap) }
@@ -857,6 +860,7 @@ public final class ApplicationModel {
             return safe
         }
         guard !completed.isEmpty else { return }
+        resolveDownloadedChapters(completed.compactMap { $0.1 ? $0.0 : nil })
         let token = generation
         let summaries = try? await database?.episodeStore.summaries(ids: completed.map { $0.0 }, generation: 0).value
         guard generation == token else { return }
@@ -912,7 +916,7 @@ public final class ApplicationModel {
         syncTask?.cancel(); monitor?.cancel()
         syncTask = nil; syncSchedule = SyncSchedule(); monitor = nil
         store.currentOrigin = nil
-        database = nil; client = nil; library = nil; libraryEditing = nil; origin = nil
+        database = nil; client = nil; library = nil; libraryEditing = nil; origin = nil; ArtworkImages.shared.origin = nil
         bringOver = nil; bringOverSource = nil; acceptingBringOver = false; bringOverPreview = nil; bringOverJob = nil; bringOverError = nil; bringOverAvailable = false
         connecting = false; syncing = false; connectionError = nil; syncError = nil; compatibilityFailure = nil; lastSync = nil
         resetFeedRefresh(); feedRefreshIssue = nil

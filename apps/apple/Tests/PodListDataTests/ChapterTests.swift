@@ -79,7 +79,9 @@ private func chapterDatabase() async throws -> LocalDatabase {
 @Test func standaloneStreamedID3FallbackAndFailedLookupsRetry() async throws {
     let db = try await chapterDatabase(), publisher = PublisherChaptersFixture()
     await publisher.setOffline(true)
-    #expect(try await ChapterResolver.resolve(episodeID: "e", origin: nil, database: db, publisher: publisher).isEmpty)
+    await #expect(throws: ChapterResolver.ChapterLookupFailure.self) {
+        try await ChapterResolver.resolve(episodeID: "e", origin: nil, database: db, publisher: publisher)
+    }
     #expect(try await db.query("SELECT chapters_fetched_at FROM episode").first?["chapters_fetched_at"] == .null)
     await publisher.setOffline(false); await publisher.setJSON(#"{"chapters":[]}"#)
     let chapters = try await ChapterResolver.resolve(episodeID: "e", origin: nil, database: db, publisher: publisher)
@@ -102,4 +104,18 @@ private func chapterDatabase() async throws -> LocalDatabase {
     try await db.upsertLibrary(subscriptions: [], episodes: [replaced])
     #expect(try await db.readCatalogueFixture().episodes.first?.chapters.isEmpty == true)
     #expect(try await db.query("SELECT chapters_fetched_at FROM episode").first?["chapters_fetched_at"] == .null)
+}
+
+@Test func storedFileAnswersWithoutReadingThePublishersAudio() async throws {
+    let db = try await chapterDatabase(), publisher = PublisherChaptersFixture()
+    await publisher.setJSON(#"{"chapters":[]}"#)
+    let file = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+    defer { try? FileManager.default.removeItem(at: file) }
+    // A file without ID3 Chapters is still the Episode's audio: the answer is none, and final.
+    try Data(count: 64).write(to: file)
+    #expect(try await ChapterResolver.resolve(episodeID: "e", origin: nil, database: db, stored: file, publisher: publisher).isEmpty)
+    #expect(await publisher.reads == ["https://publisher/chapters.json"])
+    #expect(try await db.query("SELECT chapters_fetched_at FROM episode").first?["chapters_fetched_at"] != .null)
+    #expect(try await ChapterResolver.resolve(episodeID: "e", origin: nil, database: db, stored: file, publisher: publisher).isEmpty)
+    #expect(await publisher.reads.count == 1)
 }

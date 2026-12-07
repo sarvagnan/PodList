@@ -10,6 +10,11 @@ export const catalogueKey = "catalogue"
 export const serverStateKey = "server:state"
 export const playedKey = "local:played"
 export const episodeFactsKey = "local:episode-facts"
+/** Invalidated when an Episode's Chapters are found, by playback or from a download: its own
+ * key refreshes its detail, and the shared key tells the player. */
+export const chaptersKey = "chapters"
+export const storedChaptersKey = (episodeId: string) => `${chaptersKey}:${episodeId}`
+export const chaptersFound = (episodeId: string) => ({ [chaptersKey]: [episodeId] })
 export const entryMembershipKey = "local:entry-membership"
 export const progressMembershipKey = "local:progress-membership"
 

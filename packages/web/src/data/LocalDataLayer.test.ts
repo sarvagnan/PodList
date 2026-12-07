@@ -3,12 +3,14 @@ import { Library, Operation, PlaybackSettings, Units } from "@podlist/domain"
 import { Effect, Layer, Schema, SubscriptionRef } from "effect"
 import * as Reactivity from "effect/reactivity/Reactivity"
 import { SqlClient } from "effect/sql"
+import vectors from "../../../domain/protocol/id3-chapters.json" with { type: "json" }
+import { type DownloadStatus, Downloads } from "../downloads/DownloadService.ts"
 import { DownloadStore } from "../platform/DownloadStore.ts"
 import * as LocalDb from "../platform/LocalDb.ts"
 import { upsertEpisodes, upsertSubscriptions } from "../sync/Catalogue.ts"
 import { SyncEngine } from "../sync/SyncEngine.ts"
 import { Offline, Transport } from "../sync/Transport.ts"
-import { catalogueKey, DataLayer } from "./DataLayer.ts"
+import { catalogueKey, DataLayer, storedChaptersKey } from "./DataLayer.ts"
 import { LocalDataLayer } from "./LocalDataLayer.ts"
 
 const defaults = new PlaybackSettings.PlaybackSettings({
@@ -233,7 +235,8 @@ describe("Connected Chapters", () => {
       yield* upsertSubscriptions([subscription])
       yield* upsertEpisodes([episode])
       const data = yield* DataLayer
-      expect(yield* data.chapters(episodeId)).toEqual([])
+      // Not an answer: playback asks again at the next play.
+      expect(yield* data.chapters(episodeId).pipe(Effect.flip)).toBeInstanceOf(Offline)
 
       // The catalogue replaces the audio while the request is in flight.
       server.online = true
@@ -246,8 +249,105 @@ describe("Connected Chapters", () => {
       expect(yield* data.chapters(episodeId)).toMatchObject([{ title: "From the server" }])
       server.during = Effect.void
       server.online = false
-      expect(yield* data.chapters(episodeId)).toEqual([])
+      expect(yield* data.chapters(episodeId).pipe(Effect.flip)).toBeInstanceOf(Offline)
       expect(server.requests).toBe(3)
     }).pipe(Effect.provide(connected))
+  )
+})
+
+describe("Chapters from a download", () => {
+  const episodeId = "ep_download_chapters"
+  const vector = vectors.cases.find((c) => c.chapters.length > 0)!
+  const id3 = Uint8Array.from(atob(vector.base64), (char) => char.charCodeAt(0))
+  const server = { requests: 0 }
+  const file = { stored: false }
+  const downloaded = LocalDataLayer.pipe(
+    Layer.provideMerge(
+      Layer.effect(
+        Downloads,
+        Effect.gen(function* () {
+          return Downloads.of({
+            status: yield* SubscriptionRef.make<ReadonlyMap<string, DownloadStatus>>(new Map()),
+            download: () => Effect.void,
+            cancel: () => Effect.void,
+            remove: () => Effect.void,
+            playableUrl: () => Effect.succeed(null)
+          })
+        })
+      )
+    ),
+    Layer.provide(
+      Layer.succeed(
+        DownloadStore,
+        DownloadStore.of({
+          save: () => Effect.die("unused"),
+          has: () => Effect.succeed(file.stored),
+          remove: () => Effect.void,
+          list: Effect.succeed([]),
+          readPrefix: (id, bytes) =>
+            Effect.succeed(file.stored && id === episodeId ? id3.subarray(0, bytes) : null),
+          playableUrl: () => Effect.succeed(null)
+        })
+      )
+    ),
+    Layer.provideMerge(SyncEngine.layer({ defaults, deviceName: "test" })),
+    Layer.provideMerge(LocalDb.layerMemory),
+    Layer.provideMerge(Reactivity.layer),
+    Layer.provide(
+      Layer.succeed(
+        Transport,
+        Transport.of({
+          ...transport,
+          chapters: () =>
+            Effect.sync(() => {
+              server.requests++
+              return []
+            })
+        })
+      )
+    )
+  )
+  const episode = Schema.decodeUnknownSync(Library.Episode)({
+    ...Schema.encodeSync(Library.Episode)(episodes[0]!),
+    id: episodeId,
+    chapters: []
+  })
+
+  it.effect("reads them from the stored file when it lands, not when the Episode is read", () =>
+    Effect.gen(function* () {
+      Object.assign(server, { requests: 0 })
+      file.stored = false
+      yield* upsertSubscriptions([subscription])
+      yield* upsertEpisodes([episode])
+      const data = yield* DataLayer
+      const downloads = yield* Downloads
+      const reactivity = yield* Reactivity.Reactivity
+
+      // Opening the Episode shows what is stored, and asks no one.
+      expect((yield* data.episodeDetail(episodeId))?.storedChapters).toEqual([])
+      expect(server.requests).toBe(0)
+
+      const stored = new Promise<void>((resolve) =>
+        reactivity.registerUnsafe([storedChaptersKey(episodeId)], () => resolve())
+      )
+      yield* SubscriptionRef.set(
+        downloads.status,
+        new Map([[episodeId, { _tag: "Downloading", received: 0, total: null } as DownloadStatus]])
+      )
+      file.stored = true
+      yield* SubscriptionRef.set(
+        downloads.status,
+        new Map([
+          [episodeId, { _tag: "Stored", bytes: id3.length, manual: true } as DownloadStatus]
+        ])
+      )
+      yield* Effect.promise(() => stored)
+
+      expect((yield* data.episodeDetail(episodeId))?.storedChapters).toEqual(
+        vector.chapters.map((c) => ({ start: c.start, title: c.title, artworkUrl: null }))
+      )
+      // The file answered: no request to the server, or through it to the publisher.
+      expect(server.requests).toBe(0)
+    }).pipe(Effect.provide(downloaded))
   )
 })
