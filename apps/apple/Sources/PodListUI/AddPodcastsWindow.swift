@@ -89,7 +89,7 @@ struct AddPodcastsScreen: SwiftUI.View {
                             HStack {
                                 Button { openResult(result) } label: {
                                     HStack {
-                                        ArtworkView(url: result.artworkUrl.flatMap(URL.init(string:)), title: result.title, size: 48)
+                                        ArtworkView(url: result.artworkUrl.flatMap(URL.init(string:)), title: result.title, size: 48, direct: true)
                                         VStack(alignment: .leading) { Text(result.title); Text(result.author ?? "").foregroundStyle(MacReadableSecondaryStyle()) }
                                     }
                                 }.buttonStyle(.plain).accessibilityLabel("Open Podcast page for \(result.title)")

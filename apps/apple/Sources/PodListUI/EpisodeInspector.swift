@@ -5,19 +5,32 @@ import PodListDomain
 
 /// Resolved artwork, or the podcast's initials when there is none. Callers pass the podcast title, since
 /// Episode artwork falls back to the podcast's.
-/// Images come from ``ArtworkImages``: one small version of each, kept on disk, never the feed's original.
+/// Library images come from ``ArtworkImages``: one small version of each, kept on disk, never the
+/// feed's original. `direct` is for images outside the Library (search results, an unsubscribed
+/// podcast), which the server won't resize: those load as a one-off view of the original.
 struct ArtworkView: SwiftUI.View {
     let url: URL?
     let title: String
     let size: CGFloat
     var initials: String? = nil
+    var direct = false
     @State private var loaded: Loaded?
 
     private struct Loaded { let url: URL; let image: NSImage }
 
     var body: some SwiftUI.View {
         Group {
-            if let loaded, loaded.url == url {
+            if direct, let url, Self.canLoad(url) {
+                AsyncImage(url: url) { phase in
+                    if let image = phase.image {
+                        image.resizable().scaledToFill()
+                            .frame(width: size, height: size)
+                            .clipShape(RoundedRectangle(cornerRadius: min(12, size / 8)))
+                    } else {
+                        placeholder
+                    }
+                }
+            } else if !direct, let loaded, loaded.url == url {
                 Image(nsImage: loaded.image).resizable().scaledToFill()
                     .frame(width: size, height: size)
                     .clipShape(RoundedRectangle(cornerRadius: min(12, size / 8)))
@@ -27,7 +40,7 @@ struct ArtworkView: SwiftUI.View {
         }
         .accessibilityLabel("Artwork for \(title)")
         .task(id: url) {
-            guard let url, Self.canLoad(url) else { loaded = nil; return }
+            guard !direct, let url, Self.canLoad(url) else { loaded = nil; return }
             if let image = await ArtworkImages.shared.image(url, size: .init(points: size)), !Task.isCancelled {
                 loaded = Loaded(url: url, image: image)
             }
@@ -119,7 +132,7 @@ struct EpisodeInspector: SwiftUI.View {
             let artworkSize: CGFloat = podcastPreview.artworkURL.map(ArtworkView.canLoad) == true ? 180 : 88
             ScrollView {
                 VStack(alignment: .leading, spacing: 16) {
-                    ArtworkView(url: podcastPreview.artworkURL, title: podcastPreview.podcast, size: artworkSize)
+                    ArtworkView(url: podcastPreview.artworkURL, title: podcastPreview.podcast, size: artworkSize, direct: true)
                         .frame(maxWidth: .infinity)
                     Text(podcastPreview.title).macContentFont(.title2).bold().fixedSize(horizontal: false, vertical: true)
                     Text(podcastPreview.podcast).macContentFont(.headline).foregroundStyle(MacReadableSecondaryStyle())

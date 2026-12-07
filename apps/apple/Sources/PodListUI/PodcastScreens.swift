@@ -195,7 +195,7 @@ struct PodcastPageScreen: SwiftUI.View {
         return PodcastPageLayout { descriptionHeight, compact in
             VStack(alignment: .leading, spacing: compact ? 6 : 12) {
                 HStack(alignment: .top, spacing: 16) {
-                    ArtworkView(url: page.artworkURL, title: page.title, size: compact ? 48 : 96)
+                    ArtworkView(url: page.artworkURL, title: page.title, size: compact ? 48 : 96, direct: !subscribed)
                     VStack(alignment: .leading, spacing: compact ? 2 : 6) {
                         Text(page.title).macContentFont(compact ? .headline : .title2).bold().lineLimit(compact ? 1 : 2)
                         if !compact {

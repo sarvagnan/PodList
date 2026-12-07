@@ -95,4 +95,22 @@ private let art = URL(string: "https://publisher.example/art.png")!
     #expect(await relaunched.image(art, size: .standard) != nil)
     #expect(server.count == 2)
 }
+/// An unsubscribed podcast's image is refused by the server until it is in the catalogue: after
+/// Subscribe, the same URL must load.
+@MainActor @Test func aServerRefusalIsNotRememberedForTheSession() async throws {
+    let directory = temporaryDirectory()
+    defer { try? FileManager.default.removeItem(at: directory) }
+    let subscribed = Mutex(false), server = Requests()
+    let reply = png(width: 256, height: 256)
+    let images = ArtworkImages(directory: directory, publisher: Publisher(), server: { url in
+        server.record(url)
+        guard subscribed.withLock({ $0 }) else { throw URLError(.badServerResponse) }
+        return reply
+    })
+    images.origin = URL(string: "https://podlist.example")!
+    #expect(await images.image(art, size: .standard) == nil)
+    subscribed.withLock { $0 = true }
+    #expect(await images.image(art, size: .standard) != nil)
+    #expect(server.count == 2)
+}
 #endif

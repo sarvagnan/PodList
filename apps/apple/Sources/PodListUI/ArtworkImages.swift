@@ -7,8 +7,8 @@ import PodListData
 import UniformTypeIdentifiers
 
 /// Podcast, Episode and Chapter artwork, as one 256 px version of each image (512 px for the large
-/// Now Playing artwork), kept on disk and reused at every size. Views never fetch a feed's original
-/// image. With a server, its `/api/artwork` resizes and remembers failures; without one, each
+/// Now Playing artwork), kept on disk and reused at every size. Library views never fetch a feed's
+/// original image. With a server, its `/api/artwork` resizes and remembers failures; without one, each
 /// original is downloaded once and downscaled here, and a publisher's failure is remembered for
 /// ``failureRetry``, as the server does.
 @MainActor final class ArtworkImages {
@@ -24,15 +24,13 @@ import UniformTypeIdentifiers
 
     /// The server that resizes artwork, or nil for standalone.
     var origin: URL? {
-        didSet { if origin != oldValue { memory.removeAllObjects(); refused = [] } }
+        didSet { if origin != oldValue { memory.removeAllObjects() } }
     }
     private let directory: URL?
     private let publisher: any PublisherReader
     private let server: @Sendable (URL) async throws -> Data
     private let memory = NSCache<NSString, NSImage>()
     private var running: [String: Task<Outcome, Never>] = [:]
-    /// Images the server could not supply this session; it remembers the publisher's failure.
-    private var refused: Set<String> = []
 
     init(directory: URL? = FileManager.default.urls(for: .cachesDirectory, in: .userDomainMask).first?
             .appendingPathComponent("PodList/Artwork", isDirectory: true),
@@ -49,7 +47,6 @@ import UniformTypeIdentifiers
         let origin = origin
         // Standalone, one download makes both sizes; a server is asked for each size.
         let fetchKey = origin == nil ? url.absoluteString : key
-        guard !refused.contains(fetchKey) else { return nil }
         let task: Task<Outcome, Never>
         if let existing = running[fetchKey] { task = existing } else {
             let directory = directory, publisher = publisher, server = server
@@ -65,19 +62,16 @@ import UniformTypeIdentifiers
             guard let data = images[size.rawValue], let image = NSImage(data: data) else { return nil }
             memory.setObject(image, forKey: key as NSString)
             return image
-        case .refused:
-            refused.insert(fetchKey)
-            return nil
         case .unavailable:
+            // Not remembered here: the server remembers a publisher's failure, and standalone keeps
+            // it on disk. A view asks once while it shows.
             return nil
         }
     }
 
     enum Outcome: Sendable {
         case images([Int: Data])
-        /// Not to be asked for again this session.
-        case refused
-        /// Offline or interrupted: asked for again when a view next appears.
+        /// Refused, offline or interrupted: asked for again when a view next appears.
         case unavailable
     }
 
@@ -106,14 +100,13 @@ import UniformTypeIdentifiers
         }
         var images: [Int: Data] = [:]
         if let origin {
-            guard let address = serverURL(origin, image: url, size: size) else { return .refused }
+            guard let address = serverURL(origin, image: url, size: size) else { return .unavailable }
             do { images[size.rawValue] = try await server(address) }
-            catch is URLError { return .unavailable }
-            catch { return .refused }
+            catch { return .unavailable }
         } else {
             let failed = directory.map { file($0, image: url, suffix: "failed") }
             if let failed, let modified = try? failed.resourceValues(forKeys: [.contentModificationDateKey]).contentModificationDate,
-               Date().timeIntervalSince(modified) < failureRetry { return .refused }
+               Date().timeIntervalSince(modified) < failureRetry { return .unavailable }
             do {
                 let original = try await publisher.read(url)
                 for size in Size.allCases {
@@ -125,7 +118,7 @@ import UniformTypeIdentifiers
             } catch {
                 if let failed { try? FileManager.default.createDirectory(at: failed.deletingLastPathComponent(), withIntermediateDirectories: true)
                     try? Data().write(to: failed) }
-                return .refused
+                return .unavailable
             }
         }
         if let directory {
