@@ -91,7 +91,7 @@ Android 17 ignores orientation and resizing locks on large screens, so this is r
 - **iPhone Duo:** a 5.4-inch outer and a 7.6-inch inner screen, keeping your place on folding. The inner screen uses the wider layout.
 - **iPad:** every size, in freely resizable windows.
 - **Mac:** resizable windows.
-- **CarPlay:** added once the entitlement is granted.
+- **CarPlay:** an audio scene in the iPhone app (pod-apx.21), which runs once the entitlement is granted.
 
 Layouts collapse through `NavigationSplitView` and size classes. Phase 2 is checked on Mac windows; phase 3 adds the small iPhone, Duo and iPad targets.
 
@@ -158,4 +158,4 @@ Windows and Linux packaging, and the MCP server. The local data layer stays, and
 
 ## Not on the roadmap
 
-Watches, TVs and Vision Pro (owner, 8 Nov 2026: not at the moment).
+Watches, TVs and Vision Pro (owner, 8 Nov 2026: not at the moment). On 8 Dec 2026 the owner asked for a bare-minimum Apple TV app alongside the first iPhone, iPad and CarPlay builds (pod-apx.21); it is compiled, not yet run.

@@ -1,5 +1,11 @@
 #if os(macOS)
 import AppKit
+/// The image type the platform's views draw.
+typealias PlatformImage = NSImage
+#else
+import UIKit
+typealias PlatformImage = UIImage
+#endif
 import CryptoKit
 import Foundation
 import ImageIO
@@ -34,8 +40,8 @@ import UniformTypeIdentifiers
     /// screens of the busiest Mac layout (a tall sidebar of 44 pt rows beside a queue of 28 pt rows, plus
     /// the player, Inspector and Chapters), where Android's 8 MiB holds 32 for one phone screen.
     nonisolated static let memoryLimit = 48 * 1024 * 1024
-    let memory: NSCache<NSString, NSImage> = {
-        let memory = NSCache<NSString, NSImage>(); memory.totalCostLimit = memoryLimit; return memory
+    let memory: NSCache<NSString, PlatformImage> = {
+        let memory = NSCache<NSString, PlatformImage>(); memory.totalCostLimit = memoryLimit; return memory
     }()
     private let storing: @Sendable (URL, Size) async -> Void
     private var running: [String: Task<Outcome, Never>] = [:]
@@ -55,7 +61,7 @@ import UniformTypeIdentifiers
         self.storing = storing
     }
 
-    func image(_ url: URL, size: Size) async -> NSImage? {
+    func image(_ url: URL, size: Size) async -> PlatformImage? {
         let key = "\(size.rawValue) \(url.absoluteString)"
         if let image = memory.object(forKey: key as NSString) { return image }
         let origin = origin
@@ -69,12 +75,17 @@ import UniformTypeIdentifiers
         if running[loadKey] == task { running[loadKey] = nil }
         switch outcome {
         case .image(let data):
+            #if os(macOS)
             guard let image = NSImage(data: data), let pixels = image.representations.first else { return nil }
             memory.setObject(image, forKey: key as NSString, cost: pixels.pixelsWide * pixels.pixelsHigh * 4)
+            #else
+            guard let image = UIImage(data: data), let pixels = image.cgImage else { return nil }
+            memory.setObject(image, forKey: key as NSString, cost: pixels.width * pixels.height * 4)
+            #endif
             return image
         case .standIn(let data):
             // Not kept as the 512 px image, so a later request still makes it.
-            return NSImage(data: data)
+            return PlatformImage(data: data)
         case .unavailable:
             // Not remembered here: the server remembers a publisher's failure, and standalone keeps
             // it on disk. A view asks once while it shows.
@@ -239,4 +250,3 @@ import UniformTypeIdentifiers
         return data
     }
 }
-#endif

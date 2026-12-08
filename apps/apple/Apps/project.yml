@@ -1,0 +1,67 @@
+# The iPhone and iPad app (with its CarPlay scene) and the Apple TV app. SwiftPM can't make iOS or
+# tvOS app bundles, so these thin targets wrap the local package's PodListUI. Regenerate with
+# `xcodegen generate` in this directory after changing this file; the generated project is checked in.
+name: PodListApps
+options:
+  bundleIdPrefix: app.podlist
+  deploymentTarget:
+    iOS: "26.0"
+    tvOS: "26.0"
+  createIntermediateGroups: true
+settings:
+  base:
+    SWIFT_VERSION: "6.0"
+    MARKETING_VERSION: 0.1.0
+    CURRENT_PROJECT_VERSION: 1
+    PRODUCT_NAME: PodList
+    CODE_SIGN_STYLE: Automatic
+    ASSETCATALOG_COMPILER_GLOBAL_ACCENT_COLOR_NAME: AccentColor
+    ENABLE_USER_SCRIPT_SANDBOXING: YES
+packages:
+  PodList:
+    path: ..
+targets:
+  PodListPhone:
+    type: application
+    platform: iOS
+    sources:
+      - path: iOS
+        excludes: [Info.plist, PodList.entitlements]
+      - path: Shared/Assets.xcassets
+    dependencies:
+      - package: PodList
+        product: PodListUI
+    settings:
+      base:
+        PRODUCT_BUNDLE_IDENTIFIER: app.podlist.ios
+        INFOPLIST_FILE: iOS/Info.plist
+        CODE_SIGN_ENTITLEMENTS: iOS/PodList.entitlements
+        TARGETED_DEVICE_FAMILY: "1,2"
+        # No app icon yet.
+        ASSETCATALOG_COMPILER_APPICON_NAME: ""
+  PodListTV:
+    type: application
+    platform: tvOS
+    sources:
+      - path: tvOS
+        excludes: [Info.plist]
+      - path: Shared/Assets.xcassets
+    dependencies:
+      - package: PodList
+        product: PodListUI
+    settings:
+      base:
+        PRODUCT_BUNDLE_IDENTIFIER: app.podlist.tv
+        INFOPLIST_FILE: tvOS/Info.plist
+        TARGETED_DEVICE_FAMILY: "3"
+        # No app icon or Top Shelf image yet; tvOS needs a layered brand asset set.
+        ASSETCATALOG_COMPILER_APPICON_NAME: ""
+schemes:
+  PodListPhone:
+    build:
+      targets:
+        PodListPhone: all
+  PodListTV:
+    build:
+      targets:
+        PodListTV: all

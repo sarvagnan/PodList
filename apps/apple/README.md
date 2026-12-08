@@ -1,7 +1,7 @@
 # PodList Apple
 
 Phase 2, milestones 1–4: shared domain/data, the Mac Library, playback, downloads, Playlist editing, Library, Views, Settings and automation. Swift 6 language mode,
-macOS 26 and iOS 26 minimums, no third-party packages. The installed Swift 6.4 toolchain
+macOS 26, iOS 26 and tvOS 26 minimums, no third-party packages. The installed Swift 6.4 toolchain
 builds this package. The Mac window follows variant B in `docs/design/mac.md`.
 
 ## Build and test
@@ -143,6 +143,35 @@ adjust it. The Controls menu offers Playback Speed, Sleep Timer, Chapter command
 Playing and Open Active Playlist, alongside the transport commands. Space remains available
 for text entry.
 
+## iPhone, iPad, Apple TV and CarPlay
+
+A first, bare-minimum version (pod-apx.21), built but not yet run on a simulator or device.
+SwiftPM can't make iOS or tvOS app bundles, so `Apps/project.yml` describes two thin app targets
+over the local package's `PodListUI`. Regenerate `Apps/PodListApps.xcodeproj` with
+`xcodegen generate` in `Apps/` after changing it. With the module-cache environment above:
+
+```sh
+xcodebuild build -project Apps/PodListApps.xcodeproj -scheme PodListPhone \
+  -destination 'generic/platform=iOS Simulator' -derivedDataPath .build/xcode-apps CODE_SIGNING_ALLOWED=NO
+xcodebuild build -project Apps/PodListApps.xcodeproj -scheme PodListTV \
+  -destination 'generic/platform=tvOS Simulator' -derivedDataPath .build/xcode-apps CODE_SIGNING_ALLOWED=NO
+```
+
+- **PodListPhone** (`app.podlist.ios`, iPhone and iPad): Welcome connects to a server or starts
+  a Standalone Device, then a split view of Views, Playlists and Subscriptions, Episodes and
+  Episode details that collapses into one stack on iPhone. A bar shows the playing Episode;
+  it opens a Now Playing sheet. Audio continues in the background. A Standalone Device adds
+  podcasts by feed address.
+- **CarPlay** is an audio scene in the same app: Playlists and Views as lists, each Episode list,
+  then the system Now Playing. It needs the `com.apple.developer.carplay-audio` entitlement
+  (in `Apps/iOS/PodList.entitlements`) and a signing team before it can run.
+- **PodListTV** (`app.podlist.tv`): connects to a server, browses Views and Playlists, and plays
+  in a full-screen Now Playing. It doesn't download, and keeps its database in Caches.
+
+The screens live in `Sources/PodListUI/Compact`, compiled only for iOS and tvOS. The browse
+tree and Episode list they share (`LibraryBrowse.swift`) compile everywhere and are tested
+with `swift test`.
+
 ## Playback and downloads
 
 AVPlayer plays downloaded audio first, otherwise the publisher directly, then the server's
@@ -234,8 +263,8 @@ manual validation on the Mac. A local development bundle is available below; dis
   delegate adapter reports transfer progress without exposing partials.
 - **PodListUI** holds main-actor observable application/window models, immutable Sendable
   Library projections, connection validation, and the SwiftUI screens. Domain and data stay
-  independent of SwiftUI. The Mac presentation is conditionally compiled; models can be reused
-  by the later iPhone/iPad targets. `LocalDatabase.readLibraryMetadata()` reads State and
+  independent of SwiftUI. The Mac presentation is conditionally compiled; the iPhone, iPad, Apple TV
+  and CarPlay screens in `Compact/` reuse the same models. `LocalDatabase.readLibraryMetadata()` reads State and
   Subscription metadata. The Episode store backs catalogue lists and detail queries.
 - **PodListAutomation** contains Sendable JSON values, the MCP message handler and the local
   Unix socket transport. It has no UI or database dependency.

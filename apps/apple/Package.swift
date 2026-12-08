@@ -4,7 +4,7 @@ import PackageDescription
 let package = Package(
     name: "PodList",
     defaultLocalization: "en",
-    platforms: [.macOS(.v26), .iOS(.v26)],
+    platforms: [.macOS(.v26), .iOS(.v26), .tvOS(.v26)],
     products: [
         .library(name: "PodListDomain", targets: ["PodListDomain"]),
         .library(name: "PodListData", targets: ["PodListData"]),
