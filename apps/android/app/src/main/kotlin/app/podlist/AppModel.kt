@@ -159,7 +159,7 @@ class AppModel(application: Application) : AndroidViewModel(application) {
             } }
             if (inverse.isNotEmpty()) recordHistory(current, AppMessage(message, formatArgs = namedArgs, feedbackSheet = sheet),
                 ReversibleEdit((change as? Change.SaveView)?.view?.id) { changesStep(current, inverse).apply() }, typingGroup,
-                notify = change !is Change.SetPlaybackSettings && change !is Change.SetSubscriptionOverrides && change !is Change.SetTrashDays && change !is Change.SetDownloadRule && change !is Change.SetClearOnPlayed)
+                notify = change !is Change.SetPlaybackSettings && change !is Change.SetSubscriptionOverrides && change !is Change.SetTrashDays && change !is Change.SetFeedRefreshInterval && change !is Change.SetDownloadRule && change !is Change.SetClearOnPlayed)
             finished?.invoke()
         } }
     }
@@ -377,10 +377,7 @@ class AppModel(application: Application) : AndroidViewModel(application) {
                 withContext(Dispatchers.IO) {
                     when (target) {
                         FeedRefreshTarget.All -> current.source.refreshAllFeeds()
-                        is FeedRefreshTarget.Podcast -> {
-                            current.source.refreshSubscription(target.id)
-                            null
-                        }
+                        is FeedRefreshTarget.Podcast -> current.source.refreshSubscription(target.id)
                     }
                 }
             }, sync = {
@@ -395,8 +392,24 @@ class AppModel(application: Application) : AndroidViewModel(application) {
                 else if (result.syncError is SyncCompatibilityFailure) syncFailed(result.syncError)
             }
             if (result.succeeded) {
-                messages.trySend(AppMessage(if (target == FeedRefreshTarget.All) R.string.feeds_refreshed else R.string.podcast_refreshed))
+                // Feeds that weren't due were left alone: say when they were last checked.
+                val summary = result.summary
+                val notice = FeedRefreshNotice.of(summary?.checked ?: 0, summary?.skipped.orEmpty().map { it.checkedAt }, System.currentTimeMillis())
+                messages.trySend(if (notice == FeedRefreshNotice.Refreshed) AppMessage(if (target == FeedRefreshTarget.All) R.string.feeds_refreshed else R.string.podcast_refreshed)
+                    else AppMessage(R.string.feed_refresh_result, formatArgs = listOf(feedRefreshNoticeText(getApplication<Application>().resources, notice))))
             }
+        }
+    }
+
+    /** A server older than protocol v8 can't record the interval, so say so instead of failing the edit. */
+    internal fun setFeedRefreshInterval(minutes: Long) {
+        val current = session.value ?: return
+        val change = Change.SetFeedRefreshInterval(minutes)
+        viewModelScope.launch {
+            val supported = current.source.server == null || withContext(Dispatchers.IO) {
+                (current.db.getMeta("serverProtocolVersion")?.toIntOrNull() ?: SyncProtocol.LegacyVersion) >= SyncProtocol.minimumVersion(change)
+            }
+            if (supported) edit(change) else messages.trySend(AppMessage(R.string.feed_check_server_update))
         }
     }
     fun requestSync() { triggers.trySend(Unit) }

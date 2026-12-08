@@ -169,6 +169,7 @@ internal fun editMessage(change: Change): Int = when (change) {
     is Change.SetPlaybackSettings -> R.string.playback_settings_changed
     is Change.SetSubscriptionOverrides -> R.string.subscription_settings_changed
     is Change.SetTrashDays -> R.string.trash_retention_changed
+    is Change.SetFeedRefreshInterval -> R.string.feed_check_changed
     is Change.SetClearOnPlayed -> R.string.clear_on_played_changed
     else -> R.string.m4_setting_changed
 }

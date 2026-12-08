@@ -24,6 +24,7 @@ internal fun SettingsScreen(data: ScreenData, session: Session, open: (String) -
     val model = LocalAppModel.current
     var showAppearance by rememberSaveable { mutableStateOf(initialAppearance) }
     var retention by rememberSaveable { mutableStateOf(false) }
+    var feedCheck by rememberSaveable { mutableStateOf(false) }
     val actions = remember(session) { model.opml(session) }
     val opml by actions.state.collectAsState()
     val busy = opml.busy
@@ -40,8 +41,8 @@ internal fun SettingsScreen(data: ScreenData, session: Session, open: (String) -
     LaunchedEffect(reveal) {
         if (reveal != null && reveal!!.token != revealed && reveal!!.route == "settings") {
             val key = reveal!!.key
-            val index = if (key in playbackKeys) playbackKeys.indexOf(key) + 2 else {
-                val retentionIndex = 11 + (if (opml.selection != null) 1 else 0) + (if (opml.progress != null) 1 else 0) + (if (busy) 1 else 0) +
+            val index = if (key in playbackKeys) playbackKeys.indexOf(key) + 2 else if (key == SettingKey.FeedRefresh) 8 else {
+                val retentionIndex = 12 + (if (opml.selection != null) 1 else 0) + (if (opml.progress != null) 1 else 0) + (if (busy) 1 else 0) +
                     (if (!busy && opml.progress?.remaining?.isNotEmpty() == true) 1 else 0) +
                     (if (error != null) 1 else 0) + (if (summary != null) 1 else 0)
                 if (key == SettingKey.TrashRetention) retentionIndex else retentionIndex + 2
@@ -58,6 +59,7 @@ internal fun SettingsScreen(data: ScreenData, session: Session, open: (String) -
         playbackKeys.forEach { key -> item(key = key) { PlaybackSettingsEditor(data.state.playbackSettings, key) } }
         item { Section(stringResource(R.string.m4_your_listening)); SettingsRow(stringResource(R.string.m4_listening_stats), stringResource(R.string.m4_stats_hint)) { open("listening-stats") } }
         item { Section(stringResource(R.string.m4_your_podcasts)) }
+        item(key = SettingKey.FeedRefresh) { ValueRow(stringResource(R.string.check_feeds), stringResource(feedCheckLabel(FeedPolling.minutesOf(data.state))), help = stringResource(R.string.check_feeds_help)) { feedCheck = true } }
         item { ValueRow(stringResource(R.string.m4_import_opml), stringResource(R.string.m4_import_help), enabled = !busy) { picker.launch(arrayOf("text/*", "application/xml", "application/octet-stream")) } }
         item { ValueRow(stringResource(R.string.m4_export_opml), stringResource(R.string.m4_export_help), enabled = !busy) { export.launch("podlist-subscriptions.opml") } }
         item { Hint(stringResource(R.string.opml_lifecycle)) }
@@ -109,6 +111,9 @@ internal fun SettingsScreen(data: ScreenData, session: Session, open: (String) -
     }
     if (showAppearance) EditorSheet(stringResource(R.string.appearance), { showAppearance = false }) {
         ChoiceRows(app.podlist.data.Appearance.entries.map { it to stringResource(appearanceLabel(it)) }, appearance, choose = model::setAppearance)
+    }
+    if (feedCheck) EditorSheet(stringResource(R.string.check_feeds), { feedCheck = false }) {
+        ChoiceRows(FeedPolling.ChoicesMinutes.map { it to stringResource(feedCheckLabel(it)) }, FeedPolling.minutesOf(data.state), choose = model::setFeedRefreshInterval)
     }
     if (retention) EditorSheet(stringResource(R.string.m4_keep_deleted), { retention = false }) {
         ChoiceRows(listOf(7L, 14L, 30L, 60L, 90L).map { it to stringResource(R.string.m4_days, it) }, data.state.trashDays ?: 30) { model.edit(Change.SetTrashDays(it)) }
