@@ -1,6 +1,6 @@
 package app.podlist.domain
 
-enum class SettingKey { Speed, SkipIntro, SkipOutro, VolumeBoost, TrashRetention, Appearance, ClearOnPlayed, DownloadRule, KeepAtMost, PlayedThreshold }
+enum class SettingKey { Speed, SkipIntro, SkipOutro, VolumeBoost, TrashRetention, FeedRefresh, Appearance, ClearOnPlayed, DownloadRule, KeepAtMost, PlayedThreshold }
 
 /** Compare effective values: a reversal must explain exactly the settings it restored. */
 object SettingsFeedback {
@@ -14,6 +14,7 @@ object SettingsFeedback {
             if (old.volumeBoost != next.volumeBoost) add(SettingKey.VolumeBoost)
         }
         if (changes.any { it is Change.SetTrashDays } && (before.trashDays ?: 30) != (after.trashDays ?: 30)) add(SettingKey.TrashRetention)
+        if (changes.any { it is Change.SetFeedRefreshInterval } && FeedPolling.minutesOf(before) != FeedPolling.minutesOf(after)) add(SettingKey.FeedRefresh)
     }
     fun overrides(before: Change.SetSubscriptionOverrides, after: Change.SetSubscriptionOverrides): List<SettingKey> = buildList {
         if (before.playbackSettings.speed != after.playbackSettings.speed) add(SettingKey.Speed)

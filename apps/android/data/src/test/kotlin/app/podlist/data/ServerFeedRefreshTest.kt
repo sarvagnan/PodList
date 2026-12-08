@@ -22,8 +22,19 @@ class ServerFeedRefreshTest {
         assertEquals(RefreshSummary(5, 2, 2, 1), source.refreshAllFeeds())
     }
 
+    @Test fun `v8 responses report the feeds that were not due`() {
+        server(http = SyncTransport { _, _, _ ->
+            """{"checked":1,"updated":1,"notModified":0,"failed":0,"skipped":[{"subscriptionId":"a","checkedAt":100},{"subscriptionId":"b","checkedAt":200}]}"""
+        }) { source ->
+            assertEquals(RefreshSummary(1, 1, 0, 0, listOf(SkippedFeed("a", 100), SkippedFeed("b", 200))), source.refreshAllFeeds())
+        }
+        server(http = SyncTransport { _, _, _ -> """{"_tag":"NotDue","checkedAt":300}""" }) { source ->
+            assertEquals(RefreshSummary(0, 0, 0, 0, listOf(SkippedFeed("s", 300))), source.refreshSubscription("s"))
+        }
+    }
+
     @Test fun `one podcast encodes its id as a path segment and decodes both success tags`() {
-        for (result in listOf("""{"_tag":"NotModified"}""", """{"_tag":"Updated","added":2,"changed":1}""")) {
+        for ((result, summary) in listOf("""{"_tag":"NotModified"}""" to RefreshSummary(1, 0, 1, 0), """{"_tag":"Updated","added":2,"changed":1}""" to RefreshSummary(1, 1, 0, 0))) {
             var calls = 0
             server(http = SyncTransport { method, path, body ->
                 calls++
@@ -31,7 +42,7 @@ class ServerFeedRefreshTest {
                 assertEquals("/api/subscriptions/feed%20%2F%2B%3F%23/refresh", path)
                 assertNull(body)
                 result
-            }) { source -> source.refreshSubscription("feed /+?#") }
+            }) { source -> assertEquals(summary, source.refreshSubscription("feed /+?#")) }
             assertEquals(1, calls)
         }
     }

@@ -19,6 +19,7 @@ internal fun AppModel.restoredSettingsMessage(before: State, after: State, chang
         SettingKey.SkipOutro -> R.string.m4_skip_outro
         SettingKey.VolumeBoost -> R.string.volume_boost
         SettingKey.TrashRetention -> R.string.m4_keep_deleted
+        SettingKey.FeedRefresh -> R.string.check_feeds
         SettingKey.Appearance -> R.string.appearance
         SettingKey.ClearOnPlayed -> R.string.clear_on_played
         SettingKey.DownloadRule -> R.string.m4_download_rule
@@ -38,6 +39,7 @@ internal fun AppModel.restoredSettingsMessage(before: State, after: State, chang
             SettingKey.SkipOutro -> seconds(after.playbackSettings.skipOutro)
             SettingKey.VolumeBoost -> onOff(after.playbackSettings.volumeBoost)
             SettingKey.TrashRetention -> context.getString(R.string.m4_days, after.trashDays ?: 30)
+            SettingKey.FeedRefresh -> context.getString(feedCheckLabel(FeedPolling.minutesOf(after)))
             else -> error("Not a global State setting")
         })
     }

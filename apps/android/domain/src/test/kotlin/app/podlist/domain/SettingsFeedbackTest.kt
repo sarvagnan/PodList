@@ -22,6 +22,11 @@ class SettingsFeedbackTest {
             SettingsFeedback.restored(next, initial, listOf(Change.SetPlaybackSettings(initial.playbackSettings), Change.SetTrashDays(30))))
         assertEquals(emptyList(), SettingsFeedback.restored(initial, initial.copy(trashDays = 30), listOf(Change.SetTrashDays(30))))
     }
+    @Test fun `restored feed check interval compares effective minutes`() {
+        val daily = initial.copy(feedRefreshMinutes = 1440)
+        assertEquals(listOf(SettingKey.FeedRefresh), SettingsFeedback.restored(daily, initial, listOf(Change.SetFeedRefreshInterval(30))))
+        assertEquals(emptyList(), SettingsFeedback.restored(initial, initial.copy(feedRefreshMinutes = 30), listOf(Change.SetFeedRefreshInterval(30))))
+    }
     @Test fun `Subscription reversal distinguishes an inherited value from the same explicit value`() {
         val inherited = Change.SetSubscriptionOverrides("s", PlaybackSettingsOverride(), null)
         val explicit = inherited.copy(playbackSettings = PlaybackSettingsOverride(speed = 1.0), playedThreshold = 30.0)

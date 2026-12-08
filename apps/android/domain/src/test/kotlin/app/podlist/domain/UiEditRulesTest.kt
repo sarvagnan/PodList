@@ -34,12 +34,13 @@ class UiEditRulesTest {
         val view = View("v", "Original", ViewFilter(), ViewSort.PublishedDesc, null)
         val before = State.initial().copy(views = listOf(view))
         val edits = listOf(Change.SetPlaybackSettings(PlaybackSettings(1.5, 30.0, 60.0, true)), Change.SetTrashDays(7),
-            Change.SetStar("a", true), Change.SaveView(view.copy(name = "Changed")), Change.SetDownloadRule(DownloadRule("s", "d", DownloadMode.AllNew, 4)))
+            Change.SetFeedRefreshInterval(360), Change.SetStar("a", true), Change.SaveView(view.copy(name = "Changed")), Change.SetDownloadRule(DownloadRule("s", "d", DownloadMode.AllNew, 4)))
         for (change in edits) {
             val after = StateRules.apply(StateRules.apply(before, change, 100), Change.SetStar("unrelated", true), 150)
             val restored = apply(after, EditUndo.inverse(before, change, 200))
             assertEquals(before.playbackSettings, restored.playbackSettings)
             assertEquals(before.trashDays ?: 30, restored.trashDays ?: 30)
+            assertEquals(30L, FeedPolling.minutesOf(restored))
             assertEquals(view, restored.views.single())
             assertTrue(restored.episodeStates["unrelated"]!!.starred)
             assertTrue(restored.episodeStates["a"]?.starred != true)
