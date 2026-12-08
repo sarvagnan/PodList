@@ -23,7 +23,7 @@ const defaults = new PlaybackSettings.PlaybackSettings({
 const change = Schema.decodeUnknownSync(Operations.Change)
 const create = (id: string) =>
   change({ _tag: "CreatePlaylist", playlistId: id, name: id, clearOnPlayed: false })
-const setup = () => {
+const setup = (serverVersion?: number) => {
   let confirmed = State.initial(defaults)
   let cursor = 1
   let legacy = false
@@ -75,6 +75,7 @@ const setup = () => {
           )
         )
       }),
+    ...(serverVersion === undefined ? {} : { serverVersion: Effect.succeed(serverVersion) }),
     catalogue: () => Effect.die("Web must never pull the local Library"),
     chapters: () =>
       Effect.sync(() => {
@@ -155,6 +156,29 @@ describe("online State adapter", () => {
           pending: 0,
           writable: true
         })
+      }).pipe(Effect.provide(server.layer))
+    }
+  )
+  it.effect.each([
+    [7, false],
+    [8, true]
+  ] as const)(
+    "the feed check interval needs a v8 server (server v%i saves: %s)",
+    ([version, saves]) => {
+      const server = setup(version)
+      return Effect.gen(function* () {
+        const data = yield* DataLayer
+        yield* data.sync
+        expect(State.feedRefreshMinutesOf(yield* SubscriptionRef.get(data.state))).toBe(30)
+        const recorded = yield* Effect.exit(
+          data.record(change({ _tag: "SetFeedRefreshInterval", minutes: 120 }))
+        )
+        expect(recorded._tag).toBe(saves ? "Success" : "Failure")
+        yield* data.sync
+        expect(State.feedRefreshMinutesOf(server.confirmed())).toBe(saves ? 120 : 30)
+        expect(State.feedRefreshMinutesOf(yield* SubscriptionRef.get(data.state))).toBe(
+          saves ? 120 : 30
+        )
       }).pipe(Effect.provide(server.layer))
     }
   )

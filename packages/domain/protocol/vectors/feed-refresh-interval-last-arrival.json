@@ -1,0 +1,163 @@
+{
+  "name": "feed-refresh-interval-last-arrival",
+  "description": "The Library-wide feed check interval is absent (30 minutes) until set; the later arrival wins even when it was recorded earlier, and a duplicate delivery changes nothing.",
+  "protocolVersion": 8,
+  "initial": {
+    "playlists": [
+      {
+        "id": "default",
+        "name": "Default",
+        "isDefault": true,
+        "clearOnPlayed": true,
+        "entries": [],
+        "cursor": null,
+        "history": [],
+        "timeline": []
+      }
+    ],
+    "activePlaylistId": "default",
+    "episodeStates": {},
+    "views": [],
+    "downloadRules": [],
+    "playbackSettings": {
+      "speed": 1,
+      "skipIntro": 0,
+      "skipOutro": 0,
+      "volumeBoost": false
+    }
+  },
+  "operations": [
+    {
+      "id": "feed-refresh-interval-last-arrival-0",
+      "deviceId": "phone",
+      "sequence": 0,
+      "recordedAt": 1793750700000,
+      "change": {
+        "_tag": "SetFeedRefreshInterval",
+        "minutes": 360
+      }
+    },
+    {
+      "id": "feed-refresh-interval-last-arrival-1",
+      "deviceId": "laptop",
+      "sequence": 1,
+      "recordedAt": 1793750520000,
+      "change": {
+        "_tag": "SetFeedRefreshInterval",
+        "minutes": 60
+      }
+    },
+    {
+      "id": "feed-refresh-interval-last-arrival-0",
+      "deviceId": "phone",
+      "sequence": 0,
+      "recordedAt": 1793750700000,
+      "change": {
+        "_tag": "SetFeedRefreshInterval",
+        "minutes": 360
+      }
+    }
+  ],
+  "expected": {
+    "playlists": [
+      {
+        "id": "default",
+        "name": "Default",
+        "isDefault": true,
+        "clearOnPlayed": true,
+        "entries": [],
+        "cursor": null,
+        "history": [],
+        "timeline": []
+      }
+    ],
+    "activePlaylistId": "default",
+    "episodeStates": {},
+    "views": [],
+    "downloadRules": [],
+    "playbackSettings": {
+      "speed": 1,
+      "skipIntro": 0,
+      "skipOutro": 0,
+      "volumeBoost": false
+    },
+    "feedRefreshMinutes": 60
+  },
+  "checkpoints": [
+    {
+      "playlists": [
+        {
+          "id": "default",
+          "name": "Default",
+          "isDefault": true,
+          "clearOnPlayed": true,
+          "entries": [],
+          "cursor": null,
+          "history": [],
+          "timeline": []
+        }
+      ],
+      "activePlaylistId": "default",
+      "episodeStates": {},
+      "views": [],
+      "downloadRules": [],
+      "playbackSettings": {
+        "speed": 1,
+        "skipIntro": 0,
+        "skipOutro": 0,
+        "volumeBoost": false
+      },
+      "feedRefreshMinutes": 360
+    },
+    {
+      "playlists": [
+        {
+          "id": "default",
+          "name": "Default",
+          "isDefault": true,
+          "clearOnPlayed": true,
+          "entries": [],
+          "cursor": null,
+          "history": [],
+          "timeline": []
+        }
+      ],
+      "activePlaylistId": "default",
+      "episodeStates": {},
+      "views": [],
+      "downloadRules": [],
+      "playbackSettings": {
+        "speed": 1,
+        "skipIntro": 0,
+        "skipOutro": 0,
+        "volumeBoost": false
+      },
+      "feedRefreshMinutes": 60
+    },
+    {
+      "playlists": [
+        {
+          "id": "default",
+          "name": "Default",
+          "isDefault": true,
+          "clearOnPlayed": true,
+          "entries": [],
+          "cursor": null,
+          "history": [],
+          "timeline": []
+        }
+      ],
+      "activePlaylistId": "default",
+      "episodeStates": {},
+      "views": [],
+      "downloadRules": [],
+      "playbackSettings": {
+        "speed": 1,
+        "skipIntro": 0,
+        "skipOutro": 0,
+        "volumeBoost": false
+      },
+      "feedRefreshMinutes": 60
+    }
+  ]
+}

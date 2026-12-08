@@ -1,9 +1,10 @@
-import { Effect } from "effect"
+import { Effect, Schema } from "effect"
 import { SqlClient } from "effect/sql"
 import type { Change } from "./Operation.ts"
 import type { PlaybackSettings } from "./PlaybackSettings.ts"
 import * as Sql from "./Sql.ts"
 import * as State from "./State.ts"
+import { FeedRefreshMinutes } from "./Units.ts"
 
 // Reading and writing user State through any `effect/sql` SQLite client, so the server
 // and every client persist it identically (ADR 0008). Platform-free: no driver here.
@@ -241,3 +242,14 @@ export const saveChanges = (
       progress
     } satisfies QueryChanges
   })
+
+/** The Library's synced feed check interval in minutes, read without loading the whole State. */
+export const feedRefreshMinutes = Effect.gen(function* () {
+  const sql = yield* SqlClient.SqlClient
+  const [row] = yield* sql<{
+    value: string
+  }>`SELECT value FROM setting WHERE key = 'feedRefreshMinutes'`
+  return row === undefined
+    ? State.defaultFeedRefreshMinutes
+    : Schema.decodeUnknownSync(FeedRefreshMinutes)(JSON.parse(row.value))
+})

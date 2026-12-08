@@ -192,6 +192,7 @@ export function mapBringOver(
           }
         }
       case "SetTrashDays":
+      case "SetFeedRefreshInterval":
       case "SetPlaybackSettings":
         return change
     }

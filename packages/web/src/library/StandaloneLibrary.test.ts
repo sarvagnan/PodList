@@ -1,7 +1,8 @@
 import { describe, expect, it } from "@effect/vitest"
 import { backoffMillis, feedPollDecision } from "@podlist/feeds/polling"
 import { type FeedRead, publisherFeeds } from "@podlist/feeds/publisher"
-import { Effect, Layer } from "effect"
+import { Operation, PlaybackSettings, State, StateStore, Units } from "@podlist/domain"
+import { Effect, Layer, Schema } from "effect"
 import * as Reactivity from "effect/reactivity/Reactivity"
 import { SqlClient } from "effect/sql"
 import directory from "../../../domain/protocol/directory-search.json" with { type: "json" }
@@ -34,6 +35,13 @@ const feed = (guids: string[]): FeedRead => ({
     episodes: guids.map(episode)
   },
   validators: { etag: '"tag"', lastModified: null }
+})
+const change = Schema.decodeUnknownSync(Operation.Change)
+const playbackDefaults = new PlaybackSettings.PlaybackSettings({
+  speed: 1,
+  skipIntro: Units.Seconds.make(0),
+  skipOutro: Units.Seconds.make(0),
+  volumeBoost: false
 })
 const unexpectedFetch = () => Promise.reject(new Error("Unexpected network request"))
 
@@ -85,16 +93,21 @@ describe("Standalone Library", () => {
       }
       const first = yield* makeStandaloneLibrary(publisher, () => time)
       yield* first.subscribe(feedUrl)
-      expect((yield* first.refresh({ automatic: true })).checked).toBe(0)
+      expect((yield* first.refresh()).checked).toBe(0)
       time = interval
-      expect((yield* first.refresh({ automatic: true })).failed).toBe(1)
+      expect((yield* first.refresh()).failed).toBe(1)
       time = interval * 2
-      expect((yield* first.refresh({ automatic: true })).failed).toBe(1)
+      expect((yield* first.refresh()).failed).toBe(1)
 
+      // The backoff survives a restart, and Refresh Now obeys it too.
       const restarted = yield* makeStandaloneLibrary(publisher, () => time)
       time = interval * 3
-      expect((yield* restarted.refresh({ automatic: true })).checked).toBe(0)
+      expect(yield* restarted.refresh()).toMatchObject({
+        checked: 0,
+        skipped: [{ checkedAt: interval * 2 }]
+      })
       expect(attempts).toBe(3)
+      time = interval * 4
       expect((yield* restarted.refresh()).notModified).toBe(1)
       expect(yield* sql`SELECT failures, etag FROM feed_state`).toEqual([
         { failures: 0, etag: '"tag"' }
@@ -107,11 +120,16 @@ it.effect("preserves Episode ids across the shared publisher feed snapshots", ()
   Effect.gen(function* () {
     const sql = yield* SqlClient.SqlClient
     let xml = identity.poll.first
-    const library = yield* makeStandaloneLibrary(publisherFeeds(async () => new Response(xml)))
+    let now = 0
+    const library = yield* makeStandaloneLibrary(
+      publisherFeeds(async () => new Response(xml)),
+      () => now
+    )
     yield* library.subscribe(feedUrl)
     const rows = sql<{ id: string; guid: string }>`SELECT id,guid FROM episode`
     const before = yield* rows
     xml = identity.poll.next
+    now = 30 * 60_000
     yield* library.refresh()
     const after = yield* rows
     for (const match of identity.poll.matches) {
@@ -122,7 +140,19 @@ it.effect("preserves Episode ids across the shared publisher feed snapshots", ()
   }).pipe(Effect.provide(memory))
 )
 
-it.effect("replays the shared Standalone polling schedule and request validators", () =>
+/** The synced setting, as sync stores it in the local State tables. */
+const setFeedRefreshMinutes = (minutes: number) =>
+  Effect.gen(function* () {
+    const before = yield* StateStore.ensure(playbackDefaults)
+    yield* StateStore.save(
+      before,
+      State.apply(before, change({ _tag: "SetFeedRefreshInterval", minutes }), {
+        at: Units.EpochMillis.make(0)
+      })
+    )
+  })
+
+it.effect("replays the shared polling steps and request validators", () =>
   Effect.gen(function* () {
     let now = 0
     let response = new Response()
@@ -133,8 +163,13 @@ it.effect("replays the shared Standalone polling schedule and request validators
     })
     const library = yield* makeStandaloneLibrary(publisher, () => now)
     const sql = yield* SqlClient.SqlClient
-    for (const [i, step] of polling.standalone.entries()) {
+    let interval = polling.defaultMinutes
+    for (const step of polling.steps) {
       now = step.now
+      if (step.intervalMinutes !== interval) {
+        interval = step.intervalMinutes
+        yield* setFeedRefreshMinutes(interval)
+      }
       requests.length = 0
       const headers = new Headers()
       if (step.etag) headers.set("etag", step.etag)
@@ -143,8 +178,9 @@ it.effect("replays the shared Standalone polling schedule and request validators
         step.status === 304 ? null : "<rss><channel><title>Show</title></channel></rss>",
         { status: step.status, headers }
       )
-      if (i === 0) yield* library.subscribe(feedUrl)
-      else yield* library.refresh({ automatic: step.automatic })
+      // Scheduled checks and Refresh Now run the same rule.
+      if (step.trigger === "subscribe") yield* library.subscribe(feedUrl)
+      else yield* library.refresh().pipe(Effect.ignore)
       expect(requests.length).toBe(step.due ? 1 : 0)
       if (step.due)
         expect(
@@ -160,9 +196,50 @@ it.effect("replays the shared Standalone polling schedule and request validators
       expect({
         ...state,
         backoff: backoffMillis(state.failures),
-        nextCheckAt: feedPollDecision({ ...state, now }).nextCheckAt
+        nextCheckAt: feedPollDecision({
+          ...state,
+          now,
+          intervalMillis: step.intervalMinutes * 60_000
+        }).nextCheckAt
       }).toEqual(step.expected)
     }
+  }).pipe(Effect.provide(memory))
+)
+
+it.each(polling.decisions)("polling decision: $name", (decision) => {
+  expect(
+    feedPollDecision({ ...decision, intervalMillis: decision.intervalMinutes * 60_000 })
+  ).toEqual({ due: decision.due, nextCheckAt: decision.nextCheckAt })
+})
+
+it.effect("one podcast's Refresh Now says when a feed that isn't due was last checked", () =>
+  Effect.gen(function* () {
+    let now = 0
+    let reads = 0
+    const publisher = {
+      ...publisherFeeds(unexpectedFetch),
+      read: async () => {
+        reads++
+        return feed(["first"])
+      }
+    }
+    const library = yield* makeStandaloneLibrary(publisher, () => now)
+    yield* setFeedRefreshMinutes(1440)
+    // A new Subscription's first fetch happens whatever the interval.
+    const sub = yield* library.subscribe(feedUrl)
+    expect(reads).toBe(1)
+    now = 23 * 60 * 60_000
+    expect(yield* library.refresh({ subscriptionId: sub.id })).toEqual({
+      checked: 0,
+      updated: 0,
+      notModified: 0,
+      failed: 0,
+      skipped: [{ subscriptionId: sub.id, checkedAt: 0 }]
+    })
+    expect(reads).toBe(1)
+    now = 24 * 60 * 60_000
+    expect((yield* library.refresh({ subscriptionId: sub.id })).updated).toBe(1)
+    expect(reads).toBe(2)
   }).pipe(Effect.provide(memory))
 )
 
@@ -189,7 +266,8 @@ it.effect("a refresh keeps a Chapters answer for the same audio and clears it ot
           : read
       }
     }
-    const library = yield* makeStandaloneLibrary(publisher)
+    let now = 0
+    const library = yield* makeStandaloneLibrary(publisher, () => now)
     yield* library.subscribe(feedUrl)
     const answer = sql`UPDATE episode SET chapters = '[]', chapters_fetched_at = 1`
     const fetched = sql<{ chapters_fetched_at: number | null }>`
@@ -198,6 +276,7 @@ it.effect("a refresh keeps a Chapters answer for the same audio and clears it ot
       Effect.gen(function* () {
         yield* answer
         current = next
+        now += 30 * 60_000
         yield* library.refresh()
         return yield* fetched
       })

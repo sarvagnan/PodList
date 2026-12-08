@@ -1,9 +1,87 @@
 {
-  "standalone": [
+  "choicesMinutes": [30, 60, 120, 360, 720, 1440],
+  "defaultMinutes": 30,
+  "minimumMinutes": 30,
+  "decisions": [
+    {
+      "name": "never checked is due",
+      "checkedAt": null,
+      "failures": 0,
+      "now": 0,
+      "intervalMinutes": 1440,
+      "due": true,
+      "nextCheckAt": null
+    },
+    {
+      "name": "never checked after failures is due",
+      "checkedAt": null,
+      "failures": 3,
+      "now": 0,
+      "intervalMinutes": 30,
+      "due": true,
+      "nextCheckAt": null
+    },
+    {
+      "name": "just before the interval",
+      "checkedAt": 0,
+      "failures": 0,
+      "now": 3599999,
+      "intervalMinutes": 60,
+      "due": false,
+      "nextCheckAt": 3600000
+    },
+    {
+      "name": "exactly the interval",
+      "checkedAt": 0,
+      "failures": 0,
+      "now": 3600000,
+      "intervalMinutes": 60,
+      "due": true,
+      "nextCheckAt": 3600000
+    },
+    {
+      "name": "daily",
+      "checkedAt": 0,
+      "failures": 0,
+      "now": 86399999,
+      "intervalMinutes": 1440,
+      "due": false,
+      "nextCheckAt": 86400000
+    },
+    {
+      "name": "backoff longer than the interval",
+      "checkedAt": 0,
+      "failures": 3,
+      "now": 3600000,
+      "intervalMinutes": 60,
+      "due": false,
+      "nextCheckAt": 7200000
+    },
+    {
+      "name": "interval longer than the backoff",
+      "checkedAt": 0,
+      "failures": 2,
+      "now": 7200000,
+      "intervalMinutes": 360,
+      "due": false,
+      "nextCheckAt": 21600000
+    },
+    {
+      "name": "below 30 minutes is treated as 30",
+      "checkedAt": 0,
+      "failures": 0,
+      "now": 600000,
+      "intervalMinutes": 10,
+      "due": false,
+      "nextCheckAt": 1800000
+    }
+  ],
+  "steps": [
     {
       "now": 1000,
+      "trigger": "subscribe",
+      "intervalMinutes": 30,
       "status": 200,
-      "automatic": true,
       "etag": "\"v1\"",
       "lastModified": "Mon, 09 Nov 2026 10:00:00 GMT",
       "due": true,
@@ -19,8 +97,9 @@
     },
     {
       "now": 1800999,
+      "trigger": "manual",
+      "intervalMinutes": 30,
       "status": 304,
-      "automatic": true,
       "etag": null,
       "lastModified": null,
       "due": false,
@@ -39,8 +118,9 @@
     },
     {
       "now": 1801000,
+      "trigger": "scheduled",
+      "intervalMinutes": 30,
       "status": 304,
-      "automatic": true,
       "etag": null,
       "lastModified": null,
       "due": true,
@@ -59,8 +139,9 @@
     },
     {
       "now": 3601000,
+      "trigger": "scheduled",
+      "intervalMinutes": 30,
       "status": 503,
-      "automatic": true,
       "etag": null,
       "lastModified": null,
       "due": true,
@@ -79,8 +160,9 @@
     },
     {
       "now": 5400999,
+      "trigger": "manual",
+      "intervalMinutes": 30,
       "status": 503,
-      "automatic": true,
       "etag": null,
       "lastModified": null,
       "due": false,
@@ -99,8 +181,9 @@
     },
     {
       "now": 5401000,
+      "trigger": "scheduled",
+      "intervalMinutes": 30,
       "status": 503,
-      "automatic": true,
       "etag": null,
       "lastModified": null,
       "due": true,
@@ -118,9 +201,10 @@
       }
     },
     {
-      "now": 5401001,
+      "now": 9001000,
+      "trigger": "scheduled",
+      "intervalMinutes": 30,
       "status": 503,
-      "automatic": false,
       "etag": null,
       "lastModified": null,
       "due": true,
@@ -129,18 +213,19 @@
         "if-modified-since": "Mon, 09 Nov 2026 10:00:00 GMT"
       },
       "expected": {
-        "checkedAt": 5401001,
+        "checkedAt": 9001000,
         "failures": 3,
         "etag": "\"v1\"",
         "lastModified": "Mon, 09 Nov 2026 10:00:00 GMT",
         "backoff": 7200000,
-        "nextCheckAt": 12601001
+        "nextCheckAt": 16201000
       }
     },
     {
-      "now": 5401002,
+      "now": 16201000,
+      "trigger": "scheduled",
+      "intervalMinutes": 30,
       "status": 503,
-      "automatic": false,
       "etag": null,
       "lastModified": null,
       "due": true,
@@ -149,18 +234,19 @@
         "if-modified-since": "Mon, 09 Nov 2026 10:00:00 GMT"
       },
       "expected": {
-        "checkedAt": 5401002,
+        "checkedAt": 16201000,
         "failures": 4,
         "etag": "\"v1\"",
         "lastModified": "Mon, 09 Nov 2026 10:00:00 GMT",
         "backoff": 14400000,
-        "nextCheckAt": 19801002
+        "nextCheckAt": 30601000
       }
     },
     {
-      "now": 5401003,
+      "now": 30601000,
+      "trigger": "scheduled",
+      "intervalMinutes": 30,
       "status": 503,
-      "automatic": false,
       "etag": null,
       "lastModified": null,
       "due": true,
@@ -169,18 +255,19 @@
         "if-modified-since": "Mon, 09 Nov 2026 10:00:00 GMT"
       },
       "expected": {
-        "checkedAt": 5401003,
+        "checkedAt": 30601000,
         "failures": 5,
         "etag": "\"v1\"",
         "lastModified": "Mon, 09 Nov 2026 10:00:00 GMT",
         "backoff": 28800000,
-        "nextCheckAt": 34201003
+        "nextCheckAt": 59401000
       }
     },
     {
-      "now": 5401004,
+      "now": 59401000,
+      "trigger": "scheduled",
+      "intervalMinutes": 30,
       "status": 503,
-      "automatic": false,
       "etag": null,
       "lastModified": null,
       "due": true,
@@ -189,18 +276,19 @@
         "if-modified-since": "Mon, 09 Nov 2026 10:00:00 GMT"
       },
       "expected": {
-        "checkedAt": 5401004,
+        "checkedAt": 59401000,
         "failures": 6,
         "etag": "\"v1\"",
         "lastModified": "Mon, 09 Nov 2026 10:00:00 GMT",
         "backoff": 57600000,
-        "nextCheckAt": 63001004
+        "nextCheckAt": 117001000
       }
     },
     {
-      "now": 5401005,
+      "now": 117001000,
+      "trigger": "scheduled",
+      "intervalMinutes": 30,
       "status": 503,
-      "automatic": false,
       "etag": null,
       "lastModified": null,
       "due": true,
@@ -209,18 +297,19 @@
         "if-modified-since": "Mon, 09 Nov 2026 10:00:00 GMT"
       },
       "expected": {
-        "checkedAt": 5401005,
+        "checkedAt": 117001000,
         "failures": 7,
         "etag": "\"v1\"",
         "lastModified": "Mon, 09 Nov 2026 10:00:00 GMT",
         "backoff": 86400000,
-        "nextCheckAt": 91801005
+        "nextCheckAt": 203401000
       }
     },
     {
-      "now": 5401006,
+      "now": 203401000,
+      "trigger": "scheduled",
+      "intervalMinutes": 30,
       "status": 503,
-      "automatic": false,
       "etag": null,
       "lastModified": null,
       "due": true,
@@ -229,18 +318,19 @@
         "if-modified-since": "Mon, 09 Nov 2026 10:00:00 GMT"
       },
       "expected": {
-        "checkedAt": 5401006,
+        "checkedAt": 203401000,
         "failures": 8,
         "etag": "\"v1\"",
         "lastModified": "Mon, 09 Nov 2026 10:00:00 GMT",
         "backoff": 86400000,
-        "nextCheckAt": 91801006
+        "nextCheckAt": 289801000
       }
     },
     {
-      "now": 91801005,
+      "now": 289800999,
+      "trigger": "manual",
+      "intervalMinutes": 30,
       "status": 304,
-      "automatic": true,
       "etag": null,
       "lastModified": null,
       "due": false,
@@ -249,18 +339,19 @@
         "if-modified-since": "Mon, 09 Nov 2026 10:00:00 GMT"
       },
       "expected": {
-        "checkedAt": 5401006,
+        "checkedAt": 203401000,
         "failures": 8,
         "etag": "\"v1\"",
         "lastModified": "Mon, 09 Nov 2026 10:00:00 GMT",
         "backoff": 86400000,
-        "nextCheckAt": 91801006
+        "nextCheckAt": 289801000
       }
     },
     {
-      "now": 91801006,
+      "now": 289801000,
+      "trigger": "scheduled",
+      "intervalMinutes": 30,
       "status": 304,
-      "automatic": true,
       "etag": null,
       "lastModified": null,
       "due": true,
@@ -269,18 +360,61 @@
         "if-modified-since": "Mon, 09 Nov 2026 10:00:00 GMT"
       },
       "expected": {
-        "checkedAt": 91801006,
+        "checkedAt": 289801000,
         "failures": 0,
         "etag": "\"v1\"",
         "lastModified": "Mon, 09 Nov 2026 10:00:00 GMT",
         "backoff": 0,
-        "nextCheckAt": 93601006
+        "nextCheckAt": 291601000
       }
     },
     {
-      "now": 91801007,
+      "now": 291601000,
+      "trigger": "scheduled",
+      "intervalMinutes": 360,
+      "status": 304,
+      "etag": null,
+      "lastModified": null,
+      "due": false,
+      "headers": {
+        "if-none-match": "\"v1\"",
+        "if-modified-since": "Mon, 09 Nov 2026 10:00:00 GMT"
+      },
+      "expected": {
+        "checkedAt": 289801000,
+        "failures": 0,
+        "etag": "\"v1\"",
+        "lastModified": "Mon, 09 Nov 2026 10:00:00 GMT",
+        "backoff": 0,
+        "nextCheckAt": 311401000
+      }
+    },
+    {
+      "now": 311400999,
+      "trigger": "manual",
+      "intervalMinutes": 360,
+      "status": 304,
+      "etag": null,
+      "lastModified": null,
+      "due": false,
+      "headers": {
+        "if-none-match": "\"v1\"",
+        "if-modified-since": "Mon, 09 Nov 2026 10:00:00 GMT"
+      },
+      "expected": {
+        "checkedAt": 289801000,
+        "failures": 0,
+        "etag": "\"v1\"",
+        "lastModified": "Mon, 09 Nov 2026 10:00:00 GMT",
+        "backoff": 0,
+        "nextCheckAt": 311401000
+      }
+    },
+    {
+      "now": 311401000,
+      "trigger": "manual",
+      "intervalMinutes": 360,
       "status": 200,
-      "automatic": false,
       "etag": null,
       "lastModified": null,
       "due": true,
@@ -289,311 +423,66 @@
         "if-modified-since": "Mon, 09 Nov 2026 10:00:00 GMT"
       },
       "expected": {
-        "checkedAt": 91801007,
+        "checkedAt": 311401000,
         "failures": 0,
         "etag": null,
         "lastModified": null,
         "backoff": 0,
-        "nextCheckAt": 93601007
+        "nextCheckAt": 333001000
       }
-    }
-  ],
-  "server": [
+    },
     {
-      "now": 1000,
-      "status": 200,
-      "automatic": true,
-      "etag": "\"v1\"",
-      "lastModified": "Mon, 09 Nov 2026 10:00:00 GMT",
+      "now": 397801000,
+      "trigger": "scheduled",
+      "intervalMinutes": 1440,
+      "status": 503,
+      "etag": null,
+      "lastModified": null,
       "due": true,
       "headers": {},
       "expected": {
-        "checkedAt": 1000,
-        "failures": 0,
-        "etag": "\"v1\"",
-        "lastModified": "Mon, 09 Nov 2026 10:00:00 GMT",
-        "backoff": 0,
-        "nextCheckAt": 1000
-      }
-    },
-    {
-      "now": 1800999,
-      "status": 304,
-      "automatic": true,
-      "etag": null,
-      "lastModified": null,
-      "due": true,
-      "headers": {
-        "if-none-match": "\"v1\"",
-        "if-modified-since": "Mon, 09 Nov 2026 10:00:00 GMT"
-      },
-      "expected": {
-        "checkedAt": 1800999,
-        "failures": 0,
-        "etag": "\"v1\"",
-        "lastModified": "Mon, 09 Nov 2026 10:00:00 GMT",
-        "backoff": 0,
-        "nextCheckAt": 1800999
-      }
-    },
-    {
-      "now": 1801000,
-      "status": 304,
-      "automatic": true,
-      "etag": null,
-      "lastModified": null,
-      "due": true,
-      "headers": {
-        "if-none-match": "\"v1\"",
-        "if-modified-since": "Mon, 09 Nov 2026 10:00:00 GMT"
-      },
-      "expected": {
-        "checkedAt": 1801000,
-        "failures": 0,
-        "etag": "\"v1\"",
-        "lastModified": "Mon, 09 Nov 2026 10:00:00 GMT",
-        "backoff": 0,
-        "nextCheckAt": 1801000
-      }
-    },
-    {
-      "now": 3601000,
-      "status": 503,
-      "automatic": true,
-      "etag": null,
-      "lastModified": null,
-      "due": true,
-      "headers": {
-        "if-none-match": "\"v1\"",
-        "if-modified-since": "Mon, 09 Nov 2026 10:00:00 GMT"
-      },
-      "expected": {
-        "checkedAt": 3601000,
+        "checkedAt": 397801000,
         "failures": 1,
-        "etag": "\"v1\"",
-        "lastModified": "Mon, 09 Nov 2026 10:00:00 GMT",
+        "etag": null,
+        "lastModified": null,
         "backoff": 1800000,
-        "nextCheckAt": 5401000
+        "nextCheckAt": 484201000
       }
     },
     {
-      "now": 5400999,
+      "now": 399601000,
+      "trigger": "scheduled",
+      "intervalMinutes": 1440,
       "status": 503,
-      "automatic": true,
       "etag": null,
       "lastModified": null,
       "due": false,
-      "headers": {
-        "if-none-match": "\"v1\"",
-        "if-modified-since": "Mon, 09 Nov 2026 10:00:00 GMT"
-      },
+      "headers": {},
       "expected": {
-        "checkedAt": 3601000,
+        "checkedAt": 397801000,
         "failures": 1,
-        "etag": "\"v1\"",
-        "lastModified": "Mon, 09 Nov 2026 10:00:00 GMT",
+        "etag": null,
+        "lastModified": null,
         "backoff": 1800000,
-        "nextCheckAt": 5401000
+        "nextCheckAt": 484201000
       }
     },
     {
-      "now": 5401000,
-      "status": 503,
-      "automatic": true,
-      "etag": null,
-      "lastModified": null,
-      "due": true,
-      "headers": {
-        "if-none-match": "\"v1\"",
-        "if-modified-since": "Mon, 09 Nov 2026 10:00:00 GMT"
-      },
-      "expected": {
-        "checkedAt": 5401000,
-        "failures": 2,
-        "etag": "\"v1\"",
-        "lastModified": "Mon, 09 Nov 2026 10:00:00 GMT",
-        "backoff": 3600000,
-        "nextCheckAt": 9001000
-      }
-    },
-    {
-      "now": 5401001,
-      "status": 503,
-      "automatic": false,
-      "etag": null,
-      "lastModified": null,
-      "due": true,
-      "headers": {
-        "if-none-match": "\"v1\"",
-        "if-modified-since": "Mon, 09 Nov 2026 10:00:00 GMT"
-      },
-      "expected": {
-        "checkedAt": 5401001,
-        "failures": 3,
-        "etag": "\"v1\"",
-        "lastModified": "Mon, 09 Nov 2026 10:00:00 GMT",
-        "backoff": 7200000,
-        "nextCheckAt": 12601001
-      }
-    },
-    {
-      "now": 5401002,
-      "status": 503,
-      "automatic": false,
-      "etag": null,
-      "lastModified": null,
-      "due": true,
-      "headers": {
-        "if-none-match": "\"v1\"",
-        "if-modified-since": "Mon, 09 Nov 2026 10:00:00 GMT"
-      },
-      "expected": {
-        "checkedAt": 5401002,
-        "failures": 4,
-        "etag": "\"v1\"",
-        "lastModified": "Mon, 09 Nov 2026 10:00:00 GMT",
-        "backoff": 14400000,
-        "nextCheckAt": 19801002
-      }
-    },
-    {
-      "now": 5401003,
-      "status": 503,
-      "automatic": false,
-      "etag": null,
-      "lastModified": null,
-      "due": true,
-      "headers": {
-        "if-none-match": "\"v1\"",
-        "if-modified-since": "Mon, 09 Nov 2026 10:00:00 GMT"
-      },
-      "expected": {
-        "checkedAt": 5401003,
-        "failures": 5,
-        "etag": "\"v1\"",
-        "lastModified": "Mon, 09 Nov 2026 10:00:00 GMT",
-        "backoff": 28800000,
-        "nextCheckAt": 34201003
-      }
-    },
-    {
-      "now": 5401004,
-      "status": 503,
-      "automatic": false,
-      "etag": null,
-      "lastModified": null,
-      "due": true,
-      "headers": {
-        "if-none-match": "\"v1\"",
-        "if-modified-since": "Mon, 09 Nov 2026 10:00:00 GMT"
-      },
-      "expected": {
-        "checkedAt": 5401004,
-        "failures": 6,
-        "etag": "\"v1\"",
-        "lastModified": "Mon, 09 Nov 2026 10:00:00 GMT",
-        "backoff": 57600000,
-        "nextCheckAt": 63001004
-      }
-    },
-    {
-      "now": 5401005,
-      "status": 503,
-      "automatic": false,
-      "etag": null,
-      "lastModified": null,
-      "due": true,
-      "headers": {
-        "if-none-match": "\"v1\"",
-        "if-modified-since": "Mon, 09 Nov 2026 10:00:00 GMT"
-      },
-      "expected": {
-        "checkedAt": 5401005,
-        "failures": 7,
-        "etag": "\"v1\"",
-        "lastModified": "Mon, 09 Nov 2026 10:00:00 GMT",
-        "backoff": 86400000,
-        "nextCheckAt": 91801005
-      }
-    },
-    {
-      "now": 5401006,
-      "status": 503,
-      "automatic": false,
-      "etag": null,
-      "lastModified": null,
-      "due": true,
-      "headers": {
-        "if-none-match": "\"v1\"",
-        "if-modified-since": "Mon, 09 Nov 2026 10:00:00 GMT"
-      },
-      "expected": {
-        "checkedAt": 5401006,
-        "failures": 8,
-        "etag": "\"v1\"",
-        "lastModified": "Mon, 09 Nov 2026 10:00:00 GMT",
-        "backoff": 86400000,
-        "nextCheckAt": 91801006
-      }
-    },
-    {
-      "now": 91801005,
-      "status": 304,
-      "automatic": true,
-      "etag": null,
-      "lastModified": null,
-      "due": false,
-      "headers": {
-        "if-none-match": "\"v1\"",
-        "if-modified-since": "Mon, 09 Nov 2026 10:00:00 GMT"
-      },
-      "expected": {
-        "checkedAt": 5401006,
-        "failures": 8,
-        "etag": "\"v1\"",
-        "lastModified": "Mon, 09 Nov 2026 10:00:00 GMT",
-        "backoff": 86400000,
-        "nextCheckAt": 91801006
-      }
-    },
-    {
-      "now": 91801006,
-      "status": 304,
-      "automatic": true,
-      "etag": null,
-      "lastModified": null,
-      "due": true,
-      "headers": {
-        "if-none-match": "\"v1\"",
-        "if-modified-since": "Mon, 09 Nov 2026 10:00:00 GMT"
-      },
-      "expected": {
-        "checkedAt": 91801006,
-        "failures": 0,
-        "etag": "\"v1\"",
-        "lastModified": "Mon, 09 Nov 2026 10:00:00 GMT",
-        "backoff": 0,
-        "nextCheckAt": 91801006
-      }
-    },
-    {
-      "now": 91801007,
+      "now": 399601000,
+      "trigger": "scheduled",
+      "intervalMinutes": 30,
       "status": 200,
-      "automatic": false,
       "etag": null,
       "lastModified": null,
       "due": true,
-      "headers": {
-        "if-none-match": "\"v1\"",
-        "if-modified-since": "Mon, 09 Nov 2026 10:00:00 GMT"
-      },
+      "headers": {},
       "expected": {
-        "checkedAt": 91801007,
+        "checkedAt": 399601000,
         "failures": 0,
         "etag": null,
         "lastModified": null,
         "backoff": 0,
-        "nextCheckAt": 91801007
+        "nextCheckAt": 401401000
       }
     }
   ]

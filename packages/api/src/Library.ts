@@ -3,16 +3,33 @@ import { Schema } from "effect"
 import { HttpApiEndpoint, HttpApiGroup } from "effect/http-api"
 import { versionHeaders } from "./Sync.ts"
 
+/** A feed a refresh left alone because the Library's interval (or backoff) hasn't passed. */
+export class SkippedFeed extends Schema.Class<SkippedFeed>("@podlist/api/SkippedFeed")({
+  subscriptionId: Schema.String,
+  /** When the feed was last checked, epoch milliseconds. */
+  checkedAt: Schema.Int
+}) {}
+
 export class RefreshSummary extends Schema.Class<RefreshSummary>("@podlist/api/RefreshSummary")({
   checked: Schema.Int,
   updated: Schema.Int,
   notModified: Schema.Int,
-  failed: Schema.Int
+  failed: Schema.Int,
+  skipped: Schema.optionalKey(
+    Schema.Array(SkippedFeed).annotate({
+      description:
+        "Present for protocol v8 or later. The active Subscriptions not checked because they weren't due, with when each was last checked. They don't count toward checked."
+    })
+  )
 }) {}
 
 export const RefreshResult = Schema.Union([
   Schema.TaggedStruct("NotModified", {}),
-  Schema.TaggedStruct("Updated", { added: Schema.Int, changed: Schema.Int })
+  Schema.TaggedStruct("Updated", { added: Schema.Int, changed: Schema.Int }),
+  Schema.TaggedStruct("NotDue", { checkedAt: Schema.Int }).annotate({
+    description:
+      "Protocol v8 or later: the feed wasn't checked because the Library's interval (or backoff) hasn't passed. checkedAt is when it was last checked, epoch milliseconds. Older readers receive NotModified instead."
+  })
 ])
 
 export class FeedFailed extends Schema.TaggedError<FeedFailed>()(
@@ -66,10 +83,16 @@ export class LibraryApi extends HttpApiGroup.make("library")
       success: CatalogueChanges
     })
   )
-  .add(HttpApiEndpoint.post("refreshAll", "/library/refresh", { success: RefreshSummary }))
+  .add(
+    HttpApiEndpoint.post("refreshAll", "/library/refresh", {
+      headers: versionHeaders,
+      success: RefreshSummary
+    })
+  )
   .add(
     HttpApiEndpoint.post("refreshSubscription", "/subscriptions/:id/refresh", {
       params: { id: Schema.String },
+      headers: versionHeaders,
       success: RefreshResult,
       error: [FeedFailed, SubscriptionNotFound]
     })

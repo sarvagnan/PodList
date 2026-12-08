@@ -23,6 +23,9 @@ import { SyncStore } from "./SyncStore.ts"
 const readsWebsiteUrls = (declared: string | undefined) =>
   Protocol.readerVersion(declared) >= Protocol.websiteUrlsVersion
 
+const readsFeedRefreshInterval = (declared: string | undefined) =>
+  Protocol.readerVersion(declared) >= Protocol.feedRefreshIntervalVersion
+
 const legacySubscription = (subscription: Domain.Subscription) =>
   new Domain.Subscription(Struct.omit(subscription, ["websiteUrl"]))
 
@@ -121,20 +124,31 @@ export const LibraryHandlers = HttpApiBuilder.group(
             )
           )
       },
-      refreshAll: () =>
-        poller
-          .refreshAll({ respectBackoff: false })
-          .pipe(Effect.map((s) => new LibraryApi.RefreshSummary(s))),
-      refreshSubscription: ({ params }) =>
-        poller
-          .refreshOne(params.id)
-          .pipe(
-            Effect.mapError((e) =>
-              e._tag === "SubscriptionNotFound"
-                ? new LibraryApi.SubscriptionNotFound()
-                : new LibraryApi.FeedFailed({ message: e.message })
-            )
+      // Readers before v8 get the shapes they know: no skipped list, NotModified for NotDue.
+      refreshAll: ({ headers }) =>
+        poller.refreshAll.pipe(
+          Effect.map(({ skipped, ...summary }) =>
+            readsFeedRefreshInterval(headers[Protocol.versionHeader])
+              ? new LibraryApi.RefreshSummary({
+                  ...summary,
+                  skipped: skipped.map((s) => new LibraryApi.SkippedFeed(s))
+                })
+              : new LibraryApi.RefreshSummary(summary)
           )
+        ),
+      refreshSubscription: ({ params, headers }) =>
+        poller.refreshOne(params.id).pipe(
+          Effect.map((result) =>
+            result._tag === "NotDue" && !readsFeedRefreshInterval(headers[Protocol.versionHeader])
+              ? ({ _tag: "NotModified" } as const)
+              : result
+          ),
+          Effect.mapError((e) =>
+            e._tag === "SubscriptionNotFound"
+              ? new LibraryApi.SubscriptionNotFound()
+              : new LibraryApi.FeedFailed({ message: e.message })
+          )
+        )
     })
   })
 )

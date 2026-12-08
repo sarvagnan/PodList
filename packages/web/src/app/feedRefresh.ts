@@ -3,6 +3,7 @@ import { Atom } from "effect/reactivity"
 import { DataLayer } from "../data/DataLayer.ts"
 import { pageControls } from "../data/PagedRead.ts"
 import { desktopStandalone } from "../lib/desktopSession.ts"
+import { feedRefreshMessage } from "../lib/feedRefreshMessage.ts"
 import { LibraryClient } from "../library/LibraryClient.ts"
 import { runtime } from "./runtime.ts"
 
@@ -38,20 +39,31 @@ export const refreshFeedsAtom = runtime
         subscriptions = yield* Effect.tryPromise(() => more())
       }
 
+      // Only feeds that are due are checked; the others say when they last were.
       let checked = 0
       let failed = 0
-      for (const subscription of subscriptions) {
-        context.set(feedRefreshAtom, { kind: "running", checked, total: subscriptions.length })
-        if (yield* library.refreshSubscription(subscription.id).pipe(Effect.isFailure)) failed++
-        checked++
+      const notDue: number[] = []
+      for (const [index, subscription] of subscriptions.entries()) {
+        context.set(feedRefreshAtom, {
+          kind: "running",
+          checked: index,
+          total: subscriptions.length
+        })
+        const result = yield* library.refreshSubscription(subscription.id).pipe(Effect.result)
+        if (result._tag === "Failure") failed++
+        if (result._tag === "Success" && result.success._tag === "NotDue")
+          notDue.push(result.success.checkedAt)
+        else checked++
       }
-      context.set(feedRefreshAtom, { kind: "running", checked, total: subscriptions.length })
+      context.set(feedRefreshAtom, {
+        kind: "running",
+        checked: subscriptions.length,
+        total: subscriptions.length
+      })
       yield* data.sync
       context.set(feedRefreshAtom, {
         kind: "finished",
-        message: failed
-          ? `Could not refresh ${failed} of ${checked} ${checked === 1 ? "feed" : "feeds"}. Try again.`
-          : "Feeds refreshed.",
+        message: feedRefreshMessage({ checked, failed, notDue, now: Date.now() }),
         error: failed > 0
       })
     }).pipe(

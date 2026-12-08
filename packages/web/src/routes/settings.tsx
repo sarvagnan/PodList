@@ -7,7 +7,7 @@ import { useEffect, useId, useRef, useState } from "react"
 import { useAppState } from "../app/hooks.ts"
 import { recordAtom } from "../app/runtime.ts"
 import { AutomationSettings } from "../automation/AutomationSettings.tsx"
-import { DesktopFeedRefreshSettings } from "../components/library/DesktopFeedRefresh.tsx"
+import { FeedRefreshSettings } from "../components/library/DesktopFeedRefresh.tsx"
 import { ExportOpml } from "../components/library/ExportOpml.tsx"
 import { OpmlFlow } from "../components/library/OpmlFlow.tsx"
 import { LoadingRows } from "../components/lists/ListRow.tsx"
@@ -211,7 +211,11 @@ function SettingsScreen() {
         <ExportOpml />
       </section>
       {desktopBuild && <DesktopAppearanceSettings heading={heading} />}
-      {desktopBuild && <DesktopFeedRefreshSettings heading={heading} />}
+      <FeedRefreshSettings
+        heading={heading}
+        minutes={State.feedRefreshMinutesOf(state)}
+        onChange={(minutes) => record(change({ _tag: "SetFeedRefreshInterval", minutes }))}
+      />
       {desktopBuild && <DesktopConnectionSettings heading={heading} />}
       {!desktopBuild && <AutomationSettings />}
       <section aria-labelledby={`${id}-help`}>

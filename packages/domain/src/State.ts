@@ -9,7 +9,7 @@ import * as PlayedRules from "./PlayedRules.ts"
 import { DefaultPlaylistId, Entry, Playlist } from "./Playlist.ts"
 import * as PlaylistRules from "./PlaylistRules.ts"
 import * as TimelineRules from "./TimelineRules.ts"
-import { EpochMillis, PositiveInt, Seconds } from "./Units.ts"
+import { EpochMillis, FeedRefreshMinutes, PositiveInt, Seconds } from "./Units.ts"
 import { View } from "./View.ts"
 
 /** Everything a user owns that operations change. The Library catalogue is separate. */
@@ -34,7 +34,9 @@ export class State extends Schema.Class<State>("@podlist/domain/State")({
   /** How many days the Trash keeps a Playlist; absent means 30. */
   trashDays: Schema.optionalKey(PositiveInt),
   /** Permanent daily listening totals; absent in older saved States. */
-  listeningLog: Schema.optionalKey(Listening.Log)
+  listeningLog: Schema.optionalKey(Listening.Log),
+  /** How often every feed may be checked, in minutes; absent means 30 (protocol v8). */
+  feedRefreshMinutes: Schema.optionalKey(FeedRefreshMinutes)
 }) {}
 
 export const defaultTrashDays = 30
@@ -42,6 +44,9 @@ const day = 86_400_000
 
 export const trashOf = (state: State): ReadonlyArray<TrashedPlaylist> => state.trash ?? []
 export const trashDaysOf = (state: State): number => state.trashDays ?? defaultTrashDays
+export const defaultFeedRefreshMinutes: FeedRefreshMinutes = 30
+export const feedRefreshMinutesOf = (state: State): FeedRefreshMinutes =>
+  state.feedRefreshMinutes ?? defaultFeedRefreshMinutes
 
 /** Lets go of Playlists kept longer than the Trash keeps them. */
 const purgeTrash = (state: State, at: EpochMillis): State => {
@@ -219,6 +224,8 @@ const applyChange = (state: State, change: Change, context: Context): State => {
         : state
     case "SetTrashDays":
       return replace(state, { trashDays: change.days })
+    case "SetFeedRefreshInterval":
+      return replace(state, { feedRefreshMinutes: change.minutes })
     case "SetActivePlaylist":
       if (findPlaylist(state, change.playlistId) === undefined) return state
       return replace(state, { activePlaylistId: change.playlistId })

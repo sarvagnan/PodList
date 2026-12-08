@@ -30,6 +30,7 @@ const sample = () =>
     op({ _tag: "CreatePlaylist", playlistId: "old", name: "Old", clearOnPlayed: false }),
     op({ _tag: "DeletePlaylist", playlistId: "old" }),
     op({ _tag: "SetTrashDays", days: 14 }),
+    op({ _tag: "SetFeedRefreshInterval", minutes: 360 }),
     op({ _tag: "AddEntry", playlistId: "replay", episodeId: "B", placement: "last" }),
     op({
       _tag: "ReportPosition",

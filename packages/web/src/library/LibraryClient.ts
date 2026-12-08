@@ -9,6 +9,11 @@ import type { BringOverClient } from "./BringOverClient.ts"
 // The Library's server calls that aren't sync operations: finding podcasts, following
 // and unfollowing them, and OPML. Each needs the server, so each can fail offline.
 
+/** One podcast's refresh: checked now, or left alone because it isn't due yet. */
+export type FeedRefreshResult =
+  | { readonly _tag: "Checked" }
+  | { readonly _tag: "NotDue"; readonly checkedAt: number }
+
 export class LibraryError extends Error {
   override readonly name = "LibraryError"
 }
@@ -27,7 +32,7 @@ export class LibraryClient extends Context.Service<
     readonly readPodcast: (
       feedUrl: string
     ) => Effect.Effect<Subscriptions.PodcastFeed, LibraryError>
-    readonly refreshSubscription: (id: string) => Effect.Effect<void, LibraryError>
+    readonly refreshSubscription: (id: string) => Effect.Effect<FeedRefreshResult, LibraryError>
     readonly bringEpisode: (feedUrl: string, guid: string) => Effect.Effect<string, LibraryError>
   }
 >()("@podlist/web/LibraryClient") {
@@ -58,9 +63,14 @@ export class LibraryClient extends Context.Service<
               .unsubscribe({ params: { id }, headers })
               .pipe(Effect.asVoid, Effect.mapError(fail(offline))),
           refreshSubscription: (id) =>
-            client.library
-              .refreshSubscription({ params: { id } })
-              .pipe(Effect.asVoid, Effect.mapError(fail("Could not refresh the feed. Try again."))),
+            client.library.refreshSubscription({ params: { id }, headers }).pipe(
+              Effect.map((result): FeedRefreshResult =>
+                result._tag === "NotDue"
+                  ? { _tag: "NotDue", checkedAt: result.checkedAt }
+                  : { _tag: "Checked" }
+              ),
+              Effect.mapError(fail("Could not refresh the feed. Try again."))
+            ),
           readPodcast: (feedUrl) =>
             client.subscriptions
               .readPodcast({ payload: new Subscriptions.SubscribeRequest({ feedUrl }), headers })

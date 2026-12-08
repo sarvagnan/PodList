@@ -33,14 +33,14 @@ for (const scenario of [
     status: 200,
     body: { cursor: 9, snapshot: null, operations: [{ ...operation, change: { _tag: "Future" } }] },
     reason: "UpdateRequired",
-    version: 8
+    version: Protocol.version + 1
   }
 ] as const) {
   it.effect(
-    `declares v7 and preserves ${scenario.status} ${scenario.reason} at the HTTP boundary`,
+    `declares v8 and preserves ${scenario.status} ${scenario.reason} at the HTTP boundary`,
     () => {
       const fetch = vi.spyOn(globalThis, "fetch").mockImplementation(async (_input, init) => {
-        expect(new Headers(init?.headers).get(Protocol.versionHeader)).toBe("7")
+        expect(new Headers(init?.headers).get(Protocol.versionHeader)).toBe("8")
         return Response.json(scenario.body, { status: scenario.status })
       })
       return Effect.gen(function* () {

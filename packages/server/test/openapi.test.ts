@@ -103,6 +103,64 @@ it("serves Library and preview links only to readers declaring protocol v6 or la
   }
 })
 
+it("reports feeds a refresh skipped only to readers declaring protocol v8 or later", async () => {
+  const xml = readFileSync(new URL("fixtures/night-shift.xml", import.meta.url), "utf8")
+  let fetches = 0
+  const network = Layer.succeed(
+    HttpClient.HttpClient,
+    HttpClient.make((request) =>
+      Effect.sync(() => {
+        fetches++
+        return HttpClientResponse.fromWeb(request, new Response(xml))
+      })
+    )
+  )
+  const { handler, dispose } = createAPI(network)
+  const request = (path: string, version?: string, payload?: unknown) =>
+    handler(
+      new Request(`http://podlist.test/api/${path}`, {
+        method: "POST",
+        headers: {
+          "content-type": "application/json",
+          ...(version === undefined ? {} : { [Protocol.versionHeader]: version })
+        },
+        ...(payload === undefined ? {} : { body: JSON.stringify(payload) })
+      })
+    )
+  try {
+    // Subscribing fetches the new feed at once; a refresh straight after is not due.
+    const followed = (await request("subscriptions", "8", {
+      feedUrl: "https://example.test/night.xml"
+    }).then((r) => r.json())) as { id: string }
+    expect(fetches).toBe(1)
+    const one = (await request(`subscriptions/${followed.id}/refresh`, "8").then((r) =>
+      r.json()
+    )) as { _tag: string; checkedAt: number }
+    expect(one).toEqual({ _tag: "NotDue", checkedAt: expect.any(Number) })
+    expect(await request("library/refresh", "8").then((r) => r.json())).toEqual({
+      checked: 0,
+      updated: 0,
+      notModified: 0,
+      failed: 0,
+      skipped: [{ subscriptionId: followed.id, checkedAt: one.checkedAt }]
+    })
+    for (const version of [undefined, "4", "7"]) {
+      expect(
+        await request(`subscriptions/${followed.id}/refresh`, version).then((r) => r.json())
+      ).toEqual({ _tag: "NotModified" })
+      expect(await request("library/refresh", version).then((r) => r.json())).toEqual({
+        checked: 0,
+        updated: 0,
+        notModified: 0,
+        failed: 0
+      })
+    }
+    expect(fetches).toBe(1)
+  } finally {
+    await dispose()
+  }
+})
+
 it("gives v7 Library pages the Subscriptions needed to apply 500 Episodes before their Unsubscribe", async () => {
   const items = Array.from(
     { length: 500 },
@@ -205,7 +263,7 @@ it("serves the complete committed OpenAPI including raw streams and auth", async
   try {
     const health = await handler(new Request("http://podlist.test/api/health"))
     expect(health.status).toBe(200)
-    expect(await health.json()).toMatchObject({ protocolVersion: 7 })
+    expect(await health.json()).toMatchObject({ protocolVersion: 8 })
     const response = await handler(new Request("http://podlist.test/api/openapi.json"))
     expect(response.status).toBe(200)
     expect(await response.json()).toEqual(
@@ -357,7 +415,7 @@ it("serves the complete committed OpenAPI including raw streams and auth", async
     expect(invalid.status).toBe(422)
     expect(await invalid.json()).toEqual({
       _tag: "UnsupportedOperation",
-      serverProtocolVersion: 7,
+      serverProtocolVersion: 8,
       unsupportedOperations: ["UnknownChange"]
     })
     const unchanged = await handler(new Request("http://podlist.test/api/sync/pull?since=3"))
@@ -396,7 +454,7 @@ it("refuses unreadable pulls and unknown pushes without partial progress", async
     expect(refusedPush.status).toBe(422)
     expect(await refusedPush.json()).toEqual({
       _tag: "UnsupportedOperation",
-      serverProtocolVersion: 7,
+      serverProtocolVersion: 8,
       unsupportedOperations: ["FutureOperation"]
     })
     const empty = await handler(new Request("http://podlist.test/api/sync/pull?since=0"))

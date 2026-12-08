@@ -9,6 +9,7 @@ import { buildDeviceVectors } from "./device-vectors.ts"
 import { buildDirectoryVectors } from "./directory-search-vectors.ts"
 import { buildDownloadVectors } from "./download-vectors.ts"
 import { buildIdentityVectors } from "./episode-identity-vectors.ts"
+import { Protocol } from "../src/index.ts"
 import { buildPollingVectors } from "./feed-polling-vectors.ts"
 import { buildFeedVectors } from "./feed-vectors.ts"
 import { buildId3Vectors } from "./id3-chapters-vectors.ts"
@@ -24,6 +25,7 @@ import {
   compatibilityVectors,
   dutiesVersion,
   kotlinProtocol,
+  nativeVersion,
   swiftProtocol,
   versionTable
 } from "./sync-compatibility.ts"
@@ -101,11 +103,13 @@ writeFileSync(
     versionTable()
   )
 )
-writeFileSync(
-  new URL(
-    "../../../apps/apple/Sources/PodListDomain/Resources/operation.schema.json",
-    import.meta.url
-  ),
-  `${JSON.stringify(operationJsonSchema(), null, 2)}\n`
-)
+// The Apple bundle's copy follows the version the native clients implement.
+if (nativeVersion === Protocol.version)
+  writeFileSync(
+    new URL(
+      "../../../apps/apple/Sources/PodListDomain/Resources/operation.schema.json",
+      import.meta.url
+    ),
+    `${JSON.stringify(operationJsonSchema(), null, 2)}\n`
+  )
 console.log("protocol exported")
