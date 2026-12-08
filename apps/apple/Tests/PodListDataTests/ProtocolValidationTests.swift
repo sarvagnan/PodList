@@ -14,8 +14,8 @@ func everyRecordedVectorOperationMatchesSchema(_ name: String) async throws {
     let vector = try Fixtures.document(name)
     let db = try LocalDatabase(path: ":memory:")
     try await db.saveState(vector["initial"].decode())
-    // Exercise all valid contract operations against a server advertising the extension.
-    try await db.setMeta("serverProtocolVersion", "5")
+    // Exercise all valid contract operations against a server reading the current version.
+    try await db.setMeta("serverProtocolVersion", String(SyncProtocol.version))
     for operation in try vector["operations"].decode([Operation].self) {
         try ProtocolValidation.validate(operation)
         let recorded = try await db.record(operation.change, at: operation.recordedAt)

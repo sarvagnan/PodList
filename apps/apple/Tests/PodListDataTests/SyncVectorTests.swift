@@ -44,7 +44,7 @@ private actor VectorTransport: SyncTransport {
             let op = try step["operation"].decode(Operation.self)
             try await db.setMeta("serverProtocolVersion", String(step["version"].int))
             if step["refused"].bool {
-                await #expect(throws: DatabaseFailure.self) { try await db.record(op.change, at: op.recordedAt, id: op.id) }
+                await #expect(throws: ServerVersionRequired.self) { try await db.record(op.change, at: op.recordedAt, id: op.id) }
             } else { try await db.record(op.change, at: op.recordedAt, id: op.id) }
         } else {
             await transport.prepare(step["requests"].array)

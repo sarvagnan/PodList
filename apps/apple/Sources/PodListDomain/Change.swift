@@ -25,9 +25,11 @@ public enum Change: Codable, Equatable, Sendable {
     case setDownloadRule(rule: DownloadRule)
     case setPlaybackSettings(settings: PlaybackSettings)
     case setSubscriptionOverrides(subscriptionId: String, playbackSettings: PlaybackSettingsOverride, playedThreshold: Double?)
+    /// How often every feed in the Library may be checked, one of `FeedRefreshInterval.choices` (protocol v8).
+    case setFeedRefreshInterval(minutes: Int64)
 
     private enum CodingKeys: String, CodingKey {
-        case _tag, playlistId, episodeId, placement, after, position, listenedAt, listening, amounts, source, subscriptionId, starred, name, clearOnPlayed, days, to, view, viewId, rule, settings, playbackSettings, playedThreshold
+        case _tag, playlistId, episodeId, placement, after, position, listenedAt, listening, amounts, source, subscriptionId, starred, name, clearOnPlayed, days, to, view, viewId, rule, settings, playbackSettings, playedThreshold, minutes
     }
 
     public init(from decoder: any Decoder) throws {
@@ -57,6 +59,12 @@ public enum Change: Codable, Equatable, Sendable {
         case "SetDownloadRule": self = .setDownloadRule(rule: try c.decode(DownloadRule.self, forKey: .rule))
         case "SetPlaybackSettings": self = .setPlaybackSettings(settings: try c.decode(PlaybackSettings.self, forKey: .settings))
         case "SetSubscriptionOverrides": self = .setSubscriptionOverrides(subscriptionId: try c.decode(String.self, forKey: .subscriptionId), playbackSettings: try c.decode(PlaybackSettingsOverride.self, forKey: .playbackSettings), playedThreshold: try c.decode(Double?.self, forKey: .playedThreshold))
+        case "SetFeedRefreshInterval":
+            let minutes = try c.decode(Int64.self, forKey: .minutes)
+            guard FeedRefreshInterval.choices.contains(minutes) else {
+                throw DecodingError.dataCorruptedError(forKey: .minutes, in: c, debugDescription: "Unknown feed refresh interval")
+            }
+            self = .setFeedRefreshInterval(minutes: minutes)
         default: throw DecodingError.dataCorruptedError(forKey: ._tag, in: c, debugDescription: "Unknown Change tag")
         }
     }
@@ -155,6 +163,9 @@ public enum Change: Codable, Equatable, Sendable {
             try c.encode(subscriptionId, forKey: .subscriptionId)
             try c.encode(playbackSettings, forKey: .playbackSettings)
             try c.encode(playedThreshold, forKey: .playedThreshold)
+        case let .setFeedRefreshInterval(minutes):
+            try c.encode("SetFeedRefreshInterval", forKey: ._tag)
+            try c.encode(minutes, forKey: .minutes)
         }
     }
 }

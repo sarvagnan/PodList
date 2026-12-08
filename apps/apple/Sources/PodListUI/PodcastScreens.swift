@@ -51,6 +51,8 @@ struct FeedRefreshFeedback: SwiftUI.View {
             let retry = app.feedRefreshAction(issue.target)
             FailureFeedback(message: issue.message, indexedElsewhere: true) { retry?() }
                 .disabled(retry == nil)
+        } else if let status = app.feedRefreshStatus {
+            Text(status).foregroundStyle(MacReadableSecondaryStyle())
         }
     }
 }

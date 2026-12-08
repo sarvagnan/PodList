@@ -2,7 +2,7 @@
 import Foundation
 
 public enum SyncProtocol {
-    public static let version = 7
+    public static let version = 8
     public static let legacyVersion = 4
     public static let header = "x-podlist-protocol-version"
     public static let minimumVersions: [String: Int] = [
@@ -29,7 +29,8 @@ public enum SyncProtocol {
         "DeleteView": 1,
         "SetDownloadRule": 1,
         "SetPlaybackSettings": 1,
-        "SetSubscriptionOverrides": 1
+        "SetSubscriptionOverrides": 1,
+        "SetFeedRefreshInterval": 8
     ]
     public static func minimumVersion(_ change: Change) throws -> Int {
         let object = try JSONSerialization.jsonObject(with: JSONEncoder().encode(change)) as? [String: Any]
