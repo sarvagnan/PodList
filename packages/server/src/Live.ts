@@ -4,7 +4,7 @@ import { Effect } from "effect"
 import { HttpRouter, HttpServerRequest, HttpServerResponse } from "effect/http"
 import { SqlClient } from "effect/sql"
 import { liveLimits } from "./LiveSocket.ts"
-import { cursors } from "./Reads.ts"
+import { announceTo } from "./LibraryCursor.ts"
 
 /** The proxy preserves Host and supplies X-Forwarded-Proto for HTTPS termination. */
 export const sameOrigin = (
@@ -28,7 +28,8 @@ export const makeLiveRoute = (
   HttpRouter.use((router) =>
     Effect.gen(function* () {
       const sql = yield* SqlClient.SqlClient
-      const current = cursors.pipe(Effect.provideService(SqlClient.SqlClient, sql))
+      const current = (last: { readonly state: number; readonly library: number }) =>
+        announceTo(last).pipe(Effect.provideService(SqlClient.SqlClient, sql))
       let total = 0
       const profiles = new Map<string, number>()
       const peers = new Map<string, number>()
@@ -99,20 +100,15 @@ export const makeLiveRoute = (
                         let ticks = 0
                         let initial = true
                         while (true) {
-                          const next = yield* current
+                          const next = yield* current(last)
                           if (
                             initial ||
                             next.state !== last.state ||
                             next.library !== last.library ||
                             ticks >= 30
                           ) {
-                            yield* writer.write(
-                              JSON.stringify({
-                                ...next,
-                                reset: next.state < last.state || next.library < last.library
-                              })
-                            )
-                            last = next
+                            yield* writer.write(JSON.stringify(next))
+                            last = { state: next.state, library: next.library }
                             ticks = 0
                             initial = false
                           }

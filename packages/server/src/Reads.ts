@@ -3,18 +3,14 @@ import { Reads as Api } from "@podlist/api"
 import { ArtworkRules, type PlaybackSettings, Units, View, ViewQuery } from "@podlist/domain"
 import { Context, Effect, Schema } from "effect"
 import { SqlClient } from "effect/sql"
+import * as LibraryCursor from "./LibraryCursor.ts"
 
 export const ReadTime = Context.Reference<() => number>("@podlist/server/ReadTime", {
   defaultValue: () => Date.now
 })
 
-export const cursors = Effect.gen(function* () {
-  const sql = yield* SqlClient.SqlClient
-  const [row] = yield* sql<{ state: number; library: number }>`SELECT
-    COALESCE((SELECT max(seq) FROM operation_log), 0) AS state,
-    COALESCE((SELECT max(seq) FROM catalogue_change), 0) AS library`
-  return new Api.Cursors(row ?? { state: 0, library: 0 })
-}).pipe(Effect.orDie)
+/** The cursors clients are told (see LibraryCursor). */
+export const cursors = LibraryCursor.announced
 
 interface Paging {
   readonly pageSize?: number
@@ -110,7 +106,8 @@ export const make = Effect.gen(function* () {
         ? Object.fromEntries(Object.entries(item).sort(([a], [b]) => a.localeCompare(b)))
         : item
     )
-  const current = cursors.pipe(Effect.provideService(SqlClient.SqlClient, sql))
+  const provideSql = Effect.provideService(SqlClient.SqlClient, sql)
+  const current = cursors.pipe(provideSql)
   const page = <R extends object>(
     scope: unknown,
     paging: Paging,
@@ -121,7 +118,8 @@ export const make = Effect.gen(function* () {
       const key = createHash("sha256")
         .update(fingerprint([scope, size]))
         .digest("hex")
-      const revision = yield* current
+      // Continuations follow the real cursors, so a page never mixes two versions of the data.
+      const revision = yield* LibraryCursor.latest.pipe(provideSql)
       const token =
         paging.continuation === undefined ? undefined : yield* decode(paging.continuation)
       if (token && (token.state !== revision.state || token.library !== revision.library))
@@ -146,7 +144,7 @@ export const make = Effect.gen(function* () {
       return {
         items,
         total,
-        cursors: revision,
+        cursors: yield* LibraryCursor.announce(revision).pipe(provideSql),
         continuation:
           offset + items.length < total
             ? encode({ key, offset: offset + items.length, now: at, ...revision })

@@ -2,6 +2,7 @@ import { feedPollDecision, pollIntervalMillis } from "@podlist/feeds/polling"
 import { Context, Duration, Effect, Exit, Layer, Schedule } from "effect"
 import { SqlClient } from "effect/sql"
 import { Library, type RefreshResult } from "./Library.ts"
+import * as LibraryCursor from "./LibraryCursor.ts"
 
 /** Every active Subscription is checked this often (Q26). */
 export const pollInterval = Duration.millis(pollIntervalMillis)
@@ -64,9 +65,15 @@ export class Poller extends Context.Service<
             notModified: ok.filter((r) => r._tag === "NotModified").length,
             failed: results.length - ok.length
           }
-        })
+        }).pipe(LibraryCursor.feedCheck, Effect.provideService(SqlClient.SqlClient, sql))
 
-      return Poller.of({ refreshAll, refreshOne: library.refresh })
+      // Refreshing one Subscription is a person-made change: announced at once.
+      const refreshOne = (subscriptionId: string) =>
+        library
+          .refresh(subscriptionId)
+          .pipe(LibraryCursor.personMade, Effect.provideService(SqlClient.SqlClient, sql))
+
+      return Poller.of({ refreshAll, refreshOne })
     })
   )
 
