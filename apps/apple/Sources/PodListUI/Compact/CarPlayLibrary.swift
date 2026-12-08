@@ -38,11 +38,11 @@ import PodListData
         root.emptyViewTitleVariants = [app.library == nil ? "Open PodList on iPhone to Connect" : "No Playlists or Views"]
         guard sections != shown else { return }
         shown = sections
-        root.updateSections(sections.filter { !$0.items.isEmpty }.map(listSection))
+        root.updateSections(LibraryBrowse.capped(sections, total: CPListTemplate.maximumItemCount).map(listSection))
     }
 
     private func listSection(_ section: BrowseSection) -> CPListSection {
-        let items = section.items.prefix(CPListTemplate.maximumItemCount).map { item in
+        let items = section.items.map { item in
             let row = CPListItem(text: item.title, detailText: item.active ? "Active Playlist" : nil)
             row.accessoryType = .disclosureIndicator
             row.handler = { [weak self] _, completion in
@@ -51,7 +51,7 @@ import PodListData
             }
             return row
         }
-        return CPListSection(items: Array(items), header: section.title, sectionIndexTitle: nil)
+        return CPListSection(items: items, header: section.title, sectionIndexTitle: nil)
     }
 
     private func open(_ item: BrowseItem) {

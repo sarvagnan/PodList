@@ -59,7 +59,9 @@ struct TVEpisodeList: View {
 
     var body: some View {
         Group {
-            if list.episodes.isEmpty {
+            if list.destination != item.destination {
+                ProgressView()
+            } else if list.episodes.isEmpty {
                 if list.loading { ProgressView() }
                 else { ContentUnavailableView(list.failed ? "Episodes Unavailable" : "No Episodes", systemImage: "waveform") }
             } else {
@@ -70,7 +72,7 @@ struct TVEpisodeList: View {
         }
         .navigationTitle(item.title)
         .task(id: CompactListKey(destination: item.destination, library: app.library?.snapshotIdentity)) {
-            await list.load(item.destination, app: app)
+            await list.follow(item.destination, app: app)
         }
     }
 }

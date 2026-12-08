@@ -103,6 +103,40 @@ public enum LibraryBrowse {
         if let duration, duration.isFinite, duration > 0 { parts.append(Presentation.time(duration)) }
         return parts.joined(separator: " · ")
     }
+
+    /// The rebuilt item for a selected destination, or nil once it is gone. Selection follows the
+    /// destination, so a rename or a Playlist becoming active keeps it.
+    public static func item(_ destination: Destination?, in sections: [BrowseSection]) -> BrowseItem? {
+        guard let destination else { return nil }
+        for section in sections {
+            if let item = section.items.first(where: { $0.destination == destination }) { return item }
+        }
+        return nil
+    }
+
+    /// The sections with at most `limit` items in all, in order, leaving out sections with none left.
+    /// CarPlay's item limit covers the whole list, not each section.
+    public static func capped(_ sections: [BrowseSection], total limit: Int) -> [BrowseSection] {
+        var remaining = max(0, limit)
+        return sections.compactMap { section in
+            let items = Array(section.items.prefix(remaining))
+            remaining -= items.count
+            return items.isEmpty ? nil : BrowseSection(kind: section.kind, items: items)
+        }
+    }
+
+    /// Whether a published change-feed batch changes an open list's rows, decided as the Mac's
+    /// Episode table does: Episode rows and their facts, and for Playlist Entries their order too.
+    static func reloads(_ batch: LibraryChangeBatch, entries: Bool) -> Bool {
+        switch batch {
+        case .reset: true
+        case let .changes(_, changes):
+            changes.contains { change in
+                change.catalogueComplete || change.affectsEpisodeRows ||
+                    entries && !change.stateParts.isDisjoint(with: ["entry_index", "playlist", "setting"])
+            }
+        }
+    }
 }
 
 /// The first page of a destination's Episodes. Reads go to the catalogue reader, never the writer,
@@ -111,6 +145,8 @@ public enum LibraryBrowse {
 public final class BrowseEpisodeList {
     /// Enough for a compact list; the rest of a long View is for the Mac's table.
     public static let pageSize = 200
+    /// The destination the rows belong to. Rows never outlive a switch to another destination.
+    public private(set) var destination: Destination?
     public private(set) var episodes: [BrowseEpisode] = []
     public private(set) var loading = false
     public private(set) var failed = false
@@ -118,51 +154,98 @@ public final class BrowseEpisodeList {
 
     public init() {}
 
+    /// Loads once, as CarPlay's Episode list does.
     public func load(_ destination: Destination, app: ApplicationModel) async {
-        guard let library = app.library, let store = app.database?.episodeStore else {
-            generation &+= 1; episodes = []; loading = false; return
-        }
+        guard let library = app.library, let store = app.database?.episodeStore else { clear(); return }
         await load(destination, state: library.state, now: library.now, store: store)
     }
 
-    func load(_ destination: Destination, state: State, now: Int64, store: EpisodeStore) async {
+    /// Loads, then reloads whenever the Library change feed changes these rows (new Episodes from
+    /// a sync or feed refresh, Played marks, Entry order) until the calling task is cancelled.
+    public func follow(_ destination: Destination, app: ApplicationModel) async {
+        guard let library = app.library, let database = app.database else { clear(); return }
+        await follow(destination, state: library.state, now: library.now, database: database)
+    }
+
+    func follow(_ destination: Destination, state: State, now: Int64, database: LocalDatabase) async {
+        let store = database.episodeStore
+        guard let revision = await load(destination, state: state, now: now, store: store) else { return }
+        let entries = LibraryBrowse.query(destination, state: state, now: now)?.usesEntryIdentity == true
+        await Self.watch(database, from: revision, entries: entries) { [weak self] in
+            await self?.load(destination, state: state, now: now, store: store)
+        }
+    }
+
+    private func clear() {
+        generation &+= 1
+        destination = nil; episodes = []; loading = false; failed = false
+    }
+
+    /// The revision the rows were read at (-1 after a failed read), or nil when the destination has no
+    /// Episode list or a later load took over.
+    @discardableResult
+    func load(_ destination: Destination, state: State, now: Int64, store: EpisodeStore) async -> Int64? {
         generation &+= 1
         let current = generation
+        if self.destination != destination {
+            self.destination = destination; episodes = []; failed = false
+        }
         guard let query = LibraryBrowse.query(destination, state: state, now: now) else {
-            episodes = []; loading = false; failed = false; return
+            loading = false; return nil
         }
         let playlistID: String? = if case let .playlist(id) = destination { id } else { nil }
         loading = true
+        defer { if current == generation { loading = false } }
         do {
-            let rows = try await Self.read(query, playlistID: playlistID, store: store, generation: current)
-            guard current == generation else { return }
-            // A Library change that leaves the rows as they were redraws nothing.
-            if episodes != rows { episodes = rows }
+            let read = try await Self.read(query, playlistID: playlistID, store: store, generation: current)
+            guard current == generation else { return nil }
+            // A change that leaves the rows as they were redraws nothing.
+            if episodes != read.rows { episodes = read.rows }
             failed = false
+            return read.revision
         } catch {
-            guard current == generation else { return }
+            guard current == generation else { return nil }
             failed = !(error is CancellationError)
+            return -1
         }
-        loading = false
     }
 
     @concurrent nonisolated private static func read(_ query: EpisodeListQuery, playlistID: String?, store: EpisodeStore,
-                                                     generation: UInt64) async throws -> [BrowseEpisode] {
-        let rows = try await store.rows(query, range: 0..<pageSize, generation: generation)
-        return LibraryBrowse.episodes(rows.value, playlistID: playlistID)
+                                                     generation: UInt64) async throws -> (rows: [BrowseEpisode], revision: Int64) {
+        let result = try await store.rows(query, range: 0..<pageSize, generation: generation)
+        return (LibraryBrowse.episodes(result.value, playlistID: playlistID), result.revision)
+    }
+
+    /// The Mac's change-feed loop: catch up on what was committed since the read, then reload on
+    /// each published batch that changes the rows. The feed coalesces wake-ups; nothing here waits
+    /// on the main actor.
+    @concurrent nonisolated private static func watch(_ database: LocalDatabase, from revision: Int64, entries: Bool,
+                                                      reload: @escaping @MainActor @Sendable () async -> Int64?) async {
+        let subscription = await database.subscribeToLibraryChanges()
+        var cursor = max(revision, min(subscription.revision, database.episodeStore.publishedRevision))
+        if revision < cursor, !Task.isCancelled { _ = await reload() }
+        for await _ in subscription.updates {
+            guard !Task.isCancelled else { return }
+            let batch = await database.libraryChanges(since: cursor, publishedOnly: true)
+            switch batch {
+            case let .reset(to: through), let .changes(through, _): cursor = through
+            }
+            if LibraryBrowse.reloads(batch, entries: entries), !Task.isCancelled { _ = await reload() }
+        }
     }
 
     /// The details screen's content, read when it opens.
     public static func details(_ id: String, app: ApplicationModel) async -> BrowseEpisodeDetails? {
-        guard let store = app.database?.episodeStore else { return nil }
-        let subscriptions = app.library?.subscriptions ?? []
-        return await details(id, store: store, subscriptions: subscriptions)
+        guard let store = app.database?.episodeStore, let library = app.library else { return nil }
+        return await details(id, store: store, library: library)
     }
 
-    @concurrent nonisolated static func details(_ id: String, store: EpisodeStore, subscriptions: [Subscription]) async
+    /// The podcast comes from every Subscription the Library holds, unsubscribed ones included, so a
+    /// Starred Episode or an Entry from an unsubscribed podcast keeps its title and artwork.
+    @concurrent nonisolated static func details(_ id: String, store: EpisodeStore, library: LibraryModel) async
         -> BrowseEpisodeDetails? {
         guard let value = try? await store.detail(id).value else { return nil }
-        let subscription = subscriptions.first { $0.id == value.episode.subscriptionId }
+        let subscription = library.subscription(value.episode.subscriptionId)
         return LibraryBrowse.details(value, podcast: subscription?.title, artwork: subscription?.artwork?.url)
     }
 }

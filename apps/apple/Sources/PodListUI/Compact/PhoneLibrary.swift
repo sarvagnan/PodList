@@ -23,7 +23,10 @@ struct PhoneLibrary: View {
     let app: ApplicationModel
     @State private var sections: [BrowseSection] = []
     @State private var libraryEmpty = false
+    /// Selection is keyed by destination and Episode ID; the held values are the rebuilt ones.
+    @State private var destination: Destination?
     @State private var item: BrowseItem?
+    @State private var episodeID: String?
     @State private var episode: BrowseEpisode?
     @State private var list = BrowseEpisodeList()
     @State private var nowPlaying = false
@@ -32,7 +35,7 @@ struct PhoneLibrary: View {
 
     var body: some View {
         NavigationSplitView {
-            PhoneSidebar(sections: sections, isEmpty: libraryEmpty, selection: $item)
+            PhoneSidebar(sections: sections, isEmpty: libraryEmpty, selection: $destination)
                 .navigationTitle("PodList")
                 .refreshable { await app.sync() }
                 .toolbar {
@@ -41,7 +44,7 @@ struct PhoneLibrary: View {
                     }
                 }
         } content: {
-            PhoneEpisodeList(app: app, list: list, item: item, selection: $episode)
+            PhoneEpisodeList(app: app, list: list, item: item, selection: $episodeID)
         } detail: {
             if let episode { PhoneEpisodeDetails(app: app, episode: episode) }
             else { ContentUnavailableView("No Episode Selected", systemImage: "waveform") }
@@ -65,9 +68,22 @@ struct PhoneLibrary: View {
         .onChange(of: app.library?.snapshotIdentity, initial: true) {
             sections = app.browseSections([.views, .playlists, .subscriptions])
             libraryEmpty = sections.allSatisfy { $0.items.isEmpty }
-            if let current = item, !sections.contains(where: { $0.items.contains(current) }) { item = nil }
+            item = LibraryBrowse.item(destination, in: sections)
+            if item == nil { destination = nil }
         }
-        .onChange(of: item) { episode = nil }
+        .onChange(of: destination) {
+            item = LibraryBrowse.item(destination, in: sections)
+            episodeID = nil
+        }
+        .onChange(of: episodeID) { selectEpisode() }
+        .onChange(of: list.episodes) { if episodeID != nil { selectEpisode() } }
+    }
+
+    /// Keeps the held Episode when a reload drops it, so its details stay open.
+    private func selectEpisode() {
+        guard let episodeID else { episode = nil; return }
+        if let current = list.episodes.first(where: { $0.id == episodeID }) { episode = current }
+        else if episode?.id != episodeID { episode = nil }
     }
 
     private func subscribe(_ address: String) {
@@ -81,14 +97,16 @@ struct PhoneLibrary: View {
 struct PhoneSidebar: View {
     let sections: [BrowseSection]
     let isEmpty: Bool
-    @Binding var selection: BrowseItem?
+    @Binding var selection: Destination?
 
     var body: some View {
         List(selection: $selection) {
             ForEach(sections) { section in
                 Section(section.title) {
                     ForEach(section.items) { item in
-                        Label(item.title, systemImage: Self.symbol(section.kind, active: item.active)).tag(item)
+                        NavigationLink(value: item.destination) {
+                            Label(item.title, systemImage: Self.symbol(section.kind, active: item.active))
+                        }
                     }
                 }
             }
@@ -114,19 +132,20 @@ struct PhoneEpisodeList: View {
     let app: ApplicationModel
     let list: BrowseEpisodeList
     let item: BrowseItem?
-    @Binding var selection: BrowseEpisode?
+    @Binding var selection: String?
 
     var body: some View {
         Group {
             if item == nil {
                 ContentUnavailableView("Choose a View or Playlist", systemImage: "sidebar.left")
+            } else if list.destination != item?.destination {
+                ProgressView()
             } else if list.episodes.isEmpty {
                 if list.loading { ProgressView() }
                 else { ContentUnavailableView(list.failed ? "Episodes Unavailable" : "No Episodes", systemImage: "waveform") }
             } else {
                 List(list.episodes, selection: $selection) { episode in
-                    CompactEpisodeRow(episode: episode)
-                        .tag(episode)
+                    NavigationLink(value: episode.id) { CompactEpisodeRow(episode: episode) }
                         .swipeActions(edge: .leading) {
                             Button("Play", systemImage: "play.fill") { app.play(episode) }.tint(.accentColor)
                         }
@@ -140,7 +159,7 @@ struct PhoneEpisodeList: View {
         .navigationBarTitleDisplayMode(.inline)
         .task(id: CompactListKey(destination: item?.destination, library: app.library?.snapshotIdentity)) {
             guard let destination = item?.destination else { return }
-            await list.load(destination, app: app)
+            await list.follow(destination, app: app)
         }
     }
 }

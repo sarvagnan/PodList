@@ -35,8 +35,11 @@ struct CompactArtwork: View {
             .accessibilityHidden(true)
             .task(id: url) {
                 image = nil
-                guard let url, ["http", "https"].contains(url.scheme ?? "") else { return }
-                image = await ArtworkImages.shared.image(url, size: size)
+                guard let url, ["https", "http"].contains(url.scheme?.lowercased() ?? "") else { return }
+                let loaded = await ArtworkImages.shared.image(url, size: size)
+                // A load that finishes after the URL changed must not show the old artwork.
+                guard !Task.isCancelled else { return }
+                image = loaded
             }
     }
 }
