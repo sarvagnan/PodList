@@ -73,7 +73,9 @@ typealias ListeningLog = Map<String, Map<String, Double>>
 @Serializable data class State(
     val playlists: List<Playlist>, val activePlaylistId: String, val episodeStates: Map<String, EpisodeState>,
     val views: List<View>, val downloadRules: List<DownloadRule>, val playbackSettings: PlaybackSettings,
-    val trash: List<TrashedPlaylist>? = null, val trashDays: Long? = null, val listeningLog: ListeningLog? = null
+    val trash: List<TrashedPlaylist>? = null, val trashDays: Long? = null, val listeningLog: ListeningLog? = null,
+    /** How often every feed may be checked, in minutes; absent means 30 (protocol v8). */
+    val feedRefreshMinutes: Long? = null
 ) {
     companion object {
         fun initial(settings: PlaybackSettings = PlaybackSettings(1.0, 0.0, 0.0, false)) = State(
@@ -116,4 +118,7 @@ typealias ListeningLog = Map<String, Map<String, Double>>
     @Serializable @SerialName("SetDownloadRule") data class SetDownloadRule(val rule: DownloadRule) : Change
     @Serializable @SerialName("SetPlaybackSettings") data class SetPlaybackSettings(val settings: PlaybackSettings) : Change
     @Serializable @SerialName("SetSubscriptionOverrides") data class SetSubscriptionOverrides(val subscriptionId: String, val playbackSettings: PlaybackSettingsOverride, val playedThreshold: Double?) : Change
+    @Serializable @SerialName("SetFeedRefreshInterval") data class SetFeedRefreshInterval(val minutes: Long) : Change {
+        init { require(minutes in FeedPolling.ChoicesMinutes) }
+    }
 }

@@ -23,6 +23,7 @@ public enum StateIndex {
         try setting("trash", state.trash)
         try setting("trashDays", state.trashDays)
         try setting("listeningLog", state.listeningLog)
+        try setting("feedRefreshMinutes", state.feedRefreshMinutes)
         return [
             "playlist": try state.playlists.enumerated().map { i, p in
                 ["id": .text(p.id), "ordinal": .integer(Int64(i)), "doc": .text(try ProtocolJSON.encode(p))]
@@ -75,7 +76,8 @@ public enum StateIndex {
         return State(playlists: try documents("playlist", as: Playlist.self), activePlaylistId: active,
                      episodeStates: Dictionary(uniqueKeysWithValues: facts), views: try documents("view", as: View.self),
                      downloadRules: rules, playbackSettings: playback, trash: try setting("trash"),
-                     trashDays: try setting("trashDays"), listeningLog: try setting("listeningLog"))
+                     trashDays: try setting("trashDays"), listeningLog: try setting("listeningLog"),
+                     feedRefreshMinutes: try setting("feedRefreshMinutes"))
     }
 
     private static func text(_ row: Row, _ key: String) throws -> String {

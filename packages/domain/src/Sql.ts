@@ -7,6 +7,7 @@ import * as Mentions from "./Mentions.ts"
 import { PlaybackSettings } from "./PlaybackSettings.ts"
 import { Playlist } from "./Playlist.ts"
 import { State, TrashedPlaylist } from "./State.ts"
+import { FeedRefreshMinutes } from "./Units.ts"
 import { View } from "./View.ts"
 
 // The SQLite schema shared by the server and every client (ADR 0005, ADR 0008).
@@ -258,7 +259,8 @@ const settingEncoders = {
   activePlaylistId: JSON.stringify,
   playbackSettings: Schema.encodeSync(SettingsJson),
   trash: Schema.encodeSync(TrashJson),
-  trashDays: JSON.stringify
+  trashDays: JSON.stringify,
+  feedRefreshMinutes: JSON.stringify
 }
 
 export const settingKeys = Object.keys(settingEncoders) as Array<keyof typeof settingEncoders>
@@ -336,6 +338,13 @@ export const rowsToState = (rows: StoredStateRows): State => {
       : { trash: Schema.decodeSync(TrashJson)(optional("trash") ?? "[]") }),
     ...(optional("trashDays") === undefined
       ? {}
-      : { trashDays: JSON.parse(optional("trashDays") ?? "30") })
+      : { trashDays: JSON.parse(optional("trashDays") ?? "30") }),
+    ...(optional("feedRefreshMinutes") === undefined
+      ? {}
+      : {
+          feedRefreshMinutes: Schema.decodeUnknownSync(FeedRefreshMinutes)(
+            JSON.parse(optional("feedRefreshMinutes") ?? "30")
+          )
+        })
   })
 }

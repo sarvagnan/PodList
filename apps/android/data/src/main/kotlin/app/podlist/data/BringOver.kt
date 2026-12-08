@@ -86,7 +86,7 @@ private fun LocalDatabase.bringOverEpisodes(): List<Episode> = query("SELECT * F
         is Change.DeleteView -> c.copy(viewId = views[c.viewId] ?: c.viewId)
         is Change.SetDownloadRule -> c.copy(rule = c.rule.copy(subscriptionId = subscription(c.rule.subscriptionId)))
         is Change.SetSubscriptionOverrides -> c.copy(subscriptionId = subscription(c.subscriptionId))
-        is Change.SetPlaybackSettings, is Change.SetTrashDays -> c
+        is Change.SetPlaybackSettings, is Change.SetTrashDays, is Change.SetFeedRefreshInterval -> c
     })
 }
 
@@ -311,7 +311,7 @@ class BringOver(
                 is Change.SetSubscriptionOverrides -> neededSubscriptions += c.subscriptionId
                 is Change.MarkSubscriptionPlayed, is Change.CreatePlaylist, is Change.RenamePlaylist, is Change.SetClearOnPlayed,
                 is Change.DeletePlaylist, is Change.RestorePlaylist, is Change.PurgePlaylist, is Change.SetTrashDays, is Change.SetActivePlaylist,
-                is Change.Rewind, is Change.DeleteView, is Change.SetPlaybackSettings -> Unit
+                is Change.Rewind, is Change.DeleteView, is Change.SetPlaybackSettings, is Change.SetFeedRefreshInterval -> Unit
             }
         }
         // The Library also includes untouched Back Catalogue. Report an active Subscription's

@@ -68,6 +68,7 @@ object StateRules {
         }
         is Change.PurgePlaylist -> state.copy(trash = state.trash?.filterNot { it.playlist.id == change.playlistId })
         is Change.SetTrashDays -> state.copy(trashDays = change.days)
+        is Change.SetFeedRefreshInterval -> state.copy(feedRefreshMinutes = change.minutes)
         is Change.SetActivePlaylist -> if (state.playlists.none { it.id == change.playlistId }) state else state.copy(activePlaylistId = change.playlistId)
         is Change.SetStar -> state.copy(episodeStates = episodeFacts(state, change.episodeId, state.episodeStates[change.episodeId]?.played, change.starred))
         is Change.MarkPlayed -> state.copy(

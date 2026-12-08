@@ -7,21 +7,24 @@ import PodListDomain
 final class GeneralSettingsEdits {
     var playback: PlaybackSettings
     var trashDays: Int64
+    var feedRefreshMinutes: Int64
     private(set) var failures: [String: String] = [:]
     @ObservationIgnored private var pending: Task<Void, Never>?
     @ObservationIgnored private let drafts: PlaylistDrafts
     private var savedPlayback: PlaybackSettings
     private var savedTrashDays: Int64
+    private var savedFeedRefreshMinutes: Int64
     private var pendingCount = 0
 
-    init(playback: PlaybackSettings, trashDays: Int64, drafts: PlaylistDrafts) {
-        self.playback = playback; self.trashDays = trashDays
-        savedPlayback = playback; savedTrashDays = trashDays; self.drafts = drafts
-        for field in [GeneralSettingsDraft.playbackField, GeneralSettingsDraft.trashField] {
+    init(playback: PlaybackSettings, trashDays: Int64, feedRefreshMinutes: Int64 = FeedRefreshInterval.defaultMinutes, drafts: PlaylistDrafts) {
+        self.playback = playback; self.trashDays = trashDays; self.feedRefreshMinutes = feedRefreshMinutes
+        savedPlayback = playback; savedTrashDays = trashDays; savedFeedRefreshMinutes = feedRefreshMinutes; self.drafts = drafts
+        for field in [GeneralSettingsDraft.playbackField, GeneralSettingsDraft.trashField, GeneralSettingsDraft.feedRefreshField] {
             guard let draft = drafts.generalSettings(field) else { continue }
             switch draft.change {
             case let .setPlaybackSettings(value): self.playback = value
             case let .setTrashDays(value): self.trashDays = value
+            case let .setFeedRefreshInterval(value): self.feedRefreshMinutes = value
             default: continue
             }
             for setting in draft.settings { failures[setting] = draft.recoveryMessage(for: setting) }
@@ -29,9 +32,11 @@ final class GeneralSettingsEdits {
     }
 
     func save(_ change: Change, setting: String, using editor: PlaylistEditingModel) {
-        let original: Change
-        if case .setPlaybackSettings = change { original = .setPlaybackSettings(settings: savedPlayback) }
-        else { original = .setTrashDays(days: savedTrashDays) }
+        let original: Change = switch change {
+        case .setPlaybackSettings: .setPlaybackSettings(settings: savedPlayback)
+        case .setFeedRefreshInterval: .setFeedRefreshInterval(minutes: savedFeedRefreshMinutes)
+        default: .setTrashDays(days: savedTrashDays)
+        }
         var attempt = GeneralSettingsDraft(original: original, change: change, setting: setting)
         if let previous = drafts.generalSettings(attempt.field) {
             attempt = GeneralSettingsDraft(original: previous.original, change: change, setting: setting)
@@ -50,6 +55,7 @@ final class GeneralSettingsEdits {
                 switch change {
                 case let .setPlaybackSettings(value): savedPlayback = value
                 case let .setTrashDays(value): savedTrashDays = value
+                case let .setFeedRefreshInterval(value): savedFeedRefreshMinutes = value
                 default: break
                 }
             }
@@ -80,5 +86,28 @@ final class GeneralSettingsEdits {
         if drafts.generalSettings(GeneralSettingsDraft.trashField) == nil { self.trashDays = trashDays }
     }
 
+    func reconcile(feedRefreshMinutes: Int64) {
+        guard pendingCount == 0 else { return }
+        savedFeedRefreshMinutes = feedRefreshMinutes
+        if drafts.generalSettings(GeneralSettingsDraft.feedRefreshField) == nil { self.feedRefreshMinutes = feedRefreshMinutes }
+    }
+
     func waitForPendingEdits() async { await pending?.value }
+}
+
+extension GeneralSettingsEdits {
+    /// Settings' "Check Feeds" field, starting from the Library's synced value.
+    static func feedCheck(_ library: LibraryModel, drafts: PlaylistDrafts) -> GeneralSettingsEdits {
+        GeneralSettingsEdits(playback: library.state.playbackSettings, trashDays: library.state.trashDays ?? 30,
+                             feedRefreshMinutes: library.feedRefreshMinutes, drafts: drafts)
+    }
+    func saveFeedCheck(_ minutes: Int64, using editor: PlaylistEditingModel) {
+        feedRefreshMinutes = minutes
+        save(.setFeedRefreshInterval(minutes: minutes), setting: FeedCheckChoices.setting, using: editor)
+    }
+}
+
+extension LibraryModel {
+    /// The Library's synced feed check interval in minutes.
+    var feedRefreshMinutes: Int64 { FeedRefreshInterval.minutes(state) }
 }

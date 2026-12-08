@@ -1,4 +1,4 @@
-import { Library as Domain, EpisodeIdentity } from "@podlist/domain"
+import { Library as Domain, EpisodeIdentity, StateStore } from "@podlist/domain"
 import type { ParsedFeed } from "@podlist/feeds"
 import { feedPollDecision, pollIntervalMillis } from "@podlist/feeds/polling"
 import type { publisherFeeds } from "@podlist/feeds/publisher"
@@ -20,9 +20,11 @@ type PollState = {
 
 type RefreshOptions = {
   readonly subscriptionId?: string
-  readonly automatic?: boolean
   readonly progress?: (completed: number, total: number) => void
 }
+
+/** A feed a refresh left alone because the Library's interval (or backoff) hasn't passed. */
+export type SkippedFeed = { readonly subscriptionId: string; readonly checkedAt: number }
 
 const artwork = (url: string | null) => (url ? { url } : null)
 const subscriptionFromRow = (row: SubscriptionRow) =>
@@ -227,9 +229,12 @@ export const makeStandaloneLibrary = (publisher: Publisher, now = Date.now) =>
         const rows = yield* sql<SubscriptionRow>`
           SELECT * FROM subscription WHERE unsubscribed_at IS NULL
           AND (${id} IS NULL OR id = ${id}) ORDER BY title, id`
+        // Every check obeys the synced interval and backoff; only a never-checked feed is due regardless.
+        const intervalMillis = (yield* withSql(StateStore.feedRefreshMinutes)) * 60_000
         let updated = 0
         let notModified = 0
         let failed = 0
+        const skipped: SkippedFeed[] = []
         options.progress?.(0, rows.length)
         for (const row of rows) {
           const state = yield* pollState(row.id)
@@ -238,17 +243,19 @@ export const makeStandaloneLibrary = (publisher: Publisher, now = Date.now) =>
               checkedAt: state?.checked_at ?? null,
               failures: state?.failures ?? 0,
               now: now(),
-              automatic: options.automatic ?? false
+              intervalMillis
             }).due
-          )
+          ) {
+            if (state) skipped.push({ subscriptionId: row.id, checkedAt: state.checked_at })
             continue
+          }
           const result = yield* refreshOne(subscriptionFromRow(row), state).pipe(Effect.result)
           if (result._tag === "Failure") failed++
           else if (result.success === "updated") updated++
           else notModified++
           options.progress?.(updated + notModified + failed, rows.length)
         }
-        return { checked: updated + notModified + failed, updated, notModified, failed }
+        return { checked: updated + notModified + failed, updated, notModified, failed, skipped }
       }).pipe(poll.withPermits(1), Effect.mapError(libraryError))
 
     return {
@@ -310,7 +317,10 @@ export const makeStandaloneLibrary = (publisher: Publisher, now = Date.now) =>
     }
   })
 
-/** Poll while the Library is open, including after foregrounding or connectivity recovers. */
+/**
+ * Poll while the Library is open, including after foregrounding or connectivity recovers.
+ * Waking every 30 minutes honours every interval choice; the shared rule skips feeds not due.
+ */
 export const runPublisherChecks = (
   refresh: (options: RefreshOptions) => Effect.Effect<unknown, LibraryError>
 ) =>
@@ -332,7 +342,7 @@ export const runPublisherChecks = (
         })
     )
     for (;;) {
-      yield* refresh({ automatic: true }).pipe(Effect.ignore)
+      yield* refresh({}).pipe(Effect.ignore)
       yield* Queue.take(triggers).pipe(
         Effect.timeout(Duration.millis(pollIntervalMillis)),
         Effect.ignore

@@ -60,6 +60,7 @@ public enum StateRules {
             }
         case let .purgePlaylist(id): next.trash?.removeAll { $0.playlist.id == id }
         case let .setTrashDays(days): next.trashDays = days
+        case let .setFeedRefreshInterval(minutes): next.feedRefreshMinutes = minutes
         case let .setActivePlaylist(id): if next.playlists.contains(where: { $0.id == id }) { next.activePlaylistId = id }
         case let .setStar(id, starred): next.setEpisodeFacts(id, played: next.episodeStates[id]?.played, starred: starred)
         case let .markPlayed(id, source):

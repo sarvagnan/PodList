@@ -14,8 +14,10 @@ interface LibrarySource {
     val key: String
     val server: ServerAddress?
     fun refresh()
+    /** Checks every active feed that is due under the Library's interval (feed-polling.json). */
     fun refreshAllFeeds(): RefreshSummary
-    fun refreshSubscription(id: String)
+    /** Checks one feed if it is due; otherwise reports it in [RefreshSummary.skipped]. */
+    fun refreshSubscription(id: String): RefreshSummary
     fun search(query: String): List<DirectoryResult>
     fun readPodcast(feedUrl: String): ParsedFeed
     fun bringEpisode(feedUrl: String, guid: String): String
@@ -37,12 +39,16 @@ class ServerLibrary(private val db: LocalDatabase, override val server: ServerAd
     override fun refreshAllFeeds(): RefreshSummary =
         ProtocolJson.decodeFromString(http.request("POST", "/api/library/refresh", null))
 
-    override fun refreshSubscription(id: String) {
+    override fun refreshSubscription(id: String): RefreshSummary {
         val encoded = URLEncoder.encode(id, "UTF-8").replace("+", "%20")
-        try {
-            ProtocolJson.decodeFromString<SubscriptionRefreshResult>(
+        return try {
+            when (val result = ProtocolJson.decodeFromString<SubscriptionRefreshResult>(
                 http.request("POST", "/api/subscriptions/$encoded/refresh", null)
-            )
+            )) {
+                is SubscriptionRefreshResult.Updated -> RefreshSummary(1, 1, 0, 0)
+                SubscriptionRefreshResult.NotModified -> RefreshSummary(1, 0, 1, 0)
+                is SubscriptionRefreshResult.NotDue -> RefreshSummary(0, 0, 0, 0, listOf(SkippedFeed(id, result.checkedAt)))
+            }
         } catch (error: HttpFailure) {
             throw when (error.status) {
                 404 -> SubscriptionNotFound(error)
@@ -166,27 +172,38 @@ class DeviceLibrary(private val db: LocalDatabase, private val http: PublisherTr
         return ImportSummary(urls.count { it !in known } - failures.size, urls.count { it in known }, failures)
     }
     override fun exportOpml() = Opml.generate(subscriptions())
+    /** The scheduled pass. Every check, scheduled or manual, obeys the same rule. */
     override fun refresh() {
-        pollFeeds(respectBackoff = true)
+        pollFeeds()
     }
 
-    override fun refreshAllFeeds() = pollFeeds(respectBackoff = false)
+    override fun refreshAllFeeds() = pollFeeds()
 
-    override fun refreshSubscription(id: String) {
-        pollFeed(id, respectBackoff = false)
+    override fun refreshSubscription(id: String): RefreshSummary {
+        val skipped = mutableListOf<SkippedFeed>()
+        val updated = pollFeed(id, intervalMinutes()) { skipped += SkippedFeed(id, it) } ?: return RefreshSummary(0, 0, 0, 0, skipped)
+        return if (updated) RefreshSummary(1, 1, 0, 0) else RefreshSummary(1, 0, 1, 0)
     }
 
-    private fun pollFeeds(respectBackoff: Boolean): RefreshSummary {
+    /** The Library's synced feed check interval, read without loading the whole State. */
+    private fun intervalMinutes(): Long =
+        (db.query("SELECT value FROM setting WHERE key = 'feedRefreshMinutes'").firstOrNull()?.get("value") as? String)
+            ?.let { ProtocolJson.decodeFromString<Long>(it) } ?: FeedPolling.DefaultMinutes
+
+    private fun pollFeeds(): RefreshSummary {
         val rows = db.query("SELECT id FROM subscription WHERE unsubscribed_at IS NULL")
+        val interval = intervalMinutes()
+        val skipped = mutableListOf<SkippedFeed>()
         var updated = 0
         var notModified = 0
         var failed = 0
         for (row in rows) {
+            val id = row["id"] as String
             try {
-                when (pollFeed(row["id"] as String, respectBackoff)) {
+                when (pollFeed(id, interval) { skipped += SkippedFeed(id, it) }) {
                     true -> updated++
                     false -> notModified++
-                    null -> Unit // Skipped during a background pass.
+                    null -> Unit
                 }
             } catch (_: SubscriptionNotFound) {
                 // The person unsubscribed after this pass had selected its feeds.
@@ -194,16 +211,20 @@ class DeviceLibrary(private val db: LocalDatabase, private val http: PublisherTr
                 failed++
             }
         }
-        return RefreshSummary(updated + notModified + failed, updated, notModified, failed)
+        return RefreshSummary(updated + notModified + failed, updated, notModified, failed, skipped)
     }
 
-    private fun pollFeed(id: String, respectBackoff: Boolean): Boolean? = synchronized(lock) {
+    /** True when the feed changed, false when it didn't, null when it wasn't due (reported to [notDue]). */
+    private fun pollFeed(id: String, intervalMinutes: Long, notDue: (checkedAt: Long) -> Unit): Boolean? = synchronized(lock) {
         val url = db.query("SELECT feed_url FROM subscription WHERE id = ? AND unsubscribed_at IS NULL", listOf(id))
             .firstOrNull()?.get("feed_url") as? String ?: throw SubscriptionNotFound()
         val state = db.query("SELECT * FROM feed_state WHERE subscription_id = ?", listOf(id)).firstOrNull()
         val checked = (state?.get("checked_at") as? Number)?.toLong()
         val failures = (state?.get("failures") as? Number)?.toInt() ?: 0
-        if (respectBackoff && checked != null && now() < nextFeedCheck(checked, failures)) return@synchronized null
+        if (!FeedPolling.decide(checked, failures, now(), intervalMinutes).due) {
+            notDue(checkNotNull(checked))
+            return@synchronized null
+        }
 
         val etag = state?.get("etag") as? String
         val lastModified = state?.get("last_modified") as? String
@@ -287,8 +308,7 @@ class DeviceLibrary(private val db: LocalDatabase, private val http: PublisherTr
         chapters
     }
     companion object {
-        const val PollMillis = 30 * 60 * 1000L
-        fun nextFeedCheck(checked: Long, failures: Int) = checked + maxOf(PollMillis, backoffMillis(failures))
-        fun backoffMillis(failures: Int): Long = if (failures <= 0) 0 else (PollMillis * (1L shl (failures - 1).coerceAtMost(6))).coerceAtMost(24 * 60 * 60 * 1000L)
+        /** How often the device wakes to check feeds: the shortest interval, so every choice is honoured. */
+        const val PollMillis = FeedPolling.MinimumMillis
     }
 }

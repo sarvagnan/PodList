@@ -383,7 +383,7 @@ struct BringOverIDs: Codable, Sendable {
             return .setDownloadRule(rule: rule)
         case let .setSubscriptionOverrides(id, settings, threshold):
             return try .setSubscriptionOverrides(subscriptionId: s(id), playbackSettings: settings, playedThreshold: threshold)
-        case .setPlaybackSettings, .setTrashDays: return change
+        case .setPlaybackSettings, .setTrashDays, .setFeedRefreshInterval: return change
         }
     }
     static func make(_ source: BringOverSnapshot, subscriptions: [String: String], episodes: [String: String],

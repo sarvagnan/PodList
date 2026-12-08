@@ -19,6 +19,8 @@ private class FeedNetwork : PublisherTransport {
         return PublisherResponse(statusByUrl[url] ?: status, body, "etag-v1", "yesterday")
     }
 }
+/** Moves every feed's last check back by the shortest interval, so a single refresh is due again. */
+private fun LocalDatabase.feedsDue() = execute("UPDATE feed_state SET checked_at = checked_at - ?", listOf(DeviceLibrary.PollMillis))
 class DeviceLibraryTest {
     private fun device(block: (LocalDatabase, DeviceLibrary, FeedNetwork) -> Unit) {
         LocalDatabase(":memory:", standalone = true).use { db ->
@@ -27,9 +29,9 @@ class DeviceLibraryTest {
             block(db, DeviceLibrary(db, network) { 1_800_000_000_000 }, network)
         }
     }
-    @Test fun `shared Standalone polling schedule and request validators`() {
+    @Test fun `shared polling steps obey the synced interval for every trigger`() {
         val file = Path.of(System.getProperty("podlist.protocol"), "feed-polling.json")
-        val steps = ProtocolJson.parseToJsonElement(Files.readString(file)).jsonObject.getValue("standalone").jsonArray
+        val steps = ProtocolJson.parseToJsonElement(Files.readString(file)).jsonObject.getValue("steps").jsonArray
         LocalDatabase(":memory:", standalone = true).use { db ->
             db.ensureState()
             var now = 0L
@@ -39,26 +41,37 @@ class DeviceLibraryTest {
                 requests += headers.filterKeys { it.startsWith("If-") }.mapKeys { it.key.lowercase() }
                 response
             }) { now }
+            var subscription = ""
             for ((i, value) in steps.withIndex()) {
                 val step = value.jsonObject
                 now = step.getValue("now").jsonPrimitive.long
+                val interval = step.getValue("intervalMinutes").jsonPrimitive.long
+                if (FeedPolling.minutesOf(db.loadState()) != interval) db.record(Change.SetFeedRefreshInterval(interval), now)
                 response = PublisherResponse(step.getValue("status").jsonPrimitive.int, xml(), step.getValue("etag").jsonPrimitive.contentOrNull, step.getValue("lastModified").jsonPrimitive.contentOrNull)
                 requests.clear()
-                if (i == 0) library.subscribe(feedUrl)
-                else if (step.getValue("automatic").jsonPrimitive.boolean) library.refresh() else library.refreshAllFeeds()
+                val before = db.query("SELECT checked_at FROM feed_state").singleOrNull()?.get("checked_at")
                 val due = step.getValue("due").jsonPrimitive.boolean
-                assertEquals(if (due) 1 else 0, requests.size)
+                when (val trigger = step.getValue("trigger").jsonPrimitive.content) {
+                    "subscribe" -> subscription = library.subscribe(feedUrl).id
+                    "scheduled" -> library.refresh()
+                    "manual" -> {
+                        val summary = if (i % 2 == 0) library.refreshAllFeeds() else library.refreshSubscription(subscription)
+                        if (!due) assertEquals(listOf(SkippedFeed(subscription, (before as Number).toLong())), summary.skipped, "step $i")
+                    }
+                    else -> error("Unknown trigger $trigger")
+                }
+                assertEquals(if (due) 1 else 0, requests.size, "step $i")
                 if (due) assertEquals(ProtocolJson.decodeFromJsonElement<Map<String,String>>(step.getValue("headers")), requests.single())
                 val expected = step.getValue("expected").jsonObject
                 val row = db.query("SELECT * FROM feed_state").single()
                 val checked = (row["checked_at"] as Number).toLong()
                 val failures = (row["failures"] as Number).toInt()
-                assertEquals(expected.getValue("checkedAt").jsonPrimitive.long, checked)
-                assertEquals(expected.getValue("failures").jsonPrimitive.int, failures)
+                assertEquals(expected.getValue("checkedAt").jsonPrimitive.long, checked, "step $i")
+                assertEquals(expected.getValue("failures").jsonPrimitive.int, failures, "step $i")
                 assertEquals(expected.getValue("etag").jsonPrimitive.contentOrNull, row["etag"])
                 assertEquals(expected.getValue("lastModified").jsonPrimitive.contentOrNull, row["last_modified"])
-                assertEquals(expected.getValue("backoff").jsonPrimitive.long, DeviceLibrary.backoffMillis(failures))
-                assertEquals(expected.getValue("nextCheckAt").jsonPrimitive.long, DeviceLibrary.nextFeedCheck(checked, failures))
+                assertEquals(expected.getValue("backoff").jsonPrimitive.long, FeedPolling.backoffMillis(failures))
+                assertEquals(expected.getValue("nextCheckAt").jsonPrimitive.long, FeedPolling.nextCheckAt(checked, failures, interval))
             }
         }
     }
@@ -68,6 +81,7 @@ class DeviceLibraryTest {
         val id = library.subscribe(feedUrl).id
         val before = db.query("SELECT id,guid FROM episode").associate { it["id"] to it["guid"] }
         network.body = poll.getValue("next").jsonPrimitive.content
+        db.feedsDue()
         library.refreshSubscription(id)
         for (value in poll.getValue("matches").jsonArray) {
             val match = value.jsonObject
@@ -97,6 +111,7 @@ class DeviceLibraryTest {
         val sub = library.subscribe(feedUrl)
         val first = db.query("SELECT id FROM episode").single()["id"] as String
         network.body = xml(extra = "<item><guid>g2</guid><enclosure url='https://podcast.test/b'/></item><item><guid>g3</guid><enclosure url='https://podcast.test/c'/></item>")
+        db.feedsDue()
         library.refreshSubscription(sub.id)
         val starred = db.query("SELECT id FROM episode WHERE guid = 'g2'").single()["id"] as String
         db.recordAll(listOf(Change.AddEntry("default", first, Placement.Last), Change.ReportPosition("default", first, 12.0, 100),
@@ -123,11 +138,13 @@ class DeviceLibraryTest {
         val sub = library.subscribe(feedUrl)
         val id = db.query("SELECT id FROM episode").single()["id"]
         network.body = xml(guid = "renamed", duration = "120", audio = "https://podcast.test/redirected")
+        db.feedsDue()
         library.refreshSubscription(sub.id)
         assertEquals(id, db.query("SELECT * FROM episode").single()["id"])
         assertEquals("renamed", db.query("SELECT * FROM episode").single()["guid"])
         assertNull(db.query("SELECT * FROM episode").single()["audio_updated_at"])
         network.body = "<rss><channel><title>Empty today</title></channel></rss>"
+        db.feedsDue()
         library.refreshSubscription(sub.id)
         assertEquals(1, db.query("SELECT * FROM episode").size)
     }
@@ -135,6 +152,7 @@ class DeviceLibraryTest {
         network.body = xml(extra = "<item><guid>g2</guid><title>Episode</title><pubDate>2026-11-09T00:00:00Z</pubDate><enclosure url='https://podcast.test/a'/></item>")
         val sub = library.subscribe(feedUrl)
         network.body = xml(guid = "new")
+        db.feedsDue()
         library.refreshSubscription(sub.id)
         assertEquals(3, db.query("SELECT * FROM episode").size)
     }
@@ -143,6 +161,7 @@ class DeviceLibraryTest {
         val id = db.query("SELECT id FROM episode").single()["id"]
         db.execute("UPDATE episode SET chapters_fetched_at = 50")
         network.body = xml(duration = "131")
+        db.feedsDue()
         library.refreshSubscription(sub.id)
         val row = db.query("SELECT * FROM episode").single()
         assertEquals(id, row["id"])
@@ -153,6 +172,7 @@ class DeviceLibraryTest {
         val sub = library.subscribe(feedUrl)
         val before = db.query("SELECT * FROM episode")
         network.status = 304
+        db.feedsDue()
         library.refreshSubscription(sub.id)
         assertEquals("etag-v1", network.requests.last().second["If-None-Match"])
         assertEquals("yesterday", network.requests.last().second["If-Modified-Since"])
@@ -162,39 +182,47 @@ class DeviceLibraryTest {
     @Test fun `failed feeds back off while other Subscriptions refresh`() = device { db, library, network ->
         val sub = library.subscribe(feedUrl)
         network.status = 503
+        db.feedsDue()
         assertFails { library.refreshSubscription(sub.id) }
         val requests = network.requests.size
         library.refresh()
         assertEquals(requests, network.requests.size)
         assertEquals(1L, db.query("SELECT * FROM feed_state").single()["failures"])
-        assertEquals(DeviceLibrary.PollMillis, DeviceLibrary.backoffMillis(1))
-        assertEquals(2 * DeviceLibrary.PollMillis, DeviceLibrary.backoffMillis(2))
-        assertEquals(86_400_000L, DeviceLibrary.backoffMillis(50))
+        assertEquals(DeviceLibrary.PollMillis, FeedPolling.backoffMillis(1))
+        assertEquals(2 * DeviceLibrary.PollMillis, FeedPolling.backoffMillis(2))
+        assertEquals(86_400_000L, FeedPolling.backoffMillis(50))
     }
-    @Test fun `manual refresh checks all active feeds during backoff and reports partial results`() = device { db, library, network ->
+    @Test fun `manual refresh checks only due feeds and reports when the others were checked`() = device { db, library, network ->
         val backedOff = library.subscribe(feedUrl)
         val updated = library.subscribe("https://podcast.test/updated")
         val unchanged = library.subscribe("https://podcast.test/unchanged")
+        val recent = library.subscribe("https://podcast.test/recent")
         val archived = library.subscribe("https://podcast.test/archived")
         library.unsubscribe(archived.id)
+        db.execute("UPDATE feed_state SET checked_at = checked_at - ? WHERE subscription_id = ?", listOf(DeviceLibrary.PollMillis, backedOff.id))
         network.statusByUrl[backedOff.feedUrl] = 503
         assertFailsWith<PublisherRefreshFailed> { library.refreshSubscription(backedOff.id) }
         network.requests.clear()
         network.statusByUrl[unchanged.feedUrl] = 304
         db.execute("UPDATE feed_state SET checked_at = checked_at - ? WHERE subscription_id IN (?, ?)",
             listOf(DeviceLibrary.PollMillis, updated.id, unchanged.id))
-        library.refresh()
-        assertEquals(setOf(updated.feedUrl, unchanged.feedUrl), network.requests.map { it.first }.toSet())
-
-        network.requests.clear()
         network.body = xml(extra = "<item><guid>new</guid><pubDate>2026-11-10T00:00:00Z</pubDate><enclosure url='https://podcast.test/new'/></item>")
-        assertEquals(RefreshSummary(3, 1, 1, 1), library.refreshAllFeeds())
-        assertEquals(3, network.requests.size)
-        assertEquals(setOf(backedOff.feedUrl, updated.feedUrl, unchanged.feedUrl), network.requests.map { it.first }.toSet())
+        val summary = library.refreshAllFeeds()
+        // The backed-off feed and the one just checked wait: no manual bypass.
+        assertEquals(setOf(updated.feedUrl, unchanged.feedUrl), network.requests.map { it.first }.toSet())
+        assertEquals(RefreshSummary(2, 1, 1, 0, summary.skipped), summary)
+        assertEquals(setOf(SkippedFeed(backedOff.id, 1_800_000_000_000), SkippedFeed(recent.id, 1_800_000_000_000)), summary.skipped.toSet())
         assertTrue(network.requests.all { it.second["If-None-Match"] == "etag-v1" })
         assertEquals(2, db.podcastEpisodes(updated.id).size)
         assertEquals(1, db.podcastEpisodes(unchanged.id).size)
-        assertEquals(2L, db.query("SELECT failures FROM feed_state WHERE subscription_id = ?", listOf(backedOff.id)).single()["failures"])
+        assertEquals(1L, db.query("SELECT failures FROM feed_state WHERE subscription_id = ?", listOf(backedOff.id)).single()["failures"])
+
+        network.requests.clear()
+        assertEquals(RefreshSummary(0, 0, 0, 0, listOf(SkippedFeed(updated.id, 1_800_000_000_000))), library.refreshSubscription(updated.id))
+        db.record(Change.SetFeedRefreshInterval(1440), 0)
+        db.execute("UPDATE feed_state SET checked_at = checked_at - ?", listOf(2 * DeviceLibrary.PollMillis))
+        assertEquals(RefreshSummary(0, 0, 0, 0, listOf(SkippedFeed(updated.id, 1_800_000_000_000 - 2 * DeviceLibrary.PollMillis))), library.refreshSubscription(updated.id))
+        assertTrue(network.requests.isEmpty())
     }
     @Test fun `manual refresh skips an empty library and refuses an unsubscribed podcast`() = device { _, library, network ->
         val archived = library.subscribe(feedUrl)
@@ -211,6 +239,7 @@ class DeviceLibraryTest {
         var invalidations = 0
         db.onChanged = { invalidations++ }
         network.body = xml(extra = "<item><guid>new</guid><pubDate>2026-11-10T00:00:00Z</pubDate><enclosure url='https://podcast.test/new'/></item>")
+        db.feedsDue()
         library.refreshSubscription(sub.id)
         assertEquals(1, invalidations)
         assertEquals(2, db.downloadPlan(device, 1_800_000_000_000).fetch.size)

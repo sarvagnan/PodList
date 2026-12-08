@@ -4,7 +4,7 @@ import { DeviceId, EpisodeId, OperationId, PlaylistId, SubscriptionId, ViewId } 
 import { PlayedSource } from "./Library.ts"
 import * as Listening from "./Listening.ts"
 import { PlaybackSettings, PlaybackSettingsOverride } from "./PlaybackSettings.ts"
-import { EpochMillis, PositiveInt, Seconds } from "./Units.ts"
+import { EpochMillis, FeedRefreshMinutes, PositiveInt, Seconds } from "./Units.ts"
 import { View } from "./View.ts"
 
 // Each operation states an intention ("put this Episode next"), not a resulting
@@ -95,6 +95,11 @@ export const RestorePlaylist = Schema.TaggedStruct("RestorePlaylist", { playlist
 /** How many days the Trash keeps a deleted Playlist (30 unless set). */
 export const SetTrashDays = Schema.TaggedStruct("SetTrashDays", { days: PositiveInt })
 
+/** How often every feed in the Library may be checked (30 minutes unless set). */
+export const SetFeedRefreshInterval = Schema.TaggedStruct("SetFeedRefreshInterval", {
+  minutes: FeedRefreshMinutes
+})
+
 export const SetActivePlaylist = Schema.TaggedStruct("SetActivePlaylist", {
   playlistId: PlaylistId
 })
@@ -146,7 +151,8 @@ export const Change = Schema.Union([
   DeleteView,
   SetDownloadRule,
   SetPlaybackSettings,
-  SetSubscriptionOverrides
+  SetSubscriptionOverrides,
+  SetFeedRefreshInterval
 ])
 export type Change = typeof Change.Type
 

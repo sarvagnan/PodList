@@ -89,7 +89,7 @@ describe("Subscriptions", () => {
         )
         assert.strictEqual(page.subscriptions[0]?.id, first.subscriptionId)
         assert.strictEqual(page.subscriptions[0]?.websiteUrl, "https://example.test/night-shift")
-        assert.strictEqual((yield* poller.refreshAll({ respectBackoff: false })).checked, 0)
+        assert.strictEqual((yield* poller.refreshAll).checked, 0)
         const subscribed = yield* subs.subscribe(feedUrl)
         assert.strictEqual(subscribed.id, first.subscriptionId)
         assert.isNull(subscribed.unsubscribedAt)

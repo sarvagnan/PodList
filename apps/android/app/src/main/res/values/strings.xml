@@ -392,6 +392,52 @@
     <string name="refreshing_feeds">Refreshing feeds…</string>
     <string name="feeds_refreshed">Feeds refreshed.</string>
     <string name="podcast_refreshed">Podcast refreshed.</string>
+    <string name="feed_refresh_result">%1$s</string>
+    <string name="feed_checked_just_now">Checked just now.</string>
+    <plurals name="feed_checked_minutes_ago">
+        <item quantity="one">Checked %d minute ago.</item>
+        <item quantity="other">Checked %d minutes ago.</item>
+    </plurals>
+    <plurals name="feed_checked_hours_ago">
+        <item quantity="one">Checked %d hour ago.</item>
+        <item quantity="other">Checked %d hours ago.</item>
+    </plurals>
+    <plurals name="feed_checked_days_ago">
+        <item quantity="one">Checked %d day ago.</item>
+        <item quantity="other">Checked %d days ago.</item>
+    </plurals>
+    <string name="feeds_within_last_minute">within the last minute</string>
+    <plurals name="feeds_within_minutes">
+        <item quantity="one">within the last %d minute</item>
+        <item quantity="other">within the last %d minutes</item>
+    </plurals>
+    <plurals name="feeds_within_hours">
+        <item quantity="one">within the last %d hour</item>
+        <item quantity="other">within the last %d hours</item>
+    </plurals>
+    <plurals name="feeds_within_days">
+        <item quantity="one">within the last %d day</item>
+        <item quantity="other">within the last %d days</item>
+    </plurals>
+    <string name="feeds_all_checked_within">All feeds were checked %1$s.</string>
+    <plurals name="feeds_refreshed_count">
+        <item quantity="one">Refreshed %d feed.</item>
+        <item quantity="other">Refreshed %d feeds.</item>
+    </plurals>
+    <plurals name="feeds_others_checked_within">
+        <item quantity="one">The other %1$d was checked %2$s.</item>
+        <item quantity="other">The other %1$d were checked %2$s.</item>
+    </plurals>
+    <string name="check_feeds">Check feeds</string>
+    <string name="check_feeds_help">Refreshing never checks a feed sooner than this</string>
+    <string name="feed_check_30_minutes">Every 30 minutes</string>
+    <string name="feed_check_hour">Every hour</string>
+    <string name="feed_check_2_hours">Every 2 hours</string>
+    <string name="feed_check_6_hours">Every 6 hours</string>
+    <string name="feed_check_12_hours">Every 12 hours</string>
+    <string name="feed_check_daily">Daily</string>
+    <string name="feed_check_changed">Updated how often feeds are checked</string>
+    <string name="feed_check_server_update">Update the PodList server to change how often feeds are checked.</string>
     <string name="refresh_feeds_failed">Couldn’t refresh feeds. Try again.</string>
     <plurals name="refresh_feeds_partial">
         <item quantity="one">Couldn’t refresh %1$d of %2$d feed. Try again.</item>

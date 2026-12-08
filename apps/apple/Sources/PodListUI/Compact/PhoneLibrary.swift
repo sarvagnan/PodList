@@ -31,14 +31,26 @@ struct PhoneLibrary: View {
     @State private var list = BrowseEpisodeList()
     @State private var nowPlaying = false
     @State private var addingPodcast = false
+    @State private var showingSettings = false
     @State private var feedAddress = ""
 
     var body: some View {
         NavigationSplitView {
             PhoneSidebar(sections: sections, isEmpty: libraryEmpty, selection: $destination)
                 .navigationTitle("PodList")
-                .refreshable { await app.sync() }
+                // Standalone pull to refresh is a manual feed refresh: it checks the feeds that are due
+                // and says when the others were checked. With a server it syncs.
+                .refreshable {
+                    if app.isStandalone { await app.refreshFeeds(.all) } else { await app.sync() }
+                }
+                .safeAreaInset(edge: .bottom, spacing: 0) {
+                    if let status = app.feedRefreshIssue?.message ?? app.feedRefreshStatus {
+                        Text(status).font(.footnote).foregroundStyle(.secondary)
+                            .frame(maxWidth: .infinity, alignment: .leading).padding(.horizontal).padding(.vertical, 6)
+                    }
+                }
                 .toolbar {
+                    Button("Settings", systemImage: "gearshape") { showingSettings = true }
                     if app.isStandalone {
                         Button("Add Podcast", systemImage: "plus") { feedAddress = ""; addingPodcast = true }
                     }
@@ -52,6 +64,7 @@ struct PhoneLibrary: View {
         .safeAreaInset(edge: .bottom, spacing: 0) {
             if let playback = app.playback { CompactMiniPlayer(playback: playback) { nowPlaying = true } }
         }
+        .sheet(isPresented: $showingSettings) { PhoneSettings(app: app) }
         .sheet(isPresented: $nowPlaying) {
             if let playback = app.playback {
                 CompactNowPlaying(playback: playback).presentationDetents([.large]).presentationDragIndicator(.visible)
@@ -92,6 +105,64 @@ struct PhoneLibrary: View {
         guard !feed.isEmpty else { return }
         editor.run { try await editor.subscribe(feed) }
     }
+}
+
+/// The synced Library settings the phone and iPad offer so far: how often feeds are checked.
+struct PhoneSettings: View {
+    let app: ApplicationModel
+    @Environment(\.dismiss) private var dismiss
+
+    var body: some View {
+        NavigationStack {
+            Form {
+                Section {
+                    if let library = app.library, let editor = app.libraryEditing, let editing = app.editing {
+                        PhoneFeedCheckInterval(library: library, editing: editing).id(editor.scope)
+                    }
+                    let refresh = app.feedRefreshAction(.all)
+                    Button("Refresh Now") { refresh?() }.disabled(refresh == nil)
+                    if let progress = app.feedRefreshProgress {
+                        HStack { ProgressView(); Text(progress) }.foregroundStyle(.secondary)
+                    } else if let status = app.feedRefreshIssue?.message ?? app.feedRefreshStatus {
+                        Text(status).foregroundStyle(.secondary)
+                    }
+                } header: {
+                    Text("Publisher Feeds")
+                } footer: {
+                    Text("Each feed is checked at most this often, including Refresh Now and pull to refresh.")
+                }
+            }
+            .navigationTitle("Settings")
+            .navigationBarTitleDisplayMode(.inline)
+            .toolbar { Button("Done") { dismiss() } }
+        }
+    }
+}
+
+private struct PhoneFeedCheckInterval: View {
+    let library: LibraryModel
+    let editing: PlaylistEditingModel
+    // Built once per view identity, not on every body pass, like the Mac's Check Feeds field.
+    @StateObject private var state: SheetState<GeneralSettingsEdits>
+    private var draft: GeneralSettingsEdits { state.value }
+
+    init(library: LibraryModel, editing: PlaylistEditingModel) {
+        self.library = library; self.editing = editing
+        _state = StateObject(wrappedValue: SheetState(GeneralSettingsEdits.feedCheck(library, drafts: editing.drafts)))
+    }
+
+    var body: some View {
+        Picker(FeedCheckChoices.setting, selection: Binding(get: { draft.feedRefreshMinutes }, set: { save($0) })) {
+            ForEach(FeedCheckChoices.all, id: \.minutes) { Text($0.label).tag($0.minutes) }
+        }
+        .onChange(of: library.feedRefreshMinutes) { _, minutes in draft.reconcile(feedRefreshMinutes: minutes) }
+        if let error = draft.failures[FeedCheckChoices.setting] {
+            Text(error).foregroundStyle(.red)
+            Button("Retry Saving Settings") { save(draft.feedRefreshMinutes) }
+        }
+    }
+
+    private func save(_ minutes: Int64) { draft.saveFeedCheck(minutes, using: editing) }
 }
 
 struct PhoneSidebar: View {

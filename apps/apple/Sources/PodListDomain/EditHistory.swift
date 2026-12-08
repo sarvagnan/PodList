@@ -136,6 +136,7 @@ public enum EditUndo {
         case let .renamePlaylist(id, _): return playlist(id).map { [.renamePlaylist(playlistId: id, name: $0.name)] } ?? []
         case .setPlaybackSettings: return [.setPlaybackSettings(settings: before.playbackSettings)]
         case .setTrashDays: return [.setTrashDays(days: before.trashDays ?? 30)]
+        case .setFeedRefreshInterval: return [.setFeedRefreshInterval(minutes: FeedRefreshInterval.minutes(before))]
         case let .setDownloadRule(rule): return [.setDownloadRule(rule: before.downloadRules.first { $0.subscriptionId == rule.subscriptionId && $0.deviceId == rule.deviceId } ?? DownloadRule(subscriptionId: rule.subscriptionId, deviceId: rule.deviceId, mode: .never, keepAtMost: nil))]
         case let .saveView(view): return [before.views.first { $0.id == view.id }.map { .saveView(view: $0) } ?? .deleteView(viewId: view.id)]
         case let .deleteView(id): return before.views.first { $0.id == id }.map { [.saveView(view: $0)] } ?? []

@@ -62,7 +62,10 @@ const setUp = Effect.gen(function* () {
 const startCheck = (before: { readonly library: number }) =>
   Effect.gen(function* () {
     const poller = yield* Poller
-    const check = yield* poller.refreshAll({ respectBackoff: false }).pipe(Effect.forkChild)
+    // Each check here finds every feed due: their last checks were long ago.
+    const sql = yield* SqlClient.SqlClient
+    yield* sql`UPDATE feed_state SET checked_at = 0`
+    const check = yield* poller.refreshAll.pipe(Effect.forkChild)
     yield* Effect.sleep("5 millis").pipe(
       Effect.andThen(LibraryCursor.latest),
       Effect.repeat({ until: (real) => real.library > before.library })
@@ -236,7 +239,7 @@ describe("library cursor during a feed check", () => {
         const poller = yield* Poller
         yield* setUp
         yield* Deferred.succeed(gate, undefined)
-        yield* poller.refreshAll({ respectBackoff: false })
+        yield* poller.refreshAll
         gate = Deferred.makeUnsafe<void>()
         // The next check finds a's Subscription and one of its Episodes changed by the feed.
         const [episode] = yield* sql<{ id: string; title: string }>`

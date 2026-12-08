@@ -1,11 +1,13 @@
 import * as Operation from "./Operation.ts"
 
 /** Every wire or reducer change increments this version (ADR 0014). */
-export const version = 7
+export const version = 8
 export const legacyVersion = 4
 export const versionHeader = "x-podlist-protocol-version"
 export const websiteUrlsVersion = 6
 export const referencedSubscriptionsVersion = 7
+/** Refresh responses that name the feeds a refresh skipped because they weren’t due. */
+export const feedRefreshIntervalVersion = 8
 
 export const readerVersion = (declared: string | undefined): number => {
   if (declared === undefined) return legacyVersion
@@ -215,6 +217,38 @@ export const versions = [
       "SetSubscriptionOverrides"
     ],
     added: "Library change pages include the Subscriptions their Episodes reference"
+  },
+  {
+    version: 8,
+    operations: [
+      "AddEntry",
+      "MoveEntry",
+      "RemoveEntry",
+      "SetCursor",
+      "ReportPosition",
+      "RecordListening",
+      "MarkPlayed",
+      "MarkUnplayed",
+      "MarkSubscriptionPlayed",
+      "SetStar",
+      "CreatePlaylist",
+      "RenamePlaylist",
+      "SetClearOnPlayed",
+      "DeletePlaylist",
+      "RestorePlaylist",
+      "PurgePlaylist",
+      "SetTrashDays",
+      "SetActivePlaylist",
+      "Rewind",
+      "SaveView",
+      "DeleteView",
+      "SetDownloadRule",
+      "SetPlaybackSettings",
+      "SetSubscriptionOverrides",
+      "SetFeedRefreshInterval"
+    ],
+    added:
+      "SetFeedRefreshInterval; every feed check obeys the interval and refresh responses report skipped feeds"
   }
 ] as const
 

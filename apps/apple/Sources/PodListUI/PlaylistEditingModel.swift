@@ -116,16 +116,19 @@ public final class PlaylistEditingModel {
     @ObservationIgnored private var intentUndoTask: Task<Void, Never>?
     @ObservationIgnored private let player: @MainActor () -> PlaybackController?
     @ObservationIgnored private let checkPurgeSupport: @MainActor () async throws -> Void
+    @ObservationIgnored private let checkServerVersion: @MainActor (Int) async throws -> Void
 
     public init(database: LocalDatabase, drafts: PlaylistDrafts,
                 player: @escaping @MainActor () -> PlaybackController? = { nil },
                 checkPurgeSupport: @escaping @MainActor () async throws -> Void = {},
+                checkServerVersion: @escaping @MainActor (_ minimum: Int) async throws -> Void = { _ in },
                 donate: @escaping @MainActor (ActionDonation) -> Void = { _ in },
                 externalChanged: (@MainActor () async -> Void)? = nil,
                 changed: @escaping @MainActor () async -> Void = {}) {
         self.database = database; self.drafts = drafts; self.donate = donate; self.player = player; self.changed = changed
         self.externalChanged = externalChanged ?? changed
         self.checkPurgeSupport = checkPurgeSupport
+        self.checkServerVersion = checkServerVersion
     }
     public func endSession() {
         ended = true; history.clear(); retryAction = nil; retryKind = nil
@@ -210,8 +213,16 @@ public final class PlaylistEditingModel {
                 }
                 self.status = message ?? name
             }
-            if let player = player() { try await player.performUserEdit(reload: reload, start: start, action: action) }
-            else { try await action() }
+            let attempt: @MainActor () async throws -> Void = {
+                if let player = self.player() { try await player.performUserEdit(reload: reload, start: start, action: action) }
+                else { try await action() }
+            }
+            do { try await attempt() } catch let required as ServerVersionRequired {
+                // A paired Library learns the server's version only on some requests, so the stored one
+                // can predate a server update. Ask again, and refuse as before if it still falls short.
+                do { try await checkServerVersion(required.minimum) } catch { throw required }
+                try await attempt()
+            }
             await changed()
             return true
         } catch is StalePlaylistEntry {

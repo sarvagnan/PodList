@@ -90,8 +90,10 @@ public final class ApplicationModel {
     private(set) var feedRefreshCount: FeedRefreshCount?
     private(set) var feedRefreshFinishing = false
     private(set) var feedRefreshCancelling = false
-    @ObservationIgnored private var feedRefreshTask: Task<RefreshSummary?, any Error>?
+    @ObservationIgnored private var feedRefreshTask: Task<RefreshSummary, any Error>?
     private(set) var feedRefreshIssue: FeedRefreshIssue? { didSet { announcements.error(feedRefreshIssue?.message) } }
+    /// What the last finished refresh said, such as "Checked 12 minutes ago."
+    private(set) var feedRefreshStatus: String?
     @ObservationIgnored package var libraryWillDisconnect: (@MainActor () -> Void)?
     @ObservationIgnored package var libraryChanged: (@MainActor (LocalDatabase?, Bool) -> Void)?
     #if DEBUG
@@ -249,7 +251,7 @@ public final class ApplicationModel {
             if library != nil {
                 generation = UUID(); token = generation
                 libraryEditing?.endSession(); syncing = false; syncError = nil; lastSync = nil
-                resetFeedRefresh(); feedRefreshIssue = nil
+                resetFeedRefresh(); feedRefreshIssue = nil; feedRefreshStatus = nil
                 await playback?.shutdown(); await downloads?.suspend()
                 if let database {
                     let retainedDownloads = await downloads?.bringOverDownloads() ?? []
@@ -329,6 +331,7 @@ public final class ApplicationModel {
         editing = PlaylistEditingModel(database: db, drafts: PlaylistDrafts(scope: address?.origin.absoluteString ?? "standalone"),
             player: { [weak self] in self?.generation == token ? self?.playback : nil },
             checkPurgeSupport: { [client = self.client] in try await client?.requirePurgePlaylistSupport() },
+            checkServerVersion: { [client = self.client] minimum in try await client?.requireServerVersion(minimum) },
             donate: { [weak self] action in
                 guard let self, self.generation == token else { return }; self.donations.record(action)
             }, externalChanged: { [weak self] in
@@ -418,9 +421,9 @@ public final class ApplicationModel {
         let standalone = isStandalone
         let podcastTitle = if case let .subscription(id) = target { refreshPodcastTitle(id) } else { nil as String? }
         refreshingFeeds = target
-        feedRefreshIssue = nil
+        feedRefreshIssue = nil; feedRefreshStatus = nil
         announcements.status(feedRefreshProgress)
-        let request = Task<RefreshSummary?, any Error> {
+        let request = Task<RefreshSummary, any Error> {
             switch target {
             case .all:
                 return try await source.refreshAllFeeds { [weak self] completed, total in
@@ -430,20 +433,24 @@ public final class ApplicationModel {
                     #endif
                 }
             case let .subscription(id):
-                try await source.refreshSubscription(id)
-                return nil
+                return try await source.refreshSubscription(id)
             }
         }
         feedRefreshTask = request
         await runSyncPass {
             var message: String?
+            var finished: String?
+            var skipped = false
             var syncFailure: (any Error)?
             var requestCompleted = false
             do {
                 let summary = try await withTaskCancellationHandler { try await request.value } onCancel: { request.cancel() }
-                if let summary, summary.failed > 0 {
-                    let feeds = summary.checked == 1 ? "feed" : "feeds"
-                    message = "Could not refresh \(summary.failed) of \(summary.checked) \(feeds). Try again."
+                if summary.failed > 0 {
+                    message = FeedRefreshMessage.finished(checked: summary.checked, failed: summary.failed, notDue: [], now: 0)
+                } else if !summary.skipped.isEmpty {
+                    skipped = true
+                    finished = FeedRefreshMessage.finished(checked: summary.checked, failed: 0, notDue: summary.skipped.map(\.checkedAt),
+                                                           now: Int64(Date().timeIntervalSince1970 * 1000))
                 }
                 requestCompleted = true
             } catch {
@@ -482,7 +489,10 @@ public final class ApplicationModel {
                 announcements.status(message)
             } else if let message { feedRefreshIssue = FeedRefreshIssue(target: target, message: message) }
             else if requestCompleted && syncError == nil {
-                announcements.status(target == .all ? "Feeds refreshed." : "Podcast refreshed.")
+                let status = finished ?? (target == .all ? "Feeds refreshed." : "Podcast refreshed.")
+                feedRefreshStatus = status
+                // Feeds that weren't due are worth seeing, not only hearing; the notice also announces it.
+                if skipped { libraryEditing?.notice = status } else { announcements.status(status) }
             }
             return syncFailure
         }
@@ -520,7 +530,7 @@ public final class ApplicationModel {
             let token = generation
             syncing = true
             var failure: String?
-            do { try await libraryEditing.source.refresh(respectBackoff: !forceRefresh) }
+            do { try await libraryEditing.source.refresh() }
             catch { failure = LibraryMessages.failure(error) }
             guard generation == token else { return nil }
             await reloadLocal()
@@ -777,6 +787,7 @@ public final class ApplicationModel {
         let name: String = switch change {
         case .setPlaybackSettings: "Playback Settings"
         case .setTrashDays: "Trash Retention"
+        case .setFeedRefreshInterval: "Feed Check Interval"
         default: "Library Change"
         }
         _ = await editing?.edit([change], name: name, reload: true)
@@ -919,6 +930,6 @@ public final class ApplicationModel {
         database = nil; client = nil; library = nil; libraryEditing = nil; origin = nil; ArtworkImages.shared.origin = nil
         bringOver = nil; bringOverSource = nil; acceptingBringOver = false; bringOverPreview = nil; bringOverJob = nil; bringOverError = nil; bringOverAvailable = false
         connecting = false; syncing = false; connectionError = nil; syncError = nil; compatibilityFailure = nil; lastSync = nil
-        resetFeedRefresh(); feedRefreshIssue = nil
+        resetFeedRefresh(); feedRefreshIssue = nil; feedRefreshStatus = nil
     }
 }

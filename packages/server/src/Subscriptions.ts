@@ -106,7 +106,9 @@ export class Subscriptions extends Context.Service<
                 Effect.orDie
               )
             if (existing.unsubscribed_at !== null && state === undefined) {
+              // The first fetch holds the feed's lock, so an overlapping check waits and skips it.
               yield* library.refresh(existing.id).pipe(
+                library.exclusive(existing.id),
                 Effect.catchTag("SubscriptionNotFound", Effect.die),
                 // A failed first Subscribe must still fetch the Back Catalogue on Retry.
                 Effect.tapError(() =>
@@ -131,6 +133,7 @@ export class Subscriptions extends Context.Service<
             subscribed_at: Date.now()
           })}`.pipe(Effect.orDie)
           yield* library.refresh(id).pipe(
+            library.exclusive(id),
             Effect.catchTag("SubscriptionNotFound", () => Effect.die("subscription vanished")),
             Effect.tapError(() =>
               Effect.all([

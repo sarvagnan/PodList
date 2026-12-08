@@ -14,6 +14,7 @@ internal fun scheduleFeedRefresh(context: Context) {
         .setConstraints(Constraints.Builder().setRequiredNetworkRequest(network, NetworkType.CONNECTED).build()).build()
     WorkManager.getInstance(context).enqueueUniquePeriodicWork("standalone-feeds", ExistingPeriodicWorkPolicy.KEEP, request)
 }
+/** Wakes every 30 minutes, the shortest interval; refresh() checks only the feeds due under the synced one. */
 class FeedRefreshWorker(context: Context, params: WorkerParameters) : CoroutineWorker(context, params) {
     override suspend fun doWork(): Result {
         val model = (applicationContext as PodListApplication).model

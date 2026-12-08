@@ -1,5 +1,5 @@
 {
-  "protocolVersion": 7,
+  "protocolVersion": 8,
   "versions": [
     {
       "version": 1,
@@ -201,6 +201,37 @@
         "SetSubscriptionOverrides"
       ],
       "added": "Library change pages include the Subscriptions their Episodes reference"
+    },
+    {
+      "version": 8,
+      "operations": [
+        "AddEntry",
+        "MoveEntry",
+        "RemoveEntry",
+        "SetCursor",
+        "ReportPosition",
+        "RecordListening",
+        "MarkPlayed",
+        "MarkUnplayed",
+        "MarkSubscriptionPlayed",
+        "SetStar",
+        "CreatePlaylist",
+        "RenamePlaylist",
+        "SetClearOnPlayed",
+        "DeletePlaylist",
+        "RestorePlaylist",
+        "PurgePlaylist",
+        "SetTrashDays",
+        "SetActivePlaylist",
+        "Rewind",
+        "SaveView",
+        "DeleteView",
+        "SetDownloadRule",
+        "SetPlaybackSettings",
+        "SetSubscriptionOverrides",
+        "SetFeedRefreshInterval"
+      ],
+      "added": "SetFeedRefreshInterval; every feed check obeys the interval and refresh responses report skipped feeds"
     }
   ],
   "cases": [
@@ -233,8 +264,22 @@
       "allowed": true
     },
     {
-      "name": "future reader accepts current log",
+      "name": "v7 reader stops before the feed refresh interval",
+      "clientVersion": 7,
+      "operations": ["SetStar", "SetFeedRefreshInterval"],
+      "minimumProtocolVersion": 8,
+      "allowed": false
+    },
+    {
+      "name": "v8 reader accepts the feed refresh interval",
       "clientVersion": 8,
+      "operations": ["SetFeedRefreshInterval"],
+      "minimumProtocolVersion": 8,
+      "allowed": true
+    },
+    {
+      "name": "future reader accepts current log",
+      "clientVersion": 9,
       "operations": ["PurgePlaylist"],
       "minimumProtocolVersion": 5,
       "allowed": true

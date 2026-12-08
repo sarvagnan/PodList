@@ -193,5 +193,15 @@ export const contractScenarios: ReadonlyArray<Scenario> = [
         playedThreshold: 10
       })
     ]
+  },
+  {
+    name: "feed-refresh-interval-last-arrival",
+    description:
+      "The Library-wide feed check interval is absent (30 minutes) until set; the later arrival wins even when it was recorded earlier, and a duplicate delivery changes nothing.",
+    changes: [
+      step({ _tag: "SetFeedRefreshInterval", minutes: 360 }, 5),
+      step({ _tag: "SetFeedRefreshInterval", minutes: 60 }, 2, "laptop"),
+      { change: { _tag: "SetFeedRefreshInterval", minutes: 360 }, duplicateOf: 0 }
+    ]
   }
 ]

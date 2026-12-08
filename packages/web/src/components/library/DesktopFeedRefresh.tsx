@@ -1,11 +1,23 @@
 import { useAtomSet, useAtomValue } from "@effect/atom-react"
+import type { Units } from "@podlist/domain"
 import { useEffect } from "react"
 import { feedRefreshAtom, refreshFeedsAtom } from "../../app/feedRefresh.ts"
+import { desktopBuild } from "../shell/DesktopPanes.tsx"
+import { FeedRefreshInterval } from "./FeedRefreshInterval.tsx"
 
 const buttonClass =
   "rounded-md px-2 py-1 text-row font-medium text-primary hover:bg-secondary disabled:opacity-60"
 
-export function DesktopFeedRefreshSettings({ heading }: { readonly heading: string }) {
+/** The Library-wide feed check interval, and Refresh Now on the desktop. */
+export function FeedRefreshSettings({
+  heading,
+  minutes,
+  onChange
+}: {
+  readonly heading: string
+  readonly minutes: Units.FeedRefreshMinutes
+  readonly onChange: (minutes: Units.FeedRefreshMinutes) => void
+}) {
   const refresh = useAtomSet(refreshFeedsAtom)
   const running = useAtomValue(feedRefreshAtom).kind === "running"
   return (
@@ -13,15 +25,20 @@ export function DesktopFeedRefreshSettings({ heading }: { readonly heading: stri
       <h2 id="publisher-feeds-title" className={heading}>
         Publisher Feeds
       </h2>
-      <div className="rounded-xl border bg-card p-3">
-        <button
-          type="button"
-          className={buttonClass}
-          disabled={running}
-          onClick={() => refresh("start")}
-        >
-          Refresh Now
-        </button>
+      <div className="rounded-xl border bg-card">
+        <FeedRefreshInterval minutes={minutes} onChange={onChange} />
+        {desktopBuild && (
+          <div className="border-b p-3 last:border-b-0">
+            <button
+              type="button"
+              className={buttonClass}
+              disabled={running}
+              onClick={() => refresh("start")}
+            >
+              Refresh Now
+            </button>
+          </div>
+        )}
       </div>
     </section>
   )

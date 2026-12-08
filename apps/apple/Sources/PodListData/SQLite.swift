@@ -19,6 +19,14 @@ public struct DatabaseFailure: Error, Sendable, CustomStringConvertible {
     public init(description: String) { self.description = description }
 }
 
+/// A paired Library's stored server version is older than a change needs. The stored version
+/// can be stale, so callers may ask the server again before refusing the change.
+public struct ServerVersionRequired: Error, Sendable, Equatable, CustomStringConvertible {
+    public let minimum: Int
+    public init(minimum: Int) { self.minimum = minimum }
+    public var description: String { "Update the PodList server to save this change." }
+}
+
 /// Connection use is confined to an actor or one maintenance task.
 final class SQLite {
     private var connection: OpaquePointer?

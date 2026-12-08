@@ -70,18 +70,21 @@ public struct LibrarySettingsScreen: SwiftUI.View {
                         Button("Getting Started") { openWindow(id: "getting-started") }.disabled(app.libraryEditing == nil)
                     }
                 }
-                if app.library != nil {
+                if let library = app.library {
                     Section("Publisher Feeds") {
+                        if let editor = app.libraryEditing, let editing = app.editing {
+                            FeedCheckIntervalField(library: library, editing: editing).id(editor.scope)
+                        }
                         let refresh = app.feedRefreshAction(.all)
                         VStack(alignment: .leading, spacing: 5) {
                             Button("Refresh Now") { refresh?() }.disabled(refresh == nil)
-                            if app.isStandalone {
-                                Text("Feeds are checked every 30 minutes while PodList runs. Failed checks retry with increasing waits, up to a day. The wait survives restarting PodList.")
-                                    .macContentFont(.caption).foregroundStyle(MacReadableSecondaryStyle())
-                                    .fixedSize(horizontal: false, vertical: true)
-                            }
+                            Text(app.isStandalone
+                                 ? "Each feed is checked at most this often while PodList runs, including Refresh Now. Failed checks retry with increasing waits, up to a day. The wait survives restarting PodList."
+                                 : "Each feed is checked at most this often, including Refresh Now. The setting syncs to all your devices.")
+                                .macContentFont(.caption).foregroundStyle(MacReadableSecondaryStyle())
+                                .fixedSize(horizontal: false, vertical: true)
                         }
-                        if app.feedRefreshProgress != nil || app.feedRefreshIssue != nil {
+                        if app.feedRefreshProgress != nil || app.feedRefreshIssue != nil || app.feedRefreshStatus != nil {
                             FeedRefreshFeedback(app: app)
                         }
                         if let error = app.syncError { Text(error).foregroundStyle(Color.podListError) }
@@ -232,6 +235,30 @@ private struct GeneralLibrarySettingsFields: SwiftUI.View {
     @ViewBuilder private func playbackFailure(_ setting: String) -> some SwiftUI.View {
         if let error = draft.failures[setting] { SettingFailure(message: error) { savePlayback(setting) } }
     }
+}
+
+/// The synced "Check Feeds" setting, edited like the other general settings.
+private struct FeedCheckIntervalField: SwiftUI.View {
+    let library: LibraryModel
+    let editing: PlaylistEditingModel
+    @StateObject private var state: SheetState<GeneralSettingsEdits>
+    private var draft: GeneralSettingsEdits { state.value }
+    init(library: LibraryModel, editing: PlaylistEditingModel) {
+        self.library = library; self.editing = editing
+        _state = StateObject(wrappedValue: SheetState(GeneralSettingsEdits.feedCheck(library, drafts: editing.drafts)))
+    }
+    var body: some SwiftUI.View {
+        Group {
+            Picker(FeedCheckChoices.setting, selection: Binding(get: { draft.feedRefreshMinutes }, set: { save($0) })) {
+                ForEach(FeedCheckChoices.all, id: \.minutes) { Text($0.label).tag($0.minutes) }
+            }.accessibilityLabel(FeedCheckChoices.setting)
+            if let error = draft.failures[FeedCheckChoices.setting] {
+                SettingFailure(message: error) { save(draft.feedRefreshMinutes) }
+            }
+        }
+        .onChange(of: library.feedRefreshMinutes) { _, minutes in draft.reconcile(feedRefreshMinutes: minutes) }
+    }
+    private func save(_ minutes: Int64) { draft.saveFeedCheck(minutes, using: editing) }
 }
 
 private struct SettingFailure: SwiftUI.View {

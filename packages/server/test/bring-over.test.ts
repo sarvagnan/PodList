@@ -152,11 +152,12 @@ describe("bring-over metadata", () => {
             { ...episode, guid: "star" }
           ])
         )
-        assert.deepStrictEqual(yield* poller.refreshAll({ respectBackoff: false }), {
+        assert.deepStrictEqual(yield* poller.refreshAll, {
           checked: 0,
           updated: 0,
           notModified: 0,
-          failed: 0
+          failed: 0,
+          skipped: []
         })
         assert.notInclude(yield* subs.exportOpml, subscription.feedUrl)
         const rows = yield* catalogue.changes(0)

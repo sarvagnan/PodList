@@ -1,7 +1,7 @@
 import { Subscriptions } from "@podlist/api"
 import { Effect, Layer } from "effect"
 import { desktopPublisher } from "./DesktopPublisher.ts"
-import { LibraryClient, LibraryError } from "./LibraryClient.ts"
+import { type FeedRefreshResult, LibraryClient, LibraryError } from "./LibraryClient.ts"
 import { readOpml } from "./OpmlImport.ts"
 import { makeStandaloneLibrary, runPublisherChecks } from "./StandaloneLibrary.ts"
 
@@ -19,15 +19,15 @@ export const standaloneLibraryLayer = Layer.effect(
           .readPodcast(feed)
           .pipe(Effect.map((podcast) => new Subscriptions.PodcastFeed(podcast))),
       refreshSubscription: (id) =>
-        library
-          .refresh({ subscriptionId: id })
-          .pipe(
-            Effect.flatMap((result) =>
-              result.failed || result.checked === 0
-                ? Effect.fail(new LibraryError("Could not refresh the feed. Try again."))
-                : Effect.void
-            )
-          ),
+        library.refresh({ subscriptionId: id }).pipe(
+          Effect.flatMap((result): Effect.Effect<FeedRefreshResult, LibraryError> => {
+            const [skipped] = result.skipped
+            if (skipped) return Effect.succeed({ _tag: "NotDue", checkedAt: skipped.checkedAt })
+            return result.failed || result.checked === 0
+              ? Effect.fail(new LibraryError("Could not refresh the feed. Try again."))
+              : Effect.succeed({ _tag: "Checked" })
+          })
+        ),
       runInBackground: runPublisherChecks(library.refresh),
       importOpml: (source) =>
         Effect.gen(function* () {

@@ -28,6 +28,9 @@ private actor FakeTransport: SyncTransport {
     var paths: [String] = []
     private var podcastRefreshFails = false
     private var otherPodcastRefreshFails = false
+    /// When set, the server answers that both podcasts weren't due (protocol v8 NotDue).
+    private var notDueAt: [String: Int64] = [:]
+    func setNotDue(_ value: [String: Int64]) { notDueAt = value }
     func setRefreshFailures(otherPodcast: Bool = false, podcast: Bool = false) {
         otherPodcastRefreshFails = otherPodcast; podcastRefreshFails = podcast
     }
@@ -68,9 +71,11 @@ private actor FakeTransport: SyncTransport {
                 try Task.checkCancellation()
             }
             if podcastRefreshFails { throw FeedRefreshFailure.publisherFailed }
+            if let checkedAt = notDueAt["s"] { return #"{"_tag":"NotDue","checkedAt":\#(checkedAt)}"# }
             return #"{"_tag":"Updated","added":1,"changed":0}"#
         case "/api/subscriptions/t/refresh":
             if otherPodcastRefreshFails { throw FeedRefreshFailure.publisherFailed }
+            if let checkedAt = notDueAt["t"] { return #"{"_tag":"NotDue","checkedAt":\#(checkedAt)}"# }
             return #"{"_tag":"NotModified"}"#
         case "/api/subscriptions/bring-over": return ""
         case "/api/sync/push":
@@ -285,6 +290,30 @@ private actor FakeTransport: SyncTransport {
     #expect(app.feedRefreshIssue == nil)
 }
 
+@MainActor @Test func manualFeedRefreshSaysWhenFeedsThatWerentDueWereChecked() async throws {
+    let db = try LocalDatabase(path: ":memory:")
+    let transport = FakeTransport()
+    let app = ApplicationModel(store: MemoryConnectionStore(), automaticSync: false, databaseFactory: { _ in db }, transportFactory: { _ in transport })
+    app.serverInput = "https://example.com"
+    await app.connect()
+    let now = Int64(Date().timeIntervalSince1970 * 1000)
+    await transport.setNotDue(["t": now - 27 * 60_000 - 1])
+    await app.refreshFeeds(.all)
+    #expect(app.feedRefreshIssue == nil)
+    #expect(app.feedRefreshStatus == "Refreshed 1 feed. The other 1 was checked within the last 28 minutes.")
+    #expect(app.libraryEditing?.notice == app.feedRefreshStatus)
+    await transport.setNotDue(["s": now - 12 * 60_000 - 1_000, "t": now])
+    await app.refreshFeeds(.subscription("s"))
+    #expect(app.feedRefreshStatus == "Checked 12 minutes ago.")
+    await app.refreshFeeds(.all)
+    #expect(app.feedRefreshStatus == "All feeds were checked within the last 13 minutes.")
+    await transport.setNotDue([:])
+    await app.refreshFeeds(.all)
+    #expect(app.feedRefreshStatus == "Feeds refreshed.")
+    app.disconnect()
+    #expect(app.feedRefreshStatus == nil)
+}
+
 @MainActor @Test func disconnectIgnoresAnEarlierSessionsDelayedSync() async throws {
     let db = try LocalDatabase(path: ":memory:")
     let store = MemoryConnectionStore(), transport = FakeTransport()
@@ -365,6 +394,29 @@ private actor FakeTransport: SyncTransport {
     #expect(app.syncError == nil)
     #expect(try await db.outbox().isEmpty)
     #expect(try await db.loadState().trash?.contains { $0.playlist.id == id } == false)
+    app.disconnect()
+}
+
+@MainActor @Test func checkFeedsSavesAfterThePairedServerUpdatesAndIsRefusedWhileItHasnt() async throws {
+    let db = try LocalDatabase(path: ":memory:")
+    let transport = FakeTransport()
+    await transport.setHealth(#"{"status":"ok","protocolVersion":7}"#)
+    let app = ApplicationModel(store: MemoryConnectionStore(), automaticSync: false, databaseFactory: { _ in db }, transportFactory: { _ in transport })
+    app.serverInput = "https://example.com"
+    await app.connect()
+    let editing = try #require(app.editing)
+    #expect(try await db.getMeta("serverProtocolVersion") == "7")
+    // The server hasn't been updated: the save is refused with the existing message.
+    #expect(await editing.edit([.setFeedRefreshInterval(minutes: 60)], name: "Check Feeds") == false)
+    #expect(editing.error == "Update the PodList server to save this change.")
+    #expect(try await db.outbox().isEmpty)
+    // The server moved to v8 after pairing; the stale stored version is refreshed before refusing.
+    await transport.setHealth(#"{"status":"ok","protocolVersion":8}"#)
+    #expect(await editing.edit([.setFeedRefreshInterval(minutes: 60)], name: "Check Feeds"))
+    #expect(editing.error == nil)
+    #expect(try await db.getMeta("serverProtocolVersion") == "8")
+    #expect(try await db.outbox().map(\.change) == [.setFeedRefreshInterval(minutes: 60)])
+    #expect(try await db.loadState().feedRefreshMinutes == 60)
     app.disconnect()
 }
 
