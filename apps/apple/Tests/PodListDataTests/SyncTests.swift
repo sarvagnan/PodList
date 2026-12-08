@@ -169,9 +169,9 @@ private func episode() -> Episode {
     let client = SyncClient(db: db, transport: transport)
     for _ in 0..<2 {
         await #expect(throws: SyncCompatibilityFailure.self) { try await client.requirePurgePlaylistSupport() }
-        await #expect(throws: DatabaseFailure.self) { try await db.purgePlaylist("p", at: 2) }
+        await #expect(throws: ServerVersionRequired(minimum: 5)) { try await db.purgePlaylist("p", at: 2) }
         // Even a generic multi-edit cannot bypass the check or partially commit.
-        await #expect(throws: DatabaseFailure.self) {
+        await #expect(throws: ServerVersionRequired(minimum: 5)) {
             try await db.recordAll([.setStar(episodeId: "a", starred: true), .purgePlaylist(playlistId: "p")], at: 2)
         }
         #expect(try await db.loadState() == before)

@@ -397,6 +397,29 @@ private actor FakeTransport: SyncTransport {
     app.disconnect()
 }
 
+@MainActor @Test func checkFeedsSavesAfterThePairedServerUpdatesAndIsRefusedWhileItHasnt() async throws {
+    let db = try LocalDatabase(path: ":memory:")
+    let transport = FakeTransport()
+    await transport.setHealth(#"{"status":"ok","protocolVersion":7}"#)
+    let app = ApplicationModel(store: MemoryConnectionStore(), automaticSync: false, databaseFactory: { _ in db }, transportFactory: { _ in transport })
+    app.serverInput = "https://example.com"
+    await app.connect()
+    let editing = try #require(app.editing)
+    #expect(try await db.getMeta("serverProtocolVersion") == "7")
+    // The server hasn't been updated: the save is refused with the existing message.
+    #expect(await editing.edit([.setFeedRefreshInterval(minutes: 60)], name: "Check Feeds") == false)
+    #expect(editing.error == "Update the PodList server to save this change.")
+    #expect(try await db.outbox().isEmpty)
+    // The server moved to v8 after pairing; the stale stored version is refreshed before refusing.
+    await transport.setHealth(#"{"status":"ok","protocolVersion":8}"#)
+    #expect(await editing.edit([.setFeedRefreshInterval(minutes: 60)], name: "Check Feeds"))
+    #expect(editing.error == nil)
+    #expect(try await db.getMeta("serverProtocolVersion") == "8")
+    #expect(try await db.outbox().map(\.change) == [.setFeedRefreshInterval(minutes: 60)])
+    #expect(try await db.loadState().feedRefreshMinutes == 60)
+    app.disconnect()
+}
+
 @MainActor @Test func failedHealthNeverPersistsConnectionAndInvalidInputDoesNotCallNetwork() async throws {
     let db = try LocalDatabase(path: ":memory:")
     let store = MemoryConnectionStore(), transport = FakeTransport()

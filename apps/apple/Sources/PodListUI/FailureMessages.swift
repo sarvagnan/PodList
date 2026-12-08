@@ -55,6 +55,7 @@ extension LibraryMessages {
     }
     private static func validation(_ error: any Error) -> String? {
         if let problem = error as? OPMLFailure { return problem.message }
+        if let required = error as? ServerVersionRequired { return required.description }
         if let failure = error as? FormFailure { return failure.message }
         let reason = (error as? SyncResponseFailure)?.reason ?? (error as? DatabaseFailure)?.description
         switch reason {

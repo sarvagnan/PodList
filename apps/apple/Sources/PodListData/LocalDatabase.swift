@@ -580,8 +580,10 @@ public actor LocalDatabase {
 
     /// Guard every enqueue path, including generic edits and Standalone bring-over.
     func requireServerSupport(_ change: Change) throws {
-        if !standalone, try SyncProtocol.minimumVersion(change) > (getMeta("serverProtocolVersion").flatMap(Int.init) ?? SyncProtocol.legacyVersion) {
-            throw DatabaseFailure(description: "Update the PodList server to save this change.")
+        guard !standalone else { return }
+        let minimum = try SyncProtocol.minimumVersion(change)
+        if try minimum > (getMeta("serverProtocolVersion").flatMap(Int.init) ?? SyncProtocol.legacyVersion) {
+            throw ServerVersionRequired(minimum: minimum)
         }
     }
 
