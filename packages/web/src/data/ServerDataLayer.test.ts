@@ -33,6 +33,9 @@ const setup = () => {
   let chapterRequests = 0
   let loseResponse = false
   let delay: Effect.Effect<void> = Effect.void
+  let snapshotNext = false
+  // The server's operation log: the operation at cursor n is log[n - 2].
+  const log: Array<Operation.Operation> = []
   const committed = new Set<string>()
   const submitted: Array<ReadonlyArray<Operation.Operation>> = []
   const transport = Transport.of({
@@ -48,6 +51,7 @@ const setup = () => {
         const fresh = operations.filter((operation) => !committed.has(operation.id))
         for (const operation of fresh) committed.add(operation.id)
         confirmed = State.applyOperations(confirmed, fresh).state
+        log.push(...fresh)
         cursor += fresh.length
         if (loseResponse) return yield* Effect.fail(new Offline("response lost"))
         return new Sync.PushResponse({
@@ -56,13 +60,20 @@ const setup = () => {
           ...(legacy ? {} : { acknowledged: operations.map((operation) => operation.id) })
         })
       }),
-    pull: () =>
+    pull: (since) =>
       Effect.suspend(() => {
         pulls++
         if (blocked) return Effect.fail(new SyncBlocked("UpdateRequired", 6))
-        return offline
-          ? Effect.fail(new Offline("offline"))
-          : Effect.succeed(new Sync.PullResponse({ cursor, snapshot: confirmed, operations: [] }))
+        if (offline) return Effect.fail(new Offline("offline"))
+        const snapshot = since <= 0 || snapshotNext
+        snapshotNext = false
+        return Effect.succeed(
+          new Sync.PullResponse(
+            snapshot
+              ? { cursor, snapshot: confirmed, operations: [] }
+              : { cursor, snapshot: null, operations: log.slice(Math.max(0, since - 1)) }
+          )
+        )
       }),
     catalogue: () => Effect.die("Web must never pull the local Library"),
     chapters: () =>
@@ -94,6 +105,24 @@ const setup = () => {
       blocked = value
     },
     pulls: () => pulls,
+    /** Another Device's operation reaches the server. */
+    remote: (change: Operation.Change) => {
+      const operation = Schema.decodeUnknownSync(Operations.Operation)({
+        id: crypto.randomUUID(),
+        deviceId: "other-device",
+        sequence: cursor,
+        recordedAt: Date.now(),
+        change: Schema.encodeSync(Operations.Change)(change)
+      })
+      committed.add(operation.id)
+      confirmed = State.applyOperations(confirmed, [operation]).state
+      log.push(operation)
+      cursor++
+    },
+    /** The next pull answers with a snapshot, as after a reset. */
+    snapshotNext: () => {
+      snapshotNext = true
+    },
     chapterRequests: () => chapterRequests,
     confirmed: () => confirmed
   }
@@ -285,6 +314,96 @@ it.effect("each sync publishes State only when it changed and invalidates reads 
     expect(calls).toEqual({ catalogue: 1, state: 2, both: 2 })
   }).pipe(Effect.provide(server.layer), Effect.scoped)
 })
+
+it.effect(
+  "this tab's own position reports reload server reads only when a Position crosses 0",
+  () => {
+    const server = setup()
+    const episodeId = "ep_9c4b2a1f0e3d5c6b7a8f9e0d"
+    return Effect.gen(function* () {
+      const data = yield* DataLayer
+      const reactivity = yield* Reactivity.Reactivity
+      let reloads = 0
+      // Subscriptions, Views, Searches and counts depend on both keys.
+      reactivity.registerUnsafe([catalogueKey, serverStateKey], () => reloads++)
+      const synced = (expected: number) =>
+        Effect.gen(function* () {
+          yield* data.sync
+          yield* Effect.yieldNow
+          expect(reloads).toBe(expected)
+        })
+      yield* synced(1)
+      const playlistId = (yield* SubscriptionRef.get(data.state)).activePlaylistId
+      yield* data.record(change({ _tag: "AddEntry", playlistId, episodeId, placement: "now" }))
+      yield* synced(2)
+      let listenedAt = Date.now()
+      const report = (position: number) =>
+        data.record(
+          change({
+            _tag: "ReportPosition",
+            playlistId,
+            episodeId,
+            position,
+            listenedAt: (listenedAt += 1000),
+            listening: [{ day: "2026-12-08", subscriptionId: "podcast", seconds: 10 }]
+          })
+        )
+      const entryPosition = Effect.map(
+        SubscriptionRef.get(data.state),
+        (state) =>
+          state.playlists
+            .find((p) => p.id === playlistId)
+            ?.entries.find((e) => e.episodeId === episodeId)?.position
+      )
+
+      // The first report past 0 puts the Episode In Progress: in-progress Views reload.
+      yield* report(10)
+      yield* synced(3)
+      // Later reports and Listening change nothing the server's reads return.
+      yield* report(20)
+      yield* synced(3)
+      yield* report(30)
+      yield* data.record(
+        change({
+          _tag: "RecordListening",
+          amounts: [{ day: "2026-12-08", subscriptionId: "podcast", seconds: 5 }]
+        })
+      )
+      yield* synced(3)
+      expect(yield* entryPosition).toBe(30)
+      // Back to 0 takes it out of progress.
+      yield* report(0)
+      yield* synced(4)
+      yield* report(15)
+      yield* synced(5)
+
+      // Another Device's report reloads.
+      server.remote(
+        change({
+          _tag: "ReportPosition",
+          playlistId,
+          episodeId,
+          position: 40,
+          listenedAt: (listenedAt += 1000)
+        })
+      )
+      yield* synced(6)
+      expect(yield* entryPosition).toBe(40)
+
+      // A snapshot reloads, even when this tab's report is the only change.
+      yield* report(50)
+      server.snapshotNext()
+      yield* synced(7)
+
+      // Played from Playback reloads, even alongside this tab's reports.
+      yield* report(60)
+      yield* data.record(
+        change({ _tag: "MarkPlayed", episodeId, source: { _tag: "Playback", playlistId } })
+      )
+      yield* synced(8)
+    }).pipe(Effect.provide(server.layer), Effect.scoped)
+  }
+)
 
 it.effect("the Episode read returns without asking for chapters", () => {
   const server = setup()

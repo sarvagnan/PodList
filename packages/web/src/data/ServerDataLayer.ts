@@ -11,6 +11,44 @@ import { catalogueKey, DataLayer, type DataStatus, serverStateKey } from "./Data
 import { LiveConnection } from "./LiveConnection.ts"
 import { PagedRead } from "./PagedRead.ts"
 
+/** Episodes the server's in-progress filter matches by Position: an Entry somewhere is past 0. */
+const startedEpisodes = (state: State.State) => {
+  const ids = new Set<string>()
+  for (const playlist of state.playlists)
+    for (const entry of playlist.entries) if (entry.position > 0) ids.add(entry.episodeId)
+  return ids
+}
+
+/**
+ * Whether a pull changed what the server's reads return. This tab's own position and
+ * listening reports change Positions, the Timeline and the Listening log, which the tab
+ * already shows from its State. The server's reads see Positions only through in-progress
+ * Views, Searches and counts, whose membership changes only when a Position crosses 0.
+ * Anything else reloads: other Devices' operations, Played, snapshots.
+ */
+const readsChanged = (
+  previous: State.State,
+  next: State.State,
+  pulled: {
+    readonly snapshot: State.State | null
+    readonly operations: ReadonlyArray<Operation.Operation>
+  },
+  deviceId: string
+) => {
+  if (next === previous) return false
+  if (pulled.snapshot !== null) return true
+  const ownReports = pulled.operations.every(
+    (o) =>
+      o.deviceId === deviceId &&
+      (o.change._tag === "ReportPosition" || o.change._tag === "RecordListening")
+  )
+  if (!ownReports) return true
+  if (next.playlists === previous.playlists) return false
+  const before = startedEpisodes(previous)
+  const after = startedEpisodes(next)
+  return before.size !== after.size || [...after].some((id) => !before.has(id))
+}
+
 export const serverDataLayer = (options: {
   readonly defaults: PlaybackSettings.PlaybackSettings
   readonly deviceName: string
@@ -138,7 +176,7 @@ export const serverDataLayer = (options: {
         // One invalidation per sync, so a read that depends on both keys is fetched once.
         const changed = [
           ...(refresh ? [catalogueKey] : []),
-          ...(confirmed !== previous ? [serverStateKey] : [])
+          ...(readsChanged(previous, confirmed, pulled, identity.id) ? [serverStateKey] : [])
         ]
         refresh = false
         if (changed.length > 0) yield* reactivity.invalidate(changed)
