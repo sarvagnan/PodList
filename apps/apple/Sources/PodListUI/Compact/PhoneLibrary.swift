@@ -142,11 +142,13 @@ struct PhoneSettings: View {
 private struct PhoneFeedCheckInterval: View {
     let library: LibraryModel
     let editing: PlaylistEditingModel
-    @State private var draft: GeneralSettingsEdits
+    // Built once per view identity, not on every body pass, like the Mac's Check Feeds field.
+    @StateObject private var state: SheetState<GeneralSettingsEdits>
+    private var draft: GeneralSettingsEdits { state.value }
 
     init(library: LibraryModel, editing: PlaylistEditingModel) {
         self.library = library; self.editing = editing
-        _draft = State(initialValue: GeneralSettingsEdits.feedCheck(library, drafts: editing.drafts))
+        _state = StateObject(wrappedValue: SheetState(GeneralSettingsEdits.feedCheck(library, drafts: editing.drafts)))
     }
 
     var body: some View {
