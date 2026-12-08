@@ -25,6 +25,8 @@ android {
     }
     sourceSets.getByName("androidTest").kotlin.directories.add("src/flowRun/kotlin")
     buildFeatures { compose = true; buildConfig = true }
+    // Robolectric layout tests read the merged resources and the test activity's manifest.
+    testOptions { unitTests.isIncludeAndroidResources = true }
     compileOptions {
         sourceCompatibility = JavaVersion.VERSION_17
         targetCompatibility = JavaVersion.VERSION_17
@@ -50,6 +52,12 @@ dependencies {
     implementation("androidx.lifecycle:lifecycle-viewmodel-ktx:2.9.4")
     implementation("org.jetbrains.kotlinx:kotlinx-coroutines-android:1.9.0")
     testImplementation("junit:junit:4.13.2")
+    // Phone, foldable and tablet layouts run on the JVM: Robolectric, Compose UI tests and fake folds.
+    testImplementation(platform("androidx.compose:compose-bom:2026.09.00"))
+    testImplementation("androidx.compose.ui:ui-test-junit4")
+    testImplementation("org.robolectric:robolectric:4.18.1")
+    testImplementation("androidx.window:window-testing:1.5.0")
+    testImplementation("androidx.test.espresso:espresso-core:3.7.0")
     // The UI flow run (CRITIQUE.md § Flow run) is an instrumented test against the demo server.
     androidTestImplementation(platform("androidx.compose:compose-bom:2026.09.00"))
     androidTestImplementation("androidx.compose.ui:ui-test-junit4")
