@@ -1,6 +1,7 @@
 import { Library as Domain } from "@podlist/domain"
 import { Context, Effect, Layer, Schema } from "effect"
 import { SqlClient } from "effect/sql"
+import * as LibraryCursor from "./LibraryCursor.ts"
 import { type SubscriptionRow, toSubscription } from "./Subscriptions.ts"
 
 // Clients mirror the Library catalogue (subscription and episode tables) so Views run
@@ -137,8 +138,12 @@ export class Catalogue extends Context.Service<
         includeReferencedSubscriptions = false
       ) =>
         Effect.gen(function* () {
+          // During a feed check, changes above the announced library cursor wait for its end.
+          const held = yield* LibraryCursor.ceiling.pipe(
+            Effect.provideService(SqlClient.SqlClient, sql)
+          )
           const page = yield* sql<{ seq: number; kind: string; row_id: string }>`
-            SELECT seq, kind, row_id FROM catalogue_change WHERE seq > ${since}
+            SELECT seq, kind, row_id FROM catalogue_change WHERE seq > ${since} AND seq <= ${held}
             ORDER BY seq LIMIT ${limit + 1}`
           const rows = page.slice(0, limit)
           const ids = (kind: string) => rows.filter((r) => r.kind === kind).map((r) => r.row_id)

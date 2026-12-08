@@ -3,6 +3,7 @@ import { Subscriptions as Api } from "@podlist/api"
 import { Library as Domain, Mentions, Opml } from "@podlist/domain"
 import { Context, Data, Effect, Layer, Schema } from "effect"
 import { SqlClient } from "effect/sql"
+import * as LibraryCursor from "./LibraryCursor.ts"
 import { FeedError, Library } from "./Library.ts"
 
 // Following and unfollowing podcasts, and moving subscriptions in and out as OPML.
@@ -306,14 +307,18 @@ export class Subscriptions extends Context.Service<
         })
       )
 
+      // Person-made Library changes are announced at once, even during a feed check.
+      const personMade = <A, E>(change: Effect.Effect<A, E, SqlClient.SqlClient>) =>
+        change.pipe(LibraryCursor.personMade, Effect.provideService(SqlClient.SqlClient, sql))
+
       return Subscriptions.of({
         list,
-        subscribe,
+        subscribe: (feedUrl) => personMade(subscribe(feedUrl)),
         readPodcast,
-        bringEpisode,
-        unsubscribe,
-        bringOver,
-        importOpml,
+        bringEpisode: (feedUrl, guid) => personMade(bringEpisode(feedUrl, guid)),
+        unsubscribe: (id) => personMade(unsubscribe(id)),
+        bringOver: (metadata) => personMade(bringOver(metadata)),
+        importOpml: (opml) => personMade(importOpml(opml)),
         exportOpml
       })
     })

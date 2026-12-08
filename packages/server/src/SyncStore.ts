@@ -10,6 +10,7 @@ import {
 } from "@podlist/domain"
 import { Context, Effect, Layer, Schema, Semaphore } from "effect"
 import { SqlClient } from "effect/sql"
+import * as LibraryCursor from "./LibraryCursor.ts"
 
 // The server's copy of the user's State and the log of every operation applied to it
 // (ADR 0003). Pushes are serialised; each runs in one transaction.
@@ -132,8 +133,8 @@ export class SyncStore extends Context.Service<
           ]
         })
 
-      const push = (operations: ReadonlyArray<Operation.Operation>) =>
-        Effect.gen(function* () {
+      const push = (operations: ReadonlyArray<Operation.Operation>) => {
+        const stored = Effect.gen(function* () {
           const ids = operations.map((o) => o.id)
           const seen =
             ids.length === 0
@@ -166,6 +167,11 @@ export class SyncStore extends Context.Service<
           }
           return { cursor: yield* cursorNow, accepted: unique.length }
         }).pipe(sql.withTransaction, Effect.orDie, lock.withPermits(1))
+        // Subscription overrides change the catalogue: a person-made change, announced at once.
+        return operations.some((o) => o.change._tag === "SetSubscriptionOverrides")
+          ? stored.pipe(LibraryCursor.personMade, Effect.provideService(SqlClient.SqlClient, sql))
+          : stored
+      }
 
       const pull = (since: number, clientVersion = Protocol.version) =>
         Effect.gen(function* () {

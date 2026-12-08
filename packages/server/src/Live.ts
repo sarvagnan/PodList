@@ -4,7 +4,7 @@ import { Effect } from "effect"
 import { HttpRouter, HttpServerRequest, HttpServerResponse } from "effect/http"
 import { SqlClient } from "effect/sql"
 import { liveLimits } from "./LiveSocket.ts"
-import { cursors } from "./Reads.ts"
+import { announced } from "./LibraryCursor.ts"
 
 /** The proxy preserves Host and supplies X-Forwarded-Proto for HTTPS termination. */
 export const sameOrigin = (
@@ -28,7 +28,7 @@ export const makeLiveRoute = (
   HttpRouter.use((router) =>
     Effect.gen(function* () {
       const sql = yield* SqlClient.SqlClient
-      const current = cursors.pipe(Effect.provideService(SqlClient.SqlClient, sql))
+      const current = announced.pipe(Effect.provideService(SqlClient.SqlClient, sql))
       let total = 0
       const profiles = new Map<string, number>()
       const peers = new Map<string, number>()
