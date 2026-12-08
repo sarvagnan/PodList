@@ -79,7 +79,6 @@ public enum NowPlayingMapping {
         }
         if artworkURL != value.artwork {
             artworkURL = value.artwork; artwork = nil; artworkTask?.cancel()
-            #if os(macOS)
             if let url = value.artwork, ["http", "https"].contains(url.scheme ?? "") {
                 artworkTask = Task { [weak self] in
                     guard let image = await ArtworkImages.shared.image(url, size: .large),
@@ -88,17 +87,14 @@ public enum NowPlayingMapping {
                     self.publish()
                 }
             }
-            #endif
         }
         publish()
     }
-    #if os(macOS)
     /// MediaPlayer calls the request handler on its own queue, so it must not be main-actor isolated.
-    /// NSImage is immutable here; the handler only returns this retained image.
-    nonisolated private static func artwork(_ image: NSImage) -> MPMediaItemArtwork {
+    /// The image is immutable here; the handler only returns this retained image.
+    nonisolated private static func artwork(_ image: PlatformImage) -> MPMediaItemArtwork {
         return MPMediaItemArtwork(boundsSize: image.size) { @Sendable _ in image }
     }
-    #endif
     private func publish() {
         guard let latest else { return }
         var info = NowPlayingMapping.info(latest)

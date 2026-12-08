@@ -76,7 +76,9 @@ extension WindowModel {
     func finishLinkRequest(_ request: UInt64, link: PodListLink, in library: LibraryModel, available: Bool) -> Bool? {
         guard request == linkRequest else { return nil }
         guard available, open(link, in: library, episodeAvailable: available) else { return false }
+        #if os(macOS)
         nowPlaying.close()
+        #endif
         if case .playlist = link { showPlaylistTab(.entries) }
         return true
     }

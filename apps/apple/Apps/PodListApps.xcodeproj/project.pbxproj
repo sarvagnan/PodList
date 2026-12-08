@@ -1,0 +1,471 @@
+// !$*UTF8*$!
+{
+	archiveVersion = 1;
+	classes = {
+	};
+	objectVersion = 77;
+	objects = {
+
+/* Begin PBXBuildFile section */
+		1AAF9F7F76204ABF9F6A8FD5 /* PodListPhoneApp.swift in Sources */ = {isa = PBXBuildFile; fileRef = 2349A3A509141474EB681225 /* PodListPhoneApp.swift */; };
+		39B347CA2B4A71A7CE6177F1 /* Assets.xcassets in Resources */ = {isa = PBXBuildFile; fileRef = A17DE6AB72B0910B5EF8820A /* Assets.xcassets */; };
+		440E7422B1404A9FB8C248AA /* Assets.xcassets in Resources */ = {isa = PBXBuildFile; fileRef = A17DE6AB72B0910B5EF8820A /* Assets.xcassets */; };
+		9CFA7D5474E3F068330C0E85 /* PodListUI in Frameworks */ = {isa = PBXBuildFile; productRef = 34CA496FFA489C9441898428 /* PodListUI */; };
+		A62BF508A3D2468E4B6F44F5 /* PodListUI in Frameworks */ = {isa = PBXBuildFile; productRef = 9F3DB549CF77CD2B915A506E /* PodListUI */; };
+		C7F150BBD532B3B1FC800843 /* CarPlaySceneDelegate.swift in Sources */ = {isa = PBXBuildFile; fileRef = C13DCB629319F3B204BCA6CA /* CarPlaySceneDelegate.swift */; };
+		E32AA4231DC1A587E8C51767 /* PodListTVApp.swift in Sources */ = {isa = PBXBuildFile; fileRef = 13C38B2FBCCB994D867989F1 /* PodListTVApp.swift */; };
+/* End PBXBuildFile section */
+
+/* Begin PBXFileReference section */
+		13C38B2FBCCB994D867989F1 /* PodListTVApp.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = PodListTVApp.swift; sourceTree = "<group>"; };
+		2349A3A509141474EB681225 /* PodListPhoneApp.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = PodListPhoneApp.swift; sourceTree = "<group>"; };
+		2E1BF87F68C9977EAC78E31F /* PodListTV.app */ = {isa = PBXFileReference; includeInIndex = 0; lastKnownFileType = wrapper.application; path = PodListTV.app; sourceTree = BUILT_PRODUCTS_DIR; };
+		A17DE6AB72B0910B5EF8820A /* Assets.xcassets */ = {isa = PBXFileReference; lastKnownFileType = folder.assetcatalog; path = Assets.xcassets; sourceTree = "<group>"; };
+		C13DCB629319F3B204BCA6CA /* CarPlaySceneDelegate.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = CarPlaySceneDelegate.swift; sourceTree = "<group>"; };
+		C9044755470502FBCE47F626 /* apple */ = {isa = PBXFileReference; lastKnownFileType = folder; name = apple; path = ..; sourceTree = SOURCE_ROOT; };
+		F81B2012F62DDDEED1DAE0FC /* PodListPhone.app */ = {isa = PBXFileReference; includeInIndex = 0; lastKnownFileType = wrapper.application; path = PodListPhone.app; sourceTree = BUILT_PRODUCTS_DIR; };
+/* End PBXFileReference section */
+
+/* Begin PBXFrameworksBuildPhase section */
+		333171687E836D1202FA59BC /* Frameworks */ = {
+			isa = PBXFrameworksBuildPhase;
+			buildActionMask = 2147483647;
+			files = (
+				A62BF508A3D2468E4B6F44F5 /* PodListUI in Frameworks */,
+			);
+			runOnlyForDeploymentPostprocessing = 0;
+		};
+		BEAD7E004103EC42BDCDEF72 /* Frameworks */ = {
+			isa = PBXFrameworksBuildPhase;
+			buildActionMask = 2147483647;
+			files = (
+				9CFA7D5474E3F068330C0E85 /* PodListUI in Frameworks */,
+			);
+			runOnlyForDeploymentPostprocessing = 0;
+		};
+/* End PBXFrameworksBuildPhase section */
+
+/* Begin PBXGroup section */
+		15E4B9758AD237ADC6712348 /* Products */ = {
+			isa = PBXGroup;
+			children = (
+				F81B2012F62DDDEED1DAE0FC /* PodListPhone.app */,
+				2E1BF87F68C9977EAC78E31F /* PodListTV.app */,
+			);
+			name = Products;
+			sourceTree = "<group>";
+		};
+		436B270C7C7F02815692FB8E = {
+			isa = PBXGroup;
+			children = (
+				A2297CAEED7909500A6D307D /* iOS */,
+				9B95C9F7F46B7BCCE9F16262 /* Packages */,
+				7385BFFEBBE7BC3179DF6149 /* Shared */,
+				DB7B7C712287F5D6089CEE1B /* tvOS */,
+				15E4B9758AD237ADC6712348 /* Products */,
+			);
+			sourceTree = "<group>";
+		};
+		7385BFFEBBE7BC3179DF6149 /* Shared */ = {
+			isa = PBXGroup;
+			children = (
+				A17DE6AB72B0910B5EF8820A /* Assets.xcassets */,
+			);
+			path = Shared;
+			sourceTree = "<group>";
+		};
+		9B95C9F7F46B7BCCE9F16262 /* Packages */ = {
+			isa = PBXGroup;
+			children = (
+				C9044755470502FBCE47F626 /* apple */,
+			);
+			name = Packages;
+			sourceTree = "<group>";
+		};
+		A2297CAEED7909500A6D307D /* iOS */ = {
+			isa = PBXGroup;
+			children = (
+				C13DCB629319F3B204BCA6CA /* CarPlaySceneDelegate.swift */,
+				2349A3A509141474EB681225 /* PodListPhoneApp.swift */,
+			);
+			path = iOS;
+			sourceTree = "<group>";
+		};
+		DB7B7C712287F5D6089CEE1B /* tvOS */ = {
+			isa = PBXGroup;
+			children = (
+				13C38B2FBCCB994D867989F1 /* PodListTVApp.swift */,
+			);
+			path = tvOS;
+			sourceTree = "<group>";
+		};
+/* End PBXGroup section */
+
+/* Begin PBXNativeTarget section */
+		225022F0965D9786B9EB0F83 /* PodListTV */ = {
+			isa = PBXNativeTarget;
+			buildConfigurationList = 4D0310499AF30C0F1FC8CEF0 /* Build configuration list for PBXNativeTarget "PodListTV" */;
+			buildPhases = (
+				1A299B09D339426C1830BEA0 /* Sources */,
+				2B2740EC421098D030BA6FC0 /* Resources */,
+				333171687E836D1202FA59BC /* Frameworks */,
+			);
+			buildRules = (
+			);
+			dependencies = (
+			);
+			name = PodListTV;
+			packageProductDependencies = (
+				9F3DB549CF77CD2B915A506E /* PodListUI */,
+			);
+			productName = PodListTV;
+			productReference = 2E1BF87F68C9977EAC78E31F /* PodListTV.app */;
+			productType = "com.apple.product-type.application";
+		};
+		7A8313566FDF61FB6F79C31A /* PodListPhone */ = {
+			isa = PBXNativeTarget;
+			buildConfigurationList = D98CAAFB5E6DCF5BE2627C7B /* Build configuration list for PBXNativeTarget "PodListPhone" */;
+			buildPhases = (
+				DF806860F7D7D44AC022F8C4 /* Sources */,
+				1FFF59FC06813883B5190399 /* Resources */,
+				BEAD7E004103EC42BDCDEF72 /* Frameworks */,
+			);
+			buildRules = (
+			);
+			dependencies = (
+			);
+			name = PodListPhone;
+			packageProductDependencies = (
+				34CA496FFA489C9441898428 /* PodListUI */,
+			);
+			productName = PodListPhone;
+			productReference = F81B2012F62DDDEED1DAE0FC /* PodListPhone.app */;
+			productType = "com.apple.product-type.application";
+		};
+/* End PBXNativeTarget section */
+
+/* Begin PBXProject section */
+		56CE994AB699DC26B3ACE71E /* Project object */ = {
+			isa = PBXProject;
+			attributes = {
+				BuildIndependentTargetsInParallel = YES;
+				LastUpgradeCheck = 1600;
+				TargetAttributes = {
+					225022F0965D9786B9EB0F83 = {
+						ProvisioningStyle = Automatic;
+					};
+					7A8313566FDF61FB6F79C31A = {
+						ProvisioningStyle = Automatic;
+					};
+				};
+			};
+			buildConfigurationList = 905234C5F0BD948EF6254517 /* Build configuration list for PBXProject "PodListApps" */;
+			developmentRegion = en;
+			hasScannedForEncodings = 0;
+			knownRegions = (
+				Base,
+				en,
+			);
+			mainGroup = 436B270C7C7F02815692FB8E;
+			minimizedProjectReferenceProxies = 1;
+			packageReferences = (
+				9D8ACDAC8A351D1EC9928B4B /* XCLocalSwiftPackageReference ".." */,
+			);
+			preferredProjectObjectVersion = 77;
+			productRefGroup = 15E4B9758AD237ADC6712348 /* Products */;
+			projectDirPath = "";
+			projectRoot = "";
+			targets = (
+				7A8313566FDF61FB6F79C31A /* PodListPhone */,
+				225022F0965D9786B9EB0F83 /* PodListTV */,
+			);
+		};
+/* End PBXProject section */
+
+/* Begin PBXResourcesBuildPhase section */
+		1FFF59FC06813883B5190399 /* Resources */ = {
+			isa = PBXResourcesBuildPhase;
+			buildActionMask = 2147483647;
+			files = (
+				39B347CA2B4A71A7CE6177F1 /* Assets.xcassets in Resources */,
+			);
+			runOnlyForDeploymentPostprocessing = 0;
+		};
+		2B2740EC421098D030BA6FC0 /* Resources */ = {
+			isa = PBXResourcesBuildPhase;
+			buildActionMask = 2147483647;
+			files = (
+				440E7422B1404A9FB8C248AA /* Assets.xcassets in Resources */,
+			);
+			runOnlyForDeploymentPostprocessing = 0;
+		};
+/* End PBXResourcesBuildPhase section */
+
+/* Begin PBXSourcesBuildPhase section */
+		1A299B09D339426C1830BEA0 /* Sources */ = {
+			isa = PBXSourcesBuildPhase;
+			buildActionMask = 2147483647;
+			files = (
+				E32AA4231DC1A587E8C51767 /* PodListTVApp.swift in Sources */,
+			);
+			runOnlyForDeploymentPostprocessing = 0;
+		};
+		DF806860F7D7D44AC022F8C4 /* Sources */ = {
+			isa = PBXSourcesBuildPhase;
+			buildActionMask = 2147483647;
+			files = (
+				C7F150BBD532B3B1FC800843 /* CarPlaySceneDelegate.swift in Sources */,
+				1AAF9F7F76204ABF9F6A8FD5 /* PodListPhoneApp.swift in Sources */,
+			);
+			runOnlyForDeploymentPostprocessing = 0;
+		};
+/* End PBXSourcesBuildPhase section */
+
+/* Begin XCBuildConfiguration section */
+		712B3C3B20C1301CFC5270FA /* Release */ = {
+			isa = XCBuildConfiguration;
+			buildSettings = {
+				ASSETCATALOG_COMPILER_APPICON_NAME = "";
+				CODE_SIGN_ENTITLEMENTS = iOS/PodList.entitlements;
+				CODE_SIGN_IDENTITY = "iPhone Developer";
+				INFOPLIST_FILE = iOS/Info.plist;
+				LD_RUNPATH_SEARCH_PATHS = (
+					"$(inherited)",
+					"@executable_path/Frameworks",
+				);
+				PRODUCT_BUNDLE_IDENTIFIER = app.podlist.ios;
+				SDKROOT = iphoneos;
+				TARGETED_DEVICE_FAMILY = "1,2";
+			};
+			name = Release;
+		};
+		7A0799AC8ADC4A44B43EFFD0 /* Debug */ = {
+			isa = XCBuildConfiguration;
+			buildSettings = {
+				ALWAYS_SEARCH_USER_PATHS = NO;
+				ASSETCATALOG_COMPILER_GLOBAL_ACCENT_COLOR_NAME = AccentColor;
+				CLANG_ANALYZER_NONNULL = YES;
+				CLANG_ANALYZER_NUMBER_OBJECT_CONVERSION = YES_AGGRESSIVE;
+				CLANG_CXX_LANGUAGE_STANDARD = "gnu++14";
+				CLANG_CXX_LIBRARY = "libc++";
+				CLANG_ENABLE_MODULES = YES;
+				CLANG_ENABLE_OBJC_ARC = YES;
+				CLANG_ENABLE_OBJC_WEAK = YES;
+				CLANG_WARN_BLOCK_CAPTURE_AUTORELEASING = YES;
+				CLANG_WARN_BOOL_CONVERSION = YES;
+				CLANG_WARN_COMMA = YES;
+				CLANG_WARN_CONSTANT_CONVERSION = YES;
+				CLANG_WARN_DEPRECATED_OBJC_IMPLEMENTATIONS = YES;
+				CLANG_WARN_DIRECT_OBJC_ISA_USAGE = YES_ERROR;
+				CLANG_WARN_DOCUMENTATION_COMMENTS = YES;
+				CLANG_WARN_EMPTY_BODY = YES;
+				CLANG_WARN_ENUM_CONVERSION = YES;
+				CLANG_WARN_INFINITE_RECURSION = YES;
+				CLANG_WARN_INT_CONVERSION = YES;
+				CLANG_WARN_NON_LITERAL_NULL_CONVERSION = YES;
+				CLANG_WARN_OBJC_IMPLICIT_RETAIN_SELF = YES;
+				CLANG_WARN_OBJC_LITERAL_CONVERSION = YES;
+				CLANG_WARN_OBJC_ROOT_CLASS = YES_ERROR;
+				CLANG_WARN_QUOTED_INCLUDE_IN_FRAMEWORK_HEADER = YES;
+				CLANG_WARN_RANGE_LOOP_ANALYSIS = YES;
+				CLANG_WARN_STRICT_PROTOTYPES = YES;
+				CLANG_WARN_SUSPICIOUS_MOVE = YES;
+				CLANG_WARN_UNGUARDED_AVAILABILITY = YES_AGGRESSIVE;
+				CLANG_WARN_UNREACHABLE_CODE = YES;
+				CLANG_WARN__DUPLICATE_METHOD_MATCH = YES;
+				CODE_SIGN_STYLE = Automatic;
+				COPY_PHASE_STRIP = NO;
+				CURRENT_PROJECT_VERSION = 1;
+				DEBUG_INFORMATION_FORMAT = dwarf;
+				ENABLE_STRICT_OBJC_MSGSEND = YES;
+				ENABLE_TESTABILITY = YES;
+				ENABLE_USER_SCRIPT_SANDBOXING = YES;
+				GCC_C_LANGUAGE_STANDARD = gnu11;
+				GCC_DYNAMIC_NO_PIC = NO;
+				GCC_NO_COMMON_BLOCKS = YES;
+				GCC_OPTIMIZATION_LEVEL = 0;
+				GCC_PREPROCESSOR_DEFINITIONS = (
+					"$(inherited)",
+					"DEBUG=1",
+				);
+				GCC_WARN_64_TO_32_BIT_CONVERSION = YES;
+				GCC_WARN_ABOUT_RETURN_TYPE = YES_ERROR;
+				GCC_WARN_UNDECLARED_SELECTOR = YES;
+				GCC_WARN_UNINITIALIZED_AUTOS = YES_AGGRESSIVE;
+				GCC_WARN_UNUSED_FUNCTION = YES;
+				GCC_WARN_UNUSED_VARIABLE = YES;
+				IPHONEOS_DEPLOYMENT_TARGET = 26.0;
+				MARKETING_VERSION = 0.1.0;
+				MTL_ENABLE_DEBUG_INFO = INCLUDE_SOURCE;
+				MTL_FAST_MATH = YES;
+				ONLY_ACTIVE_ARCH = YES;
+				PRODUCT_NAME = PodList;
+				SWIFT_ACTIVE_COMPILATION_CONDITIONS = DEBUG;
+				SWIFT_OPTIMIZATION_LEVEL = "-Onone";
+				SWIFT_VERSION = 6.0;
+				TVOS_DEPLOYMENT_TARGET = 26.0;
+			};
+			name = Debug;
+		};
+		8E3A44C40D25776BBDCB06C9 /* Debug */ = {
+			isa = XCBuildConfiguration;
+			buildSettings = {
+				ASSETCATALOG_COMPILER_APPICON_NAME = "";
+				ASSETCATALOG_COMPILER_LAUNCHIMAGE_NAME = LaunchImage;
+				INFOPLIST_FILE = tvOS/Info.plist;
+				LD_RUNPATH_SEARCH_PATHS = (
+					"$(inherited)",
+					"@executable_path/Frameworks",
+				);
+				PRODUCT_BUNDLE_IDENTIFIER = app.podlist.tv;
+				SDKROOT = appletvos;
+				TARGETED_DEVICE_FAMILY = 3;
+			};
+			name = Debug;
+		};
+		C9DE9DD5BAB7774A9194C584 /* Debug */ = {
+			isa = XCBuildConfiguration;
+			buildSettings = {
+				ASSETCATALOG_COMPILER_APPICON_NAME = "";
+				CODE_SIGN_ENTITLEMENTS = iOS/PodList.entitlements;
+				CODE_SIGN_IDENTITY = "iPhone Developer";
+				INFOPLIST_FILE = iOS/Info.plist;
+				LD_RUNPATH_SEARCH_PATHS = (
+					"$(inherited)",
+					"@executable_path/Frameworks",
+				);
+				PRODUCT_BUNDLE_IDENTIFIER = app.podlist.ios;
+				SDKROOT = iphoneos;
+				TARGETED_DEVICE_FAMILY = "1,2";
+			};
+			name = Debug;
+		};
+		CA2623983B0538350D00128A /* Release */ = {
+			isa = XCBuildConfiguration;
+			buildSettings = {
+				ALWAYS_SEARCH_USER_PATHS = NO;
+				ASSETCATALOG_COMPILER_GLOBAL_ACCENT_COLOR_NAME = AccentColor;
+				CLANG_ANALYZER_NONNULL = YES;
+				CLANG_ANALYZER_NUMBER_OBJECT_CONVERSION = YES_AGGRESSIVE;
+				CLANG_CXX_LANGUAGE_STANDARD = "gnu++14";
+				CLANG_CXX_LIBRARY = "libc++";
+				CLANG_ENABLE_MODULES = YES;
+				CLANG_ENABLE_OBJC_ARC = YES;
+				CLANG_ENABLE_OBJC_WEAK = YES;
+				CLANG_WARN_BLOCK_CAPTURE_AUTORELEASING = YES;
+				CLANG_WARN_BOOL_CONVERSION = YES;
+				CLANG_WARN_COMMA = YES;
+				CLANG_WARN_CONSTANT_CONVERSION = YES;
+				CLANG_WARN_DEPRECATED_OBJC_IMPLEMENTATIONS = YES;
+				CLANG_WARN_DIRECT_OBJC_ISA_USAGE = YES_ERROR;
+				CLANG_WARN_DOCUMENTATION_COMMENTS = YES;
+				CLANG_WARN_EMPTY_BODY = YES;
+				CLANG_WARN_ENUM_CONVERSION = YES;
+				CLANG_WARN_INFINITE_RECURSION = YES;
+				CLANG_WARN_INT_CONVERSION = YES;
+				CLANG_WARN_NON_LITERAL_NULL_CONVERSION = YES;
+				CLANG_WARN_OBJC_IMPLICIT_RETAIN_SELF = YES;
+				CLANG_WARN_OBJC_LITERAL_CONVERSION = YES;
+				CLANG_WARN_OBJC_ROOT_CLASS = YES_ERROR;
+				CLANG_WARN_QUOTED_INCLUDE_IN_FRAMEWORK_HEADER = YES;
+				CLANG_WARN_RANGE_LOOP_ANALYSIS = YES;
+				CLANG_WARN_STRICT_PROTOTYPES = YES;
+				CLANG_WARN_SUSPICIOUS_MOVE = YES;
+				CLANG_WARN_UNGUARDED_AVAILABILITY = YES_AGGRESSIVE;
+				CLANG_WARN_UNREACHABLE_CODE = YES;
+				CLANG_WARN__DUPLICATE_METHOD_MATCH = YES;
+				CODE_SIGN_STYLE = Automatic;
+				COPY_PHASE_STRIP = NO;
+				CURRENT_PROJECT_VERSION = 1;
+				DEBUG_INFORMATION_FORMAT = "dwarf-with-dsym";
+				ENABLE_NS_ASSERTIONS = NO;
+				ENABLE_STRICT_OBJC_MSGSEND = YES;
+				ENABLE_USER_SCRIPT_SANDBOXING = YES;
+				GCC_C_LANGUAGE_STANDARD = gnu11;
+				GCC_NO_COMMON_BLOCKS = YES;
+				GCC_WARN_64_TO_32_BIT_CONVERSION = YES;
+				GCC_WARN_ABOUT_RETURN_TYPE = YES_ERROR;
+				GCC_WARN_UNDECLARED_SELECTOR = YES;
+				GCC_WARN_UNINITIALIZED_AUTOS = YES_AGGRESSIVE;
+				GCC_WARN_UNUSED_FUNCTION = YES;
+				GCC_WARN_UNUSED_VARIABLE = YES;
+				IPHONEOS_DEPLOYMENT_TARGET = 26.0;
+				MARKETING_VERSION = 0.1.0;
+				MTL_ENABLE_DEBUG_INFO = NO;
+				MTL_FAST_MATH = YES;
+				PRODUCT_NAME = PodList;
+				SWIFT_COMPILATION_MODE = wholemodule;
+				SWIFT_OPTIMIZATION_LEVEL = "-O";
+				SWIFT_VERSION = 6.0;
+				TVOS_DEPLOYMENT_TARGET = 26.0;
+			};
+			name = Release;
+		};
+		D5E287FC47F34B561ED86FD4 /* Release */ = {
+			isa = XCBuildConfiguration;
+			buildSettings = {
+				ASSETCATALOG_COMPILER_APPICON_NAME = "";
+				ASSETCATALOG_COMPILER_LAUNCHIMAGE_NAME = LaunchImage;
+				INFOPLIST_FILE = tvOS/Info.plist;
+				LD_RUNPATH_SEARCH_PATHS = (
+					"$(inherited)",
+					"@executable_path/Frameworks",
+				);
+				PRODUCT_BUNDLE_IDENTIFIER = app.podlist.tv;
+				SDKROOT = appletvos;
+				TARGETED_DEVICE_FAMILY = 3;
+			};
+			name = Release;
+		};
+/* End XCBuildConfiguration section */
+
+/* Begin XCConfigurationList section */
+		4D0310499AF30C0F1FC8CEF0 /* Build configuration list for PBXNativeTarget "PodListTV" */ = {
+			isa = XCConfigurationList;
+			buildConfigurations = (
+				8E3A44C40D25776BBDCB06C9 /* Debug */,
+				D5E287FC47F34B561ED86FD4 /* Release */,
+			);
+			defaultConfigurationIsVisible = 0;
+			defaultConfigurationName = Debug;
+		};
+		905234C5F0BD948EF6254517 /* Build configuration list for PBXProject "PodListApps" */ = {
+			isa = XCConfigurationList;
+			buildConfigurations = (
+				7A0799AC8ADC4A44B43EFFD0 /* Debug */,
+				CA2623983B0538350D00128A /* Release */,
+			);
+			defaultConfigurationIsVisible = 0;
+			defaultConfigurationName = Debug;
+		};
+		D98CAAFB5E6DCF5BE2627C7B /* Build configuration list for PBXNativeTarget "PodListPhone" */ = {
+			isa = XCConfigurationList;
+			buildConfigurations = (
+				C9DE9DD5BAB7774A9194C584 /* Debug */,
+				712B3C3B20C1301CFC5270FA /* Release */,
+			);
+			defaultConfigurationIsVisible = 0;
+			defaultConfigurationName = Debug;
+		};
+/* End XCConfigurationList section */
+
+/* Begin XCLocalSwiftPackageReference section */
+		9D8ACDAC8A351D1EC9928B4B /* XCLocalSwiftPackageReference ".." */ = {
+			isa = XCLocalSwiftPackageReference;
+			relativePath = ..;
+		};
+/* End XCLocalSwiftPackageReference section */
+
+/* Begin XCSwiftPackageProductDependency section */
+		34CA496FFA489C9441898428 /* PodListUI */ = {
+			isa = XCSwiftPackageProductDependency;
+			productName = PodListUI;
+		};
+		9F3DB549CF77CD2B915A506E /* PodListUI */ = {
+			isa = XCSwiftPackageProductDependency;
+			productName = PodListUI;
+		};
+/* End XCSwiftPackageProductDependency section */
+	};
+	rootObject = 56CE994AB699DC26B3ACE71E /* Project object */;
+}

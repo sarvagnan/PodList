@@ -1,0 +1,211 @@
+#if os(iOS) || os(tvOS)
+import AVFoundation
+import PodListData
+import SwiftUI
+import UIKit
+
+/// Pieces shared by the iPhone, iPad and Apple TV apps.
+public enum CompactAudioSession {
+    /// Spoken, long-form playback that continues in the background. Playback activates the session.
+    public static func configure() {
+        try? AVAudioSession.sharedInstance().setCategory(.playback, mode: .spokenAudio, policy: .longFormAudio)
+    }
+}
+
+/// Reloads a list when its destination or the Library changes.
+struct CompactListKey: Equatable {
+    let destination: Destination?
+    let library: LibraryProjectionIdentity?
+}
+
+/// One stored image per artwork: 256 px in lists and details, 512 px only for the large Now Playing.
+struct CompactArtwork: View {
+    let url: URL?
+    let size: ArtworkImages.Size
+    @State private var image: UIImage?
+
+    var body: some View {
+        RoundedRectangle(cornerRadius: 8, style: .continuous).fill(.quaternary)
+            .overlay {
+                if let image { Image(uiImage: image).resizable().scaledToFill() }
+                else { Image(systemName: "waveform").foregroundStyle(.secondary) }
+            }
+            .aspectRatio(1, contentMode: .fit)
+            .clipShape(RoundedRectangle(cornerRadius: 8, style: .continuous))
+            .accessibilityHidden(true)
+            .task(id: url) {
+                image = nil
+                guard let url, ["http", "https"].contains(url.scheme ?? "") else { return }
+                image = await ArtworkImages.shared.image(url, size: size)
+            }
+    }
+}
+
+struct CompactConnectForm: View {
+    @Bindable var app: ApplicationModel
+    /// A Standalone Device needs a way to add podcasts, which only the iPhone and iPad apps have.
+    let offersStandalone: Bool
+
+    var body: some View {
+        Form {
+            Section {
+                TextField("Server Address", text: $app.serverInput, prompt: Text("https://podlist.example.ts.net"))
+                    .autocorrectionDisabled()
+                    .textInputAutocapitalization(.never)
+                    #if os(iOS)
+                    .keyboardType(.URL)
+                    .textContentType(.URL)
+                    #endif
+                    .onSubmit { Task { await app.connect() } }
+                Button("Connect") { Task { await app.connect() } }
+                    .disabled(app.connecting || app.serverInput.isEmpty)
+            } header: {
+                Text("Connect to a Server")
+            } footer: {
+                Text("Enter your PodList server address. For the local demo, use http://127.0.0.1:PORT.")
+            }
+            if offersStandalone {
+                Section {
+                    Button("Start on This Device") { Task { await app.startStandalone() } }
+                        .disabled(app.connecting)
+                } footer: {
+                    Text("PodList fetches feeds itself and keeps your Library on this device.")
+                }
+            }
+            if let error = app.connectionError {
+                Section { Text(error).foregroundStyle(.red) }
+            }
+        }
+        .navigationTitle("Welcome to PodList")
+    }
+}
+
+struct CompactEpisodeRow: View {
+    let episode: BrowseEpisode
+
+    var body: some View {
+        HStack(spacing: 12) {
+            CompactArtwork(url: episode.artworkURL, size: .standard).frame(width: 48)
+            VStack(alignment: .leading, spacing: 2) {
+                Text(episode.title).lineLimit(2)
+                Text(episode.detail).font(.caption).foregroundStyle(.secondary).lineLimit(1)
+            }
+            Spacer(minLength: 0)
+            if episode.played {
+                Image(systemName: "checkmark.circle.fill").foregroundStyle(.secondary).accessibilityLabel("Played")
+            }
+        }
+    }
+}
+
+struct CompactPlayPause: View {
+    let playback: PlaybackController
+
+    var body: some View {
+        Button(playback.wantsPlayback ? "Pause" : "Play",
+               systemImage: playback.wantsPlayback ? "pause.fill" : "play.fill") { playback.toggle() }
+            .labelStyle(.iconOnly)
+    }
+}
+
+/// Elapsed and remaining time, formatted by the controller once a second.
+struct CompactPositionText: View {
+    let playback: PlaybackController
+
+    var body: some View {
+        HStack {
+            Text(playback.positionText.elapsed)
+            Spacer()
+            Text(playback.positionText.remaining)
+        }
+        .font(.caption.monospacedDigit())
+        .foregroundStyle(.secondary)
+    }
+}
+
+struct CompactProgress: View {
+    let playback: PlaybackController
+    #if os(iOS)
+    @State private var scrubbing: Double?
+    #endif
+
+    var body: some View {
+        let position = playback.display?.position ?? 0
+        let duration = max(playback.seekDuration ?? 0, position, 1)
+        VStack(spacing: 4) {
+            #if os(iOS)
+            Slider(value: Binding(get: { scrubbing ?? position }, set: { scrubbing = $0 }), in: 0...duration) { editing in
+                if !editing, let scrubbing { playback.seek(scrubbing); self.scrubbing = nil }
+            }
+            .accessibilityLabel("Position")
+            #else
+            ProgressView(value: position, total: duration)
+            #endif
+            CompactPositionText(playback: playback)
+        }
+    }
+}
+
+#if os(iOS)
+/// The bar above the bottom edge on iPhone and iPad: artwork, title, position and Play/Pause.
+struct CompactMiniPlayer: View {
+    let playback: PlaybackController
+    let open: () -> Void
+
+    var body: some View {
+        if let metadata = playback.metadata {
+            HStack(spacing: 12) {
+                Button(action: open) {
+                    HStack(spacing: 12) {
+                        CompactArtwork(url: metadata.artwork, size: .standard).frame(width: 44)
+                        VStack(alignment: .leading, spacing: 2) {
+                            Text(metadata.title).lineLimit(1)
+                            Text(playback.positionText.elapsed).font(.caption.monospacedDigit()).foregroundStyle(.secondary)
+                        }
+                        Spacer(minLength: 0)
+                    }
+                    .contentShape(Rectangle())
+                }
+                .buttonStyle(.plain)
+                .accessibilityLabel("Now Playing, \(metadata.title)")
+                CompactPlayPause(playback: playback).font(.title2)
+            }
+            .padding(.horizontal)
+            .padding(.vertical, 8)
+            .background(.bar)
+        }
+    }
+}
+#endif
+
+/// The large Now Playing: the sheet on iPhone and iPad, full screen on Apple TV.
+struct CompactNowPlaying: View {
+    let playback: PlaybackController
+
+    var body: some View {
+        VStack(spacing: 24) {
+            CompactArtwork(url: playback.metadata?.artwork, size: .large)
+                #if os(tvOS)
+                .frame(maxWidth: 512)
+                #else
+                .frame(maxWidth: 320)
+                #endif
+            VStack(spacing: 4) {
+                Text(playback.metadata?.title ?? "Not Playing").font(.title2.bold()).multilineTextAlignment(.center)
+                Text(playback.metadata?.podcast ?? "").foregroundStyle(.secondary)
+            }
+            CompactProgress(playback: playback)
+            HStack(spacing: 48) {
+                Button("Back 15 Seconds", systemImage: "gobackward.15") { playback.skip(-15) }
+                CompactPlayPause(playback: playback)
+                Button("Forward 30 Seconds", systemImage: "goforward.30") { playback.skip(30) }
+            }
+            .labelStyle(.iconOnly)
+            .font(.largeTitle)
+            if let error = playback.error { Text(error).foregroundStyle(.red).font(.callout) }
+        }
+        .padding()
+        .frame(maxWidth: 720)
+    }
+}
+#endif

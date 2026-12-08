@@ -12,8 +12,13 @@ public enum ApplicationStorage {
             return try isolatedDirectory(environment["PODLIST_UI_DATA_DIRECTORY"], bundleIdentifier: identifier)
         }
         #endif
-        return try FileManager.default.url(for: .applicationSupportDirectory, in: .userDomainMask,
-                                          appropriateFor: nil, create: true)
+        #if os(tvOS)
+        // Apple TV apps keep local files only in Caches; the server holds the Library.
+        let root = FileManager.SearchPathDirectory.cachesDirectory
+        #else
+        let root = FileManager.SearchPathDirectory.applicationSupportDirectory
+        #endif
+        return try FileManager.default.url(for: root, in: .userDomainMask, appropriateFor: nil, create: true)
             .appendingPathComponent("PodList", isDirectory: true)
     }
 
