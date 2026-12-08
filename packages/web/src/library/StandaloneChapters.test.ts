@@ -70,7 +70,7 @@ const spyPublisher = () => ({
 })
 
 describe("Standalone Chapters", () => {
-  it.effect("a fetched empty answer is final: no file read, request or write", () =>
+  it.effect("a fetched empty answer is final for play: no file read, request or write", () =>
     Effect.gen(function* () {
       const { updates, stored } = yield* seed({ chaptersUrl })
       const { json, audio } = spyPublisher()
@@ -86,8 +86,7 @@ describe("Standalone Chapters", () => {
         expect(audio).toHaveBeenCalledTimes(1)
         const written = yield* updates
 
-        // A download lands. Even a file with ID3 Chapters isn't read: the probe already
-        // answered for this audio, and a refresh that replaces it clears the answer.
+        // Playing again, even with a stored file, keeps the answer.
         file = id3
         readPrefix.mockClear()
         json.mockClear()
@@ -97,6 +96,58 @@ describe("Standalone Chapters", () => {
         expect(json).not.toHaveBeenCalled()
         expect(audio).not.toHaveBeenCalled()
         expect(yield* updates).toBe(written)
+      } finally {
+        json.mockRestore()
+        audio.mockRestore()
+      }
+    }).pipe(Effect.provide(LocalDb.layerMemoryStandalone))
+  )
+
+  it.effect("a landed download re-reads a saved 'none' from the file alone", () =>
+    Effect.gen(function* () {
+      // The publisher re-uploaded at the same address with Chapters: a refresh can't tell.
+      const { updates, stored } = yield* seed({ chaptersUrl, fetchedAt: 1 })
+      const { json, audio } = spyPublisher()
+      try {
+        const readPrefix = vi.fn((_: string, bytes: number) =>
+          Effect.succeed(id3.subarray(0, bytes))
+        )
+        const find = yield* makeStandaloneChapters(readPrefix)
+        const found = yield* find(id, { landed: true })
+        expect(found.map(({ start, title }) => ({ start, title }))).toEqual(fromFile)
+        expect(readPrefix).toHaveBeenCalledTimes(1)
+        expect(json).not.toHaveBeenCalled()
+        expect(audio).not.toHaveBeenCalled()
+        expect(yield* updates).toBe(1)
+        expect(JSON.parse((yield* stored).chapters)).toEqual(found)
+
+        // Saved Chapters answer from then on, landed or played.
+        readPrefix.mockClear()
+        expect(yield* find(id, { landed: true })).toEqual(found)
+        expect(yield* find(id)).toEqual(found)
+        expect(readPrefix).not.toHaveBeenCalled()
+        expect(yield* updates).toBe(1)
+      } finally {
+        json.mockRestore()
+        audio.mockRestore()
+      }
+    }).pipe(Effect.provide(LocalDb.layerMemoryStandalone))
+  )
+
+  it.effect("a landed file without Chapters leaves a saved 'none' unwritten", () =>
+    Effect.gen(function* () {
+      const { updates } = yield* seed({ chaptersUrl, fetchedAt: 1 })
+      const { json, audio } = spyPublisher()
+      try {
+        const readPrefix = vi.fn((_: string, bytes: number) =>
+          Effect.succeed(new Uint8Array(Math.min(bytes, 64)))
+        )
+        const find = yield* makeStandaloneChapters(readPrefix)
+        expect(yield* find(id, { landed: true })).toEqual([])
+        expect(readPrefix).toHaveBeenCalledTimes(1)
+        expect(json).not.toHaveBeenCalled()
+        expect(audio).not.toHaveBeenCalled()
+        expect(yield* updates).toBe(0)
       } finally {
         json.mockRestore()
         audio.mockRestore()
