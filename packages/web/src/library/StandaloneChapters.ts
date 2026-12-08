@@ -13,7 +13,7 @@ export const makeStandaloneChapters = (
   Effect.gen(function* () {
     const sql = yield* SqlClient.SqlClient
     const requests = yield* Semaphore.make(1)
-    return (id: string) =>
+    return (id: string, options?: { readonly landed?: boolean }) =>
       Effect.gen(function* () {
         const [row] = yield* sql<{
           chapters: string
@@ -30,7 +30,25 @@ export const makeStandaloneChapters = (
         // A complete lookup's answer is final, a definite "none" included: it read the audio,
         // from the publisher or a stored file, or the publisher's JSON. A refresh that replaces
         // either source clears chapters_fetched_at.
-        if (row.chapters_fetched_at !== null) return cached
+        if (row.chapters_fetched_at !== null) {
+          // Except that a landed file answers for the audio it holds: a publisher can re-upload
+          // at the same address with Chapters, which a refresh can't see. A saved "none" is
+          // read again from the file alone, never the network.
+          if (!options?.landed || cached.length) return cached
+          const fromFile = yield* resolveLocalChapters({
+            cached: [],
+            preferDownload: true,
+            readPrefix: (bytes) => readPrefix(id, bytes),
+            remote: Effect.succeed([])
+          })
+          if (!fromFile.length) return cached
+          const saved = yield* sql<{ id: string }>`UPDATE episode SET
+            chapters = ${JSON.stringify(fromFile)}, chapters_fetched_at = ${Date.now()}
+            WHERE id = ${id} AND chapters_url IS ${row.chapters_url} AND audio_url = ${row.audio_url}
+              AND audio_updated_at IS ${row.audio_updated_at}
+            RETURNING id`
+          return saved.length ? fromFile : cached
+        }
         const chaptersUrl = row.chapters_url
         let failed = false
         const publisher = (read: (signal: AbortSignal) => Promise<unknown>) =>

@@ -138,7 +138,10 @@ export const LocalDataLayer = Layer.effect(
           return Effect.forEach(
             landed,
             (id) =>
-              chaptersFor(id).pipe(
+              (standaloneChapters
+                ? standaloneChapters(id, { landed: true })
+                : chaptersFor(id)
+              ).pipe(
                 Effect.andThen(reactivity.invalidate(chaptersFound(id))),
                 Effect.ignore,
                 Effect.forkIn(scope)
