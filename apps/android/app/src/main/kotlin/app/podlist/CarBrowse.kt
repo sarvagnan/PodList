@@ -1,16 +1,14 @@
 package app.podlist
 
-import app.podlist.data.Row
-import app.podlist.domain.State
-import app.podlist.domain.View
-import app.podlist.domain.ViewFilter
-import app.podlist.domain.ViewSort
+import app.podlist.data.CarEpisode
+import app.podlist.data.CarLibrary
+import app.podlist.data.CarSource
 import java.net.URLDecoder
 import java.net.URLEncoder
 
 /** The Android Auto browse tree as plain data: root -> Playlists | Views -> Episodes.
- * Each media id carries its node. PlaybackService maps items to Media3 and Artwork to car URIs.
- * Browsing reads stored titles and Artwork only, never Chapters.
+ * Each media id carries its node. Every read is one bounded page from [CarSource]; PlaybackService
+ * maps items to Media3 and Artwork to car URIs. Browsing never reads Chapters.
  */
 internal object CarBrowse {
     sealed interface Node {
@@ -28,12 +26,16 @@ internal object CarBrowse {
         val mediaId get() = id(node)
         val playable get() = node is Node.Entry || node is Node.Episode
     }
-    data class EpisodeInfo(val id: String, val title: String?, val podcast: String?, val artwork: String?)
     data class Labels(val root: String, val playlists: String, val views: String, val pending: String)
-    /** Episode details for the given ids; ids it does not know are left out. */
-    fun interface Episodes { fun find(ids: List<String>): Map<String, EpisodeInfo> }
 
-    private const val SearchLimit = 50L
+    /** What a car's play request asks for. */
+    sealed interface Play {
+        data class Start(val node: Node) : Play
+        /** An empty voice request, or an id that names nothing playable: carry on with the current Entry. */
+        data object Resume : Play
+        /** A voice request that matches no Episode: nothing changes. */
+        data object NoMatch : Play
+    }
 
     fun id(node: Node): String = when (node) {
         Node.Root -> "root"
@@ -59,48 +61,42 @@ internal object CarBrowse {
         }
     }
 
-    /** A View's or search's row: Episode Artwork, else its Podcast's. */
-    fun episode(row: Row) = EpisodeInfo(row["id"] as String, row["title"] as? String, row["podcast"] as? String,
-        row["artwork_url"] as? String ?: row["podcast_artwork_url"] as? String)
-
-    /** One page of [parent]'s children, or null for an id that names nothing. [view] runs a saved View. */
-    fun children(parent: Node, state: State, labels: Labels, episodes: Episodes, view: (View) -> List<EpisodeInfo>, page: Int = 0, pageSize: Int = Int.MAX_VALUE): List<Item>? {
-        val offset = (page.toLong() * pageSize).coerceAtMost(Int.MAX_VALUE.toLong()).toInt()
-        fun <T> List<T>.page() = asSequence().drop(offset).take(pageSize).toList()
+    /** One page of [parent]'s children, at most [CarLibrary.Cap] in all, or null for an id that names nothing. */
+    fun children(parent: Node, source: CarSource, labels: Labels, page: Int = 0, pageSize: Int = CarLibrary.Cap): List<Item>? {
+        val (offset, limit) = CarLibrary.window(page, pageSize)
         return when (parent) {
-            Node.Root -> listOf(Item(Node.Playlists, labels.playlists), Item(Node.Views, labels.views)).page()
-            Node.Playlists -> state.playlists.page().map { Item(Node.Playlist(it.id), it.name) }
-            Node.Views -> state.views.page().map { Item(Node.SavedView(it.id), it.name) }
-            is Node.Playlist -> state.playlists.find { it.id == parent.id }?.let { playlist ->
-                val ids = playlist.entries.page().map { it.episodeId }
-                val found = episodes.find(ids)
-                ids.map { episodeItem(Node.Entry(playlist.id, it), found[it], labels) }
-            }
-            is Node.SavedView -> state.views.find { it.id == parent.id }?.let { view(it).page().map { info -> episodeItem(Node.Episode(info.id), info, labels) } }
+            Node.Root -> listOf(Item(Node.Playlists, labels.playlists), Item(Node.Views, labels.views)).drop(offset).take(limit)
+            Node.Playlists -> source.playlists(offset, limit).map { Item(Node.Playlist(it.id), it.name) }
+            Node.Views -> source.views(offset, limit).map { Item(Node.SavedView(it.id), it.name) }
+            is Node.Playlist -> source.playlistEpisodes(parent.id, offset, limit)?.map { episodeItem(Node.Entry(parent.id, it.id), it, labels) }
+            is Node.SavedView -> source.viewEpisodes(parent.id, offset, limit)?.map { episodeItem(Node.Episode(it.id), it, labels) }
             is Node.Entry, is Node.Episode -> null
         }
     }
 
-    /** The item a media id names, or null when it names nothing in [state]. */
-    fun item(node: Node, state: State, labels: Labels, episodes: Episodes): Item? = when (node) {
+    /** The item a media id names, or null when it names nothing now. */
+    fun item(node: Node, source: CarSource, labels: Labels): Item? = when (node) {
         Node.Root -> Item(Node.Root, labels.root)
         Node.Playlists -> Item(node, labels.playlists)
         Node.Views -> Item(node, labels.views)
-        is Node.Playlist -> state.playlists.find { it.id == node.id }?.let { Item(node, it.name) }
-        is Node.SavedView -> state.views.find { it.id == node.id }?.let { Item(node, it.name) }
-        is Node.Entry -> state.playlists.find { it.id == node.playlist }?.entries?.find { it.episodeId == node.episode }
-            ?.let { episodeItem(node, episodes.find(listOf(node.episode))[node.episode], labels) }
-        is Node.Episode -> episodes.find(listOf(node.episode))[node.episode]?.let { episodeItem(node, it, labels) }
+        is Node.Playlist -> source.playlistName(node.id)?.let { Item(node, it) }
+        is Node.SavedView -> source.viewName(node.id)?.let { Item(node, it) }
+        is Node.Entry -> source.entry(node.playlist, node.episode)?.let { episodeItem(node, it, labels) }
+        is Node.Episode -> source.episode(node.episode)?.let { episodeItem(node, it, labels) }
     }
 
-    /** Car search runs the shared View compiler over titles, descriptions and Podcast names. */
-    fun searchView(query: String): View? = query.trim().takeIf { it.isNotEmpty() }
-        ?.let { View("car-search", it, ViewFilter(text = it), ViewSort.PublishedDesc, SearchLimit) }
+    fun searchResults(found: List<CarEpisode>, labels: Labels) = found.map { episodeItem(Node.Episode(it.id), it, labels) }
 
-    fun searchResults(rows: List<Row>, labels: Labels) = rows.map { episode(it) }.map { episodeItem(Node.Episode(it.id), it, labels) }
+    /** A browsed id plays its node. A voice request (an empty id with a query) plays the first match,
+     * resumes when the query is empty, and changes nothing when no Episode matches. */
+    suspend fun play(mediaId: String, voiceQuery: String?, search: suspend (String) -> List<CarEpisode>): Play {
+        parse(mediaId)?.takeIf { it is Node.Entry || it is Node.Episode }?.let { return Play.Start(it) }
+        if (mediaId.isNotEmpty() || voiceQuery.isNullOrBlank()) return Play.Resume
+        return search(voiceQuery).firstOrNull()?.let { Play.Start(Node.Episode(it.id)) } ?: Play.NoMatch
+    }
 
-    private fun episodeItem(node: Node, info: EpisodeInfo?, labels: Labels) =
-        Item(node, info?.title ?: labels.pending, info?.podcast, info?.artwork)
+    private fun episodeItem(node: Node, info: CarEpisode, labels: Labels) =
+        Item(node, info.title ?: labels.pending, info.podcast, info.artwork)
 
     private fun encode(value: String) = URLEncoder.encode(value, "UTF-8")
     private fun decode(value: String) = URLDecoder.decode(value, "UTF-8")

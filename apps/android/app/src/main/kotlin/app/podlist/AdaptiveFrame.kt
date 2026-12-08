@@ -18,6 +18,7 @@ import androidx.compose.material3.adaptive.navigationsuite.NavigationSuiteScaffo
 import androidx.compose.material3.adaptive.navigationsuite.NavigationSuiteScaffoldState
 import androidx.compose.material3.adaptive.navigationsuite.rememberNavigationSuiteScaffoldState
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.remember
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalResources
 import androidx.compose.ui.res.painterResource
@@ -56,8 +57,10 @@ internal fun PodListNavigationSuite(selected: Destination, select: (Destination)
  * changes size, so folding or unfolding keeps the selected Episode. */
 @Composable
 internal fun rememberRouteNavigator(details: List<String>): ThreePaneScaffoldNavigator<String> =
-    rememberListDetailPaneScaffoldNavigator(initialDestinationHistory = listOf(ThreePaneScaffoldDestinationItem<String>(ListDetailPaneScaffoldRole.List)) +
-        details.map { ThreePaneScaffoldDestinationItem(ListDetailPaneScaffoldRole.Detail, it) })
+    rememberListDetailPaneScaffoldNavigator(initialDestinationHistory = remember(details) {
+        listOf(ThreePaneScaffoldDestinationItem<String>(ListDetailPaneScaffoldRole.List)) +
+            details.map { ThreePaneScaffoldDestinationItem(ListDetailPaneScaffoldRole.Detail, it) }
+    })
 
 /** List and detail side by side when the window has room for two panes, else the latest one.
  * This wraps ListDetailPaneScaffold and provides gesture-driven predictive back transitions. */
