@@ -48,12 +48,6 @@ import java.time.ZoneId
 import java.time.format.DateTimeFormatter
 import java.time.format.FormatStyle
 
-private enum class Destination(val title: Int, val icon: Int, val selectedIcon: Int) {
-    Views(R.string.views, R.drawable.ic_nav_views_outline, R.drawable.ic_nav_views_filled),
-    Playlists(R.string.playlists, R.drawable.ic_nav_playlists_outline, R.drawable.ic_nav_playlists_filled),
-    Library(R.string.library, R.drawable.ic_nav_library_outline, R.drawable.ic_nav_library_filled)
-}
-
 @Composable
 fun PodListShell(model: AppModel) {
     DownloadNotificationPermission(model)
@@ -90,7 +84,6 @@ internal fun ConnectedShell(model: AppModel, session: Session) {
 
 @Composable
 private fun ConnectedNavigation(model: AppModel, session: Session, browsing: BrowsingState) {
-    val resources = androidx.compose.ui.platform.LocalResources.current
     var destination by rememberSaveable { mutableStateOf(Destination.valueOf(browsing.context.destination)) }
     LaunchedEffect(destination) { browsing.context = browsing.context.copy(destination = destination.name) }
     var collapseNavigation by rememberSaveable { mutableIntStateOf(0) }
@@ -130,20 +123,8 @@ private fun ConnectedNavigation(model: AppModel, session: Session, browsing: Bro
     val chrome = remember { ContextualChrome() }
     val navigation = androidx.compose.material3.adaptive.navigationsuite.rememberNavigationSuiteScaffoldState()
     LaunchedEffect(chrome.hidden) { if (chrome.hidden) navigation.hide() else navigation.show() }
-    val navigationItemColors = androidx.compose.material3.adaptive.navigationsuite.NavigationSuiteDefaults.itemColors(
-        navigationBarItemColors = NavigationBarItemDefaults.colors(selectedTextColor = MaterialTheme.colorScheme.onSurface,
-            selectedIconColor = MaterialTheme.colorScheme.onSecondaryContainer))
     CompositionLocalProvider(LocalContextualChrome provides chrome) {
-        NavigationSuiteScaffold(state = navigation, navigationSuiteItems = {
-            Destination.entries.forEach { target ->
-                val label = resources.getString(target.title)
-                item(selected = destination == target, onClick = { if (destination == target) requestedRoot = target; destination = target; collapseNavigation++ },
-                    modifier = Modifier.semantics { text = androidx.compose.ui.text.AnnotatedString(label) },
-                    icon = { Icon(painterResource(if (destination == target) target.selectedIcon else target.icon), contentDescription = null) },
-                    colors = navigationItemColors,
-                    label = { Text(label, Modifier.clearAndSetSemantics {}) })
-            }
-        }) {
+        PodListNavigationSuite(destination, select = { target -> if (destination == target) requestedRoot = target; destination = target; collapseNavigation++ }, state = navigation) {
             PlayerContainer(model, session, openPlaylist = { requestedPlaylist = it; destination = Destination.Playlists }, collapseNavigation = collapseNavigation) {
                 tabs.SaveableStateProvider(destination.name) {
                     DestinationStack(destination, model, session, cache, incomingRoute.takeIf { destination == Destination.Library }, { incomingRoute = null }, revealRoute?.let { Reveal(it, revealEpisode, revealToken) }, { revealRoute = null }, requestedPlaylist.takeIf { destination == Destination.Playlists }, consumed = { requestedPlaylist = null }, resetRoot = requestedRoot == destination, rootConsumed = { requestedRoot = null }, rootBack = { destination = Destination.Views })
@@ -157,11 +138,7 @@ private fun ConnectedNavigation(model: AppModel, session: Session, browsing: Bro
 private fun DestinationStack(destination: Destination, model: AppModel, session: Session, cache: MutableMap<String, ScreenData>, incomingRoute: String?, incomingConsumed: () -> Unit, pendingReveal: Reveal?, revealConsumed: () -> Unit, requestedPlaylist: String?, consumed: () -> Unit, resetRoot: Boolean, rootConsumed: () -> Unit, rootBack: () -> Unit) {
     val browsing = LocalBrowsingState.current
     val drafts = LocalFormDrafts.current
-    val initialHistory = remember(destination) {
-        listOf(ThreePaneScaffoldDestinationItem<String>(ListDetailPaneScaffoldRole.List)) +
-            browsing?.context?.stacks?.get(destination.name).orEmpty().map { ThreePaneScaffoldDestinationItem(ListDetailPaneScaffoldRole.Detail, it) }
-    }
-    val navigator = rememberListDetailPaneScaffoldNavigator<String>(initialDestinationHistory = initialHistory)
+    val navigator = rememberRouteNavigator(remember(destination) { browsing?.context?.stacks?.get(destination.name).orEmpty() })
     val scope = rememberCoroutineScope()
     val route = navigator.currentDestination?.contentKey
     LaunchedEffect(route) { if (browsing != null) browsing.context = browsing.context.visiting(destination.name, route) }
@@ -212,14 +189,10 @@ private fun DestinationStack(destination: Destination, model: AppModel, session:
     } }
     val back: () -> Unit = { scope.launch { navigator.navigateBack(BackNavigationBehavior.PopLatest) } }
     LaunchedEffect(requestedPlaylist) { requestedPlaylist?.let { navigator.navigateTo(ListDetailPaneScaffoldRole.Detail, "playlist:$it"); consumed() } }
-    // This wraps ListDetailPaneScaffold and provides gesture-driven predictive back transitions.
     CompositionLocalProvider(LocalBrowsingRoute provides "${destination.name}/${route ?: "root"}") {
         SelectionProvider(route, data, session) {
-            NavigableListDetailPaneScaffold(
-                navigator = navigator,
-                defaultBackBehavior = BackNavigationBehavior.PopLatest,
-                listPane = {
-                    AnimatedPane {
+            ListDetailPanes(navigator,
+                list = {
                         ScreenFrame(stringResource(destination.title), status, model::retrySync, addLabel = when (destination) { Destination.Views -> R.string.m4_new_view; Destination.Playlists -> R.string.new_playlist; Destination.Library -> R.string.add_podcasts }, settings = { open("settings") }, search = if (destination == Destination.Views || destination == Destination.Library) ({ open("search") }) else null, add = ({ when (destination) {
                             Destination.Library -> open("add-podcasts")
                             Destination.Playlists -> open("new-playlist")
@@ -232,10 +205,8 @@ private fun DestinationStack(destination: Destination, model: AppModel, session:
                                 CompositionLocalProvider(LocalBrowsingRoute provides "${destination.name}/root") { Directory(destination, loaded, session, open) }
                             }
                         }
-                    }
                 },
-                detailPane = {
-                    AnimatedPane {
+                detail = {
                         val loaded = data
                         val title = when {
                             route == "settings" || route == "appearance" -> stringResource(R.string.settings)
@@ -279,7 +250,6 @@ private fun DestinationStack(destination: Destination, model: AppModel, session:
                                 }
                             }
                         }
-                    }
                 }
             )
         }

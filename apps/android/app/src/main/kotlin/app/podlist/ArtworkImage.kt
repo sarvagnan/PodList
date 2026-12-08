@@ -1,5 +1,6 @@
 package app.podlist
 
+import android.content.Context
 import android.graphics.Bitmap
 import android.graphics.BitmapFactory
 import android.util.LruCache
@@ -23,6 +24,7 @@ import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.unit.Density
 import androidx.compose.ui.unit.sp
 import androidx.compose.ui.unit.dp
+import app.podlist.data.LibrarySource
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.channels.BufferOverflow
 import kotlinx.coroutines.flow.MutableSharedFlow
@@ -57,6 +59,49 @@ private fun decodeArtwork(bytes: ByteArray, pixels: Int): Bitmap? {
     return BitmapFactory.decodeByteArray(bytes, 0, bytes.size, BitmapFactory.Options().apply { inSampleSize = sample })
 }
 
+private fun artworkEndpoint(source: LibrarySource, url: String, pixels: Int, direct: Boolean) =
+    if (direct || pixels > 512) url else source.artwork(url, pixels)
+
+/** The disk cache file for Artwork at [pixels]: publisher Artwork arrives full size, so one URL has an entry for each size drawn. */
+internal fun artworkCacheFile(context: Context, source: LibrarySource, url: String, pixels: Int, direct: Boolean = false): File {
+    val cacheKey = "${artworkEndpoint(source, url, pixels, direct)}#$pixels"
+    val key = MessageDigest.getInstance("SHA-256").digest(cacheKey.toByteArray()).joinToString("") { "%02x".format(it) }
+    return File(File(context.cacheDir, "artwork"), key)
+}
+
+/** Blocking: the cached Artwork, else fetched, decoded at [pixels] and stored as WebP. Null when unavailable. */
+internal fun fetchArtwork(context: Context, source: LibrarySource, url: String, pixels: Int, direct: Boolean = false): Bitmap? = runCatching {
+    val publisherSource = direct || pixels > 512
+    val endpoint = artworkEndpoint(source, url, pixels, direct)
+    val file = artworkCacheFile(context, source, url, pixels, direct)
+    val directory = file.parentFile!!.also { it.mkdirs() }
+    val cached = if (file.exists()) BitmapFactory.decodeFile(file.path) else null
+    cached ?: run {
+        val connection = URI(endpoint).toURL().openConnection() as HttpURLConnection
+        try {
+            connection.connectTimeout = 10_000
+            connection.readTimeout = 10_000
+            connection.instanceFollowRedirects = publisherSource || source.server == null
+            connection.setRequestProperty("User-Agent", "PodList Android")
+            if (connection.responseCode != 200) return@run null
+            val bytes = connection.inputStream.use { it.readNBytes(ArtworkByteLimit + 1) }
+            if (bytes.size > ArtworkByteLimit) return@run null
+            val decoded = decodeArtwork(bytes, pixels) ?: return@run null
+            val temporary = File.createTempFile("artwork-", ".part", directory)
+            try {
+                temporary.outputStream().use { decoded.compress(Bitmap.CompressFormat.WEBP_LOSSY, 85, it) }
+                temporary.renameTo(file)
+            } finally { temporary.delete() }
+            var total = 0L
+            directory.listFiles().orEmpty().sortedByDescending { it.lastModified() }.forEach {
+                total += it.length()
+                if (total > 64 * 1024 * 1024) it.delete()
+            }
+            decoded
+        } finally { connection.disconnect() }
+    }
+}.getOrNull()
+
 /** Server Library Artwork uses its proxy; publisher and directory Artwork load directly. */
 @Composable
 internal fun ArtworkImage(session: Session, url: String?, size: androidx.compose.ui.unit.Dp = 40.dp, direct: Boolean = false, placeholderTitle: String? = null) {
@@ -71,42 +116,9 @@ internal fun ArtworkImage(session: Session, url: String?, size: androidx.compose
     } }
     val bitmap by key(identity) { produceState<Bitmap?>(null, direct, pixels) {
         if (url == null) return@produceState
-        val publisherSource = direct || pixels > 512
-        val endpoint = if (publisherSource) url else session.source.artwork(url, pixels)
-        // Publisher Artwork arrives full size, so one URL has an entry for each size drawn.
-        val cacheKey = "$endpoint#$pixels"
         val memoryKey = "$identity#$pixels"
         val loaded = withContext(Dispatchers.IO) {
-            artworkMemory.get(memoryKey) ?: runCatching {
-                val key = MessageDigest.getInstance("SHA-256").digest(cacheKey.toByteArray()).joinToString("") { "%02x".format(it) }
-                val directory = File(context.cacheDir, "artwork").also { it.mkdirs() }
-                val file = File(directory, key)
-                val cached = if (file.exists()) BitmapFactory.decodeFile(file.path) else null
-                cached ?: run {
-                    val connection = URI(endpoint).toURL().openConnection() as HttpURLConnection
-                    try {
-                        connection.connectTimeout = 10_000
-                        connection.readTimeout = 10_000
-                        connection.instanceFollowRedirects = publisherSource || session.source.server == null
-                        connection.setRequestProperty("User-Agent", "PodList Android")
-                        if (connection.responseCode != 200) return@run null
-                        val bytes = connection.inputStream.use { it.readNBytes(ArtworkByteLimit + 1) }
-                        if (bytes.size > ArtworkByteLimit) return@run null
-                        val decoded = decodeArtwork(bytes, pixels) ?: return@run null
-                        val temporary = File.createTempFile("artwork-", ".part", directory)
-                        try {
-                            temporary.outputStream().use { decoded.compress(Bitmap.CompressFormat.WEBP_LOSSY, 85, it) }
-                            temporary.renameTo(file)
-                        } finally { temporary.delete() }
-                        var total = 0L
-                        directory.listFiles().orEmpty().sortedByDescending { it.lastModified() }.forEach {
-                            total += it.length()
-                            if (total > 64 * 1024 * 1024) it.delete()
-                        }
-                        decoded
-                    } finally { connection.disconnect() }
-                }
-            }.getOrNull()?.also { artworkMemory.put(memoryKey, it) }
+            artworkMemory.get(memoryKey) ?: fetchArtwork(context, session.source, url, pixels, direct)?.also { artworkMemory.put(memoryKey, it) }
         }
         if (loaded != null) {
             value = loaded

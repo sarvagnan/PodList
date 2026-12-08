@@ -15,6 +15,10 @@ import androidx.compose.foundation.verticalScroll
 import androidx.compose.ui.layout.SubcomposeLayout
 import androidx.compose.ui.unit.Constraints
 import androidx.compose.ui.unit.Dp
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.layout.onGloballyPositioned
+import androidx.compose.ui.layout.positionInWindow
+import kotlin.math.roundToInt
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
@@ -224,25 +228,45 @@ private fun NowPlaying(now: PlaybackUi, session: Session, model: AppModel, open:
     if (sleep) SleepDialog(now, model) { sleep = false }
 }
 
-/** Measure controls first: Artwork fills the remaining height up to a square, with a scroll fallback. */
+/** Measure controls first: Artwork fills the remaining height up to a square, with a scroll fallback.
+ * In tabletop posture (a horizontal fold, half opened) Artwork sits above the fold and the controls below it. */
 @Composable
-private fun PlayerLayout(artwork: @Composable (Dp) -> Unit, controls: @Composable () -> Unit) {
-    BoxWithConstraints(Modifier.fillMaxSize()) {
+internal fun PlayerLayout(artwork: @Composable (Dp) -> Unit, controls: @Composable () -> Unit) {
+    val posture = androidx.compose.material3.adaptive.currentWindowAdaptiveInfoV2().windowPosture
+    val fold = posture.hingeList.firstOrNull { !it.isVertical && it.isSeparating }?.bounds?.takeIf { posture.isTabletop }
+    var origin by remember { mutableStateOf<Offset?>(null) }
+    BoxWithConstraints(Modifier.fillMaxSize().then(if (fold != null) Modifier.onGloballyPositioned { origin = it.positionInWindow() } else Modifier)) {
         val viewportHeight = maxHeight
         SubcomposeLayout(Modifier.fillMaxSize().verticalScroll(rememberScrollState())) { constraints ->
             val width = constraints.maxWidth
+            val viewport = viewportHeight.roundToPx()
             val inset = 12.dp.roundToPx()
             val gap = 16.dp.roundToPx()
             val controlGroup = subcompose("controls") {
                 Column(Modifier.fillMaxWidth(), horizontalAlignment = Alignment.CenterHorizontally,
                     verticalArrangement = Arrangement.spacedBy(16.dp)) { controls() }
             }.single().measure(Constraints(maxWidth = width))
-            val cap = minOf((width - 32.dp.roundToPx()).coerceAtLeast(0), 320.dp.roundToPx(), (viewportHeight.roundToPx() * .45f).toInt())
-            val artworkSize = (viewportHeight.roundToPx() - controlGroup.height - 2 * inset - gap)
+            // The fold's top and bottom in this layout, when it crosses it.
+            val hinge = origin?.let { at -> fold?.let { (it.top - at.y).roundToInt() to (it.bottom - at.y).roundToInt() } }
+                ?.takeIf { (top, bottom) -> top > 0 && bottom < viewport }
+            if (hinge != null) {
+                val (above, below) = hinge
+                val cap = minOf((width - 32.dp.roundToPx()).coerceAtLeast(0), 320.dp.roundToPx())
+                val artworkSize = (above - 2 * inset).coerceIn(minOf(80.dp.roundToPx(), cap), cap)
+                val image = subcompose("artwork") { artwork(artworkSize.toDp()) }
+                    .single().measure(Constraints.fixed(artworkSize, artworkSize))
+                val height = maxOf(viewport, below + inset + controlGroup.height)
+                return@SubcomposeLayout layout(width, height) {
+                    image.placeRelative((width - artworkSize) / 2, ((above - artworkSize) / 2).coerceAtLeast(0))
+                    controlGroup.placeRelative(0, below + inset)
+                }
+            }
+            val cap = minOf((width - 32.dp.roundToPx()).coerceAtLeast(0), 320.dp.roundToPx(), (viewport * .45f).toInt())
+            val artworkSize = (viewport - controlGroup.height - 2 * inset - gap)
                 .coerceIn(minOf(80.dp.roundToPx(), cap), cap)
             val image = subcompose("artwork") { artwork(artworkSize.toDp()) }
                 .single().measure(Constraints.fixed(artworkSize, artworkSize))
-            val height = maxOf(viewportHeight.roundToPx(), controlGroup.height + artworkSize + 2 * inset + gap)
+            val height = maxOf(viewport, controlGroup.height + artworkSize + 2 * inset + gap)
             layout(width, height) {
                 val top = (height - controlGroup.height - artworkSize - gap) / 2
                 image.placeRelative((width - artworkSize) / 2, top)

@@ -284,7 +284,7 @@ class PlaybackService : MediaLibraryService(), PlaybackHost {
     private fun item(): MediaItem {
         val metadata = info!!
         val artwork = PlaybackPolicy.artwork(metadata.chapters, position(), metadata.episodeArtwork, metadata.podcastArtwork)
-        return MediaItem.Builder().setMediaId("entry:${Uri.encode(playlistId)}:${Uri.encode(metadata.episodeId)}")
+        return MediaItem.Builder().setMediaId(CarBrowse.id(CarBrowse.Node.Entry(playlistId!!, metadata.episodeId)))
             .setUri(candidates.getOrElse(candidate) { candidates.last() }).setMediaMetadata(MediaMetadata.Builder()
                 .setTitle(metadata.title ?: getString(R.string.metadata_pending)).setArtist(metadata.podcast ?: getString(R.string.app_name))
                 .setAlbumTitle(metadata.podcast).setArtworkUri(artwork?.let { Uri.parse(loadedSession!!.source.artwork(it, 512)) })
@@ -483,16 +483,23 @@ class PlaybackService : MediaLibraryService(), PlaybackHost {
             queueSummary.activeNextCount)
     }
 
+    /** Browsers' subscribed parents; a change re-counts only these, so a View runs only while a car shows it. */
+    private val subscriptions = mutableSetOf<Pair<MediaSession.ControllerInfo, String>>()
+    private val carLabels get() = CarBrowse.Labels(getString(R.string.app_name), getString(R.string.playlists), getString(R.string.views), getString(R.string.metadata_pending))
+    private fun carEpisodes(db: LocalDatabase) = CarBrowse.Episodes { ids ->
+        ids.distinct().chunked(500).flatMap { chunk ->
+            db.query("""SELECT e.id, e.title, e.artwork_url, s.title AS podcast, s.artwork_url AS podcast_artwork_url
+                FROM episode e JOIN subscription s ON s.id = e.subscription_id WHERE e.id IN (${chunk.joinToString(",") { "?" }})""", chunk)
+        }.associate { it["id"] as String to CarBrowse.episode(it) }
+    }
+    private fun carChildren(db: LocalDatabase, parent: CarBrowse.Node, page: Int = 0, pageSize: Int = Int.MAX_VALUE) =
+        CarBrowse.children(parent, db.loadState(), carLabels, carEpisodes(db), { view -> db.evaluate(view, System.currentTimeMillis()).map(CarBrowse::episode) }, page, pageSize)
+
     private suspend fun notifyBrowser() {
         val session = model.session.value ?: return
-        val playlists = withContext(Dispatchers.IO) {
-            session.db.query("""
-                SELECT p.id, (SELECT count(*) FROM entry_index WHERE playlist_id = p.id) AS entries
-                FROM playlist p ORDER BY p.ordinal
-            """.trimIndent()).map { Uri.encode(it["id"] as String) to (it["entries"] as Number).toInt() }
-        }
-        library.notifyChildrenChanged("root", playlists.size, null)
-        playlists.forEach { (id, count) -> library.notifyChildrenChanged("playlist:$id", count, null) }
+        val parents = subscriptions.map { it.second }.distinct()
+        val counts = withContext(Dispatchers.IO) { parents.associateWith { parent -> CarBrowse.parse(parent)?.let { carChildren(session.db, it) }?.size ?: 0 } }
+        counts.forEach { (parent, count) -> library.notifyChildrenChanged(parent, count, null) }
     }
 
     override fun onGetSession(controllerInfo: MediaSession.ControllerInfo): MediaLibrarySession = library
@@ -508,7 +515,7 @@ class PlaybackService : MediaLibraryService(), PlaybackHost {
         super.onDestroy()
     }
 
-    /** Android Auto: root -> Playlists -> Entries. Episode names are system metadata only. */
+    /** Android Auto: root -> Playlists | Views -> Episodes, plus search. The tree itself is [CarBrowse]. */
     private inner class Browser : MediaLibrarySession.Callback {
         private fun <T> result(serialized: Boolean = false, block: suspend () -> T): ListenableFuture<T> {
             val future = SettableFuture.create<T>()
@@ -528,39 +535,47 @@ class PlaybackService : MediaLibraryService(), PlaybackHost {
             }
         }
         override fun onSubscribe(session: MediaLibrarySession, browser: MediaSession.ControllerInfo, parentId: String, params: LibraryParams?): ListenableFuture<LibraryResult<Void>> {
+            if (CarBrowse.parse(parentId) == null) return Futures.immediateFuture(LibraryResult.ofError(SessionError.ERROR_BAD_VALUE))
+            subscriptions += browser to parentId
             enqueue { notifyBrowser() }
             return Futures.immediateFuture(LibraryResult.ofVoid(params))
         }
+        override fun onUnsubscribe(session: MediaLibrarySession, browser: MediaSession.ControllerInfo, parentId: String): ListenableFuture<LibraryResult<Void>> {
+            subscriptions -= browser to parentId
+            return Futures.immediateFuture(LibraryResult.ofVoid())
+        }
+        override fun onDisconnected(session: MediaSession, controller: MediaSession.ControllerInfo) {
+            subscriptions.removeAll { it.first == controller }
+        }
         override fun onGetLibraryRoot(session: MediaLibrarySession, browser: MediaSession.ControllerInfo, params: LibraryParams?): ListenableFuture<LibraryResult<MediaItem>> =
-            Futures.immediateFuture(LibraryResult.ofItem(browseItem("root", getString(R.string.playlists), true), params))
+            Futures.immediateFuture(LibraryResult.ofItem(mediaItem(CarBrowse.Item(CarBrowse.Node.Root, getString(R.string.app_name)), browser), params))
         override fun onGetChildren(session: MediaLibrarySession, browser: MediaSession.ControllerInfo, parentId: String, page: Int, pageSize: Int, params: LibraryParams?): ListenableFuture<LibraryResult<ImmutableList<MediaItem>>> = result {
             model.starting.first { !it }
             if (page < 0 || pageSize <= 0) return@result LibraryResult.ofError(SessionError.ERROR_BAD_VALUE)
+            val parent = CarBrowse.parse(parentId) ?: return@result LibraryResult.ofError(SessionError.ERROR_BAD_VALUE)
             val local = model.session.value ?: return@result LibraryResult.ofItemList(emptyList(), params)
-            withContext(Dispatchers.IO) {
-                val state = local.db.loadState()
-                val offset = (page.toLong() * pageSize).coerceAtMost(Int.MAX_VALUE.toLong()).toInt()
-                val children = if (parentId == "root") state.playlists.asSequence().drop(offset).take(pageSize).map {
-                    browseItem("playlist:${Uri.encode(it.id)}", it.name, true)
-                }.toList()
-                else state.playlists.find { "playlist:${Uri.encode(it.id)}" == parentId }?.let { playlist ->
-                    playlist.entries.asSequence().drop(offset).take(pageSize).map { entry ->
-                        val metadata = local.db.playbackMetadata(entry.episodeId)
-                        browseItem("entry:${Uri.encode(playlist.id)}:${Uri.encode(entry.episodeId)}", metadata.title ?: getString(R.string.metadata_pending), false, metadata.podcast)
-                    }.toList()
-                }.orEmpty()
-                LibraryResult.ofItemList(children, params)
-            }
+            val children = withContext(Dispatchers.IO) { carChildren(local.db, parent, page, pageSize) }
+                ?: return@result LibraryResult.ofError(SessionError.ERROR_BAD_VALUE)
+            LibraryResult.ofItemList(children.map { mediaItem(it, browser) }, params)
         }
         override fun onGetItem(session: MediaLibrarySession, browser: MediaSession.ControllerInfo, mediaId: String): ListenableFuture<LibraryResult<MediaItem>> = result {
             val local = model.session.value ?: return@result LibraryResult.ofError(SessionError.ERROR_SESSION_DISCONNECTED)
-            val parts = mediaId.split(':', limit = 3).map(Uri::decode)
-            val item = withContext(Dispatchers.IO) {
-                if (mediaId == "root") browseItem("root", getString(R.string.playlists), true)
-                else if (parts.first() == "playlist") local.db.loadState().playlists.find { it.id == parts.getOrNull(1) }?.let { browseItem(mediaId, it.name, true) }
-                else parts.getOrNull(2)?.let { local.db.playbackMetadata(it) }?.let { browseItem(mediaId, it.title ?: getString(R.string.metadata_pending), false, it.podcast) }
-            }
-            item?.let { LibraryResult.ofItem(it, null) } ?: LibraryResult.ofError(SessionError.ERROR_BAD_VALUE)
+            val node = CarBrowse.parse(mediaId) ?: return@result LibraryResult.ofError(SessionError.ERROR_BAD_VALUE)
+            val item = withContext(Dispatchers.IO) { CarBrowse.item(node, local.db.loadState(), carLabels, carEpisodes(local.db)) }
+            item?.let { LibraryResult.ofItem(mediaItem(it, browser), null) } ?: LibraryResult.ofError(SessionError.ERROR_BAD_VALUE)
+        }
+        override fun onSearch(session: MediaLibrarySession, browser: MediaSession.ControllerInfo, query: String, params: LibraryParams?): ListenableFuture<LibraryResult<Void>> = result {
+            val local = model.session.value ?: return@result LibraryResult.ofError(SessionError.ERROR_SESSION_DISCONNECTED)
+            val count = withContext(Dispatchers.IO) { search(local.db, query).size }
+            library.notifySearchResultChanged(browser, query, count, params)
+            LibraryResult.ofVoid(params)
+        }
+        override fun onGetSearchResult(session: MediaLibrarySession, browser: MediaSession.ControllerInfo, query: String, page: Int, pageSize: Int, params: LibraryParams?): ListenableFuture<LibraryResult<ImmutableList<MediaItem>>> = result {
+            if (page < 0 || pageSize <= 0) return@result LibraryResult.ofError(SessionError.ERROR_BAD_VALUE)
+            val local = model.session.value ?: return@result LibraryResult.ofItemList(emptyList(), params)
+            val found = withContext(Dispatchers.IO) { search(local.db, query) }
+            val offset = (page.toLong() * pageSize).coerceAtMost(Int.MAX_VALUE.toLong()).toInt()
+            LibraryResult.ofItemList(found.asSequence().drop(offset).take(pageSize).map { mediaItem(it, browser) }.toList(), params)
         }
         override fun onPlaybackResumption(session: MediaSession, controller: MediaSession.ControllerInfo, isForPlayback: Boolean): ListenableFuture<MediaSession.MediaItemsWithStartPosition> = result(serialized = true) {
             model.starting.first { !it }
@@ -568,20 +583,53 @@ class PlaybackService : MediaLibraryService(), PlaybackHost {
             MediaSession.MediaItemsWithStartPosition(if (info == null) emptyList() else listOf(item()), 0, (position() * 1000).toLong())
         }
         override fun onSetMediaItems(session: MediaSession, controller: MediaSession.ControllerInfo, mediaItems: MutableList<MediaItem>, startIndex: Int, startPositionMs: Long): ListenableFuture<MediaSession.MediaItemsWithStartPosition> = result(serialized = true) {
-            val parts = mediaItems.getOrNull(startIndex.coerceAtLeast(0))?.mediaId?.split(':', limit = 3)?.map(Uri::decode)
-            if (parts?.size == 3 && parts[0] == "entry") {
-                // Perform the Operations before letting Media3 start the resolved source.
-                event(ListeningSession.Event.Flush)
-                loadedSession = model.session.value
-                val db = checkNotNull(loadedSession).db
-                require(withContext(Dispatchers.IO) {
-                    db.query("SELECT 1 FROM entry_index WHERE playlist_id = ? AND episode_id = ?", parts.drop(1)).isNotEmpty()
-                })
-                edits(listOf(Change.SetActivePlaylist(parts[1]), Change.SetCursor(parts[1], parts[2])))
-                follow(force = true)
+            val requested = mediaItems.getOrNull(startIndex.coerceAtLeast(0))
+            // A voice request ("play ...") arrives as a search query instead of a browsed id.
+            val voice = requested?.requestMetadata?.searchQuery?.takeIf { requested.mediaId.isEmpty() }
+            val node = requested?.mediaId?.let(CarBrowse::parse)
+                ?: voice?.let { query -> model.session.value?.let { local -> withContext(Dispatchers.IO) { search(local.db, query) }.firstOrNull()?.node } }
+            when (node) {
+                is CarBrowse.Node.Entry -> {
+                    // Perform the Operations before letting Media3 start the resolved source.
+                    event(ListeningSession.Event.Flush)
+                    loadedSession = model.session.value
+                    val db = checkNotNull(loadedSession).db
+                    require(withContext(Dispatchers.IO) {
+                        db.query("SELECT 1 FROM entry_index WHERE playlist_id = ? AND episode_id = ?", listOf(node.playlist, node.episode)).isNotEmpty()
+                    })
+                    edits(listOf(Change.SetActivePlaylist(node.playlist), Change.SetCursor(node.playlist, node.episode)))
+                    follow(force = true)
+                }
+                is CarBrowse.Node.Episode -> {
+                    event(ListeningSession.Event.Flush)
+                    loadedSession = model.session.value
+                    val db = checkNotNull(loadedSession).db
+                    val active = withContext(Dispatchers.IO) {
+                        require(db.query("SELECT 1 FROM episode WHERE id = ?", listOf(node.episode)).isNotEmpty())
+                        db.loadState().activePlaylistId
+                    }
+                    edit(Change.AddEntry(active, node.episode, Placement.Now))
+                    follow(force = true)
+                }
+                // An empty voice request, or anything else, resumes the current Entry.
+                else -> { model.starting.first { !it }; follow() }
             }
             MediaSession.MediaItemsWithStartPosition(if (info == null) emptyList() else listOf(item()), 0, (position() * 1000).toLong())
         }
     }
-    private fun browseItem(id: String, title: String, folder: Boolean, podcast: String? = null) = MediaItem.Builder().setMediaId(id).setMediaMetadata(MediaMetadata.Builder().setTitle(title).setArtist(podcast).setIsBrowsable(folder).setIsPlayable(!folder).setMediaType(if (folder) MediaMetadata.MEDIA_TYPE_FOLDER_PLAYLISTS else MediaMetadata.MEDIA_TYPE_PODCAST_EPISODE).build()).build()
+    private fun search(db: LocalDatabase, query: String): List<CarBrowse.Item> =
+        CarBrowse.searchView(query)?.let { CarBrowse.searchResults(db.evaluate(it, System.currentTimeMillis()), carLabels) }.orEmpty()
+
+    /** Browse Artwork goes to the car as a granted content:// URI at 256 px. */
+    private fun mediaItem(item: CarBrowse.Item, browser: MediaSession.ControllerInfo): MediaItem {
+        val artwork = item.artwork?.let { CarArtworkProvider.uri(this, it).also { uri -> CarArtworkProvider.grant(this, browser.packageName, uri) } }
+        val type = when (item.node) {
+            CarBrowse.Node.Root -> MediaMetadata.MEDIA_TYPE_FOLDER_MIXED
+            CarBrowse.Node.Playlists, CarBrowse.Node.Views -> MediaMetadata.MEDIA_TYPE_FOLDER_PLAYLISTS
+            is CarBrowse.Node.Playlist, is CarBrowse.Node.SavedView -> MediaMetadata.MEDIA_TYPE_PLAYLIST
+            is CarBrowse.Node.Entry, is CarBrowse.Node.Episode -> MediaMetadata.MEDIA_TYPE_PODCAST_EPISODE
+        }
+        return MediaItem.Builder().setMediaId(item.mediaId).setMediaMetadata(MediaMetadata.Builder().setTitle(item.title).setArtist(item.subtitle)
+            .setArtworkUri(artwork).setIsBrowsable(!item.playable).setIsPlayable(item.playable).setMediaType(type).build()).build()
+    }
 }
