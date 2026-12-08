@@ -37,32 +37,32 @@ import UniformTypeIdentifiers
     let memory: NSCache<NSString, NSImage> = {
         let memory = NSCache<NSString, NSImage>(); memory.totalCostLimit = memoryLimit; return memory
     }()
+    private let storing: @Sendable (URL, Size) async -> Void
     private var running: [String: Task<Outcome, Never>] = [:]
-    /// Standalone originals being downloaded, shared by every size that needs one.
+    /// Standalone originals, shared by every size asked for until the load that started the download
+    /// has stored its files.
     private var downloads: [String: Task<Data?, Never>] = [:]
 
+    /// `storing` is told each size just before a load writes it, so tests can hold a load there.
     init(directory: URL? = FileManager.default.urls(for: .cachesDirectory, in: .userDomainMask).first?
             .appendingPathComponent("PodList/Artwork", isDirectory: true),
          publisher: any PublisherReader = PublisherHTTP(),
-         server: @escaping @Sendable (URL) async throws -> Data = ArtworkImages.read) {
+         server: @escaping @Sendable (URL) async throws -> Data = ArtworkImages.read,
+         storing: @escaping @Sendable (URL, Size) async -> Void = { _, _ in }) {
         self.directory = directory
         self.publisher = publisher
         self.server = server
+        self.storing = storing
     }
 
     func image(_ url: URL, size: Size) async -> NSImage? {
         let key = "\(size.rawValue) \(url.absoluteString)"
         if let image = memory.object(forKey: key as NSString) { return image }
         let origin = origin
-        // A load started before the server changed is not shared with one after it.
-        let loadKey = "\(origin?.absoluteString ?? "standalone") \(key)"
+        let loadKey = Self.loadKey(url, size: size, origin: origin)
         let task: Task<Outcome, Never>
         if let existing = running[loadKey] { task = existing } else {
-            let directory = directory, server = server
-            task = Task.detached(priority: .utility) {
-                await Self.load(url, size: size, origin: origin, directory: directory, server: server,
-                                original: { await self.original(url) })
-            }
+            task = Task.detached(priority: .utility) { await self.load(url, size: size, origin: origin) }
             running[loadKey] = task
         }
         let outcome = await task.value
@@ -72,6 +72,9 @@ import UniformTypeIdentifiers
             guard let image = NSImage(data: data), let pixels = image.representations.first else { return nil }
             memory.setObject(image, forKey: key as NSString, cost: pixels.pixelsWide * pixels.pixelsHigh * 4)
             return image
+        case .standIn(let data):
+            // Not kept as the 512 px image, so a later request still makes it.
+            return NSImage(data: data)
         case .unavailable:
             // Not remembered here: the server remembers a publisher's failure, and standalone keeps
             // it on disk. A view asks once while it shows.
@@ -79,22 +82,28 @@ import UniformTypeIdentifiers
         }
     }
 
-    /// Standalone, one download of the original serves every size asked for while it runs.
-    private func original(_ url: URL) async -> Data? {
-        let key = url.absoluteString
-        let task: Task<Data?, Never>
-        if let existing = downloads[key] { task = existing } else {
-            let directory = directory, publisher = publisher
-            task = Task.detached(priority: .utility) { await Self.download(url, directory: directory, publisher: publisher) }
-            downloads[key] = task
-        }
-        let data = await task.value
-        if downloads[key] == task { downloads[key] = nil }
-        return data
+    /// A load started before the server changed is not shared with one after it.
+    private static func loadKey(_ url: URL, size: Size, origin: URL?) -> String {
+        "\(origin?.absoluteString ?? "standalone") \(size.rawValue) \(url.absoluteString)"
     }
+
+    /// The download of a standalone original, and whether this load started it and so releases it.
+    private func download(_ url: URL) -> (task: Task<Data?, Never>, owned: Bool) {
+        if let existing = downloads[url.absoluteString] { return (existing, false) }
+        let directory = directory, publisher = publisher
+        let task = Task.detached(priority: .utility) { await Self.download(url, directory: directory, publisher: publisher) }
+        downloads[url.absoluteString] = task
+        return (task, true)
+    }
+    private func release(_ url: URL, _ task: Task<Data?, Never>) {
+        if downloads[url.absoluteString] == task { downloads[url.absoluteString] = nil }
+    }
+    private func loading(_ url: URL, size: Size) -> Bool { running[Self.loadKey(url, size: size, origin: nil)] != nil }
 
     enum Outcome: Sendable {
         case image(Data)
+        /// The stored 256 px version, shown by Now Playing while its 512 px one can't be made.
+        case standIn(Data)
         /// Refused, offline or interrupted: asked for again when a view next appears.
         case unavailable
     }
@@ -114,38 +123,49 @@ import UniformTypeIdentifiers
     }
 
     /// The stored file for `size`, else the server's, else one downscaled from the publisher's original.
-    /// Standalone stores only the size asked for, and the 256 px version with a 512 px one when it is missing.
-    nonisolated private static func load(_ url: URL, size: Size, origin: URL?, directory: URL?,
-                                         server: @Sendable (URL) async throws -> Data,
-                                         original: @Sendable () async -> Data?) async -> Outcome {
-        if let directory, let stored = try? Data(contentsOf: file(directory, image: url, suffix: "\(size.rawValue)")) {
+    nonisolated private func load(_ url: URL, size: Size, origin: URL?) async -> Outcome {
+        if let directory, let stored = try? Data(contentsOf: Self.file(directory, image: url, suffix: "\(size.rawValue)")) {
             return .image(stored)
         }
+        guard let origin else { return await standalone(url, size: size) }
+        guard let address = Self.serverURL(origin, image: url, size: size), let image = try? await server(address) else { return .unavailable }
+        await store([size: image], for: url)
+        return .image(image)
+    }
+
+    /// Standalone stores only the size asked for, and the 256 px version with a 512 px one when it is
+    /// missing and no load is making it. A download is shared until its first load has stored its files,
+    /// so a second size asked for meanwhile reuses the original instead of downloading it again.
+    nonisolated private func standalone(_ url: URL, size: Size) async -> Outcome {
+        let (download, owned) = await download(url)
         var images: [Size: Data] = [:]
-        if let origin {
-            guard let address = serverURL(origin, image: url, size: size) else { return .unavailable }
-            do { images[size] = try await server(address) }
-            catch { return .unavailable }
-        } else {
-            guard let original = await original() else { return .unavailable }
+        if let original = await download.value {
             var sizes = [size]
-            if size == .large, let directory,
-               !FileManager.default.fileExists(atPath: file(directory, image: url, suffix: "\(Size.standard.rawValue)").path) {
+            if size == .large, await !loading(url, size: .standard), let directory,
+               !FileManager.default.fileExists(atPath: Self.file(directory, image: url, suffix: "\(Size.standard.rawValue)").path) {
                 sizes.append(.standard)
             }
-            for size in sizes {
-                guard let resized = downscale(original, to: size.rawValue) else {
-                    if let directory { markFailed(directory, image: url) }
-                    return .unavailable
-                }
-                images[size] = resized
+            for size in sizes { images[size] = Self.downscale(original, to: size.rawValue) }
+            if images.count == sizes.count { await store(images, for: url) } else {
+                images = [:]
+                if let directory { Self.markFailed(directory, image: url) }
             }
         }
-        if let directory {
-            try? FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
-            for (size, data) in images { try? data.write(to: file(directory, image: url, suffix: "\(size.rawValue)"), options: .atomic) }
+        if owned { await release(url, download) }
+        if let image = images[size] { return .image(image) }
+        if size == .large, let directory, let small = try? Data(contentsOf: Self.file(directory, image: url, suffix: "\(Size.standard.rawValue)")) {
+            return .standIn(small)
         }
-        return images[size].map(Outcome.image) ?? .unavailable
+        return .unavailable
+    }
+
+    nonisolated private func store(_ images: [Size: Data], for url: URL) async {
+        guard let directory else { return }
+        try? FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+        for (size, data) in images {
+            await storing(url, size)
+            try? data.write(to: Self.file(directory, image: url, suffix: "\(size.rawValue)"), options: .atomic)
+        }
     }
 
     /// The publisher's original, or nil while its last failure is remembered. A network failure is not
