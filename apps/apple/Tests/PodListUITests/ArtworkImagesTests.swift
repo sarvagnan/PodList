@@ -14,6 +14,18 @@ private func png(width: Int, height: Int) -> Data {
     return rep.representation(using: .png, properties: [:])!
 }
 
+/// An opaque image that still has an alpha channel, as many publishers' PNGs do.
+private func opaquePNG(width: Int, height: Int) -> Data {
+    let rep = NSBitmapImageRep(bitmapDataPlanes: nil, pixelsWide: width, pixelsHigh: height, bitsPerSample: 8,
+                               samplesPerPixel: 4, hasAlpha: true, isPlanar: false, colorSpaceName: .deviceRGB,
+                               bytesPerRow: 0, bitsPerPixel: 0)!
+    memset(rep.bitmapData!, 255, rep.bytesPerRow * height)
+    return rep.representation(using: .png, properties: [:])!
+}
+
+private func isJPEG(_ data: Data) -> Bool { data.starts(with: [0xFF, 0xD8, 0xFF]) }
+private func isPNG(_ data: Data) -> Bool { data.starts(with: [0x89, 0x50, 0x4E, 0x47]) }
+
 private final class Requests: Sendable {
     let urls = Mutex<[URL]>([])
     func record(_ url: URL) { urls.withLock { $0.append(url) } }
@@ -23,13 +35,14 @@ private final class Requests: Sendable {
 private struct Publisher: PublisherReader {
     let requests = Requests()
     var broken = false
+    var opaque = false
     func readFeed(_ url: URL, etag: String?, lastModified: String?) async throws -> PublisherResponse { throw URLError(.badURL) }
     func read(_ url: URL) async throws -> Data {
         requests.record(url)
         // Long enough for concurrent first requests to overlap.
         try await Task.sleep(for: .milliseconds(20))
         if broken { throw SyncResponseFailure("Could not read the feed. Try again") }
-        return png(width: 1500, height: 1000)
+        return opaque ? opaquePNG(width: 1500, height: 1000) : png(width: 1500, height: 1000)
     }
     func readPrefix(_ url: URL, bytes: Int) async throws -> Data { try await read(url) }
 }
@@ -59,6 +72,48 @@ private let art = URL(string: "https://publisher.example/art.png")!
     let relaunched = ArtworkImages(directory: directory, publisher: publisher, server: { _ in Data() })
     #expect(await relaunched.image(art, size: .large) != nil)
     #expect(publisher.requests.count == 1)
+}
+
+@MainActor @Test func standaloneStoresTheLargeSizeOnlyWhenNowPlayingAsks() async throws {
+    let directory = temporaryDirectory()
+    defer { try? FileManager.default.removeItem(at: directory) }
+    var publisher = Publisher(); publisher.opaque = true
+    let small = ArtworkImages.file(directory, image: art, suffix: "256"), large = ArtworkImages.file(directory, image: art, suffix: "512")
+    #expect(await ArtworkImages(directory: directory, publisher: publisher).image(art, size: .standard) != nil)
+    #expect(publisher.requests.count == 1)
+    #expect(isJPEG(try Data(contentsOf: small)))
+    #expect(!FileManager.default.fileExists(atPath: large.path))
+
+    // Now Playing downloads the original again for its 512 px version, once, and keeps it.
+    let smallWritten = try small.resourceValues(forKeys: [.contentModificationDateKey]).contentModificationDate
+    #expect(await ArtworkImages(directory: directory, publisher: publisher).image(art, size: .large)?.representations.first?.pixelsHigh == 512)
+    #expect(publisher.requests.count == 2)
+    #expect(isJPEG(try Data(contentsOf: large)))
+    #expect(try small.resourceValues(forKeys: [.contentModificationDateKey]).contentModificationDate == smallWritten)
+    #expect(await ArtworkImages(directory: directory, publisher: publisher).image(art, size: .large) != nil)
+    #expect(publisher.requests.count == 2)
+}
+
+@MainActor @Test func standaloneLargeRequestAlsoStoresAMissingSmallSize() async throws {
+    let directory = temporaryDirectory()
+    defer { try? FileManager.default.removeItem(at: directory) }
+    var publisher = Publisher(); publisher.opaque = true
+    #expect(await ArtworkImages(directory: directory, publisher: publisher).image(art, size: .large) != nil)
+    #expect(await ArtworkImages(directory: directory, publisher: publisher).image(art, size: .standard) != nil)
+    #expect(publisher.requests.count == 1)
+}
+
+@Test func storedArtworkIsJPEGUnlessItIsTransparent() throws {
+    let opaque = try #require(ArtworkImages.downscale(opaquePNG(width: 600, height: 600), to: 256))
+    #expect(isJPEG(opaque))
+    let transparent = try #require(ArtworkImages.downscale(png(width: 600, height: 600), to: 256))
+    #expect(isPNG(transparent))
+}
+
+@MainActor @Test func decodedArtworkInMemoryIsCapped() {
+    let images = ArtworkImages(directory: nil)
+    #expect(images.memory.totalCostLimit == 48 * 1024 * 1024)
+    #expect(ArtworkImages.memoryLimit / (256 * 256 * 4) == 192)
 }
 
 @MainActor @Test func standaloneRemembersAPublishersFailure() async throws {
