@@ -88,14 +88,21 @@ private final class BoundedBody: NSObject, URLSessionDataDelegate, @unchecked Se
     private let lock = NSLock()
     private var data = Data(), response: URLResponse?
     private var continuation: CheckedContinuation<(Data, URLResponse), any Error>?
+    /// The first outcome; a task cancelled before `start` can finish before there is a continuation.
+    private var outcome: Result<(Data, URLResponse), any Error>?
     init(limit: Int, prefix: Bool) { self.limit = limit; self.prefix = prefix }
 
     func start(_ task: URLSessionDataTask, _ continuation: CheckedContinuation<(Data, URLResponse), any Error>) {
-        lock.withLock { self.continuation = continuation }
-        task.resume()
+        let early = lock.withLock { () -> Result<(Data, URLResponse), any Error>? in
+            if outcome == nil { self.continuation = continuation }
+            return outcome
+        }
+        if let early { continuation.resume(with: early) } else { task.resume() }
     }
     private func finish(_ result: Result<(Data, URLResponse), any Error>) {
         lock.withLock { () -> CheckedContinuation<(Data, URLResponse), any Error>? in
+            guard outcome == nil else { return nil }
+            outcome = result
             defer { continuation = nil }
             return continuation
         }?.resume(with: result)

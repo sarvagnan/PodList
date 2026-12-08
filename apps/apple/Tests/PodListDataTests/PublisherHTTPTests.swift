@@ -15,6 +15,7 @@ private final class LoopbackPublisher: Sendable {
 
     init(_ respond: @escaping @Sendable (String) -> Answer) throws {
         let listening = socket(AF_INET, SOCK_STREAM, 0)
+        guard listening >= 0 else { throw POSIXError(.EMFILE) }
         var address = sockaddr_in()
         address.sin_len = UInt8(MemoryLayout<sockaddr_in>.size); address.sin_family = sa_family_t(AF_INET)
         address.sin_addr.s_addr = inet_addr("127.0.0.1"); address.sin_port = 0
@@ -24,7 +25,7 @@ private final class LoopbackPublisher: Sendable {
                 bind(listening, $0, length) == 0 && listen(listening, 8) == 0 && getsockname(listening, $0, &length) == 0
             }
         }
-        guard listening >= 0, bound else { close(listening); throw POSIXError(.EADDRNOTAVAIL) }
+        guard bound else { close(listening); throw POSIXError(.EADDRNOTAVAIL) }
         self.listening = listening
         port = UInt16(bigEndian: address.sin_port)
         let heads = heads
@@ -76,6 +77,7 @@ private func bytes(_ count: Int) -> Data { Data((0..<count).map { UInt8(truncati
 @Test func publisherReadReturnsTheWholeBodyAcrossChunks() async throws {
     let body = bytes(2 * 1024 * 1024 + 7)
     let publisher = try LoopbackPublisher { _ in (200, [:], body) }
+    defer { withExtendedLifetime(publisher) {} }
     #expect(try await PublisherHTTP().read(publisher.url("art.jpg")) == body)
     let head = try #require(publisher.requests.first)
     #expect(header("User-Agent", in: head) == "PodList/1.0")
@@ -85,6 +87,7 @@ private func bytes(_ count: Int) -> Data { Data((0..<count).map { UInt8(truncati
 @Test func publisherReadOverTheSizeLimitThrows() async throws {
     let body = Data(count: FeedParser.sizeLimit + 1)
     let publisher = try LoopbackPublisher { _ in (200, [:], body) }
+    defer { withExtendedLifetime(publisher) {} }
     await #expect { try await PublisherHTTP().read(publisher.url("feed.xml")) } throws: {
         ($0 as? SyncResponseFailure)?.reason == "Publisher response is too large"
     }
@@ -93,6 +96,7 @@ private func bytes(_ count: Int) -> Data { Data((0..<count).map { UInt8(truncati
 @Test func publisherPrefixReadStopsAtItsBytesWhenRangeIsIgnored() async throws {
     let body = bytes(1024 * 1024)
     let publisher = try LoopbackPublisher { _ in (200, [:], body) }
+    defer { withExtendedLifetime(publisher) {} }
     #expect(try await PublisherHTTP().readPrefix(publisher.url("episode.mp3"), bytes: 1000) == body.prefix(1000))
     #expect(header("Range", in: try #require(publisher.requests.first)) == "bytes=0-999")
 }
@@ -103,6 +107,7 @@ private func bytes(_ count: Int) -> Data { Data((0..<count).map { UInt8(truncati
             ? (304, ["ETag": "\"v1\""], Data())
             : (200, ["ETag": "\"v1\"", "Last-Modified": "Mon, 07 Dec 2026 10:00:00 GMT"], Data("<rss/>".utf8))
     }
+    defer { withExtendedLifetime(publisher) {} }
     let first = try await PublisherHTTP().readFeed(publisher.url("feed.xml"), etag: nil, lastModified: nil)
     #expect(first.status == 200 && first.data == Data("<rss/>".utf8))
     let second = try await PublisherHTTP().readFeed(publisher.url("feed.xml"), etag: first.etag, lastModified: first.lastModified)
@@ -111,7 +116,20 @@ private func bytes(_ count: Int) -> Data { Data((0..<count).map { UInt8(truncati
 
 @Test func publisherErrorStatusIsNotRead() async throws {
     let publisher = try LoopbackPublisher { _ in (404, [:], Data(count: FeedParser.sizeLimit + 1)) }
+    defer { withExtendedLifetime(publisher) {} }
     await #expect { try await PublisherHTTP().read(publisher.url("gone.xml")) } throws: {
         ($0 as? SyncResponseFailure)?.reason == "Could not read the feed. Try again"
+    }
+}
+
+@Test(.timeLimit(.minutes(1))) func publisherReadCancelledBeforeItStartsThrowsCancelled() async throws {
+    let publisher = try LoopbackPublisher { _ in (200, [:], Data("<rss/>".utf8)) }
+    defer { withExtendedLifetime(publisher) {} }
+    let url = publisher.url("feed.xml")
+    for _ in 0..<50 {
+        let read = Task { try await PublisherHTTP().read(url) }
+        read.cancel()
+        // Either it finished first or it was cancelled; it never hangs.
+        do { _ = try await read.value } catch { #expect((error as? URLError)?.code == .cancelled) }
     }
 }
