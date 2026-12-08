@@ -14,9 +14,13 @@ struct GeneralSettingsDraft: Codable {
     }
     static let playbackField = "settings/general/playback"
     static let trashField = "settings/general/trash"
+    static let feedRefreshField = "settings/general/feedRefresh"
     var field: String {
-        if case .setPlaybackSettings = change { return Self.playbackField }
-        return Self.trashField
+        switch change {
+        case .setPlaybackSettings: Self.playbackField
+        case .setFeedRefreshInterval: Self.feedRefreshField
+        default: Self.trashField
+        }
     }
     func recoveryMessage(for setting: String) -> String {
         failures[setting] ?? "Could not finish saving \(setting). Your draft is kept. Retry to save it."

@@ -244,11 +244,14 @@ the exact missing API and keeps State pending, rather than silently losing vanis
 Standalone publisher feeds use the generic `PodList/1.0` User-Agent. ETag and Last-Modified,
 check time, failure count and last error persist in `feed_state`. A 304 preserves cached metadata
 and validators and clears failures. A successful replacement stores its new validators, including
-clearing absent ones. Automatic checks wait 30 minutes after a successful check; after failures
-they use the server's 30-minute, one-hour, two-hour exponential waits capped at one day. These
-waits survive restart. Each feed fails independently and keeps its cached Episodes. A concurrent
-Unsubscribe stays removed when the fetch returns. Settings > Publisher feeds offers **Refresh
-now**, which bypasses the wait; Try again in the Library status does too. Periodic checks run
+clearing absent ones. Every check obeys the shared rule in feed-polling.json: a feed waits the
+Library's synced **Check Feeds** interval (30 minutes unless set, never shorter) after a check, and
+after failures the server's 30-minute, one-hour, two-hour exponential waits, capped at one day, if
+longer. These waits survive restart. Only a new Subscription's first fetch is exempt. Each feed
+fails independently and keeps its cached Episodes. A concurrent Unsubscribe stays removed when the
+fetch returns. Settings > Publisher feeds offers **Check Feeds** and **Refresh Now**; Refresh Now,
+Refresh All Feeds, a podcast's Refresh and Try again check only the feeds that are due and say when
+the others were last checked ("Checked 12 minutes ago."). Periodic checks run
 while the app lives, with foreground/network recovery triggers. Sleep/wake timing, real publisher
 responses and the preview's layout/VoiceOver still need a live Mac check.
 

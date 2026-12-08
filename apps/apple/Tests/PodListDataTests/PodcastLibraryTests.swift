@@ -62,8 +62,11 @@ private actor LibraryHTTPFixture: SyncTransport {
     var paths: [String] = []
     var refreshFailureStatus: Int?
     var notModified = false
+    var notDue = false
     func failRefresh(with status: Int?) { refreshFailureStatus = status }
     func useNotModified() { notModified = true }
+    /// Protocol v8 responses: feeds that weren't due are reported, not checked.
+    func useNotDue() { notDue = true }
     let sub = Subscription(id: "server-s", feedUrl: "https://example.com/rss", title: "Podcast", author: nil, description: nil, artwork: nil, subscribedAt: 1, unsubscribedAt: nil, playedThreshold: nil, playbackSettings: .init())
     var episode: Episode { Episode(id: "server-e", subscriptionId: sub.id, guid: "one", title: "Episode", description: "", published: 0, duration: nil, audioUrl: "https://example.com/audio.mp3", artwork: nil, chapters: [], audioUpdatedAt: nil) }
     func request(method: String, path: String, body: String?) async throws -> String {
@@ -72,10 +75,12 @@ private actor LibraryHTTPFixture: SyncTransport {
         switch path {
         case "/api/library/refresh":
             #expect(body == nil)
-            return #"{"checked":4,"updated":2,"notModified":1,"failed":1}"#
+            return notDue ? #"{"checked":1,"updated":1,"notModified":0,"failed":0,"skipped":[{"subscriptionId":"a","checkedAt":5},{"subscriptionId":"b","checkedAt":6}]}"#
+                : #"{"checked":4,"updated":2,"notModified":1,"failed":1}"#
         case "/api/subscriptions/server%2Fs%3F/refresh":
             #expect(body == nil)
             if let refreshFailureStatus { throw HttpFailure(status: refreshFailureStatus) }
+            if notDue { return #"{"_tag":"NotDue","checkedAt":1234}"# }
             return notModified ? #"{"_tag":"NotModified"}"# : #"{"_tag":"Updated","added":2,"changed":3}"#
         case "/api/podcasts/read":
             return try ProtocolJSON.encode(FeedParser.parse("<rss><channel><title>Podcast</title><item><guid>one</guid><title>Episode</title><enclosure url='https://example.com/audio.mp3'/></item></channel></rss>"))
@@ -99,13 +104,20 @@ private actor LibraryHTTPFixture: SyncTransport {
     let source = PodcastLibrary(database: db, transport: http)
     let summary = try await source.refreshAllFeeds()
     #expect(summary == RefreshSummary(checked: 4, updated: 2, notModified: 1, failed: 1))
-    try await source.refreshSubscription("server/s?")
+    #expect(try await source.refreshSubscription("server/s?").updated == 1)
     await http.useNotModified()
-    try await source.refreshSubscription("server/s?")
+    #expect(try await source.refreshSubscription("server/s?").notModified == 1)
+    await http.useNotDue()
+    #expect(try await source.refreshSubscription("server/s?")
+            == RefreshSummary(checked: 0, updated: 0, notModified: 0, failed: 0, skipped: [SkippedFeed(subscriptionId: "server/s?", checkedAt: 1234)]))
+    #expect(try await source.refreshAllFeeds() == RefreshSummary(checked: 1, updated: 1, notModified: 0, failed: 0,
+        skipped: [SkippedFeed(subscriptionId: "a", checkedAt: 5), SkippedFeed(subscriptionId: "b", checkedAt: 6)]))
     #expect(await http.paths == [
         "POST /api/library/refresh",
         "POST /api/subscriptions/server%2Fs%3F/refresh",
-        "POST /api/subscriptions/server%2Fs%3F/refresh"
+        "POST /api/subscriptions/server%2Fs%3F/refresh",
+        "POST /api/subscriptions/server%2Fs%3F/refresh",
+        "POST /api/library/refresh"
     ])
 }
 
@@ -181,7 +193,9 @@ private actor PausedPublisher: PublisherReader {
     let library = PodcastLibrary(database: db, publisher: publisher)
     let sub = try await library.subscribe("https://example.com/rss")
     await publisher.holdNext()
-    let refreshing = Task { try await library.refresh() }
+    // The feed is due again once the interval has passed.
+    let later = PodcastLibrary(database: db, publisher: publisher, now: { Int64(Date().timeIntervalSince1970 * 1000) + FeedPolling.minimumInterval })
+    let refreshing = Task { try await later.refresh() }
     await publisher.waitForRead()
     try await library.unsubscribe(sub.id)
     await publisher.release(); try await refreshing.value

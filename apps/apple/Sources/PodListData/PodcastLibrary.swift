@@ -9,11 +9,32 @@ public struct DirectoryPodcast: Codable, Equatable, Identifiable, Sendable {
     public var id: String { feedUrl }
 }
 
+/// A feed a refresh left alone because the Library's interval (or backoff) hasn't passed.
+public struct SkippedFeed: Decodable, Equatable, Sendable {
+    public let subscriptionId: String
+    /// When the feed was last checked, epoch milliseconds.
+    public let checkedAt: Int64
+    public init(subscriptionId: String, checkedAt: Int64) { self.subscriptionId = subscriptionId; self.checkedAt = checkedAt }
+}
+
 public struct RefreshSummary: Decodable, Equatable, Sendable {
+    /// The feeds actually fetched; skipped feeds don't count.
     public let checked: Int
     public let updated: Int
     public let notModified: Int
     public let failed: Int
+    /// Feeds that weren't due. Servers older than protocol v8 never report any.
+    public let skipped: [SkippedFeed]
+    public init(checked: Int, updated: Int, notModified: Int, failed: Int, skipped: [SkippedFeed] = []) {
+        self.checked = checked; self.updated = updated; self.notModified = notModified; self.failed = failed; self.skipped = skipped
+    }
+    private enum CodingKeys: String, CodingKey { case checked, updated, notModified, failed, skipped }
+    public init(from decoder: any Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        self.init(checked: try c.decode(Int.self, forKey: .checked), updated: try c.decode(Int.self, forKey: .updated),
+                  notModified: try c.decode(Int.self, forKey: .notModified), failed: try c.decode(Int.self, forKey: .failed),
+                  skipped: try c.decodeIfPresent([SkippedFeed].self, forKey: .skipped) ?? [])
+    }
 }
 
 public enum FeedRefreshFailure: Error, Equatable, Sendable {
@@ -23,6 +44,8 @@ public enum FeedRefreshFailure: Error, Equatable, Sendable {
 private enum RefreshResult: String, Decodable {
     case updated = "Updated"
     case notModified = "NotModified"
+    /// Protocol v8: the feed wasn't checked because it isn't due.
+    case notDue = "NotDue"
 }
 
 public struct PublisherResponse: Sendable {
@@ -235,9 +258,9 @@ public actor PodcastLibrary {
         }
         return id
     }
-    /// Standalone polling reports failures after checking all eligible feeds.
-    public func refresh(respectBackoff: Bool = false) async throws {
-        let summary = try await pollFeeds(respectBackoff: respectBackoff)
+    /// Standalone polling checks the feeds that are due and reports failures after checking them all.
+    public func refresh() async throws {
+        let summary = try await pollFeeds()
         if summary.failed > 0 { throw FeedRefreshFailure.feedsFailed(summary.failed) }
     }
 
@@ -245,7 +268,7 @@ public actor PodcastLibrary {
         if let transport {
             return try ProtocolJSON.decode(from: await transport.request(method: "POST", path: "/api/library/refresh", body: nil))
         }
-        return try await pollFeeds(respectBackoff: false)
+        return try await pollFeeds()
     }
 
     public func refreshAllFeeds(progress: @escaping @Sendable (Int, Int) async -> Void) async throws -> RefreshSummary {
@@ -255,12 +278,14 @@ public actor PodcastLibrary {
             let subscriptions = try await db.readSubscriptions(activeOnly: true)
             await progress(0, subscriptions.count)
             var updated = 0, notModified = 0, failed = 0
+            var skipped: [SkippedFeed] = []
             for (index, subscription) in subscriptions.enumerated() {
                 try Task.checkCancellation()
                 do {
                     switch try await refreshSubscription(subscription.id, using: transport) {
                     case .updated: updated += 1
                     case .notModified: notModified += 1
+                    case let .notDue(checkedAt): skipped.append(SkippedFeed(subscriptionId: subscription.id, checkedAt: checkedAt))
                     }
                 } catch FeedRefreshFailure.publisherFailed, FeedRefreshFailure.subscriptionNotFound {
                     failed += 1
@@ -268,22 +293,33 @@ public actor PodcastLibrary {
                 try Task.checkCancellation()
                 await progress(index + 1, subscriptions.count)
             }
-            return RefreshSummary(checked: subscriptions.count, updated: updated, notModified: notModified, failed: failed)
+            return RefreshSummary(checked: subscriptions.count - skipped.count, updated: updated, notModified: notModified,
+                                  failed: failed, skipped: skipped)
         }
-        return try await pollFeeds(respectBackoff: false, progress: progress)
+        return try await pollFeeds(progress: progress)
     }
 
-    private func refreshSubscription(_ id: String, using transport: any SyncTransport) async throws -> RefreshResult {
+    private enum SubscriptionRefresh { case updated, notModified, notDue(checkedAt: Int64) }
+
+    private func refreshSubscription(_ id: String, using transport: any SyncTransport) async throws -> SubscriptionRefresh {
         struct Response: Decodable {
             let _tag: RefreshResult
             let added: Int?
             let changed: Int?
+            let checkedAt: Int64?
         }
         do {
             let result: Response = try ProtocolJSON.decode(from: await transport.request(
                 method: "POST", path: "/api/subscriptions/" + escaped(id) + "/refresh", body: nil))
-            if result._tag == .updated, result.added == nil || result.changed == nil { throw SyncResponseFailure() }
-            return result._tag
+            switch result._tag {
+            case .updated:
+                if result.added == nil || result.changed == nil { throw SyncResponseFailure() }
+                return .updated
+            case .notModified: return .notModified
+            case .notDue:
+                guard let checkedAt = result.checkedAt else { throw SyncResponseFailure() }
+                return .notDue(checkedAt: checkedAt)
+            }
         } catch let error as HttpFailure {
             switch error.status {
             case 404: throw FeedRefreshFailure.subscriptionNotFound
@@ -293,10 +329,17 @@ public actor PodcastLibrary {
         }
     }
 
-    public func refreshSubscription(_ id: String) async throws {
+    /// Refreshes one podcast if its feed is due. The summary says whether it was checked or skipped.
+    @discardableResult
+    public func refreshSubscription(_ id: String) async throws -> RefreshSummary {
         if let transport {
-            _ = try await refreshSubscription(id, using: transport)
-            return
+            return switch try await refreshSubscription(id, using: transport) {
+            case .updated: RefreshSummary(checked: 1, updated: 1, notModified: 0, failed: 0)
+            case .notModified: RefreshSummary(checked: 1, updated: 0, notModified: 1, failed: 0)
+            case let .notDue(checkedAt):
+                RefreshSummary(checked: 0, updated: 0, notModified: 0, failed: 0,
+                               skipped: [SkippedFeed(subscriptionId: id, checkedAt: checkedAt)])
+            }
         }
         guard !refreshing else { throw FeedRefreshFailure.inProgress }
         refreshing = true
@@ -305,34 +348,45 @@ public actor PodcastLibrary {
             throw FeedRefreshFailure.subscriptionNotFound
         }
         let state = try await db.feedPollState(id)
-        _ = try await poll(sub, state: state)
+        if let checkedAt = state.checkedAt, !state.isDue(now: now(), intervalMinutes: try await db.feedRefreshMinutes()) {
+            return RefreshSummary(checked: 0, updated: 0, notModified: 0, failed: 0,
+                                  skipped: [SkippedFeed(subscriptionId: id, checkedAt: checkedAt)])
+        }
+        let updated = try await poll(sub, state: state)
+        return RefreshSummary(checked: 1, updated: updated ? 1 : 0, notModified: updated ? 0 : 1, failed: 0)
     }
 
-    private func pollFeeds(respectBackoff: Bool, progress: (@Sendable (Int, Int) async -> Void)? = nil) async throws -> RefreshSummary {
+    /// Checks every active feed that is due under the Library's synced interval; the others are skipped.
+    private func pollFeeds(progress: (@Sendable (Int, Int) async -> Void)? = nil) async throws -> RefreshSummary {
         guard !refreshing else { throw FeedRefreshFailure.inProgress }
         refreshing = true
         defer { refreshing = false }
         var updated = 0, notModified = 0, failed = 0
+        var skipped: [SkippedFeed] = []
         let subscriptions = try await db.readSubscriptions(activeOnly: true)
+        let intervalMinutes = try await db.feedRefreshMinutes()
         await progress?(0, subscriptions.count)
         for sub in subscriptions {
             try Task.checkCancellation()
             let state = try await db.feedPollState(sub.id)
-            if respectBackoff, let next = state.nextCheckAt, now() < next { continue }
+            if let checkedAt = state.checkedAt, !state.isDue(now: now(), intervalMinutes: intervalMinutes) {
+                skipped.append(SkippedFeed(subscriptionId: sub.id, checkedAt: checkedAt))
+                await progress?(updated + notModified + failed + skipped.count, subscriptions.count)
+                continue
+            }
             do {
-                switch try await poll(sub, state: state) {
-                case .updated: updated += 1
-                case .notModified: notModified += 1
-                }
+                if try await poll(sub, state: state) { updated += 1 } else { notModified += 1 }
             } catch FeedRefreshFailure.publisherFailed {
                 failed += 1
             }
-            await progress?(updated + notModified + failed, subscriptions.count)
+            await progress?(updated + notModified + failed + skipped.count, subscriptions.count)
         }
-        return RefreshSummary(checked: updated + notModified + failed, updated: updated, notModified: notModified, failed: failed)
+        return RefreshSummary(checked: updated + notModified + failed, updated: updated, notModified: notModified,
+                              failed: failed, skipped: skipped)
     }
 
-    private func poll(_ sub: Subscription, state: FeedPollState) async throws -> RefreshResult {
+    /// Fetches one feed; true when it changed, false for 304 Not Modified.
+    private func poll(_ sub: Subscription, state: FeedPollState) async throws -> Bool {
         try Task.checkCancellation()
         do {
             guard let url = URL(string: sub.feedUrl) else { throw SyncResponseFailure("Invalid feed address") }
@@ -349,7 +403,7 @@ public actor PodcastLibrary {
             try Task.checkCancellation()
             try await db.commitFeedPoll(sub, parsed: parsed, etag: unchanged ? state.etag : result.etag,
                                         lastModified: unchanged ? state.lastModified : result.lastModified, at: now())
-            return unchanged ? .notModified : .updated
+            return !unchanged
         } catch {
             try Task.checkCancellation()
             if error is CancellationError { throw error }
