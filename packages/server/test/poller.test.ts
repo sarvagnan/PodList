@@ -2,7 +2,7 @@ import { readFileSync } from "node:fs"
 import { assert, describe, expect, it, vi } from "@effect/vitest"
 import { feedPollDecision } from "@podlist/feeds/polling"
 import { Operation } from "@podlist/domain"
-import { Deferred, Effect, Layer, Result, Schema } from "effect"
+import { Deferred, Effect, Fiber, Layer, Result, Schema } from "effect"
 import { HttpClient, HttpClientResponse } from "effect/http"
 import { SqlClient } from "effect/sql"
 import vectors from "../../domain/protocol/feed-polling.json" with { type: "json" }
@@ -295,3 +295,109 @@ it.effect.each(triggers)(
       )
     })
 )
+
+/**
+ * A publisher whose answers wait until `release` for the feeds in `held`. Each request is
+ * recorded as it is made, before it waits, so a second fetch shows up at once.
+ */
+const heldPublisher = (held: ReadonlySet<string>) =>
+  Effect.gen(function* () {
+    const release = yield* Deferred.make<void>()
+    const requested: string[] = []
+    const layer = Layer.succeed(
+      HttpClient.HttpClient,
+      HttpClient.make((request) =>
+        Effect.gen(function* () {
+          const id = new URL(request.url).pathname.slice(1, -".xml".length)
+          requested.push(id)
+          if (held.has(id)) yield* Deferred.await(release)
+          return HttpClientResponse.fromWeb(request, new Response(xml, { status: 200 }))
+        })
+      )
+    )
+    return { layer, requested, release: Deferred.succeed(release, undefined) }
+  })
+
+/** Lets forked checks run until each is waiting on the publisher or a lock. */
+const settle = Effect.yieldNow.pipe(Effect.repeat({ times: 100 }))
+const until = (done: () => boolean) =>
+  Effect.yieldNow.pipe(Effect.repeat({ until: done, times: 10_000 }))
+const fetchesOf = (requested: ReadonlyArray<string>) =>
+  Object.fromEntries(
+    [...new Set(requested)].map((id) => [id, requested.filter((r) => r === id).length])
+  )
+
+describe("overlapping checks fetch each feed once", () => {
+  it.effect("Refresh All while the sweep is fetching waits for it and skips those feeds", () =>
+    withClock(10 * hour, () =>
+      Effect.gen(function* () {
+        const publisher = yield* heldPublisher(new Set(["a", "b"]))
+        yield* Effect.gen(function* () {
+          const sql = yield* SqlClient.SqlClient
+          const poller = yield* Poller
+          yield* sql`INSERT INTO subscription ${sql.insert([sub("a"), sub("b")])}`
+          const sweep = yield* Effect.forkChild(poller.refreshAll)
+          yield* until(() => publisher.requested.length === 2)
+          const refreshAll = yield* Effect.forkChild(poller.refreshAll)
+          yield* settle
+          expect(publisher.requested).toHaveLength(2)
+          yield* publisher.release
+          expect((yield* Fiber.join(sweep)).checked).toBe(2)
+          const second = yield* Fiber.join(refreshAll)
+          expect(second.checked).toBe(0)
+          assert.sameDeepMembers(
+            [...second.skipped],
+            [
+              { subscriptionId: "a", checkedAt: 10 * hour },
+              { subscriptionId: "b", checkedAt: 10 * hour }
+            ]
+          )
+          expect(fetchesOf(publisher.requested)).toEqual({ a: 1, b: 1 })
+        }).pipe(
+          Effect.provide(
+            Poller.layer.pipe(
+              Layer.provideMerge(Library.layer),
+              Layer.provide(publisher.layer),
+              Layer.provideMerge(Database.layer(":memory:"))
+            )
+          )
+        )
+      })
+    )
+  )
+
+  it.effect("a feed refreshed by hand during the sweep is skipped when the sweep reaches it", () =>
+    withClock(10 * hour, () =>
+      Effect.gen(function* () {
+        // The sweep fetches five feeds at once, so these five hold it before it reaches x.
+        const held = ["f1", "f2", "f3", "f4", "f5"]
+        const publisher = yield* heldPublisher(new Set(held))
+        yield* Effect.gen(function* () {
+          const sql = yield* SqlClient.SqlClient
+          const poller = yield* Poller
+          for (const id of [...held, "x"])
+            yield* sql`INSERT INTO subscription ${sql.insert(sub(id))}`
+          const sweep = yield* Effect.forkChild(poller.refreshAll)
+          yield* until(() => publisher.requested.length === held.length)
+          expect(publisher.requested).not.toContain("x")
+          assert.strictEqual((yield* poller.refreshOne("x"))._tag, "Updated")
+          yield* publisher.release
+          const summary = yield* Fiber.join(sweep)
+          expect(summary.checked).toBe(held.length)
+          expect(summary.skipped).toEqual([{ subscriptionId: "x", checkedAt: 10 * hour }])
+          expect(fetchesOf(publisher.requested)).toEqual(
+            Object.fromEntries([...held, "x"].map((id) => [id, 1]))
+          )
+        }).pipe(
+          Effect.provide(
+            Poller.layer.pipe(
+              Layer.provideMerge(Library.layer),
+              Layer.provide(publisher.layer),
+              Layer.provideMerge(Database.layer(":memory:"))
+            )
+          )
+        )
+      })
+    )
+  )
+})

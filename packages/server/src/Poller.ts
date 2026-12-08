@@ -73,6 +73,27 @@ export class Poller extends Context.Service<
         Effect.orDie
       )
 
+      /**
+       * One check of one feed: under the feed's lock, decide from fresh state and the current
+       * setting, then fetch. A check that overlaps another of the same feed waits for it and
+       * then finds the feed not due, so a feed is never fetched twice at once.
+       */
+      const check = (
+        subscriptionId: string,
+        fetch: Effect.Effect<RefreshResult, FeedError | SubscriptionNotFound>
+      ) =>
+        library.exclusive(subscriptionId)(
+          Effect.gen(function* () {
+            const interval = yield* intervalMillis
+            const [row] = yield* sql<FeedRow>`
+              SELECT subscription_id AS id, failures, checked_at FROM feed_state
+              WHERE subscription_id = ${subscriptionId}`.pipe(Effect.orDie)
+            if (row?.checked_at != null && !isDue(row, interval, Date.now()))
+              return { _tag: "NotDue", checkedAt: row.checked_at } as const
+            return yield* fetch
+          })
+        )
+
       const refreshAll = Effect.gen(function* () {
         const interval = yield* intervalMillis
         const now = Date.now()
@@ -80,38 +101,42 @@ export class Poller extends Context.Service<
             SELECT s.id, f.failures, f.checked_at
             FROM subscription s LEFT JOIN feed_state f ON f.subscription_id = s.id
             WHERE s.unsubscribed_at IS NULL`.pipe(Effect.orDie)
-        const due = rows.filter((row) => isDue(row, interval, now))
-        const skipped = rows.flatMap((row) =>
+        // Feeds not due now stay so for this pass; each due one is decided again at its turn.
+        const skipped: SkippedFeed[] = rows.flatMap((row) =>
           row.checked_at === null || isDue(row, interval, now)
             ? []
             : [{ subscriptionId: row.id, checkedAt: row.checked_at }]
         )
-        const results = yield* Effect.forEach(due, (r) => Effect.exit(library.refresh(r.id)), {
-          concurrency
-        })
-        const ok = results.flatMap((e) => (Exit.isSuccess(e) ? [e.value as RefreshResult] : []))
+        const due = rows.filter((row) => isDue(row, interval, now))
+        const results = yield* Effect.forEach(
+          due,
+          (r) => Effect.exit(check(r.id, library.refresh(r.id))),
+          { concurrency }
+        )
+        const ok: RefreshResult[] = []
+        let failed = 0
+        for (const [i, exit] of results.entries()) {
+          if (Exit.isFailure(exit)) failed++
+          else if (exit.value._tag !== "NotDue") ok.push(exit.value)
+          else skipped.push({ subscriptionId: due[i]?.id ?? "", checkedAt: exit.value.checkedAt })
+        }
         return {
-          checked: results.length,
+          checked: ok.length + failed,
           updated: ok.filter((r) => r._tag === "Updated").length,
           notModified: ok.filter((r) => r._tag === "NotModified").length,
-          failed: results.length - ok.length,
+          failed,
           skipped
         }
       }).pipe(LibraryCursor.feedCheck, Effect.provideService(SqlClient.SqlClient, sql))
 
       // Refreshing one Subscription is a person-made change: announced at once.
       const refreshOne = (subscriptionId: string) =>
-        Effect.gen(function* () {
-          const interval = yield* intervalMillis
-          const [row] = yield* sql<FeedRow>`
-            SELECT subscription_id AS id, failures, checked_at FROM feed_state
-            WHERE subscription_id = ${subscriptionId}`.pipe(Effect.orDie)
-          if (row?.checked_at != null && !isDue(row, interval, Date.now()))
-            return { _tag: "NotDue", checkedAt: row.checked_at } as const
-          return yield* library
+        check(
+          subscriptionId,
+          library
             .refresh(subscriptionId)
             .pipe(LibraryCursor.personMade, Effect.provideService(SqlClient.SqlClient, sql))
-        })
+        )
 
       return Poller.of({ refreshAll, refreshOne })
     })

@@ -1,7 +1,7 @@
 import { createHash } from "node:crypto"
 import { EpisodeIdentity, Mentions } from "@podlist/domain"
 import { conditionalFeedHeaders } from "@podlist/feeds/polling"
-import { Context, Data, Duration, Effect, Layer } from "effect"
+import { Context, Data, Duration, Effect, Layer, Semaphore } from "effect"
 import { HttpClient, HttpClientRequest } from "effect/http"
 import { SqlClient } from "effect/sql"
 import { type ParsedFeed, parseFeed } from "./FeedParser.ts"
@@ -92,6 +92,13 @@ export class Library extends Context.Service<
     readonly refresh: (
       subscriptionId: string
     ) => Effect.Effect<RefreshResult, FeedError | SubscriptionNotFound>
+    /**
+     * Runs `effect` as the only check of this Subscription's feed: another check of the
+     * same feed waits for it, so it can see the new check time. Other feeds don't wait.
+     */
+    readonly exclusive: (
+      subscriptionId: string
+    ) => <A, E, R>(effect: Effect.Effect<A, E, R>) => Effect.Effect<A, E, R>
     /** Stores a parsed feed for a Subscription; returns new and changed Episode counts. */
     readonly store: (
       subscriptionId: string,
@@ -274,7 +281,20 @@ export class Library extends Context.Service<
           )
         )
 
-      return Library.of({ readFeed, refresh, store })
+      const locks = new Map<string, Semaphore.Semaphore>()
+      const exclusive =
+        (subscriptionId: string) =>
+        <A, E, R>(effect: Effect.Effect<A, E, R>) =>
+          Effect.suspend(() => {
+            let lock = locks.get(subscriptionId)
+            if (lock === undefined) {
+              lock = Semaphore.makeUnsafe(1)
+              locks.set(subscriptionId, lock)
+            }
+            return lock.withPermits(1)(effect)
+          })
+
+      return Library.of({ readFeed, refresh, exclusive, store })
     })
   )
 }
