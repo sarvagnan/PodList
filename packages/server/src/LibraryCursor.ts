@@ -7,13 +7,17 @@ import { SqlClient } from "effect/sql"
 // cursor from before the check, and announces the real one when the check ends: one
 // refresh per check instead of one per updated feed.
 //
-// Person-made changes (Subscribe, Unsubscribe, OPML import, one Subscription's refresh,
-// Subscription overrides) are announced at once: the announced cursor moves up to the real
-// cursor after that change. Catalogue change numbers rise in commit order, so every check
-// change below that number is already visible to reads, and the check's later changes
-// arrive when it ends. Every place a client learns the library cursor (live socket, the
-// cursors read, read responses, catalogue changes) uses the announced value, so no client
-// sees a number above it and the cursor never goes backwards.
+// Person-made changes (Subscribe, Unsubscribe, OPML import, bring over, one Subscription's
+// refresh, Subscription overrides) are announced at once: the announced cursor moves up to
+// the real cursor after that change. Catalogue change numbers rise in commit order, so
+// every check change below that number is already visible to reads, and the check's later
+// changes are announced when it ends.
+//
+// Only announcements are held: the live socket, the cursors read and the cursors in read
+// responses. Catalogue changes are never held back, so a mirror that pages them always
+// gets every change, and may store a cursor above the announced one. The socket therefore
+// never tells a connection less than it already has, and resets only when the real
+// cursors are below what the connection has.
 
 /** The real cursors: the newest State operation and the newest catalogue change. */
 export const latest = Effect.gen(function* () {
@@ -35,8 +39,8 @@ interface Hold {
 // every service and route of one server shares that client.
 const holds = new WeakMap<SqlClient.SqlClient, Hold>()
 
-/** The highest catalogue change number clients may see now. */
-export const ceiling = Effect.gen(function* () {
+/** The highest library cursor announced now. */
+const ceiling = Effect.gen(function* () {
   const sql = yield* SqlClient.SqlClient
   return holds.get(sql)?.library ?? Number.MAX_SAFE_INTEGER
 })
@@ -49,6 +53,23 @@ export const announce = (real: Api.Cursors) =>
 
 /** The cursors clients are told now. */
 export const announced = Effect.flatMap(latest, announce)
+
+/**
+ * What one live connection is told, given what it was told last (or connected with). Its
+ * library cursor never goes below what it has: it holds everything up to there already.
+ * It resets only when the server's real cursors are below that.
+ */
+export const announceTo = (last: { readonly state: number; readonly library: number }) =>
+  Effect.gen(function* () {
+    const real = yield* latest
+    const held = (yield* announce(real)).library
+    const libraryReset = real.library < last.library
+    return {
+      state: real.state,
+      library: libraryReset ? held : Math.max(held, last.library),
+      reset: real.state < last.state || libraryReset
+    }
+  })
 
 /** Runs a feed check, holding the announced library cursor until it ends, however it ends. */
 export const feedCheck = <A, E, R>(check: Effect.Effect<A, E, R>) =>
