@@ -411,3 +411,56 @@ describe("server-side operations", () => {
     }).pipe(Effect.provide(services))
   )
 })
+
+describe("parsed-feed cache", () => {
+  it.effect(
+    "reuses the previewed feed for bringEpisode and subscribe, but bypasses cache on explicit refresh",
+    () =>
+      Effect.gen(function* () {
+        const requested: Array<string> = []
+        const countingNetwork = Layer.succeed(
+          HttpClient.HttpClient,
+          HttpClient.make((request) =>
+            Effect.sync(() => {
+              requested.push(request.url)
+              const conditional = request.headers["if-none-match"] === '"cached-v1"'
+              return HttpClientResponse.fromWeb(
+                request,
+                conditional
+                  ? new Response(null, { status: 304 })
+                  : new Response(xml, { status: 200, headers: { etag: '"cached-v1"' } })
+              )
+            })
+          )
+        )
+        yield* Effect.gen(function* () {
+          const subs = yield* Subscriptions
+          const library = yield* Library
+          const feedUrl = "https://example.test/night.xml"
+
+          const preview = yield* subs.readPodcast(feedUrl)
+          assert.strictEqual(preview.title, "Night Shift Histories")
+          assert.strictEqual(requested.length, 1)
+
+          // bringEpisode and subscribe reuse the cached parsed feed (still 1 upstream fetch!).
+          yield* subs.bringEpisode(feedUrl, "ns-0212")
+          const sub = yield* subs.subscribe(feedUrl)
+          assert.strictEqual(requested.length, 1)
+          assert.strictEqual(sub.title, "Night Shift Histories")
+
+          // Explicit refresh bypasses the cache and sends the ETag captured during preview.
+          const refreshed = yield* library.refresh(sub.id)
+          assert.deepStrictEqual(refreshed, { _tag: "NotModified" })
+          assert.strictEqual(requested.length, 2)
+        }).pipe(
+          Effect.provide(
+            Subscriptions.layer.pipe(
+              Layer.provideMerge(Library.layer),
+              Layer.provide(countingNetwork),
+              Layer.provideMerge(Database.layer(":memory:"))
+            )
+          )
+        )
+      })
+  )
+})
