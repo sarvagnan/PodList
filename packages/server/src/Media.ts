@@ -36,10 +36,7 @@ const serveAudio = (sql: SqlClient.SqlClient, upstream: (request: Request) => Pr
       if (value !== undefined) headers.set(name, value)
     }
     const method = request.method === "HEAD" ? "HEAD" : "GET"
-    const controller = yield* Effect.acquireRelease(
-      Effect.sync(() => new AbortController()),
-      (c) => Effect.sync(() => c.abort())
-    )
+    const controller = new AbortController()
     const response = yield* Effect.tryPromise((signal) =>
       upstream(
         new Request(episode.audio_url, {
@@ -57,12 +54,39 @@ const serveAudio = (sql: SqlClient.SqlClient, upstream: (request: Request) => Pr
       if (value !== null) outHeaders.set(name, value)
     }
     if (method === "HEAD") {
+      controller.abort()
       void response.body?.cancel().catch(() => undefined)
       return HttpServerResponse.fromWeb(
         new Response(null, { status: response.status, headers: outHeaders })
       )
     }
+    const upstreamBody = response.body
+    if (upstreamBody === null) {
+      return HttpServerResponse.fromWeb(
+        new Response(null, { status: response.status, headers: outHeaders })
+      )
+    }
+    const reader = upstreamBody.getReader()
+    const body = new ReadableStream<Uint8Array>({
+      async pull(streamController) {
+        try {
+          const { done, value } = await reader.read()
+          if (done) {
+            streamController.close()
+          } else {
+            streamController.enqueue(value)
+          }
+        } catch (error) {
+          controller.abort()
+          streamController.error(error)
+        }
+      },
+      async cancel(reason) {
+        controller.abort()
+        await reader.cancel(reason).catch(() => undefined)
+      }
+    })
     return HttpServerResponse.fromWeb(
-      new Response(response.body, { status: response.status, headers: outHeaders })
+      new Response(body, { status: response.status, headers: outHeaders })
     )
   })
