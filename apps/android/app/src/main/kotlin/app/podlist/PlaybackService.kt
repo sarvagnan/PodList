@@ -186,7 +186,7 @@ class PlaybackService : MediaLibraryService(), PlaybackHost {
 
     private fun tick() {
         if (!audio.playWhenReady && timer !is SleepTimer.Until) return
-        if (audio.isPlaying) recordEvent(ListeningSession.Event.Position(position(), knownDuration()))
+        if (audio.isPlaying) recordEvent(ListeningSession.Event.Position(position(), knownDuration()), periodic = true)
         val now = SystemClock.elapsedRealtime()
         val atBoundary = info != null && !ended &&
             PlaybackPolicy.boundary(position(), knownDuration(), settings.skipOutro, false, timer, now) != PlaybackBoundary.Continue
@@ -228,13 +228,36 @@ class PlaybackService : MediaLibraryService(), PlaybackHost {
         }
     }
 
-    private fun recordEvent(event: ListeningSession.Event) {
+    private fun isImmediateSyncEvent(event: ListeningSession.Event): Boolean = when (event) {
+        ListeningSession.Event.Pause,
+        is ListeningSession.Event.Seek,
+        is ListeningSession.Event.Speed,
+        ListeningSession.Event.Failure,
+        ListeningSession.Event.ExternalPlayed,
+        ListeningSession.Event.Ended,
+        ListeningSession.Event.Flush -> true
+        ListeningSession.Event.Play,
+        is ListeningSession.Event.Position,
+        is ListeningSession.Event.Metadata,
+        is ListeningSession.Event.RemotePosition,
+        ListeningSession.Event.Discontinuity -> false
+    }
+
+    private fun recordEvent(event: ListeningSession.Event, periodic: Boolean = false) {
         val at = System.currentTimeMillis()
         val offset = -TimeZone.getDefault().getOffset(at) / 60_000
         val changes = accounting?.accept(event, at, offset).orEmpty()
         changes.filterIsInstance<Change.ReportPosition>().lastOrNull()?.let { reportAt = it.listenedAt }
         val session = loadedSession ?: return
-        if (changes.isNotEmpty()) lastAccountingWrite = writes.submit { session.db.recordAll(changes, at) }
+        if (changes.isNotEmpty()) {
+            val deferSync = periodic && changes.all { it is Change.ReportPosition || it is Change.RecordListening }
+            lastAccountingWrite = writes.submit {
+                session.db.recordAll(changes, at, triggerSync = !deferSync)
+                if (deferSync) model.requestDeferredSync()
+            }
+        } else if (!periodic && isImmediateSyncEvent(event)) {
+            lastAccountingWrite = writes.submit { model.flushDeferredSync() }
+        }
     }
     private suspend fun follow(force: Boolean = false, play: Boolean = false) {
         if (!force && PlaybackPolicy.holdLoaded(audio.playWhenReady, accounting?.finished == true, ended)) return

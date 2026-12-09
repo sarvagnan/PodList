@@ -199,7 +199,12 @@ class LocalDatabase(path: String, private val standalone: Boolean = false) : Aut
      * Local restores may also record a RenamePlaylist; remote replay never expands changes.
      */
     @Synchronized
-    fun recordAll(changes: List<Change>, recordedAt: Long, ids: List<String> = changes.map { UUID.randomUUID().toString() }): List<Operation> {
+    fun recordAll(
+        changes: List<Change>,
+        recordedAt: Long,
+        ids: List<String> = changes.map { UUID.randomUUID().toString() },
+        triggerSync: Boolean = true
+    ): List<Operation> {
         require(ids.size == changes.size)
         if (changes.isEmpty()) return emptyList()
         if (!standalone) {
@@ -241,12 +246,87 @@ class LocalDatabase(path: String, private val standalone: Boolean = false) : Aut
             operations
         }
         notifyChanged()
-        onEdit?.invoke()
+        if (triggerSync) onEdit?.invoke()
         return result
     }
 
     @Synchronized
     fun outbox(): List<Operation> = query("SELECT operation FROM outbox ORDER BY seq").map { Operation.decode(it.getValue("operation") as String) }
+
+    /** Coalesces consecutive ReportPosition operations for the same (playlistId, episodeId) and
+     * consecutive RecordListening operations without reordering across other operation types.
+     * Operations in [excludeIds] (already attempted in an unconfirmed push) stay untouched so
+     * retries preserve exact IDs and never double-count listening amounts.
+     */
+    @Synchronized
+    fun coalesceOutbox(excludeIds: Set<String> = emptySet()): List<Operation> = transaction {
+        val current = outbox()
+        if (current.size < 2) return@transaction current
+        val merged = mutableListOf<Operation>()
+        val deletedIds = mutableListOf<String>()
+        val updated = mutableListOf<Operation>()
+        var i = 0
+        while (i < current.size) {
+            val first = current[i]
+            if (first.id in excludeIds) {
+                merged += first
+                i++
+                continue
+            }
+            when (val change = first.change) {
+                is Change.ReportPosition -> {
+                    var j = i + 1
+                    while (j < current.size && current[j].id !in excludeIds) {
+                        val next = current[j].change
+                        if (next is Change.ReportPosition && next.playlistId == change.playlistId && next.episodeId == change.episodeId) j++
+                        else break
+                    }
+                    if (j - i == 1) {
+                        merged += first
+                    } else {
+                        val run = current.subList(i, j)
+                        val last = run.last()
+                        var latest: Change.ReportPosition = change
+                        for (k in 1 until run.size) {
+                            val candidate = run[k].change as Change.ReportPosition
+                            if (candidate.listenedAt >= latest.listenedAt) latest = candidate
+                        }
+                        val combined = Listening.coalesce(run.flatMap { (it.change as Change.ReportPosition).listening.orEmpty() })
+                        val coalesced = last.copy(change = latest.copy(listening = combined.takeIf { it.isNotEmpty() }))
+                        for (k in 0 until run.size - 1) deletedIds += run[k].id
+                        updated += coalesced
+                        merged += coalesced
+                    }
+                    i = j
+                }
+                is Change.RecordListening -> {
+                    var j = i + 1
+                    while (j < current.size && current[j].id !in excludeIds && current[j].change is Change.RecordListening) j++
+                    if (j - i == 1) {
+                        merged += first
+                    } else {
+                        val run = current.subList(i, j)
+                        val last = run.last()
+                        val combined = Listening.coalesce(run.flatMap { (it.change as Change.RecordListening).amounts })
+                        val coalesced = last.copy(change = Change.RecordListening(combined))
+                        for (k in 0 until run.size - 1) deletedIds += run[k].id
+                        updated += coalesced
+                        merged += coalesced
+                    }
+                    i = j
+                }
+                else -> {
+                    merged += first
+                    i++
+                }
+            }
+        }
+        if (deletedIds.isNotEmpty()) {
+            for (id in deletedIds) execute("DELETE FROM outbox WHERE id = ?", listOf(id))
+            for (op in updated) execute("UPDATE outbox SET operation = ? WHERE id = ?", listOf(op.encode(), op.id))
+        }
+        merged
+    }
 
     @Synchronized
     fun confirmedState(): State? = getMeta("confirmedState")?.let(State::decode)

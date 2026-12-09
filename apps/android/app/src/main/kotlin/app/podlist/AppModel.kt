@@ -87,7 +87,10 @@ class AppModel(application: Application) : AndroidViewModel(application) {
     fun seek(seconds: Double) = withPlayback { it.seek(seconds) }
     fun speed(value: Float) = withPlayback { it.speed(value) }
     fun sleep(timer: SleepTimer?) = withPlayback { it.sleep(timer) }
-    fun flushPlayback() { playbackHost?.flush() }
+    fun flushPlayback() {
+        playbackHost?.flush()
+        flushDeferredSync()
+    }
     internal val restorePlaylistDraft = MutableStateFlow<OneShotEvent<List<String>>?>(null)
     internal val reveal = MutableStateFlow<OneShotEvent<Reveal>?>(null)
     internal val settingReveal = MutableStateFlow<SettingReveal?>(null)
@@ -412,7 +415,19 @@ class AppModel(application: Application) : AndroidViewModel(application) {
             if (supported) edit(change) else messages.trySend(AppMessage(R.string.feed_check_server_update))
         }
     }
-    fun requestSync() { triggers.trySend(Unit) }
+    @Volatile private var lastSyncCompletedAt = 0L
+    @Volatile private var deferredPlaybackSync = false
+    fun requestSync() {
+        deferredPlaybackSync = false
+        triggers.trySend(Unit)
+    }
+    internal fun requestDeferredSync() {
+        deferredPlaybackSync = true
+        if (android.os.SystemClock.elapsedRealtime() - lastSyncCompletedAt >= 60_000L) requestSync()
+    }
+    internal fun flushDeferredSync() {
+        if (deferredPlaybackSync) requestSync()
+    }
     fun retrySync() {
         viewModelScope.launch {
             withContext(Dispatchers.IO) { (_session.value?.source as? ServerLibrary)?.retrySync() }
@@ -544,12 +559,14 @@ class AppModel(application: Application) : AndroidViewModel(application) {
                 if (address != null && revision.value == 0L && status.value != SyncStatus.UpdateRequired) status.value = SyncStatus.Loading
                 try {
                     compatibilityFailure?.let { throw it }
+                    deferredPlaybackSync = false
                     val pendingBringOver = address != null && withContext(Dispatchers.IO) { next.db.bringOverPending() }
                     if (pendingBringOver) {
                         _bringOver.update { it?.copy(running = true, error = false) }
                         val transfer = transfer(next)
                         withContext(Dispatchers.IO) { transfer.resume(); next.db.setMeta("bringOverError", "false") }
                     } else withContext(Dispatchers.IO) { next.source.refresh() }
+                    lastSyncCompletedAt = android.os.SystemClock.elapsedRealtime()
                     withContext(Dispatchers.IO) { next.db.initializeGettingStarted() }
                     status.value = SyncStatus.Ready
                 } catch (error: Exception) {

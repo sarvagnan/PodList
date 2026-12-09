@@ -3,6 +3,7 @@ package app.podlist
 import android.content.Context
 import android.graphics.Bitmap
 import android.graphics.BitmapFactory
+import android.graphics.ImageDecoder
 import android.util.LruCache
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
@@ -35,7 +36,11 @@ import kotlinx.coroutines.withContext
 import java.io.File
 import java.net.HttpURLConnection
 import java.net.URI
+import java.nio.ByteBuffer
 import java.security.MessageDigest
+import java.util.concurrent.CompletableFuture
+import java.util.concurrent.ConcurrentHashMap
+import java.util.zip.GZIPInputStream
 
 private val artworkMemory = object : LruCache<String, Bitmap>(8 * 1024 * 1024) {
     override fun sizeOf(key: String, value: Bitmap) = value.allocationByteCount
@@ -44,69 +49,119 @@ private val artworkMemory = object : LruCache<String, Bitmap>(8 * 1024 * 1024) {
 private val artworkLoaded = MutableSharedFlow<String>(extraBufferCapacity = 64,
     onBufferOverflow = BufferOverflow.DROP_OLDEST)
 
+private val inFlightArtwork = ConcurrentHashMap<String, CompletableFuture<Bitmap?>>()
+
+private val ArtworkSizeBuckets = intArrayOf(64, 96, 128, 192, 256, 384, 512)
+
+internal fun bucketArtworkPixels(pixels: Int): Int {
+    val clamped = pixels.coerceAtLeast(1)
+    return ArtworkSizeBuckets.firstOrNull { it >= clamped } ?: ArtworkSizeBuckets.last()
+}
+
 private fun availableArtwork(identity: String): Bitmap? = artworkMemory.snapshot().asSequence()
     .filter { it.key.startsWith("$identity#") }.map { it.value }.maxByOrNull { it.width * it.height }
 
 private const val ArtworkByteLimit = 16 * 1024 * 1024
 
-/** Decodes at the smallest size that still covers the drawn size, so 3000px Artwork can't exhaust memory. */
-private fun decodeArtwork(bytes: ByteArray, pixels: Int): Bitmap? {
-    val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
-    BitmapFactory.decodeByteArray(bytes, 0, bytes.size, bounds)
-    if (bounds.outWidth <= 0 || bounds.outHeight <= 0) return null
-    var sample = 1
-    while (minOf(bounds.outWidth, bounds.outHeight) / (sample * 2) >= pixels) sample *= 2
-    return BitmapFactory.decodeByteArray(bytes, 0, bytes.size, BitmapFactory.Options().apply { inSampleSize = sample })
+/** Decodes AVIF, WebP, JPEG, or PNG with ImageDecoder at the smallest size covering [pixels]. */
+private fun decodeArtwork(bytes: ByteArray, pixels: Int): Bitmap? = runCatching {
+    val source = ImageDecoder.createSource(ByteBuffer.wrap(bytes))
+    ImageDecoder.decodeBitmap(source) { decoder, info, _ ->
+        val width = info.size.width
+        val height = info.size.height
+        if (width > 0 && height > 0) {
+            val minDim = minOf(width, height)
+            if (minDim > pixels) {
+                val scale = pixels.toDouble() / minDim.toDouble()
+                decoder.setTargetSize((width * scale).toInt().coerceAtLeast(1), (height * scale).toInt().coerceAtLeast(1))
+            }
+        }
+        // Software allocation allows compressing to WebP for the disk cache and reading allocationByteCount.
+        decoder.allocator = ImageDecoder.ALLOCATOR_SOFTWARE
+    }
+}.getOrNull()
+
+internal fun artworkEndpoint(source: LibrarySource, url: String, pixels: Int, direct: Boolean): String {
+    val bucket = bucketArtworkPixels(pixels)
+    return if (direct || source.server == null) url else source.artwork(url, bucket)
 }
 
-private fun artworkEndpoint(source: LibrarySource, url: String, pixels: Int, direct: Boolean) =
-    if (direct || pixels > 512) url else source.artwork(url, pixels)
-
-/** The disk cache file for Artwork at [pixels]: publisher Artwork arrives full size, so one URL has an entry for each size drawn. */
+/** The disk cache file for Artwork at bucketed [pixels]. */
 internal fun artworkCacheFile(context: Context, source: LibrarySource, url: String, pixels: Int, direct: Boolean = false): File {
-    val cacheKey = "${artworkEndpoint(source, url, pixels, direct)}#$pixels"
+    val bucket = bucketArtworkPixels(pixels)
+    val cacheKey = "${artworkEndpoint(source, url, bucket, direct)}#$bucket"
     val key = MessageDigest.getInstance("SHA-256").digest(cacheKey.toByteArray()).joinToString("") { "%02x".format(it) }
     return File(File(context.cacheDir, "artwork"), key)
 }
 
-/** Blocking: the cached Artwork, else fetched, decoded at [pixels] and stored as WebP. Null when unavailable. */
-internal fun fetchArtwork(context: Context, source: LibrarySource, url: String, pixels: Int, direct: Boolean = false): Bitmap? = runCatching {
-    val publisherSource = direct || pixels > 512
-    val endpoint = artworkEndpoint(source, url, pixels, direct)
-    val file = artworkCacheFile(context, source, url, pixels, direct)
-    val directory = file.parentFile!!.also { it.mkdirs() }
-    val cached = if (file.exists()) BitmapFactory.decodeFile(file.path) else null
-    cached ?: run {
-        val connection = URI(endpoint).toURL().openConnection() as HttpURLConnection
-        try {
-            connection.connectTimeout = 10_000
-            connection.readTimeout = 10_000
-            connection.instanceFollowRedirects = publisherSource || source.server == null
-            connection.setRequestProperty("User-Agent", "PodList Android")
-            if (connection.responseCode != 200) return@run null
-            val bytes = connection.inputStream.use { it.readNBytes(ArtworkByteLimit + 1) }
-            if (bytes.size > ArtworkByteLimit) return@run null
-            val decoded = decodeArtwork(bytes, pixels) ?: return@run null
-            val temporary = File.createTempFile("artwork-", ".part", directory)
-            try {
-                temporary.outputStream().use { decoded.compress(Bitmap.CompressFormat.WEBP_LOSSY, 85, it) }
-                temporary.renameTo(file)
-            } finally { temporary.delete() }
-            var total = 0L
-            directory.listFiles().orEmpty().sortedByDescending { it.lastModified() }.forEach {
-                total += it.length()
-                if (total > 64 * 1024 * 1024) it.delete()
-            }
-            decoded
-        } finally { connection.disconnect() }
+internal fun <T> singleFlight(inFlight: ConcurrentHashMap<String, CompletableFuture<T>>, key: String, block: () -> T): T {
+    val own = CompletableFuture<T>()
+    val existing = inFlight.putIfAbsent(key, own)
+    if (existing != null) return existing.get()
+    return try {
+        block().also { own.complete(it) }
+    } catch (error: Throwable) {
+        own.completeExceptionally(error)
+        throw error
+    } finally {
+        inFlight.remove(key, own)
     }
-}.getOrNull()
+}
+
+/** Blocking: the cached Artwork, else fetched (deduplicated across concurrent callers), decoded at bucketed [pixels] and stored as WebP. Null when unavailable. */
+internal fun fetchArtwork(context: Context, source: LibrarySource, url: String, pixels: Int, direct: Boolean = false): Bitmap? {
+    val bucket = bucketArtworkPixels(pixels)
+    val publisherSource = direct || source.server == null
+    val endpoint = artworkEndpoint(source, url, bucket, direct)
+    val requestKey = "${source.key}#$endpoint#$bucket"
+    return runCatching {
+        singleFlight(inFlightArtwork, requestKey) {
+            runCatching {
+                val file = artworkCacheFile(context, source, url, bucket, direct)
+                val directory = file.parentFile!!.also { it.mkdirs() }
+                val cached = if (file.exists()) BitmapFactory.decodeFile(file.path) else null
+                cached ?: run {
+                    val connection = URI(endpoint).toURL().openConnection() as HttpURLConnection
+                    var keepAlive = false
+                    try {
+                        connection.connectTimeout = 10_000
+                        connection.readTimeout = 10_000
+                        connection.instanceFollowRedirects = publisherSource
+                        connection.setRequestProperty("User-Agent", "PodList Android")
+                        connection.setRequestProperty("Accept", "image/avif, image/webp, image/*;q=0.8")
+                        connection.setRequestProperty("Accept-Encoding", "gzip")
+                        if (connection.responseCode != 200) return@run null
+                        val gzipped = connection.contentEncoding?.split(',')?.any { it.trim().equals("gzip", ignoreCase = true) } == true
+                        val stream = if (gzipped) GZIPInputStream(connection.inputStream) else connection.inputStream
+                        val bytes = stream.use { it.readNBytes(ArtworkByteLimit + 1) }
+                        if (bytes.size > ArtworkByteLimit) return@run null
+                        keepAlive = true
+                        val decoded = decodeArtwork(bytes, bucket) ?: return@run null
+                        val temporary = File.createTempFile("artwork-", ".part", directory)
+                        try {
+                            temporary.outputStream().use { decoded.compress(Bitmap.CompressFormat.WEBP_LOSSY, 85, it) }
+                            temporary.renameTo(file)
+                        } finally { temporary.delete() }
+                        var total = 0L
+                        directory.listFiles().orEmpty().sortedByDescending { it.lastModified() }.forEach {
+                            total += it.length()
+                            if (total > 64 * 1024 * 1024) it.delete()
+                        }
+                        decoded
+                    } finally {
+                        if (!keepAlive) connection.disconnect()
+                    }
+                }
+            }.getOrNull()
+        }
+    }.getOrNull()
+}
 
 /** Server Library Artwork uses its proxy; publisher and directory Artwork load directly. */
 @Composable
 internal fun ArtworkImage(session: Session, url: String?, size: androidx.compose.ui.unit.Dp = 40.dp, direct: Boolean = false, placeholderTitle: String? = null) {
     val context = LocalContext.current
-    val pixels = with(androidx.compose.ui.platform.LocalDensity.current) { size.roundToPx().coerceAtLeast(1) }
+    val pixels = bucketArtworkPixels(with(androidx.compose.ui.platform.LocalDensity.current) { size.roundToPx().coerceAtLeast(1) })
     val identity = "${session.source.key}#$url"
     val available by key(identity) { produceState<Bitmap?>(null, identity) {
         if (url == null) return@produceState

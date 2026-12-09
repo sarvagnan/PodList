@@ -34,8 +34,18 @@ interface LibrarySource {
 }
 class ServerLibrary(private val db: LocalDatabase, override val server: ServerAddress, private val http: SyncTransport = HttpTransport(server), onFailure: (Exception) -> Unit = {}) : LibrarySource {
     private val sync = SyncClient(db, http, onFailure)
+    @Volatile private var needsHealthRefresh = true
     override val key = server.origin
-    override fun refresh() = sync.sync(refreshHealth = true)
+    override fun refresh() {
+        val checkHealth = needsHealthRefresh || db.getMeta("serverProtocolVersion") == null
+        try {
+            sync.sync(refreshHealth = checkHealth)
+            if (!checkHealth || sync.lastHealthRefreshed) needsHealthRefresh = false
+        } catch (error: Exception) {
+            needsHealthRefresh = true
+            throw error
+        }
+    }
     override fun refreshAllFeeds(): RefreshSummary =
         ProtocolJson.decodeFromString(http.request("POST", "/api/library/refresh", null))
 
@@ -58,7 +68,10 @@ class ServerLibrary(private val db: LocalDatabase, override val server: ServerAd
         }
     }
 
-    fun retrySync() = sync.retry()
+    fun retrySync() {
+        needsHealthRefresh = true
+        sync.retry()
+    }
     override fun search(query: String): List<DirectoryResult> = ProtocolJson.decodeFromString(http.request("GET", "/api/directory/search?q=${URLEncoder.encode(query, "UTF-8")}", null))
     override fun readPodcast(feedUrl: String): ParsedFeed = ProtocolJson.decodeFromString(http.request("POST", "/api/podcasts/read", ProtocolJson.encodeToString(mapOf("feedUrl" to feedUrl))))
     override fun bringEpisode(feedUrl: String, guid: String): String {
@@ -295,9 +308,7 @@ class DeviceLibrary(private val db: LocalDatabase, private val http: PublisherTr
             // A download answers for the audio; the publisher's copy has the same bytes.
             if (stored != null) return@ifEmpty runCatching { storedChapters(stored) }.getOrElse { failed = true; emptyList() }
             runCatching {
-                val response = http.get(row["audio_url"] as String, mapOf("Range" to "bytes=0-${Id3ProbeBytes - 1}"))
-                require(response.status in 200..299)
-                id3Chapters(response.bytes ?: byteArrayOf())
+                probeId3Chapters(row["audio_url"] as String, http)
             }.getOrElse { failed = true; emptyList() }
         }
         // Nothing found because a source couldn't be asked is not an answer: the caller retries at

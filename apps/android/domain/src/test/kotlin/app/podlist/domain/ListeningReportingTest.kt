@@ -71,4 +71,54 @@ class ListeningReportingTest {
         assertIs<Change.RecordListening>(tail.single())
         assertEquals(5.0, (tail.single() as Change.RecordListening).amounts.sumOf { it.seconds })
     }
+
+    @Test fun `thirty half-second ticks coalesce into one ListeningAmount entry per day and subscription`() {
+        val s = session()
+        s.accept(ListeningSession.Event.Play, 0, 0)
+        var emitted: Change.ReportPosition? = null
+        for (i in 1..30) {
+            val changes = s.accept(ListeningSession.Event.Position(i * 0.5, 1000.0), i * 500L, 0)
+            if (i < 30) assertEquals(emptyList(), changes)
+            else emitted = changes.single() as Change.ReportPosition
+        }
+        val report = checkNotNull(emitted)
+        assertEquals(listOf(ListeningAmount("1970-01-01", "s", 15.0)), report.listening)
+    }
+
+    @Test fun `midnight rollover coalesces into exactly two daily ListeningAmount entries`() {
+        val startAt = 86_395_000L // 23:59:55 UTC on 1970-01-01
+        val s = ListeningSession("p", "e", "s", 0.0, 1.0, 1000.0, initialAt = startAt)
+        s.accept(ListeningSession.Event.Play, startAt, 0)
+        var emitted: Change.ReportPosition? = null
+        for (i in 1..30) {
+            val changes = s.accept(ListeningSession.Event.Position(i * 0.5, 1000.0), startAt + i * 500L, 0)
+            if (changes.isNotEmpty()) emitted = changes.single() as Change.ReportPosition
+        }
+        val report = checkNotNull(emitted)
+        assertEquals(
+            listOf(
+                ListeningAmount("1970-01-01", "s", 5.0),
+                ListeningAmount("1970-01-02", "s", 10.0)
+            ),
+            report.listening
+        )
+    }
+
+    @Test fun `Listening coalesce sums matching keys and preserves first-seen order`() {
+        val coalesced = Listening.coalesce(listOf(
+            ListeningAmount("2026-12-09", "sub-a", 1.5),
+            ListeningAmount("2026-12-09", "sub-b", 2.0),
+            ListeningAmount("2026-12-09", "sub-a", 3.5),
+            ListeningAmount("2026-12-10", "sub-a", 4.0),
+            ListeningAmount("2026-12-09", "sub-b", 1.0)
+        ))
+        assertEquals(
+            listOf(
+                ListeningAmount("2026-12-09", "sub-a", 5.0),
+                ListeningAmount("2026-12-09", "sub-b", 3.0),
+                ListeningAmount("2026-12-10", "sub-a", 4.0)
+            ),
+            coalesced
+        )
+    }
 }

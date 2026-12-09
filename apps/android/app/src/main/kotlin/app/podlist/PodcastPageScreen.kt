@@ -419,7 +419,7 @@ internal fun PodcastPageScreen(result: DirectoryResult, data: ScreenData, sessio
                     Text(title, headlineVisibility(collapsingTitle).semantics { heading() }, style = MaterialTheme.typography.titleLarge)
                     author?.let { Text(it, style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurfaceVariant) }
                     if (expanded) Column(Modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(16.dp)) {
-                        ArtworkImage(session, artwork, size = 120.dp, direct = true, placeholderTitle = title)
+                        ArtworkImage(session, artwork, size = 120.dp, direct = !subscribed, placeholderTitle = title)
                         description?.let { SelectionContainer { Text(showNotes(it)) } }
                     }
                     Column(verticalArrangement = Arrangement.spacedBy(0.dp)) {

@@ -355,4 +355,172 @@ class SyncTest {
             assertTrue(db.loadState().episodeStates.getValue("e").starred)
         }
     }
+
+    @Test
+    fun `outbox coalesces consecutive ReportPosition and RecordListening without reordering across other edits`() {
+        LocalDatabase(":memory:").use { db ->
+            db.ensureState()
+            db.setMeta("registered", "true")
+            db.setMeta("serverProtocolVersion", "8")
+            db.record(Change.AddEntry(DefaultPlaylistId, "e1", Placement.Last), 100, "add1")
+            db.record(Change.AddEntry(DefaultPlaylistId, "e2", Placement.Last), 101, "add2")
+            // 3 consecutive ReportPosition ops for (default, e1)
+            db.record(Change.ReportPosition(DefaultPlaylistId, "e1", 15.0, 15_000, listOf(ListeningAmount("2026-12-09", "s1", 15.0))), 15_000, "rp1")
+            db.record(Change.ReportPosition(DefaultPlaylistId, "e1", 30.0, 30_000, listOf(ListeningAmount("2026-12-09", "s1", 15.0))), 30_000, "rp2")
+            db.record(Change.ReportPosition(DefaultPlaylistId, "e1", 45.0, 45_000, listOf(ListeningAmount("2026-12-09", "s1", 10.0), ListeningAmount("2026-12-10", "s1", 5.0))), 45_000, "rp3")
+            // Barrier: different episode
+            db.record(Change.ReportPosition(DefaultPlaylistId, "e2", 10.0, 50_000, listOf(ListeningAmount("2026-12-09", "s2", 10.0))), 50_000, "rp-e2")
+            // Barrier: another op type before more ReportPosition for e1
+            db.record(Change.SetStar("e1", true), 51_000, "star")
+            db.record(Change.ReportPosition(DefaultPlaylistId, "e1", 60.0, 60_000, listOf(ListeningAmount("2026-12-10", "s1", 15.0))), 60_000, "rp4")
+            // 2 consecutive RecordListening ops
+            db.record(Change.RecordListening(listOf(ListeningAmount("2026-12-10", "s1", 5.0))), 65_000, "rl1")
+            db.record(Change.RecordListening(listOf(ListeningAmount("2026-12-10", "s1", 7.0), ListeningAmount("2026-12-10", "s2", 3.0))), 70_000, "rl2")
+
+            var pushedOps = emptyList<Operation>()
+            var lateEdit: Operation? = null
+            val sync = SyncClient(db, SyncTransport { _, path, body ->
+                when {
+                    path == "/api/sync/push" -> {
+                        pushedOps = ProtocolJson.parseToJsonElement(body!!).jsonObject.getValue("operations")
+                            .let { ProtocolJson.decodeFromJsonElement(it) }
+                        """{"cursor":10,"accepted":${pushedOps.size}}"""
+                    }
+                    path.startsWith("/api/sync/pull") -> {
+                        lateEdit = db.record(Change.SetStar("e2", true), 80_000, "late")
+                        val replayed = StateRules.replay(State.initial(), pushedOps).state
+                        ProtocolJson.encodeToString(PullPage(10, replayed, emptyList()))
+                    }
+                    else -> """{"cursor":0,"subscriptions":[],"episodes":[],"more":false}"""
+                }
+            })
+            sync.sync()
+
+            // 10 recorded ops coalesced down to 7 ops in exact barrier-preserving order.
+            assertEquals(listOf("add1", "add2", "rp3", "rp-e2", "star", "rp4", "rl2"), pushedOps.map { it.id })
+            val mergedPos = pushedOps[2].change as Change.ReportPosition
+            assertEquals(45.0, mergedPos.position)
+            assertEquals(45_000L, mergedPos.listenedAt)
+            assertEquals(
+                listOf(ListeningAmount("2026-12-09", "s1", 40.0), ListeningAmount("2026-12-10", "s1", 5.0)),
+                mergedPos.listening
+            )
+            val mergedListen = pushedOps[6].change as Change.RecordListening
+            assertEquals(
+                listOf(ListeningAmount("2026-12-10", "s1", 12.0), ListeningAmount("2026-12-10", "s2", 3.0)),
+                mergedListen.amounts
+            )
+            // Acknowledged coalesced rows are deleted; only the edit recorded during pull remains.
+            assertEquals(listOf(lateEdit), db.outbox())
+            val confirmed = checkNotNull(db.confirmedState())
+            assertEquals(40.0, confirmed.listeningLog!!.getValue("2026-12-09").getValue("s1"))
+            assertEquals(32.0, confirmed.listeningLog!!.getValue("2026-12-10").getValue("s1"))
+            assertEquals(10.0, confirmed.listeningLog!!.getValue("2026-12-09").getValue("s2"))
+            assertEquals(3.0, confirmed.listeningLog!!.getValue("2026-12-10").getValue("s2"))
+        }
+    }
+
+    @Test
+    fun `lost push response never re-coalesces in-flight ReportPosition with later edits`() {
+        LocalDatabase(":memory:").use { db ->
+            db.ensureState()
+            db.setMeta("registered", "true")
+            db.record(Change.ReportPosition(DefaultPlaylistId, "e1", 15.0, 15_000, listOf(ListeningAmount("2026-12-09", "s1", 15.0))), 15_000, "rp1")
+            db.record(Change.ReportPosition(DefaultPlaylistId, "e1", 30.0, 30_000, listOf(ListeningAmount("2026-12-09", "s1", 15.0))), 30_000, "rp2")
+            val batches = mutableListOf<List<Operation>>()
+            var failFirst = true
+            val sync = SyncClient(db, SyncTransport { _, path, body ->
+                when {
+                    path == "/api/sync/push" -> {
+                        val ops: List<Operation> = ProtocolJson.parseToJsonElement(body!!).jsonObject.getValue("operations")
+                            .let { ProtocolJson.decodeFromJsonElement(it) }
+                        batches += ops
+                        if (failFirst) {
+                            failFirst = false
+                            throw IOException("response lost after server accepted")
+                        }
+                        """{"cursor":5,"accepted":${ops.size}}"""
+                    }
+                    path.startsWith("/api/sync/pull") -> ProtocolJson.encodeToString(PullPage(5, State.initial(), emptyList()))
+                    else -> """{"cursor":0,"subscriptions":[],"episodes":[],"more":false}"""
+                }
+            })
+            assertFailsWith<IOException> { sync.sync() }
+            // Record two new periodic ticks before retry.
+            db.record(Change.ReportPosition(DefaultPlaylistId, "e1", 45.0, 45_000, listOf(ListeningAmount("2026-12-09", "s1", 15.0))), 45_000, "rp3")
+            db.record(Change.ReportPosition(DefaultPlaylistId, "e1", 60.0, 60_000, listOf(ListeningAmount("2026-12-09", "s1", 15.0))), 60_000, "rp4")
+            sync.sync()
+
+            assertEquals(2, batches.size)
+            // First attempt coalesced rp1+rp2 into rp2 (30s).
+            assertEquals(listOf("rp2"), batches[0].map { it.id })
+            assertEquals(30.0, (batches[0].single().change as Change.ReportPosition).listening!!.single().seconds)
+            // Retry kept rp2 unchanged (server deduplicates it) and coalesced rp3+rp4 into rp4 (30s).
+            assertEquals(listOf("rp2", "rp4"), batches[1].map { it.id })
+            assertEquals(30.0, (batches[1][0].change as Change.ReportPosition).listening!!.single().seconds)
+            assertEquals(30.0, (batches[1][1].change as Change.ReportPosition).listening!!.single().seconds)
+            assertTrue(db.outbox().isEmpty())
+        }
+    }
+
+    @Test
+    fun `health checks run on connect reconnect and retry but skip routine polls and never double-probe`() {
+        LocalDatabase(":memory:").use { db ->
+            db.ensureState()
+            db.setMeta("registered", "true")
+            val paths = mutableListOf<String>()
+            var failPull = false
+            val library = ServerLibrary(db, ServerAddress.parse("https://podlist.test", false), SyncTransport { _, path, _ ->
+                paths += path
+                when {
+                    path == "/api/health" -> """{"status":"ok","protocolVersion":8}"""
+                    path == "/api/sync/push" -> """{"cursor":2,"accepted":1}"""
+                    path.startsWith("/api/sync/pull") && failPull -> throw IOException("offline")
+                    path.startsWith("/api/sync/pull") -> ProtocolJson.encodeToString(PullPage(1, State.initial(), emptyList()))
+                    else -> """{"cursor":0,"subscriptions":[],"episodes":[],"more":false}"""
+                }
+            })
+
+            // First connect refreshes health once.
+            library.refresh()
+            assertEquals(1, paths.count { it == "/api/health" })
+
+            // Routine 60s polls skip /api/health.
+            paths.clear()
+            library.refresh()
+            library.refresh()
+            assertEquals(0, paths.count { it == "/api/health" })
+
+            // Failure marks health stale -> reconnect refreshes health once.
+            failPull = true
+            assertFailsWith<IOException> { library.refresh() }
+            failPull = false
+            paths.clear()
+            // Even with a v8 operation queued during reconnect, /api/health is only called once (no double probe).
+            db.record(Change.SetFeedRefreshInterval(60), 100, "v8-op")
+            library.refresh()
+            assertEquals(1, paths.count { it == "/api/health" })
+
+            // Manual retry refreshes health once on next sync.
+            paths.clear()
+            library.retrySync()
+            library.refresh()
+            assertEquals(1, paths.count { it == "/api/health" })
+        }
+    }
+
+    @Test
+    fun `recordAll with triggerSync false persists durably without invoking onEdit`() {
+        LocalDatabase(":memory:").use { db ->
+            db.ensureState()
+            var editCallbacks = 0
+            db.onEdit = { editCallbacks++ }
+            db.recordAll(listOf(Change.ReportPosition(DefaultPlaylistId, "e1", 15.0, 15_000)), 15_000, triggerSync = false)
+            assertEquals(0, editCallbacks)
+            assertEquals(1, db.outbox().size)
+            db.recordAll(listOf(Change.SetStar("e1", true)), 16_000)
+            assertEquals(1, editCallbacks)
+            assertEquals(2, db.outbox().size)
+        }
+    }
 }
