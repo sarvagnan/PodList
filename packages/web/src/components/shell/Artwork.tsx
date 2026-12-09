@@ -20,7 +20,7 @@ export function Artwork({
 }: {
   readonly url: string | null
   readonly name: string
-  /** The size it is drawn at, in CSS px. Up to 128 px shares one 256 px image. */
+  /** The size it is drawn at, in CSS px. <= 48 px uses 128 px; <= 128 px uses 256 px. */
   readonly size: number
   /** Replaces the fixed size, for artwork that fills its container. */
   readonly className?: string
@@ -33,6 +33,8 @@ export function Artwork({
       <img
         src={artworkSrc(url, size)}
         alt=""
+        loading="lazy"
+        decoding="async"
         style={style}
         onError={() => setFailed(url)}
         className={`${box} bg-accent object-cover`}

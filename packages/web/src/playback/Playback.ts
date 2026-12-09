@@ -360,7 +360,9 @@ export class Playback extends Context.Service<
             const current = yield* SubscriptionRef.get(now)
             if (current === null) return
             const position = Math.max(0, Math.min(seconds, current.duration ?? seconds))
-            yield* report(current.position)
+            // Flush accrued listening at the pre-seek boundary before jumping; when no
+            // listening is pending, emit a single report for the target position.
+            if (pending.length > 0) yield* report(current.position)
             sample = null
             yield* player.seek(position)
             yield* update((n) => ({ ...n, position }))
@@ -579,52 +581,66 @@ export class Playback extends Context.Service<
 
         // A fresh Device can receive its State before the catalogue: fill in the loaded
         // Entry's details once the Episode arrives, and Chapters stored once its download lands.
+        const refreshLoaded = (onlyWhenMissing: boolean) =>
+          Effect.gen(function* () {
+            const current = yield* SubscriptionRef.get(now)
+            if (current === null) return
+            if (onlyWhenMissing && loaded.audioUrl !== null && current.title !== "") return
+            const { threshold, audioUrl, ...info } = yield* engine.playbackEpisode(
+              current.episodeId
+            )
+            if (audioUrl !== null && loaded.audioUrl !== audioUrl) {
+              loaded = { ...loaded, audioUrl }
+              const settings = effectiveSettings(
+                (yield* SubscriptionRef.get(engine.state)).playbackSettings,
+                info.override
+              )
+              yield* player.load({
+                ...(yield* sources(current.episodeId, audioUrl)),
+                volumeBoost: settings.volumeBoost,
+                title: info.title,
+                podcast: info.podcast,
+                artworkUrl: lockScreenArt(info.artworkUrl),
+                startAt: current.position
+              })
+              yield* player.setRate(current.speed)
+              if (current.playing) yield* start
+            }
+            loaded = { ...loaded, threshold, subscriptionId: info.subscriptionId }
+            if (
+              info.title === current.title &&
+              info.artworkUrl === current.artworkUrl &&
+              info.chapters.length <= current.chapters.length
+            ) {
+              return
+            }
+            yield* update((n) =>
+              n.episodeId === current.episodeId
+                ? {
+                    ...n,
+                    ...info,
+                    duration: n.duration ?? info.duration,
+                    chapters: info.chapters.length > 0 ? info.chapters : n.chapters
+                  }
+                : n
+            )
+            yield* player.describe({ ...info, artworkUrl: lockScreenArt(info.artworkUrl) })
+          }).pipe(loading.withPermits(1))
+
+        yield* reactivity
+          .stream([catalogueKey], refreshLoaded(true))
+          .pipe(Stream.runDrain, Effect.forkScoped)
+        let chaptersStreamReady = false
         yield* reactivity
           .stream(
-            [catalogueKey, chaptersKey],
-            Effect.gen(function* () {
-              const current = yield* SubscriptionRef.get(now)
-              if (current === null) return
-              const { threshold, audioUrl, ...info } = yield* engine.playbackEpisode(
-                current.episodeId
-              )
-              if (audioUrl !== null && loaded.audioUrl !== audioUrl) {
-                loaded = { ...loaded, audioUrl }
-                const settings = effectiveSettings(
-                  (yield* SubscriptionRef.get(engine.state)).playbackSettings,
-                  info.override
-                )
-                yield* player.load({
-                  ...(yield* sources(current.episodeId, audioUrl)),
-                  volumeBoost: settings.volumeBoost,
-                  title: info.title,
-                  podcast: info.podcast,
-                  artworkUrl: lockScreenArt(info.artworkUrl),
-                  startAt: current.position
-                })
-                yield* player.setRate(current.speed)
-                if (current.playing) yield* start
+            [chaptersKey],
+            Effect.suspend(() => {
+              if (!chaptersStreamReady) {
+                chaptersStreamReady = true
+                return Effect.void
               }
-              loaded = { ...loaded, threshold, subscriptionId: info.subscriptionId }
-              if (
-                info.title === current.title &&
-                info.artworkUrl === current.artworkUrl &&
-                info.chapters.length <= current.chapters.length
-              ) {
-                return
-              }
-              yield* update((n) =>
-                n.episodeId === current.episodeId
-                  ? {
-                      ...n,
-                      ...info,
-                      duration: n.duration ?? info.duration,
-                      chapters: info.chapters.length > 0 ? info.chapters : n.chapters
-                    }
-                  : n
-              )
-              yield* player.describe({ ...info, artworkUrl: lockScreenArt(info.artworkUrl) })
-            }).pipe(loading.withPermits(1))
+              return refreshLoaded(false)
+            })
           )
           .pipe(Stream.runDrain, Effect.forkScoped)
 

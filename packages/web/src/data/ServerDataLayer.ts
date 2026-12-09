@@ -1,15 +1,42 @@
 import { PodListApi, Reads } from "@podlist/api"
-import { Device, Operation, type PlaybackSettings, Protocol, State, Units } from "@podlist/domain"
-import { Effect, Layer, Option, Queue, Schema, Semaphore, SubscriptionRef } from "effect"
+import {
+  Device,
+  Listening,
+  Operation,
+  type PlaybackSettings,
+  Protocol,
+  State,
+  Units
+} from "@podlist/domain"
+import { Duration, Effect, Layer, Option, Queue, Schema, Semaphore, SubscriptionRef } from "effect"
 import { FetchHttpClient, HttpClient, HttpClientRequest } from "effect/http"
 import { HttpApiClient } from "effect/http-api"
 import * as Reactivity from "effect/reactivity/Reactivity"
 import { toPlayerChapter } from "../lib/chapters.ts"
 import { Offline, SyncBlocked, Transport } from "../sync/Transport.ts"
 import { BrowserDevice } from "./BrowserDevice.ts"
-import { catalogueKey, DataLayer, type DataStatus, serverStateKey } from "./DataLayer.ts"
+import {
+  catalogueKey,
+  DataLayer,
+  type DataStatus,
+  entryMembershipKey,
+  episodeFactsKey,
+  playedKey,
+  progressMembershipKey,
+  type RecordBatch,
+  serverStateKey,
+  viewsKey
+} from "./DataLayer.ts"
 import { LiveConnection } from "./LiveConnection.ts"
 import { PagedRead } from "./PagedRead.ts"
+
+/** Episodes currently present as an Entry in at least one Playlist. */
+const entryEpisodeSet = (state: State.State) => {
+  const ids = new Set<string>()
+  for (const playlist of state.playlists)
+    for (const entry of playlist.entries) ids.add(entry.episodeId)
+  return ids
+}
 
 /** Episodes the server's in-progress filter matches by Position: an Entry somewhere is past 0. */
 const startedEpisodes = (state: State.State) => {
@@ -17,6 +44,91 @@ const startedEpisodes = (state: State.State) => {
   for (const playlist of state.playlists)
     for (const entry of playlist.entries) if (entry.position > 0) ids.add(entry.episodeId)
   return ids
+}
+
+const setsDiffer = (a: ReadonlySet<string>, b: ReadonlySet<string>) =>
+  a.size !== b.size || [...a].some((id) => !b.has(id))
+
+/** Fine-grained read invalidation flags for a confirmed State transition. */
+const stateChanges = (
+  previous: State.State,
+  next: State.State,
+  pulled: {
+    readonly snapshot: State.State | null
+    readonly operations: ReadonlyArray<Operation.Operation>
+  }
+) => {
+  if (next === previous) {
+    return { played: false, episodeFacts: false, entries: false, progress: false, views: false }
+  }
+  if (pulled.snapshot !== null) {
+    return { played: true, episodeFacts: true, entries: true, progress: true, views: true }
+  }
+  const views =
+    previous.views.length !== next.views.length ||
+    previous.views.some((view, index) => view !== next.views[index])
+  let played = pulled.operations.some((o) => o.change._tag === "MarkSubscriptionPlayed")
+  let starred = false
+  if (previous.episodeStates !== next.episodeStates) {
+    const ids = new Set<string>()
+    if (pulled.operations.some((o) => o.change._tag === "Rewind")) {
+      for (const id of Object.keys(previous.episodeStates)) ids.add(id)
+      for (const id of Object.keys(next.episodeStates)) ids.add(id)
+    } else {
+      for (const o of pulled.operations) {
+        if (
+          o.change._tag === "SetStar" ||
+          o.change._tag === "MarkPlayed" ||
+          o.change._tag === "MarkUnplayed"
+        ) {
+          ids.add(o.change.episodeId)
+        }
+      }
+    }
+    for (const id of ids) {
+      const old = previous.episodeStates[id]
+      const current = next.episodeStates[id]
+      if (old === current) continue
+      played ||= (old?.played != null) !== (current?.played != null)
+      starred ||= (old?.starred === true) !== (current?.starred === true)
+    }
+  }
+  const entries =
+    previous.playlists !== next.playlists &&
+    setsDiffer(entryEpisodeSet(previous), entryEpisodeSet(next))
+  const progress =
+    previous.playlists !== next.playlists &&
+    setsDiffer(startedEpisodes(previous), startedEpisodes(next))
+  return {
+    played,
+    episodeFacts: played || starred,
+    entries,
+    progress,
+    views
+  }
+}
+
+const mergeListeningAmounts = (
+  first: ReadonlyArray<Listening.Amount> | undefined,
+  second: ReadonlyArray<Listening.Amount> | undefined
+): ReadonlyArray<Listening.Amount> | undefined => {
+  if (!first?.length && !second?.length) return undefined
+  const merged: Array<Listening.Amount> = []
+  for (const amount of [...(first ?? []), ...(second ?? [])]) {
+    const index = merged.findIndex(
+      (existing) => existing.day === amount.day && existing.subscriptionId === amount.subscriptionId
+    )
+    if (index < 0) {
+      merged.push(amount)
+    } else {
+      merged[index] = Schema.decodeUnknownSync(Listening.Amount)({
+        day: amount.day,
+        subscriptionId: amount.subscriptionId,
+        seconds: (merged[index]?.seconds ?? 0) + amount.seconds
+      })
+    }
+  }
+  return merged
 }
 
 /**
@@ -44,10 +156,10 @@ const readsChanged = (
   )
   if (!ownReports) return true
   if (next.playlists === previous.playlists) return false
-  const before = startedEpisodes(previous)
-  const after = startedEpisodes(next)
-  return before.size !== after.size || [...after].some((id) => !before.has(id))
+  return setsDiffer(startedEpisodes(previous), startedEpisodes(next))
 }
+
+const editSettleMillis = 150
 
 export const serverDataLayer = (options: {
   readonly defaults: PlaybackSettings.PlaybackSettings
@@ -69,17 +181,22 @@ export const serverDataLayer = (options: {
       const identity = yield* Effect.promise(() => profile.allocate(false))
       let confirmed = State.initial(options.defaults)
       let cursor = 0
-      let libraryCursor = 0
+      let libraryCursor: number | null = null
       let reset = false
       let refresh = true
-      let registered = false
+      let registered = yield* Effect.tryPromise(() =>
+        profile.isRegistered(identity.id, options.origin)
+      ).pipe(Effect.orElseSucceed(() => false))
       let blocked: SyncBlocked | undefined
       let knownOffline = !navigator.onLine
+      let catalogueGeneration = 0
+      const summaryCache = new Map<string, Reads.EpisodeSummary>()
       type Pending = {
         readonly id: string
         readonly recordedAt: number
         readonly change: Operation.Change
         operation?: Operation.Operation
+        pushed?: boolean
       }
       let pending: Array<Pending> = []
       const state = yield* SubscriptionRef.make(confirmed)
@@ -91,8 +208,63 @@ export const serverDataLayer = (options: {
         writable: !knownOffline
       })
       const triggers = yield* Queue.sliding<void>(1)
+      const flushSignal = yield* Queue.sliding<void>(1)
+      let immediate = false
+      const requestSync = (kind: "edit" | "immediate") => {
+        if (kind === "immediate") {
+          immediate = true
+          Queue.offerUnsafe(flushSignal, undefined)
+        }
+        Queue.offerUnsafe(triggers, undefined)
+      }
       const lock = yield* Semaphore.make(1)
       const edits = yield* Semaphore.make(1)
+      const encodeOperation = (edit: Pending, sequence: number): Operation.Operation =>
+        Schema.decodeUnknownSync(Operation.Operation)({
+          id: edit.id,
+          deviceId: identity.id,
+          sequence,
+          recordedAt: edit.recordedAt,
+          change: Schema.encodeSync(Operation.Change)(edit.change)
+        })
+      const appendPending = (edit: Pending) => {
+        const tail = pending.at(-1)
+        if (
+          tail !== undefined &&
+          !tail.pushed &&
+          tail.change._tag === "ReportPosition" &&
+          edit.change._tag === "ReportPosition" &&
+          tail.change.playlistId === edit.change.playlistId &&
+          tail.change.episodeId === edit.change.episodeId
+        ) {
+          const newer = edit.change.listenedAt >= tail.change.listenedAt ? edit.change : tail.change
+          const listening = mergeListeningAmounts(tail.change.listening, edit.change.listening)
+          const mergedChange = Schema.decodeUnknownSync(Operation.Change)({
+            _tag: "ReportPosition",
+            playlistId: newer.playlistId,
+            episodeId: newer.episodeId,
+            position: newer.position,
+            listenedAt: newer.listenedAt,
+            ...(listening === undefined ? {} : { listening })
+          })
+          const merged: Pending = {
+            id: tail.id,
+            recordedAt: edit.recordedAt,
+            change: mergedChange,
+            ...(tail.operation === undefined
+              ? {}
+              : {
+                  operation: encodeOperation(
+                    { id: tail.id, recordedAt: edit.recordedAt, change: mergedChange },
+                    tail.operation.sequence
+                  )
+                })
+          }
+          pending[pending.length - 1] = merged
+          return
+        }
+        pending.push(edit)
+      }
       // Publish only a different State: readers re-render, and every publish is a change to them.
       const updateState = () =>
         SubscriptionRef.updateSome(state, (shown) => {
@@ -125,22 +297,22 @@ export const serverDataLayer = (options: {
             })
           )
           registered = true
+          yield* Effect.tryPromise(() => profile.markRegistered(identity.id, options.origin)).pipe(
+            Effect.ignore
+          )
         }
         const sent = [...pending]
-        for (const edit of sent) {
-          if (edit.operation) continue
+        const unallocated = sent.filter((edit) => edit.operation === undefined)
+        if (unallocated.length > 0) {
           const allocation = yield* Effect.tryPromise({
-            try: () => profile.allocate(true),
+            try: () => profile.allocateCount(unallocated.length),
             catch: (e) => new Offline(String(e))
           })
-          edit.operation = Schema.decodeUnknownSync(Operation.Operation)({
-            id: edit.id,
-            deviceId: identity.id,
-            sequence: allocation.nextSequence,
-            recordedAt: edit.recordedAt,
-            change: Schema.encodeSync(Operation.Change)(edit.change)
-          })
+          for (const [index, edit] of unallocated.entries()) {
+            edit.operation = encodeOperation(edit, allocation.nextSequence + index)
+          }
         }
+        for (const edit of sent) edit.pushed = true
         const pushed = sent.length
           ? yield* transport.push(sent.map((edit) => edit.operation as Operation.Operation))
           : null
@@ -173,56 +345,121 @@ export const serverDataLayer = (options: {
             writable: !knownOffline
           }))
         }).pipe(edits.withPermits(1))
-        // One invalidation per sync, so a read that depends on both keys is fetched once.
+        // One invalidation per sync, so a read that depends on multiple keys is fetched once.
+        const dirty = stateChanges(previous, confirmed, pulled)
+        const refreshCatalogue = refresh
+        if (refreshCatalogue) {
+          catalogueGeneration++
+          summaryCache.clear()
+        }
         const changed = [
-          ...(refresh ? [catalogueKey] : []),
-          ...(readsChanged(previous, confirmed, pulled, identity.id) ? [serverStateKey] : [])
+          ...(refreshCatalogue ? [catalogueKey] : []),
+          ...(readsChanged(previous, confirmed, pulled, identity.id) ? [serverStateKey] : []),
+          ...(dirty.played ? [playedKey] : []),
+          ...(dirty.episodeFacts ? [episodeFactsKey] : []),
+          ...(dirty.entries ? [entryMembershipKey] : []),
+          ...(dirty.progress ? [progressMembershipKey] : []),
+          ...(dirty.views ? [viewsKey] : [])
         ]
         refresh = false
         if (changed.length > 0) yield* reactivity.invalidate(changed)
       }).pipe(lock.withPermits(1), Effect.tapError(failure))
 
-      const record = (change: Operation.Change) =>
+      const recordBatch: RecordBatch = (plan) =>
         Effect.gen(function* () {
-          // Playback reports keep the measured tail in tab memory while disconnected.
-          // User edits are blocked in both the UI and this boundary.
-          const report =
-            change._tag === "ReportPosition" ||
-            change._tag === "RecordListening" ||
-            (change._tag === "MarkPlayed" && change.source._tag === "Playback")
-          if ((knownOffline || !navigator.onLine) && !report)
-            return yield* Effect.die(new Error("New edits need a connection to your server."))
-          if (
-            (Protocol.minimumVersion(change._tag) ?? Protocol.version + 1) > Protocol.legacyVersion
-          ) {
-            const version = yield* (
-              transport.serverVersion ?? Effect.succeed(Protocol.legacyVersion)
-            ).pipe(Effect.orDie)
-            if (version < (Protocol.minimumVersion(change._tag) ?? Protocol.version + 1))
-              return yield* Effect.die(new Error("Update the PodList server to save this change"))
+          const before = yield* SubscriptionRef.get(state)
+          const iterator = plan(before)
+          let step = iterator.next()
+          if (step.done) return step.value
+
+          let after = before
+          let serverVersion: number | undefined
+          const staged: Array<Pending> = []
+          while (!step.done) {
+            const change = step.value
+            // Playback reports keep the measured tail in tab memory while disconnected.
+            // User edits are blocked in both the UI and this boundary.
+            const report =
+              change._tag === "ReportPosition" ||
+              change._tag === "RecordListening" ||
+              (change._tag === "MarkPlayed" && change.source._tag === "Playback")
+            if ((knownOffline || !navigator.onLine) && !report)
+              return yield* Effect.die(new Error("New edits need a connection to your server."))
+            const minimum = Protocol.minimumVersion(change._tag) ?? Protocol.version + 1
+            if (minimum > Protocol.legacyVersion) {
+              serverVersion ??= yield* (
+                transport.serverVersion ?? Effect.succeed(Protocol.legacyVersion)
+              ).pipe(Effect.orDie)
+              if (serverVersion < minimum) {
+                yield* transport.invalidateServerVersion ?? Effect.void
+                return yield* Effect.die(new Error("Update the PodList server to save this change"))
+              }
+            }
+            const recordedAt = Date.now()
+            staged.push({ id: crypto.randomUUID(), recordedAt, change })
+            after = State.apply(after, change, { at: Units.EpochMillis.make(recordedAt) })
+            step = iterator.next(after)
           }
-          pending.push({ id: crypto.randomUUID(), recordedAt: Date.now(), change })
+          for (const edit of staged) appendPending(edit)
           yield* updateState()
           yield* SubscriptionRef.update(status, (s) => ({ ...s, pending: pending.length }))
-          yield* Queue.offer(triggers, undefined)
+          requestSync("edit")
+          // Pre-allocate sequences after updating pending synchronously so beforeunload
+          // protection is immediate while pagehide keepalive has encoded ops ready.
+          const toAllocate = staged.filter(
+            (edit) => edit.operation === undefined && pending.includes(edit)
+          )
+          if (toAllocate.length > 0) {
+            void profile
+              .allocateCount(toAllocate.length)
+              .then((allocation) => {
+                for (const [index, edit] of toAllocate.entries()) {
+                  if (edit.operation !== undefined || !pending.includes(edit)) continue
+                  edit.operation = encodeOperation(edit, allocation.nextSequence + index)
+                }
+              })
+              .catch(() => {})
+          }
+          return step.value
         }).pipe(edits.withPermits(1))
+
+      const record = (change: Operation.Change) =>
+        recordBatch(function* () {
+          yield change
+        })
+
       const runInBackground = Effect.gen(function* () {
         const run = Effect.runFork
+        let disposed = false
         const notify = (
           next: { state: number; library: number },
           restart: boolean,
           connected: boolean
         ) => {
           reset ||= restart || next.state < cursor
-          const libraryChanged = next.library !== libraryCursor
-          if (libraryChanged || connected) refresh = true
+          const initialLibrary = libraryCursor === null
+          const libraryChanged = !initialLibrary && next.library !== libraryCursor
           libraryCursor = next.library
-          if (next.state !== cursor || libraryChanged || connected || reset)
-            Queue.offerUnsafe(triggers, undefined)
+          if (restart) {
+            registered = false
+            void profile.clearRegistered(identity.id, options.origin).catch(() => {})
+          }
+          if (libraryChanged || restart) refresh = true
+          if ((connected && !initialLibrary) || restart) {
+            run(transport.invalidateServerVersion ?? Effect.void)
+          }
+          if (
+            next.state !== cursor ||
+            libraryChanged ||
+            reset ||
+            (connected && (knownOffline || pending.length > 0))
+          ) {
+            requestSync("immediate")
+          }
         }
         const live = new LiveConnection(
           options.origin,
-          () => ({ state: cursor, library: libraryCursor }),
+          () => ({ state: cursor, library: libraryCursor ?? 0 }),
           notify,
           () => Effect.runPromise(client.reads.cursors()),
           (error) => {
@@ -230,40 +467,89 @@ export const serverDataLayer = (options: {
           }
         )
         const online = () => {
-          refresh = true
-          Queue.offerUnsafe(triggers, undefined)
+          run(transport.invalidateServerVersion ?? Effect.void)
+          live.checkNow()
+          requestSync("immediate")
         }
         const offline = () => {
           run(failure(new Offline("Offline")))
         }
         const visible = () => {
-          if (document.visibilityState === "visible") online()
+          if (document.visibilityState !== "visible") return
+          if (live.isConnected && !knownOffline && pending.length === 0) return
+          if (!live.isConnected) live.checkNow()
+          if (knownOffline || pending.length > 0) requestSync("immediate")
         }
         const beforeUnload = (event: BeforeUnloadEvent) => {
           if (!pending.length) return
+          requestSync("immediate")
           event.preventDefault()
           event.returnValue = ""
+        }
+        const pageHide = () => {
+          if (pending.length === 0) return
+          if (!blocked && !knownOffline && registered) {
+            const ready = pending.filter(
+              (edit): edit is Pending & { readonly operation: Operation.Operation } =>
+                edit.operation !== undefined && !edit.pushed
+            )
+            if (ready.length > 0) {
+              for (const edit of ready) edit.pushed = true
+              const body = JSON.stringify({
+                operations: ready.map((edit) =>
+                  Schema.encodeSync(Operation.Operation)(edit.operation)
+                )
+              })
+              // keepalive lets the browser deliver unsent debounced edits even as the page unloads.
+              void fetch(`${options.origin}/api/sync/push`, {
+                method: "POST",
+                keepalive: body.length <= 60_000,
+                headers: {
+                  "content-type": "application/json",
+                  [Protocol.versionHeader]: String(Protocol.version)
+                },
+                body
+              }).catch(() => {})
+            }
+          }
+          requestSync("immediate")
         }
         yield* Effect.acquireRelease(
           Effect.sync(() => {
             window.addEventListener("online", online)
             window.addEventListener("offline", offline)
             window.addEventListener("beforeunload", beforeUnload)
+            window.addEventListener("pagehide", pageHide)
             document.addEventListener("visibilitychange", visible)
-            live.start()
           }),
           () =>
             Effect.sync(() => {
+              disposed = true
               live.stop()
               window.removeEventListener("online", online)
               window.removeEventListener("offline", offline)
               window.removeEventListener("beforeunload", beforeUnload)
+              window.removeEventListener("pagehide", pageHide)
               document.removeEventListener("visibilitychange", visible)
             })
         )
+        // Finish the initial sync before opening the live socket so its initial
+        // cursor announcement doesn't collide with startup and double-sync.
         yield* Effect.ignore(sync)
+        if (!disposed) live.start()
         for (;;) {
           yield* Queue.take(triggers)
+          if (!immediate) {
+            yield* Queue.clear(flushSignal)
+            if (!immediate) {
+              yield* Effect.raceFirst(
+                Effect.sleep(Duration.millis(editSettleMillis)),
+                Queue.take(flushSignal)
+              )
+            }
+          }
+          immediate = false
+          yield* Queue.clear(triggers)
           yield* Effect.ignore(sync)
         }
       }).pipe(Effect.scoped) as Effect.Effect<never>
@@ -310,21 +596,32 @@ export const serverDataLayer = (options: {
         status,
         deviceId: identity.id,
         record,
+        recordBatch,
         sync: Effect.suspend(() => {
           blocked = undefined
-          return sync
+          return Effect.andThen(transport.invalidateServerVersion ?? Effect.void, sync)
         }),
         runInBackground,
         entryEpisodes: (ids) =>
           Effect.gen(function* () {
-            const rows: Array<Reads.EpisodeSummary> = []
-            for (let i = 0; i < ids.length; i += 200)
-              rows.push(
-                ...(yield* client.reads.summaries({
-                  payload: new Reads.SummaryRequest({ ids: ids.slice(i, i + 200) })
-                }))
-              )
-            return new Map(rows.map((row) => [row.id, row]))
+            const generation = catalogueGeneration
+            const missing = [...new Set(ids.filter((id) => !summaryCache.has(id)))]
+            const fetched = new Map<string, Reads.EpisodeSummary>()
+            for (let i = 0; i < missing.length; i += 200) {
+              const rows = yield* client.reads.summaries({
+                payload: new Reads.SummaryRequest({ ids: missing.slice(i, i + 200) })
+              })
+              for (const row of rows) {
+                fetched.set(row.id, row)
+                if (generation === catalogueGeneration) summaryCache.set(row.id, row)
+              }
+            }
+            const result = new Map<string, Reads.EpisodeSummary>()
+            for (const id of ids) {
+              const row = summaryCache.get(id) ?? fetched.get(id)
+              if (row !== undefined) result.set(id, row)
+            }
+            return result
           }),
         subscriptions: Effect.tryPromise(() => subscriptions.read()),
         subscription: (id) =>
@@ -367,11 +664,14 @@ export const serverDataLayer = (options: {
             episodes: new Set(episodes.map((e) => e.id))
           }
         }),
-        episodeTitle: (id) =>
-          episode(id).pipe(
+        episodeTitle: (id) => {
+          const cached = summaryCache.get(id)
+          if (cached !== undefined) return Effect.succeed(cached.title)
+          return episode(id).pipe(
             Effect.map((e) => e.title),
             Effect.catchTag("ReadNotFound", () => Effect.succeed(undefined))
-          ),
+          )
+        },
         playbackEpisode: (id) =>
           episode(id).pipe(
             Effect.map((e) => ({ ...e, chapters: e.chapters.map(toPlayerChapter) })),

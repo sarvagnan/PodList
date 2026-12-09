@@ -11,7 +11,17 @@ import { Deferred, Effect, Fiber, Layer, Schema, Stream, SubscriptionRef } from 
 import { FetchHttpClient } from "effect/http"
 import * as Reactivity from "effect/reactivity/Reactivity"
 import { Offline, SyncBlocked, Transport } from "../sync/Transport.ts"
-import { catalogueKey, DataLayer, serverStateKey } from "./DataLayer.ts"
+import {
+  catalogueKey,
+  DataLayer,
+  entryMembershipKey,
+  episodeFactsKey,
+  playedKey,
+  progressMembershipKey,
+  recordBatch,
+  serverStateKey,
+  viewsKey
+} from "./DataLayer.ts"
 import { serverDataLayer } from "./ServerDataLayer.ts"
 
 const defaults = new PlaybackSettings.PlaybackSettings({
@@ -30,6 +40,7 @@ const setup = (serverVersion?: number) => {
   let offline = false
   let blocked = false
   let pulls = 0
+  let registrations = 0
   let chapterRequests = 0
   let loseResponse = false
   let delay: Effect.Effect<void> = Effect.void
@@ -40,6 +51,7 @@ const setup = (serverVersion?: number) => {
   const submitted: Array<ReadonlyArray<Operation.Operation>> = []
   const transport = Transport.of({
     registerDevice: (device) => {
+      registrations++
       expect(device.kind).toBe("web")
       return Effect.void
     },
@@ -106,6 +118,7 @@ const setup = (serverVersion?: number) => {
       blocked = value
     },
     pulls: () => pulls,
+    registrations: () => registrations,
     /** Another Device's operation reaches the server. */
     remote: (change: Operation.Change) => {
       const operation = Schema.decodeUnknownSync(Operations.Operation)({
@@ -466,3 +479,293 @@ it.effect("the Episode read returns without asking for chapters", () => {
     expect(server.chapterRequests()).toBe(0)
   }).pipe(Effect.provide(server.layer), Effect.scoped)
 })
+
+it.effect("persists device registration across reopens so reloads skip register-device", () => {
+  const server = setup()
+  const uniqueOrigin = `https://reg-${crypto.randomUUID()}.test`
+  const makeLayer = () =>
+    serverDataLayer({ defaults, deviceName: "Browser", origin: uniqueOrigin }).pipe(
+      Layer.provide(
+        Layer.succeed(
+          Transport,
+          Transport.of({
+            registerDevice: () =>
+              Effect.sync(() => {
+                registrations++
+              }),
+            push: () => Effect.succeed(new Sync.PushResponse({ cursor: 1, accepted: 0 })),
+            pull: () =>
+              Effect.succeed(
+                new Sync.PullResponse({
+                  cursor: 1,
+                  snapshot: State.initial(defaults),
+                  operations: []
+                })
+              ),
+            catalogue: () => Effect.die("unused"),
+            chapters: () => Effect.succeed([])
+          })
+        )
+      ),
+      Layer.provideMerge(Reactivity.layer)
+    )
+  let registrations = 0
+  return Effect.gen(function* () {
+    yield* Effect.gen(function* () {
+      const data = yield* DataLayer
+      yield* data.sync
+    }).pipe(Effect.provide(makeLayer()), Effect.scoped)
+    expect(registrations).toBe(1)
+
+    yield* Effect.gen(function* () {
+      const data = yield* DataLayer
+      yield* data.sync
+    }).pipe(Effect.provide(makeLayer()), Effect.scoped)
+    expect(registrations).toBe(1)
+    expect(server.pulls()).toBe(0)
+  })
+})
+
+it.effect("splits fine invalidation keys so starring or reordering skips unrelated reads", () => {
+  const server = setup()
+  const ep1 = "ep_111111111111111111111111"
+  const ep2 = "ep_222222222222222222222222"
+  return Effect.gen(function* () {
+    const data = yield* DataLayer
+    const reactivity = yield* Reactivity.Reactivity
+    const counts = { played: 0, facts: 0, entries: 0, progress: 0, views: 0 }
+    reactivity.registerUnsafe([playedKey], () => counts.played++)
+    reactivity.registerUnsafe([episodeFactsKey], () => counts.facts++)
+    reactivity.registerUnsafe([entryMembershipKey], () => counts.entries++)
+    reactivity.registerUnsafe([progressMembershipKey], () => counts.progress++)
+    reactivity.registerUnsafe([viewsKey], () => counts.views++)
+
+    // Initial snapshot invalidates all keys once.
+    yield* data.sync
+    yield* Effect.yieldNow
+    expect(counts).toEqual({ played: 1, facts: 1, entries: 1, progress: 1, views: 1 })
+
+    // Adding two entries invalidates only entryMembershipKey.
+    const playlistId = (yield* SubscriptionRef.get(data.state)).activePlaylistId
+    yield* recordBatch(data, function* () {
+      yield change({ _tag: "AddEntry", playlistId, episodeId: ep1, placement: "last" })
+      yield change({ _tag: "AddEntry", playlistId, episodeId: ep2, placement: "last" })
+    })
+    yield* data.sync
+    yield* Effect.yieldNow
+    expect(counts).toEqual({ played: 1, facts: 1, entries: 2, progress: 1, views: 1 })
+
+    // Reordering entries invalidates NONE of the fine keys.
+    yield* data.record(change({ _tag: "MoveEntry", playlistId, episodeId: ep2, after: null }))
+    yield* data.sync
+    yield* Effect.yieldNow
+    expect(counts).toEqual({ played: 1, facts: 1, entries: 2, progress: 1, views: 1 })
+
+    // Starring 1 episode invalidates ONLY episodeFactsKey (not playedKey/subscriptions).
+    yield* data.record(change({ _tag: "SetStar", episodeId: ep1, starred: true }))
+    yield* data.sync
+    yield* Effect.yieldNow
+    expect(counts).toEqual({ played: 1, facts: 2, entries: 2, progress: 1, views: 1 })
+
+    // Reporting position crossing 0 invalidates ONLY progressMembershipKey.
+    yield* data.record(
+      change({
+        _tag: "ReportPosition",
+        playlistId,
+        episodeId: ep1,
+        position: 15,
+        listenedAt: Date.now()
+      })
+    )
+    yield* data.sync
+    yield* Effect.yieldNow
+    expect(counts).toEqual({ played: 1, facts: 2, entries: 2, progress: 2, views: 1 })
+
+    // Marking Played invalidates playedKey and episodeFactsKey (and entries/progress if cleared).
+    yield* data.record(change({ _tag: "MarkPlayed", episodeId: ep2, source: { _tag: "User" } }))
+    yield* data.sync
+    yield* Effect.yieldNow
+    expect(counts.played).toBe(2)
+    expect(counts.facts).toBe(3)
+    expect(counts.views).toBe(1)
+  }).pipe(Effect.provide(server.layer), Effect.scoped)
+})
+
+it.effect(
+  "coalesces consecutive ReportPosition edits and batches recordBatch into one push",
+  () => {
+    const server = setup()
+    const ep = "ep_333333333333333333333333"
+    return Effect.gen(function* () {
+      const data = yield* DataLayer
+      yield* data.sync
+      const playlistId = (yield* SubscriptionRef.get(data.state)).activePlaylistId
+      yield* recordBatch(data, function* () {
+        yield change({ _tag: "AddEntry", playlistId, episodeId: ep, placement: "last" })
+        yield change({ _tag: "SetStar", episodeId: ep, starred: true })
+      })
+      expect((yield* SubscriptionRef.get(data.status)).pending).toBe(2)
+      yield* data.sync
+      expect(server.submitted[0]).toHaveLength(2)
+
+      const now = Date.now()
+      yield* data.record(
+        change({
+          _tag: "ReportPosition",
+          playlistId,
+          episodeId: ep,
+          position: 22,
+          listenedAt: now,
+          listening: [{ day: "2026-12-09", subscriptionId: "pod", seconds: 2 }]
+        })
+      )
+      yield* data.record(
+        change({
+          _tag: "ReportPosition",
+          playlistId,
+          episodeId: ep,
+          position: 52,
+          listenedAt: now + 10,
+          listening: [{ day: "2026-12-09", subscriptionId: "pod", seconds: 3 }]
+        })
+      )
+      expect((yield* SubscriptionRef.get(data.status)).pending).toBe(1)
+      yield* data.sync
+      expect(server.submitted[1]).toHaveLength(1)
+      expect(server.submitted[1]?.[0]?.change).toMatchObject({
+        _tag: "ReportPosition",
+        position: 52,
+        listening: [{ day: "2026-12-09", subscriptionId: "pod", seconds: 5 }]
+      })
+    }).pipe(Effect.provide(server.layer), Effect.scoped)
+  }
+)
+
+it.effect(
+  "delta-caches entryEpisodes by ID and reuses cached titles without detail fetches",
+  () => {
+    const server = setup()
+    const summaryCalls: Array<ReadonlyArray<string>> = []
+    let episodeDetailCalls = 0
+    const fetch: typeof globalThis.fetch = async (input, init) => {
+      const url = new URL(input instanceof Request ? input.url : String(input))
+      if (url.pathname === "/api/reads/episodes") {
+        const raw =
+          input instanceof Request
+            ? await input.clone().text()
+            : init?.body instanceof Uint8Array
+              ? new TextDecoder().decode(init.body)
+              : String(init?.body ?? "{}")
+        const body = JSON.parse(raw) as { ids: ReadonlyArray<string> }
+        summaryCalls.push(body.ids)
+        return Response.json(
+          body.ids.map((id) => ({
+            id,
+            title: `Title ${id}`,
+            podcast: "Show",
+            duration: 60,
+            artworkUrl: null
+          }))
+        )
+      }
+      if (url.pathname.startsWith("/api/reads/episodes/")) {
+        episodeDetailCalls++
+      }
+      return new Response(null, { status: 404 })
+    }
+    return Effect.gen(function* () {
+      const data = yield* DataLayer
+      const first = yield* data
+        .entryEpisodes(["a", "b"])
+        .pipe(Effect.provideService(FetchHttpClient.Fetch, fetch))
+      expect([...first.keys()]).toEqual(["a", "b"])
+      expect(summaryCalls).toEqual([["a", "b"]])
+
+      // Adding "c" fetches ONLY "c", reusing cached "a" and "b".
+      const second = yield* data
+        .entryEpisodes(["a", "b", "c"])
+        .pipe(Effect.provideService(FetchHttpClient.Fetch, fetch))
+      expect(second.get("c")?.title).toBe("Title c")
+      expect(summaryCalls).toEqual([["a", "b"], ["c"]])
+
+      // Removing "b" makes ZERO network requests.
+      const third = yield* data
+        .entryEpisodes(["a", "c"])
+        .pipe(Effect.provideService(FetchHttpClient.Fetch, fetch))
+      expect([...third.keys()]).toEqual(["a", "c"])
+      expect(summaryCalls).toHaveLength(2)
+
+      // episodeTitle reuses cached summary instead of GET /api/reads/episodes/:id.
+      const title = yield* data
+        .episodeTitle("a")
+        .pipe(Effect.provideService(FetchHttpClient.Fetch, fetch))
+      expect(title).toBe("Title a")
+      expect(episodeDetailCalls).toBe(0)
+    }).pipe(Effect.provide(server.layer), Effect.scoped)
+  }
+)
+
+it.live(
+  "avoids startup double-sync and skips visibilitychange reload while WebSocket stays connected",
+  () => {
+    const server = setup()
+    const sockets: Array<{
+      onmessage?: (event: { data: string }) => void
+      onclose?: () => void
+      close: () => void
+    }> = []
+    class FakeWebSocket {
+      onmessage?: (event: { data: string }) => void
+      onclose?: () => void
+      onerror?: () => void
+      constructor() {
+        sockets.push(this)
+      }
+      close() {
+        this.onclose?.()
+      }
+    }
+    const previousWs = globalThis.WebSocket
+    globalThis.WebSocket = FakeWebSocket as unknown as typeof WebSocket
+    return Effect.gen(function* () {
+      const data = yield* DataLayer
+      const reactivity = yield* Reactivity.Reactivity
+      let catalogueReloads = 0
+      reactivity.registerUnsafe([catalogueKey], () => catalogueReloads++)
+
+      const background = yield* Effect.forkChild(data.runInBackground)
+      yield* Effect.sleep("25 millis")
+      expect(server.pulls()).toBe(1)
+      expect(catalogueReloads).toBe(1)
+      expect(sockets).toHaveLength(1)
+
+      // Initial WS cursor announcement matching state cursor must not trigger a 2nd sync or catalogue refresh.
+      sockets[0]?.onmessage?.({ data: JSON.stringify({ state: 1, library: 5, reset: false }) })
+      yield* Effect.sleep("25 millis")
+      expect(server.pulls()).toBe(1)
+      expect(catalogueReloads).toBe(1)
+
+      // Tab visibility returning while WS stays connected must not sync or nuke catalogueKey.
+      document.dispatchEvent(new Event("visibilitychange"))
+      yield* Effect.sleep("25 millis")
+      expect(server.pulls()).toBe(1)
+      expect(catalogueReloads).toBe(1)
+
+      // A genuine libraryCursor advance DOES refresh catalogueKey.
+      sockets[0]?.onmessage?.({ data: JSON.stringify({ state: 1, library: 6, reset: false }) })
+      yield* Effect.sleep("25 millis")
+      expect(server.pulls()).toBe(2)
+      expect(catalogueReloads).toBe(2)
+
+      yield* Fiber.interrupt(background)
+    }).pipe(
+      Effect.provide(server.layer),
+      Effect.scoped,
+      Effect.ensuring(
+        Effect.sync(() => {
+          globalThis.WebSocket = previousWs
+        })
+      )
+    )
+  }
+)

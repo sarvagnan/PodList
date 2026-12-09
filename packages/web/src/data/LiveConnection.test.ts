@@ -37,12 +37,15 @@ describe("live cursor connection", () => {
       vi.fn()
     )
     live.start()
+    expect(live.isConnected).toBe(false)
     expect(Socket.opened[0]?.url).toBe("wss://pod.test/api/live?state=5&library=7")
     Socket.opened[0]?.message(8, 9)
+    expect(live.isConnected).toBe(true)
     expect(notify).toHaveBeenLastCalledWith({ state: 8, library: 9, reset: false }, false, true)
     cursors.state = 8
     cursors.library = 9
     Socket.opened[0]?.close()
+    expect(live.isConnected).toBe(false)
     await vi.advanceTimersByTimeAsync(10_000)
     expect(Socket.opened[1]?.url).toContain("state=8&library=9")
     Socket.opened[1]?.message(0, 0, true)

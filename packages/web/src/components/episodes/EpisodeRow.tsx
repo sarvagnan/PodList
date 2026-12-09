@@ -119,13 +119,28 @@ export const EpisodeRow = memo(function EpisodeRow({
 }) {
   const registry = useContext(RegistryContext)
   const prefetched = useRef<(() => void) | null>(null)
-  const prefetch = () => {
-    prefetched.current ??= registry.mount(episodeDetailAtom(id))
+  const prefetchTimer = useRef<ReturnType<typeof setTimeout> | null>(null)
+  const cancelPrefetch = () => {
+    if (prefetchTimer.current !== null) {
+      clearTimeout(prefetchTimer.current)
+      prefetchTimer.current = null
+    }
+  }
+  const schedulePrefetch = () => {
+    if (prefetched.current !== null || prefetchTimer.current !== null) return
+    prefetchTimer.current = setTimeout(() => {
+      prefetchTimer.current = null
+      prefetched.current ??= registry.mount(episodeDetailAtom(id))
+    }, 200)
   }
   // Mounting keeps reactive dependencies alive through the request. Virtual rows
   // release their subscription as they leave; the atom's short TTL handles revisits.
   useEffect(
     () => () => {
+      if (prefetchTimer.current !== null) {
+        clearTimeout(prefetchTimer.current)
+        prefetchTimer.current = null
+      }
       prefetched.current?.()
       prefetched.current = null
     },
@@ -449,8 +464,12 @@ export const EpisodeRow = memo(function EpisodeRow({
           role="presentation"
           className={rowClass}
           onClick={onRowClick}
-          onPointerEnter={prefetch}
-          onFocusCapture={prefetch}
+          onPointerEnter={schedulePrefetch}
+          onPointerLeave={cancelPrefetch}
+          onFocusCapture={schedulePrefetch}
+          onBlurCapture={(event) => {
+            if (!event.currentTarget.contains(event.relatedTarget as Node | null)) cancelPrefetch()
+          }}
         />
       }
     >

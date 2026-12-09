@@ -2,7 +2,8 @@ import { useAtomValue } from "@effect/atom-react"
 import { Mentions } from "@podlist/domain"
 import { AsyncResult } from "effect/reactivity"
 import { Search, X } from "lucide-react"
-import { useRef, useState } from "react"
+import { useEffect, useRef, useState } from "react"
+import { localClient } from "#client"
 import { contextualEpisodesAtom } from "../../app/data.ts"
 import { desktopBuild } from "./DesktopPanes.tsx"
 
@@ -26,11 +27,23 @@ export function useListSearch(key: string, enabled = true) {
 export function useEpisodeListSearch(key: string, enabled = true) {
   const search = useListSearch(key, enabled)
   const query = search.text.trim()
-  const result = useAtomValue(contextualEpisodesAtom(query))
+  const [debounced, setDebounced] = useState(query)
+  useEffect(() => {
+    if (localClient || query === "") {
+      setDebounced(query)
+      return
+    }
+    const timer = setTimeout(() => setDebounced(query), 250)
+    return () => clearTimeout(timer)
+  }, [query])
+  const activeQuery = localClient || query === "" ? query : debounced
+  const result = useAtomValue(contextualEpisodesAtom(activeQuery))
   return {
     ...search,
     query,
-    waiting: Boolean(query) && (AsyncResult.isInitial(result) || AsyncResult.isWaiting(result)),
+    waiting:
+      Boolean(query) &&
+      (activeQuery !== query || AsyncResult.isInitial(result) || AsyncResult.isWaiting(result)),
     matches: AsyncResult.getOrElse(result, () => new Set<string>())
   }
 }

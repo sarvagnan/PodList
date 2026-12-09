@@ -3,6 +3,7 @@ import { createFileRoute, useRouter } from "@tanstack/react-router"
 import { AsyncResult } from "effect/reactivity"
 import { ChevronRight, Search as SearchIcon, X } from "lucide-react"
 import { useDeferredValue, useEffect, useId, useRef, useState } from "react"
+import { localClient } from "#client"
 import { filterEpisodesAtom } from "../app/data.ts"
 import { useCanEdit } from "../app/hooks.ts"
 import { BulkBar } from "../components/episodes/BulkBar.tsx"
@@ -207,7 +208,17 @@ function SearchPage() {
   const [checked, setCheckedState] = useState<ReadonlySet<string>>(new Set())
   const input = useRef<HTMLInputElement>(null)
   const words = text.trim()
-  const resultWords = useDeferredValue(words)
+  const [debouncedWords, setDebouncedWords] = useState(words)
+  useEffect(() => {
+    if (localClient || words === "" || words === q) {
+      setDebouncedWords(words)
+      return
+    }
+    const timer = setTimeout(() => setDebouncedWords(words), 250)
+    return () => clearTimeout(timer)
+  }, [words, q])
+  const effectiveWords = localClient || words === "" || words === q ? words : debouncedWords
+  const resultWords = useDeferredValue(effectiveWords)
   const refinement = fromParams(search as Record<string, unknown>)
   const narrowed = Object.keys(refinement.filter).length > 0
   // The draft View: Mentions from the field, the rest from the form.
@@ -222,15 +233,13 @@ function SearchPage() {
   const resultsActive = resultWords !== "" || narrowed
   const result = useAtomValue(
     filterEpisodesAtom(
-      JSON.stringify(
-        resultsActive
-          ? {
-              filter: { ...refinement.filter, ...(resultWords ? { text: resultWords } : {}) },
-              sort: draft.sort,
-              limit: draft.limit
-            }
-          : { filter: { text: "\u0000" }, sort: "publishedDesc", limit: null }
-      )
+      resultsActive
+        ? JSON.stringify({
+            filter: { ...refinement.filter, ...(resultWords ? { text: resultWords } : {}) },
+            sort: draft.sort,
+            limit: draft.limit
+          })
+        : ""
     )
   )
   const ready = resultsActive && !AsyncResult.isInitial(result)
