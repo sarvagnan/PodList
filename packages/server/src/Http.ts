@@ -10,15 +10,25 @@ import {
 import { openApiDocument } from "@podlist/api/openapi"
 import { Library as Domain, Operation, Protocol } from "@podlist/domain"
 import { ByteSize, Config, Effect, Layer, Option, Schema, Struct } from "effect"
-import { HttpIncomingMessage, HttpRouter, HttpServerRequest, HttpServerResponse } from "effect/http"
+import {
+  HttpIncomingMessage,
+  HttpRouter,
+  HttpServerError,
+  HttpServerRequest,
+  HttpServerResponse
+} from "effect/http"
 import { HttpApiBuilder, OpenApi } from "effect/http-api"
+import { ArtworkRoute } from "./Artwork.ts"
 import { Catalogue } from "./Catalogue.ts"
 import { Chapters } from "./Chapters.ts"
 import { Directory } from "./Directory.ts"
+import { LiveRoute } from "./Live.ts"
+import { AudioRoute } from "./Media.ts"
 import { Poller } from "./Poller.ts"
 import * as Reads from "./Reads.ts"
 import { Subscriptions } from "./Subscriptions.ts"
 import { SyncStore } from "./SyncStore.ts"
+import * as WebApp from "./WebApp.ts"
 
 const readsWebsiteUrls = (declared: string | undefined) =>
   Protocol.readerVersion(declared) >= Protocol.websiteUrlsVersion
@@ -238,21 +248,34 @@ export const ReadHandlers = HttpApiBuilder.group(
 )
 
 // Buffer read JSON bodies once under a byte budget, before the API JSON codec.
-// The request caches this bounded read; chunked bodies get the same limit as Content-Length.
+// The request caches this bounded read; chunked and decompressed bodies get the same limit on
+// decoded bytes as uncompressed Content-Length.
 const ReadBodyLimit = HttpRouter.middleware((httpEffect) =>
   Effect.gen(function* () {
     const request = yield* HttpServerRequest.HttpServerRequest
     if (request.method === "POST" && request.url.startsWith("/api/reads/")) {
-      if (Number(request.headers["content-length"]) > ReadsApi.queryLimits.bodyBytes)
+      if (
+        request.headers["content-encoding"] === undefined &&
+        Number(request.headers["content-length"]) > ReadsApi.queryLimits.bodyBytes
+      ) {
         return HttpServerResponse.empty({ status: 413 })
+      }
       const body = yield* request.arrayBuffer.pipe(
         Effect.provideService(
           HttpIncomingMessage.MaxBodySize,
           ByteSize.bytes(ReadsApi.queryLimits.bodyBytes)
         ),
-        Effect.catch(() => Effect.succeed(undefined))
+        Effect.catch((error) =>
+          HttpServerError.isHttpServerError(error) &&
+          error.reason._tag === "RequestParseError" &&
+          error.reason.reason !== "BodyTooLarge"
+            ? Effect.fail(error)
+            : Effect.succeed(undefined)
+        )
       )
-      if (body === undefined) return HttpServerResponse.empty({ status: 413 })
+      if (body === undefined || body.byteLength > ReadsApi.queryLimits.bodyBytes) {
+        return HttpServerResponse.empty({ status: 413 })
+      }
     }
     return yield* httpEffect
   })
@@ -274,3 +297,13 @@ export const ApiRoutes = HttpApiBuilder.layer(
   ]),
   Layer.provide(ReadBodyLimit.layer)
 )
+
+export const serverRoutes = (options: {
+  readonly artworkDir: string
+  readonly webRoot?: string | undefined
+}) => {
+  const routes = Layer.mergeAll(ApiRoutes, LiveRoute, AudioRoute, ArtworkRoute(options.artworkDir))
+  return options.webRoot === undefined
+    ? routes
+    : Layer.mergeAll(routes, WebApp.route(options.webRoot))
+}
