@@ -599,7 +599,7 @@ public struct PodListWindow: SwiftUI.View {
                             Section {
                                 ForEach(group.subscriptions, id: \.id) { subscription in
                                     HStack(spacing: 12) {
-                                        ArtworkView(url: subscription.artwork.flatMap { URL(string: $0.url) }, title: subscription.title, size: 44)
+                                        ArtworkView(url: subscription.artwork.flatMap { URL(string: $0.url) }, title: subscription.title, size: 44, resolution: .thumbnail)
                                         Text(subscription.title).macContentFont(.headline).fixedSize(horizontal: false, vertical: true)
                                         Spacer()
                                         Button { window.navigate(to: .subscription(subscription.id)) } label: {

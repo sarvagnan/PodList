@@ -4,7 +4,25 @@ import PodListDomain
 /// Bounded ID3v2.3/v2.4 CHAP fallback, matching Android. Unsupported flags and malformed frames
 /// stop probing; neither media-sized allocations nor arbitrary offsets come from tag contents.
 public enum ID3Chapters {
+    public static let initialProbeBytes = 16 * 1024
     public static let probeBytes = 512 * 1024
+
+    /// Inspects the 10-byte ID3v2.3/v2.4 header and returns total tag byte length
+    /// (`10 + syncsafe(6) + footer`), or `nil` when `data` does not start with a supported ID3v2 tag.
+    public static func tagSize(_ data: Data) -> Int? {
+        guard data.count >= 10 else { return nil }
+        let start = data.startIndex
+        guard data[start] == 0x49, data[start + 1] == 0x44, data[start + 2] == 0x33 else { return nil } // "ID3"
+        let version = data[start + 3]
+        let flags = data[start + 5]
+        guard (version == 3 || version == 4), (flags & 0xC0) == 0 else { return nil }
+        let b0 = data[start + 6], b1 = data[start + 7], b2 = data[start + 8], b3 = data[start + 9]
+        guard ((b0 | b1 | b2 | b3) & 0x80) == 0 else { return nil }
+        let syncsafe = (Int(b0) << 21) | (Int(b1) << 14) | (Int(b2) << 7) | Int(b3)
+        let footer = (version == 4 && (flags & 0x10) != 0) ? 10 : 0
+        return 10 + syncsafe + footer
+    }
+
     public static func parse(_ data: Data) -> [Chapter] {
         let bytes = Array(data.prefix(probeBytes))
         func ascii(_ at: Int, _ count: Int) -> String { String(bytes: bytes[at..<(at + count)], encoding: .isoLatin1) ?? "" }

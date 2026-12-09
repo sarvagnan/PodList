@@ -323,11 +323,13 @@ public final class ApplicationModel {
         }
         playback = PlaybackController(database: db, origin: address?.origin, downloads: downloads, systemIntegration: automaticSync, donate: { [weak self] action in
             guard let self, self.generation == token else { return }; self.donations.record(action)
-        }) { [weak self] in
+        }, changed: { [weak self] in
             guard let self, self.generation == token else { return }
             await self.reloadLocalState()
-            if self.generation == token { self.requestSync() }
-        }
+        }, syncRequested: { [weak self] in
+            guard let self, self.generation == token else { return }
+            self.requestSync()
+        })
         editing = PlaylistEditingModel(database: db, drafts: PlaylistDrafts(scope: address?.origin.absoluteString ?? "standalone"),
             player: { [weak self] in self?.generation == token ? self?.playback : nil },
             checkPurgeSupport: { [client = self.client] in try await client?.requirePurgePlaylistSupport() },

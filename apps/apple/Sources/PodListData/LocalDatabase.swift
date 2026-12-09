@@ -735,6 +735,104 @@ public actor LocalDatabase {
     public func outbox() throws -> [Operation] {
         try storage.query("SELECT operation FROM outbox ORDER BY seq").map { try ProtocolJSON.decode(Operation.self, from: $0["operation"]!.string!) }
     }
+
+    /// Coalesces consecutive `ReportPosition` operations for the same `(deviceId, playlistId, episodeId)`
+    /// (keeping the latest position and merging listening amounts by `(day, subscriptionId)`) and
+    /// consecutive `RecordListening` operations for the same `deviceId`, without reordering across other
+    /// operation types.
+    public static func coalesceOperations(_ operations: [Operation]) -> [Operation] {
+        var result: [Operation] = []
+        result.reserveCapacity(operations.count)
+        for operation in operations {
+            if let last = result.last, let merged = coalescePair(last, operation) {
+                result[result.count - 1] = merged
+            } else {
+                result.append(operation)
+            }
+        }
+        return result
+    }
+
+    private static func coalescePair(_ previous: Operation, _ next: Operation) -> Operation? {
+        guard previous.deviceId == next.deviceId else { return nil }
+        switch (previous.change, next.change) {
+        case let (.reportPosition(p1, e1, pos1, listenedAt1, l1), .reportPosition(p2, e2, pos2, listenedAt2, l2))
+            where p1 == p2 && e1 == e2:
+            let combined = Listening.coalesce((l1 ?? []) + (l2 ?? []))
+            let (position, listenedAt) = listenedAt2 >= listenedAt1 ? (pos2, listenedAt2) : (pos1, listenedAt1)
+            var merged = next
+            merged.change = .reportPosition(
+                playlistId: p2, episodeId: e2, position: position, listenedAt: listenedAt,
+                listening: combined.isEmpty ? nil : combined
+            )
+            return merged
+        case let (.recordListening(a1), .recordListening(a2)):
+            var merged = next
+            merged.change = .recordListening(amounts: Listening.coalesce(a1 + a2))
+            return merged
+        default:
+            return nil
+        }
+    }
+
+    /// Coalesces consecutive unpushed `ReportPosition` and `RecordListening` operations in the outbox
+    /// table and returns the resulting ordered batch to push. Operations at or below `pushedOutboxSeq`
+    /// are never merged with newer operations so retries after a failed pull cannot double-count listening.
+    public func coalesceOutbox() throws -> [Operation] {
+        try storage.transaction {
+            let pushedSeq = try getMeta("pushedOutboxSeq").flatMap(Int64.init) ?? 0
+            let rows = try storage.query("SELECT seq, id, operation FROM outbox ORDER BY seq")
+            struct OutboxRow { let seq: Int64; let id: String; var op: Operation }
+            let entries: [OutboxRow] = try rows.map { row in
+                OutboxRow(seq: row["seq"]!.int!, id: row["id"]!.string!,
+                          op: try ProtocolJSON.decode(Operation.self, from: row["operation"]!.string!))
+            }
+            var result: [OutboxRow] = []
+            var deletedIDs: [String] = []
+            var updatedSeqs = Set<Int64>()
+            for entry in entries {
+                if entry.seq <= pushedSeq {
+                    result.append(entry)
+                    continue
+                }
+                if let last = result.last, last.seq > pushedSeq,
+                   let merged = Self.coalescePair(last.op, entry.op) {
+                    deletedIDs.append(last.id)
+                    result[result.count - 1] = OutboxRow(seq: entry.seq, id: entry.id, op: merged)
+                    updatedSeqs.insert(entry.seq)
+                } else {
+                    result.append(entry)
+                }
+            }
+            for id in deletedIDs {
+                try storage.execute("DELETE FROM outbox WHERE id = ?", [.text(id)])
+            }
+            for entry in result where updatedSeqs.contains(entry.seq) {
+                try storage.execute("UPDATE outbox SET operation = ? WHERE seq = ?",
+                                    [.text(try ProtocolJSON.encode(entry.op)), .integer(entry.seq)])
+            }
+            return result.map(\.op)
+        }
+    }
+
+    /// Marks the given outbox snapshot as having been attempted in a push so subsequent retries
+    /// preserve exact Operation IDs and never coalesce already-sent listening amounts into a new ID.
+    func markOutboxPushAttempted(_ sent: [Operation]) throws {
+        guard !sent.isEmpty else { return }
+        try storage.transaction {
+            let current = try getMeta("pushedOutboxSeq").flatMap(Int64.init) ?? 0
+            var maxSeq = current
+            for operation in sent {
+                if let seq = try storage.query("SELECT seq FROM outbox WHERE id = ?", [.text(operation.id)]).first?["seq"]?.int,
+                   seq > maxSeq {
+                    maxSeq = seq
+                }
+            }
+            if maxSeq > current {
+                try setMeta("pushedOutboxSeq", String(maxSeq))
+            }
+        }
+    }
     public func confirmedState() throws -> State? { try getMeta("confirmedState").map { try ProtocolJSON.decode(State.self, from: $0) } }
     public func saveConfirmed(_ state: State, cursor: Int64) throws {
         try ProtocolValidation.validateDownloadRules(state)

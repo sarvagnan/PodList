@@ -52,7 +52,7 @@ private actor PublisherChaptersFixture: PublisherReader {
         return url.path.hasSuffix("json") ? Data(json.utf8) : id3Tag()
     }
     func readPrefix(_ url: URL, bytes: Int) async throws -> Data {
-        #expect(bytes == ID3Chapters.probeBytes)
+        #expect(bytes == ID3Chapters.initialProbeBytes)
         return try await read(url)
     }
 }
@@ -218,4 +218,90 @@ private func fetchedAt(_ db: LocalDatabase) async throws -> SQLValue? {
         try await ChapterResolver.resolve(episodeID: "e", origin: nil, database: db, stored: file, transport: server)
     }
     #expect(try await fetchedAt(db) == .null)
+}
+
+private func paddedID3Tag(version: UInt8 = 3, paddingBytes: Int, footer: Bool = false) -> Data {
+    func big(_ n: Int) -> [UInt8] { [UInt8((n >> 24) & 255), UInt8((n >> 16) & 255), UInt8((n >> 8) & 255), UInt8(n & 255)] }
+    func safe(_ n: Int) -> [UInt8] { [UInt8((n >> 21) & 127), UInt8((n >> 14) & 127), UInt8((n >> 7) & 127), UInt8(n & 127)] }
+    func frame(_ name: String, _ body: [UInt8]) -> [UInt8] { Array(name.utf8) + (version == 4 ? safe(body.count) : big(body.count)) + [0, 0] + body }
+    let apic = paddingBytes > 0 ? frame("APIC", [UInt8](repeating: 0xAA, count: paddingBytes)) : []
+    let title = frame("TIT2", [3] + Array("Late Chapter".utf8))
+    let body = Array("late".utf8) + [0] + big(90_000) + big(180_000) + big(0) + big(0) + title
+    let chapter = frame("CHAP", body)
+    let payload = apic + chapter
+    let flags: UInt8 = (version == 4 && footer) ? 0x10 : 0
+    let header = Array("ID3".utf8) + [version, 0, flags] + safe(payload.count)
+    let footerBytes = (version == 4 && footer) ? Array("3DI".utf8) + [version, 0, flags] + safe(payload.count) : []
+    return Data(header + payload + footerBytes)
+}
+
+private actor TwoStageProbePublisher: PublisherReader {
+    struct Request: Equatable, Sendable { let offset: Int; let length: Int }
+    let audio: Data
+    var requests: [Request] = []
+    init(audio: Data) { self.audio = audio }
+    func read(_ url: URL) async throws -> Data {
+        if url.path.hasSuffix("json") { return Data(#"{"chapters":[]}"#.utf8) }
+        return audio
+    }
+    func readPrefix(_ url: URL, bytes: Int) async throws -> Data {
+        requests.append(Request(offset: 0, length: bytes))
+        return Data(audio.prefix(bytes))
+    }
+    func readRange(_ url: URL, offset: Int, length: Int) async throws -> Data {
+        requests.append(Request(offset: offset, length: length))
+        guard offset < audio.count else { return Data() }
+        return Data(audio.dropFirst(offset).prefix(length))
+    }
+}
+
+@Test func id3TagSizeParsesV23V24FooterAndRejectsUnsupportedHeaders() {
+    #expect(ID3Chapters.tagSize(Data("RIFF0000WAVE".utf8)) == nil)
+    #expect(ID3Chapters.tagSize(Data([0x49, 0x44, 0x33, 2, 0, 0, 0, 0, 0, 10])) == nil) // v2.2 unsupported
+    #expect(ID3Chapters.tagSize(Data([0x49, 0x44, 0x33, 3, 0, 0x80, 0, 0, 0, 10])) == nil) // unsync flag unsupported
+    #expect(ID3Chapters.tagSize(Data([0x49, 0x44, 0x33, 3, 0, 0, 0x80, 0, 0, 10])) == nil) // invalid syncsafe MSB
+    let small = id3Tag(version: 3)
+    #expect(ID3Chapters.tagSize(small) == small.count)
+    let v4Footer = paddedID3Tag(version: 4, paddingBytes: 100, footer: true)
+    #expect(ID3Chapters.tagSize(v4Footer) == v4Footer.count)
+}
+
+@Test func twoStageID3ProbeStopsAfterStage1ForNonID3AndSmallTags() async throws {
+    // Non-ID3 (e.g. M4A/MP4): 16 KiB Stage 1 only, zero Stage 2 requests.
+    let db1 = try await chapterDatabase()
+    let nonID3 = TwoStageProbePublisher(audio: Data(repeating: 0x00, count: 128 * 1024))
+    #expect(try await ChapterResolver.resolve(episodeID: "e", origin: nil, database: db1, publisher: nonID3).isEmpty)
+    #expect(await nonID3.requests == [.init(offset: 0, length: ID3Chapters.initialProbeBytes)])
+
+    // Small ID3 tag (< 16 KiB): 16 KiB Stage 1 only, zero Stage 2 requests, chapters extracted.
+    let db2 = try await chapterDatabase()
+    let smallAudio = id3Tag(version: 3) + Data(repeating: 0xFF, count: 64 * 1024)
+    let small = TwoStageProbePublisher(audio: smallAudio)
+    let chapters = try await ChapterResolver.resolve(episodeID: "e", origin: nil, database: db2, publisher: small)
+    #expect(chapters.map(\.title) == ["Chapter Two"])
+    #expect(await small.requests == [.init(offset: 0, length: ID3Chapters.initialProbeBytes)])
+}
+
+@Test func twoStageID3ProbeFetchesExactRemainderForLargeTagAndCapsAtMax() async throws {
+    // Large ID3 tag (~40 KiB): Stage 1 (16 KiB) + Stage 2 (exact remaining bytes up to tagSize).
+    let db1 = try await chapterDatabase()
+    let largeTag = paddedID3Tag(version: 3, paddingBytes: 40_000)
+    let largePublisher = TwoStageProbePublisher(audio: largeTag + Data(repeating: 0xFF, count: 100_000))
+    let chapters = try await ChapterResolver.resolve(episodeID: "e", origin: nil, database: db1, publisher: largePublisher)
+    #expect(chapters.map(\.title) == ["Late Chapter"])
+    #expect(chapters.first?.start == 90)
+    #expect(await largePublisher.requests == [
+        .init(offset: 0, length: ID3Chapters.initialProbeBytes),
+        .init(offset: ID3Chapters.initialProbeBytes, length: largeTag.count - ID3Chapters.initialProbeBytes)
+    ])
+
+    // Huge ID3 tag (> 512 KiB): Stage 2 is capped at ID3Chapters.probeBytes (512 KiB).
+    let db2 = try await chapterDatabase()
+    let hugeTag = paddedID3Tag(version: 4, paddingBytes: 600_000)
+    let hugePublisher = TwoStageProbePublisher(audio: hugeTag)
+    _ = try await ChapterResolver.resolve(episodeID: "e", origin: nil, database: db2, publisher: hugePublisher)
+    #expect(await hugePublisher.requests == [
+        .init(offset: 0, length: ID3Chapters.initialProbeBytes),
+        .init(offset: ID3Chapters.initialProbeBytes, length: ID3Chapters.probeBytes - ID3Chapters.initialProbeBytes)
+    ])
 }

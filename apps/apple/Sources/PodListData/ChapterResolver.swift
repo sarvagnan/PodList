@@ -46,8 +46,18 @@ public enum ChapterResolver {
         if chapters.isEmpty, transport == nil, let stored { readStoredFile(stored) }
         // A stored file already answered for the audio; the publisher's copy has the same bytes.
         if chapters.isEmpty, !readStored, transport == nil, let raw = row?.audioURL, let url = URL(string: raw) {
-            do { chapters = ID3Chapters.parse(try await publisher.readPrefix(url, bytes: ID3Chapters.probeBytes)) }
-            catch { failed = true }
+            do {
+                let stage1 = try await publisher.readPrefix(url, bytes: ID3Chapters.initialProbeBytes)
+                var probed = stage1
+                if let total = ID3Chapters.tagSize(stage1) {
+                    let target = min(total, ID3Chapters.probeBytes)
+                    if target > stage1.count {
+                        let remainder = try await publisher.readRange(url, offset: stage1.count, length: target - stage1.count)
+                        probed.append(remainder)
+                    }
+                }
+                chapters = ID3Chapters.parse(probed)
+            } catch { failed = true }
         }
         chapters = chapters.filter { $0.start.isFinite && $0.start >= 0 }.sorted { $0.start < $1.start }
         if chapters.isEmpty && !cached.isEmpty { return cached }

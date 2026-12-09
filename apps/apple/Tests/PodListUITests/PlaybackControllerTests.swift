@@ -1267,3 +1267,72 @@ func nowPlayingAddPreservesTheCurrentEpisodeAndDetails(placement: Placement) asy
     }
     #expect(lookups.withLock { $0 } == ["a", "a"], "Failed once, then answered none: not asked again")
 }
+
+@MainActor @Test func periodicPlaybackReportsPersistEvery15sButThrottleSyncTo60sWhilePauseSeekFlushSyncImmediately() async throws {
+    let db = try LocalDatabase(path: ":memory:")
+    var state = State.initial()
+    state.playlists[0].entries = [.init(episodeId: "a", position: 0, positionAt: 0)]
+    state.playlists[0].cursor = "a"
+    try await db.saveState(state)
+    try await db.upsertLibrary(subscriptions: [subscription()], episodes: [episode(duration: 600)])
+
+    let audio = FakeAudio()
+    audio.duration = 600
+    let clock = FakePlayerClock(now: 1_000_000)
+    var localUpdates = 0
+    var syncRequests = 0
+    let player = PlaybackController(
+        database: db, origin: nil, audio: audio, clock: clock.clock, systemIntegration: false,
+        changed: { localUpdates += 1 },
+        syncRequested: { syncRequests += 1 }
+    )
+
+    player.play()
+    await player.settle()
+    #expect(syncRequests == 0)
+
+    // 15s, 30s, 45s periodic ticks persist locally to SQLite, but do NOT trigger immediate network sync.
+    for step in [15.0, 30.0, 45.0] {
+        clock.advance(15)
+        audio.tick(step)
+        await player.settle()
+        #expect(try await db.loadState().playlists[0].entries[0].position == step)
+        #expect(syncRequests == 0)
+    }
+    #expect(localUpdates == 3)
+    #expect(try await db.outbox().count == 3)
+
+    // 60s periodic tick triggers network sync.
+    clock.advance(15)
+    audio.tick(60)
+    await player.settle()
+    #expect(try await db.loadState().playlists[0].entries[0].position == 60)
+    #expect(syncRequests == 1)
+
+    // 75s periodic tick defers sync again.
+    clock.advance(15)
+    audio.tick(75)
+    await player.settle()
+    #expect(syncRequests == 1)
+
+    // Pause immediately triggers sync even right after a 15s tick.
+    clock.advance(0.5)
+    audio.position = 75.5
+    player.pause()
+    await player.settle()
+    #expect(syncRequests == 2)
+
+    // Resume, advance 15s (deferred), then flush (app resign) triggers sync immediately.
+    player.play(); await player.settle()
+    clock.advance(15); audio.tick(90.5); await player.settle()
+    #expect(syncRequests == 2)
+    player.flush(); await player.settle()
+    #expect(syncRequests == 3)
+
+    // Seek triggers sync immediately.
+    clock.advance(5)
+    player.seek(200); await player.settle()
+    #expect(syncRequests == 4)
+
+    await player.shutdown()
+}

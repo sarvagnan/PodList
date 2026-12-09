@@ -12,16 +12,19 @@ import ImageIO
 import PodListData
 import UniformTypeIdentifiers
 
-/// Podcast, Episode and Chapter artwork, as one 256 px version of each image (512 px for the large
-/// Now Playing artwork), kept on disk and reused at every size. Library views never fetch a feed's
-/// original image. With a server, its `/api/artwork` resizes and remembers failures; without one, an
-/// original is downloaded when a size it needs is not on disk, downscaled here and stored as JPEG (PNG
-/// when it is transparent), and a publisher's failure is remembered for ``failureRetry``, as the server does.
+/// Podcast, Episode and Chapter artwork, as 128 px thumbnails for compact rows, 256 px for detail
+/// and Inspector views, and 512 px for large Now Playing artwork, kept on disk and reused. Library
+/// views never fetch a feed's original image. With a server, its `/api/artwork` resizes and remembers
+/// failures; without one, an original is downloaded when a size it needs is not on disk, downscaled
+/// here and stored as JPEG (PNG when it is transparent), and a publisher's failure is remembered for
+/// ``failureRetry``, as the server does.
 @MainActor final class ArtworkImages {
     static let shared = ArtworkImages()
 
     enum Size: Int, Sendable, CaseIterable {
-        /// Every size the app draws, the Inspector's included.
+        /// Compact list rows, player bar, queue, and chapter rows (<= 64 pt; 2x Retina = 128 px).
+        case thumbnail = 128
+        /// Larger detail and Inspector views.
         case standard = 256
         /// The large Now Playing artwork and the system's Now Playing image only.
         case large = 512
@@ -241,10 +244,19 @@ import UniformTypeIdentifiers
         return !drawn || stride(from: 3, to: pixels.count, by: 4).contains { pixels[$0] < 255 }
     }
 
+    nonisolated static let acceptHeader = "image/avif, image/webp, image/*;q=0.8"
+
+    nonisolated static func makeRequest(for url: URL) -> URLRequest {
+        var request = URLRequest(url: url)
+        request.timeoutInterval = 30
+        request.setValue("PodList Apple", forHTTPHeaderField: "User-Agent")
+        request.setValue(acceptHeader, forHTTPHeaderField: "Accept")
+        return request
+    }
+
     /// The server's resized image. Its own cache headers are not relied on: the file is kept here.
     @Sendable nonisolated static func read(_ url: URL) async throws -> Data {
-        var request = URLRequest(url: url); request.timeoutInterval = 30
-        request.setValue("PodList Apple", forHTTPHeaderField: "User-Agent")
+        let request = makeRequest(for: url)
         let (data, response) = try await URLSession.shared.data(for: request)
         guard (response as? HTTPURLResponse)?.statusCode == 200, data.count <= 8 * 1024 * 1024 else { throw ArtworkFailure() }
         return data

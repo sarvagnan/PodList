@@ -14,11 +14,15 @@ struct ArtworkView: SwiftUI.View {
     let size: CGFloat
     var initials: String? = nil
     var direct = false
-    /// 256 px everywhere; 512 px only for the large Now Playing artwork.
-    var resolution: ArtworkImages.Size = .standard
+    /// 128 px for <= 64 pt rows, 256 px for detail/Inspector, 512 px for large Now Playing artwork.
+    var resolution: ArtworkImages.Size? = nil
     @State private var loaded: Loaded?
 
-    private struct Loaded { let url: URL; let image: NSImage }
+    var effectiveResolution: ArtworkImages.Size {
+        resolution ?? (size <= 64 ? .thumbnail : .standard)
+    }
+
+    private struct Loaded { let url: URL; let resolution: ArtworkImages.Size; let image: NSImage }
 
     var body: some SwiftUI.View {
         Group {
@@ -32,7 +36,7 @@ struct ArtworkView: SwiftUI.View {
                         placeholder
                     }
                 }
-            } else if !direct, let loaded, loaded.url == url {
+            } else if !direct, let loaded, loaded.url == url, loaded.resolution == effectiveResolution {
                 Image(nsImage: loaded.image).resizable().scaledToFill()
                     .frame(width: size, height: size)
                     .clipShape(RoundedRectangle(cornerRadius: min(12, size / 8)))
@@ -41,10 +45,11 @@ struct ArtworkView: SwiftUI.View {
             }
         }
         .accessibilityLabel("Artwork for \(title)")
-        .task(id: url) {
+        .task(id: "\(url?.absoluteString ?? "")#\(effectiveResolution.rawValue)") {
             guard !direct, let url, Self.canLoad(url) else { loaded = nil; return }
-            if let image = await ArtworkImages.shared.image(url, size: resolution), !Task.isCancelled {
-                loaded = Loaded(url: url, image: image)
+            let target = effectiveResolution
+            if let image = await ArtworkImages.shared.image(url, size: target), !Task.isCancelled {
+                loaded = Loaded(url: url, resolution: target, image: image)
             }
         }
     }
@@ -341,7 +346,7 @@ private struct InspectorEpisodeDetail: SwiftUI.View {
             let chapter = chapterRow.chapter
             HStack {
                 ArtworkView(url: chapter.artwork.flatMap { URL(string: $0.url) } ?? row.artworkURL,
-                            title: row.podcast, size: 40)
+                            title: row.podcast, size: 40, resolution: .thumbnail)
                 VStack(alignment: .leading) {
                     Text(chapter.title.isEmpty ? "Chapter \(index + 1)" : chapter.title)
                     Text(Presentation.time(chapter.start)).macContentFont(.caption).foregroundStyle(MacReadableSecondaryStyle())

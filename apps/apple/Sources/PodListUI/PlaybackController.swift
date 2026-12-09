@@ -114,6 +114,12 @@ public final class PlaybackController {
     @ObservationIgnored private let origin: URL?
     @ObservationIgnored private let downloads: DownloadStore?
     @ObservationIgnored private let changed: @MainActor () async -> Void
+    @ObservationIgnored private let syncRequested: @MainActor () -> Void
+    /// Periodic playing ReportPosition ticks persist locally every 15s, but only trigger
+    /// a network sync push every 60s. Pause, seek, speed, end, flush, and user edits push immediately.
+    public static let periodicSyncIntervalMillis: Int64 = 60_000
+    @ObservationIgnored private var lastSyncRequestedAt: Int64?
+    @ObservationIgnored private var hasDeferredSync = false
     @ObservationIgnored private var queuedSequence = 0
     @ObservationIgnored private var tail: Task<Void, Never>?
     @ObservationIgnored private var timerTask: Task<Void, Never>?
@@ -127,6 +133,7 @@ public final class PlaybackController {
         let ids: [String]
         let at: Int64
         let isPlaying: Bool
+        let periodic: Bool
     }
     @ObservationIgnored private var pendingReport: PendingReport?
     @ObservationIgnored private var session: ListeningSession?
@@ -152,9 +159,11 @@ public final class PlaybackController {
     public init(database: LocalDatabase, origin: URL?, downloads: DownloadStore? = nil,
                 audio: any PlayerAudio = AVPlayerAudio(), clock: PlayerClock = PlayerClock(),
                 systemIntegration: Bool = true,
-                donate: @escaping @MainActor (ActionDonation) -> Void = { _ in }, changed: @escaping @MainActor () async -> Void = {},
+                donate: @escaping @MainActor (ActionDonation) -> Void = { _ in },
+                changed: @escaping @MainActor () async -> Void = {},
+                syncRequested: @escaping @MainActor () -> Void = {},
                 chapters: (@Sendable (_ episodeID: String, _ stored: URL?) async throws -> [Chapter])? = nil) {
-        self.donate = donate; db = database; self.origin = origin; self.downloads = downloads; self.audio = audio; self.clock = clock; self.changed = changed
+        self.donate = donate; db = database; self.origin = origin; self.downloads = downloads; self.audio = audio; self.clock = clock; self.changed = changed; self.syncRequested = syncRequested
         lookUpChapters = chapters ?? { id, stored in
             try await ChapterResolver.resolve(episodeID: id, origin: origin, database: database, stored: stored)
         }
@@ -322,10 +331,17 @@ public final class PlaybackController {
         closed = true; timerTask?.cancel(); chaptersTask?.cancel(); audio.stop(); audio.event = nil
         system?.close(); system = nil
     }
+    private func triggerImmediateSync(at: Int64? = nil) {
+        lastSyncRequestedAt = at ?? clock.now()
+        hasDeferredSync = false
+        syncRequested()
+    }
     private func edit(_ changes: [Change]) async throws {
         guard !changes.isEmpty else { return }
-        try await db.recordAll(changes, at: clock.now())
+        let at = clock.now()
+        try await db.recordAll(changes, at: at)
         await changed()
+        triggerImmediateSync(at: at)
     }
     private func commitPendingReport() async throws {
         guard let pending = pendingReport else { return }
@@ -344,21 +360,46 @@ public final class PlaybackController {
             }
         }
         await changed()
+        let isPurePeriodicReport = pending.periodic && pending.isPlaying && pending.changes.allSatisfy {
+            switch $0 {
+            case .reportPosition, .recordListening: true
+            default: false
+            }
+        }
+        if !isPurePeriodicReport {
+            triggerImmediateSync(at: pending.at)
+        } else if let last = lastSyncRequestedAt, pending.at - last >= Self.periodicSyncIntervalMillis {
+            triggerImmediateSync(at: pending.at)
+        } else {
+            if lastSyncRequestedAt == nil { lastSyncRequestedAt = pending.at }
+            hasDeferredSync = true
+        }
     }
-    private func event(_ event: ListeningSession.Event) async throws {
+    private func event(_ event: ListeningSession.Event, periodic: Bool = false) async throws {
         try await commitPendingReport()
         guard var candidate = session else { return }
         let at = clock.now()
+        if case .play = event, !hasDeferredSync { lastSyncRequestedAt = at }
         let changes = candidate.accept(event, at: at, offsetMinutes: clock.offset(at))
-        if changes.isEmpty { session = candidate; return }
+        if changes.isEmpty {
+            session = candidate
+            if !periodic && hasDeferredSync {
+                switch event {
+                case .pause, .failure, .seek, .speed, .ended, .flush, .externalPlayed:
+                    triggerImmediateSync(at: at)
+                default: break
+                }
+            }
+            return
+        }
         pendingReport = PendingReport(session: candidate, changes: changes, ids: changes.map { _ in UUID().uuidString },
-                                      at: at, isPlaying: wantsPlayback && audio.isPlaying)
+                                      at: at, isPlaying: wantsPlayback && audio.isPlaying, periodic: periodic)
         try await commitPendingReport()
     }
-    private func sample() async throws {
+    private func sample(periodic: Bool = false) async throws {
         guard prepared, audio.isPlaying else { return }
         position = audio.position; duration = audio.duration ?? duration
-        try await event(.position(seconds: position, duration: duration))
+        try await event(.position(seconds: position, duration: duration), periodic: periodic)
     }
     private func refreshState(using fresh: PlaybackRead? = nil) async throws {
         let interval = PerformanceSignposts.begin("PlaybackRefreshState")
@@ -478,7 +519,7 @@ public final class PlaybackController {
         if case .playing = value, !wantsPlayback { audio.pause(); return }
         guard prepared else { return }
         switch value {
-        case .tick: try await sample(); try await checkBoundary(audioEnded: false)
+        case .tick: try await sample(periodic: true); try await checkBoundary(audioEnded: false)
         case .playing:
             guard wantsPlayback else { audio.pause(); return }
             position = audio.position; duration = audio.duration ?? duration; loadingAt = nil
