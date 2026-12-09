@@ -38,6 +38,8 @@ interface WireMeasurement {
   readonly bodyBytes: number
   readonly status: number
   readonly contentEncoding: string | undefined
+  readonly contentType: string | undefined
+  readonly etag: string | undefined
 }
 
 interface RowResult {
@@ -317,6 +319,11 @@ const measureHttp = (
               typeof res.headers["content-encoding"] === "string"
                 ? res.headers["content-encoding"]
                 : undefined,
+            contentType:
+              typeof res.headers["content-type"] === "string"
+                ? res.headers["content-type"]
+                : undefined,
+            etag: typeof res.headers.etag === "string" ? res.headers.etag : undefined,
             body
           })
         })
@@ -336,6 +343,7 @@ const measureProfileRequest = async (
     readonly method?: string
     readonly jsonBody?: unknown
     readonly extraHeaders?: Record<string, string>
+    readonly expectedStatus?: number
   } = {}
 ): Promise<WireMeasurement & { readonly body: Buffer }> => {
   const headers: Record<string, string> = { ...options.extraHeaders }
@@ -358,9 +366,10 @@ const measureProfileRequest = async (
     headers,
     body
   })
-  if (res.status !== 200) {
+  const expectedStatus = options.expectedStatus ?? 200
+  if (res.status !== expectedStatus) {
     throw new Error(
-      `Expected 200 for ${options.method ?? "GET"} ${path} (${profile.name}), got ${res.status}`
+      `Expected ${expectedStatus} for ${options.method ?? "GET"} ${path} (${profile.name}), got ${res.status}`
     )
   }
   return res
@@ -925,19 +934,69 @@ const main = async () => {
       "Artwork",
       "GET /api/artwork (size=128 thumbnail + size=512 detail)",
       async (profile) => {
+        const extraHeaders: Record<string, string> =
+          profile.name === "baseline"
+            ? { accept: "image/webp" }
+            : { accept: "image/avif, image/webp, image/*;q=0.8" }
         const thumb = await measureProfileRequest(
           serverOrigin,
           profile,
-          `/api/artwork?url=${artEncoded}&size=128`
+          `/api/artwork?url=${artEncoded}&size=128`,
+          { extraHeaders }
         )
         const detail = await measureProfileRequest(
           serverOrigin,
           profile,
-          `/api/artwork?url=${artEncoded}&size=512`
+          `/api/artwork?url=${artEncoded}&size=512`,
+          { extraHeaders }
         )
         return {
           bytes: thumb.totalBytes + detail.totalBytes,
-          encoding: detail.contentEncoding ?? thumb.contentEncoding ?? "none (image/webp)"
+          encoding: detail.contentType ?? thumb.contentType ?? "image/webp"
+        }
+      }
+    )
+
+    // 4b) Warm revalidation (If-None-Match -> 304 vs full refetch on baseline)
+    const warmPaths = [
+      "/api/reads/views/view-unplayed?pageSize=100",
+      "/api/sync/pull?since=0",
+      "/api/reads/episodes/ep-0",
+      `/api/artwork?url=${artEncoded}&size=512`
+    ] as const
+    const warmEtags = new Map<string, string>()
+    for (const p of warmPaths) {
+      const seedRes = await measureHttp(serverOrigin, p, {
+        headers: {
+          "x-podlist-protocol-version": "8",
+          accept: "image/avif, image/webp, image/*;q=0.8"
+        }
+      })
+      if (seedRes.etag !== undefined) warmEtags.set(p, seedRes.etag)
+    }
+    await measureAllProfiles(
+      "Conditional GET",
+      "Warm revalidation (view + sync + episode + artwork)",
+      async (profile) => {
+        let sum = 0
+        for (const p of warmPaths) {
+          const etag = profile.name === "baseline" ? undefined : warmEtags.get(p)
+          const r = await measureProfileRequest(serverOrigin, profile, p, {
+            extraHeaders: {
+              "x-podlist-protocol-version": "8",
+              accept:
+                profile.name === "baseline"
+                  ? "image/webp"
+                  : "image/avif, image/webp, image/*;q=0.8",
+              ...(etag !== undefined ? { "if-none-match": etag } : {})
+            },
+            expectedStatus: etag !== undefined ? 304 : 200
+          })
+          sum += r.totalBytes
+        }
+        return {
+          bytes: sum,
+          encoding: profile.name === "baseline" ? "200 full" : "304 Not Modified"
         }
       }
     )

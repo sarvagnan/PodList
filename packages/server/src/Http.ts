@@ -21,6 +21,7 @@ import { HttpApiBuilder, OpenApi } from "effect/http-api"
 import { ArtworkRoute } from "./Artwork.ts"
 import { Catalogue } from "./Catalogue.ts"
 import { Chapters } from "./Chapters.ts"
+import { ConditionalGetLayer } from "./ConditionalGet.ts"
 import { Directory } from "./Directory.ts"
 import { LiveRoute } from "./Live.ts"
 import { AudioRoute } from "./Media.ts"
@@ -302,7 +303,13 @@ export const serverRoutes = (options: {
   readonly artworkDir: string
   readonly webRoot?: string | undefined
 }) => {
-  const routes = Layer.mergeAll(ApiRoutes, LiveRoute, AudioRoute, ArtworkRoute(options.artworkDir))
+  const routes = Layer.mergeAll(
+    ApiRoutes,
+    LiveRoute,
+    AudioRoute,
+    ArtworkRoute(options.artworkDir),
+    ConditionalGetLayer
+  )
   return options.webRoot === undefined
     ? routes
     : Layer.mergeAll(routes, WebApp.route(options.webRoot))
