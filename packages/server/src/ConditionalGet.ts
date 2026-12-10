@@ -1,5 +1,5 @@
 import { createHash } from "node:crypto"
-import { Protocol } from "@podlist/domain"
+import { Protocol, StateStore } from "@podlist/domain"
 import { Effect } from "effect"
 import { type HttpBody, HttpRouter, HttpServerRequest, HttpServerResponse } from "effect/http"
 import { SqlClient } from "effect/sql"
@@ -241,6 +241,26 @@ const makeConditionalGet = Effect.gen(function* () {
   const now = yield* ReadTime
   const provideSql = Effect.provideService(SqlClient.SqlClient, sql)
   let openApiEtag: string | undefined
+  let lastDaysCache:
+    | { readonly state: number; readonly writeVer: number; readonly hasLastDays: boolean }
+    | undefined
+
+  const getHasLastDays = (state: number) =>
+    Effect.gen(function* () {
+      const writeVer = StateStore.writeVersion(sql)
+      if (
+        lastDaysCache !== undefined &&
+        lastDaysCache.state === state &&
+        lastDaysCache.writeVer === writeVer
+      ) {
+        return lastDaysCache.hasLastDays
+      }
+      const [row] = yield* sql<{ found: number }>`
+        SELECT 1 AS found FROM view WHERE instr(doc, '"LastDays"') > 0 LIMIT 1`.pipe(Effect.orDie)
+      const hasLastDays = row !== undefined
+      lastDaysCache = { state, writeVer, hasLastDays }
+      return hasLastDays
+    })
 
   const getCursors = Effect.gen(function* () {
     const real = yield* LibraryCursor.latest
@@ -335,12 +355,9 @@ const makeConditionalGet = Effect.gen(function* () {
         })
       case "viewCounts":
         return Effect.gen(function* () {
-          const [lastDays] = yield* sql<{ found: number }>`
-            SELECT 1 AS found FROM view WHERE instr(doc, '"LastDays"') > 0 LIMIT 1`.pipe(
-            Effect.orDie
-          )
           const { real, announced } = yield* getCursors
-          const bucket = lastDays !== undefined ? minuteBucket(now) : ""
+          const hasLastDays = yield* getHasLastDays(real.state)
+          const bucket = hasLastDays ? minuteBucket(now) : ""
           return weakHash([
             "view-counts",
             String(real.state),
@@ -406,12 +423,13 @@ const makeConditionalGet = Effect.gen(function* () {
 
       // Only pre-short-circuit when the client sent specific ETag(s) (never `*`)
       // and no continuation token (which must be validated by Reads).
+      let preEtag: string | undefined
       if (
         ifNoneMatch !== undefined &&
         !parseIfNoneMatch(ifNoneMatch).wildcard &&
         !url.searchParams.has("continuation")
       ) {
-        const preEtag = yield* computeEtag(spec, url, protocolVersion, now)
+        preEtag = yield* computeEtag(spec, url, protocolVersion, now)
         if (preEtag !== undefined && matchesIfNoneMatch(ifNoneMatch, preEtag)) {
           return notModified(preEtag, spec.cacheControl, vary)
         }
@@ -437,7 +455,8 @@ const makeConditionalGet = Effect.gen(function* () {
           etag = `W/"dir-${bodyHash}"`
         }
       } else {
-        etag = yield* computeEtag(spec, url, protocolVersion, now)
+        // Reuse the pre-computed ETag on cache-miss read-only GETs to avoid duplicate SQL queries.
+        etag = preEtag ?? (yield* computeEtag(spec, url, protocolVersion, now))
         if (etag === undefined) {
           const bodyHash = hashBody(response.body)
           if (bodyHash !== undefined) {

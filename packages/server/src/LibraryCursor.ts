@@ -54,6 +54,25 @@ export const announce = (real: Api.Cursors) =>
 /** The cursors clients are told now. */
 export const announced = Effect.flatMap(latest, announce)
 
+/** Real and announced cursor snapshot shared across all live sockets on one database. */
+export interface CursorSnapshot {
+  readonly real: Api.Cursors
+  readonly held: number
+}
+
+/** Computes a live notice for one connection from a shared cursor snapshot (zero SQL). */
+export const noticeFromSnapshot = (
+  snapshot: CursorSnapshot,
+  last: { readonly state: number; readonly library: number }
+) => {
+  const libraryReset = snapshot.real.library < last.library
+  return {
+    state: snapshot.real.state,
+    library: libraryReset ? snapshot.held : Math.max(snapshot.held, last.library),
+    reset: snapshot.real.state < last.state || libraryReset
+  }
+}
+
 /**
  * What one live connection is told, given what it was told last (or connected with). Its
  * library cursor never goes below what it has: it holds everything up to there already.
@@ -63,13 +82,83 @@ export const announceTo = (last: { readonly state: number; readonly library: num
   Effect.gen(function* () {
     const real = yield* latest
     const held = (yield* announce(real)).library
-    const libraryReset = real.library < last.library
-    return {
-      state: real.state,
-      library: libraryReset ? held : Math.max(held, last.library),
-      reset: real.state < last.state || libraryReset
-    }
+    return noticeFromSnapshot({ real, held }, last)
   })
+
+type Listener = (snapshot: CursorSnapshot) => void
+
+interface Broadcaster {
+  readonly listeners: Set<Listener>
+  timer: ReturnType<typeof setInterval> | null
+  inFlight: boolean
+  pending: boolean
+}
+
+const broadcasters = new WeakMap<SqlClient.SqlClient, Broadcaster>()
+
+const readSnapshot = (sql: SqlClient.SqlClient): Promise<CursorSnapshot> =>
+  Effect.runPromise(
+    Effect.gen(function* () {
+      const real = yield* latest
+      const held = (yield* announce(real)).library
+      return { real, held }
+    }).pipe(Effect.provideService(SqlClient.SqlClient, sql))
+  )
+
+const flushBroadcaster = (sql: SqlClient.SqlClient, b: Broadcaster): void => {
+  if (b.listeners.size === 0) return
+  if (b.inFlight) {
+    b.pending = true
+    return
+  }
+  b.inFlight = true
+  b.pending = false
+  void readSnapshot(sql)
+    .then((snapshot) => {
+      for (const listener of b.listeners) listener(snapshot)
+    })
+    .catch(() => undefined)
+    .finally(() => {
+      b.inFlight = false
+      if (b.pending && b.listeners.size > 0) flushBroadcaster(sql, b)
+    })
+}
+
+/** Wakes all live sockets attached to `sql` immediately after an in-process write. */
+export const notify = (sql: SqlClient.SqlClient): void => {
+  const b = broadcasters.get(sql)
+  if (b !== undefined && b.listeners.size > 0) flushBroadcaster(sql, b)
+}
+
+/**
+ * Subscribes a live connection to the shared per-database cursor broadcaster.
+ * Writes push immediately via `notify(sql)`; a single shared fallback check catches
+ * out-of-band SQLite writes while at least one socket is open.
+ */
+export const subscribe = (
+  sql: SqlClient.SqlClient,
+  listener: Listener,
+  fallbackIntervalMs = 500
+): (() => void) => {
+  let b = broadcasters.get(sql)
+  if (b === undefined) {
+    b = { listeners: new Set(), timer: null, inFlight: false, pending: false }
+    broadcasters.set(sql, b)
+  }
+  b.listeners.add(listener)
+  if (b.timer === null) {
+    const ref = b
+    b.timer = setInterval(() => flushBroadcaster(sql, ref), fallbackIntervalMs)
+    b.timer.unref?.()
+  }
+  return () => {
+    b.listeners.delete(listener)
+    if (b.listeners.size === 0 && b.timer !== null) {
+      clearInterval(b.timer)
+      b.timer = null
+    }
+  }
+}
 
 /** Runs a feed check, holding the announced library cursor until it ends, however it ends. */
 export const feedCheck = <A, E, R>(check: Effect.Effect<A, E, R>) =>
@@ -85,7 +174,10 @@ export const feedCheck = <A, E, R>(check: Effect.Effect<A, E, R>) =>
       () =>
         Effect.sync(() => {
           const hold = holds.get(sql)
-          if (hold && --hold.checks === 0) holds.delete(sql)
+          if (hold && --hold.checks === 0) {
+            holds.delete(sql)
+            notify(sql)
+          }
         })
     )
   })
@@ -99,6 +191,7 @@ export const personMade = <A, E, R>(change: Effect.Effect<A, E, R>) =>
         Effect.map(latest, (real) => {
           const hold = holds.get(sql)
           if (hold) hold.library = Math.max(hold.library, real.library)
+          notify(sql)
         }).pipe(Effect.provideService(SqlClient.SqlClient, sql))
       )
     )

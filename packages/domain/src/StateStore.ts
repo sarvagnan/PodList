@@ -9,6 +9,15 @@ import { FeedRefreshMinutes } from "./Units.ts"
 // Reading and writing user State through any `effect/sql` SQLite client, so the server
 // and every client persist it identically (ADR 0008). Platform-free: no driver here.
 
+const writeVersions = new WeakMap<SqlClient.SqlClient, number>()
+
+/** Monotonic per-client counter incremented whenever StateStore writes to `sql`. */
+export const writeVersion = (sql: SqlClient.SqlClient): number => writeVersions.get(sql) ?? 0
+
+const bumpWriteVersion = (sql: SqlClient.SqlClient): void => {
+  writeVersions.set(sql, (writeVersions.get(sql) ?? 0) + 1)
+}
+
 type Rows = Sql.StateRows
 
 const keys: { readonly [K in keyof Rows]: (row: Rows[K][number]) => string } = {
@@ -88,6 +97,7 @@ export const save = (before: State.State | null, after: State.State) =>
         yield* sql`INSERT OR REPLACE INTO ${sql(table)} ${sql.insert(row as Record<string, unknown>)}`
       }
     }
+    bumpWriteVersion(sql)
   })
 
 /** Query dependencies of the rows changed by an optimistic write or sync. */
@@ -235,6 +245,7 @@ export const saveChanges = (
       else yield* sql`INSERT OR REPLACE INTO setting ${sql.insert(row)}`
     }
 
+    bumpWriteVersion(sql)
     return {
       played,
       episodeFacts: played || episodeFacts,

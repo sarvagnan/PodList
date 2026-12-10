@@ -6,6 +6,7 @@ import { Context, Data, Duration, Effect, Layer, Option, Pull, Semaphore, Stream
 import { FetchHttpClient, HttpClient, HttpClientRequest, HttpClientResponse } from "effect/http"
 import { SqlClient } from "effect/sql"
 import { type ParsedFeed, parseFeed } from "./FeedParser.ts"
+import * as LibraryCursor from "./LibraryCursor.ts"
 
 // Fetching and storing podcast feeds into the Library catalogue (the shared
 // subscription and episode tables). Episodes are never deleted because a feed stopped
@@ -307,25 +308,51 @@ export class Library extends Context.Service<
               title IS NOT ${feed.title} OR author IS NOT ${feed.author} OR
               description IS NOT ${feed.description} OR artwork_url IS NOT ${feed.artworkUrl} OR
               website_url IS NOT ${feed.link})`
+
+          // Load existing episodes for this Subscription once and index in memory (O(E) vs O(E²)).
+          type MutableStoredEpisode = {
+            -readonly [K in keyof StoredEpisode]: StoredEpisode[K]
+          }
+          const storedEpisodes: Array<MutableStoredEpisode> = (yield* sql<StoredEpisode>`
+            SELECT id, guid, title, description, published, duration,
+              audio_url AS audioUrl, artwork_url, website_url,
+              audio_updated_at, chapters_url, chapters_fetched_at
+            FROM episode
+            WHERE subscription_id = ${subscriptionId}`).map((row) => ({ ...row }))
+          const candidatesFor = EpisodeIdentity.indexEpisodeCandidates(storedEpisodes)
+          const stagedByGuid = new Map<string, MutableStoredEpisode>()
+
           let added = 0
           let changed = 0
           const guidsInFeed = new Set(feed.episodes.map((e) => e.guid))
+          const inserts: Array<Record<string, unknown>> = []
+          const updates: Array<{
+            readonly id: string
+            readonly guid: string
+            readonly title: string
+            readonly titleFolded: string | null
+            readonly description: string
+            readonly descriptionFolded: string | null
+            readonly published: number
+            readonly duration: number | null
+            readonly audioUrl: string
+            readonly artworkUrl: string | null
+            readonly websiteUrl: string | null
+            readonly audioUpdatedAt: number | null
+            readonly chaptersUrl: string | null
+            readonly chaptersFetchedAt: number | null
+          }> = []
+
+          const now = Date.now()
           for (const e of feed.episodes) {
-            // SQLite narrows the candidates. The shared matcher resolves GUID priority and ambiguity.
-            const exact = yield* sql<StoredEpisode>`
-              SELECT *, audio_url AS audioUrl FROM episode
-              WHERE subscription_id = ${subscriptionId} AND guid = ${e.guid}`
-            const candidates = exact.length
-              ? exact
-              : yield* sql<StoredEpisode>`
-                  SELECT *, audio_url AS audioUrl FROM episode
-                  WHERE subscription_id = ${subscriptionId}
-                    AND (audio_url = ${e.audioUrl} OR (title = ${e.title} AND published = ${e.published}))`
-            const existing = EpisodeIdentity.matchEpisode(e, candidates, guidsInFeed)
+            const existing =
+              stagedByGuid.get(e.guid) ??
+              EpisodeIdentity.matchEpisode(e, candidatesFor(e), guidsInFeed)
             if (existing === undefined) {
               added++
-              yield* sql`INSERT INTO episode ${sql.insert({
-                id: episodeId(subscriptionId, e.guid),
+              const id = episodeId(subscriptionId, e.guid)
+              inserts.push({
+                id,
                 subscription_id: subscriptionId,
                 guid: e.guid,
                 title: e.title,
@@ -338,7 +365,21 @@ export class Library extends Context.Service<
                 artwork_url: e.artworkUrl,
                 website_url: e.link,
                 chapters_url: e.chaptersUrl
-              })}`
+              })
+              stagedByGuid.set(e.guid, {
+                id,
+                guid: e.guid,
+                title: e.title,
+                description: e.description,
+                published: e.published,
+                duration: e.duration,
+                audioUrl: e.audioUrl,
+                artwork_url: e.artworkUrl,
+                website_url: e.link,
+                audio_updated_at: null,
+                chapters_url: e.chaptersUrl,
+                chapters_fetched_at: null
+              })
               continue
             }
             const same =
@@ -358,28 +399,92 @@ export class Library extends Context.Service<
               existing.duration !== null &&
               e.duration !== null &&
               Math.abs(existing.duration - e.duration) > audioChangeThreshold
-            yield* sql`UPDATE episode SET
-                guid = ${e.guid},
-                title = ${e.title},
-                title_folded = ${Mentions.fold(e.title)},
-                description_folded = ${Mentions.fold(e.description)},
-                description = ${e.description},
-                published = ${e.published},
-                duration = ${e.duration},
-                audio_url = ${e.audioUrl},
-                artwork_url = ${e.artworkUrl},
-                website_url = ${e.link},
-                audio_updated_at = ${audioReplaced ? Date.now() : existing.audio_updated_at},
-                chapters_url = ${e.chaptersUrl},
-                chapters_fetched_at = ${
-                  audioReplaced || existing.chapters_url !== e.chaptersUrl
-                    ? null
-                    : existing.chapters_fetched_at
-                }
-              WHERE id = ${existing.id}`
+            const nextAudioUpdatedAt = audioReplaced ? now : existing.audio_updated_at
+            const nextChaptersFetchedAt =
+              audioReplaced || existing.chapters_url !== e.chaptersUrl
+                ? null
+                : existing.chapters_fetched_at
+            const titleChanged = existing.title !== e.title
+            const descriptionChanged = existing.description !== e.description
+            updates.push({
+              id: existing.id,
+              guid: e.guid,
+              title: e.title,
+              titleFolded: titleChanged ? Mentions.fold(e.title) : null,
+              description: e.description,
+              descriptionFolded: descriptionChanged ? Mentions.fold(e.description) : null,
+              published: e.published,
+              duration: e.duration,
+              audioUrl: e.audioUrl,
+              artworkUrl: e.artworkUrl,
+              websiteUrl: e.link,
+              audioUpdatedAt: nextAudioUpdatedAt,
+              chaptersUrl: e.chaptersUrl,
+              chaptersFetchedAt: nextChaptersFetchedAt
+            })
+            // Mutate in place so subsequent items in this feed see the claimed guid/fields.
+            if (existing.guid !== e.guid) stagedByGuid.delete(existing.guid)
+            existing.guid = e.guid
+            existing.title = e.title
+            existing.description = e.description
+            existing.published = e.published
+            existing.duration = e.duration
+            existing.audioUrl = e.audioUrl
+            existing.artwork_url = e.artworkUrl
+            existing.website_url = e.link
+            existing.audio_updated_at = nextAudioUpdatedAt
+            existing.chapters_url = e.chaptersUrl
+            existing.chapters_fetched_at = nextChaptersFetchedAt
+            stagedByGuid.set(e.guid, existing)
           }
+
+          for (let offset = 0; offset < inserts.length; offset += 128) {
+            const [first, ...rest] = inserts.slice(offset, offset + 128)
+            if (first !== undefined) {
+              yield* sql`INSERT INTO episode ${sql.insert([first, ...rest])}`
+            }
+          }
+
+          for (const u of updates) {
+            if (u.titleFolded !== null || u.descriptionFolded !== null) {
+              yield* sql`UPDATE episode SET
+                  guid = ${u.guid},
+                  title = ${u.title},
+                  title_folded = ${u.titleFolded ?? Mentions.fold(u.title)},
+                  description_folded = ${u.descriptionFolded ?? Mentions.fold(u.description)},
+                  description = ${u.description},
+                  published = ${u.published},
+                  duration = ${u.duration},
+                  audio_url = ${u.audioUrl},
+                  artwork_url = ${u.artworkUrl},
+                  website_url = ${u.websiteUrl},
+                  audio_updated_at = ${u.audioUpdatedAt},
+                  chapters_url = ${u.chaptersUrl},
+                  chapters_fetched_at = ${u.chaptersFetchedAt}
+                WHERE id = ${u.id}`
+            } else {
+              yield* sql`UPDATE episode SET
+                  guid = ${u.guid},
+                  published = ${u.published},
+                  duration = ${u.duration},
+                  audio_url = ${u.audioUrl},
+                  artwork_url = ${u.artworkUrl},
+                  website_url = ${u.websiteUrl},
+                  audio_updated_at = ${u.audioUpdatedAt},
+                  chapters_url = ${u.chaptersUrl},
+                  chapters_fetched_at = ${u.chaptersFetchedAt}
+                WHERE id = ${u.id}`
+            }
+          }
+
           return { added, changed }
-        }).pipe(sql.withTransaction, Effect.orDie)
+        }).pipe(
+          sql.withTransaction,
+          Effect.tap(({ added, changed }) =>
+            added > 0 || changed > 0 ? Effect.sync(() => LibraryCursor.notify(sql)) : Effect.void
+          ),
+          Effect.orDie
+        )
 
       const readFeed = (feedUrl: string) =>
         Effect.gen(function* () {

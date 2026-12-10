@@ -74,6 +74,21 @@ export const migrations = {
   })
 } satisfies Record<string, Effect.Effect<void, unknown, SqlClient.SqlClient>>
 
+/** Removes the redundant DELETE B-tree probe inside AFTER INSERT catalogue_change triggers. */
+export const performanceMigrations = {
+  "0010_catalogue_insert_trigger": Effect.gen(function* () {
+    const sql = yield* SqlClient.SqlClient
+    for (const table of ["subscription", "episode"]) {
+      yield* sql.unsafe(`DROP TRIGGER ${table}_insert_change`)
+      yield* sql.unsafe(`CREATE TRIGGER ${table}_insert_change
+        AFTER INSERT ON ${table}
+        BEGIN
+          INSERT OR REPLACE INTO catalogue_change (kind, row_id) VALUES ('${table}', NEW.id);
+        END`)
+    }
+  })
+} satisfies Record<string, Effect.Effect<void, unknown, SqlClient.SqlClient>>
+
 export interface CatalogueChanges {
   readonly cursor: number
   readonly subscriptions: ReadonlyArray<Domain.Subscription>
@@ -98,9 +113,9 @@ interface EpisodeRow {
   readonly audio_updated_at: number | null
 }
 
-const decodeEpisode = Schema.decodeUnknownSync(Domain.Episode)
-const toEpisode = (row: EpisodeRow) =>
-  decodeEpisode({
+const decodeChapters = Schema.decodeUnknownSync(Schema.Array(Domain.Chapter))
+const toEpisode = (row: EpisodeRow): Domain.Episode =>
+  Object.assign(Object.create(Domain.Episode.prototype) as Domain.Episode, {
     id: row.id,
     subscriptionId: row.subscription_id,
     guid: row.guid,
@@ -110,8 +125,13 @@ const toEpisode = (row: EpisodeRow) =>
     duration: row.duration,
     audioUrl: row.audio_url,
     websiteUrl: row.website_url,
-    artwork: row.artwork_url === null ? null : { url: row.artwork_url },
-    chapters: JSON.parse(row.chapters),
+    artwork:
+      row.artwork_url === null
+        ? null
+        : Object.assign(Object.create(Domain.Artwork.prototype) as Domain.Artwork, {
+            url: row.artwork_url
+          }),
+    chapters: row.chapters === "[]" ? [] : decodeChapters(JSON.parse(row.chapters)),
     audioUpdatedAt: row.audio_updated_at
   })
 
@@ -147,7 +167,10 @@ export class Catalogue extends Context.Service<
           const episodes =
             episodeIds.length === 0
               ? []
-              : yield* sql<EpisodeRow>`SELECT * FROM episode WHERE ${sql.in("id", episodeIds)}`
+              : yield* sql<EpisodeRow>`
+                  SELECT id, subscription_id, guid, title, description, published, duration,
+                    audio_url, artwork_url, website_url, chapters, audio_updated_at
+                  FROM episode WHERE ${sql.in("id", episodeIds)}`
           const subscriptionIds = new Set(changedSubscriptionIds)
           if (includeReferencedSubscriptions) {
             for (const episode of episodes) subscriptionIds.add(episode.subscription_id)
@@ -155,7 +178,10 @@ export class Catalogue extends Context.Service<
           const subscriptionRows =
             subscriptionIds.size === 0
               ? []
-              : yield* sql<SubscriptionRow>`SELECT * FROM subscription WHERE ${sql.in("id", [...subscriptionIds])}`
+              : yield* sql<SubscriptionRow>`
+                  SELECT id, feed_url, title, author, description, artwork_url, website_url,
+                    subscribed_at, unsubscribed_at, played_threshold, playback_settings
+                  FROM subscription WHERE ${sql.in("id", [...subscriptionIds])}`
           const subscriptions: Domain.Subscription[] = []
           const referencedSubscriptions: Domain.Subscription[] = []
           for (const row of subscriptionRows) {

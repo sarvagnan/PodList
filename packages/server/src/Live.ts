@@ -1,10 +1,10 @@
 import { NodeHttpServerRequest } from "@effect/platform-node"
 import { Reads } from "@podlist/api"
-import { Effect } from "effect"
+import { Effect, Option, Queue } from "effect"
 import { HttpRouter, HttpServerRequest, HttpServerResponse } from "effect/http"
 import { SqlClient } from "effect/sql"
+import * as LibraryCursor from "./LibraryCursor.ts"
 import { liveLimits } from "./LiveSocket.ts"
-import { announceTo } from "./LibraryCursor.ts"
 
 /** The proxy preserves Host and supplies X-Forwarded-Proto for HTTPS termination. */
 export const sameOrigin = (
@@ -29,7 +29,7 @@ export const makeLiveRoute = (
     Effect.gen(function* () {
       const sql = yield* SqlClient.SqlClient
       const current = (last: { readonly state: number; readonly library: number }) =>
-        announceTo(last).pipe(Effect.provideService(SqlClient.SqlClient, sql))
+        LibraryCursor.announceTo(last).pipe(Effect.provideService(SqlClient.SqlClient, sql))
       let total = 0
       const profiles = new Map<string, number>()
       const peers = new Map<string, number>()
@@ -97,24 +97,32 @@ export const makeLiveRoute = (
                       const writer = yield* socket.writer
                       const send = Effect.gen(function* () {
                         let last = { state, library }
-                        let ticks = 0
-                        let initial = true
-                        while (true) {
-                          const next = yield* current(last)
-                          if (
-                            initial ||
-                            next.state !== last.state ||
-                            next.library !== last.library ||
-                            ticks >= 30
-                          ) {
-                            yield* writer.write(JSON.stringify(next))
-                            last = { state: next.state, library: next.library }
-                            ticks = 0
-                            initial = false
+                        const initial = yield* current(last)
+                        yield* writer.write(JSON.stringify(initial))
+                        last = { state: initial.state, library: initial.library }
+
+                        const queue = yield* Queue.sliding<LibraryCursor.CursorSnapshot>(1)
+                        const unsubscribe = LibraryCursor.subscribe(sql, (snapshot) => {
+                          Queue.offerUnsafe(queue, snapshot)
+                        })
+                        return yield* Effect.gen(function* () {
+                          while (true) {
+                            const taken = yield* Queue.take(queue).pipe(
+                              Effect.timeoutOption("15 seconds")
+                            )
+                            if (Option.isSome(taken)) {
+                              const next = LibraryCursor.noticeFromSnapshot(taken.value, last)
+                              if (next.state !== last.state || next.library !== last.library) {
+                                yield* writer.write(JSON.stringify(next))
+                                last = { state: next.state, library: next.library }
+                              }
+                            } else {
+                              const next = yield* current(last)
+                              yield* writer.write(JSON.stringify(next))
+                              last = { state: next.state, library: next.library }
+                            }
                           }
-                          ticks++
-                          yield* Effect.sleep("500 millis")
-                        }
+                        }).pipe(Effect.ensuring(Effect.sync(unsubscribe)))
                       })
                       // Reading notices peer close immediately and cancels the notification loop.
                       yield* Effect.raceFirst(send, Effect.forever(reader.pull))

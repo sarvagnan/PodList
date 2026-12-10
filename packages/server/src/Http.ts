@@ -59,6 +59,8 @@ export const SystemHandlers = HttpApiBuilder.group(
   })
 )
 
+const decodeOperation = Schema.decodeUnknownEffect(Operation.Operation)
+
 export const SyncHandlers = HttpApiBuilder.group(
   PodListApi,
   "sync",
@@ -76,13 +78,18 @@ export const SyncHandlers = HttpApiBuilder.group(
                 unsupportedOperations
               })
             )
-          const operations = yield* Schema.decodeUnknownEffect(Schema.Array(Operation.Operation))(
-            payload.operations.map((operation) =>
-              operation instanceof Operation.Operation
-                ? Schema.encodeSync(Operation.Operation)(operation)
-                : operation
-            )
-          ).pipe(Effect.mapError(() => new Sync.InvalidOperation()))
+          const operations: Array<Operation.Operation> = []
+          for (const item of payload.operations) {
+            if (item instanceof Operation.Operation) {
+              operations.push(item)
+            } else {
+              operations.push(
+                yield* decodeOperation(item).pipe(
+                  Effect.mapError(() => new Sync.InvalidOperation())
+                )
+              )
+            }
+          }
           const result = yield* store.push(operations)
           return new Sync.PushResponse({
             ...result,

@@ -6,7 +6,7 @@ import * as Listening from "./Listening.ts"
 import type { Change, Operation } from "./Operation.ts"
 import { PlaybackSettings } from "./PlaybackSettings.ts"
 import * as PlayedRules from "./PlayedRules.ts"
-import { DefaultPlaylistId, Entry, Playlist } from "./Playlist.ts"
+import { cloneEntry, clonePlaylist, DefaultPlaylistId, makeEntry, Playlist } from "./Playlist.ts"
 import * as PlaylistRules from "./PlaylistRules.ts"
 import * as TimelineRules from "./TimelineRules.ts"
 import { EpochMillis, FeedRefreshMinutes, PositiveInt, Seconds } from "./Units.ts"
@@ -39,6 +39,29 @@ export class State extends Schema.Class<State>("@podlist/domain/State")({
   feedRefreshMinutes: Schema.optionalKey(FeedRefreshMinutes)
 }) {}
 
+/** Fast prototype-preserving clone for already-validated internal State transitions. */
+export const cloneState = (
+  state: State,
+  patch: Partial<ConstructorParameters<typeof State>[0]>
+): State => Object.assign(Object.create(State.prototype) as State, state, patch)
+
+const makeEpisodeState = (props: ConstructorParameters<typeof EpisodeState>[0]): EpisodeState =>
+  Object.assign(Object.create(EpisodeState.prototype) as EpisodeState, props)
+
+const makePlayed = (props: ConstructorParameters<typeof Played>[0]): Played =>
+  Object.assign(Object.create(Played.prototype) as Played, props)
+
+const makeTrashedPlaylist = (
+  props: ConstructorParameters<typeof TrashedPlaylist>[0]
+): TrashedPlaylist =>
+  Object.assign(Object.create(TrashedPlaylist.prototype) as TrashedPlaylist, props)
+
+const makePlaylist = (props: ConstructorParameters<typeof Playlist>[0]): Playlist =>
+  Object.assign(Object.create(Playlist.prototype) as Playlist, props)
+
+const makeDownloadRule = (props: ConstructorParameters<typeof DownloadRule>[0]): DownloadRule =>
+  Object.assign(Object.create(DownloadRule.prototype) as DownloadRule, props)
+
 export const defaultTrashDays = 30
 const day = 86_400_000
 
@@ -50,10 +73,18 @@ export const feedRefreshMinutesOf = (state: State): FeedRefreshMinutes =>
 
 /** Lets go of Playlists kept longer than the Trash keeps them. */
 const purgeTrash = (state: State, at: EpochMillis): State => {
-  const trash = trashOf(state)
+  const trash = state.trash
+  if (trash === undefined || trash.length === 0) return state
   const cutoff = at - trashDaysOf(state) * day
-  const kept = trash.filter((t) => t.deletedAt >= cutoff)
-  return kept.length === trash.length ? state : new State({ ...state, trash: kept })
+  let expired = false
+  for (let i = 0; i < trash.length; i++) {
+    if (trash[i]!.deletedAt < cutoff) {
+      expired = true
+      break
+    }
+  }
+  if (!expired) return state
+  return cloneState(state, { trash: trash.filter((t) => t.deletedAt >= cutoff) })
 }
 
 export const initial = (playbackSettings: PlaybackSettings): State =>
@@ -83,6 +114,11 @@ export interface Context {
   readonly at: EpochMillis
 }
 
+/** Copy-on-write mutable draft used only inside batch `applyOperations` and `rewind`. */
+interface EpisodeStatesDraft {
+  episodeStates: Record<string, EpisodeState> | null
+}
+
 const findPlaylist = (state: State, id: PlaylistId) => state.playlists.find((p) => p.id === id)
 
 /** The Playlist after an edit, with the edit recorded; no change records nothing. */
@@ -95,32 +131,48 @@ const edited = (
 ) => (after === before ? before : TimelineRules.recordEdit(after, kind, episodeId, at))
 
 const withPlaylist = (state: State, id: PlaylistId, f: (p: Playlist) => Playlist): State => {
-  const playlist = findPlaylist(state, id)
-  if (playlist === undefined) return state
+  const index = state.playlists.findIndex((p) => p.id === id)
+  if (index === -1) return state
+  const playlist = state.playlists[index]!
   const next = f(playlist)
   if (next === playlist) return state
-  return new State({
-    ...state,
-    playlists: state.playlists.map((p) => (p.id === id ? next : p))
-  })
+  const playlists = state.playlists.slice()
+  playlists[index] = next
+  return cloneState(state, { playlists })
 }
 
 /** Sets an Episode's state, dropping the record when it is back to the default. */
 const setEpisodeState = (
-  state: State,
+  episodeStates: Record<string, EpisodeState>,
   episodeId: EpisodeId,
-  patch: { readonly played?: Played | null; readonly starred?: boolean }
+  patch: { readonly played?: Played | null; readonly starred?: boolean },
+  draft?: EpisodeStatesDraft
 ): Record<string, EpisodeState> => {
-  const current = state.episodeStates[episodeId]
+  const current = episodeStates[episodeId]
   const played = patch.played === undefined ? (current?.played ?? null) : patch.played
   const starred = patch.starred ?? current?.starred ?? false
-  const { [episodeId]: _, ...rest } = state.episodeStates
-  if (played === null && !starred) return rest
-  return { ...rest, [episodeId]: new EpisodeState({ episodeId, played, starred }) }
+  if (played === null && !starred) {
+    if (current === undefined) return episodeStates
+    if (draft !== undefined) {
+      draft.episodeStates ??= { ...episodeStates }
+      delete draft.episodeStates[episodeId]
+      return draft.episodeStates
+    }
+    const next = { ...episodeStates }
+    delete next[episodeId]
+    return next
+  }
+  const value = makeEpisodeState({ episodeId, played, starred })
+  if (draft !== undefined) {
+    draft.episodeStates ??= { ...episodeStates }
+    draft.episodeStates[episodeId] = value
+    return draft.episodeStates
+  }
+  return { ...episodeStates, [episodeId]: value }
 }
 
 const replace = (state: State, patch: Partial<ConstructorParameters<typeof State>[0]>) =>
-  new State({ ...state, ...patch })
+  cloneState(state, patch)
 
 /**
  * Applies one change. A change whose target no longer exists, or that would break
@@ -129,7 +181,12 @@ const replace = (state: State, patch: Partial<ConstructorParameters<typeof State
 export const apply = (state: State, change: Change, context: Context): State =>
   purgeTrash(applyChange(state, change, context), context.at)
 
-const applyChange = (state: State, change: Change, context: Context): State => {
+const applyChange = (
+  state: State,
+  change: Change,
+  context: Context,
+  draft?: EpisodeStatesDraft
+): State => {
   switch (change._tag) {
     // Each edit that changes the Playlist goes on its Listening Timeline too.
     case "AddEntry":
@@ -171,7 +228,7 @@ const applyChange = (state: State, change: Change, context: Context): State => {
       return replace(state, {
         playlists: [
           ...state.playlists,
-          new Playlist({
+          makePlaylist({
             id: change.playlistId,
             name: change.name,
             isDefault: false,
@@ -185,13 +242,11 @@ const applyChange = (state: State, change: Change, context: Context): State => {
       })
     case "RenamePlaylist":
       return withPlaylist(state, change.playlistId, (p) =>
-        p.isDefault ? p : new Playlist({ ...p, name: change.name })
+        p.isDefault ? p : clonePlaylist(p, { name: change.name })
       )
     case "SetClearOnPlayed":
-      return withPlaylist(
-        state,
-        change.playlistId,
-        (p) => new Playlist({ ...p, clearOnPlayed: change.clearOnPlayed })
+      return withPlaylist(state, change.playlistId, (p) =>
+        clonePlaylist(p, { clearOnPlayed: change.clearOnPlayed })
       )
     case "DeletePlaylist": {
       const playlist = findPlaylist(state, change.playlistId)
@@ -202,7 +257,7 @@ const applyChange = (state: State, change: Change, context: Context): State => {
           state.activePlaylistId === change.playlistId ? DefaultPlaylistId : state.activePlaylistId,
         trash: [
           ...trashOf(state).filter((t) => t.playlist.id !== change.playlistId),
-          new TrashedPlaylist({ playlist, deletedAt: context.at })
+          makeTrashedPlaylist({ playlist, deletedAt: context.at })
         ]
       })
     }
@@ -229,35 +284,62 @@ const applyChange = (state: State, change: Change, context: Context): State => {
     case "SetActivePlaylist":
       if (findPlaylist(state, change.playlistId) === undefined) return state
       return replace(state, { activePlaylistId: change.playlistId })
-    case "SetStar":
-      return replace(state, {
-        episodeStates: setEpisodeState(state, change.episodeId, { starred: change.starred })
-      })
-    case "MarkPlayed": {
-      const played = new Played({ at: context.at, source: change.source })
-      const source = change.source
-      return replace(state, {
-        episodeStates: setEpisodeState(state, change.episodeId, { played }),
-        playlists: state.playlists.map((p) => {
-          const next = PlayedRules.onPlayed(
-            p,
-            change.episodeId,
-            source._tag === "Playback" && source.playlistId === p.id,
-            context.at
-          )
-          // Marked Played by hand, while it was one of this Playlist's Entries.
-          const byHand =
-            source._tag === "User" && p.entries.some((e) => e.episodeId === change.episodeId)
-          return byHand
-            ? TimelineRules.recordEdit(next, "markedPlayed", change.episodeId, context.at)
-            : next
-        })
-      })
+    case "SetStar": {
+      const episodeStates = setEpisodeState(
+        state.episodeStates,
+        change.episodeId,
+        { starred: change.starred },
+        draft
+      )
+      return episodeStates === state.episodeStates && draft === undefined
+        ? state
+        : replace(state, { episodeStates })
     }
-    case "MarkUnplayed":
-      return replace(state, {
-        episodeStates: setEpisodeState(state, change.episodeId, { played: null })
-      })
+    case "MarkPlayed": {
+      const played = makePlayed({ at: context.at, source: change.source })
+      const source = change.source
+      const episodeStates = setEpisodeState(
+        state.episodeStates,
+        change.episodeId,
+        { played },
+        draft
+      )
+      let playlists: ReadonlyArray<Playlist> = state.playlists
+      let copiedPlaylists: Array<Playlist> | null = null
+      for (let i = 0; i < state.playlists.length; i++) {
+        const p = state.playlists[i]!
+        const nextBase = PlayedRules.onPlayed(
+          p,
+          change.episodeId,
+          source._tag === "Playback" && source.playlistId === p.id,
+          context.at
+        )
+        // Marked Played by hand, while it was one of this Playlist's Entries.
+        const byHand =
+          source._tag === "User" &&
+          (nextBase !== p || p.entries.some((e) => e.episodeId === change.episodeId))
+        const next = byHand
+          ? TimelineRules.recordEdit(nextBase, "markedPlayed", change.episodeId, context.at)
+          : nextBase
+        if (next !== p) {
+          copiedPlaylists ??= state.playlists.slice()
+          copiedPlaylists[i] = next
+        }
+      }
+      if (copiedPlaylists !== null) playlists = copiedPlaylists
+      return replace(state, { episodeStates, playlists })
+    }
+    case "MarkUnplayed": {
+      const episodeStates = setEpisodeState(
+        state.episodeStates,
+        change.episodeId,
+        { played: null },
+        draft
+      )
+      return episodeStates === state.episodeStates && draft === undefined
+        ? state
+        : replace(state, { episodeStates })
+    }
     case "SaveView":
       return replace(state, {
         views: state.views.some((v) => v.id === change.view.id)
@@ -282,7 +364,7 @@ const applyChange = (state: State, change: Change, context: Context): State => {
       return replace(state, {
         downloadRules: [
           ...state.downloadRules.filter((r) => !same(r)),
-          new DownloadRule({ ...rule, ...(since === undefined ? {} : { since }) })
+          makeDownloadRule({ ...rule, ...(since === undefined ? {} : { since }) })
         ]
       })
     }
@@ -301,9 +383,10 @@ const applyChange = (state: State, change: Change, context: Context): State => {
           : state,
         change.playlistId,
         (p) => {
-          const entry = p.entries.find((e) => e.episodeId === change.episodeId)
+          const entryIndex = p.entries.findIndex((e) => e.episodeId === change.episodeId)
           // The latest listen wins: a report older than what we have is stale (ADR 0003).
-          if (entry === undefined) return p
+          if (entryIndex === -1) return p
+          const entry = p.entries[entryIndex]!
           const recorded = TimelineRules.record(
             p,
             change.episodeId,
@@ -311,18 +394,16 @@ const applyChange = (state: State, change: Change, context: Context): State => {
             change.listenedAt
           )
           if (change.listenedAt < entry.positionAt) return recorded
-          return new Playlist({
-            ...recorded,
-            entries: recorded.entries.map((e) =>
-              e === entry
-                ? new Entry({ ...e, position: change.position, positionAt: change.listenedAt })
-                : e
-            )
+          const entries = recorded.entries.slice()
+          entries[entryIndex] = cloneEntry(entry, {
+            position: change.position,
+            positionAt: change.listenedAt
           })
+          return clonePlaylist(recorded, { entries })
         }
       )
     case "Rewind":
-      return rewind(state, change.playlistId, change.to, context.at)
+      return rewind(state, change.playlistId, change.to, context.at, draft)
     // Both need the Library catalogue (which Episodes a Subscription has, and the
     // Subscription record itself), so the server applies them to its own tables.
     case "MarkSubscriptionPlayed":
@@ -338,70 +419,83 @@ const applyChange = (state: State, change: Change, context: Context): State => {
  * the current Entry. The Cursor and Position go back to the moment. Deliberate edits
  * (adds, reorders, Episodes marked Played by hand) are kept.
  */
-const rewind = (state: State, playlistId: PlaylistId, to: EpochMillis, at: EpochMillis): State => {
-  const playlist = findPlaylist(state, playlistId)
+const rewind = (
+  state: State,
+  playlistId: PlaylistId,
+  to: EpochMillis,
+  at: EpochMillis,
+  outerDraft?: EpisodeStatesDraft
+): State => {
+  const playlistIndex = state.playlists.findIndex((p) => p.id === playlistId)
+  const playlist = playlistIndex === -1 ? undefined : state.playlists[playlistIndex]
   const point = playlist === undefined ? undefined : TimelineRules.pointAt(playlist, to)
   if (playlist === undefined || point === undefined) return state
 
   const finished = playlist.history.filter((h) => h.finishedAt > to).reverse()
+  const draft: EpisodeStatesDraft = outerDraft ?? { episodeStates: null }
   let episodeStates = state.episodeStates
   for (const { episodeId } of finished) {
     const played = episodeStates[episodeId]?.played
     const byThisPlayback =
       played?.source._tag === "Playback" && played.source.playlistId === playlistId
     if (played && byThisPlayback && played.at > to) {
-      episodeStates = setEpisodeState(new State({ ...state, episodeStates }), episodeId, {
-        played: null
-      })
+      episodeStates = setEpisodeState(episodeStates, episodeId, { played: null }, draft)
     }
   }
 
   // Entries come back where they were: before the Entry that followed them when they
   // finished, newest first so earlier ones line up in front; otherwise before the Cursor.
-  let entries = [...playlist.entries]
-  const has = (id: EpisodeId) => entries.some((e) => e.episodeId === id)
+  const entries = playlist.entries.slice()
+  const present = new Set<string>(entries.map((e) => e.episodeId))
   const restore = (episodeId: EpisodeId, followedBy: EpisodeId | null | undefined) => {
-    if (has(episodeId)) return
+    if (present.has(episodeId)) return
     const anchor =
-      followedBy != null && has(followedBy)
+      followedBy != null && present.has(followedBy)
         ? entries.findIndex((e) => e.episodeId === followedBy)
-        : playlist.cursor !== null && has(playlist.cursor)
+        : playlist.cursor !== null && present.has(playlist.cursor)
           ? entries.findIndex((e) => e.episodeId === playlist.cursor)
           : entries.length
-    entries = [
-      ...entries.slice(0, anchor),
-      new Entry({ episodeId, position: Seconds.make(0), positionAt: at }),
-      ...entries.slice(anchor)
-    ]
+    entries.splice(anchor, 0, makeEntry({ episodeId, position: Seconds.make(0), positionAt: at }))
+    present.add(episodeId)
   }
-  for (const h of [...finished].reverse()) restore(h.episodeId, h.followedBy)
+  for (let i = finished.length - 1; i >= 0; i--) {
+    const h = finished[i]!
+    restore(h.episodeId, h.followedBy)
+  }
   restore(point.episodeId, undefined)
 
-  // Positions go back too: an Entry this playback moved since then returns to where the
-  // Timeline last had it by the moment, or to the start.
-  const movedSince = new Set(playlist.timeline.filter((t) => t.at > to).map((t) => t.episodeId))
-  entries = entries.map((e) => {
+  // Single O(T) pass over the oldest-first timeline to find both moved episodes and
+  // each episode's last position at or before `to` (avoiding O(E×T) findLast scans).
+  const movedSince = new Set<string>()
+  const earlierPosition = new Map<string, Seconds>()
+  for (let i = 0; i < playlist.timeline.length; i++) {
+    const t = playlist.timeline[i]!
+    if (t.at > to) {
+      movedSince.add(t.episodeId)
+    } else {
+      earlierPosition.set(t.episodeId, t.position)
+    }
+  }
+
+  const nextEntries = entries.map((e) => {
     if (e.episodeId === point.episodeId) {
-      return new Entry({ ...e, position: point.position, positionAt: at })
+      return cloneEntry(e, { position: point.position, positionAt: at })
     }
     if (!movedSince.has(e.episodeId)) return e
-    const earlier = playlist.timeline.findLast((t) => t.episodeId === e.episodeId && t.at <= to)
-    return new Entry({ ...e, position: earlier?.position ?? Seconds.make(0), positionAt: at })
+    return cloneEntry(e, {
+      position: earlierPosition.get(e.episodeId) ?? Seconds.make(0),
+      positionAt: at
+    })
   })
 
-  return replace(state, {
-    episodeStates,
-    playlists: state.playlists.map((p) =>
-      p.id === playlistId
-        ? new Playlist({
-            ...playlist,
-            entries,
-            cursor: point.episodeId,
-            history: playlist.history.filter((h) => h.finishedAt <= to)
-          })
-        : p
-    )
+  const playlists = state.playlists.slice()
+  playlists[playlistIndex] = clonePlaylist(playlist, {
+    entries: nextEntries,
+    cursor: point.episodeId,
+    history: playlist.history.filter((h) => h.finishedAt <= to)
   })
+
+  return replace(state, { episodeStates, playlists })
 }
 
 /** The result of replaying operations: the new state and every operation id applied so far. */
@@ -421,10 +515,14 @@ export const applyOperations = (
   applied: ReadonlySet<string> = new Set()
 ): Replayed => {
   const seen = new Set(applied)
+  const draft: EpisodeStatesDraft = { episodeStates: null }
   let current = state
   for (const operation of operations) {
     if (seen.has(operation.id)) continue
-    current = apply(current, operation.change, { at: operation.recordedAt })
+    current = purgeTrash(
+      applyChange(current, operation.change, { at: operation.recordedAt }, draft),
+      operation.recordedAt
+    )
     seen.add(operation.id)
   }
   return { state: current, applied: seen }

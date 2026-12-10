@@ -126,12 +126,24 @@ const withoutDeclarations = (xml: string): string => {
 
 export const feedSizeLimit = 32 * 1024 * 1024
 
+const nodeBuffer = (
+  globalThis as { readonly Buffer?: { readonly byteLength: (s: string, enc: string) => number } }
+).Buffer
+
+const utf8ByteLength = (text: string): number =>
+  nodeBuffer !== undefined
+    ? nodeBuffer.byteLength(text, "utf8")
+    : new TextEncoder().encode(text).byteLength
+
 export const parseFeed = (xml: string): ParsedFeed => {
   let document: Node
   try {
-    if (xml.length > feedSizeLimit || new TextEncoder().encode(xml).byteLength > feedSizeLimit)
+    if (
+      xml.length > feedSizeLimit ||
+      (xml.length * 3 > feedSizeLimit && utf8ByteLength(xml) > feedSizeLimit)
+    )
       throw new Error("XML is too large")
-    document = parser.parse(withoutDeclarations(xml)) as Node
+    document = parser.parse(xml.includes("<!") ? withoutDeclarations(xml) : xml) as Node
   } catch (cause) {
     throw new FeedParseError(`Not valid XML: ${String(cause)}`)
   }

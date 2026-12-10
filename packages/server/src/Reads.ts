@@ -1,6 +1,13 @@
 import { createHash, createHmac, randomBytes, timingSafeEqual } from "node:crypto"
 import { Reads as Api } from "@podlist/api"
-import { ArtworkRules, type PlaybackSettings, Units, View, ViewQuery } from "@podlist/domain"
+import {
+  ArtworkRules,
+  type PlaybackSettings,
+  StateStore,
+  Units,
+  View,
+  ViewQuery
+} from "@podlist/domain"
 import { Context, Effect, Schema } from "effect"
 import { SqlClient } from "effect/sql"
 import * as LibraryCursor from "./LibraryCursor.ts"
@@ -11,6 +18,11 @@ export const ReadTime = Context.Reference<() => number>("@podlist/server/ReadTim
 
 /** The cursors clients are told (see LibraryCursor). */
 export const cursors = LibraryCursor.announced
+
+const ViewJson = Schema.fromJsonString(View.View)
+const decodeViewJson = Schema.decodeSync(ViewJson)
+const decodeViewInput = Schema.decodeUnknownEffect(Api.ViewInput)
+const serverCompileOptions: ViewQuery.CompileOptions = { useFts5: true }
 
 interface Paging {
   readonly pageSize?: number
@@ -48,12 +60,40 @@ const viewEpisode = (r: EpisodeRow) =>
     played: r.played_at !== null,
     starred: r.starred === 1
   })
-const subscriptionQuery = `SELECT s.id, s.feed_url AS feedUrl, s.title, s.author, s.description,
+
+/** Single-pass GROUP BY query for listing all subscribed podcasts without N+1 subqueries. */
+const subscriptionsListQuery = `SELECT s.id, s.feed_url AS feedUrl, s.title, s.author, s.description,
+  s.artwork_url AS artworkUrl, s.unsubscribed_at IS NULL AS subscribed,
+  s.played_threshold AS playedThreshold, s.playback_settings AS playbackSettings,
+  COALESCE(ec.episodes, 0) AS episodes,
+  COALESCE(ec.episodes, 0) - COALESCE(pc.played, 0) AS unplayed
+FROM subscription s
+LEFT JOIN (
+  SELECT subscription_id, count(*) AS episodes
+  FROM episode
+  GROUP BY subscription_id
+) ec ON ec.subscription_id = s.id
+LEFT JOIN (
+  SELECT e.subscription_id, count(*) AS played
+  FROM episode_state st
+  JOIN episode e ON e.id = st.episode_id
+  WHERE st.played_at IS NOT NULL
+  GROUP BY e.subscription_id
+) pc ON pc.subscription_id = s.id
+WHERE s.unsubscribed_at IS NULL
+ORDER BY s.title COLLATE NOCASE, s.id`
+
+/** Point lookup for a single subscription: scans only that subscription's episodes. */
+const singleSubscriptionQuery = `SELECT s.id, s.feed_url AS feedUrl, s.title, s.author, s.description,
   s.artwork_url AS artworkUrl, s.unsubscribed_at IS NULL AS subscribed,
   s.played_threshold AS playedThreshold, s.playback_settings AS playbackSettings,
   (SELECT count(*) FROM episode e WHERE e.subscription_id = s.id) AS episodes,
-  (SELECT count(*) FROM episode e LEFT JOIN episode_state st ON st.episode_id = e.id
-    WHERE e.subscription_id = s.id AND st.played_at IS NULL) AS unplayed FROM subscription s`
+  (SELECT count(*) - count(st.played_at) FROM episode e
+    LEFT JOIN episode_state st ON st.episode_id = e.id
+    WHERE e.subscription_id = s.id) AS unplayed
+FROM subscription s
+WHERE s.id = ?`
+
 type SubscriptionRow = Omit<
   Api.SubscriptionDetail,
   "playbackSettings" | "speed" | "customSettings" | "subscribed"
@@ -76,11 +116,28 @@ const subscription = (r: SubscriptionRow) => {
   })
 }
 
+interface PageQueries {
+  readonly items: ViewQuery.CompiledQuery
+  readonly count: ViewQuery.CompiledQuery
+  readonly hasInnerLimit?: boolean
+}
+
+interface CountsCacheEntry {
+  readonly state: number
+  readonly library: number
+  readonly announcedLibrary: number
+  readonly stateWriteVersion: number
+  readonly minuteBucket: number | null
+  readonly hasLastDays: boolean
+  readonly result: Api.ViewCounts
+}
+
 /** One reader instance owns its continuation signing key. A restart requires fresh pages. */
 export const make = Effect.gen(function* () {
   const sql = yield* SqlClient.SqlClient
   const now = yield* ReadTime
   const secret = randomBytes(32)
+  let countsCache: CountsCacheEntry | undefined
   const sign = (s: string) => createHmac("sha256", secret).update(s).digest()
   const encode = (token: Token) => {
     const body = Buffer.from(JSON.stringify(token)).toString("base64url")
@@ -111,7 +168,7 @@ export const make = Effect.gen(function* () {
   const page = <R extends object>(
     scope: unknown,
     paging: Paging,
-    query: (at: number) => Effect.Effect<ViewQuery.CompiledQuery, Api.InvalidReadQuery>
+    query: (at: number) => Effect.Effect<PageQueries, Api.InvalidReadQuery>
   ) =>
     Effect.gen(function* () {
       const size = paging.pageSize ?? 100
@@ -129,17 +186,14 @@ export const make = Effect.gen(function* () {
       const offset = token?.offset ?? 0
       const compiled = yield* query(at)
       const [count] = yield* sql
-        .unsafe<{ total: number }>(`SELECT count(*) AS total FROM (${compiled.sql})`, [
-          ...compiled.params
-        ])
+        .unsafe<{ total: number }>(compiled.count.sql, [...compiled.count.params])
         .pipe(Effect.orDie)
       const total = count?.total ?? 0
+      const itemsSql = compiled.hasInnerLimit
+        ? `SELECT * FROM (${compiled.items.sql}) LIMIT ? OFFSET ?`
+        : `${compiled.items.sql}\nLIMIT ? OFFSET ?`
       const items = yield* sql
-        .unsafe<R>(`SELECT * FROM (${compiled.sql}) LIMIT ? OFFSET ?`, [
-          ...compiled.params,
-          size,
-          offset
-        ])
+        .unsafe<R>(itemsSql, [...compiled.items.params, size, offset])
         .pipe(Effect.orDie)
       return {
         items,
@@ -151,18 +205,42 @@ export const make = Effect.gen(function* () {
             : null
       }
     }).pipe(sql.withTransaction, Effect.catchTag("SqlError", Effect.die))
-  const compile = (input: ViewQuery.ViewQueryInput, at: number) =>
-    Schema.decodeUnknownEffect(Api.ViewInput)(input).pipe(
+
+  const compilePair = (input: ViewQuery.ViewQueryInput, at: number) =>
+    decodeViewInput(input).pipe(
       Effect.mapError(() => new Api.InvalidReadQuery()),
       Effect.flatMap((validated) =>
         Effect.try({
-          try: () => ViewQuery.compile(validated, Units.EpochMillis.make(at)),
+          try: (): PageQueries => {
+            const epoch = Units.EpochMillis.make(at)
+            return {
+              items: ViewQuery.compile(validated, epoch, serverCompileOptions),
+              count: ViewQuery.compileCount(validated, epoch, serverCompileOptions),
+              hasInnerLimit: validated.limit !== null
+            }
+          },
           catch: () => new Api.InvalidReadQuery()
         })
       )
     )
+
+  const compileCountOnly = (input: ViewQuery.ViewQueryInput, at: number, allSubscribed: boolean) =>
+    decodeViewInput(input).pipe(
+      Effect.mapError(() => new Api.InvalidReadQuery()),
+      Effect.flatMap((validated) =>
+        Effect.try({
+          try: () =>
+            ViewQuery.compileCount(validated, Units.EpochMillis.make(at), {
+              useFts5: true,
+              allSubscribed
+            }),
+          catch: () => new Api.InvalidReadQuery()
+        })
+      )
+    )
+
   const filter = (input: ViewQuery.ViewQueryInput, paging: Paging, scope: unknown = input) =>
-    page<EpisodeRow>(scope, paging, (at) => compile(input, at)).pipe(
+    page<EpisodeRow>(scope, paging, (at) => compilePair(input, at)).pipe(
       Effect.map((p) => new Api.EpisodePage({ ...p, items: p.items.map(viewEpisode) }))
     )
   const savedView = (id: string) =>
@@ -171,7 +249,7 @@ export const make = Effect.gen(function* () {
         Effect.orDie
       )
       if (!row) return yield* new Api.ReadNotFound()
-      return Schema.decodeSync(Schema.fromJsonString(View.View))(row.doc)
+      return decodeViewJson(row.doc)
     })
   return {
     cursors: current,
@@ -191,24 +269,52 @@ export const make = Effect.gen(function* () {
         return yield* filter(view, paging, ["view", view])
       }).pipe(sql.withTransaction, Effect.catchTag("SqlError", Effect.die)),
     counts: Effect.gen(function* () {
-      const revision = yield* current
+      const real = yield* LibraryCursor.latest.pipe(provideSql)
+      const revision = yield* LibraryCursor.announce(real).pipe(provideSql)
+      const writeVer = StateStore.writeVersion(sql)
+      const at = now()
+      const bucket = Math.floor(at / 60_000)
+      if (
+        countsCache !== undefined &&
+        countsCache.state === real.state &&
+        countsCache.library === real.library &&
+        countsCache.announcedLibrary === revision.library &&
+        countsCache.stateWriteVersion === writeVer &&
+        (!countsCache.hasLastDays || countsCache.minuteBucket === bucket)
+      ) {
+        return countsCache.result
+      }
+      const [unsubRow] = yield* sql<{ hasUnsub: number }>`
+        SELECT EXISTS (SELECT 1 FROM subscription WHERE unsubscribed_at IS NOT NULL) AS hasUnsub`.pipe(
+        Effect.orDie
+      )
+      const allSubscribed = (unsubRow?.hasUnsub ?? 0) === 0
       const rows = yield* sql<{
         id: string
         doc: string
       }>`SELECT id, doc FROM view ORDER BY ordinal`.pipe(Effect.orDie)
-      const counts = []
-      const at = Units.EpochMillis.make(now())
+      const counts: Array<{ readonly id: string; readonly count: number }> = []
+      let hasLastDays = false
       for (const row of rows) {
-        const query = yield* compile(
-          Schema.decodeSync(Schema.fromJsonString(View.View))(row.doc),
-          at
-        )
+        const view = decodeViewJson(row.doc)
+        if (view.filter.published?._tag === "LastDays") hasLastDays = true
+        const query = yield* compileCountOnly(view, at, allSubscribed)
         const [count] = yield* sql
-          .unsafe<{ n: number }>(`SELECT count(*) AS n FROM (${query.sql})`, [...query.params])
+          .unsafe<{ total: number }>(query.sql, [...query.params])
           .pipe(Effect.orDie)
-        counts.push({ id: row.id, count: count?.n ?? 0 })
+        counts.push({ id: row.id, count: count?.total ?? 0 })
       }
-      return new Api.ViewCounts({ counts, cursors: revision })
+      const result = new Api.ViewCounts({ counts, cursors: revision })
+      countsCache = {
+        state: real.state,
+        library: real.library,
+        announcedLibrary: revision.library,
+        stateWriteVersion: writeVer,
+        minuteBucket: hasLastDays ? bucket : null,
+        hasLastDays,
+        result
+      }
+      return result
     }).pipe(sql.withTransaction, Effect.catchTag("SqlError", Effect.die)),
     summaries: (ids: ReadonlyArray<string>) =>
       Effect.gen(function* () {
@@ -230,7 +336,8 @@ export const make = Effect.gen(function* () {
             override: string
             chapters: string
           }
-        >`SELECT e.*, s.title AS podcast,
+        >`SELECT e.id, e.title, e.published, e.duration, e.artwork_url, e.description,
+        e.chapters, s.title AS podcast,
         s.artwork_url AS podcast_artwork_url, e.audio_url AS audioUrl, s.id AS subscriptionId,
         s.played_threshold AS threshold, s.playback_settings AS override
         FROM episode e JOIN subscription s ON s.id = e.subscription_id WHERE e.id = ${id}`.pipe(
@@ -251,8 +358,11 @@ export const make = Effect.gen(function* () {
     subscriptions: (paging: Paging) =>
       page<SubscriptionRow>("subscriptions", paging, () =>
         Effect.succeed({
-          sql: `${subscriptionQuery} WHERE s.unsubscribed_at IS NULL ORDER BY s.title COLLATE NOCASE, s.id`,
-          params: []
+          items: { sql: subscriptionsListQuery, params: [] },
+          count: {
+            sql: "SELECT count(*) AS total FROM subscription WHERE unsubscribed_at IS NULL",
+            params: []
+          }
         })
       ).pipe(
         Effect.map((p) => new Api.SubscriptionPage({ ...p, items: p.items.map(subscription) }))
@@ -260,7 +370,7 @@ export const make = Effect.gen(function* () {
     subscription: (id: string) =>
       Effect.gen(function* () {
         const [row] = yield* sql
-          .unsafe<SubscriptionRow>(`${subscriptionQuery} WHERE s.id = ?`, [id])
+          .unsafe<SubscriptionRow>(singleSubscriptionQuery, [id])
           .pipe(Effect.orDie)
         if (!row) return yield* new Api.ReadNotFound()
         return subscription(row)
@@ -268,11 +378,20 @@ export const make = Effect.gen(function* () {
     stats: (kind: "podcasts" | "episodes", paging: Paging) =>
       page<{ id: string; title: string | null }>(["stats", kind], paging, () =>
         Effect.succeed({
-          sql:
-            kind === "podcasts"
-              ? "SELECT id, title FROM subscription ORDER BY id"
-              : "SELECT id, NULL AS title FROM episode ORDER BY id",
-          params: []
+          items: {
+            sql:
+              kind === "podcasts"
+                ? "SELECT id, title FROM subscription ORDER BY id"
+                : "SELECT id, NULL AS title FROM episode ORDER BY id",
+            params: []
+          },
+          count: {
+            sql:
+              kind === "podcasts"
+                ? "SELECT count(*) AS total FROM subscription"
+                : "SELECT count(*) AS total FROM episode",
+            params: []
+          }
         })
       ).pipe(Effect.map((p) => new Api.StatsPage(p)))
   }

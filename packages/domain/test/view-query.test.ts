@@ -120,4 +120,32 @@ describe("View queries", () => {
     ).toEqual(["e3", "e4", "e5"])
     expect(run({}, "publishedAsc", 2)).toEqual(["e2", "e4"])
   })
+
+  it("compileCount matches compile row counts with and without limits", () => {
+    const db = library()
+    const cases: Array<{
+      filter: unknown
+      sort: "publishedDesc" | "durationAsc"
+      limit: number | null
+    }> = [
+      { filter: {}, sort: "publishedDesc", limit: null },
+      { filter: {}, sort: "publishedDesc", limit: 3 },
+      { filter: { starred: true }, sort: "publishedDesc", limit: null },
+      { filter: { starred: true }, sort: "publishedDesc", limit: 1 },
+      { filter: { played: "unplayed" }, sort: "publishedDesc", limit: null },
+      { filter: { played: "inProgress" }, sort: "publishedDesc", limit: null },
+      { filter: { played: "played" }, sort: "publishedDesc", limit: null },
+      { filter: { text: "100%" }, sort: "publishedDesc", limit: null },
+      { filter: { maxDuration: 1800 }, sort: "durationAsc", limit: 2 }
+    ]
+    for (const c of cases) {
+      const view = Schema.decodeUnknownSync(View.View)({ id: "v", name: "v", ...c })
+      const full = ViewQuery.compile(view, now)
+      const count = ViewQuery.compileCount(view, now)
+      const fullRows = db.prepare(full.sql).all(...full.params)
+      const countRow = db.prepare(count.sql).get(...count.params) as { total: number }
+      expect(countRow.total).toBe(fullRows.length)
+      expect(count.sql).not.toContain("ORDER BY")
+    }
+  })
 })

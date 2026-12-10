@@ -1,6 +1,6 @@
 import { describe, expect, it } from "@effect/vitest"
 import { Exit, Schema } from "effect"
-import { Operation } from "../src/index.ts"
+import { Operation, PlaybackSettings, Playlist, State, Units } from "../src/index.ts"
 
 const decode = Schema.decodeUnknownExit(Operation.Operation)
 const envelope = (change: unknown) => ({
@@ -79,5 +79,54 @@ describe("Operation", () => {
         decode({ ...envelope({ _tag: "MarkUnplayed", episodeId: "ep" }), sequence: -1 })
       )
     ).toBe(false)
+  })
+
+  it("preserves State/Playlist prototypes and never mutates input State during batch applyOperations", () => {
+    const initial = State.initial(
+      new PlaybackSettings.PlaybackSettings({
+        speed: 1,
+        skipIntro: Units.Seconds.make(0),
+        skipOutro: Units.Seconds.make(0),
+        volumeBoost: false
+      })
+    )
+    const decodeOp = Schema.decodeUnknownSync(Operation.Operation)
+    const ops = [
+      decodeOp({
+        id: "b-1",
+        deviceId: "phone",
+        sequence: 1,
+        recordedAt: 1000,
+        change: { _tag: "AddEntry", playlistId: "default", episodeId: "ep1", placement: "last" }
+      }),
+      decodeOp({
+        id: "b-2",
+        deviceId: "phone",
+        sequence: 2,
+        recordedAt: 2000,
+        change: { _tag: "SetStar", episodeId: "ep1", starred: true }
+      }),
+      decodeOp({
+        id: "b-3",
+        deviceId: "phone",
+        sequence: 3,
+        recordedAt: 3000,
+        change: { _tag: "MarkPlayed", episodeId: "ep2", source: { _tag: "User" } }
+      }),
+      decodeOp({
+        id: "b-4",
+        deviceId: "phone",
+        sequence: 4,
+        recordedAt: 4000,
+        change: { _tag: "MarkUnplayed", episodeId: "ep2" }
+      })
+    ]
+    const replayed = State.applyOperations(initial, ops)
+    expect(replayed.state).toBeInstanceOf(State.State)
+    expect(replayed.state.playlists[0]).toBeInstanceOf(Playlist.Playlist)
+    expect(initial.episodeStates).toEqual({})
+    expect(initial.playlists[0]?.entries).toEqual([])
+    expect(Object.keys(replayed.state.episodeStates)).toEqual(["ep1"])
+    expect(replayed.state.episodeStates.ep1?.starred).toBe(true)
   })
 })
