@@ -3,7 +3,10 @@ package app.podlist
 import android.content.Context
 import android.graphics.Bitmap
 import android.graphics.BitmapFactory
+import android.graphics.Canvas
 import android.graphics.ImageDecoder
+import android.graphics.Matrix
+import android.graphics.Paint
 import android.util.LruCache
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
@@ -52,21 +55,26 @@ internal class ArtworkEntry(
     constructor(bitmap: Bitmap) : this(bitmap, bitmap.asImageBitmap(), bitmap.allocationByteCount.coerceAtLeast(1))
 }
 
-private val artworkByIdentity = ConcurrentHashMap<String, ConcurrentHashMap<Int, ArtworkEntry>>()
+private val artworkCacheLock = Any()
+private val artworkByIdentity = HashMap<String, HashMap<Int, ArtworkEntry>>()
 
 private val artworkMemory = object : LruCache<String, ArtworkEntry>(16 * 1024 * 1024) {
     override fun sizeOf(key: String, value: ArtworkEntry): Int = value.byteCount
     override fun entryRemoved(evicted: Boolean, key: String, oldValue: ArtworkEntry, newValue: ArtworkEntry?) {
-        if (newValue == null) {
-            val sep = key.lastIndexOf('#')
-            if (sep > 0) {
-                val identity = key.substring(0, sep)
-                val bucket = key.substring(sep + 1).toIntOrNull()
-                if (bucket != null) {
-                    artworkByIdentity[identity]?.let { map ->
-                        map.remove(bucket, oldValue)
-                        if (map.isEmpty()) artworkByIdentity.remove(identity, map)
+        // Always invoked while artworkCacheLock is held.
+        val sep = key.lastIndexOf('#')
+        if (sep > 0) {
+            val identity = key.substring(0, sep)
+            val bucket = key.substring(sep + 1).toIntOrNull()
+            if (bucket != null) {
+                if (newValue == null) {
+                    val map = artworkByIdentity[identity]
+                    if (map != null && map[bucket] === oldValue) {
+                        map.remove(bucket)
+                        if (map.isEmpty()) artworkByIdentity.remove(identity)
                     }
+                } else {
+                    artworkByIdentity.getOrPut(identity) { HashMap(2) }[bucket] = newValue
                 }
             }
         }
@@ -101,31 +109,50 @@ internal fun bucketArtworkPixels(pixels: Int): Int {
 
 internal fun putArtworkMemory(identity: String, bucket: Int, entry: ArtworkEntry) {
     val memoryKey = "$identity#$bucket"
-    artworkByIdentity.computeIfAbsent(identity) { ConcurrentHashMap(2) }[bucket] = entry
-    artworkMemory.put(memoryKey, entry)
+    synchronized(artworkCacheLock) {
+        if (entry.byteCount > artworkMemory.maxSize()) {
+            artworkMemory.remove(memoryKey)
+            return
+        }
+        artworkByIdentity.getOrPut(identity) { HashMap(2) }[bucket] = entry
+        artworkMemory.put(memoryKey, entry)
+    }
 }
 
 internal fun cachedArtwork(identity: String, pixels: Int): ArtworkEntry? {
     val bucket = bucketArtworkPixels(pixels)
-    return artworkMemory.get("$identity#$bucket")
+    synchronized(artworkCacheLock) {
+        return artworkMemory.get("$identity#$bucket")
+    }
 }
 
 internal fun availableArtworkEntry(identity: String): ArtworkEntry? {
-    val sizes = artworkByIdentity[identity] ?: return null
-    var bestBucket = -1
-    var bestEntry: ArtworkEntry? = null
-    for ((bucket, entry) in sizes) {
-        if (bucket > bestBucket) {
-            bestBucket = bucket
-            bestEntry = entry
+    synchronized(artworkCacheLock) {
+        val sizes = artworkByIdentity[identity] ?: return null
+        var bestBucket = -1
+        var bestEntry: ArtworkEntry? = null
+        for ((bucket, entry) in sizes) {
+            if (bucket > bestBucket) {
+                bestBucket = bucket
+                bestEntry = entry
+            }
         }
+        return bestEntry
     }
-    return bestEntry
 }
 
 internal fun clearArtworkMemoryCache() {
-    artworkMemory.evictAll()
-    artworkByIdentity.clear()
+    synchronized(artworkCacheLock) {
+        artworkMemory.evictAll()
+        artworkByIdentity.clear()
+    }
+}
+
+internal fun artworkMemoryCacheStats(): Pair<Int, Int> = synchronized(artworkCacheLock) {
+    val lruCount = artworkMemory.snapshot().size
+    var indexedCount = 0
+    for (map in artworkByIdentity.values) indexedCount += map.size
+    lruCount to indexedCount
 }
 
 private const val ArtworkByteLimit = 16 * 1024 * 1024
@@ -139,10 +166,123 @@ internal fun computeSampleSize(width: Int, height: Int, targetPixels: Int): Int 
     return sample
 }
 
+/** Parses the EXIF Orientation tag (1..8) from a JPEG APP1 segment, or 1 if absent/invalid. */
+internal fun readJpegExifOrientation(bytes: ByteArray): Int {
+    val len = bytes.size
+    if (len < 4 || (bytes[0].toInt() and 0xFF) != 0xFF || (bytes[1].toInt() and 0xFF) != 0xD8) return 1
+    var pos = 2
+    while (pos + 1 < len) {
+        if ((bytes[pos].toInt() and 0xFF) != 0xFF) return 1
+        while (pos < len && (bytes[pos].toInt() and 0xFF) == 0xFF) pos++
+        if (pos >= len) return 1
+        val marker = bytes[pos++].toInt() and 0xFF
+        if (marker == 0xD9 || marker == 0xDA) return 1 // EOI or SOS
+        if (marker == 0x01 || marker in 0xD0..0xD8) continue // standalone marker
+        if (pos + 2 > len) return 1
+        val segLen = ((bytes[pos].toInt() and 0xFF) shl 8) or (bytes[pos + 1].toInt() and 0xFF)
+        if (segLen < 2 || pos + segLen > len) return 1
+        val payloadStart = pos + 2
+        val payloadLen = segLen - 2
+        if (marker == 0xE1 && payloadLen >= 14 &&
+            bytes[payloadStart] == 'E'.code.toByte() &&
+            bytes[payloadStart + 1] == 'x'.code.toByte() &&
+            bytes[payloadStart + 2] == 'i'.code.toByte() &&
+            bytes[payloadStart + 3] == 'f'.code.toByte() &&
+            bytes[payloadStart + 4] == 0.toByte() &&
+            bytes[payloadStart + 5] == 0.toByte()
+        ) {
+            val tiffStart = payloadStart + 6
+            val tiffEnd = payloadStart + payloadLen
+            val littleEndian = when {
+                bytes[tiffStart] == 'I'.code.toByte() && bytes[tiffStart + 1] == 'I'.code.toByte() -> true
+                bytes[tiffStart] == 'M'.code.toByte() && bytes[tiffStart + 1] == 'M'.code.toByte() -> false
+                else -> return 1
+            }
+            fun u16(off: Int): Int {
+                val b0 = bytes[off].toInt() and 0xFF
+                val b1 = bytes[off + 1].toInt() and 0xFF
+                return if (littleEndian) b0 or (b1 shl 8) else (b0 shl 8) or b1
+            }
+            fun u32(off: Int): Long {
+                val b0 = (bytes[off].toInt() and 0xFF).toLong()
+                val b1 = (bytes[off + 1].toInt() and 0xFF).toLong()
+                val b2 = (bytes[off + 2].toInt() and 0xFF).toLong()
+                val b3 = (bytes[off + 3].toInt() and 0xFF).toLong()
+                return if (littleEndian) b0 or (b1 shl 8) or (b2 shl 16) or (b3 shl 24)
+                else (b0 shl 24) or (b1 shl 16) or (b2 shl 8) or b3
+            }
+            if (u16(tiffStart + 2) != 0x002A) return 1
+            val ifdOffset = u32(tiffStart + 4)
+            if (ifdOffset < 8L || tiffStart + ifdOffset + 2L > tiffEnd) return 1
+            val ifdStart = (tiffStart + ifdOffset).toInt()
+            val entryCount = u16(ifdStart)
+            var entryPos = ifdStart + 2
+            for (k in 0 until entryCount) {
+                if (entryPos + 12 > tiffEnd) break
+                val tag = u16(entryPos)
+                if (tag == 0x0112) {
+                    val value = u16(entryPos + 8)
+                    return if (value in 1..8) value else 1
+                }
+                entryPos += 12
+            }
+            return 1
+        }
+        pos += segLen
+    }
+    return 1
+}
+
+private fun applyExifOrientation(bitmap: Bitmap, orientation: Int): Bitmap {
+    val w = bitmap.width
+    val h = bitmap.height
+    val swapAxes = orientation in 5..8
+    val outW = if (swapAxes) h else w
+    val outH = if (swapAxes) w else h
+    val matrix = Matrix()
+    when (orientation) {
+        2 -> {
+            matrix.setScale(-1f, 1f)
+            matrix.postTranslate(w.toFloat(), 0f)
+        }
+        3 -> {
+            matrix.setRotate(180f)
+            matrix.postTranslate(w.toFloat(), h.toFloat())
+        }
+        4 -> {
+            matrix.setScale(1f, -1f)
+            matrix.postTranslate(0f, h.toFloat())
+        }
+        5 -> {
+            matrix.setRotate(90f)
+            matrix.postScale(-1f, 1f)
+        }
+        6 -> {
+            matrix.setRotate(90f)
+            matrix.postTranslate(h.toFloat(), 0f)
+        }
+        7 -> {
+            matrix.setRotate(270f)
+            matrix.postScale(-1f, 1f)
+            matrix.postTranslate(h.toFloat(), w.toFloat())
+        }
+        8 -> {
+            matrix.setRotate(270f)
+            matrix.postTranslate(0f, w.toFloat())
+        }
+        else -> return bitmap
+    }
+    val config = bitmap.config ?: Bitmap.Config.ARGB_8888
+    val transformed = Bitmap.createBitmap(outW, outH, config)
+    Canvas(transformed).drawBitmap(bitmap, matrix, Paint(Paint.FILTER_BITMAP_FLAG))
+    bitmap.recycle()
+    return transformed
+}
+
 /**
  * Decodes JPEG/PNG/WebP using BitmapFactory with power-of-2 [BitmapFactory.Options.inSampleSize]
- * downsampling directly into native decoder memory, falling back to ImageDecoder for AVIF or
- * formats BitmapFactory cannot decode.
+ * downsampling directly into native decoder memory, preserving JPEG EXIF orientation, and falling
+ * back to ImageDecoder for AVIF or formats BitmapFactory cannot decode.
  */
 internal fun decodeArtwork(bytes: ByteArray, pixels: Int): Bitmap? {
     val fast = runCatching {
@@ -151,22 +291,26 @@ internal fun decodeArtwork(bytes: ByteArray, pixels: Int): Bitmap? {
         val width = bounds.outWidth
         val height = bounds.outHeight
         if (width <= 0 || height <= 0) return@runCatching null
+        val isJpeg = bounds.outMimeType == "image/jpeg" ||
+            (bytes.size >= 2 && (bytes[0].toInt() and 0xFF) == 0xFF && (bytes[1].toInt() and 0xFF) == 0xD8)
+        val orientation = readJpegExifOrientation(bytes)
         val options = BitmapFactory.Options().apply {
             inSampleSize = computeSampleSize(width, height, pixels)
-            inPreferredConfig = if (bounds.outMimeType == "image/jpeg") Bitmap.Config.RGB_565 else Bitmap.Config.ARGB_8888
+            inPreferredConfig = if (isJpeg) Bitmap.Config.RGB_565 else Bitmap.Config.ARGB_8888
         }
         val decoded = BitmapFactory.decodeByteArray(bytes, 0, bytes.size, options) ?: return@runCatching null
         val decodedMin = minOf(decoded.width, decoded.height)
-        if (decodedMin > pixels) {
+        val scaled = if (decodedMin > pixels) {
             val scale = pixels.toDouble() / decodedMin.toDouble()
             val targetW = (decoded.width * scale).toInt().coerceAtLeast(1)
             val targetH = (decoded.height * scale).toInt().coerceAtLeast(1)
-            val scaled = Bitmap.createScaledBitmap(decoded, targetW, targetH, true)
-            if (scaled !== decoded) decoded.recycle()
-            scaled
+            val next = Bitmap.createScaledBitmap(decoded, targetW, targetH, true)
+            if (next !== decoded) decoded.recycle()
+            next
         } else {
             decoded
         }
+        if (orientation in 2..8) applyExifOrientation(scaled, orientation) else scaled
     }.getOrNull()
     if (fast != null) return fast
 
@@ -238,20 +382,50 @@ private fun pruneDiskCacheIfNeeded(directory: File) {
     }
 }
 
-internal fun fetchArtworkEntry(context: Context, source: LibrarySource, url: String, pixels: Int, direct: Boolean = false): ArtworkEntry? {
+private fun writeArtworkDiskFile(bitmap: Bitmap, file: File): Boolean {
+    val directory = file.parentFile ?: return false
+    if (!directory.exists()) directory.mkdirs()
+    val temporary = File.createTempFile("artwork-", ".part", directory)
+    return try {
+        val ok = temporary.outputStream().use { bitmap.compress(Bitmap.CompressFormat.WEBP_LOSSY, 85, it) }
+        if (ok && temporary.renameTo(file)) {
+            pruneDiskCacheIfNeeded(directory)
+            true
+        } else {
+            false
+        }
+    } finally {
+        temporary.delete()
+    }
+}
+
+internal fun fetchArtworkEntry(
+    context: Context,
+    source: LibrarySource,
+    url: String,
+    pixels: Int,
+    direct: Boolean = false,
+    requireDiskFile: Boolean = false,
+): ArtworkEntry? {
     val bucket = bucketArtworkPixels(pixels)
     val identity = "${source.key}#$url"
-    cachedArtwork(identity, bucket)?.let { return it }
+    val file = artworkCacheFile(context, source, url, bucket, direct)
+    cachedArtwork(identity, bucket)?.let { warm ->
+        if (!requireDiskFile || file.exists()) return warm
+    }
 
     val publisherSource = direct || source.server == null
     val endpoint = artworkEndpoint(source, url, bucket, direct)
     val requestKey = "${source.key}#$endpoint#$bucket"
     return runCatching {
         singleFlight(inFlightArtwork, requestKey) {
-            cachedArtwork(identity, bucket)?.let { return@singleFlight it }
+            cachedArtwork(identity, bucket)?.let { warm ->
+                if (!requireDiskFile || file.exists()) return@singleFlight warm
+                if (!warm.bitmap.isRecycled && runCatching { writeArtworkDiskFile(warm.bitmap, file) }.getOrDefault(false) && file.exists()) {
+                    return@singleFlight warm
+                }
+            }
             runCatching {
-                val file = artworkCacheFile(context, source, url, bucket, direct)
-                val directory = file.parentFile!!.also { if (!it.exists()) it.mkdirs() }
                 val cached = if (file.exists()) decodeArtworkFile(file, bucket) else null
                 val bitmap = cached ?: run {
                     val connection = URI(endpoint).toURL().openConnection() as HttpURLConnection
@@ -270,12 +444,7 @@ internal fun fetchArtworkEntry(context: Context, source: LibrarySource, url: Str
                         if (bytes.size > ArtworkByteLimit) return@run null
                         keepAlive = true
                         val decoded = decodeArtwork(bytes, bucket) ?: return@run null
-                        val temporary = File.createTempFile("artwork-", ".part", directory)
-                        try {
-                            temporary.outputStream().use { decoded.compress(Bitmap.CompressFormat.WEBP_LOSSY, 85, it) }
-                            temporary.renameTo(file)
-                        } finally { temporary.delete() }
-                        pruneDiskCacheIfNeeded(directory)
+                        writeArtworkDiskFile(decoded, file)
                         decoded
                     } finally {
                         if (!keepAlive) connection.disconnect()
@@ -287,6 +456,21 @@ internal fun fetchArtworkEntry(context: Context, source: LibrarySource, url: Str
             }.getOrNull()
         }
     }.getOrNull()
+}
+
+/** Guarantees the WebP disk cache file exists even when the bitmap is warm in memory after disk eviction. */
+internal fun ensureArtworkCacheFile(
+    context: Context,
+    source: LibrarySource,
+    url: String,
+    pixels: Int,
+    direct: Boolean = false,
+): File? {
+    val bucket = bucketArtworkPixels(pixels)
+    val file = artworkCacheFile(context, source, url, bucket, direct)
+    if (file.exists()) return file
+    fetchArtworkEntry(context, source, url, bucket, direct, requireDiskFile = true)
+    return file.takeIf { it.exists() }
 }
 
 /** Blocking: the cached Artwork, else fetched (deduplicated across concurrent callers), decoded at bucketed [pixels] and stored as WebP. Null when unavailable. */
@@ -309,31 +493,41 @@ private fun placeholderInitials(title: String, locale: Locale): String {
     return sb.toString().uppercase(locale)
 }
 
-/** Server Library Artwork uses its proxy; publisher and directory Artwork load directly. */
 @Composable
-internal fun ArtworkImage(session: Session, url: String?, size: Dp = 40.dp, direct: Boolean = false, placeholderTitle: String? = null) {
-    val density = LocalDensity.current
-    val pixels = bucketArtworkPixels(with(density) { size.roundToPx().coerceAtLeast(1) })
-    val identity = if (url != null) "${session.source.key}#$url" else null
+internal fun rememberArtworkEntry(source: LibrarySource, url: String?, pixels: Int, direct: Boolean = false): ArtworkEntry? {
+    val identity = if (url != null) "${source.key}#$url" else null
     // Synchronous memory cache hit avoids launching a coroutine, hopping to IO, or flashing the placeholder.
     val immediate = remember(identity, pixels) {
         if (identity != null) cachedArtwork(identity, pixels) else null
     }
-    val shown: ArtworkEntry? = if (immediate != null || url == null) {
-        immediate
-    } else {
-        val context = LocalContext.current
+    if (immediate != null || url == null) return immediate
+    val context = LocalContext.current
+    return key(identity) {
+        val fallback = remember(identity) { availableArtworkEntry(identity!!) }
         val loaded by produceState<ArtworkEntry?>(
-            initialValue = remember(identity) { availableArtworkEntry(identity!!) },
+            initialValue = fallback,
             identity, direct, pixels
         ) {
             val fetched = withContext(Dispatchers.IO) {
-                fetchArtworkEntry(context, session.source, url, pixels, direct)
+                fetchArtworkEntry(context, source, url, pixels, direct)
             }
             if (fetched != null) value = fetched
         }
         loaded
     }
+}
+
+/** Server Library Artwork uses its proxy; publisher and directory Artwork load directly. */
+@Composable
+internal fun ArtworkImage(session: Session, url: String?, size: Dp = 40.dp, direct: Boolean = false, placeholderTitle: String? = null) {
+    ArtworkImage(session.source, url, size, direct, placeholderTitle)
+}
+
+@Composable
+internal fun ArtworkImage(source: LibrarySource, url: String?, size: Dp = 40.dp, direct: Boolean = false, placeholderTitle: String? = null) {
+    val density = LocalDensity.current
+    val pixels = bucketArtworkPixels(with(density) { size.roundToPx().coerceAtLeast(1) })
+    val shown = rememberArtworkEntry(source, url, pixels, direct)
     Box(Modifier.size(size).clip(RoundedCornerShape(4.dp)).background(MaterialTheme.colorScheme.secondaryContainer), contentAlignment = Alignment.Center) {
         if (shown != null) {
             Image(shown.imageBitmap, contentDescription = null, modifier = Modifier.size(size), contentScale = ContentScale.Crop)

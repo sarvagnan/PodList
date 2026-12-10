@@ -70,7 +70,7 @@ internal class PodcastEpisodeIndex(private val allRows: List<Row>) {
     val fullDisplay: PodcastEpisodeDisplay by lazy {
         val keys = ArrayList<String>(allRows.size + 1).apply {
             add("header")
-            for (g in guids) add(g)
+            for (g in guids) add("ep:$g")
         }
         PodcastEpisodeDisplay(
             rows = allRows,
@@ -80,22 +80,26 @@ internal class PodcastEpisodeIndex(private val allRows: List<Row>) {
         )
     }
 
-    private var lastNeedle: String? = null
-    private var lastIndices: IntArray? = null
-    private var lastDisplay: PodcastEpisodeDisplay? = null
+    private class SearchCache(
+        val needle: String,
+        val indices: IntArray,
+        val display: PodcastEpisodeDisplay,
+    )
 
-    fun filter(query: String): PodcastEpisodeDisplay {
+    @Volatile
+    private var lastCache: SearchCache? = null
+
+    fun filter(query: String, checkActive: () -> Unit = {}): PodcastEpisodeDisplay {
         val needle = query.trim().lowercase(java.util.Locale.ROOT)
         if (needle.isEmpty()) return fullDisplay
-        if (needle == lastNeedle && lastDisplay != null) return lastDisplay!!
+        val cached = lastCache
+        if (cached != null && needle == cached.needle) return cached.display
 
-        val prevNeedle = lastNeedle
-        val prevIndices = lastIndices
-        val canRefine = prevNeedle != null && prevIndices != null && needle.contains(prevNeedle)
-        val matchedIdx = IntArray(if (canRefine) prevIndices!!.size else allRows.size)
+        val canRefine = cached != null && needle.contains(cached.needle)
+        val matchedIdx = IntArray(if (canRefine) cached.indices.size else allRows.size)
         var matchCount = 0
         if (canRefine) {
-            val source = prevIndices!!
+            val source = cached.indices
             for (k in 0 until source.size) {
                 val i = source[k]
                 if (titlesLower[i].contains(needle) || descriptionsLower[i].contains(needle)) {
@@ -118,7 +122,7 @@ internal class PodcastEpisodeIndex(private val allRows: List<Row>) {
             val idx = matchedIdx[k]
             compactIdx[k] = idx
             rowsOut.add(allRows[idx])
-            keysOut.add(guids[idx])
+            keysOut.add("ep:${guids[idx]}")
             orderOut.add(ids[idx])
         }
         val display = PodcastEpisodeDisplay(
@@ -127,9 +131,8 @@ internal class PodcastEpisodeIndex(private val allRows: List<Row>) {
             keys = keysOut,
             selectionOrder = orderOut,
         )
-        lastNeedle = needle
-        lastIndices = compactIdx
-        lastDisplay = display
+        checkActive()
+        lastCache = SearchCache(needle, compactIdx, display)
         return display
     }
 }
@@ -271,7 +274,10 @@ internal fun PodcastPageScreen(result: DirectoryResult, data: ScreenData, sessio
             value = index.fullDisplay
             return@produceState
         }
-        value = withContext(Dispatchers.Default) { index.filter(text) }
+        value = withContext(Dispatchers.Default) {
+            val ctx = currentCoroutineContext()
+            index.filter(text) { ctx.ensureActive() }
+        }
     }
     val filtered = shown?.rows.orEmpty()
     val count = shown?.count ?: PodcastEpisodeCount(0, 0, query.isNotBlank())
@@ -308,7 +314,7 @@ internal fun PodcastPageScreen(result: DirectoryResult, data: ScreenData, sessio
                 val guid = row["guid"] as String
                 val retry = { resolve(row, action) }
                 episodeFailures[guid] = classifyLookup(error) to retry
-                if (inspectingGuid != guid && list.layoutInfo.visibleItemsInfo.none { it.key == guid }) {
+                if (inspectingGuid != guid && list.layoutInfo.visibleItemsInfo.none { it.key == "ep:$guid" }) {
                     model.messages.trySend(AppMessage(R.string.podcast_episode_add_failed, R.string.retry_episode_action,
                         formatArgs = listOf(row["title"] as String), undo = {
                             if (filterPodcastEpisodes(listOf(row), query).isEmpty()) query = ""
@@ -549,7 +555,7 @@ internal fun PodcastPageScreen(result: DirectoryResult, data: ScreenData, sessio
                         else -> ::load
                     })
             }
-            items(filtered, key = { it["guid"] as String }, contentType = { "episode" }) { row ->
+            items(filtered, key = { "ep:${it["guid"] as String}" }, contentType = { "episode" }) { row ->
                 val guid = row["guid"] as String
                 CompositionLocalProvider(LocalEpisodeSelection provides selection) {
                     EpisodeRow(row, data, session, showArtwork = false, showPodcast = false, actionsEnabled = !busy, actionBusy = resolvingGuid == guid, reserveBusySlot = true,

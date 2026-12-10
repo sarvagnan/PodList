@@ -389,7 +389,7 @@ private fun Directory(destination: Destination, data: ScreenData, session: Sessi
             add("end")
         }
     }
-    val trashCount = remember(data.state) { PlaylistRules.availableTrash(data.state, System.currentTimeMillis()).size }
+    val trashCount = rememberAvailableTrash(data.state).size
     LazyColumn(state = rememberBrowsingListState(keys = keys), modifier = Modifier.fillMaxSize()) {
         when (destination) {
             Destination.Views -> {
@@ -724,7 +724,7 @@ private val shortDateCache = android.util.LruCache<ShortDateCacheKey, String>(10
 @Volatile private var cachedYearZone: ZoneId? = null
 @Volatile private var cachedYearValue = 0
 
-private fun currentYearFor(zone: ZoneId): Int {
+internal fun currentYearFor(zone: ZoneId): Int {
     val minute = System.currentTimeMillis() / 60_000L
     if (minute == cachedYearMinute && zone == cachedYearZone) return cachedYearValue
     val year = java.time.Year.now(zone).value
@@ -763,8 +763,12 @@ internal fun date(millis: Long): String {
 
 internal fun shortDate(millis: Long): String {
     val zone = ZoneId.systemDefault()
+    return shortDate(millis, currentYearFor(zone))
+}
+
+internal fun shortDate(millis: Long, currentYear: Int): String {
+    val zone = ZoneId.systemDefault()
     val locale = java.util.Locale.getDefault()
-    val currentYear = currentYearFor(zone)
     val day = localEpochDay(millis, zone)
     val cacheKey = ShortDateCacheKey(locale, zone, currentYear, day)
     shortDateCache.get(cacheKey)?.let { return it }

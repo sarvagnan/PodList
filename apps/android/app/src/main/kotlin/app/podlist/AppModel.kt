@@ -81,10 +81,10 @@ class AppModel(application: Application) : AndroidViewModel(application) {
         error: Boolean,
         sleep: SleepTimer?,
     ): Boolean {
-        playbackProgress.value = PlaybackProgress(episodeId, position, duration)
         val current = playback.value ?: return false
-        if (current.metadata.episodeId == episodeId &&
-            current.duration == duration &&
+        if (current.metadata.episodeId != episodeId) return false
+        playbackProgress.value = PlaybackProgress(episodeId, position, duration)
+        if (current.duration == duration &&
             current.playing == playing &&
             current.speed == speed &&
             current.buffering == buffering &&

@@ -8,11 +8,88 @@ import java.time.ZoneId
 import java.util.concurrent.ConcurrentHashMap
 
 @Immutable
-internal data class ScreenData(
-    val state: State, val subscriptions: List<Row>, val episodes: List<Row>, val hasState: Boolean,
-    val hasLibrary: Boolean, val gettingStarted: Boolean = false, val listeningStats: ListeningStats? = null,
-    val episodePositions: Map<String, Double> = emptyMap(),
+internal class ScreenData private constructor(
+    val state: State,
+    val subscriptions: List<Row>,
+    val episodes: List<Row>,
+    val hasState: Boolean,
+    val hasLibrary: Boolean,
+    val gettingStarted: Boolean,
+    val listeningStats: ListeningStats?,
+    val episodePositions: Map<String, Double>,
+    @Suppress("UNUSED_PARAMETER") privateTag: Unit,
 ) {
+    constructor(
+        state: State,
+        subscriptions: List<Row>,
+        episodes: List<Row>,
+        hasState: Boolean,
+        hasLibrary: Boolean,
+        gettingStarted: Boolean = false,
+        listeningStats: ListeningStats? = null,
+        episodePositions: Map<String, Double> = emptyMap(),
+    ) : this(
+        state = state,
+        subscriptions = subscriptions.map { it.toMap() },
+        episodes = episodes.map { it.toMap() },
+        hasState = hasState,
+        hasLibrary = hasLibrary,
+        gettingStarted = gettingStarted,
+        listeningStats = listeningStats,
+        episodePositions = episodePositions.toMap(),
+        privateTag = Unit,
+    )
+
+    fun copy(
+        state: State = this.state,
+        subscriptions: List<Row> = this.subscriptions,
+        episodes: List<Row> = this.episodes,
+        hasState: Boolean = this.hasState,
+        hasLibrary: Boolean = this.hasLibrary,
+        gettingStarted: Boolean = this.gettingStarted,
+        listeningStats: ListeningStats? = this.listeningStats,
+        episodePositions: Map<String, Double> = this.episodePositions,
+    ): ScreenData = ScreenData(
+        state = state,
+        subscriptions = if (subscriptions === this.subscriptions) subscriptions else subscriptions.map { it.toMap() },
+        episodes = if (episodes === this.episodes) episodes else episodes.map { it.toMap() },
+        hasState = hasState,
+        hasLibrary = hasLibrary,
+        gettingStarted = gettingStarted,
+        listeningStats = listeningStats,
+        episodePositions = if (episodePositions === this.episodePositions) episodePositions else episodePositions.toMap(),
+        privateTag = Unit,
+    )
+
+    override fun equals(other: Any?): Boolean {
+        if (this === other) return true
+        if (other !is ScreenData) return false
+        return state == other.state &&
+            subscriptions == other.subscriptions &&
+            episodes == other.episodes &&
+            hasState == other.hasState &&
+            hasLibrary == other.hasLibrary &&
+            gettingStarted == other.gettingStarted &&
+            listeningStats == other.listeningStats &&
+            episodePositions == other.episodePositions
+    }
+
+    override fun hashCode(): Int {
+        var result = state.hashCode()
+        result = 31 * result + subscriptions.hashCode()
+        result = 31 * result + episodes.hashCode()
+        result = 31 * result + hasState.hashCode()
+        result = 31 * result + hasLibrary.hashCode()
+        result = 31 * result + gettingStarted.hashCode()
+        result = 31 * result + (listeningStats?.hashCode() ?: 0)
+        result = 31 * result + episodePositions.hashCode()
+        return result
+    }
+
+    override fun toString(): String =
+        "ScreenData(state=$state, subscriptions=$subscriptions, episodes=$episodes, hasState=$hasState, " +
+            "hasLibrary=$hasLibrary, gettingStarted=$gettingStarted, listeningStats=$listeningStats, episodePositions=$episodePositions)"
+
     // Lazily materialized O(1) lookup tables cached per immutable ScreenData snapshot.
     val playlistsById: Map<String, Playlist> by lazy(LazyThreadSafetyMode.PUBLICATION) {
         HashMap<String, Playlist>(state.playlists.size * 2).apply {

@@ -19,6 +19,10 @@ import app.podlist.domain.*
 import androidx.compose.foundation.text.KeyboardActions
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.ui.text.input.ImeAction
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.LifecycleEventObserver
+import androidx.lifecycle.compose.LocalLifecycleOwner
+import kotlinx.coroutines.delay
 
 @Composable
 internal fun PlaylistSettingsScreen(playlist: Playlist, data: ScreenData, done: () -> Unit) {
@@ -101,10 +105,55 @@ internal fun NewPlaylistScreen(model: AppModel, data: ScreenData, created: (Stri
 // A duplicate names the existing Playlist as it is spelled, not as typed.
 @Composable internal fun playlistProblem(problem: Names.Problem, name: String, taken: List<String> = emptyList()): String = stringResource(if (problem == Names.Problem.Empty) R.string.m4_playlist_empty else R.string.m4_playlist_duplicate, Names.match(name, taken) ?: name.trim())
 
+internal fun nextTrashExpiryAt(state: app.podlist.domain.State, at: Long): Long? {
+    val retentionMillis = (state.trashDays ?: 30L) * 86_400_000L
+    var earliest: Long? = null
+    for (item in PlaylistRules.availableTrash(state, at)) {
+        val expiry = item.deletedAt + retentionMillis + 1L
+        if (expiry > at && (earliest == null || expiry < earliest)) {
+            earliest = expiry
+        }
+    }
+    return earliest
+}
+
+@Composable
+internal fun rememberAvailableTrash(state: app.podlist.domain.State, clock: () -> Long = System::currentTimeMillis): List<TrashedPlaylist> {
+    var now by remember(state) { mutableLongStateOf(clock()) }
+    val trash = remember(state, now) { PlaylistRules.availableTrash(state, now) }
+    val nextExpiry = remember(state, now) { nextTrashExpiryAt(state, now) }
+    val lifecycle = LocalLifecycleOwner.current.lifecycle
+    DisposableEffect(lifecycle, state) {
+        val observer = LifecycleEventObserver { _, event ->
+            if (event == Lifecycle.Event.ON_RESUME) {
+                val current = clock()
+                if (nextTrashExpiryAt(state, now)?.let { current >= it } == true) {
+                    now = current
+                }
+            }
+        }
+        lifecycle.addObserver(observer)
+        onDispose { lifecycle.removeObserver(observer) }
+    }
+    LaunchedEffect(state, nextExpiry) {
+        val deadline = nextExpiry ?: return@LaunchedEffect
+        while (true) {
+            val current = clock()
+            val remaining = deadline - current
+            if (remaining <= 0L) {
+                now = current
+                break
+            }
+            delay(remaining.coerceAtMost(3_600_000L))
+        }
+    }
+    return trash
+}
+
 @Composable
 internal fun TrashScreen(data: ScreenData, openPlaylists: () -> Unit) {
     val model = LocalAppModel.current
-    val trash = remember(data.state) { PlaylistRules.availableTrash(data.state, System.currentTimeMillis()) }
+    val trash = rememberAvailableTrash(data.state)
     LazyColumn(state = rememberBrowsingListState("trash")) {
         if (trash.isEmpty()) item(key = "empty", contentType = "empty") {
             EmptyState(R.string.no_trash, R.string.back_to_playlists,

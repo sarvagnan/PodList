@@ -181,18 +181,23 @@ internal fun PlaybackSettingsEditor(settings: PlaybackSettings, field: SettingKe
 
 
 private val localizedTimeFormatters = java.util.concurrent.ConcurrentHashMap<Pair<java.util.Locale, java.time.ZoneId>, java.time.format.DateTimeFormatter>()
-private data class DateTimeCacheKey(val locale: java.util.Locale, val zone: java.time.ZoneId, val epochMinute: Long)
+private data class DateTimeCacheKey(val locale: java.util.Locale, val zone: java.time.ZoneId, val currentYear: Int, val epochMinute: Long)
 private val dateTimeCache = android.util.LruCache<DateTimeCacheKey, String>(2048)
 
 internal fun dateTime(at: Long): String {
+    val zone = java.time.ZoneId.systemDefault()
+    return dateTime(at, currentYearFor(zone))
+}
+
+internal fun dateTime(at: Long, currentYear: Int): String {
     val locale = java.util.Locale.getDefault()
     val zone = java.time.ZoneId.systemDefault()
     val epochMinute = Math.floorDiv(at, 60_000L)
-    val cacheKey = DateTimeCacheKey(locale, zone, epochMinute)
+    val cacheKey = DateTimeCacheKey(locale, zone, currentYear, epochMinute)
     dateTimeCache.get(cacheKey)?.let { return it }
     val formatter = localizedTimeFormatters.computeIfAbsent(locale to zone) { (loc, z) ->
         java.time.format.DateTimeFormatter.ofLocalizedTime(java.time.format.FormatStyle.SHORT).withLocale(loc).withZone(z)
     }
     val time = formatter.format(java.time.Instant.ofEpochMilli(at))
-    return "${shortDate(at)} · ${time.replace(' ', '\u00a0')}".also { dateTimeCache.put(cacheKey, it) }
+    return "${shortDate(at, currentYear)} · ${time.replace(' ', '\u00a0')}".also { dateTimeCache.put(cacheKey, it) }
 }
