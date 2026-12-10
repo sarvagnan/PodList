@@ -178,7 +178,46 @@ export const serverDataLayer = (options: {
         Effect.promise(() => BrowserDevice.open()),
         (profile) => Effect.sync(() => profile.close())
       )
-      const identity = yield* Effect.promise(() => profile.allocate(false))
+      const sequenceBlockSize = 64
+      const identity = yield* Effect.promise(() => profile.allocateCount(sequenceBlockSize))
+      const reservedRanges: Array<{ next: number; readonly end: number }> = [
+        { next: identity.nextSequence, end: identity.nextSequence + sequenceBlockSize }
+      ]
+      let refillingSequences = false
+      const remainingReserved = () => {
+        let total = 0
+        for (const range of reservedRanges) total += range.end - range.next
+        return total
+      }
+      const refillSequences = () => {
+        if (refillingSequences) return
+        refillingSequences = true
+        void profile
+          .allocateCount(sequenceBlockSize)
+          .then((allocation) => {
+            reservedRanges.push({
+              next: allocation.nextSequence,
+              end: allocation.nextSequence + sequenceBlockSize
+            })
+          })
+          .catch(() => {})
+          .finally(() => {
+            refillingSequences = false
+          })
+      }
+      const takeReservedSequence = (): number | undefined => {
+        while (reservedRanges.length > 0) {
+          const head = reservedRanges[0]!
+          if (head.next < head.end) {
+            const seq = head.next++
+            if (head.next >= head.end) reservedRanges.shift()
+            if (remainingReserved() < 16) refillSequences()
+            return seq
+          }
+          reservedRanges.shift()
+        }
+        return undefined
+      }
       let confirmed = State.initial(options.defaults)
       let cursor = 0
       let libraryCursor: number | null = null
@@ -401,25 +440,41 @@ export const serverDataLayer = (options: {
             step = iterator.next(after)
           }
           for (const edit of staged) appendPending(edit)
-          yield* updateState()
-          yield* SubscriptionRef.update(status, (s) => ({ ...s, pending: pending.length }))
-          requestSync("edit")
-          // Pre-allocate sequences after updating pending synchronously so beforeunload
-          // protection is immediate while pagehide keepalive has encoded ops ready.
+          // Assign sequences synchronously from this tab's pre-reserved IndexedDB block so
+          // pagehide keepalive always has encoded operations ready even on immediate reload.
           const toAllocate = staged.filter(
             (edit) => edit.operation === undefined && pending.includes(edit)
           )
           if (toAllocate.length > 0) {
-            void profile
-              .allocateCount(toAllocate.length)
-              .then((allocation) => {
-                for (const [index, edit] of toAllocate.entries()) {
+            const unallocated: Array<Pending> = []
+            for (const edit of toAllocate) {
+              const seq = takeReservedSequence()
+              if (seq !== undefined) edit.operation = encodeOperation(edit, seq)
+              else unallocated.push(edit)
+            }
+            if (unallocated.length > 0) {
+              const count = Math.max(sequenceBlockSize, unallocated.length)
+              const allocation = yield* Effect.tryPromise(() => profile.allocateCount(count)).pipe(
+                Effect.option
+              )
+              if (allocation._tag === "Some") {
+                const start = allocation.value.nextSequence
+                for (const [index, edit] of unallocated.entries()) {
                   if (edit.operation !== undefined || !pending.includes(edit)) continue
-                  edit.operation = encodeOperation(edit, allocation.nextSequence + index)
+                  edit.operation = encodeOperation(edit, start + index)
                 }
-              })
-              .catch(() => {})
+                if (count > unallocated.length) {
+                  reservedRanges.push({
+                    next: start + unallocated.length,
+                    end: start + count
+                  })
+                }
+              }
+            }
           }
+          yield* updateState()
+          yield* SubscriptionRef.update(status, (s) => ({ ...s, pending: pending.length }))
+          requestSync("edit")
           return step.value
         }).pipe(edits.withPermits(1))
 
