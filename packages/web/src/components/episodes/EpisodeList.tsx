@@ -5,7 +5,7 @@ import { AsyncResult } from "effect/reactivity"
 import { useCallback, useLayoutEffect, useRef, useState } from "react"
 import type { ViewEpisode } from "../../app/data.ts"
 import { nextLastTargetAtom } from "../../app/episodeActions.ts"
-import { nextLastPlaylist, useAppState, useCanEdit } from "../../app/hooks.ts"
+import { nextLastPlaylist, useAppStateValue, useCanEdit } from "../../app/hooks.ts"
 import { downloadAtom, downloadsAtom } from "../../app/runtime.ts"
 import type { EpisodeAction } from "../../lib/episodeActions.ts"
 import { useRowGrid } from "../../lib/rowGrid.ts"
@@ -51,9 +51,10 @@ export function EpisodeList({
   /** Off on a podcast's own page, whose title already names it. */
   readonly showPodcast?: boolean
 }) {
-  const state = useAppState()
   const chosen = useAtomValue(nextLastTargetAtom)
-  const target = nextLastPlaylist(state, chosen)
+  const episodeStates = useAppStateValue((s) => s?.episodeStates)
+  const targetId = useAppStateValue((s) => nextLastPlaylist(s, chosen)?.id)
+  const targetName = useAppStateValue((s) => nextLastPlaylist(s, chosen)?.name)
   const downloads = AsyncResult.getOrElse(useAtomValue(downloadsAtom), () => undefined)
   const canEdit = useCanEdit()
   const wide = useMinWidth("64rem")
@@ -85,12 +86,13 @@ export function EpisodeList({
   const listRef = useRef<HTMLDivElement>(null)
   const [scrollMargin, setScrollMargin] = useState(0)
   useLayoutEffect(() => {
-    setScrollMargin(listRef.current?.offsetTop ?? 0)
+    const next = listRef.current?.offsetTop ?? 0
+    setScrollMargin((prev) => (prev === next ? prev : next))
   }, [])
   const virtualizer = useWindowVirtualizer({
     count: episodes.length,
     estimateSize: () => rowHeight,
-    overscan: 8,
+    overscan: 4,
     scrollMargin,
     // Start where the page is, not at the top: a list that mounts after Back has restored
     // the scroll must not send it back to 0.
@@ -156,9 +158,10 @@ export function EpisodeList({
         {virtualizer.getVirtualItems().map((item) => {
           const episode = episodes[item.index]
           if (episode === undefined) return null
-          const episodeState = state?.episodeStates[episode.id]
+          const episodeState = episodeStates?.[episode.id]
           const ticked = checked.has(episode.id)
           const opened = episode.id === selected
+          const beforeSelected = selected !== undefined && episodes[item.index + 1]?.id === selected
           return (
             <div
               key={episode.id}
@@ -167,10 +170,11 @@ export function EpisodeList({
               role="row"
               data-index={item.index}
               data-row={item.index}
+              data-before-selected={beforeSelected ? "" : undefined}
               aria-rowindex={item.index + 1}
               aria-selected={ticked || (desktopBuild && checked.size === 0 && opened)}
               aria-current={opened ? "true" : undefined}
-              className="absolute inset-x-0 top-0"
+              className="absolute inset-x-0 top-0 [contain:layout_style]"
               style={{
                 transform: `translateY(${item.start - virtualizer.options.scrollMargin}px)`
               }}
@@ -180,8 +184,8 @@ export function EpisodeList({
                 starred={episodeState?.starred ?? episode.starred}
                 played={episodeState ? episodeState.played != null : episode.played}
                 downloadStatus={downloads?.get(episode.id)}
-                targetId={target?.id}
-                targetName={target?.name}
+                targetId={targetId}
+                targetName={targetName}
                 canEdit={canEdit}
                 wide={wide}
                 act={actOnEpisode}
@@ -190,7 +194,6 @@ export function EpisodeList({
                 checked={ticked}
                 onCheck={tick}
                 selected={opened}
-                beforeSelected={selected !== undefined && episodes[item.index + 1]?.id === selected}
                 onOpen={openEpisode}
                 showPodcast={showPodcast}
               />

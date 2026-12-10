@@ -5,7 +5,7 @@ import { Schema } from "effect"
 import { AsyncResult } from "effect/reactivity"
 import { GripVertical, Pause, Play, Settings, X } from "lucide-react"
 import type * as React from "react"
-import { useEffect, useMemo, useRef, useState } from "react"
+import { useCallback, useEffect, useMemo, useRef, useState } from "react"
 import { localClient } from "#client"
 import { entryEpisodesAtom } from "../../app/data.ts"
 import { useAppState, useCanEdit, useLibraryReady, useNowPlayingValue } from "../../app/hooks.ts"
@@ -177,11 +177,31 @@ function PlaylistDetail() {
     const list = allEntries ?? []
     return search.query ? list.filter((e) => search.matches.has(e.episodeId)) : list
   }, [allEntries, search.query, search.matches])
-  const { entryIds, entriesById } = useMemo(() => {
+  const { entryIds, entriesById, entryIndexById } = useMemo(() => {
     const ids = entries.map((e) => e.episodeId)
-    const byId = new Map<string, (typeof entries)[number]>(entries.map((e) => [e.episodeId, e]))
-    return { entryIds: ids, entriesById: byId }
+    const byId = new Map<string, (typeof entries)[number]>()
+    const indexById = new Map<string, number>()
+    for (let i = 0; i < entries.length; i++) {
+      const entry = entries[i]!
+      byId.set(entry.episodeId, entry)
+      indexById.set(entry.episodeId, i)
+    }
+    return { entryIds: ids, entriesById: byId, entryIndexById: indexById }
   }, [entries])
+  const entriesRef = useRef(entries)
+  entriesRef.current = entries
+  const entryIndexByIdRef = useRef(entryIndexById)
+  entryIndexByIdRef.current = entryIndexById
+  const episodesRef = useRef(episodes)
+  episodesRef.current = episodes
+  const entryLabel = useCallback((id: string) => episodesRef.current.get(id)?.title ?? "Entry", [])
+  const moveEntryRef = useRef<
+    (episodeId: string, after: string | null, fromMenu?: boolean) => void
+  >(() => {})
+  const onVirtualMove = useCallback(
+    (episodeId: string, after: string | null) => moveEntryRef.current(episodeId, after),
+    []
+  )
   const scroller = useRef<EntryScroller>(null)
   const [restored, setRestored] = useAtom(restoredSelectionAtom)
   const restoredIndex =
@@ -281,8 +301,9 @@ function PlaylistDetail() {
   // One step that Undo takes back: the Entry returns after its old neighbour.
   const moveEntry = (episodeId: string, after: string | null, fromMenu = false) => {
     if (search.query) return
-    const index = entries.findIndex((e) => e.episodeId === episodeId)
-    const before = index > 0 ? (entries[index - 1]?.episodeId ?? null) : null
+    const currentEntries = entriesRef.current
+    const index = entryIndexByIdRef.current.get(episodeId) ?? -1
+    const before = index > 0 ? (currentEntries[index - 1]?.episodeId ?? null) : null
     const move = (to: string | null) =>
       Schema.decodeUnknownSync(Operation.Change)({
         _tag: "MoveEntry",
@@ -291,14 +312,14 @@ function PlaylistDetail() {
         after: to
       })
     const step = {
-      message: `Moved “${episodes.get(episodeId)?.title ?? "Entry"}”`,
+      message: `Moved “${episodesRef.current.get(episodeId)?.title ?? "Entry"}”`,
       undo: [move(before)]
     }
     void recordMove(move(after)).then(() => {
       if (!fromMenu) return
       // Online edits can commit before a portaled menu restores focus. Keep the
       // moved Entry reachable even when its new position is outside the viewport.
-      const rest = entries.filter((entry) => entry.episodeId !== episodeId)
+      const rest = currentEntries.filter((entry) => entry.episodeId !== episodeId)
       const destination =
         after === null ? 0 : rest.findIndex((entry) => entry.episodeId === after) + 1
       let frames = 30
@@ -333,9 +354,11 @@ function PlaylistDetail() {
       () => document.querySelector<HTMLElement>(`[data-episode-title="${episodeId}"]`)
     )
   }
+  moveEntryRef.current = moveEntry
 
   const panelEpisode =
-    selected ?? (entries.some((e) => e.episodeId === playlist.cursor) ? playlist.cursor : null)
+    selected ??
+    (playlist.cursor !== null && entriesById.has(playlist.cursor) ? playlist.cursor : null)
   const panel =
     desktopBuild || !wide ? null : (
       <aside
@@ -506,16 +529,14 @@ function PlaylistDetail() {
                 entries[index]?.position,
                 state.episodeStates[id]?.starred,
                 (state.episodeStates[id]?.played ?? null) !== null,
-                entries[index - 2]?.episodeId,
-                entries[index - 1]?.episodeId,
-                entries[index + 1]?.episodeId,
-                entries.at(-1)?.episodeId,
+                index > 0,
+                index >= 0 && index < entries.length - 1,
                 Boolean(search.query)
               ]}
               scroller={scroller}
               ids={entryIds}
-              label={(id) => episodes.get(id)?.title ?? "Entry"}
-              onMove={moveEntry}
+              label={entryLabel}
+              onMove={onVirtualMove}
             >
               {(id, index) => {
                 const entry = entriesById.get(id)
@@ -530,98 +551,113 @@ function PlaylistDetail() {
                 const episodeState = state.episodeStates[entry.episodeId]
                 const starred = episodeState?.starred ?? false
                 const played = (episodeState?.played ?? null) !== null
-                const last = entries[entries.length - 1]?.episodeId ?? null
-                const commands = (): ReadonlyArray<RowCommand> => [
-                  livePlaying
-                    ? { label: "Pause", run: () => control({ _tag: "toggle" }) }
-                    : {
-                        label: "Play from here",
-                        run: () =>
-                          control(
-                            live
-                              ? { _tag: "toggle" }
-                              : {
-                                  _tag: "playEntry",
-                                  playlistId: playlist.id,
-                                  episodeId: entry.episodeId
-                                }
-                          )
-                      },
-                  // Every move a drag makes, without a drag (AX-04).
-                  ...(!search.query && index > 0
-                    ? [
-                        { label: "Move to top", run: () => moveEntry(entry.episodeId, null, true) },
-                        {
-                          label: "Move up",
+                const commands = (): ReadonlyArray<RowCommand> => {
+                  const latestEntries = entriesRef.current
+                  const latestIndex = entryIndexByIdRef.current.get(entry.episodeId) ?? index
+                  const latestLast = latestEntries[latestEntries.length - 1]?.episodeId ?? null
+                  return [
+                    livePlaying
+                      ? { label: "Pause", run: () => control({ _tag: "toggle" }) }
+                      : {
+                          label: "Play from here",
                           run: () =>
-                            moveEntry(entry.episodeId, entries[index - 2]?.episodeId ?? null, true)
-                        }
-                      ]
-                    : []),
-                  ...(!search.query && index < entries.length - 1
-                    ? [
-                        {
-                          label: "Move down",
-                          run: () =>
-                            moveEntry(entry.episodeId, entries[index + 1]?.episodeId ?? null, true)
+                            control(
+                              live
+                                ? { _tag: "toggle" }
+                                : {
+                                    _tag: "playEntry",
+                                    playlistId: playlist.id,
+                                    episodeId: entry.episodeId
+                                  }
+                            )
                         },
-                        {
-                          label: "Move to bottom",
-                          run: () => moveEntry(entry.episodeId, last, true)
-                        }
-                      ]
-                    : []),
-                  { separator: true },
-                  {
-                    label: starred ? "Unstar" : "Star",
-                    run: () =>
-                      void act({ _tag: "Star", episodeId: entry.episodeId, starred: !starred })
-                  },
-                  {
-                    label: played ? "Mark Unplayed" : "Mark Played",
-                    run: () =>
-                      void act({ _tag: "Played", episodeId: entry.episodeId, played: !played })
-                  },
-                  { separator: true },
-                  {
-                    label: desktopBuild ? "Show Episode Inspector" : "Open Episode",
-                    run: () => {
-                      if (desktopBuild || wide) selectEpisode(entry.episodeId)
-                      else
-                        void navigate({
-                          to: "/episodes/$episodeId",
-                          params: { episodeId: entry.episodeId }
-                        })
-                      if (desktopBuild)
-                        document.dispatchEvent(
-                          new CustomEvent("podlist:command", { detail: "showInspector" })
-                        )
-                    }
-                  },
-                  ...(desktopBuild && title
-                    ? [
-                        {
-                          label: "Add to a Playlist…",
-                          run: () => setAdding({ id: entry.episodeId, title })
-                        }
-                      ]
-                    : []),
-                  {
-                    label: `Remove from ${playlist.name}`,
-                    run: () => {
-                      // The last row's menu loses its trigger along with the row (WKEY-03).
-                      const control = document.activeElement
-                      if (playlist.entries.length === 1 && control instanceof HTMLElement) {
-                        focusAfterRemoval(control)
+                    // Every move a drag makes, without a drag (AX-04).
+                    ...(!search.query && latestIndex > 0
+                      ? [
+                          {
+                            label: "Move to top",
+                            run: () => moveEntryRef.current(entry.episodeId, null, true)
+                          },
+                          {
+                            label: "Move up",
+                            run: () =>
+                              moveEntryRef.current(
+                                entry.episodeId,
+                                latestEntries[latestIndex - 2]?.episodeId ?? null,
+                                true
+                              )
+                          }
+                        ]
+                      : []),
+                    ...(!search.query && latestIndex >= 0 && latestIndex < latestEntries.length - 1
+                      ? [
+                          {
+                            label: "Move down",
+                            run: () =>
+                              moveEntryRef.current(
+                                entry.episodeId,
+                                latestEntries[latestIndex + 1]?.episodeId ?? null,
+                                true
+                              )
+                          },
+                          {
+                            label: "Move to bottom",
+                            run: () => moveEntryRef.current(entry.episodeId, latestLast, true)
+                          }
+                        ]
+                      : []),
+                    { separator: true },
+                    {
+                      label: starred ? "Unstar" : "Star",
+                      run: () =>
+                        void act({ _tag: "Star", episodeId: entry.episodeId, starred: !starred })
+                    },
+                    {
+                      label: played ? "Mark Unplayed" : "Mark Played",
+                      run: () =>
+                        void act({ _tag: "Played", episodeId: entry.episodeId, played: !played })
+                    },
+                    { separator: true },
+                    {
+                      label: desktopBuild ? "Show Episode Inspector" : "Open Episode",
+                      run: () => {
+                        if (desktopBuild || wide) selectEpisode(entry.episodeId)
+                        else
+                          void navigate({
+                            to: "/episodes/$episodeId",
+                            params: { episodeId: entry.episodeId }
+                          })
+                        if (desktopBuild)
+                          document.dispatchEvent(
+                            new CustomEvent("podlist:command", { detail: "showInspector" })
+                          )
                       }
-                      void act({
-                        _tag: "Remove",
-                        episodeId: entry.episodeId,
-                        playlistId: playlist.id
-                      })
+                    },
+                    ...(desktopBuild && title
+                      ? [
+                          {
+                            label: "Add to a Playlist…",
+                            run: () => setAdding({ id: entry.episodeId, title })
+                          }
+                        ]
+                      : []),
+                    {
+                      label: `Remove from ${playlist.name}`,
+                      run: () => {
+                        // The last row's menu loses its trigger along with the row (WKEY-03).
+                        const control = document.activeElement
+                        if (entriesRef.current.length === 1 && control instanceof HTMLElement) {
+                          focusAfterRemoval(control)
+                        }
+                        void act({
+                          _tag: "Remove",
+                          episodeId: entry.episodeId,
+                          playlistId: playlist.id
+                        })
+                      }
                     }
-                  }
-                ]
+                  ]
+                }
                 return (
                   <SortableRow key={entry.episodeId} id={entry.episodeId}>
                     {(sortable) => (

@@ -16,11 +16,26 @@ import {
   SkipForward,
   X
 } from "lucide-react"
-import { memo, type ReactNode, useEffect, useMemo, useRef, useState } from "react"
+import {
+  memo,
+  type ReactNode,
+  useCallback,
+  useEffect,
+  useLayoutEffect,
+  useMemo,
+  useRef,
+  useState
+} from "react"
 import { entryEpisodesAtom } from "../../app/data.ts"
 import { type DrawerPage, drawerAtom } from "../../app/drawer.ts"
 import { moveUpcomingEntryAtom } from "../../app/episodeActions.ts"
-import { useAppState, useCanEdit, useNowPlaying, useNowPlayingValue } from "../../app/hooks.ts"
+import {
+  useAppState,
+  useAppStateValue,
+  useCanEdit,
+  useNowPlaying,
+  useNowPlayingValue
+} from "../../app/hooks.ts"
 import { playbackAtom, recordAtom } from "../../app/runtime.ts"
 import { useBackLayers } from "../../lib/backLayers.ts"
 import {
@@ -108,30 +123,24 @@ function PillButton({
 
 const emptyChapters: NowPlaying["chapters"] = []
 
-function MainPage() {
+const MainPage = memo(function MainPage() {
   const current = useNowPlaying()
   const problem = usePlaybackProblem(current)
-  const state = useAppState()
   const control = useAtomSet(playbackAtom)
   const { push } = useDrawer()
   const currentPlaylistId = current?.playlistId
   const currentEpisodeId = current?.episodeId
-  const playlist = useMemo(
-    () =>
-      currentPlaylistId === undefined
-        ? undefined
-        : state?.playlists.find((p) => p.id === currentPlaylistId),
-    [state?.playlists, currentPlaylistId]
+  const playlistName = useAppStateValue((state) =>
+    currentPlaylistId === undefined
+      ? ""
+      : (state?.playlists.find((p) => p.id === currentPlaylistId)?.name ?? "")
   )
-  const queued = useMemo(
-    () =>
-      playlist && currentEpisodeId !== undefined
-        ? playlist.entries.length -
-          1 -
-          playlist.entries.findIndex((e) => e.episodeId === currentEpisodeId)
-        : 0,
-    [playlist, currentEpisodeId]
-  )
+  const queued = useAppStateValue((state) => {
+    if (currentPlaylistId === undefined || currentEpisodeId === undefined) return 0
+    const p = state?.playlists.find((item) => item.id === currentPlaylistId)
+    if (!p) return 0
+    return p.entries.length - 1 - p.entries.findIndex((e) => e.episodeId === currentEpisodeId)
+  })
   if (current === null) return null
   const chapter = current.chapters[chapterAt(current.chapters, current.position)]
   const seek = (seconds: number | null) => seconds !== null && control({ _tag: "seek", seconds })
@@ -178,7 +187,7 @@ function MainPage() {
           {current.title || "Episode unavailable"}
         </Drawer.Title>
         <Drawer.Description className="mt-1 truncate text-small text-player-muted">
-          {current.podcast} · {playlist?.name ?? ""}
+          {current.podcast} · {playlistName}
         </Drawer.Description>
       </div>
       <div className="w-full">
@@ -277,7 +286,7 @@ function MainPage() {
       </div>
     </div>
   )
-}
+})
 
 const ChaptersList = memo(function ChaptersList({
   chapters,
@@ -348,6 +357,15 @@ const UpNext = memo(function UpNext({
     for (let i = 0; i < ids.length; i++) indexById.set(ids[i]!, i)
     return { nowEntry: nowItem, after: upcoming, afterIds: ids, afterIndexById: indexById }
   }, [playlist?.entries, episodeId])
+  const afterRef = useRef(after)
+  const afterIndexByIdRef = useRef(afterIndexById)
+  const episodesRef = useRef(episodes)
+  const moveEntryRef = useRef<(episodeId: string, to: string | null) => void>(() => {})
+  const titleOf = useCallback((id: string) => episodesRef.current.get(id)?.title ?? "Entry", [])
+  const onVirtualMove = useCallback(
+    (id: string, to: string | null) => moveEntryRef.current(id, to),
+    []
+  )
   const listRef = useRef<HTMLDivElement>(null)
   const scroller = useRef<EntryScroller>(null)
   const copyLink = useCopyEpisodeLink()
@@ -365,17 +383,17 @@ const UpNext = memo(function UpNext({
         void act({ _tag: "Remove", episodeId: entry.episodeId, playlistId: playlist.id })
     }
   })
-  if (!playlist) return null
-  const title = (episodeId: string) => episodes.get(episodeId)?.title ?? "Entry"
+  const title = (id: string) => episodes.get(id)?.title ?? "Entry"
   // The Queue reorders (docs/design/ui-layout.md): a move is one step, with Undo; what
   // plays now stays first.
-  const moveEntry = (episodeId: string, to: string | null) => {
+  const moveEntry = (id: string, to: string | null) => {
+    if (!playlist) return
     const entries = playlist.entries
-    const index = entries.findIndex((e) => e.episodeId === episodeId)
+    const index = entries.findIndex((e) => e.episodeId === id)
     const before = index > 0 ? (entries[index - 1]?.episodeId ?? null) : null
     const move = (target: string | null) =>
-      decodeChange({ _tag: "MoveEntry", playlistId: playlist.id, episodeId, after: target })
-    const step = { message: `Moved “${title(episodeId)}”`, undo: [move(before)] }
+      decodeChange({ _tag: "MoveEntry", playlistId: playlist.id, episodeId: id, after: target })
+    const step = { message: `Moved “${title(id)}”`, undo: [move(before)] }
     const target = to ?? nowEntry?.episodeId ?? null
     record(move(target))
     confirm(step, async () => {
@@ -383,6 +401,13 @@ const UpNext = memo(function UpNext({
       return step
     })
   }
+  useLayoutEffect(() => {
+    afterRef.current = after
+    afterIndexByIdRef.current = afterIndexById
+    episodesRef.current = episodes
+    moveEntryRef.current = moveEntry
+  })
+  if (!playlist) return null
   const row = (entry: Playlist.Entry, isCurrent: boolean, handle?: ReactNode) => {
     const episode = episodes.get(entry.episodeId)
     return (
@@ -451,40 +476,55 @@ const UpNext = memo(function UpNext({
               label={episode?.title ?? "Entry"}
               className="text-player-muted hover:bg-player-track hover:text-player-foreground"
               commands={() => {
-                const index = afterIndexById.get(entry.episodeId) ?? -1
-                const last = after.at(-1)?.episodeId ?? null
+                const latestAfter = afterRef.current
+                const index = afterIndexByIdRef.current.get(entry.episodeId) ?? -1
+                const last = latestAfter.at(-1)?.episodeId ?? null
                 return [
                   ...(index > 0
                     ? [
-                        { label: "Move to top", run: () => moveEntry(entry.episodeId, null) },
+                        {
+                          label: "Move to top",
+                          run: () => moveEntryRef.current(entry.episodeId, null)
+                        },
                         {
                           label: "Move up",
-                          run: () => moveEntry(entry.episodeId, after[index - 2]?.episodeId ?? null)
+                          run: () =>
+                            moveEntryRef.current(
+                              entry.episodeId,
+                              latestAfter[index - 2]?.episodeId ?? null
+                            )
                         }
                       ]
                     : []),
-                  ...(index >= 0 && index < after.length - 1
+                  ...(index >= 0 && index < latestAfter.length - 1
                     ? [
                         {
                           label: "Move down",
-                          run: () => moveEntry(entry.episodeId, after[index + 1]?.episodeId ?? null)
+                          run: () =>
+                            moveEntryRef.current(
+                              entry.episodeId,
+                              latestAfter[index + 1]?.episodeId ?? null
+                            )
                         },
-                        { label: "Move to bottom", run: () => moveEntry(entry.episodeId, last) }
+                        {
+                          label: "Move to bottom",
+                          run: () => moveEntryRef.current(entry.episodeId, last)
+                        }
                       ]
                     : []),
-                  ...(after.length > 1 ? [{ separator: true as const }] : []),
+                  ...(latestAfter.length > 1 ? [{ separator: true as const }] : []),
                   {
                     label: `Remove from ${playlist.name}`,
                     run: async () => {
                       // Wait for the row as well as its closing menu to leave (WKEY-03).
                       const control = document.activeElement
+                      const wasLast = afterRef.current.length === 1
                       await act({
                         _tag: "Remove",
                         episodeId: entry.episodeId,
                         playlistId: playlist.id
                       })
-                      if (after.length === 1 && control instanceof HTMLElement)
-                        focusAfterRemoval(control)
+                      if (wasLast && control instanceof HTMLElement) focusAfterRemoval(control)
                     }
                   }
                 ]
@@ -521,15 +561,13 @@ const UpNext = memo(function UpNext({
             after[index]?.position,
             playlistId,
             episodeId,
-            after[index - 2]?.episodeId,
-            after[index - 1]?.episodeId,
-            after[index + 1]?.episodeId,
-            after.at(-1)?.episodeId
+            index > 0,
+            index >= 0 && index < after.length - 1
           ]}
           drawer
           ids={afterIds}
-          label={title}
-          onMove={moveEntry}
+          label={titleOf}
+          onMove={onVirtualMove}
         >
           {(_id, index) => {
             const entry = after[index]

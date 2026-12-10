@@ -3,8 +3,13 @@ export const formatTime = (seconds: number) => {
   const s = Math.max(0, Math.round(seconds))
   const h = Math.floor(s / 3600)
   const m = Math.floor((s % 3600) / 60)
-  const pad = (n: number) => String(n).padStart(2, "0")
-  return h > 0 ? `${h}:${pad(m)}:${pad(s % 60)}` : `${m}:${pad(s % 60)}`
+  const sec = s % 60
+  const secStr = sec < 10 ? `0${sec}` : String(sec)
+  if (h > 0) {
+    const minStr = m < 10 ? `0${m}` : String(m)
+    return `${h}:${minStr}:${secStr}`
+  }
+  return `${m}:${secStr}`
 }
 
 /** "45 min" or "1 hr 12 min": an Episode's length in a list. */

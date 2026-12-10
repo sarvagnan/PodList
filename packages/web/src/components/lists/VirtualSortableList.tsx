@@ -32,6 +32,57 @@ type GridProps = Pick<ComponentProps<"div">, "onKeyDown" | "onFocus" | "onBlur">
   readonly "aria-rowcount": number
 }
 
+export interface VirtualSortableListProps {
+  readonly ids: ReadonlyArray<string>
+  readonly memoryKey: string
+  /** Values read by the row and its commands: unrelated Position reports stay cheap. */
+  readonly rowVersion: (id: string, index: number) => ReadonlyArray<unknown>
+  readonly label: (id: string) => string
+  readonly onMove: (id: string, after: string | null) => void
+  readonly children: (id: string, index: number) => ReactNode
+  readonly scroller?: Ref<EntryScroller>
+  readonly grid?: GridProps
+  readonly drawer?: boolean
+}
+
+const snapshotCache = new Map<string, VirtualItem[]>()
+const marginCache = new Map<string, number>()
+
+const makeStorageKey = (drawer: boolean, memoryKey: string) =>
+  `podlist:entry-sizes:${drawer ? "drawer" : "page"}:${memoryKey}:${window.innerWidth}`
+
+const readInitialSnapshot = (key: string): VirtualItem[] => {
+  const inMemory = snapshotCache.get(key)
+  if (inMemory !== undefined) return inMemory
+  try {
+    const raw = sessionStorage.getItem(key)
+    if (!raw) return []
+    const parsed = JSON.parse(raw) as VirtualItem[]
+    snapshotCache.set(key, parsed)
+    return parsed
+  } catch {
+    return []
+  }
+}
+
+const writeSnapshot = (key: string, snapshot: VirtualItem[], deferStorage: boolean) => {
+  if (snapshot.length === 0) return
+  if (snapshotCache.size >= 16 && !snapshotCache.has(key)) {
+    const oldest = snapshotCache.keys().next().value
+    if (oldest !== undefined) snapshotCache.delete(oldest)
+  }
+  snapshotCache.set(key, snapshot)
+  const persist = () => {
+    try {
+      sessionStorage.setItem(key, JSON.stringify(snapshot))
+    } catch {
+      /* Storage may be full. */
+    }
+  }
+  if (deferStorage) setTimeout(persist, 0)
+  else persist()
+}
+
 // Measuring and scrolling must not rebuild every row’s menus and tooltips.
 const EntryContent = memo(
   function EntryContent({
@@ -53,59 +104,15 @@ const EntryContent = memo(
     before.version.every((value, i) => Object.is(value, after.version[i]))
 )
 
-/** Keep dragged and focused Entries mounted as the viewport moves (pod-b90, KEY-04). */
-export function VirtualSortableList({
-  ids: savedIds,
-  memoryKey,
-  rowVersion,
-  label,
-  onMove,
-  children,
-  scroller,
-  grid,
-  drawer = false
-}: {
-  readonly ids: ReadonlyArray<string>
-  readonly memoryKey: string
-  /** Values read by the row and its commands: unrelated Position reports stay cheap. */
-  readonly rowVersion: (id: string, index: number) => ReadonlyArray<unknown>
-  readonly label: (id: string) => string
-  readonly onMove: (id: string, after: string | null) => void
-  readonly children: (id: string, index: number) => ReactNode
-  readonly scroller?: Ref<EntryScroller>
-  readonly grid?: GridProps
-  readonly drawer?: boolean
-}) {
-  const keyboard = useKeyboardReorder({ ids: savedIds, label, onMove, enabled: !drawer })
-  const ids = keyboard.ids
-  const savedIndexById = useMemo(() => {
-    const map = new Map<string, number>()
-    for (let i = 0; i < savedIds.length; i++) map.set(savedIds[i]!, i)
-    return map
-  }, [savedIds])
-  const indexById = useMemo(() => {
-    if (ids === savedIds) return savedIndexById
-    const map = new Map<string, number>()
-    for (let i = 0; i < ids.length; i++) map.set(ids[i]!, i)
-    return map
-  }, [ids, savedIds, savedIndexById])
-  const root = useRef<HTMLDivElement>(null)
-  const storageKey = () =>
-    `podlist:entry-sizes:${drawer ? "drawer" : "page"}:${memoryKey}:${window.innerWidth}`
-  const [initialMeasurementsCache] = useState<VirtualItem[]>(() => {
-    try {
-      return JSON.parse(sessionStorage.getItem(storageKey()) ?? "[]")
-    } catch {
-      return []
-    }
-  })
-  const [margin, setMargin] = useState(0)
+function useMeasuredMargin(
+  root: RefObject<HTMLDivElement | null>,
+  drawer: boolean,
+  storageKey: string
+) {
+  const [margin, setMargin] = useState(() => marginCache.get(storageKey) ?? 0)
   const marginRef = useRef(margin)
   marginRef.current = margin
   const measureRef = useRef<() => number>(() => marginRef.current)
-  const [dragged, setDragged] = useState<string | null>(null)
-  const [focused, setFocused] = useState<string | null>(null)
-  const scrollElement = () => root.current?.closest<HTMLElement>("[data-drawer-scroll]") ?? null
   useLayoutEffect(() => {
     const element = root.current
     if (!element) return
@@ -118,6 +125,11 @@ export function VirtualSortableList({
             scroll.getBoundingClientRect().top +
             scroll.scrollTop
           : element.getBoundingClientRect().top + window.scrollY
+      if (marginCache.size >= 32 && !marginCache.has(storageKey)) {
+        const oldest = marginCache.keys().next().value
+        if (oldest !== undefined) marginCache.delete(oldest)
+      }
+      marginCache.set(storageKey, next)
       if (Math.abs(marginRef.current - next) >= 0.5) {
         marginRef.current = next
         setMargin(next)
@@ -203,29 +215,165 @@ export function VirtualSortableList({
       resizeObserver.disconnect()
       mutationObserver.disconnect()
     }
-  }, [drawer])
+  }, [root, drawer, storageKey])
   const refreshMargin = useCallback(() => measureRef.current(), [])
-  const options = {
+  return { margin, refreshMargin }
+}
+
+type AnyVirtualList =
+  | ReturnType<typeof useWindowVirtualizer<Element>>
+  | ReturnType<typeof useVirtualizer<HTMLElement, Element>>
+
+function usePersistVirtualSnapshot(list: AnyVirtualList, memoryKey: string, drawer: boolean) {
+  const listRef = useRef(list)
+  listRef.current = list
+  useEffect(() => {
+    const key = makeStorageKey(drawer, memoryKey)
+    const onPageHide = () => writeSnapshot(key, listRef.current.takeSnapshot(), false)
+    window.addEventListener("pagehide", onPageHide)
+    return () => {
+      writeSnapshot(key, listRef.current.takeSnapshot(), true)
+      window.removeEventListener("pagehide", onPageHide)
+    }
+  }, [memoryKey, drawer])
+}
+
+const makeMeasureElement =
+  (drawer: boolean) =>
+  (
+    element: Element,
+    entry: ResizeObserverEntry | undefined,
+    instance: { readonly itemSizeCache: { readonly get: (key: string) => number | undefined } }
+  ) =>
+    entry?.borderBoxSize[0]?.blockSize ??
+    entry?.contentRect.height ??
+    instance.itemSizeCache.get(element.getAttribute("data-entry-id") ?? "") ??
+    (drawer ? 72 : 88)
+
+const measureWindowElement = makeMeasureElement(false)
+const measureDrawerElement = makeMeasureElement(true)
+
+function VirtualListBody({
+  ids,
+  savedIndexById,
+  list,
+  margin,
+  root,
+  grid,
+  label,
+  onMove,
+  rowVersion,
+  children,
+  setDragged,
+  setFocused
+}: {
+  readonly ids: ReadonlyArray<string>
+  readonly savedIndexById: ReadonlyMap<string, number>
+  readonly list: AnyVirtualList
+  readonly margin: number
+  readonly root: RefObject<HTMLDivElement | null>
+  readonly grid?: GridProps | undefined
+  readonly label: (id: string) => string
+  readonly onMove: (id: string, after: string | null) => void
+  readonly rowVersion: (id: string, index: number) => ReadonlyArray<unknown>
+  readonly children: (id: string, index: number) => ReactNode
+  readonly setDragged: (id: string | null) => void
+  readonly setFocused: (id: string | null) => void
+}) {
+  const { ref: gridRef, ...gridProps } = grid ?? {}
+  return (
+    <SortableList ids={ids} label={label} onMove={onMove} onDragChange={setDragged}>
+      <div
+        {...gridProps}
+        ref={(element) => {
+          root.current = element
+          if (gridRef) gridRef.current = element
+          list.containerRef(element)
+        }}
+        className="relative"
+        style={{ height: list.getTotalSize() }}
+        onFocusCapture={(event) =>
+          setFocused(
+            (event.target as HTMLElement).closest<HTMLElement>("[data-entry-id]")?.dataset
+              .entryId ?? null
+          )
+        }
+        // Portaled menus temporarily take focus: keep their Entry until focus returns.
+        onContextMenuCapture={(event) =>
+          setFocused(
+            (event.target as HTMLElement).closest<HTMLElement>("[data-entry-id]")?.dataset
+              .entryId ?? null
+          )
+        }
+      >
+        {list.getVirtualItems().map((item) => {
+          const id = ids[item.index]
+          if (!id) return null
+          return (
+            <div
+              key={id}
+              ref={list.measureElement}
+              role={grid ? "presentation" : undefined}
+              data-index={item.index}
+              data-entry-id={id}
+              className="absolute inset-x-0 top-0 [contain:layout_style]"
+              style={{ transform: `translateY(${item.start - margin}px)` }}
+            >
+              <EntryContent
+                id={id}
+                index={item.index}
+                render={children}
+                version={rowVersion(id, savedIndexById.get(id) ?? -1)}
+              />
+            </div>
+          )
+        })}
+      </div>
+    </SortableList>
+  )
+}
+
+function WindowVirtualSortableList({
+  ids: savedIds,
+  memoryKey,
+  rowVersion,
+  label,
+  onMove,
+  children,
+  scroller,
+  grid
+}: Omit<VirtualSortableListProps, "drawer">) {
+  const keyboard = useKeyboardReorder({ ids: savedIds, label, onMove, enabled: true })
+  const ids = keyboard.ids
+  const savedIndexById = useMemo(() => {
+    const map = new Map<string, number>()
+    for (let i = 0; i < savedIds.length; i++) map.set(savedIds[i]!, i)
+    return map
+  }, [savedIds])
+  const indexById = useMemo(() => {
+    if (ids === savedIds) return savedIndexById
+    const map = new Map<string, number>()
+    for (let i = 0; i < ids.length; i++) map.set(ids[i]!, i)
+    return map
+  }, [ids, savedIds, savedIndexById])
+  const root = useRef<HTMLDivElement>(null)
+  const storageKey = makeStorageKey(false, memoryKey)
+  const [initialMeasurementsCache] = useState<VirtualItem[]>(() => readInitialSnapshot(storageKey))
+  const { margin, refreshMargin } = useMeasuredMargin(root, false, storageKey)
+  const [dragged, setDragged] = useState<string | null>(null)
+  const [focused, setFocused] = useState<string | null>(null)
+  const list = useWindowVirtualizer({
     count: ids.length,
     initialMeasurementsCache,
-    estimateSize: () => (drawer ? 72 : 88),
+    estimateSize: () => 88,
     getItemKey: (index: number) => ids[index] ?? index,
     overscan: 2,
     directDomUpdates: true,
     useFlushSync: false,
-    // ResizeObserver supplies real wrapped heights without forcing layout for each
-    // newly mounted row; the estimate lasts only until its first observation.
-    measureElement: (
-      element: Element,
-      entry: ResizeObserverEntry | undefined,
-      instance: { readonly itemSizeCache: { readonly get: (key: string) => number | undefined } }
-    ) =>
-      entry?.borderBoxSize[0]?.blockSize ??
-      entry?.contentRect.height ??
-      instance.itemSizeCache.get(element.getAttribute("data-entry-id") ?? "") ??
-      (drawer ? 72 : 88),
+    measureElement: measureWindowElement,
     scrollMargin: margin,
-    rangeExtractor: (range: Parameters<typeof defaultRangeExtractor>[0]) => {
+    initialOffset: () => window.scrollY,
+    rangeExtractor: (range) => {
       const base = defaultRangeExtractor(range)
       if (dragged === null && keyboard.active === null && focused === null) return base
       const indexes = new Set(base)
@@ -235,125 +383,129 @@ export function VirtualSortableList({
       }
       return indexes.size === base.length ? base : [...indexes].sort((a, b) => a - b)
     }
-  }
-  const windowList = useWindowVirtualizer({
-    ...options,
-    enabled: !drawer,
-    initialOffset: () => window.scrollY
   })
-  const drawerList = useVirtualizer({
-    ...options,
-    enabled: drawer,
-    getScrollElement: scrollElement
-  })
-  const list = drawer ? drawerList : windowList
-  const syncScrollMarginRef = useRef(() => {})
-  syncScrollMarginRef.current = () => {
-    const nextMargin = refreshMargin()
-    if (drawer) drawerList.setOptions({ ...drawerList.options, scrollMargin: nextMargin })
-    else windowList.setOptions({ ...windowList.options, scrollMargin: nextMargin })
-  }
   useLayoutEffect(() => {
     if (keyboard.active !== null) {
       const idx = indexById.get(keyboard.active)
       if (idx !== undefined) {
-        syncScrollMarginRef.current()
+        list.setOptions({ ...list.options, scrollMargin: refreshMargin() })
         list.scrollToIndex(idx, { align: "auto" })
       }
     }
-  }, [indexById, keyboard.active, list])
-  const listRef = useRef(list)
-  listRef.current = list
-  useEffect(() => {
-    // Pixel restoration needs the same measured heights, including after a reload.
-    const save = () => {
-      try {
-        const snapshot = listRef.current.takeSnapshot()
-        if (snapshot.length === 0) return
-        sessionStorage.setItem(
-          `podlist:entry-sizes:${drawer ? "drawer" : "page"}:${memoryKey}:${window.innerWidth}`,
-          JSON.stringify(snapshot)
-        )
-      } catch {
-        /* Storage may be full. */
-      }
-    }
-    window.addEventListener("pagehide", save)
-    return () => {
-      save()
-      window.removeEventListener("pagehide", save)
-    }
-  }, [memoryKey, drawer])
+  }, [indexById, keyboard.active, list, refreshMargin])
+  usePersistVirtualSnapshot(list, memoryKey, false)
   useImperativeHandle(scroller, () => ({
     scrollToIndex: (index) => {
-      syncScrollMarginRef.current()
+      list.setOptions({ ...list.options, scrollMargin: refreshMargin() })
       list.scrollToIndex(index, { align: "auto" })
     }
   }))
-  const { ref: gridRef, ...gridProps } = grid ?? {}
   return (
-    <KeyboardReorderContext value={drawer ? null : keyboard.handle}>
-      {!drawer && (
-        <>
-          <span id={keyboard.instructions} className="sr-only">
-            To move this Entry, press Space, then the up and down arrows, then Space to drop it, or
-            Escape to cancel.
-          </span>
-          {/* oxlint-disable-next-line jsx-a11y/prefer-tag-over-role -- Keep the live region on its existing layout wrapper. */}
-          <div role="status" aria-live="assertive" aria-atomic="true" className="sr-only">
-            {keyboard.announcement}
-          </div>
-        </>
-      )}
+    <KeyboardReorderContext value={keyboard.handle}>
+      <span id={keyboard.instructions} className="sr-only">
+        To move this Entry, press Space, then the up and down arrows, then Space to drop it, or
+        Escape to cancel.
+      </span>
+      {/* oxlint-disable-next-line jsx-a11y/prefer-tag-over-role -- Keep the live region on its existing layout wrapper. */}
+      <div role="status" aria-live="assertive" aria-atomic="true" className="sr-only">
+        {keyboard.announcement}
+      </div>
       {/* The grid owns only rows. The reorder instructions and live regions sit beside it. */}
-      <SortableList ids={ids} label={label} onMove={onMove} onDragChange={setDragged}>
-        <div
-          {...gridProps}
-          ref={(element) => {
-            root.current = element
-            if (gridRef) gridRef.current = element
-            list.containerRef(element)
-          }}
-          className="relative"
-          style={{ height: list.getTotalSize() }}
-          onFocusCapture={(event) =>
-            setFocused(
-              (event.target as HTMLElement).closest<HTMLElement>("[data-entry-id]")?.dataset
-                .entryId ?? null
-            )
-          }
-          // Portaled menus temporarily take focus: keep their Entry until focus returns.
-          onContextMenuCapture={(event) =>
-            setFocused(
-              (event.target as HTMLElement).closest<HTMLElement>("[data-entry-id]")?.dataset
-                .entryId ?? null
-            )
-          }
-        >
-          {list.getVirtualItems().map((item) => {
-            const id = ids[item.index]
-            if (!id) return null
-            return (
-              <div
-                key={id}
-                ref={list.measureElement}
-                role={grid ? "presentation" : undefined}
-                data-index={item.index}
-                data-entry-id={id}
-                className="absolute inset-x-0 top-0 [contain:layout_style]"
-                style={{ transform: `translateY(${item.start - margin}px)` }}
-              >
-                <EntryContent
-                  id={id}
-                  index={item.index}
-                  render={children}
-                  version={rowVersion(id, savedIndexById.get(id) ?? -1)}
-                />
-              </div>
-            )
-          })}
-        </div>
-      </SortableList>
+      <VirtualListBody
+        ids={ids}
+        savedIndexById={savedIndexById}
+        list={list}
+        margin={margin}
+        root={root}
+        grid={grid}
+        label={label}
+        onMove={onMove}
+        rowVersion={rowVersion}
+        setDragged={setDragged}
+        setFocused={setFocused}
+      >
+        {children}
+      </VirtualListBody>
     </KeyboardReorderContext>
+  )
+}
+
+function DrawerVirtualSortableList({
+  ids,
+  memoryKey,
+  rowVersion,
+  label,
+  onMove,
+  children,
+  scroller,
+  grid
+}: Omit<VirtualSortableListProps, "drawer">) {
+  const indexById = useMemo(() => {
+    const map = new Map<string, number>()
+    for (let i = 0; i < ids.length; i++) map.set(ids[i]!, i)
+    return map
+  }, [ids])
+  const root = useRef<HTMLDivElement>(null)
+  const storageKey = makeStorageKey(true, memoryKey)
+  const [initialMeasurementsCache] = useState<VirtualItem[]>(() => readInitialSnapshot(storageKey))
+  const { margin, refreshMargin } = useMeasuredMargin(root, true, storageKey)
+  const [dragged, setDragged] = useState<string | null>(null)
+  const [focused, setFocused] = useState<string | null>(null)
+  const list = useVirtualizer({
+    count: ids.length,
+    initialMeasurementsCache,
+    estimateSize: () => 72,
+    getItemKey: (index: number) => ids[index] ?? index,
+    overscan: 2,
+    directDomUpdates: true,
+    useFlushSync: false,
+    measureElement: measureDrawerElement,
+    scrollMargin: margin,
+    getScrollElement: () => root.current?.closest<HTMLElement>("[data-drawer-scroll]") ?? null,
+    rangeExtractor: (range) => {
+      const base = defaultRangeExtractor(range)
+      if (dragged === null && focused === null) return base
+      const indexes = new Set(base)
+      for (const id of [dragged, focused]) {
+        const index = id === null ? -1 : (indexById.get(id) ?? -1)
+        if (index >= 0) indexes.add(index)
+      }
+      return indexes.size === base.length ? base : [...indexes].sort((a, b) => a - b)
+    }
+  })
+  usePersistVirtualSnapshot(list, memoryKey, true)
+  useImperativeHandle(scroller, () => ({
+    scrollToIndex: (index) => {
+      list.setOptions({ ...list.options, scrollMargin: refreshMargin() })
+      list.scrollToIndex(index, { align: "auto" })
+    }
+  }))
+  return (
+    <KeyboardReorderContext value={null}>
+      <VirtualListBody
+        ids={ids}
+        savedIndexById={indexById}
+        list={list}
+        margin={margin}
+        root={root}
+        grid={grid}
+        label={label}
+        onMove={onMove}
+        rowVersion={rowVersion}
+        setDragged={setDragged}
+        setFocused={setFocused}
+      >
+        {children}
+      </VirtualListBody>
+    </KeyboardReorderContext>
+  )
+}
+
+/** Keep dragged and focused Entries mounted as the viewport moves (pod-b90, KEY-04). */
+export function VirtualSortableList({ drawer = false, ...props }: VirtualSortableListProps) {
+  return drawer ? (
+    <DrawerVirtualSortableList {...props} />
+  ) : (
+    <WindowVirtualSortableList {...props} />
   )
 }

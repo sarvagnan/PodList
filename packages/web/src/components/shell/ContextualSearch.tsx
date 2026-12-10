@@ -2,25 +2,70 @@ import { useAtomValue } from "@effect/atom-react"
 import { Mentions } from "@podlist/domain"
 import { AsyncResult } from "effect/reactivity"
 import { Search, X } from "lucide-react"
-import { useEffect, useRef, useState } from "react"
+import { useCallback, useDeferredValue, useEffect, useRef, useState } from "react"
 import { localClient } from "#client"
 import { contextualEpisodesAtom } from "../../app/data.ts"
 import { desktopBuild } from "./DesktopPanes.tsx"
 
+const foldCacheLimit = 4096
+const foldCache = new Map<string, string>()
+
+const foldCached = (value: string): string => {
+  if (!value) return ""
+  const cached = foldCache.get(value)
+  if (cached !== undefined) return cached
+  const folded = Mentions.fold(value)
+  if (foldCache.size >= foldCacheLimit) foldCache.clear()
+  foldCache.set(value, folded)
+  return folded
+}
+
+const alwaysMatch = () => true
+
 export function listTextMatcher(query: string) {
-  const words = query.trim().split(/\s+/).filter(Boolean).map(Mentions.fold)
+  const trimmed = query.trim()
+  if (!trimmed) return alwaysMatch
+  const words = trimmed.split(/\s+/).map(foldCached)
+  if (words.length === 1) {
+    const word = words[0]!
+    return (fields: ReadonlyArray<string>) => {
+      for (let i = 0; i < fields.length; i++) {
+        if (foldCached(fields[i]!).includes(word)) return true
+      }
+      return false
+    }
+  }
   return (fields: ReadonlyArray<string>) => {
-    if (!words.length) return true
-    const folded = fields.map(Mentions.fold)
-    return words.every((word) => folded.some((field) => field.includes(word)))
+    const first = words[0]!
+    let firstMatched = false
+    for (let i = 0; i < fields.length; i++) {
+      if (foldCached(fields[i]!).includes(first)) {
+        firstMatched = true
+        break
+      }
+    }
+    if (!firstMatched) return false
+    for (let w = 1; w < words.length; w++) {
+      const word = words[w]!
+      let matched = false
+      for (let i = 0; i < fields.length; i++) {
+        if (foldCached(fields[i]!).includes(word)) {
+          matched = true
+          break
+        }
+      }
+      if (!matched) return false
+    }
+    return true
   }
 }
 
 export function useListSearch(key: string, enabled = true) {
   const [saved, setSaved] = useState({ key, value: "" })
+  const setText = useCallback((value: string) => setSaved({ key, value }), [key])
   return {
     text: desktopBuild && enabled && saved.key === key ? saved.value : "",
-    setText: (value: string) => setSaved({ key, value })
+    setText
   }
 }
 
@@ -37,13 +82,14 @@ export function useEpisodeListSearch(key: string, enabled = true) {
     return () => clearTimeout(timer)
   }, [query])
   const activeQuery = localClient || query === "" ? query : debounced
-  const result = useAtomValue(contextualEpisodesAtom(activeQuery))
+  const deferredQuery = useDeferredValue(activeQuery)
+  const result = useAtomValue(contextualEpisodesAtom(deferredQuery))
   return {
     ...search,
     query,
     waiting:
       Boolean(query) &&
-      (activeQuery !== query || AsyncResult.isInitial(result) || AsyncResult.isWaiting(result)),
+      (deferredQuery !== query || AsyncResult.isInitial(result) || AsyncResult.isWaiting(result)),
     matches: AsyncResult.getOrElse(result, () => new Set<string>())
   }
 }

@@ -1,6 +1,6 @@
 import { Link } from "@tanstack/react-router"
 import { ArrowDown, ArrowUp, Settings, X } from "lucide-react"
-import { useId, useState } from "react"
+import { useId, useMemo, useState } from "react"
 import { localClient } from "#client"
 import type { SubscriptionSummary } from "../../app/data.ts"
 import { ruleNames } from "../../lib/downloadRules.ts"
@@ -28,8 +28,10 @@ export const sortParam = {
   },
   format: (sort: LibrarySort) => `${sort.key}-${sort.ascending ? "asc" : "desc"}`
 }
+const nameCollator = new Intl.Collator(undefined, { sensitivity: "base" })
 const byName = (a: SubscriptionSummary, b: SubscriptionSummary) =>
-  a.title.localeCompare(b.title, undefined, { sensitivity: "base" })
+  nameCollator.compare(a.title, b.title)
+const modeRank: Record<Mode, number> = { allNew: 0, onEntry: 1, never: 2 }
 
 /** The Download Rules as a select offers them. */
 export const ruleOptions: ReadonlyArray<readonly [Mode, string]> = [
@@ -138,19 +140,22 @@ export function LibraryTable({
   // Keep at most and Speed where there's room for them beside the podcast's name.
   const roomy = showExtras
   // Sorted by a column's header, A–Z by name until one is chosen.
-  const rank: Record<Mode, number> = { allNew: 0, onEntry: 1, never: 2 }
-  const sorted = !complete
-    ? subscriptions
-    : [...subscriptions].sort((a, b) => {
-        const order =
-          sort.key === "unplayed"
-            ? a.unplayed - b.unplayed
-            : sort.key === "rule"
-              ? rank[ruleOf(a.id).mode] - rank[ruleOf(b.id).mode]
-              : byName(a, b)
-        // Equal by the chosen column: A–Z by name.
-        return (sort.ascending ? order : -order) || byName(a, b)
-      })
+  const sorted = useMemo(
+    () =>
+      !complete
+        ? subscriptions
+        : [...subscriptions].sort((a, b) => {
+            const order =
+              sort.key === "unplayed"
+                ? a.unplayed - b.unplayed
+                : sort.key === "rule"
+                  ? modeRank[ruleOf(a.id).mode] - modeRank[ruleOf(b.id).mode]
+                  : byName(a, b)
+            // Equal by the chosen column: A–Z by name.
+            return (sort.ascending ? order : -order) || byName(a, b)
+          }),
+    [complete, subscriptions, sort.key, sort.ascending, ruleOf]
+  )
   const header = (key: SortKey, label: string, className: string, end = false) => {
     if (!complete)
       return (

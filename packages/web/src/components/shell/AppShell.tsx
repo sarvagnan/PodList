@@ -1,5 +1,4 @@
 import { RegistryContext, useAtomMount, useAtomSet, useAtomValue } from "@effect/atom-react"
-import { State } from "@podlist/domain"
 import { Link, Outlet, useRouter, useRouterState } from "@tanstack/react-router"
 import { AsyncResult } from "effect/reactivity"
 import {
@@ -19,15 +18,21 @@ import {
   type ComponentType,
   type CSSProperties,
   lazy,
+  memo,
   Suspense,
   useContext,
   useEffect,
-  useMemo,
   useRef,
   useState
 } from "react"
 import { type DrawerPage, drawerAtom } from "../../app/drawer.ts"
-import { useAppState, useCanEdit, useLibraryReady, usePlayingPlaylistId } from "../../app/hooks.ts"
+import {
+  useAppStateValue,
+  useCanEdit,
+  useLibraryReady,
+  usePlayingPlaylistId,
+  useSidebarState
+} from "../../app/hooks.ts"
 import { useReplayJournal } from "../../app/journal.ts"
 import {
   backgroundSyncAtom,
@@ -116,6 +121,8 @@ const DesktopShellOverlays =
     : null
 
 const openShortcuts = () => document.dispatchEvent(new CustomEvent("podlist:shortcuts"))
+const openNewPlaylist = () =>
+  document.dispatchEvent(new CustomEvent("podlist:command", { detail: "newPlaylist" }))
 
 const isTypingTarget = (el: Element | null) =>
   el instanceof HTMLElement &&
@@ -188,6 +195,31 @@ function ShortcutsSlot() {
   )
 }
 
+function NewPlaylistSlot() {
+  const canEdit = useCanEdit()
+  const { create: createView } = useViewActions()
+  const router = useRouter()
+  const [newPlaylist, setNewPlaylist] = useState(false)
+  // The Mac app's File and Help menus, plus Sidebar's New Playlist button (survives narrow resize).
+  useEffect(() => {
+    const onCommand = (event: Event) => {
+      const command = (event as CustomEvent<string>).detail
+      if (!canEdit && (command === "newPlaylist" || command === "newView")) return
+      if (command === "newPlaylist") setNewPlaylist(true)
+      if (command === "newView") void createView()
+      if (command === "gettingStarted") showGettingStarted((to) => router.navigate({ to }))
+    }
+    document.addEventListener("podlist:command", onCommand)
+    return () => document.removeEventListener("podlist:command", onCommand)
+  }, [createView, router, canEdit])
+  if (!newPlaylist) return null
+  return (
+    <Suspense fallback={null}>
+      <LazyNewPlaylistDialog open={newPlaylist} onOpenChange={setNewPlaylist} />
+    </Suspense>
+  )
+}
+
 function RestoreDialogSlot() {
   const [hasDraft] = useState(() => readDialogDraft() !== null)
   if (!hasDraft) return null
@@ -208,7 +240,13 @@ const tabs = [
 ] as const
 
 /** The playing Episode's title; a placeholder bar while its details are still syncing. */
-function TrackTitle({ title, className }: { readonly title: string; readonly className: string }) {
+const TrackTitle = memo(function TrackTitle({
+  title,
+  className
+}: {
+  readonly title: string
+  readonly className: string
+}) {
   const ready = useLibraryReady()
   // "Unavailable" only once it has had a moment to arrive: a cold start looks the Episode
   // up after the bar first draws, and mustn't flash an error meanwhile (APPEAR-11).
@@ -245,31 +283,47 @@ function TrackTitle({ title, className }: { readonly title: string; readonly cla
       </p>
     </div>
   )
-}
+})
 
 function NowPlaying({ variant }: { readonly variant: "phone" | "desktop" }) {
   const desktopBar = useRef<HTMLElement>(null)
-  const state = useAppState()
   const current = AsyncResult.getOrElse(useAtomValue(nowPlayingAtom), () => null)
   // The enlarged player reserves its actual height for content and focus (WTYPE-02).
   const hasCurrent = current !== null
   useEffect(() => {
     if (!hasCurrent) return
-    const timer = setTimeout(() => void preloadNowPlayingDrawer(), 0)
+    if (typeof window.requestIdleCallback === "function") {
+      const idleId = window.requestIdleCallback(() => void preloadNowPlayingDrawer(), {
+        timeout: 1000
+      })
+      return () => window.cancelIdleCallback(idleId)
+    }
+    const timer = setTimeout(() => void preloadNowPlayingDrawer(), 600)
     return () => clearTimeout(timer)
   }, [hasCurrent])
   useEffect(() => {
     if (!hasCurrent || variant !== "desktop") return
     const bar = desktopBar.current
     if (bar === null) return
-    const measure = () =>
-      document.documentElement.style.setProperty("--desktop-player", `${bar.offsetHeight}px`)
-    const observer = new ResizeObserver(measure)
+    let written: number | null = null
+    const apply = (height: number) => {
+      const rounded = Math.ceil(height)
+      // All CSS consumers clamp to at least 96 px; skip :root writes at default text sizes.
+      const next = rounded > 96 ? rounded : null
+      if (next === written) return
+      written = next
+      if (next === null) document.documentElement.style.removeProperty("--desktop-player")
+      else document.documentElement.style.setProperty("--desktop-player", `${next}px`)
+    }
+    const observer = new ResizeObserver((entries) => {
+      const entry = entries[0]
+      if (!entry) return
+      apply(entry.borderBoxSize[0]?.blockSize ?? entry.contentRect.height)
+    })
     observer.observe(bar)
-    measure()
     return () => {
       observer.disconnect()
-      document.documentElement.style.removeProperty("--desktop-player")
+      if (written !== null) document.documentElement.style.removeProperty("--desktop-player")
     }
   }, [hasCurrent, variant])
   const control = useAtomSet(playbackAtom)
@@ -279,24 +333,20 @@ function NowPlaying({ variant }: { readonly variant: "phone" | "desktop" }) {
   const problem = usePlaybackProblem(current)
   const currentPlaylistId = current?.playlistId
   const currentEpisodeId = current?.episodeId
-  const playlist = useMemo(
-    () =>
-      currentPlaylistId === undefined
-        ? undefined
-        : state?.playlists.find((p) => p.id === currentPlaylistId),
-    [state?.playlists, currentPlaylistId]
+  const playlistName = useAppStateValue((state) =>
+    currentPlaylistId === undefined
+      ? null
+      : (state?.playlists.find((p) => p.id === currentPlaylistId)?.name ?? null)
   )
-  const queued = useMemo(() => {
-    if (!playlist || currentEpisodeId === undefined) return 0
-    return (
-      playlist.entries.length -
-      1 -
-      playlist.entries.findIndex((e) => e.episodeId === currentEpisodeId)
-    )
-  }, [playlist, currentEpisodeId])
+  const queued = useAppStateValue((state) => {
+    if (currentPlaylistId === undefined || currentEpisodeId === undefined) return 0
+    const p = state?.playlists.find((item) => item.id === currentPlaylistId)
+    if (!p) return 0
+    return p.entries.length - 1 - p.entries.findIndex((e) => e.episodeId === currentEpisodeId)
+  })
   if (current === null) return null
   // Nothing half-filled while the catalogue arrives on a new Device (APPEAR-11).
-  const label = current.title ? `${current.podcast} · ${playlist?.name ?? ""}` : "\u00a0"
+  const label = current.title ? `${current.podcast} · ${playlistName ?? ""}` : "\u00a0"
   const progress = current.duration ? Math.min(100, (current.position / current.duration) * 100) : 0
   const button =
     "grid size-11 shrink-0 place-items-center rounded-full text-player-foreground hover:bg-player-track active:bg-player-track/70"
@@ -415,10 +465,10 @@ function NowPlaying({ variant }: { readonly variant: "phone" | "desktop" }) {
         {forward}
         {/* The queue badge (docs/design/ui-layout.md): Entries after this one; it opens
             Now Playing on Up next. */}
-        {playlist && (
+        {playlistName !== null && (
           <button
             type="button"
-            aria-label={`Up next: ${queued} in ${playlist.name}`}
+            aria-label={`Up next: ${queued} in ${playlistName}`}
             onPointerEnter={() => void preloadNowPlayingDrawer()}
             onFocus={() => void preloadNowPlayingDrawer()}
             onClick={() => openDrawer(["queue"])}
@@ -517,8 +567,8 @@ function NowPlaying({ variant }: { readonly variant: "phone" | "desktop" }) {
         <span className="hidden @min-[18rem]:flex">
           <PlayerMenus current={current} />
         </span>
-        {playlist && (
-          <Tip label={`Up next in ${playlist.name}`}>
+        {playlistName !== null && (
+          <Tip label={`Up next in ${playlistName}`}>
             <button
               type="button"
               onPointerEnter={() => void preloadNowPlayingDrawer()}
@@ -559,26 +609,12 @@ function SidebarSkeleton() {
   )
 }
 
-function Sidebar() {
+const Sidebar = memo(function Sidebar() {
   const canEdit = useCanEdit()
   const episodeDrop = useEpisodeDrop(desktopBuild && canEdit)
   const playingPlaylistId = usePlayingPlaylistId()
-  const state = useAppState()
+  const sidebar = useSidebarState()
   const { create: createView } = useViewActions()
-  const [newPlaylist, setNewPlaylist] = useState(false)
-  const router = useRouter()
-  // The Mac app's File and Help menus.
-  useEffect(() => {
-    const onCommand = (event: Event) => {
-      const command = (event as CustomEvent<string>).detail
-      if (!canEdit && (command === "newPlaylist" || command === "newView")) return
-      if (command === "newPlaylist") setNewPlaylist(true)
-      if (command === "newView") void createView()
-      if (command === "gettingStarted") showGettingStarted((to) => router.navigate({ to }))
-    }
-    document.addEventListener("podlist:command", onCommand)
-    return () => document.removeEventListener("podlist:command", onCommand)
-  }, [createView, router, canEdit])
   const ready = useLibraryReady()
   // An Episode keeps the highlight of the list it was opened from (LIST-06).
   const path = useRouterState({ select: (r) => r.location.pathname })
@@ -625,11 +661,11 @@ function Sidebar() {
           </button>
         </Tip>
       </div>
-      {state === null && <SidebarSkeleton />}
-      {state?.views.length === 0 && ready && (
+      {sidebar === null && <SidebarSkeleton />}
+      {sidebar?.views.length === 0 && ready && (
         <p className="px-2.5 py-1.5 text-small text-muted-foreground">No Views yet</p>
       )}
-      {state?.views.map((v) => (
+      {sidebar?.views.map((v) => (
         <Link
           key={v.id}
           to="/views/$viewId"
@@ -648,16 +684,16 @@ function Sidebar() {
             type="button"
             disabled={!canEdit}
             aria-label="New Playlist"
-            onClick={() => setNewPlaylist(true)}
+            onClick={openNewPlaylist}
             className="mt-4 grid size-8 place-items-center rounded-full text-muted-foreground hover:bg-secondary hover:text-foreground active:bg-input"
           >
             <Plus aria-hidden="true" className="size-4" />
           </button>
         </Tip>
       </div>
-      {state === null && <SidebarSkeleton />}
-      {state?.playlists.map((p) => {
-        const active = p.id === state.activePlaylistId
+      {sidebar === null && <SidebarSkeleton />}
+      {sidebar?.playlists.map((p) => {
+        const active = p.id === sidebar.activePlaylistId
         return (
           <Link
             key={p.id}
@@ -690,11 +726,11 @@ function Sidebar() {
                   </Tip>
                 ))}
             </span>
-            <span className="text-small text-muted-foreground">{p.entries.length}</span>
+            <span className="text-small text-muted-foreground">{p.count}</span>
           </Link>
         )
       })}
-      {state !== null && (State.trashOf(state).length > 0 || path === "/playlists/trash") && (
+      {sidebar !== null && (sidebar.trashCount > 0 || path === "/playlists/trash") && (
         // Set apart from the Playlists above it: an icon and a little space, so it doesn't
         // read as one of them.
         <Link to="/playlists/trash" className={`${link} mt-1 text-muted-foreground`}>
@@ -702,13 +738,8 @@ function Sidebar() {
             <Trash2 aria-hidden="true" className="size-4" />
             Trash
           </span>
-          <span className="text-xs">{State.trashOf(state).length}</span>
+          <span className="text-xs">{sidebar.trashCount}</span>
         </Link>
-      )}
-      {newPlaylist && (
-        <Suspense fallback={null}>
-          <LazyNewPlaylistDialog open={newPlaylist} onOpenChange={setNewPlaylist} />
-        </Suspense>
       )}
       <div className="flex-1" />
       <SyncIndicator variant="desktop" />
@@ -730,6 +761,12 @@ function Sidebar() {
       </button>
     </nav>
   )
+})
+
+/** Mounts the web Sidebar only at desktop widths so phones skip its subscriptions and links. */
+function ResponsiveSidebar() {
+  const wide = useMinWidth("44rem")
+  return wide ? <Sidebar /> : null
 }
 
 function BottomTabs() {
@@ -1146,7 +1183,7 @@ function Shell() {
           <Sidebar />
         </DesktopSidebar>
       ) : (
-        <Sidebar />
+        <ResponsiveSidebar />
       )}
       <main
         id="main"
@@ -1182,6 +1219,7 @@ function Shell() {
         </Suspense>
       )}
       <ShortcutsSlot />
+      <NewPlaylistSlot />
       <RestoreDialogSlot />
       {DesktopShellOverlays && (
         <Suspense fallback={null}>

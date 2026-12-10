@@ -4,14 +4,15 @@ import { Link } from "@tanstack/react-router"
 import { AsyncResult } from "effect/reactivity"
 import { Check, ListEnd, ListStart, Pause, Play, Plus, Share, Star } from "lucide-react"
 import type * as React from "react"
-import { type ReactNode, useMemo, useState } from "react"
+import { memo, type ReactNode, useMemo, useState } from "react"
 import { episodeDetailAtom, type ViewEpisode } from "../../app/data.ts"
-import { useAppState, useCanEdit, useNextLastTarget, useNowPlayingValue } from "../../app/hooks.ts"
+import { nextLastTargetAtom } from "../../app/episodeActions.ts"
+import { nextLastPlaylist, useAppState, useCanEdit, useNowPlayingValue } from "../../app/hooks.ts"
 import { downloadAtom, playbackAtom } from "../../app/runtime.ts"
 import { chapterAt, type PlayerChapter } from "../../lib/chapters.ts"
 import { feedAddress } from "../../lib/podListLink.ts"
 import { episodeLink } from "../../lib/share.ts"
-import { showNotes } from "../../lib/showNotes.ts"
+import { type NotePart, showNotes } from "../../lib/showNotes.ts"
 import { formatLength, formatPublished, formatTime } from "../../lib/time.ts"
 import { useMinWidth } from "../../lib/useWide.ts"
 import type { NowPlaying } from "../../playback/Playback.ts"
@@ -98,7 +99,49 @@ const rowOfSeven =
   "grid grid-cols-2 justify-items-center gap-x-1 gap-y-4 @min-[13.25rem]:grid-cols-3 @min-[31.25rem]:flex @min-[31.25rem]:items-start @min-[31.25rem]:justify-start"
 const playOfSeven = "col-span-full order-first @min-[31.25rem]:order-none"
 
-export function EpisodeDetail({
+const ShowNotesSection = memo(function ShowNotesSection({
+  notes,
+  tone
+}: {
+  readonly notes: ReadonlyArray<ReadonlyArray<NotePart>>
+  readonly tone: Tone
+}) {
+  const t = tones[tone]
+  return (
+    <section className="mt-8">
+      <h3 className={`text-xs font-semibold tracking-[0.08em] uppercase ${t.muted}`}>Show notes</h3>
+      <div className="mt-2 max-w-prose space-y-3 text-row leading-relaxed whitespace-pre-line">
+        {notes.length > 0 ? (
+          notes.map((parts, paragraph) => (
+            // oxlint-disable-next-line react/no-array-index-key -- Immutable parsed feed text.
+            <p key={paragraph}>
+              {parts.map((part, index) =>
+                part.href ? (
+                  <a
+                    // oxlint-disable-next-line react/no-array-index-key -- Immutable parsed feed text.
+                    key={index}
+                    href={part.href}
+                    target="_blank"
+                    rel="noopener noreferrer"
+                    className={`break-words underline underline-offset-2 ${tone === "dark" ? "text-progress" : "text-primary"}`}
+                  >
+                    {part.text}
+                  </a>
+                ) : (
+                  part.text
+                )
+              )}
+            </p>
+          ))
+        ) : (
+          <p className={t.muted}>None.</p>
+        )}
+      </div>
+    </section>
+  )
+})
+
+export const EpisodeDetail = memo(function EpisodeDetail({
   episodeId,
   summary,
   tone = "light",
@@ -121,6 +164,7 @@ export function EpisodeDetail({
   const row = summary?.id === episodeId ? summary : null
   const detail = AsyncResult.getOrElse(result, () => row)
   const state = useAppState()
+  const chosenTarget = useAtomValue(nextLastTargetAtom)
   const loaded = useNowPlayingValue((now) => now?.episodeId === episodeId)
   const playing = useNowPlayingValue((now) => now?.episodeId === episodeId && now.playing)
   const description = fetched?.description ?? ""
@@ -130,12 +174,23 @@ export function EpisodeDetail({
   const downloadStatus = useDownloadStatus(episodeId)
   const runDownload = useAtomSet(downloadAtom)
   const [adding, setAdding] = useState(false)
-  const target = useNextLastTarget()
   // Next and Last join the row on the Episode's own page on a wide screen. Beside a View the
   // panel keeps the five in one row, as the phone and the player do; the list's rows have
   // Next and Last.
   const seven = useMinWidth("64rem") && tone === "light" && Heading === "h1"
+  const target = useMemo(
+    () => (seven ? nextLastPlaylist(state, chosenTarget) : undefined),
+    [seven, state, chosenTarget]
+  )
   const copyLink = useCopyEpisodeLink()
+  const playlists = useMemo(
+    () =>
+      state?.playlists.flatMap((p) => {
+        const entry = p.entries.find((e) => e.episodeId === episodeId)
+        return entry ? [{ playlist: p, entry }] : []
+      }) ?? [],
+    [state?.playlists, episodeId]
+  )
 
   if (AsyncResult.isInitial(result) && !detail) {
     // oxlint-disable-next-line jsx-a11y/prefer-tag-over-role -- Keep the live region on its existing layout wrapper.
@@ -164,11 +219,6 @@ export function EpisodeDetail({
   const episodeState = state?.episodeStates[episodeId]
   const played = episodeState ? episodeState.played != null : (row?.played ?? false)
   const starred = episodeState?.starred ?? row?.starred ?? false
-  const playlists =
-    state?.playlists.flatMap((p) => {
-      const entry = p.entries.find((e) => e.episodeId === episodeId)
-      return entry ? [{ playlist: p, entry }] : []
-    }) ?? []
   const website = fetched?.websiteUrl ? feedAddress(fetched.websiteUrl) : null
   const facts = [
     formatPublished(detail.published),
@@ -373,38 +423,7 @@ export function EpisodeDetail({
           )}
         </div>
       ) : (
-        <section className="mt-8">
-          <h3 className={`text-xs font-semibold tracking-[0.08em] uppercase ${t.muted}`}>
-            Show notes
-          </h3>
-          <div className="mt-2 max-w-prose space-y-3 text-row leading-relaxed whitespace-pre-line">
-            {notes.length > 0 ? (
-              notes.map((parts, paragraph) => (
-                // oxlint-disable-next-line react/no-array-index-key -- Immutable parsed feed text.
-                <p key={paragraph}>
-                  {parts.map((part, index) =>
-                    part.href ? (
-                      <a
-                        // oxlint-disable-next-line react/no-array-index-key -- Immutable parsed feed text.
-                        key={index}
-                        href={part.href}
-                        target="_blank"
-                        rel="noopener noreferrer"
-                        className={`break-words underline underline-offset-2 ${tone === "dark" ? "text-progress" : "text-primary"}`}
-                      >
-                        {part.text}
-                      </a>
-                    ) : (
-                      part.text
-                    )
-                  )}
-                </p>
-              ))
-            ) : (
-              <p className={t.muted}>None.</p>
-            )}
-          </div>
-        </section>
+        <ShowNotesSection notes={notes} tone={tone} />
       )}
 
       {adding && (
@@ -416,10 +435,10 @@ export function EpisodeDetail({
       )}
     </article>
   )
-}
+})
 
 /** Only this row needs the live Position written by the media element. */
-function PlaylistPosition({
+const PlaylistPosition = memo(function PlaylistPosition({
   playlist,
   entry,
   duration,
@@ -469,7 +488,7 @@ function PlaylistPosition({
       </button>
     </li>
   )
-}
+})
 
 /** The player already has the loaded Episode's Chapters; asking again would repeat its request. */
 function PlayingChapters({ tone }: { readonly tone: Tone }) {
@@ -477,7 +496,7 @@ function PlayingChapters({ tone }: { readonly tone: Tone }) {
   return <ChapterList chapters={chapters} loaded tone={tone} />
 }
 
-function ChapterList({
+const ChapterList = memo(function ChapterList({
   chapters,
   loaded,
   tone
@@ -528,4 +547,4 @@ function ChapterList({
       </ol>
     </section>
   )
-}
+})

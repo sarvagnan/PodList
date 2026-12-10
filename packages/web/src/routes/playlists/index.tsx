@@ -3,7 +3,7 @@ import { State } from "@podlist/domain"
 import { createFileRoute, Link } from "@tanstack/react-router"
 import { AsyncResult } from "effect/reactivity"
 import { Plus } from "lucide-react"
-import { useState } from "react"
+import { useDeferredValue, useMemo, useState } from "react"
 import { entryEpisodesAtom } from "../../app/data.ts"
 import { useAppState, usePlayingPlaylistId } from "../../app/hooks.ts"
 import { EmptyState, ListRow, LoadingRows, StatusBadge } from "../../components/lists/ListRow.tsx"
@@ -26,8 +26,13 @@ function PlaylistsList() {
   const episodes = AsyncResult.getOrElse(useAtomValue(entryEpisodesAtom), () => new Map())
   const [adding, setAdding] = useState(false)
   const search = useListSearch("playlists")
-  const matches = listTextMatcher(search.text)
-  const playlists = state?.playlists.filter((playlist) => matches([playlist.name])) ?? []
+  const deferredSearchText = useDeferredValue(search.text)
+  const playlists = useMemo(() => {
+    const list = state?.playlists ?? []
+    if (!deferredSearchText.trim()) return list
+    const matches = listTextMatcher(deferredSearchText)
+    return list.filter((playlist) => matches([playlist.name]))
+  }, [state?.playlists, deferredSearchText])
   const trashed = state === null ? 0 : State.trashOf(state).length
   return (
     <>
