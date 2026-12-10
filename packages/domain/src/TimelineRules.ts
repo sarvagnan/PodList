@@ -14,6 +14,13 @@ export const retentionMillis = 30 * 24 * 60 * 60 * 1000
 /** At most one point a minute per Episode, so the Timeline stays small. */
 export const spacingMillis = 60 * 1000
 
+const isSortedByAt = <T extends { readonly at: number }>(items: ReadonlyArray<T>): boolean => {
+  for (let i = 1; i < items.length; i++) {
+    if (items[i]!.at < items[i - 1]!.at) return false
+  }
+  return true
+}
+
 /** Records where playback was. Reports may arrive out of order from several Devices. */
 export const record = (
   playlist: Playlist,
@@ -28,8 +35,9 @@ export const record = (
       timeline: [makeTimelinePoint({ at, episodeId, position })]
     })
   }
+  const sorted = isSortedByAt(existing)
   const last = existing[len - 1]!
-  if (at >= last.at) {
+  if (sorted && at >= last.at) {
     // O(1) amortized fast path for in-order appends (timeline is oldest-first).
     const minSpacingAt = at - spacingMillis
     for (let i = len - 1; i >= 0; i--) {
@@ -45,7 +53,7 @@ export const record = (
     return clonePlaylist(playlist, { timeline })
   }
 
-  // Out-of-order report (multi-device replay): scan without spread to avoid stack overflow.
+  // Out-of-order report or unsorted stored timeline: scan without spread to avoid stack overflow.
   let newest: number = at
   for (let i = 0; i < len; i++) {
     const tAt = existing[i]!.at
@@ -59,17 +67,26 @@ export const record = (
   }
   const point = makeTimelinePoint({ at, episodeId, position })
   const timeline: Array<TimelinePoint> = []
-  let inserted = false
-  for (let i = 0; i < len; i++) {
-    const t = existing[i]!
-    if (t.at < cutoff) continue
-    if (!inserted && at < t.at) {
-      timeline.push(point)
-      inserted = true
+  if (sorted) {
+    let inserted = false
+    for (let i = 0; i < len; i++) {
+      const t = existing[i]!
+      if (t.at < cutoff) continue
+      if (!inserted && at < t.at) {
+        timeline.push(point)
+        inserted = true
+      }
+      timeline.push(t)
     }
-    timeline.push(t)
+    if (!inserted) timeline.push(point)
+  } else {
+    for (let i = 0; i < len; i++) {
+      const t = existing[i]!
+      if (t.at >= cutoff) timeline.push(t)
+    }
+    timeline.push(point)
+    timeline.sort((a, b) => a.at - b.at)
   }
-  if (!inserted) timeline.push(point)
   return clonePlaylist(playlist, { timeline })
 }
 
@@ -92,7 +109,7 @@ export const recordEdit = (
   const edit = makePlaylistEdit({ at, kind, episodeId })
   const cutoff = at - retentionMillis
   if (len === 0) return clonePlaylist(playlist, { edits: [edit] })
-  if (at >= existing[len - 1]!.at) {
+  if (at >= existing[len - 1]!.at && isSortedByAt(existing)) {
     let firstKeep = 0
     while (firstKeep < len && existing[firstKeep]!.at < cutoff) firstKeep++
     const total = len - firstKeep + 1

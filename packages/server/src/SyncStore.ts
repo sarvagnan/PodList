@@ -9,7 +9,7 @@ import {
   StateStore,
   Units
 } from "@podlist/domain"
-import { Context, Effect, Layer, Schema, Semaphore } from "effect"
+import { Context, Effect, Layer, Option, Schema, Semaphore } from "effect"
 import { SqlClient } from "effect/sql"
 import * as LibraryCursor from "./LibraryCursor.ts"
 
@@ -75,6 +75,7 @@ interface CachedState {
   readonly hasState: boolean
   readonly cursor: number
   readonly stateWriteVersion: number
+  readonly dataVersion: number
 }
 
 export class SyncStore extends Context.Service<
@@ -128,27 +129,41 @@ export class SyncStore extends Context.Service<
         }))
       )
 
-      const loadAuthoritativeState = Effect.gen(function* () {
-        const probe = yield* stateProbe
-        const writeVer = StateStore.writeVersion(sql)
-        if (
-          cached !== undefined &&
-          cached.cursor === probe.cursor &&
-          cached.hasState === probe.hasState &&
-          cached.stateWriteVersion === writeVer
-        ) {
-          return cached
-        }
-        const state = yield* loadState
-        const next: CachedState = {
-          state,
-          hasState: probe.hasState,
-          cursor: probe.cursor,
-          stateWriteVersion: StateStore.writeVersion(sql)
-        }
-        cached = next
-        return next
-      })
+      const readDataVersion = sql
+        .unsafe<{ data_version: number }>("PRAGMA data_version")
+        .pipe(Effect.map((rows) => rows[0]?.data_version ?? 0))
+
+      const isTopLevelTransaction = Effect.map(
+        Effect.serviceOption(sql.transactionService),
+        Option.isNone
+      )
+
+      const loadAuthoritativeState = (allowCache: boolean) =>
+        Effect.gen(function* () {
+          const probe = yield* stateProbe
+          const dataVersion = yield* readDataVersion
+          const writeVer = StateStore.writeVersion(sql)
+          if (
+            allowCache &&
+            cached !== undefined &&
+            cached.cursor === probe.cursor &&
+            cached.hasState === probe.hasState &&
+            cached.stateWriteVersion === writeVer &&
+            cached.dataVersion === dataVersion
+          ) {
+            return cached
+          }
+          const state = yield* loadState
+          const next: CachedState = {
+            state,
+            hasState: probe.hasState,
+            cursor: probe.cursor,
+            stateWriteVersion: StateStore.writeVersion(sql),
+            dataVersion
+          }
+          if (allowCache) cached = next
+          return next
+        })
 
       const registerDevice = (device: Device.Device) =>
         sql`INSERT INTO device ${sql.insert({
@@ -186,7 +201,10 @@ export class SyncStore extends Context.Service<
           const result: Array<Operation.Operation> = [o]
           for (let i = 0; i < episodes.length; i++) {
             const id = episodes[i]!.id
-            if (state.episodeStates[id]?.played == null) {
+            const epState = Object.hasOwn(state.episodeStates, id)
+              ? state.episodeStates[id]
+              : undefined
+            if (epState?.played == null) {
               result.push(makeExpandedMarkPlayed(o, id))
             }
           }
@@ -195,98 +213,95 @@ export class SyncStore extends Context.Service<
 
       const push = (operations: ReadonlyArray<Operation.Operation>) => {
         const stored = Effect.gen(function* () {
-          const seenIds = new Set<string>()
-          if (operations.length > 0) {
-            const ids = operations.map((o) => o.id)
-            for (let offset = 0; offset < ids.length; offset += 500) {
-              const chunk = ids.slice(offset, offset + 500)
-              const rows = yield* sql<{
-                id: string
-              }>`SELECT id FROM operation_log WHERE ${sql.in("id", chunk)}`
-              for (let i = 0; i < rows.length; i++) seenIds.add(rows[i]!.id)
-            }
-          }
-          const unique: Array<Operation.Operation> = []
-          for (let i = 0; i < operations.length; i++) {
-            const o = operations[i]!
-            if (seenIds.has(o.id)) continue
-            seenIds.add(o.id)
-            unique.push(o)
-          }
-
-          if (unique.length === 0) {
-            const probe = yield* stateProbe
-            return { cursor: probe.cursor, accepted: 0 }
-          }
-
-          const current = yield* loadAuthoritativeState
-          // Expand against the result of preceding intentions in this push, not
-          // the pre-push episode_state index (ADR 0003's ordered replay).
-          const expanded: Array<Operation.Operation> = []
-          const changes: Array<Operation.Change> = []
-          let after = current.state
-          for (const operation of unique) {
-            const concrete = yield* expandServerSide(operation, after)
-            after = State.applyOperations(after, concrete).state
-            for (let i = 0; i < concrete.length; i++) {
-              const item = concrete[i]!
-              expanded.push(item)
-              changes.push(item.change)
-            }
-          }
-
-          if (current.hasState) {
-            yield* saveIncremental(current.state, after, changes)
-          } else {
-            yield* saveFull(after)
-          }
-
-          const now = Date.now()
-          for (let offset = 0; offset < expanded.length; offset += 128) {
-            const [first, ...rest] = expanded.slice(offset, offset + 128).map((o) => ({
-              id: o.id,
-              device_id: o.deviceId,
-              received_at: now,
-              operation: encodeOperation(o),
-              change_tag: o.change._tag
-            }))
-            if (first !== undefined) {
-              yield* sql`INSERT INTO operation_log ${sql.insert([first, ...rest])}`
-            }
-          }
-
-          const [row] = yield* sql<{ cursor: number | null }>`
-            SELECT max(seq) AS cursor FROM operation_log`
-          const cursor = row?.cursor ?? 0
-          return {
-            cursor,
-            accepted: unique.length,
-            nextCache: {
-              state: after,
-              hasState: true,
-              cursor,
-              stateWriteVersion: StateStore.writeVersion(sql)
-            } satisfies CachedState
-          }
-        }).pipe(
-          sql.withTransaction,
-          Effect.tap((res) =>
-            Effect.sync(() => {
-              if ("nextCache" in res && res.nextCache !== undefined) {
-                cached = res.nextCache
-                LibraryCursor.notify(sql)
+          const allowCache = yield* isTopLevelTransaction
+          return yield* Effect.gen(function* () {
+            const seenIds = new Set<string>()
+            if (operations.length > 0) {
+              const ids = operations.map((o) => o.id)
+              for (let offset = 0; offset < ids.length; offset += 500) {
+                const chunk = ids.slice(offset, offset + 500)
+                const rows = yield* sql<{
+                  id: string
+                }>`SELECT id FROM operation_log WHERE ${sql.in("id", chunk)}`
+                for (let i = 0; i < rows.length; i++) seenIds.add(rows[i]!.id)
               }
-            })
-          ),
-          Effect.tapError(() =>
-            Effect.sync(() => {
-              cached = undefined
-            })
-          ),
-          Effect.map(({ cursor, accepted }) => ({ cursor, accepted })),
-          Effect.orDie,
-          lock.withPermits(1)
-        )
+            }
+            const unique: Array<Operation.Operation> = []
+            for (let i = 0; i < operations.length; i++) {
+              const o = operations[i]!
+              if (seenIds.has(o.id)) continue
+              seenIds.add(o.id)
+              unique.push(o)
+            }
+
+            if (unique.length === 0) {
+              const probe = yield* stateProbe
+              return { cursor: probe.cursor, accepted: 0 }
+            }
+
+            const current = yield* loadAuthoritativeState(allowCache)
+            // Expand against the result of preceding intentions in this push, not
+            // the pre-push episode_state index (ADR 0003's ordered replay).
+            const expanded: Array<Operation.Operation> = []
+            const changes: Array<Operation.Change> = []
+            let after = current.state
+            for (const operation of unique) {
+              const concrete = yield* expandServerSide(operation, after)
+              after = State.applyOperations(after, concrete).state
+              for (let i = 0; i < concrete.length; i++) {
+                const item = concrete[i]!
+                expanded.push(item)
+                changes.push(item.change)
+              }
+            }
+
+            if (current.hasState) {
+              yield* saveIncremental(current.state, after, changes)
+            } else {
+              yield* saveFull(after)
+            }
+
+            const now = Date.now()
+            for (let offset = 0; offset < expanded.length; offset += 128) {
+              const [first, ...rest] = expanded.slice(offset, offset + 128).map((o) => ({
+                id: o.id,
+                device_id: o.deviceId,
+                received_at: now,
+                operation: encodeOperation(o),
+                change_tag: o.change._tag
+              }))
+              if (first !== undefined) {
+                yield* sql`INSERT INTO operation_log ${sql.insert([first, ...rest])}`
+              }
+            }
+
+            const [row] = yield* sql<{ cursor: number | null }>`
+              SELECT max(seq) AS cursor FROM operation_log`
+            const cursor = row?.cursor ?? 0
+            yield* sql.afterCommit(
+              Effect.sync(() => {
+                cached = allowCache
+                  ? {
+                      state: after,
+                      hasState: true,
+                      cursor,
+                      stateWriteVersion: StateStore.writeVersion(sql),
+                      dataVersion: current.dataVersion
+                    }
+                  : undefined
+                LibraryCursor.notify(sql)
+              })
+            )
+            return { cursor, accepted: unique.length }
+          }).pipe(
+            sql.withTransaction,
+            Effect.tapError(() =>
+              Effect.sync(() => {
+                if (allowCache) cached = undefined
+              })
+            )
+          )
+        }).pipe(Effect.orDie, lock.withPermits(1))
         // Subscription overrides change the catalogue: a person-made change, announced at once.
         return operations.some((o) => o.change._tag === "SetSubscriptionOverrides")
           ? stored.pipe(LibraryCursor.personMade, Effect.provideService(SqlClient.SqlClient, sql))
@@ -315,50 +330,53 @@ export class SyncStore extends Context.Service<
 
       const pull = (since: number, clientVersion = Protocol.version) =>
         Effect.gen(function* () {
-          if (since <= 0) {
-            const current = yield* loadAuthoritativeState
-            const tagRows = yield* sql<{ tag: string | null }>`
-              SELECT DISTINCT change_tag AS tag FROM operation_log`
-            const types: Array<string> = []
-            let hasNullTag = false
-            for (let i = 0; i < tagRows.length; i++) {
-              const tag = tagRows[i]!.tag
-              if (tag === null) hasNullTag = true
-              else types.push(tag)
-            }
-            if (hasNullTag) {
-              const fallback = yield* sql<{ tag: string | null }>`
-                SELECT DISTINCT json_extract(operation, '$.change._tag') AS tag
-                FROM operation_log WHERE change_tag IS NULL`
-              for (let i = 0; i < fallback.length; i++) {
-                const tag = fallback[i]!.tag
-                if (tag !== null) types.push(tag)
+          const allowCache = yield* isTopLevelTransaction
+          return yield* Effect.gen(function* () {
+            if (since <= 0) {
+              const current = yield* loadAuthoritativeState(allowCache)
+              const tagRows = yield* sql<{ tag: string | null }>`
+                SELECT DISTINCT change_tag AS tag FROM operation_log`
+              const types: Array<string> = []
+              let hasNullTag = false
+              for (let i = 0; i < tagRows.length; i++) {
+                const tag = tagRows[i]!.tag
+                if (tag === null) hasNullTag = true
+                else types.push(tag)
               }
+              if (hasNullTag) {
+                const fallback = yield* sql<{ tag: string | null }>`
+                  SELECT DISTINCT json_extract(operation, '$.change._tag') AS tag
+                  FROM operation_log WHERE change_tag IS NULL`
+                for (let i = 0; i < fallback.length; i++) {
+                  const tag = fallback[i]!.tag
+                  if (tag !== null) types.push(tag)
+                }
+              }
+              yield* checkProtocolSupport(types, clientVersion)
+              return { cursor: current.cursor, snapshot: current.state, operations: [] }
+            }
+
+            const [cursorRow] = yield* sql<{ cursor: number | null }>`
+              SELECT max(seq) AS cursor FROM operation_log`
+            const cursor = cursorRow?.cursor ?? 0
+            const rows = yield* sql<{ operation: string; change_tag: string | null }>`
+              SELECT operation, change_tag FROM operation_log WHERE seq > ${since} ORDER BY seq`
+            const parsed: Array<unknown> = new Array(rows.length)
+            const types: Array<string> = new Array(rows.length)
+            for (let i = 0; i < rows.length; i++) {
+              const row = rows[i]!
+              const obj = JSON.parse(row.operation) as { change: { _tag: string } }
+              parsed[i] = obj
+              types[i] = row.change_tag ?? obj.change._tag
             }
             yield* checkProtocolSupport(types, clientVersion)
-            return { cursor: current.cursor, snapshot: current.state, operations: [] }
-          }
-
-          const [cursorRow] = yield* sql<{ cursor: number | null }>`
-            SELECT max(seq) AS cursor FROM operation_log`
-          const cursor = cursorRow?.cursor ?? 0
-          const rows = yield* sql<{ operation: string; change_tag: string | null }>`
-            SELECT operation, change_tag FROM operation_log WHERE seq > ${since} ORDER BY seq`
-          const parsed: Array<unknown> = new Array(rows.length)
-          const types: Array<string> = new Array(rows.length)
-          for (let i = 0; i < rows.length; i++) {
-            const row = rows[i]!
-            const obj = JSON.parse(row.operation) as { change: { _tag: string } }
-            parsed[i] = obj
-            types[i] = row.change_tag ?? obj.change._tag
-          }
-          yield* checkProtocolSupport(types, clientVersion)
-          return {
-            cursor,
-            snapshot: null,
-            operations: parsed.map((obj) => decodeOperationObject(obj))
-          }
-        }).pipe(sql.withTransaction, Effect.catchTag("SqlError", Effect.die))
+            return {
+              cursor,
+              snapshot: null,
+              operations: parsed.map((obj) => decodeOperationObject(obj))
+            }
+          }).pipe(sql.withTransaction)
+        }).pipe(Effect.catchTag("SqlError", Effect.die))
 
       return SyncStore.of({ registerDevice, push, pull })
     })

@@ -60,6 +60,13 @@ export interface CursorSnapshot {
   readonly held: number
 }
 
+/** Reads the current real and announced cursor snapshot for this database. */
+export const snapshot = Effect.gen(function* () {
+  const real = yield* latest
+  const held = (yield* announce(real)).library
+  return { real, held } satisfies CursorSnapshot
+})
+
 /** Computes a live notice for one connection from a shared cursor snapshot (zero SQL). */
 export const noticeFromSnapshot = (
   snapshot: CursorSnapshot,
@@ -92,18 +99,16 @@ interface Broadcaster {
   timer: ReturnType<typeof setInterval> | null
   inFlight: boolean
   pending: boolean
+  lastSnapshot: CursorSnapshot | undefined
 }
+
+const sameSnapshot = (a: CursorSnapshot, b: CursorSnapshot): boolean =>
+  a.real.state === b.real.state && a.real.library === b.real.library && a.held === b.held
 
 const broadcasters = new WeakMap<SqlClient.SqlClient, Broadcaster>()
 
 const readSnapshot = (sql: SqlClient.SqlClient): Promise<CursorSnapshot> =>
-  Effect.runPromise(
-    Effect.gen(function* () {
-      const real = yield* latest
-      const held = (yield* announce(real)).library
-      return { real, held }
-    }).pipe(Effect.provideService(SqlClient.SqlClient, sql))
-  )
+  Effect.runPromise(snapshot.pipe(Effect.provideService(SqlClient.SqlClient, sql)))
 
 const flushBroadcaster = (sql: SqlClient.SqlClient, b: Broadcaster): void => {
   if (b.listeners.size === 0) return
@@ -114,8 +119,10 @@ const flushBroadcaster = (sql: SqlClient.SqlClient, b: Broadcaster): void => {
   b.inFlight = true
   b.pending = false
   void readSnapshot(sql)
-    .then((snapshot) => {
-      for (const listener of b.listeners) listener(snapshot)
+    .then((current) => {
+      if (b.lastSnapshot !== undefined && sameSnapshot(b.lastSnapshot, current)) return
+      b.lastSnapshot = current
+      for (const listener of b.listeners) listener(current)
     })
     .catch(() => undefined)
     .finally(() => {
@@ -138,12 +145,21 @@ export const notify = (sql: SqlClient.SqlClient): void => {
 export const subscribe = (
   sql: SqlClient.SqlClient,
   listener: Listener,
-  fallbackIntervalMs = 500
+  fallbackIntervalMs = 500,
+  initialSnapshot?: CursorSnapshot
 ): (() => void) => {
   let b = broadcasters.get(sql)
   if (b === undefined) {
-    b = { listeners: new Set(), timer: null, inFlight: false, pending: false }
+    b = {
+      listeners: new Set(),
+      timer: null,
+      inFlight: false,
+      pending: false,
+      lastSnapshot: initialSnapshot
+    }
     broadcasters.set(sql, b)
+  } else if (b.lastSnapshot === undefined && initialSnapshot !== undefined) {
+    b.lastSnapshot = initialSnapshot
   }
   b.listeners.add(listener)
   if (b.timer === null) {
@@ -153,9 +169,12 @@ export const subscribe = (
   }
   return () => {
     b.listeners.delete(listener)
-    if (b.listeners.size === 0 && b.timer !== null) {
-      clearInterval(b.timer)
-      b.timer = null
+    if (b.listeners.size === 0) {
+      b.lastSnapshot = undefined
+      if (b.timer !== null) {
+        clearInterval(b.timer)
+        b.timer = null
+      }
     }
   }
 }

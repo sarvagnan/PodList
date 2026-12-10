@@ -141,6 +141,23 @@ const withPlaylist = (state: State, id: PlaylistId, f: (p: Playlist) => Playlist
   return cloneState(state, { playlists })
 }
 
+const setOwnEpisodeState = (
+  target: Record<string, EpisodeState>,
+  episodeId: string,
+  value: EpisodeState
+): void => {
+  if (episodeId === "__proto__") {
+    Object.defineProperty(target, episodeId, {
+      value,
+      enumerable: true,
+      writable: true,
+      configurable: true
+    })
+  } else {
+    target[episodeId] = value
+  }
+}
+
 /** Sets an Episode's state, dropping the record when it is back to the default. */
 const setEpisodeState = (
   episodeStates: Record<string, EpisodeState>,
@@ -148,7 +165,7 @@ const setEpisodeState = (
   patch: { readonly played?: Played | null; readonly starred?: boolean },
   draft?: EpisodeStatesDraft
 ): Record<string, EpisodeState> => {
-  const current = episodeStates[episodeId]
+  const current = Object.hasOwn(episodeStates, episodeId) ? episodeStates[episodeId] : undefined
   const played = patch.played === undefined ? (current?.played ?? null) : patch.played
   const starred = patch.starred ?? current?.starred ?? false
   if (played === null && !starred) {
@@ -165,7 +182,7 @@ const setEpisodeState = (
   const value = makeEpisodeState({ episodeId, played, starred })
   if (draft !== undefined) {
     draft.episodeStates ??= { ...episodeStates }
-    draft.episodeStates[episodeId] = value
+    setOwnEpisodeState(draft.episodeStates, episodeId, value)
     return draft.episodeStates
   }
   return { ...episodeStates, [episodeId]: value }
@@ -435,7 +452,9 @@ const rewind = (
   const draft: EpisodeStatesDraft = outerDraft ?? { episodeStates: null }
   let episodeStates = state.episodeStates
   for (const { episodeId } of finished) {
-    const played = episodeStates[episodeId]?.played
+    const played = Object.hasOwn(episodeStates, episodeId)
+      ? episodeStates[episodeId]?.played
+      : undefined
     const byThisPlayback =
       played?.source._tag === "Playback" && played.source.playlistId === playlistId
     if (played && byThisPlayback && played.at > to) {

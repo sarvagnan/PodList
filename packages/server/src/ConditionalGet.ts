@@ -1,6 +1,6 @@
 import { createHash } from "node:crypto"
 import { Protocol, StateStore } from "@podlist/domain"
-import { Effect } from "effect"
+import { Effect, Option } from "effect"
 import { type HttpBody, HttpRouter, HttpServerRequest, HttpServerResponse } from "effect/http"
 import { SqlClient } from "effect/sql"
 import * as LibraryCursor from "./LibraryCursor.ts"
@@ -242,25 +242,46 @@ const makeConditionalGet = Effect.gen(function* () {
   const provideSql = Effect.provideService(SqlClient.SqlClient, sql)
   let openApiEtag: string | undefined
   let lastDaysCache:
-    | { readonly state: number; readonly writeVer: number; readonly hasLastDays: boolean }
+    | {
+        readonly state: number
+        readonly writeVer: number
+        readonly dataVersion: number
+        readonly hasLastDays: boolean
+      }
     | undefined
 
-  const getHasLastDays = (state: number) =>
+  const readDataVersion = sql.unsafe<{ data_version: number }>("PRAGMA data_version").pipe(
+    Effect.map((rows) => rows[0]?.data_version ?? 0),
+    Effect.orDie
+  )
+
+  const getHasLastDays = (state: number, dataVersion: number, allowCache: boolean) =>
     Effect.gen(function* () {
       const writeVer = StateStore.writeVersion(sql)
       if (
+        allowCache &&
         lastDaysCache !== undefined &&
         lastDaysCache.state === state &&
-        lastDaysCache.writeVer === writeVer
+        lastDaysCache.writeVer === writeVer &&
+        lastDaysCache.dataVersion === dataVersion
       ) {
         return lastDaysCache.hasLastDays
       }
       const [row] = yield* sql<{ found: number }>`
         SELECT 1 AS found FROM view WHERE instr(doc, '"LastDays"') > 0 LIMIT 1`.pipe(Effect.orDie)
       const hasLastDays = row !== undefined
-      lastDaysCache = { state, writeVer, hasLastDays }
+      if (allowCache) lastDaysCache = { state, writeVer, dataVersion, hasLastDays }
       return hasLastDays
     })
+
+  interface RevisionStamp {
+    readonly state: number
+    readonly library: number
+    readonly announcedLibrary: number
+    readonly writeVer: number
+    readonly dataVersion: number
+    readonly bucket: string | null
+  }
 
   const getCursors = Effect.gen(function* () {
     const real = yield* LibraryCursor.latest
@@ -268,35 +289,58 @@ const makeConditionalGet = Effect.gen(function* () {
     return { real, announced }
   }).pipe(provideSql)
 
+  const readStamp = (includeBucket: boolean, now: () => number) =>
+    Effect.gen(function* () {
+      const { real, announced } = yield* getCursors
+      const dataVersion = yield* readDataVersion
+      return {
+        state: real.state,
+        library: real.library,
+        announcedLibrary: announced.library,
+        writeVer: StateStore.writeVersion(sql),
+        dataVersion,
+        bucket: includeBucket ? minuteBucket(now) : null
+      } satisfies RevisionStamp
+    })
+
+  const sameStamp = (a: RevisionStamp, b: RevisionStamp): boolean =>
+    a.state === b.state &&
+    a.library === b.library &&
+    a.announcedLibrary === b.announcedLibrary &&
+    a.writeVer === b.writeVer &&
+    a.dataVersion === b.dataVersion &&
+    a.bucket === b.bucket
+
   const computeEtag = (
     spec: RouteSpec,
     url: URL,
     protocolVersion: number,
     now: () => number
-  ): Effect.Effect<string | undefined> => {
+  ): Effect.Effect<{ readonly etag: string | undefined; readonly stamp?: RevisionStamp }> => {
     const urlKey = `${url.pathname}${url.search}`
     const pv = String(protocolVersion)
     const serverVersion = String(Protocol.version)
 
     switch (spec.kind) {
       case "openapi":
-        return Effect.succeed(openApiEtag)
+        return Effect.succeed({ etag: openApiEtag })
       case "directorySearch":
-        return Effect.succeed(undefined)
+        return Effect.succeed({ etag: undefined })
       case "chapters":
         return sql<{ chapters_fetched_at: number | null; chapters: string }>`
           SELECT chapters_fetched_at, chapters FROM episode WHERE id = ${spec.id}`.pipe(
-          Effect.map(([row]) =>
-            row === undefined || row.chapters_fetched_at === null
-              ? undefined
-              : weakHash([
-                  "chapters",
-                  spec.id,
-                  String(row.chapters_fetched_at),
-                  row.chapters,
-                  serverVersion
-                ])
-          ),
+          Effect.map(([row]) => ({
+            etag:
+              row === undefined || row.chapters_fetched_at === null
+                ? undefined
+                : weakHash([
+                    "chapters",
+                    spec.id,
+                    String(row.chapters_fetched_at),
+                    row.chapters,
+                    serverVersion
+                  ])
+          })),
           Effect.orDie
         )
       case "episode":
@@ -305,101 +349,126 @@ const makeConditionalGet = Effect.gen(function* () {
             SELECT e.chapters_fetched_at, e.chapters
             FROM episode e JOIN subscription s ON s.id = e.subscription_id
             WHERE e.id = ${spec.id}`.pipe(Effect.orDie)
-          if (row === undefined) return undefined
+          if (row === undefined) return { etag: undefined }
           const { real } = yield* getCursors
-          return weakHash([
-            "episode",
-            spec.id,
-            String(real.library),
-            String(row.chapters_fetched_at ?? ""),
-            row.chapters,
-            serverVersion
-          ])
+          return {
+            etag: weakHash([
+              "episode",
+              spec.id,
+              String(real.library),
+              String(row.chapters_fetched_at ?? ""),
+              row.chapters,
+              serverVersion
+            ])
+          }
         })
       case "subscription":
         return Effect.gen(function* () {
           const [row] = yield* sql<{ found: number }>`
             SELECT 1 AS found FROM subscription WHERE id = ${spec.id}`.pipe(Effect.orDie)
-          if (row === undefined) return undefined
-          const { real, announced } = yield* getCursors
-          return weakHash([
-            "subscription",
-            spec.id,
-            String(real.state),
-            String(real.library),
-            String(announced.library),
-            urlKey,
-            pv,
-            serverVersion
-          ])
+          if (row === undefined) return { etag: undefined }
+          const stamp = yield* readStamp(false, now)
+          return {
+            etag: weakHash([
+              "subscription",
+              spec.id,
+              String(stamp.state),
+              String(stamp.library),
+              String(stamp.announcedLibrary),
+              urlKey,
+              pv,
+              serverVersion
+            ]),
+            stamp
+          }
         })
       case "view":
         return Effect.gen(function* () {
           const [row] = yield* sql<{ doc: string }>`
             SELECT doc FROM view WHERE id = ${spec.id}`.pipe(Effect.orDie)
-          if (row === undefined) return undefined
-          const { real, announced } = yield* getCursors
-          const bucket = row.doc.includes('"LastDays"') ? minuteBucket(now) : ""
-          return weakHash([
-            "view",
-            spec.id,
-            row.doc,
-            String(real.state),
-            String(real.library),
-            String(announced.library),
-            urlKey,
-            bucket,
-            pv,
-            serverVersion
-          ])
+          if (row === undefined) return { etag: undefined }
+          const hasLastDays = row.doc.includes('"LastDays"')
+          const stamp = yield* readStamp(hasLastDays, now)
+          return {
+            etag: weakHash([
+              "view",
+              spec.id,
+              row.doc,
+              String(stamp.state),
+              String(stamp.library),
+              String(stamp.announcedLibrary),
+              urlKey,
+              stamp.bucket ?? "",
+              pv,
+              serverVersion
+            ]),
+            stamp
+          }
         })
       case "viewCounts":
         return Effect.gen(function* () {
+          const allowCache = Option.isNone(yield* Effect.serviceOption(sql.transactionService))
           const { real, announced } = yield* getCursors
-          const hasLastDays = yield* getHasLastDays(real.state)
-          const bucket = hasLastDays ? minuteBucket(now) : ""
-          return weakHash([
-            "view-counts",
-            String(real.state),
-            String(real.library),
-            String(announced.library),
-            urlKey,
-            bucket,
-            pv,
-            serverVersion
-          ])
+          const dataVersion = yield* readDataVersion
+          const hasLastDays = yield* getHasLastDays(real.state, dataVersion, allowCache)
+          const bucket = hasLastDays ? minuteBucket(now) : null
+          const stamp: RevisionStamp = {
+            state: real.state,
+            library: real.library,
+            announcedLibrary: announced.library,
+            writeVer: StateStore.writeVersion(sql),
+            dataVersion,
+            bucket
+          }
+          return {
+            etag: weakHash([
+              "view-counts",
+              String(stamp.state),
+              String(stamp.library),
+              String(stamp.announcedLibrary),
+              urlKey,
+              bucket ?? "",
+              pv,
+              serverVersion
+            ]),
+            stamp
+          }
         })
       case "reads":
-        return Effect.map(getCursors, ({ real, announced }) =>
-          weakHash([
+        return Effect.map(readStamp(false, now), (stamp) => ({
+          etag: weakHash([
             "reads",
-            String(real.state),
-            String(real.library),
-            String(announced.library),
+            String(stamp.state),
+            String(stamp.library),
+            String(stamp.announcedLibrary),
             urlKey,
             pv,
             serverVersion
-          ])
-        )
+          ]),
+          stamp
+        }))
       case "syncPull":
-        return Effect.map(getCursors, ({ real }) =>
-          weakHash(["sync-pull", String(real.state), urlKey, pv, serverVersion])
-        )
+        return Effect.map(readStamp(false, now), (stamp) => ({
+          etag: weakHash(["sync-pull", String(stamp.state), urlKey, pv, serverVersion]),
+          stamp
+        }))
       case "libraryChanges":
-        return Effect.map(getCursors, ({ real }) =>
-          weakHash(["library-changes", String(real.library), urlKey, pv, serverVersion])
-        )
+        return Effect.map(readStamp(false, now), (stamp) => ({
+          etag: weakHash(["library-changes", String(stamp.library), urlKey, pv, serverVersion]),
+          stamp
+        }))
       case "subscriptions":
-        return Effect.map(getCursors, ({ real }) =>
-          weakHash([
+        return Effect.map(readStamp(false, now), (stamp) => ({
+          etag: weakHash([
             "subscriptions",
-            String(real.state),
-            String(real.library),
+            String(stamp.state),
+            String(stamp.library),
             urlKey,
             pv,
             serverVersion
-          ])
-        )
+          ]),
+          stamp
+        }))
     }
   }
 
@@ -424,12 +493,15 @@ const makeConditionalGet = Effect.gen(function* () {
       // Only pre-short-circuit when the client sent specific ETag(s) (never `*`)
       // and no continuation token (which must be validated by Reads).
       let preEtag: string | undefined
+      let preStamp: RevisionStamp | undefined
       if (
         ifNoneMatch !== undefined &&
         !parseIfNoneMatch(ifNoneMatch).wildcard &&
         !url.searchParams.has("continuation")
       ) {
-        preEtag = yield* computeEtag(spec, url, protocolVersion, now)
+        const pre = yield* computeEtag(spec, url, protocolVersion, now)
+        preEtag = pre.etag
+        preStamp = pre.stamp
         if (preEtag !== undefined && matchesIfNoneMatch(ifNoneMatch, preEtag)) {
           return notModified(preEtag, spec.cacheControl, vary)
         }
@@ -455,8 +527,15 @@ const makeConditionalGet = Effect.gen(function* () {
           etag = `W/"dir-${bodyHash}"`
         }
       } else {
-        // Reuse the pre-computed ETag on cache-miss read-only GETs to avoid duplicate SQL queries.
-        etag = preEtag ?? (yield* computeEtag(spec, url, protocolVersion, now))
+        // Reuse preEtag only if the post-response cursor/revision still matches the pre-read stamp.
+        let canReusePreEtag = false
+        if (preEtag !== undefined && preStamp !== undefined) {
+          const postStamp = yield* readStamp(preStamp.bucket !== null, now)
+          canReusePreEtag = sameStamp(preStamp, postStamp)
+        }
+        etag = canReusePreEtag
+          ? preEtag
+          : (yield* computeEtag(spec, url, protocolVersion, now)).etag
         if (etag === undefined) {
           const bodyHash = hashBody(response.body)
           if (bodyHash !== undefined) {

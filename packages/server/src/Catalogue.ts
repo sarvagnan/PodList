@@ -74,7 +74,7 @@ export const migrations = {
   })
 } satisfies Record<string, Effect.Effect<void, unknown, SqlClient.SqlClient>>
 
-/** Removes the redundant DELETE B-tree probe inside AFTER INSERT catalogue_change triggers. */
+/** Keeps explicit DELETE + INSERT in AFTER INSERT triggers so outer INSERT OR IGNORE still bumps seq. */
 export const performanceMigrations = {
   "0010_catalogue_insert_trigger": Effect.gen(function* () {
     const sql = yield* SqlClient.SqlClient
@@ -83,7 +83,8 @@ export const performanceMigrations = {
       yield* sql.unsafe(`CREATE TRIGGER ${table}_insert_change
         AFTER INSERT ON ${table}
         BEGIN
-          INSERT OR REPLACE INTO catalogue_change (kind, row_id) VALUES ('${table}', NEW.id);
+          DELETE FROM catalogue_change WHERE kind = '${table}' AND row_id = NEW.id;
+          INSERT INTO catalogue_change (kind, row_id) VALUES ('${table}', NEW.id);
         END`)
     }
   })

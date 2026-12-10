@@ -8,7 +8,7 @@ import {
   View,
   ViewQuery
 } from "@podlist/domain"
-import { Context, Effect, Schema } from "effect"
+import { Context, Effect, Option, Schema } from "effect"
 import { SqlClient } from "effect/sql"
 import * as LibraryCursor from "./LibraryCursor.ts"
 
@@ -122,13 +122,26 @@ interface PageQueries {
   readonly hasInnerLimit?: boolean
 }
 
+const dayMs = 24 * 60 * 60 * 1000
+
+interface CachedViewMeta {
+  readonly id: string
+  readonly view: View.View
+  readonly lastDays: number | null
+  readonly staticCount: number | null
+}
+
 interface CountsCacheEntry {
   readonly state: number
   readonly library: number
   readonly announcedLibrary: number
   readonly stateWriteVersion: number
-  readonly minuteBucket: number | null
+  readonly dataVersion: number
+  readonly allSubscribed: boolean
+  readonly views: ReadonlyArray<CachedViewMeta>
   readonly hasLastDays: boolean
+  readonly cachedAt: number
+  readonly expiresAt: number
   readonly result: Api.ViewCounts
 }
 
@@ -269,53 +282,117 @@ export const make = Effect.gen(function* () {
         return yield* filter(view, paging, ["view", view])
       }).pipe(sql.withTransaction, Effect.catchTag("SqlError", Effect.die)),
     counts: Effect.gen(function* () {
-      const real = yield* LibraryCursor.latest.pipe(provideSql)
-      const revision = yield* LibraryCursor.announce(real).pipe(provideSql)
-      const writeVer = StateStore.writeVersion(sql)
-      const at = now()
-      const bucket = Math.floor(at / 60_000)
-      if (
-        countsCache !== undefined &&
-        countsCache.state === real.state &&
-        countsCache.library === real.library &&
-        countsCache.announcedLibrary === revision.library &&
-        countsCache.stateWriteVersion === writeVer &&
-        (!countsCache.hasLastDays || countsCache.minuteBucket === bucket)
-      ) {
-        return countsCache.result
-      }
-      const [unsubRow] = yield* sql<{ hasUnsub: number }>`
-        SELECT EXISTS (SELECT 1 FROM subscription WHERE unsubscribed_at IS NOT NULL) AS hasUnsub`.pipe(
-        Effect.orDie
-      )
-      const allSubscribed = (unsubRow?.hasUnsub ?? 0) === 0
-      const rows = yield* sql<{
-        id: string
-        doc: string
-      }>`SELECT id, doc FROM view ORDER BY ordinal`.pipe(Effect.orDie)
-      const counts: Array<{ readonly id: string; readonly count: number }> = []
-      let hasLastDays = false
-      for (const row of rows) {
-        const view = decodeViewJson(row.doc)
-        if (view.filter.published?._tag === "LastDays") hasLastDays = true
-        const query = yield* compileCountOnly(view, at, allSubscribed)
-        const [count] = yield* sql
-          .unsafe<{ total: number }>(query.sql, [...query.params])
+      const allowCache = Option.isNone(yield* Effect.serviceOption(sql.transactionService))
+      const computeLastDaysExpiry = (daysSet: ReadonlySet<number>, at: number) =>
+        Effect.gen(function* () {
+          let expiresAt = Number.POSITIVE_INFINITY
+          for (const days of daysSet) {
+            const cutoff = at - days * dayMs
+            const [row] = yield* sql<{ minPub: number | null }>`
+              SELECT min(published) AS minPub FROM episode WHERE published >= ${cutoff}`.pipe(
+              Effect.orDie
+            )
+            if (row?.minPub !== null && row?.minPub !== undefined) {
+              expiresAt = Math.min(expiresAt, row.minPub + days * dayMs + 1)
+            }
+          }
+          return expiresAt
+        })
+
+      return yield* Effect.gen(function* () {
+        const real = yield* LibraryCursor.latest.pipe(provideSql)
+        const revision = yield* LibraryCursor.announce(real).pipe(provideSql)
+        const [dvRow] = yield* sql
+          .unsafe<{ data_version: number }>("PRAGMA data_version")
           .pipe(Effect.orDie)
-        counts.push({ id: row.id, count: count?.total ?? 0 })
-      }
-      const result = new Api.ViewCounts({ counts, cursors: revision })
-      countsCache = {
-        state: real.state,
-        library: real.library,
-        announcedLibrary: revision.library,
-        stateWriteVersion: writeVer,
-        minuteBucket: hasLastDays ? bucket : null,
-        hasLastDays,
-        result
-      }
-      return result
-    }).pipe(sql.withTransaction, Effect.catchTag("SqlError", Effect.die)),
+        const dataVersion = dvRow?.data_version ?? 0
+        const writeVer = StateStore.writeVersion(sql)
+        const at = now()
+        const sameRevision =
+          allowCache &&
+          countsCache !== undefined &&
+          countsCache.state === real.state &&
+          countsCache.library === real.library &&
+          countsCache.announcedLibrary === revision.library &&
+          countsCache.stateWriteVersion === writeVer &&
+          countsCache.dataVersion === dataVersion
+
+        if (sameRevision && countsCache !== undefined) {
+          if (
+            !countsCache.hasLastDays ||
+            (at >= countsCache.cachedAt && at < countsCache.expiresAt)
+          ) {
+            return countsCache.result
+          }
+          // Revision unchanged; only refresh relative-date (LastDays) views.
+          const counts: Array<{ readonly id: string; readonly count: number }> = []
+          const daysSet = new Set<number>()
+          for (const entry of countsCache.views) {
+            if (entry.lastDays === null && entry.staticCount !== null) {
+              counts.push({ id: entry.id, count: entry.staticCount })
+              continue
+            }
+            if (entry.lastDays !== null) daysSet.add(entry.lastDays)
+            const query = yield* compileCountOnly(entry.view, at, countsCache.allSubscribed)
+            const [count] = yield* sql
+              .unsafe<{ total: number }>(query.sql, [...query.params])
+              .pipe(Effect.orDie)
+            counts.push({ id: entry.id, count: count?.total ?? 0 })
+          }
+          const expiresAt = yield* computeLastDaysExpiry(daysSet, at)
+          const result = new Api.ViewCounts({ counts, cursors: revision })
+          countsCache = { ...countsCache, cachedAt: at, expiresAt, result }
+          return result
+        }
+
+        const [unsubRow] = yield* sql<{ hasUnsub: number }>`
+          SELECT EXISTS (SELECT 1 FROM subscription WHERE unsubscribed_at IS NOT NULL) AS hasUnsub`.pipe(
+          Effect.orDie
+        )
+        const allSubscribed = (unsubRow?.hasUnsub ?? 0) === 0
+        const rows = yield* sql<{
+          id: string
+          doc: string
+        }>`SELECT id, doc FROM view ORDER BY ordinal`.pipe(Effect.orDie)
+        const counts: Array<{ readonly id: string; readonly count: number }> = []
+        const views: Array<CachedViewMeta> = []
+        const daysSet = new Set<number>()
+        for (const row of rows) {
+          const view = decodeViewJson(row.doc)
+          const lastDays =
+            view.filter.published?._tag === "LastDays" ? view.filter.published.days : null
+          if (lastDays !== null) daysSet.add(lastDays)
+          const query = yield* compileCountOnly(view, at, allSubscribed)
+          const [count] = yield* sql
+            .unsafe<{ total: number }>(query.sql, [...query.params])
+            .pipe(Effect.orDie)
+          const total = count?.total ?? 0
+          counts.push({ id: row.id, count: total })
+          views.push({ id: row.id, view, lastDays, staticCount: lastDays === null ? total : null })
+        }
+        const hasLastDays = daysSet.size > 0
+        const expiresAt = hasLastDays
+          ? yield* computeLastDaysExpiry(daysSet, at)
+          : Number.POSITIVE_INFINITY
+        const result = new Api.ViewCounts({ counts, cursors: revision })
+        if (allowCache) {
+          countsCache = {
+            state: real.state,
+            library: real.library,
+            announcedLibrary: revision.library,
+            stateWriteVersion: writeVer,
+            dataVersion,
+            allSubscribed,
+            views,
+            hasLastDays,
+            cachedAt: at,
+            expiresAt,
+            result
+          }
+        }
+        return result
+      }).pipe(sql.withTransaction)
+    }).pipe(Effect.catchTag("SqlError", Effect.die)),
     summaries: (ids: ReadonlyArray<string>) =>
       Effect.gen(function* () {
         if (ids.length === 0) return []

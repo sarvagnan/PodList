@@ -182,9 +182,9 @@ export const compile = (
   options?: CompileOptions
 ): CompiledQuery => {
   const { where, params } = buildWhere(view.filter, now, options)
+  const whereClause = where.length > 0 ? `\nWHERE ${where.join("\n  AND ")}` : ""
   let sql = `SELECT ${columns.join(", ")}
-${fromClause}
-WHERE ${where.join("\n  AND ")}
+${fromClause}${whereClause}
 ORDER BY ${orderBy[view.sort]}`
   if (view.limit !== null) {
     sql += "\nLIMIT ?"

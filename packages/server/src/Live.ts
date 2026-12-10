@@ -1,6 +1,6 @@
 import { NodeHttpServerRequest } from "@effect/platform-node"
 import { Reads } from "@podlist/api"
-import { Effect, Option, Queue } from "effect"
+import { Duration, Effect, Option, Queue } from "effect"
 import { HttpRouter, HttpServerRequest, HttpServerResponse } from "effect/http"
 import { SqlClient } from "effect/sql"
 import * as LibraryCursor from "./LibraryCursor.ts"
@@ -23,11 +23,15 @@ export const sameOrigin = (
 
 /** Notifications coalesce changes. Durable database cursors make reconnects lossless. */
 export const makeLiveRoute = (
-  limits: { total: number; profile: number; peer: number } = liveLimits
+  limits: { total: number; profile: number; peer: number; heartbeatMs?: number } = liveLimits
 ) =>
   HttpRouter.use((router) =>
     Effect.gen(function* () {
       const sql = yield* SqlClient.SqlClient
+      const heartbeatMs = limits.heartbeatMs ?? 15_000
+      const currentSnapshot = LibraryCursor.snapshot.pipe(
+        Effect.provideService(SqlClient.SqlClient, sql)
+      )
       const current = (last: { readonly state: number; readonly library: number }) =>
         LibraryCursor.announceTo(last).pipe(Effect.provideService(SqlClient.SqlClient, sql))
       let total = 0
@@ -97,29 +101,53 @@ export const makeLiveRoute = (
                       const writer = yield* socket.writer
                       const send = Effect.gen(function* () {
                         let last = { state, library }
-                        const initial = yield* current(last)
+                        const initialSnapshot = yield* currentSnapshot
+                        const initial = LibraryCursor.noticeFromSnapshot(initialSnapshot, last)
                         yield* writer.write(JSON.stringify(initial))
                         last = { state: initial.state, library: initial.library }
+                        let lastSentAt = Date.now()
 
                         const queue = yield* Queue.sliding<LibraryCursor.CursorSnapshot>(1)
-                        const unsubscribe = LibraryCursor.subscribe(sql, (snapshot) => {
-                          Queue.offerUnsafe(queue, snapshot)
-                        })
+                        const unsubscribe = LibraryCursor.subscribe(
+                          sql,
+                          (snapshot) => {
+                            const notice = LibraryCursor.noticeFromSnapshot(snapshot, last)
+                            if (
+                              notice.state !== last.state ||
+                              notice.library !== last.library ||
+                              notice.reset
+                            ) {
+                              Queue.offerUnsafe(queue, snapshot)
+                            }
+                          },
+                          undefined,
+                          initialSnapshot
+                        )
                         return yield* Effect.gen(function* () {
                           while (true) {
-                            const taken = yield* Queue.take(queue).pipe(
-                              Effect.timeoutOption("15 seconds")
-                            )
+                            const remainingMs = Math.max(0, lastSentAt + heartbeatMs - Date.now())
+                            const taken =
+                              remainingMs === 0
+                                ? Option.none<LibraryCursor.CursorSnapshot>()
+                                : yield* Queue.take(queue).pipe(
+                                    Effect.timeoutOption(Duration.millis(remainingMs))
+                                  )
                             if (Option.isSome(taken)) {
                               const next = LibraryCursor.noticeFromSnapshot(taken.value, last)
-                              if (next.state !== last.state || next.library !== last.library) {
+                              if (
+                                next.state !== last.state ||
+                                next.library !== last.library ||
+                                next.reset
+                              ) {
                                 yield* writer.write(JSON.stringify(next))
                                 last = { state: next.state, library: next.library }
+                                lastSentAt = Date.now()
                               }
                             } else {
                               const next = yield* current(last)
                               yield* writer.write(JSON.stringify(next))
                               last = { state: next.state, library: next.library }
+                              lastSentAt = Date.now()
                             }
                           }
                         }).pipe(Effect.ensuring(Effect.sync(unsubscribe)))

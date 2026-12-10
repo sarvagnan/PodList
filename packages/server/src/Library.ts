@@ -309,22 +309,83 @@ export class Library extends Context.Service<
               description IS NOT ${feed.description} OR artwork_url IS NOT ${feed.artworkUrl} OR
               website_url IS NOT ${feed.link})`
 
-          // Load existing episodes for this Subscription once and index in memory (O(E) vs O(E²)).
+          if (feed.episodes.length === 0) {
+            return { added: 0, changed: 0 }
+          }
+
+          // Load only matching episodes by guid first (indexed), then fetch lightweight
+          // fallback candidates (without description) only for unmatched feed entries.
           type MutableStoredEpisode = {
             -readonly [K in keyof StoredEpisode]: StoredEpisode[K]
           }
-          const storedEpisodes: Array<MutableStoredEpisode> = (yield* sql<StoredEpisode>`
-            SELECT id, guid, title, description, published, duration,
-              audio_url AS audioUrl, artwork_url, website_url,
-              audio_updated_at, chapters_url, chapters_fetched_at
-            FROM episode
-            WHERE subscription_id = ${subscriptionId}`).map((row) => ({ ...row }))
-          const candidatesFor = EpisodeIdentity.indexEpisodeCandidates(storedEpisodes)
+          type StoredEpisodeMeta = Omit<StoredEpisode, "description">
+          type MutableFallbackEpisode = {
+            -readonly [K in keyof StoredEpisodeMeta]: StoredEpisodeMeta[K]
+          } & { description?: string }
+
+          const guidsInFeed = new Set(feed.episodes.map((e) => e.guid))
+          const uniqueGuids = [...guidsInFeed]
+          const byGuid = new Map<string, MutableStoredEpisode>()
+          for (let offset = 0; offset < uniqueGuids.length; offset += 500) {
+            const chunk = uniqueGuids.slice(offset, offset + 500)
+            const rows = yield* sql<StoredEpisode>`
+              SELECT id, guid, title, description, published, duration,
+                audio_url AS audioUrl, artwork_url, website_url,
+                audio_updated_at, chapters_url, chapters_fetched_at
+              FROM episode
+              WHERE subscription_id = ${subscriptionId} AND ${sql.in("guid", chunk)}`
+            for (const row of rows) {
+              byGuid.set(row.guid, { ...row })
+            }
+          }
+
+          const unmatched = feed.episodes.filter((e) => !byGuid.has(e.guid))
+          let fallbackCandidatesFor:
+            | ((episode: EpisodeIdentity.EpisodeIdentity) => Iterable<MutableFallbackEpisode>)
+            | undefined
+          if (unmatched.length > 0) {
+            const fallbackById = new Map<string, MutableFallbackEpisode>()
+            const audioUrls = [...new Set(unmatched.map((e) => e.audioUrl))]
+            for (let offset = 0; offset < audioUrls.length; offset += 500) {
+              const chunk = audioUrls.slice(offset, offset + 500)
+              const rows = yield* sql<StoredEpisodeMeta>`
+                SELECT id, guid, title, published, duration,
+                  audio_url AS audioUrl, artwork_url, website_url,
+                  audio_updated_at, chapters_url, chapters_fetched_at
+                FROM episode
+                WHERE subscription_id = ${subscriptionId} AND ${sql.in("audio_url", chunk)}`
+              for (const row of rows) {
+                if (!guidsInFeed.has(row.guid) && !fallbackById.has(row.id)) {
+                  fallbackById.set(row.id, { ...row })
+                }
+              }
+            }
+            const publishedTimes = [...new Set(unmatched.map((e) => e.published))]
+            for (let offset = 0; offset < publishedTimes.length; offset += 500) {
+              const chunk = publishedTimes.slice(offset, offset + 500)
+              const rows = yield* sql<StoredEpisodeMeta>`
+                SELECT id, guid, title, published, duration,
+                  audio_url AS audioUrl, artwork_url, website_url,
+                  audio_updated_at, chapters_url, chapters_fetched_at
+                FROM episode
+                WHERE subscription_id = ${subscriptionId} AND ${sql.in("published", chunk)}`
+              for (const row of rows) {
+                if (!guidsInFeed.has(row.guid) && !fallbackById.has(row.id)) {
+                  fallbackById.set(row.id, { ...row })
+                }
+              }
+            }
+            if (fallbackById.size > 0) {
+              fallbackCandidatesFor = EpisodeIdentity.indexEpisodeCandidates([
+                ...fallbackById.values()
+              ])
+            }
+          }
+
           const stagedByGuid = new Map<string, MutableStoredEpisode>()
 
           let added = 0
           let changed = 0
-          const guidsInFeed = new Set(feed.episodes.map((e) => e.guid))
           const inserts: Array<Record<string, unknown>> = []
           const updates: Array<{
             readonly id: string
@@ -345,9 +406,23 @@ export class Library extends Context.Service<
 
           const now = Date.now()
           for (const e of feed.episodes) {
-            const existing =
-              stagedByGuid.get(e.guid) ??
-              EpisodeIdentity.matchEpisode(e, candidatesFor(e), guidsInFeed)
+            let existing: MutableStoredEpisode | undefined =
+              stagedByGuid.get(e.guid) ?? byGuid.get(e.guid)
+            if (existing === undefined && fallbackCandidatesFor !== undefined) {
+              const matchedFallback = EpisodeIdentity.matchEpisode(
+                e,
+                fallbackCandidatesFor(e),
+                guidsInFeed
+              )
+              if (matchedFallback !== undefined) {
+                if (matchedFallback.description === undefined) {
+                  const [descRow] = yield* sql<{ description: string }>`
+                    SELECT description FROM episode WHERE id = ${matchedFallback.id}`
+                  matchedFallback.description = descRow?.description ?? ""
+                }
+                existing = matchedFallback as MutableStoredEpisode
+              }
+            }
             if (existing === undefined) {
               added++
               const id = episodeId(subscriptionId, e.guid)

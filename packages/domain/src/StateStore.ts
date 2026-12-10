@@ -97,7 +97,7 @@ export const save = (before: State.State | null, after: State.State) =>
         yield* sql`INSERT OR REPLACE INTO ${sql(table)} ${sql.insert(row as Record<string, unknown>)}`
       }
     }
-    bumpWriteVersion(sql)
+    yield* sql.afterCommit(Effect.sync(() => bumpWriteVersion(sql)))
   })
 
 /** Query dependencies of the rows changed by an optimistic write or sync. */
@@ -206,8 +206,8 @@ export const saveChanges = (
       const rows: Rows["episode_state"][number][] = []
       const removed: string[] = []
       for (const id of ids) {
-        const old = before.episodeStates[id]
-        const next = after.episodeStates[id]
+        const old = Object.hasOwn(before.episodeStates, id) ? before.episodeStates[id] : undefined
+        const next = Object.hasOwn(after.episodeStates, id) ? after.episodeStates[id] : undefined
         if (old === next) continue
         played ||= (old?.played != null) !== (next?.played != null)
         episodeFacts ||= (old?.starred === true) !== (next?.starred === true)
@@ -245,7 +245,7 @@ export const saveChanges = (
       else yield* sql`INSERT OR REPLACE INTO setting ${sql.insert(row)}`
     }
 
-    bumpWriteVersion(sql)
+    yield* sql.afterCommit(Effect.sync(() => bumpWriteVersion(sql)))
     return {
       played,
       episodeFacts: played || episodeFacts,

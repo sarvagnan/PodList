@@ -83,11 +83,16 @@ const benchAsync = async (
   name: string,
   iterations: number,
   fn: (i: number) => Promise<void>,
-  warmup = 1
+  warmup = 1,
+  beforeEach?: (i: number) => Promise<void>
 ): Promise<BenchResult> => {
-  for (let w = 0; w < warmup; w++) await fn(-1 - w)
+  for (let w = 0; w < warmup; w++) {
+    if (beforeEach) await beforeEach(-1 - w)
+    await fn(-1 - w)
+  }
   const samples: Array<number> = []
   for (let i = 0; i < iterations; i++) {
+    if (beforeEach) await beforeEach(i)
     const start = performance.now()
     await fn(i)
     samples.push(performance.now() - start)
@@ -665,11 +670,19 @@ const run = async () => {
     // 10. Library.store (1k-ep feed: 950 unchanged, 30 changed title/desc, 20 new)
     const feed1kEpisodes = Array.from({ length: 1000 }, (_, i) => ({
       guid: i < 980 ? `feed1k-guid-${i}` : `feed1k-new-guid-${i}`,
-      title: i >= 950 && i < 980 ? `Feed1K Episode ${i} (updated)` : `Feed1K Episode ${i}`,
+      title:
+        i >= 980
+          ? `Feed1K New Episode ${i}`
+          : i >= 950
+            ? `Feed1K Episode ${i} (updated)`
+            : `Feed1K Episode ${i}`,
       description: makeNote(5, i),
-      published: NOW - i * DAY_MS,
+      published: i >= 980 ? NOW + (i - 979) * 60_000 : NOW - i * DAY_MS,
       duration: 1800 + (i % 1800),
-      audioUrl: `https://cdn.example.test/feed1k/${i}.mp3`,
+      audioUrl:
+        i >= 980
+          ? `https://cdn.example.test/feed1k/new-${i}.mp3`
+          : `https://cdn.example.test/feed1k/${i}.mp3`,
       link: null,
       artworkUrl: null,
       chaptersUrl: null
@@ -682,15 +695,29 @@ const run = async () => {
       episodes: feed1kEpisodes,
       link: null
     }
+    const resetFeed1kFixture = Effect.gen(function* () {
+      yield* sql`DELETE FROM episode WHERE subscription_id = ${storeSubId} AND id NOT LIKE 'ep_feed1k_%'`
+      for (let e = 950; e < 980; e++) {
+        const title = `Feed1K Episode ${e}`
+        yield* sql`UPDATE episode SET title = ${title}, title_folded = ${Domain.Mentions.fold(title)}
+          WHERE id = ${`ep_feed1k_${String(e).padStart(4, "0")}`}`
+      }
+    }).pipe(sql.withTransaction, Effect.orDie)
     results.push(
       yield* Effect.promise(() =>
         benchAsync(
           "Library.store (1k-ep feed)",
           3,
           async () => {
-            await Effect.runPromise(library.store(storeSubId, feed1k))
+            const stored = await Effect.runPromise(library.store(storeSubId, feed1k))
+            if (stored.added !== 20 || stored.changed !== 30) {
+              throw new Error(`Expected { added: 20, changed: 30 }, got ${JSON.stringify(stored)}`)
+            }
           },
-          0
+          0,
+          async () => {
+            await Effect.runPromise(resetFeed1kFixture)
+          }
         )
       )
     )

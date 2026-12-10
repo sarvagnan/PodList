@@ -94,7 +94,7 @@ export const searchMigrations = {
 const configurePragmas = Layer.effectDiscard(
   Effect.gen(function* () {
     const sql = yield* SqlClient.SqlClient
-    yield* sql.unsafe("PRAGMA synchronous = NORMAL")
+    yield* sql.unsafe("PRAGMA synchronous = FULL")
     yield* sql.unsafe("PRAGMA cache_size = -65536")
     yield* sql.unsafe("PRAGMA temp_store = MEMORY")
     yield* sql.unsafe("PRAGMA mmap_size = 268435456")
