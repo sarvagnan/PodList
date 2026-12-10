@@ -167,14 +167,14 @@ private fun parseRfc2822Fast(raw: String, start: Int): Long? {
             val sign = if (raw[p] == '+') 1 else -1
             val oh = parse2Digits(raw, p + 1)
             val om = parse2Digits(raw, p + 3)
-            if (oh !in 0..18 || om !in 0..59) return null
+            if (oh !in 0..18 || om !in 0..59 || (oh == 18 && om != 0)) return null
             sign * (oh * 3600 + om * 60)
         }
         remaining == 6 && (raw[p] == '+' || raw[p] == '-') && raw[p + 3] == ':' -> {
             val sign = if (raw[p] == '+') 1 else -1
             val oh = parse2Digits(raw, p + 1)
             val om = parse2Digits(raw, p + 4)
-            if (oh !in 0..18 || om !in 0..59) return null
+            if (oh !in 0..18 || om !in 0..59 || (oh == 18 && om != 0)) return null
             sign * (oh * 3600 + om * 60)
         }
         remaining == 3 && (raw.regionMatches(p, "GMT", 0, 3) || raw.regionMatches(p, "UTC", 0, 3)) -> 0

@@ -37,9 +37,9 @@ internal class FeedXml(source: String) {
             val n = pending.length
             if (n == 0) return
             var start = 0
-            while (start < n && pending[start] <= ' ') start++
+            while (start < n && pending[start].isWhitespace()) start++
             var end = n
-            while (end > start && pending[end - 1] <= ' ') end--
+            while (end > start && pending[end - 1].isWhitespace()) end--
             if (start < end) {
                 val slice = pending.substring(start, end)
                 pending.setLength(0)

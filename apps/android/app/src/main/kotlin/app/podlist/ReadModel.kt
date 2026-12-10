@@ -14,8 +14,13 @@ internal data class ScreenData(
 /** One consistent local read. Saved Views always execute the shared compiler, never a cached id list.
  * Background player reads cannot declare an Add flow closed; navigation supplies its actual state. */
 internal fun readScreen(db: LocalDatabase, route: String?, addFlowOpen: Boolean? = null): ScreenData {
+    val effectiveAddFlowOpen = addFlowOpen != false
+    // Run onboarding mutations in an immediate write transaction before opening a deferred read snapshot,
+    // so readTransaction never attempts to upgrade from a read snapshot (which triggers SQLITE_BUSY_SNAPSHOT in WAL).
+    if (db.needsGettingStartedMutation(addFlowOpen = effectiveAddFlowOpen)) {
+        db.gettingStartedVisible(addFlowOpen = effectiveAddFlowOpen)
+    }
     val data = db.readTransaction {
-        if (getMeta("gettingStartedChecked") == null) initializeGettingStarted()
         val state = loadState()
         val subscriptionRows = query("""
             SELECT s.*, f.failures AS refresh_failures, f.checked_at AS refresh_checked_at,
@@ -56,7 +61,7 @@ internal fun readScreen(db: LocalDatabase, route: String?, addFlowOpen: Boolean?
             else -> emptyList()
         }
         // Android opens the Views overview. Its detail Views keep their own empty states.
-        val introduction = gettingStartedVisible(addFlowOpen = addFlowOpen != false) && (route == null || addFlowOpen == true)
+        val introduction = readGettingStartedVisible(addFlowOpen = effectiveAddFlowOpen) && (route == null || addFlowOpen == true)
         val starterViewsMade = getMeta("starterViewsMade") != null
         ScreenData(state, subscriptions, episodes, starterViewsMade || getMeta("userCursor") != null, starterViewsMade || getMeta("catalogueCursor") != null, introduction)
     }

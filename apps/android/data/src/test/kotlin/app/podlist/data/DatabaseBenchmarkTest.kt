@@ -306,14 +306,29 @@ class DatabaseBenchmarkTest {
                 }
                 lines += fmt("(b) 500x MarkPlayed replay + persist", batchNs, 500)
 
-                // (c) 50x idle commitPull
-                val idlePage = PullPage(cursor = 200L, snapshot = null, operations = emptyList())
-                val idleNs = measureNanoTime {
+                // (c1) 50x idle commitPull with pending outbox (50 unacked ops from step (a))
+                assertTrue(db.outbox().isNotEmpty(), "Expected pending outbox for pending-outbox idle pull benchmark")
+                val pendingIdlePage = PullPage(cursor = 200L, snapshot = null, operations = emptyList())
+                val pendingIdleNs = measureNanoTime {
                     repeat(50) {
-                        db.commitPull(idlePage, emptyList())
+                        db.commitPull(pendingIdlePage, emptyList())
                     }
                 }
-                lines += fmt("(c) 50x idle commitPull", idleNs, 50)
+                lines += fmt("(c1) 50x idle commitPull (pending outbox)", pendingIdleNs, 50)
+
+                // Acknowledge pending outbox so outbox is truly empty
+                val pendingOps = db.outbox()
+                db.commitPull(PullPage(cursor = 201L, snapshot = null, operations = pendingOps), pendingOps)
+                assertTrue(db.outbox().isEmpty(), "Expected empty outbox for empty-outbox idle pull benchmark")
+
+                // (c2) 50x truly idle commitPull (empty outbox)
+                val emptyIdlePage = PullPage(cursor = 201L, snapshot = null, operations = emptyList())
+                val emptyIdleNs = measureNanoTime {
+                    repeat(50) {
+                        db.commitPull(emptyIdlePage, emptyList())
+                    }
+                }
+                lines += fmt("(c2) 50x idle commitPull (empty outbox)", emptyIdleNs, 50)
             }
         } finally {
             deleteDb(dbPath)

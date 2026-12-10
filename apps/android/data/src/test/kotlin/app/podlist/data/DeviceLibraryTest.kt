@@ -302,8 +302,128 @@ class DeviceLibraryTest {
             assertEquals(8, summary.checked)
             assertEquals(8, summary.updated)
             assertEquals(0, summary.failed)
-            assertTrue(maxConcurrent.get() in 2..6, "Expected bounded concurrency in 2..6, saw ${maxConcurrent.get()}")
+            assertTrue(maxConcurrent.get() in 2..3, "Expected bounded concurrency in 2..3, saw ${maxConcurrent.get()}")
             assertEquals(8, subs.sumOf { db.podcastEpisodes(it.id).size })
+        }
+    }
+
+    @Test fun `overlapping refreshes deduplicate in-flight requests on same library`() {
+        LocalDatabase(":memory:", standalone = true).use { db ->
+            db.ensureState()
+            var now = 1_800_000_000_000L
+            val fetchStarted = java.util.concurrent.CountDownLatch(1)
+            val releaseFetch = java.util.concurrent.CountDownLatch(1)
+            val refreshCalls = java.util.concurrent.atomic.AtomicInteger(0)
+            val library = DeviceLibrary(db, PublisherTransport { _, _ ->
+                if (now > 1_800_000_000_000L) {
+                    refreshCalls.incrementAndGet()
+                    fetchStarted.countDown()
+                    releaseFetch.await(3, java.util.concurrent.TimeUnit.SECONDS)
+                }
+                PublisherResponse(200, xml(guid = "g-latest"), "etag-latest", "today")
+            }) { now }
+
+            val sub = library.subscribe(feedUrl)
+            now += DeviceLibrary.PollMillis + 1_000L
+
+            val executor = java.util.concurrent.Executors.newFixedThreadPool(2)
+            try {
+                val bulkFuture = executor.submit(java.util.concurrent.Callable { library.refreshAllFeeds() })
+                assertTrue(fetchStarted.await(2, java.util.concurrent.TimeUnit.SECONDS))
+                val manualFuture = executor.submit(java.util.concurrent.Callable { library.refreshSubscription(sub.id) })
+                // Give manualFuture a moment to attach to the in-flight request
+                Thread.sleep(50)
+                releaseFetch.countDown()
+
+                val bulk = bulkFuture.get(3, java.util.concurrent.TimeUnit.SECONDS)
+                val manual = manualFuture.get(3, java.util.concurrent.TimeUnit.SECONDS)
+                assertEquals(1, refreshCalls.get())
+                assertEquals(1, bulk.updated)
+                assertEquals(1, manual.updated)
+                assertEquals("etag-latest", db.query("SELECT etag FROM feed_state WHERE subscription_id = ?", listOf(sub.id)).single()["etag"])
+            } finally {
+                executor.shutdownNow()
+            }
+        }
+    }
+
+    @Test fun `stale concurrent refresh response or failure never overwrites newer committed refresh`() {
+        val path = Files.createTempFile("device-library-race-", ".sqlite")
+        try {
+            LocalDatabase(path.toString(), standalone = true).use { db1 ->
+                db1.ensureState()
+                var now = 1_800_000_000_000L
+                val slowStarted = java.util.concurrent.CountDownLatch(1)
+                val releaseSlow = java.util.concurrent.CountDownLatch(1)
+                var slowResponse = PublisherResponse(200, xml(guid = "g-stale"), "etag-stale", "old")
+                val lib1 = DeviceLibrary(db1, PublisherTransport { _, _ ->
+                    if (now > 1_800_000_000_000L) {
+                        slowStarted.countDown()
+                        releaseSlow.await(3, java.util.concurrent.TimeUnit.SECONDS)
+                        slowResponse
+                    } else {
+                        PublisherResponse(200, xml(guid = "g-init"), "etag-v1", "t0")
+                    }
+                }) { now }
+
+                val sub = lib1.subscribe(feedUrl)
+                now += DeviceLibrary.PollMillis + 1_000L
+
+                val executor = java.util.concurrent.Executors.newSingleThreadExecutor()
+                try {
+                    // 1. Start slow refresh on lib1, then finish a newer refresh on lib2 before lib1 commits stale 200.
+                    val slowFuture = executor.submit(java.util.concurrent.Callable { lib1.refreshAllFeeds() })
+                    assertTrue(slowStarted.await(2, java.util.concurrent.TimeUnit.SECONDS))
+
+                    LocalDatabase(path.toString(), standalone = true).use { db2 ->
+                        val lib2 = DeviceLibrary(db2, PublisherTransport { _, _ ->
+                            PublisherResponse(200, xml(guid = "g-newer"), "etag-newer", "t1")
+                        }) { now + 500L }
+                        assertEquals(1, lib2.refreshSubscription(sub.id).updated)
+                    }
+
+                    releaseSlow.countDown()
+                    val staleSummary = slowFuture.get(3, java.util.concurrent.TimeUnit.SECONDS)
+                    assertEquals(0, staleSummary.updated)
+                    val rowAfter200 = db1.query("SELECT * FROM feed_state WHERE subscription_id = ?", listOf(sub.id)).single()
+                    assertEquals("etag-newer", rowAfter200["etag"])
+                    assertEquals(0L, rowAfter200["failures"])
+                    assertEquals("g-newer", db1.query("SELECT guid FROM episode WHERE subscription_id = ?", listOf(sub.id)).single()["guid"])
+
+                    // 2. Now race a slow 503 failure on lib1 against a newer success on lib2.
+                    now += DeviceLibrary.PollMillis + 2_000L
+                    val failStarted = java.util.concurrent.CountDownLatch(1)
+                    val releaseFail = java.util.concurrent.CountDownLatch(1)
+                    val lib1Fail = DeviceLibrary(db1, PublisherTransport { _, _ ->
+                        failStarted.countDown()
+                        releaseFail.await(3, java.util.concurrent.TimeUnit.SECONDS)
+                        PublisherResponse(503, "")
+                    }) { now }
+                    val failFuture = executor.submit(java.util.concurrent.Callable { lib1Fail.refreshAllFeeds() })
+                    assertTrue(failStarted.await(2, java.util.concurrent.TimeUnit.SECONDS))
+
+                    LocalDatabase(path.toString(), standalone = true).use { db2 ->
+                        val lib2 = DeviceLibrary(db2, PublisherTransport { _, _ ->
+                            PublisherResponse(200, xml(guid = "g-newest"), "etag-newest", "t2")
+                        }) { now + 500L }
+                        assertEquals(1, lib2.refreshSubscription(sub.id).updated)
+                    }
+
+                    releaseFail.countDown()
+                    val staleFailSummary = failFuture.get(3, java.util.concurrent.TimeUnit.SECONDS)
+                    assertEquals(0, staleFailSummary.failed)
+                    val rowAfter503 = db1.query("SELECT * FROM feed_state WHERE subscription_id = ?", listOf(sub.id)).single()
+                    assertEquals("etag-newest", rowAfter503["etag"])
+                    assertEquals(0L, rowAfter503["failures"])
+                    assertNull(rowAfter503["last_error"])
+                } finally {
+                    executor.shutdownNow()
+                }
+            }
+        } finally {
+            Files.deleteIfExists(path)
+            Files.deleteIfExists(Path.of("$path-wal"))
+            Files.deleteIfExists(Path.of("$path-shm"))
         }
     }
 

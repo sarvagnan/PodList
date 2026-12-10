@@ -5,6 +5,7 @@ import androidx.sqlite.SQLiteStatement
 import androidx.sqlite.driver.bundled.BundledSQLiteDriver
 import app.podlist.domain.*
 import kotlinx.serialization.encodeToString
+import java.util.Collections
 import java.util.UUID
 
 // The server never learns Chapters read from a stored file: an empty catalogue answer for the
@@ -70,7 +71,7 @@ class LocalDatabase(path: String, private val standalone: Boolean = false) : Aut
         try {
             execRaw("PRAGMA foreign_keys = ON")
             execRaw("PRAGMA journal_mode = WAL")
-            execRaw("PRAGMA synchronous = NORMAL")
+            execRaw("PRAGMA synchronous = FULL")
             execRaw("PRAGMA cache_size = -32000")
             execRaw("PRAGMA temp_store = MEMORY")
             execRaw("PRAGMA busy_timeout = 5000")
@@ -97,30 +98,68 @@ class LocalDatabase(path: String, private val standalone: Boolean = false) : Aut
         cachedState = null
         cachedConfirmedState = null
         cachedSeenOperations = null
+        cachedDataVersion = -1L
     }
 
-    private fun checkExternalChanges() {
-        if (cachedState == null && cachedConfirmedState == null && cachedSeenOperations == null) return
-        val stmt = dataVersionStmt ?: return
-        val dv = try {
-            if (stmt.step()) stmt.getLong(0) else return
+    private fun readDataVersion(): Long {
+        val stmt = dataVersionStmt ?: return -1L
+        return try {
+            if (stmt.step()) stmt.getLong(0) else -1L
         } finally {
             stmt.reset()
         }
+    }
+
+    private fun advanceDataVersion(dv: Long) {
+        if (dv == -1L) return
         if (cachedDataVersion != -1L && dv != cachedDataVersion) {
             invalidateCaches()
         }
         cachedDataVersion = dv
     }
 
-    private fun refreshDataVersion() {
-        val stmt = dataVersionStmt ?: return
-        try {
-            if (stmt.step()) cachedDataVersion = stmt.getLong(0)
-        } finally {
-            stmt.reset()
+    private fun checkExternalChanges() {
+        if (cachedState == null && cachedConfirmedState == null && cachedSeenOperations == null) return
+        val dv = readDataVersion()
+        if (dv != -1L && cachedDataVersion != -1L && dv != cachedDataVersion) {
+            invalidateCaches()
         }
     }
+
+    private fun snapshotPlaylist(p: Playlist): Playlist = p.copy(
+        entries = Collections.unmodifiableList(ArrayList(p.entries)),
+        history = Collections.unmodifiableList(ArrayList(p.history)),
+        timeline = Collections.unmodifiableList(ArrayList(p.timeline)),
+        edits = p.edits?.let { Collections.unmodifiableList(ArrayList(it)) },
+    )
+
+    private fun snapshotView(v: View): View {
+        val podcasts = v.filter.podcasts ?: return v
+        return v.copy(
+            filter = v.filter.copy(
+                podcasts = podcasts.copy(
+                    subscriptionIds = Collections.unmodifiableList(ArrayList(podcasts.subscriptionIds))
+                )
+            )
+        )
+    }
+
+    private fun snapshotState(state: State): State = state.copy(
+        playlists = Collections.unmodifiableList(state.playlists.map(::snapshotPlaylist)),
+        episodeStates = Collections.unmodifiableMap(LinkedHashMap(state.episodeStates)),
+        views = Collections.unmodifiableList(state.views.map(::snapshotView)),
+        downloadRules = Collections.unmodifiableList(ArrayList(state.downloadRules)),
+        trash = state.trash?.let { list ->
+            Collections.unmodifiableList(list.map { it.copy(playlist = snapshotPlaylist(it.playlist)) })
+        },
+        listeningLog = state.listeningLog?.let { log ->
+            val copy = LinkedHashMap<String, Map<String, Double>>(log.size * 2)
+            for ((day, bySub) in log) {
+                copy[day] = Collections.unmodifiableMap(LinkedHashMap(bySub))
+            }
+            Collections.unmodifiableMap(copy)
+        },
+    )
 
     private fun isUncacheable(sql: String): Boolean {
         if (sql.length > 2048) return true
@@ -251,17 +290,37 @@ class LocalDatabase(path: String, private val standalone: Boolean = false) : Aut
     }
 
     @Synchronized
-    fun <T> readTransaction(block: LocalDatabase.() -> T): T = runTransaction("BEGIN DEFERRED", block)
+    fun <T> readTransaction(block: LocalDatabase.() -> T): T =
+        runTransaction("BEGIN DEFERRED", pinSnapshot = true, syncWriteSnapshot = false, block = block)
 
     @Synchronized
-    fun <T> transaction(block: LocalDatabase.() -> T): T = runTransaction("BEGIN IMMEDIATE", block)
+    fun <T> transaction(block: LocalDatabase.() -> T): T =
+        runTransaction("BEGIN IMMEDIATE", pinSnapshot = false, syncWriteSnapshot = true, block = block)
 
-    private fun <T> runTransaction(beginSql: String, block: LocalDatabase.() -> T): T {
+    private fun <T> runTransaction(
+        beginSql: String,
+        pinSnapshot: Boolean,
+        syncWriteSnapshot: Boolean,
+        block: LocalDatabase.() -> T,
+    ): T {
         val depth = transactionDepth
         val savepoint = "android_nested_$depth"
         execRaw(if (depth == 0) beginSql else "SAVEPOINT $savepoint")
         transactionDepth++
         return try {
+            if (depth == 0 && cacheEnabled) {
+                if (pinSnapshot) {
+                    // Pin the WAL read snapshot immediately so data_version and queries share one snapshot.
+                    withStatement(SQL_GET_META) { stmt ->
+                        stmt.bindText(1, "")
+                        stmt.step()
+                    }
+                }
+                if (syncWriteSnapshot) {
+                    // BEGIN IMMEDIATE holds the write lock; reconcile cache with this snapshot atomically.
+                    advanceDataVersion(readDataVersion())
+                }
+            }
             val result = block()
             execRaw(if (depth == 0) "COMMIT" else "RELEASE SAVEPOINT $savepoint")
             result
@@ -380,8 +439,8 @@ class LocalDatabase(path: String, private val standalone: Boolean = false) : Aut
     private fun persistState(previous: State?, next: State) {
         if (previous == null) {
             persistFullState(next)
+            advanceDataVersion(readDataVersion())
             cachedState = next
-            refreshDataVersion()
             return
         }
         if (previous === next) return
@@ -524,8 +583,8 @@ class LocalDatabase(path: String, private val standalone: Boolean = false) : Aut
             upsertSetting("feedRefreshMinutes", next.feedRefreshMinutes?.let { ProtocolJson.encodeToString(it) })
         }
 
+        advanceDataVersion(readDataVersion())
         cachedState = next
-        refreshDataVersion()
     }
 
     private fun syncPlaylistEntries(playlistId: String, prevEntries: List<Entry>, nextEntries: List<Entry>) {
@@ -628,41 +687,54 @@ class LocalDatabase(path: String, private val standalone: Boolean = false) : Aut
             while (stmt.step()) map[stmt.getText(0)] = stmt.getText(1)
             map
         }
-        return State(
-            playlists = playlists,
-            activePlaylistId = ProtocolJson.decodeFromString(settings.getValue("activePlaylistId")),
-            episodeStates = episodeStates,
-            views = views,
-            downloadRules = downloadRules,
-            playbackSettings = ProtocolJson.decodeFromString(settings.getValue("playbackSettings")),
-            trash = settings["trash"]?.let { ProtocolJson.decodeFromString(it) },
-            trashDays = settings["trashDays"]?.let { ProtocolJson.decodeFromString(it) },
-            listeningLog = settings["listeningLog"]?.let { ProtocolJson.decodeFromString(it) },
-            feedRefreshMinutes = settings["feedRefreshMinutes"]?.let { ProtocolJson.decodeFromString(it) }
+        return snapshotState(
+            State(
+                playlists = playlists,
+                activePlaylistId = ProtocolJson.decodeFromString(settings.getValue("activePlaylistId")),
+                episodeStates = episodeStates,
+                views = views,
+                downloadRules = downloadRules,
+                playbackSettings = ProtocolJson.decodeFromString(settings.getValue("playbackSettings")),
+                trash = settings["trash"]?.let { ProtocolJson.decodeFromString(it) },
+                trashDays = settings["trashDays"]?.let { ProtocolJson.decodeFromString(it) },
+                listeningLog = settings["listeningLog"]?.let { ProtocolJson.decodeFromString(it) },
+                feedRefreshMinutes = settings["feedRefreshMinutes"]?.let { ProtocolJson.decodeFromString(it) }
+            )
         )
     }
 
     @Synchronized
     fun saveState(state: State) = transaction {
-        checkExternalChanges()
-        persistState(cachedState, state)
+        val snapshot = snapshotState(state)
+        persistState(cachedState, snapshot)
     }
 
     @Synchronized
     fun loadState(): State {
+        if (transactionDepth > 0) {
+            checkExternalChanges()
+            cachedState?.let { return it }
+            val loaded = loadStateFromDb()
+            advanceDataVersion(readDataVersion())
+            cachedState = loaded
+            return loaded
+        }
         checkExternalChanges()
         cachedState?.let { return it }
-        val loaded = loadStateFromDb()
-        cachedState = loaded
-        refreshDataVersion()
-        return loaded
+        return readTransaction {
+            checkExternalChanges()
+            cachedState?.let { return@readTransaction it }
+            val loaded = loadStateFromDb()
+            advanceDataVersion(readDataVersion())
+            cachedState = loaded
+            loaded
+        }
     }
 
     @Synchronized
     fun ensureState(defaults: PlaybackSettings = PlaybackSettings(1.0, 0.0, 0.0, false)): State = transaction {
-        checkExternalChanges()
         if (!hasStoredState()) {
-            val initial = State.initial(defaults)
+            val initial = snapshotState(State.initial(defaults))
             persistState(null, initial)
             return@transaction initial
         }
@@ -905,30 +977,43 @@ class LocalDatabase(path: String, private val standalone: Boolean = false) : Aut
 
     @Synchronized
     fun confirmedState(): State? {
+        if (transactionDepth > 0) {
+            checkExternalChanges()
+            cachedConfirmedState?.let { return it }
+            val loaded = getMeta("confirmedState")?.let(State::decode)?.let(::snapshotState)
+            advanceDataVersion(readDataVersion())
+            cachedConfirmedState = loaded
+            return loaded
+        }
         checkExternalChanges()
         cachedConfirmedState?.let { return it }
-        val loaded = getMeta("confirmedState")?.let(State::decode)
-        cachedConfirmedState = loaded
-        if (loaded != null) refreshDataVersion()
-        return loaded
+        return readTransaction {
+            checkExternalChanges()
+            cachedConfirmedState?.let { return@readTransaction it }
+            val loaded = getMeta("confirmedState")?.let(State::decode)?.let(::snapshotState)
+            advanceDataVersion(readDataVersion())
+            cachedConfirmedState = loaded
+            loaded
+        }
     }
 
     private fun loadSeenOperations(): Set<String> {
         checkExternalChanges()
         cachedSeenOperations?.let { return it }
         val loaded = getMeta("seenOperations")?.let { ProtocolJson.decodeFromString<Set<String>>(it) }.orEmpty()
+        advanceDataVersion(readDataVersion())
         cachedSeenOperations = loaded
-        refreshDataVersion()
         return loaded
     }
 
     // Confirmed State and userCursor are deliberately separate from optimistic State and catalogueCursor.
     @Synchronized
     fun saveConfirmed(state: State, cursor: Long) = transaction {
-        setMeta("confirmedState", state.encode())
-        cachedConfirmedState = state
+        val snapshot = snapshotState(state)
+        setMeta("confirmedState", snapshot.encode())
         setMeta("userCursor", cursor.toString())
-        refreshDataVersion()
+        advanceDataVersion(readDataVersion())
+        cachedConfirmedState = snapshot
     }
 
     // A single repository observer wakes both UI readers and the lifecycle scheduler.
@@ -961,13 +1046,13 @@ class LocalDatabase(path: String, private val standalone: Boolean = false) : Aut
             val replayed = StateRules.replay(baseState, page.operations, seen)
             for (operation in sent) execSql("DELETE FROM outbox WHERE id = ?", listOf(operation.id))
             setMeta("confirmedState", replayed.state.encode())
-            cachedConfirmedState = replayed.state
             setMeta("seenOperations", ProtocolJson.encodeToString(replayed.applied))
-            cachedSeenOperations = replayed.applied
             setMeta("userCursor", page.cursor.toString())
+            advanceDataVersion(readDataVersion())
+            cachedConfirmedState = replayed.state
+            cachedSeenOperations = replayed.applied
             val pending = outbox()
             val optimistic = if (pending.isEmpty()) replayed.state else StateRules.replay(replayed.state, pending).state
-            checkExternalChanges()
             val previous = cachedState ?: if (hasStoredState()) loadStateFromDb() else null
             persistState(previous, optimistic)
         }

@@ -9,6 +9,7 @@ import java.security.MessageDigest
 import java.util.UUID
 import java.util.concurrent.Callable
 import java.util.concurrent.CancellationException
+import java.util.concurrent.CompletableFuture
 import java.util.concurrent.ExecutionException
 import java.util.concurrent.Executors
 import java.util.concurrent.ThreadFactory
@@ -144,6 +145,8 @@ class DeviceLibrary(
     override val key = "standalone"
     override val server: ServerAddress? = null
     private val lock = Any()
+    private val inFlightFeeds = HashMap<String, CompletableFuture<FeedOutcome>>()
+    private val feedGenerations = HashMap<String, Long>()
     override fun artwork(url: String, size: Int) = url
     override fun audioFallback(episodeId: String): String? = null
     override fun search(query: String) = PodcastDirectory(http).search(query)
@@ -182,27 +185,29 @@ class DeviceLibrary(
             val id = it["id"] as String
             if (it["unsubscribed_at"] != null && db.query("SELECT subscription_id FROM feed_state WHERE subscription_id = ?", listOf(id)).isEmpty()) {
                 val feed = readPodcast(feedUrl)
-                db.transaction { store(id, feed); remember(id, PublisherResponse(200, "")) }
+                db.transaction { store(id, feed); remember(id, null, null) }
             }
             db.execute("UPDATE subscription SET unsubscribed_at = NULL WHERE id = ?", listOf(id))
+            bumpGeneration(id)
             db.notifyChanged()
             return@synchronized subscription(id)
         }
-        val response = http.get(feedUrl, mapOf("Accept" to "application/rss+xml, application/xml, text/xml"))
-        if (response.status !in 200..299) throw HttpFailure(response.status)
-        val feed = readPodcastFeed(response.body)
+        val fetched = fetchAndParse(feedUrl, null, null, requireBody = true)
+        val feed = checkNotNull(fetched.feed)
         val id = "sub_${UUID.randomUUID()}"
         db.transaction {
             execute("INSERT INTO subscription (id, feed_url, title, title_folded, subscribed_at) VALUES (?, ?, ?, ?, ?)", listOf(id, feedUrl, feed.title, Mentions.fold(feed.title), now()))
             store(id, feed)
-            remember(id, response)
+            remember(id, fetched.etag, fetched.lastModified)
         }
+        bumpGeneration(id)
         db.notifyChanged()
         subscription(id)
     }
     override fun unsubscribe(id: String) = synchronized(lock) {
         subscription(id) // Missing ids fail before changing anything.
         db.execute("UPDATE subscription SET unsubscribed_at = coalesce(unsubscribed_at, ?) WHERE id = ?", listOf(now(), id))
+        bumpGeneration(id)
         db.notifyChanged()
     }
     fun subscriptions() = db.query("SELECT id FROM subscription ORDER BY title").map { subscription(it["id"] as String) }
@@ -233,21 +238,159 @@ class DeviceLibrary(
         (db.query("SELECT value FROM setting WHERE key = 'feedRefreshMinutes'").firstOrNull()?.get("value") as? String)
             ?.let { ProtocolJson.decodeFromString<Long>(it) } ?: FeedPolling.DefaultMinutes
 
-    private data class DueFeed(val id: String, val url: String, val etag: String?, val lastModified: String?)
+    private data class FeedStateSnapshot(
+        val checkedAt: Long?,
+        val failures: Int,
+        val etag: String?,
+        val lastModified: String?,
+        val lastError: String?,
+    )
+
+    private data class DueFeed(
+        val id: String,
+        val url: String,
+        val generation: Long,
+        val snapshot: FeedStateSnapshot,
+    )
+
+    private data class ClaimedFeed(
+        val target: DueFeed,
+        val future: CompletableFuture<FeedOutcome>,
+    )
+
+    private data class FetchedFeed(
+        val feed: ParsedFeed?,
+        val etag: String?,
+        val lastModified: String?,
+    )
 
     private sealed interface FeedOutcome {
         data object Updated : FeedOutcome
         data object NotModified : FeedOutcome
         data object Missing : FeedOutcome
-        data object Failed : FeedOutcome
+        data object Stale : FeedOutcome
+        data class Failed(val cause: Exception) : FeedOutcome
+    }
+
+    private fun bumpGeneration(id: String) {
+        feedGenerations[id] = (feedGenerations[id] ?: 0L) + 1L
+    }
+
+    private fun isStillCurrentLocked(id: String, generation: Long, snapshot: FeedStateSnapshot): Boolean {
+        if ((feedGenerations[id] ?: 0L) != generation) return false
+        val row = db.query(
+            "SELECT checked_at, COALESCE(failures, 0) AS failures, etag, last_modified, last_error FROM feed_state WHERE subscription_id = ?",
+            listOf(id)
+        ).firstOrNull()
+        val current = FeedStateSnapshot(
+            checkedAt = (row?.get("checked_at") as? Number)?.toLong(),
+            failures = (row?.get("failures") as? Number)?.toInt() ?: 0,
+            etag = row?.get("etag") as? String,
+            lastModified = row?.get("last_modified") as? String,
+            lastError = row?.get("last_error") as? String,
+        )
+        return current == snapshot
+    }
+
+    private fun fetchAndParse(
+        url: String,
+        etag: String?,
+        lastModified: String?,
+        requireBody: Boolean = false,
+    ): FetchedFeed {
+        val headers = mutableMapOf("Accept" to "application/rss+xml, application/xml, text/xml")
+        etag?.let { headers["If-None-Match"] = it }
+        lastModified?.let { headers["If-Modified-Since"] = it }
+        var response: PublisherResponse? = http.get(url, headers)
+        val status = response!!.status
+        val responseEtag = response.etag
+        val responseLastModified = response.lastModified
+        val feed = when {
+            !requireBody && status == 304 -> {
+                response = null
+                null
+            }
+            status in 200..299 -> {
+                val body = response.body
+                response = null
+                readPodcastFeed(body)
+            }
+            else -> throw HttpFailure(status)
+        }
+        return FetchedFeed(
+            feed = feed,
+            etag = if (status == 304) etag else responseEtag,
+            lastModified = if (status == 304) lastModified else responseLastModified,
+        )
+    }
+
+    private fun executeClaimedTarget(target: DueFeed, future: CompletableFuture<FeedOutcome>): FeedOutcome {
+        var result: FeedOutcome? = null
+        var failure: Throwable? = null
+        try {
+            val fetched = try {
+                fetchAndParse(target.url, target.snapshot.etag, target.snapshot.lastModified)
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                var notified = false
+                val outcome = synchronized(lock) {
+                    db.transaction {
+                        val active = db.query("SELECT 1 FROM subscription WHERE id = ? AND unsubscribed_at IS NULL", listOf(target.id)).isNotEmpty()
+                        if (!active) return@transaction FeedOutcome.Missing
+                        if (!isStillCurrentLocked(target.id, target.generation, target.snapshot)) return@transaction FeedOutcome.Stale
+                        db.execute(
+                            """INSERT INTO feed_state (subscription_id, checked_at, failures, last_error) VALUES (?, ?, 1, ?)
+                            ON CONFLICT(subscription_id) DO UPDATE SET checked_at = excluded.checked_at, failures = feed_state.failures + 1, last_error = excluded.last_error""",
+                            listOf(target.id, now(), e.message)
+                        )
+                        bumpGeneration(target.id)
+                        notified = true
+                        FeedOutcome.Failed(e)
+                    }
+                }
+                if (notified) db.notifyChanged()
+                result = outcome
+                return outcome
+            }
+
+            var notified = false
+            val outcome = synchronized(lock) {
+                db.transaction {
+                    val active = db.query("SELECT 1 FROM subscription WHERE id = ? AND unsubscribed_at IS NULL", listOf(target.id)).isNotEmpty()
+                    if (!active) return@transaction FeedOutcome.Missing
+                    if (!isStillCurrentLocked(target.id, target.generation, target.snapshot)) return@transaction FeedOutcome.Stale
+                    if (fetched.feed != null) store(target.id, fetched.feed)
+                    remember(target.id, fetched.etag, fetched.lastModified)
+                    bumpGeneration(target.id)
+                    notified = true
+                    if (fetched.feed != null) FeedOutcome.Updated else FeedOutcome.NotModified
+                }
+            }
+            if (notified) db.notifyChanged()
+            result = outcome
+            return outcome
+        } catch (t: Throwable) {
+            failure = t
+            throw t
+        } finally {
+            synchronized(lock) {
+                if (inFlightFeeds[target.id] === future) inFlightFeeds.remove(target.id)
+            }
+            when {
+                result != null -> future.complete(result)
+                failure != null -> future.completeExceptionally(failure)
+                else -> future.cancel(false)
+            }
+        }
     }
 
     private fun pollFeeds(): RefreshSummary {
         val interval = intervalMinutes()
         val skipped = mutableListOf<SkippedFeed>()
-        val due = mutableListOf<DueFeed>()
+        val claimed = mutableListOf<ClaimedFeed>()
         synchronized(lock) {
-            val rows = db.query("""SELECT s.id, s.feed_url, f.etag, f.last_modified, f.checked_at, COALESCE(f.failures, 0) AS failures
+            val rows = db.query("""SELECT s.id, s.feed_url, f.etag, f.last_modified, f.checked_at, COALESCE(f.failures, 0) AS failures, f.last_error
                 FROM subscription s LEFT JOIN feed_state f ON f.subscription_id = s.id
                 WHERE s.unsubscribed_at IS NULL""")
             val currentTime = now()
@@ -257,77 +400,63 @@ class DeviceLibrary(
                 val failures = (row["failures"] as Number).toInt()
                 if (!FeedPolling.decide(checked, failures, currentTime, interval).due) {
                     skipped += SkippedFeed(id, checkNotNull(checked))
-                } else {
-                    due += DueFeed(id, row["feed_url"] as String, row["etag"] as? String, row["last_modified"] as? String)
+                } else if (id !in inFlightFeeds) {
+                    val future = CompletableFuture<FeedOutcome>()
+                    inFlightFeeds[id] = future
+                    val snapshot = FeedStateSnapshot(
+                        checkedAt = checked,
+                        failures = failures,
+                        etag = row["etag"] as? String,
+                        lastModified = row["last_modified"] as? String,
+                        lastError = row["last_error"] as? String,
+                    )
+                    claimed += ClaimedFeed(
+                        target = DueFeed(id, row["feed_url"] as String, feedGenerations[id] ?: 0L, snapshot),
+                        future = future,
+                    )
                 }
             }
         }
-        if (due.isEmpty()) return RefreshSummary(0, 0, 0, 0, skipped)
+        if (claimed.isEmpty()) return RefreshSummary(0, 0, 0, 0, skipped)
 
-        fun runTarget(target: DueFeed): FeedOutcome {
-            val headers = mutableMapOf("Accept" to "application/rss+xml, application/xml, text/xml")
-            target.etag?.let { headers["If-None-Match"] = it }
-            target.lastModified?.let { headers["If-Modified-Since"] = it }
-            val response: PublisherResponse
-            val feed: ParsedFeed?
-            try {
-                response = http.get(target.url, headers)
-                feed = when (response.status) {
-                    304 -> null
-                    in 200..299 -> readPodcastFeed(response.body)
-                    else -> throw HttpFailure(response.status)
-                }
-            } catch (e: CancellationException) {
-                throw e
-            } catch (e: Exception) {
-                synchronized(lock) {
-                    val active = db.query("SELECT 1 FROM subscription WHERE id = ? AND unsubscribed_at IS NULL", listOf(target.id)).isNotEmpty()
-                    if (!active) return FeedOutcome.Missing
-                    db.execute("""INSERT INTO feed_state (subscription_id, checked_at, failures, last_error) VALUES (?, ?, 1, ?)
-                        ON CONFLICT(subscription_id) DO UPDATE SET checked_at = excluded.checked_at, failures = feed_state.failures + 1, last_error = excluded.last_error""",
-                        listOf(target.id, now(), e.message))
-                    db.notifyChanged()
-                }
-                return FeedOutcome.Failed
-            }
-            synchronized(lock) {
-                val active = db.query("SELECT 1 FROM subscription WHERE id = ? AND unsubscribed_at IS NULL", listOf(target.id)).isNotEmpty()
-                if (!active) return FeedOutcome.Missing
-                db.transaction {
-                    if (feed == null) remember(target.id, PublisherResponse(304, "", target.etag, target.lastModified))
-                    else {
-                        store(target.id, feed)
-                        remember(target.id, response)
-                    }
-                }
-                db.notifyChanged()
-            }
-            return if (feed != null) FeedOutcome.Updated else FeedOutcome.NotModified
-        }
-
-        val outcomes: List<FeedOutcome> = if (due.size == 1) {
-            listOf(runTarget(due[0]))
-        } else {
-            val poolSize = minOf(PollConcurrency, due.size)
-            val executor = Executors.newFixedThreadPool(poolSize, ThreadFactory { r ->
-                Thread(r, "podlist-feed-poll").apply { isDaemon = true }
-            })
-            try {
-                val futures = due.map { target -> executor.submit(Callable { runTarget(target) }) }
+        val outcomes: List<FeedOutcome> = try {
+            if (claimed.size == 1) {
+                val item = claimed[0]
+                listOf(executeClaimedTarget(item.target, item.future))
+            } else {
+                val poolSize = minOf(PollConcurrency, claimed.size)
+                val executor = Executors.newFixedThreadPool(poolSize, ThreadFactory { r ->
+                    Thread(r, "podlist-feed-poll").apply { isDaemon = true }
+                })
                 try {
-                    futures.map { future ->
-                        try {
-                            future.get()
-                        } catch (e: ExecutionException) {
-                            throw (e.cause ?: e)
-                        }
+                    val futures = claimed.map { item ->
+                        executor.submit(Callable { executeClaimedTarget(item.target, item.future) })
                     }
-                } catch (error: Throwable) {
-                    futures.forEach { it.cancel(true) }
-                    throw error
+                    try {
+                        futures.map { future ->
+                            try {
+                                future.get()
+                            } catch (e: ExecutionException) {
+                                throw (e.cause ?: e)
+                            }
+                        }
+                    } catch (error: Throwable) {
+                        futures.forEach { it.cancel(true) }
+                        throw error
+                    }
+                } finally {
+                    executor.shutdownNow()
                 }
-            } finally {
-                executor.shutdownNow()
+            }
+        } finally {
+            // Release any claimed feeds that were cancelled before their worker task began.
+            synchronized(lock) {
+                for (item in claimed) {
+                    if (!item.future.isDone) {
+                        if (inFlightFeeds[item.target.id] === item.future) inFlightFeeds.remove(item.target.id)
+                        item.future.cancel(false)
+                    }
+                }
             }
         }
 
@@ -338,61 +467,82 @@ class DeviceLibrary(
             when (outcome) {
                 FeedOutcome.Updated -> updated++
                 FeedOutcome.NotModified -> notModified++
-                FeedOutcome.Failed -> failed++
-                FeedOutcome.Missing -> Unit
+                is FeedOutcome.Failed -> failed++
+                FeedOutcome.Missing, FeedOutcome.Stale -> Unit
             }
         }
         return RefreshSummary(updated + notModified + failed, updated, notModified, failed, skipped)
     }
 
     /** True when the feed changed, false when it didn't, null when it wasn't due (reported to [notDue]). */
-    private fun pollFeed(id: String, intervalMinutes: Long, notDue: (checkedAt: Long) -> Unit): Boolean? = synchronized(lock) {
-        val url = db.query("SELECT feed_url FROM subscription WHERE id = ? AND unsubscribed_at IS NULL", listOf(id))
-            .firstOrNull()?.get("feed_url") as? String ?: throw SubscriptionNotFound()
-        val state = db.query("SELECT * FROM feed_state WHERE subscription_id = ?", listOf(id)).firstOrNull()
-        val checked = (state?.get("checked_at") as? Number)?.toLong()
-        val failures = (state?.get("failures") as? Number)?.toInt() ?: 0
-        if (!FeedPolling.decide(checked, failures, now(), intervalMinutes).due) {
-            notDue(checkNotNull(checked))
-            return@synchronized null
+    private fun pollFeed(id: String, intervalMinutes: Long, notDue: (checkedAt: Long) -> Unit): Boolean? {
+        var existingFuture: CompletableFuture<FeedOutcome>? = null
+        var claimed: ClaimedFeed? = null
+        var notDueCheckedAt: Long? = null
+        synchronized(lock) {
+            val active = db.query("SELECT feed_url FROM subscription WHERE id = ? AND unsubscribed_at IS NULL", listOf(id))
+                .firstOrNull()?.get("feed_url") as? String ?: throw SubscriptionNotFound()
+            existingFuture = inFlightFeeds[id]
+            if (existingFuture == null) {
+                val state = db.query("SELECT * FROM feed_state WHERE subscription_id = ?", listOf(id)).firstOrNull()
+                val checked = (state?.get("checked_at") as? Number)?.toLong()
+                val failures = (state?.get("failures") as? Number)?.toInt() ?: 0
+                if (!FeedPolling.decide(checked, failures, now(), intervalMinutes).due) {
+                    notDueCheckedAt = checkNotNull(checked)
+                } else {
+                    val future = CompletableFuture<FeedOutcome>()
+                    inFlightFeeds[id] = future
+                    val snapshot = FeedStateSnapshot(
+                        checkedAt = checked,
+                        failures = failures,
+                        etag = state?.get("etag") as? String,
+                        lastModified = state?.get("last_modified") as? String,
+                        lastError = state?.get("last_error") as? String,
+                    )
+                    claimed = ClaimedFeed(DueFeed(id, active, feedGenerations[id] ?: 0L, snapshot), future)
+                }
+            }
+        }
+        notDueCheckedAt?.let {
+            notDue(it)
+            return null
         }
 
-        val etag = state?.get("etag") as? String
-        val lastModified = state?.get("last_modified") as? String
-        val headers = mutableMapOf("Accept" to "application/rss+xml, application/xml, text/xml")
-        etag?.let { headers["If-None-Match"] = it }
-        lastModified?.let { headers["If-Modified-Since"] = it }
-        val response: PublisherResponse
-        val feed: ParsedFeed?
-        try {
-            response = http.get(url, headers)
-            feed = when (response.status) {
-                304 -> null
-                in 200..299 -> readPodcastFeed(response.body)
-                else -> throw HttpFailure(response.status)
+        val outcome = if (existingFuture != null) {
+            try {
+                existingFuture!!.get()
+            } catch (e: ExecutionException) {
+                throw (e.cause ?: e)
             }
-        } catch (e: CancellationException) {
-            throw e
-        } catch (e: Exception) {
-            db.execute("""INSERT INTO feed_state (subscription_id, checked_at, failures, last_error) VALUES (?, ?, 1, ?)
-                ON CONFLICT(subscription_id) DO UPDATE SET checked_at = excluded.checked_at, failures = feed_state.failures + 1, last_error = excluded.last_error""", listOf(id, now(), e.message))
-            db.notifyChanged()
-            throw PublisherRefreshFailed(e)
+        } else {
+            val item = checkNotNull(claimed)
+            executeClaimedTarget(item.target, item.future)
         }
-        db.transaction {
-            if (feed == null) remember(id, PublisherResponse(304, "", etag, lastModified))
-            else {
-                store(id, feed)
-                remember(id, response)
+
+        return when (outcome) {
+            FeedOutcome.Updated -> true
+            FeedOutcome.NotModified -> false
+            FeedOutcome.Missing -> throw SubscriptionNotFound()
+            is FeedOutcome.Failed -> throw PublisherRefreshFailed(outcome.cause)
+            FeedOutcome.Stale -> {
+                val checked = synchronized(lock) {
+                    (db.query("SELECT checked_at FROM feed_state WHERE subscription_id = ?", listOf(id))
+                        .firstOrNull()?.get("checked_at") as? Number)?.toLong()
+                }
+                if (checked != null) {
+                    notDue(checked)
+                    null
+                } else {
+                    false
+                }
             }
         }
-        db.notifyChanged()
-        feed != null
     }
-    private fun remember(id: String, response: PublisherResponse) {
-        db.setMeta("feedRefreshed:$id", now().toString())
+    private fun remember(id: String, etag: String?, lastModified: String?) {
+        val current = now()
+        db.setMeta("feedRefreshed:$id", current.toString())
         db.execute("""INSERT INTO feed_state (subscription_id, etag, last_modified, checked_at, failures) VALUES (?, ?, ?, ?, 0)
-        ON CONFLICT(subscription_id) DO UPDATE SET etag = excluded.etag, last_modified = excluded.last_modified, checked_at = excluded.checked_at, failures = 0, last_error = NULL""", listOf(id, response.etag, response.lastModified, now()))
+        ON CONFLICT(subscription_id) DO UPDATE SET etag = excluded.etag, last_modified = excluded.last_modified, checked_at = excluded.checked_at, failures = 0, last_error = NULL""", listOf(id, etag, lastModified, current))
     }
 
     private class ExistingEpisode(
@@ -545,6 +695,6 @@ class DeviceLibrary(
     companion object {
         /** How often the device wakes to check feeds: the shortest interval, so every choice is honoured. */
         const val PollMillis = FeedPolling.MinimumMillis
-        private const val PollConcurrency = 6
+        private const val PollConcurrency = 3
     }
 }
