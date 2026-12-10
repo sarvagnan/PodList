@@ -96,11 +96,24 @@ const typing = (el: Element | null) =>
     el instanceof HTMLSelectElement ||
     (el instanceof HTMLInputElement && !["checkbox", "radio", "range", "button"].includes(el.type)))
 
-export function Shortcuts() {
-  const [open, setOpen] = useState(false)
+export function Shortcuts({
+  open: controlledOpen,
+  onOpenChange
+}: {
+  readonly open?: boolean
+  readonly onOpenChange?: (open: boolean) => void
+}) {
+  const [internalOpen, setInternalOpen] = useState(false)
+  const controlled = controlledOpen !== undefined
+  const open = controlled ? controlledOpen : internalOpen
+  const setOpen = (next: boolean) => {
+    if (!controlled) setInternalOpen(next)
+    onOpenChange?.(next)
+  }
   useBackLayers(open ? 1 : 0, () => setOpen(false))
   useEffect(() => {
-    const show = () => setOpen(true)
+    if (controlled) return
+    const show = () => setInternalOpen(true)
     const onKey = (event: KeyboardEvent) => {
       if (
         event.key === "/" &&
@@ -108,7 +121,7 @@ export function Shortcuts() {
         !typing(document.activeElement)
       ) {
         event.preventDefault()
-        setOpen(true)
+        setInternalOpen(true)
       }
     }
     document.addEventListener("podlist:shortcuts", show)
@@ -117,7 +130,7 @@ export function Shortcuts() {
       document.removeEventListener("podlist:shortcuts", show)
       document.removeEventListener("keydown", onKey)
     }
-  }, [])
+  }, [controlled])
   return (
     <Dialog.Root open={open} onOpenChange={setOpen}>
       <Dialog.Portal>

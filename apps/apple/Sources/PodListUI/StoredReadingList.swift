@@ -16,7 +16,7 @@ struct StoredReadingRow: Equatable, Sendable {
 
     init(_ value: EpisodeSummary, edit: EpisodeListFactEdit?) {
         summary = value
-        ordinal = value.entryOrdinal?.formatted()
+        ordinal = value.entryOrdinal.map { Presentation.ordinal($0) }
         if let finished = value.finishedAt {
             metadata = "Finished \(Presentation.timelineDate(finished))"
         } else {
@@ -25,9 +25,7 @@ struct StoredReadingRow: Equatable, Sendable {
             if let position = value.entryPosition {
                 metadata = "Position \(Presentation.time(position)) · Length \(length) · \(state)"
             } else {
-                let published = value.published.map {
-                    Date(timeIntervalSince1970: Double($0) / 1000).formatted(date: .abbreviated, time: .omitted)
-                } ?? "—"
+                let published = value.published.map(Presentation.shortDate) ?? "—"
                 metadata = "Published \(published) · Length \(length) · \(state)"
             }
         }
@@ -319,9 +317,11 @@ private struct ReadingEpisodeCell: SwiftUI.View {
     }
 }
 private struct ReadingDownloadedMark: NSViewRepresentable {
+    private static let symbolImage = NSImage(systemSymbolName: "arrow.down.circle.fill", accessibilityDescription: "Downloaded")
+
     func makeNSView(context: Context) -> NSImageView {
         let view = NSImageView()
-        view.image = NSImage(systemSymbolName: "arrow.down.circle.fill", accessibilityDescription: "Downloaded")
+        view.image = Self.symbolImage
         view.imageScaling = .scaleProportionallyUpOrDown
         view.setAccessibilityElement(true)
         view.setAccessibilityRole(.image)

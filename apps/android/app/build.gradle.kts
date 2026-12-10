@@ -36,6 +36,9 @@ kotlin {
     jvmToolchain(25)
     compilerOptions { jvmTarget.set(JvmTarget.JVM_17) }
 }
+composeCompiler {
+    stabilityConfigurationFiles.add(layout.projectDirectory.file("compose_compiler_config.conf"))
+}
 dependencies {
     implementation(project(":data"))
     implementation("androidx.media3:media3-exoplayer:1.11.1")

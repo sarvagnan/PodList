@@ -167,9 +167,10 @@ struct NativeEpisodeTable: NSViewRepresentable {
         private var appliedWidth: CGFloat?
         private var applyingColumns = false
         private var userWidths: [NativeEpisodeColumn: CGFloat] = [:]
-        private let dates = NSCache<NSNumber, NSString>()
-        private let historyDates = NSCache<NSNumber, NSString>()
-        private var dateStyle: Date.FormatStyle?
+        private var appliedAccessibilityLabel: String?
+        private var appliedSupportsDrop: Bool?
+        private var cachedRowIndex = -1
+        private var cachedRowEpisode: (any NativeEpisodeRow)?
         private var storeObservation: UUID?
         private var typeQueue: Task<Void, Never>?
         #if DEBUG
@@ -179,7 +180,6 @@ struct NativeEpisodeTable: NSViewRepresentable {
         private var typeGeneration: UInt64?
 
         func attach(to scroll: NativeEpisodeScrollView) {
-            historyDates.countLimit = 512
             let table = scroll.table
             table.coordinator = self
             table.dataSource = self
@@ -211,13 +211,21 @@ struct NativeEpisodeTable: NSViewRepresentable {
                 table.allowsMultipleSelection = !next.timeline
             }
             let defaultLabel = next.podcast ? "Podcast Episodes, resizable columns" : "Episodes, resizable columns"
-            table.setAccessibilityLabel(next.accessibilityLabel ?? defaultLabel)
-            if next.dropStoredRows != nil {
-                table.registerForDraggedTypes([.init(UTType.podListEpisode.identifier)])
-                table.setDraggingSourceOperationMask([.move, .copy], forLocal: true)
-            } else {
-                table.unregisterDraggedTypes()
-                table.setDraggingSourceOperationMask(.copy, forLocal: true)
+            let label = next.accessibilityLabel ?? defaultLabel
+            if appliedAccessibilityLabel != label {
+                appliedAccessibilityLabel = label
+                table.setAccessibilityLabel(label)
+            }
+            let supportsDrop = next.dropStoredRows != nil
+            if appliedSupportsDrop != supportsDrop {
+                appliedSupportsDrop = supportsDrop
+                if supportsDrop {
+                    table.registerForDraggedTypes([.init(UTType.podListEpisode.identifier)])
+                    table.setDraggingSourceOperationMask([.move, .copy], forLocal: true)
+                } else {
+                    table.unregisterDraggedTypes()
+                    table.setDraggingSourceOperationMask(.copy, forLocal: true)
+                }
             }
             applyingSelection = true
             scrolling.updatingRows = true
@@ -232,6 +240,8 @@ struct NativeEpisodeTable: NSViewRepresentable {
             scrolling.reselect = scrolling.select
             scrolling.activate = next.activate
             if reload {
+                cachedRowIndex = -1
+                cachedRowEpisode = nil
                 if let storeObservation, let rows = previous?.rows as? StoreEpisodeRows {
                     rows.stopObserving(storeObservation)
                 }
@@ -242,14 +252,15 @@ struct NativeEpisodeTable: NSViewRepresentable {
                 table.reloadData()
             }
             updateColumns(in: table, layout: next.layout, podcast: next.podcast, playlist: next.playlist, timeline: next.timeline)
-            if reload || next.selection != appliedSelection {
+            let selectionChanged = reload || next.selection != appliedSelection
+            if selectionChanged {
                 appliedSelection = next.selection
                 let indices = (next.rows as? StoreEpisodeRows)?.selectedIndexes ?? next.rows.indexes(for: appliedSelection)
                 if indices != table.selectedRowIndexes {
                     table.selectRowIndexes(indices, byExtendingSelection: false)
                 }
             }
-            if let rows = next.rows as? StoreEpisodeRows {
+            if selectionChanged, let rows = next.rows as? StoreEpisodeRows {
                 // Selection and SQL results publish outside representable updates.
                 Task { [weak self, weak rows] in
                     guard let self, let rows, let latest = configuration, latest.rows === rows else { return }
@@ -304,6 +315,8 @@ struct NativeEpisodeTable: NSViewRepresentable {
             }
             switch update {
             case .order(let change):
+                cachedRowIndex = -1
+                cachedRowEpisode = nil
                 scrolling.anchor = configuration.anchor
                 if let change {
                     if !change.removed.isEmpty || !change.inserted.isEmpty {
@@ -318,6 +331,8 @@ struct NativeEpisodeTable: NSViewRepresentable {
                     scrolling.restoreAfterReload()
                 }
             case .cells(let rows):
+                cachedRowIndex = -1
+                cachedRowEpisode = nil
                 if !rows.isEmpty {
                     table.reloadData(forRowIndexes: rows, columnIndexes: IndexSet(table.tableColumns.indices))
                 }
@@ -447,7 +462,15 @@ struct NativeEpisodeTable: NSViewRepresentable {
                 guard kind == .episode, let content = configuration.dropSlotView?(slot) else { return nil }
                 return NSHostingView(rootView: content)
             }
-            let episode = configuration.rows.episode(at: row)
+            let episode: any NativeEpisodeRow
+            if cachedRowIndex == row, let cached = cachedRowEpisode {
+                episode = cached
+            } else {
+                let fetched = configuration.rows.episode(at: row)
+                cachedRowIndex = row
+                cachedRowEpisode = fetched
+                episode = fetched
+            }
             let cell = tableView.makeView(withIdentifier: kind.identifier, owner: self) as? NativeEpisodeCell
                 ?? (kind == .episode ? NativeEpisodeTitleCell()
                     : NativeEpisodeCell(column: kind, wraps: configuration.podcast && kind == .state))
@@ -456,16 +479,19 @@ struct NativeEpisodeTable: NSViewRepresentable {
                 let subtitle = configuration.history && !configuration.layout.showsDateOrPosition
                     ? "\(podcast) · Finished \(finished(episode.tablePublished))" : podcast
                 title.present(episode, podcast: subtitle,
-                              podcastPage: configuration.podcast, inPlaylist: configuration.playlist, showsPlaybackMark: !configuration.layout.showsState,
+                              podcastPage: configuration.podcast, inPlaylist: configuration.playlist,
+                              showsPlaybackMark: !configuration.layout.showsState,
+                              selected: tableView.selectedRowIndexes.contains(row),
                               isDownloaded: configuration.isDownloaded)
-                title.rowSelected = tableView.selectedRowIndexes.contains(row)
                 if let timeline = episode as? TimelineEpisodeRow { title.presentRewind(timeline.event.rewindText) }
-                updateActions(in: title, row: row, using: configuration)
-                title.perform = { [weak self, weak cell, weak tableView] action in
-                    guard let self, let cell, let tableView, let latest = self.configuration else { return }
-                    let row = tableView.row(for: cell)
-                    guard (0..<latest.rows.count).contains(row) else { return }
-                    latest.rowAction(row, action)
+                updateActions(in: title, row: row, episode: episode, using: configuration)
+                if title.perform == nil {
+                    title.perform = { [weak self, weak cell, weak tableView] action in
+                        guard let self, let cell, let tableView, let latest = self.configuration else { return }
+                        let row = tableView.row(for: cell)
+                        guard (0..<latest.rows.count).contains(row) else { return }
+                        latest.rowAction(row, action)
+                    }
                 }
             } else {
                 switch kind {
@@ -481,40 +507,26 @@ struct NativeEpisodeTable: NSViewRepresentable {
             return cell
         }
 
-        private func updateActions(in cell: NativeEpisodeTitleCell, row: Int, using configuration: NativeEpisodeTable) {
+        private func updateActions(in cell: NativeEpisodeTitleCell, row: Int, episode: (any NativeEpisodeRow)? = nil, using configuration: NativeEpisodeTable) {
             guard (0..<configuration.rows.count).contains(row) else { return }
-            let episode = configuration.rows.episode(at: row)
+            let episode = episode ?? configuration.rows.episode(at: row)
             let visible = (episode as? TimelineEpisodeRow).map { configuration.showsRowActions && $0.event.canRewind && cell.rowSelected }
                 ?? configuration.showsRowActions
+            let enabled = configuration.rows.id(at: row) != nil &&
+                (configuration.disabledRowIDs.isEmpty || !configuration.disabledRowIDs.contains(episode.actionID))
             cell.setActions(visible: visible,
-                            enabled: configuration.rows.id(at: row) != nil &&
-                                !configuration.disabledRowIDs.contains(configuration.rows.episode(at: row).actionID),
+                            enabled: enabled,
                             showBorders: configuration.showButtonShapes, inPlaylist: configuration.playlist || configuration.timeline)
         }
 
         private func finished(_ timestamp: Int64?) -> String {
             guard let timestamp else { return "—" }
-            let key = NSNumber(value: timestamp)
-            if let value = historyDates.object(forKey: key) { return value as String }
-            let value = Presentation.timelineDate(timestamp)
-            historyDates.setObject(value as NSString, forKey: key)
-            return value
+            return Presentation.timelineDate(timestamp)
         }
 
         private func published(_ timestamp: Int64?) -> String {
             guard let timestamp else { return "—" }
-            var style = Date.FormatStyle.dateTime.day().month(.abbreviated).year().locale(.current)
-            style.timeZone = .current
-            if dateStyle != style {
-                dateStyle = style
-                dates.removeAllObjects()
-                dates.countLimit = 512
-            }
-            let key = NSNumber(value: timestamp)
-            if let cached = dates.object(forKey: key) { return cached as String }
-            let text = Date(timeIntervalSince1970: Double(timestamp) / 1000).formatted(style)
-            dates.setObject(text as NSString, forKey: key)
-            return text
+            return Presentation.tablePublishedDate(timestamp)
         }
 
         func tableView(_ tableView: NSTableView, shouldSelectRow row: Int) -> Bool {

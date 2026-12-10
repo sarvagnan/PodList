@@ -33,7 +33,7 @@ public enum StateIndex {
             },
             "episode_state": try state.episodeStates.values.sorted { $0.episodeId < $1.episodeId }.map { fact in
                 ["episode_id": .text(fact.episodeId), "played_at": .optional(fact.played?.at),
-                 "played_source": .optional(try fact.played.map { try ProtocolJSON.encode($0) }), "starred": .integer(fact.starred ? 1 : 0)]
+                 "played_source": .optional(try fact.played.map { try ProtocolJSON.encodePlayed($0) }), "starred": .integer(fact.starred ? 1 : 0)]
             },
             "entry_index": state.playlists.flatMap { p in p.entries.enumerated().map { i, e in
                 ["playlist_id": .text(p.id), "episode_id": .text(e.episodeId), "ordinal": .integer(Int64(i)), "position": .real(e.position)]
@@ -48,7 +48,7 @@ public enum StateIndex {
     }
 
     public static func rowsToState(_ rows: StateRows) throws -> State {
-        let settings = try Dictionary(uniqueKeysWithValues: (rows["setting"] ?? []).map { (try text($0, "key"), try text($0, "value")) })
+        let settings = try Dictionary((rows["setting"] ?? []).map { (try text($0, "key"), try text($0, "value")) }, uniquingKeysWith: { _, latest in latest })
         func setting<T: Decodable>(_ key: String, as: T.Type = T.self) throws -> T? {
             try settings[key].map { try ProtocolJSON.decode(T.self, from: $0) }
         }
@@ -65,7 +65,7 @@ public enum StateIndex {
         }
         let facts: [(String, EpisodeState)] = try (rows["episode_state"] ?? []).map { row in
             let id = try text(row, "episode_id")
-            let played = try row["played_source"]?.string.map { try ProtocolJSON.decode(Played.self, from: $0) }
+            let played = try row["played_source"]?.string.map { try ProtocolJSON.decodePlayed(from: $0) }
             return (id, EpisodeState(episodeId: id, played: played, starred: row["starred"]?.int == 1))
         }
         let rules: [DownloadRule] = try ordered("download_rule").map { row in
@@ -74,7 +74,7 @@ public enum StateIndex {
                                 mode: mode, keepAtMost: row["keep_at_most"]?.int, since: row["since"]?.int)
         }
         return State(playlists: try documents("playlist", as: Playlist.self), activePlaylistId: active,
-                     episodeStates: Dictionary(uniqueKeysWithValues: facts), views: try documents("view", as: View.self),
+                     episodeStates: Dictionary(facts, uniquingKeysWith: { _, latest in latest }), views: try documents("view", as: View.self),
                      downloadRules: rules, playbackSettings: playback, trash: try setting("trash"),
                      trashDays: try setting("trashDays"), listeningLog: try setting("listeningLog"),
                      feedRefreshMinutes: try setting("feedRefreshMinutes"))

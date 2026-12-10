@@ -169,7 +169,7 @@ class DatabaseTest {
                 assertEquals(listOf(first, second), db.outbox())
                 assertTrue(db.loadState().episodeStates.getValue("a").starred)
                 assertTrue(db.confirmedState()!!.episodeStates.isEmpty())
-                assertEquals(8L, db.query("SELECT count(*) AS n FROM android_migration").single()["n"])
+                assertEquals(9L, db.query("SELECT count(*) AS n FROM android_migration").single()["n"])
                 assertTrue(db.query("PRAGMA table_info(episode)").any { it["name"] == "chapters_url" })
                 assertTrue(db.query("PRAGMA table_info(episode)").any { it["name"] == "chapters_fetched_at" })
             }
@@ -186,6 +186,164 @@ class DatabaseTest {
             assertEquals("10", db.getMeta("catalogueCursor"))
             assertTrue(db.query("SELECT * FROM episode").isEmpty())
             assertEquals(state, db.loadState())
+        }
+    }
+
+    @Test
+    fun `WAL uses synchronous FULL for power-loss durability`() {
+        val path = Files.createTempFile("podlist-sync-full-", ".sqlite")
+        try {
+            LocalDatabase(path.toString()).use { db ->
+                assertEquals(2L, db.query("PRAGMA synchronous").single()["synchronous"])
+            }
+        } finally {
+            Files.deleteIfExists(path)
+            Files.deleteIfExists(Path.of("$path-wal"))
+            Files.deleteIfExists(Path.of("$path-shm"))
+        }
+    }
+
+    @Test
+    fun `saveState snapshots caller-owned mutable collections so in-place mutations persist across reopen`() {
+        val path = Files.createTempFile("podlist-mutable-save-", ".sqlite")
+        try {
+            val entries = mutableListOf(Entry("e1", 10.0, 100L))
+            val playlists = mutableListOf(
+                Playlist(DefaultPlaylistId, "Default", true, true, entries, "e1", mutableListOf(), mutableListOf(), mutableListOf())
+            )
+            val episodeStates = mutableMapOf("e1" to EpisodeState("e1", null, starred = false))
+            val subIds = mutableListOf("sub-1")
+            val views = mutableListOf(
+                View("v1", "Filtered", ViewFilter(podcasts = PodcastFilter(PodcastMode.Include, subIds)), ViewSort.PublishedDesc, null)
+            )
+            val rules = mutableListOf(DownloadRule("sub-1", "dev-1", DownloadMode.OnEntry, null))
+            val dayLog = mutableMapOf("sub-1" to 30.0)
+            val listeningLog = mutableMapOf("2026-12-10" to dayLog)
+            val state = State(
+                playlists = playlists,
+                activePlaylistId = DefaultPlaylistId,
+                episodeStates = episodeStates,
+                views = views,
+                downloadRules = rules,
+                playbackSettings = PlaybackSettings(1.0, 0.0, 0.0, false),
+                listeningLog = listeningLog,
+            )
+
+            LocalDatabase(path.toString()).use { db ->
+                db.saveState(state)
+                // Mutate caller-owned collections in place and re-save the same State reference
+                entries.add(Entry("e2", 42.5, 200L))
+                episodeStates["e1"] = EpisodeState("e1", Played(300L, PlayedSource.User), starred = true)
+                subIds.add("sub-2")
+                rules.add(DownloadRule("sub-2", "dev-1", DownloadMode.AllNew, 5L, 1000L))
+                dayLog["sub-1"] = 90.0
+                listeningLog["2026-12-11"] = mutableMapOf("sub-2" to 15.0)
+                db.saveState(state)
+                assertEquals(listOf("e1", "e2"), db.loadState().playlists.single().entries.map { it.episodeId })
+            }
+
+            LocalDatabase(path.toString()).use { reopened ->
+                val loaded = reopened.loadState()
+                assertEquals(listOf("e1", "e2"), loaded.playlists.single().entries.map { it.episodeId })
+                assertEquals(42.5, reopened.query("SELECT position FROM entry_index WHERE episode_id = 'e2'").single()["position"])
+                assertTrue(loaded.episodeStates.getValue("e1").starred)
+                assertEquals(listOf("sub-1", "sub-2"), loaded.views.single().filter.podcasts!!.subscriptionIds)
+                assertEquals(2, loaded.downloadRules.size)
+                assertEquals(90.0, loaded.listeningLog!!["2026-12-10"]!!["sub-1"])
+                assertEquals(15.0, loaded.listeningLog!!["2026-12-11"]!!["sub-2"])
+            }
+        } finally {
+            Files.deleteIfExists(path)
+            Files.deleteIfExists(Path.of("$path-wal"))
+            Files.deleteIfExists(Path.of("$path-shm"))
+        }
+    }
+
+    @Test
+    fun `external writes invalidate all cached entries before data_version advances`() {
+        val path = Files.createTempFile("podlist-dv-interleave-", ".sqlite")
+        try {
+            LocalDatabase(path.toString()).use { db1 ->
+                val base = db1.ensureState()
+                db1.saveConfirmed(base, 1L)
+                // Populate both cachedState and cachedConfirmedState on db1
+                assertEquals(base, db1.loadState())
+                assertEquals(base, db1.confirmedState())
+
+                LocalDatabase(path.toString()).use { db2 ->
+                    val externalState = base.copy(
+                        episodeStates = mapOf("ep-ext" to EpisodeState("ep-ext", null, starred = true))
+                    )
+                    db2.saveState(externalState)
+
+                    // Writing confirmedState on db1 must invalidate db1's stale cachedState before advancing data_version
+                    val confirmedV2 = base.copy(trashDays = 14L)
+                    db1.saveConfirmed(confirmedV2, 2L)
+                    assertEquals(externalState, db1.loadState())
+                    assertEquals(confirmedV2, db1.confirmedState())
+
+                    // External write to confirmedState must also invalidate db1's cachedConfirmedState when db1 reads loadState
+                    val confirmedV3 = base.copy(trashDays = 30L)
+                    db2.saveConfirmed(confirmedV3, 3L)
+                    assertEquals(externalState, db1.loadState())
+                    assertEquals(confirmedV3, db1.confirmedState())
+
+                    // External write followed by saveState on db1 must not diff against stale cachedState
+                    val externalState2 = externalState.copy(
+                        playlists = listOf(
+                            externalState.playlists.single().copy(entries = listOf(Entry("ep-from-db2", 5.0, 50L)))
+                        )
+                    )
+                    db2.saveState(externalState2)
+                    val db1Next = externalState2.copy(trashDays = 7L)
+                    db1.saveState(db1Next)
+                    assertEquals(db1Next, db2.loadState())
+                    assertEquals(1L, db2.query("SELECT count(*) AS n FROM entry_index WHERE episode_id = 'ep-from-db2'").single()["n"])
+                }
+            }
+        } finally {
+            Files.deleteIfExists(path)
+            Files.deleteIfExists(Path.of("$path-wal"))
+            Files.deleteIfExists(Path.of("$path-shm"))
+        }
+    }
+
+    @Test
+    fun `onboarding transitions run in immediate transaction so deferred read never hits SQLITE_BUSY_SNAPSHOT`() {
+        val path = Files.createTempFile("podlist-onboarding-wal-", ".sqlite")
+        try {
+            LocalDatabase(path.toString(), standalone = true).use { db1 ->
+                db1.ensureState()
+                db1.initializeStandalone()
+                // Run initial gettingStartedVisible so gettingStartedBegun = true
+                assertTrue(db1.gettingStartedVisible(addFlowOpen = false))
+                // Now subscribe so gettingStartedVisible(addFlowOpen = false) needs to clear gettingStartedBegun
+                db1.upsertLibrary(
+                    listOf(Subscription("s1", "https://example.test/rss", "Show", null, null, null, 1L, null, null, PlaybackSettingsOverride())),
+                    emptyList()
+                )
+                assertTrue(db1.needsGettingStartedMutation(addFlowOpen = false))
+
+                // Simulate concurrent external writer committing during deferred readTransaction:
+                // Running the onboarding mutation first and using readGettingStartedVisible inside readTransaction must succeed.
+                LocalDatabase(path.toString(), standalone = true).use { db2 ->
+                    if (db1.needsGettingStartedMutation(addFlowOpen = false)) {
+                        assertFalse(db1.gettingStartedVisible(addFlowOpen = false))
+                    }
+                    assertFalse(db1.needsGettingStartedMutation(addFlowOpen = false))
+                    val visible = db1.readTransaction {
+                        loadState()
+                        // External connection commits while db1 holds deferred read snapshot
+                        db2.setMeta("externalKey", "externalVal")
+                        readGettingStartedVisible(addFlowOpen = false)
+                    }
+                    assertFalse(visible)
+                }
+            }
+        } finally {
+            Files.deleteIfExists(path)
+            Files.deleteIfExists(Path.of("$path-wal"))
+            Files.deleteIfExists(Path.of("$path-shm"))
         }
     }
 }

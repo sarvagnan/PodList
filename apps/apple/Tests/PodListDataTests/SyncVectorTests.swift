@@ -58,7 +58,7 @@ private actor VectorTransport: SyncTransport {
         #expect(try await (db.confirmedState() ?? .initial()) == expected["confirmed"].decode(State.self))
         #expect(try await db.loadState() == expected["local"].decode(State.self))
         #expect(try await db.outbox() == expected["outbox"].decode([Operation].self))
-        #expect(try await db.getMeta("userCursor").flatMap(Int64.init) ?? 0 == expected["user"].int)
+        #expect(try await db.userCursor() ?? 0 == expected["user"].int)
         #expect(try await db.getMeta("catalogueCursor").flatMap(Int64.init) ?? 0 == expected["library"].int)
     }
 }

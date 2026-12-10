@@ -10,6 +10,7 @@ import {
   ipcMain,
   Menu,
   type MenuItemConstructorOptions,
+  nativeImage,
   nativeTheme,
   net,
   protocol,
@@ -27,7 +28,7 @@ import { BringOverSource } from "./bring-over-source.ts"
 import { desktopEntry, registerDesktopAssociations } from "./desktop-associations.ts"
 import { hiddenMenu } from "./hidden-window.ts"
 import { type OpenedOpml, opmlByteLimit, opmlPath, readOpmlFile } from "./native-opml.ts"
-import { publisherMedia } from "./publisher-media.ts"
+import { type ArtworkResizer, createArtworkCache, publisherMedia } from "./publisher-media.ts"
 import { publisherRequest } from "./publisher-requests.ts"
 import { checkServer, serverOrigin } from "./server-connection.ts"
 
@@ -188,15 +189,70 @@ const contentTypes: Record<string, string> = {
   ".txt": "text/plain; charset=utf-8"
 }
 
+const IMMUTABLE_ASSET_MAX_BYTES = 8 * 1024 * 1024
+const immutableAssetCache = new Map<
+  string,
+  { readonly bytes: Buffer; readonly contentType: string }
+>()
+let immutableAssetBytes = 0
+
+const rememberImmutableAsset = (
+  key: string,
+  entry: { readonly bytes: Buffer; readonly contentType: string }
+) => {
+  if (entry.bytes.byteLength > IMMUTABLE_ASSET_MAX_BYTES) return
+  if (immutableAssetCache.has(key)) {
+    const existing = immutableAssetCache.get(key)!
+    immutableAssetBytes -= existing.bytes.byteLength
+    immutableAssetCache.delete(key)
+  }
+  while (
+    immutableAssetCache.size > 0 &&
+    immutableAssetBytes + entry.bytes.byteLength > IMMUTABLE_ASSET_MAX_BYTES
+  ) {
+    const oldestKey = immutableAssetCache.keys().next().value
+    if (oldestKey === undefined) break
+    const oldest = immutableAssetCache.get(oldestKey)
+    if (oldest) immutableAssetBytes -= oldest.bytes.byteLength
+    immutableAssetCache.delete(oldestKey)
+  }
+  immutableAssetCache.set(key, entry)
+  immutableAssetBytes += entry.bytes.byteLength
+}
+
 /** A file from the web build; any other path is a route, so it gets index.html. */
 const serveFile = async (pathname: string) => {
-  const wanted = normalize(join(webRoot, decodeURIComponent(pathname)))
+  const decoded = decodeURIComponent(pathname)
+  const isHashedAsset = decoded.startsWith("/assets/")
+  if (isHashedAsset) {
+    const cached = immutableAssetCache.get(decoded)
+    if (cached !== undefined) {
+      return new Response(new Uint8Array(cached.bytes), {
+        headers: {
+          "content-type": cached.contentType,
+          "cache-control": "public, max-age=31536000, immutable"
+        }
+      })
+    }
+  }
+  const wanted = normalize(join(webRoot, decoded))
   const inside = wanted.startsWith(webRoot + sep)
   const isFile = inside && (await stat(wanted).catch(() => null))?.isFile() === true
   const file = isFile ? wanted : join(webRoot, "index.html")
-  return new Response(await readFile(file), {
+  const contentType = contentTypes[extname(file)] ?? "application/octet-stream"
+  const bytes = await readFile(file)
+  if (isFile && isHashedAsset) {
+    rememberImmutableAsset(decoded, { bytes, contentType })
+    return new Response(new Uint8Array(bytes), {
+      headers: {
+        "content-type": contentType,
+        "cache-control": "public, max-age=31536000, immutable"
+      }
+    })
+  }
+  return new Response(new Uint8Array(bytes), {
     headers: {
-      "content-type": contentTypes[extname(file)] ?? "application/octet-stream",
+      "content-type": contentType,
       "cache-control": "no-cache"
     }
   })
@@ -233,6 +289,30 @@ const forward = async (request: Request, server: string) => {
   return decodedResponse(upstream)
 }
 
+const standaloneArtworkCache = createArtworkCache({
+  cacheDir: join(app.getPath("userData"), "artwork-cache")
+})
+
+const resizeArtwork: ArtworkResizer = (bytes, size, contentType) => {
+  if (/^image\/(?:svg\+xml|gif)\b/i.test(contentType)) return null
+  const image = nativeImage.createFromBuffer(Buffer.from(bytes))
+  if (image.isEmpty()) return null
+  const { width, height } = image.getSize()
+  if (width <= 0 || height <= 0 || (width <= size && height <= size)) return null
+  const resized =
+    width >= height
+      ? image.resize({ width: size, quality: "good" })
+      : image.resize({ height: size, quality: "good" })
+  if (resized.isEmpty()) return null
+  const isJpeg = /^image\/jpe?g\b/i.test(contentType)
+  const encoded = isJpeg ? resized.toJPEG(82) : resized.toPNG()
+  if (encoded.byteLength === 0 || encoded.byteLength >= bytes.byteLength) return null
+  return {
+    bytes: new Uint8Array(encoded),
+    contentType: isJpeg ? "image/jpeg" : "image/png"
+  }
+}
+
 /** Standalone and each server own a separate SQLite and OPFS profile. */
 const profileFor = (server: string | null) => {
   const partition =
@@ -262,7 +342,10 @@ const profileFor = (server: string | null) => {
       }
       if (url.pathname === "/audio-download") return publisherMedia(request, url, "audio")
       if (url.pathname === "/publisher/artwork" && server === null)
-        return publisherMedia(request, url, "artwork")
+        return publisherMedia(request, url, "artwork", fetch, {
+          artworkCache: standaloneArtworkCache,
+          resizeArtwork
+        })
       if (url.pathname.startsWith("/publisher/"))
         return server === null
           ? publisherRequest(request, url)
@@ -770,6 +853,7 @@ const menu = (): MenuItemConstructorOptions[] => [
     label: "Edit",
     submenu: [
       {
+        id: "undo",
         label: undoLabels.undo ? `Undo “${inner(undoLabels.undo)}”` : "Undo",
         enabled: undoLabels.editing || undoLabels.undo !== null,
         accelerator: "CmdOrCtrl+Z",
@@ -778,6 +862,7 @@ const menu = (): MenuItemConstructorOptions[] => [
         }
       },
       {
+        id: "redo",
         label: undoLabels.redo ? `Redo “${inner(undoLabels.redo)}”` : "Redo",
         enabled: undoLabels.editing || undoLabels.redo !== null,
         accelerator: "Shift+CmdOrCtrl+Z",
@@ -787,6 +872,7 @@ const menu = (): MenuItemConstructorOptions[] => [
       },
       { type: "separator" },
       {
+        id: "show-restored",
         label: "Show Restored Entries",
         enabled: canShowRestoredEntries,
         click: () => sendCommand("showRestoredEntries")
@@ -840,6 +926,7 @@ const menu = (): MenuItemConstructorOptions[] => [
     submenu: [
       { label: "New View…", click: () => sendCommand("newView") },
       {
+        id: "open-created-view",
         label: "Open Created View",
         enabled: canOpenCreatedView,
         click: () => sendCommand("openCreatedView")
@@ -850,11 +937,13 @@ const menu = (): MenuItemConstructorOptions[] => [
     label: "Podcast",
     submenu: [
       {
+        id: "refresh-feeds",
         label: "Refresh All Feeds",
         enabled: !refreshingFeeds,
         click: () => sendCommand("refreshFeeds")
       },
       {
+        id: "cancel-feed-refresh",
         label: "Cancel Feed Refresh",
         enabled: refreshingFeeds,
         click: () => sendCommand("cancelFeedRefresh")
@@ -866,12 +955,14 @@ const menu = (): MenuItemConstructorOptions[] => [
     submenu: [
       // Space is the web app's own key; shown here, not taken from text fields.
       {
+        id: "play-pause",
         label: "Play/Pause",
         accelerator: "Space",
         registerAccelerator: false,
         click: () => sendControl("toggle")
       },
       {
+        id: "stop",
         label: "Stop",
         accelerator: "CmdOrCtrl+.",
         registerAccelerator: false,
@@ -1062,8 +1153,62 @@ if (!app.requestSingleInstanceLock()) {
       await updateConfig((previous) => ({ ...previous, appearance }))
       nativeTheme.themeSource = appearance
     })
-    const updateMenu = () =>
-      Menu.setApplicationMenu(Menu.buildFromTemplate(hiddenWindow ? hiddenMenu(menu()) : menu()))
+    let lastMenuLabels: {
+      undo: string
+      redo: string
+      sidebar: string
+      inspector: string
+    } | null = null
+    let menuInstalled = false
+    const updateMenu = () => {
+      const nextLabels = {
+        undo: undoLabels.undo ? `Undo “${inner(undoLabels.undo)}”` : "Undo",
+        redo: undoLabels.redo ? `Redo “${inner(undoLabels.redo)}”` : "Redo",
+        sidebar: paneMenu.sidebar ? "Hide Sidebar" : "Show Sidebar",
+        inspector: paneMenu.inspector ? "Hide Inspector" : "Show Inspector"
+      }
+      const existing = Menu.getApplicationMenu()
+      const labelsChanged =
+        lastMenuLabels === null ||
+        nextLabels.undo !== lastMenuLabels.undo ||
+        nextLabels.redo !== lastMenuLabels.redo ||
+        nextLabels.sidebar !== lastMenuLabels.sidebar ||
+        nextLabels.inspector !== lastMenuLabels.inspector
+
+      // Always install PodList's application menu on the first call (Windows/Linux start
+      // with Electron's default non-null menu). On macOS, rebuild when dynamic labels change;
+      // otherwise mutate enabled/label flags in-place.
+      if (!menuInstalled || existing === null || (process.platform === "darwin" && labelsChanged)) {
+        Menu.setApplicationMenu(Menu.buildFromTemplate(hiddenWindow ? hiddenMenu(menu()) : menu()))
+        menuInstalled = true
+        lastMenuLabels = nextLabels
+        return
+      }
+
+      const setEnabled = (id: string, enabled: boolean) => {
+        const item = existing.getMenuItemById(id)
+        if (item && item.enabled !== enabled) item.enabled = enabled
+      }
+      const setLabel = (id: string, label: string) => {
+        const item = existing.getMenuItemById(id)
+        if (item && item.label !== label) item.label = label
+      }
+
+      setEnabled("undo", undoLabels.editing || undoLabels.undo !== null)
+      setEnabled("redo", undoLabels.editing || undoLabels.redo !== null)
+      setEnabled("show-restored", canShowRestoredEntries)
+      setEnabled("toggle-inspector", paneMenu.canToggle)
+      setEnabled("open-created-view", canOpenCreatedView)
+      setEnabled("refresh-feeds", !refreshingFeeds)
+      setEnabled("cancel-feed-refresh", refreshingFeeds)
+      if (labelsChanged) {
+        setLabel("undo", nextLabels.undo)
+        setLabel("redo", nextLabels.redo)
+        setLabel("toggle-sidebar", nextLabels.sidebar)
+        setLabel("toggle-inspector", nextLabels.inspector)
+        lastMenuLabels = nextLabels
+      }
+    }
     updateMenu()
     ipcMain.handle("podlist:connect", (event, address: unknown) => {
       if (
@@ -1231,7 +1376,12 @@ app.on("before-quit", (event) => {
   const saveBounds = bounds
     ? updateConfig((previous) => ({ ...previous, bounds })).catch(reportConfigError)
     : configWrites
-  void Promise.allSettled([flushPlayback(), automation.stop(), saveBounds]).then(() => {
+  void Promise.allSettled([
+    flushPlayback(),
+    automation.stop(),
+    saveBounds,
+    standaloneArtworkCache.flush?.()
+  ]).then(() => {
     canQuit = true
     app.quit()
   })

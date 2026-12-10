@@ -127,7 +127,114 @@ public final class ApplicationModel {
     #if DEBUG || PODLIST_STATE_BENCH
     func installPlaybackForTesting(_ controller: PlaybackController) { playback = controller }
     #endif
+    private final class EpisodeDownloadCell {
+        let status: LibraryValue<DownloadStatus?>
+        let isStored: LibraryValue<Bool>
+        var observedExternally = false
+
+        init(_ value: DownloadStatus?, onObserversEmpty: @escaping @MainActor @Sendable () -> Void) {
+            status = LibraryValue(value, onObserversEmpty: onObserversEmpty)
+            isStored = LibraryValue(value?.phase == .stored, onObserversEmpty: onObserversEmpty)
+        }
+
+        var hasExplicitObservers: Bool {
+            status.hasExplicitObservers || isStored.hasExplicitObservers
+        }
+
+        @MainActor func set(_ value: DownloadStatus?) {
+            status.set(value)
+            isStored.set(value?.phase == .stored)
+        }
+
+        @MainActor func resetAndInvalidate() {
+            let statusChanged = status.unobserved != nil
+            let storedChanged = isStored.unobserved != false
+            status.set(nil)
+            isStored.set(false)
+            if !statusChanged { status.invalidate() }
+            if !storedChanged { isStored.invalidate() }
+        }
+    }
+
+    private static let maxExternalDownloadCells = 512
     public private(set) var downloadStatuses: [String: DownloadStatus] = [:]
+    @ObservationIgnored private var rawDownloadStatuses: [String: DownloadStatus] = [:]
+    @ObservationIgnored private var downloadCells: [String: EpisodeDownloadCell] = [:]
+
+    #if DEBUG
+    var downloadCellCountForTesting: Int { downloadCells.count }
+    #endif
+
+    /// Fine-grained per-episode download status observation. Progress ticks on one
+    /// episode never invalidate views observing a different episode.
+    func downloadStatus(for id: String) -> DownloadStatus? {
+        if LibraryValueTracker.isDetachedRead { return rawDownloadStatuses[id] }
+        return downloadCell(for: id).status.value
+    }
+
+    /// Fine-grained per-episode stored-download observation. Only invalidates when
+    /// this specific episode transitions to or from `.stored`.
+    func isDownloaded(_ id: String) -> Bool {
+        if LibraryValueTracker.isDetachedRead { return rawDownloadStatuses[id]?.phase == .stored }
+        return downloadCell(for: id).isStored.value
+    }
+
+    private func downloadCell(for id: String) -> EpisodeDownloadCell {
+        let external = !LibraryValueTracker.isTracking
+        if let existing = downloadCells[id] {
+            if external { existing.observedExternally = true }
+            return existing
+        }
+        if external && downloadCells.count >= Self.maxExternalDownloadCells {
+            pruneExternalDownloadCells()
+        }
+        let cell = EpisodeDownloadCell(rawDownloadStatuses[id]) { [weak self] in
+            self?.pruneDownloadCellIfUnused(id)
+        }
+        cell.observedExternally = external
+        downloadCells[id] = cell
+        return cell
+    }
+
+    private func pruneDownloadCellIfUnused(_ id: String) {
+        guard let cell = downloadCells[id], !cell.observedExternally, !cell.hasExplicitObservers,
+              rawDownloadStatuses[id] == nil else { return }
+        downloadCells.removeValue(forKey: id)
+    }
+
+    private func pruneExternalDownloadCells() {
+        var evicted: [EpisodeDownloadCell] = []
+        for (id, cell) in downloadCells where !cell.hasExplicitObservers && rawDownloadStatuses[id] == nil {
+            downloadCells.removeValue(forKey: id)
+            evicted.append(cell)
+        }
+        for cell in evicted {
+            cell.resetAndInvalidate()
+        }
+    }
+
+    private func updateDownloadStatuses(_ next: [String: DownloadStatus]) {
+        let previous = rawDownloadStatuses
+        guard previous != next else { return }
+        rawDownloadStatuses = next
+        downloadStatuses = next
+        for (id, status) in next where previous[id] != status {
+            downloadCells[id]?.set(status)
+        }
+        for id in previous.keys where next[id] == nil {
+            downloadCells[id]?.set(nil)
+            pruneDownloadCellIfUnused(id)
+        }
+    }
+
+    private func clearDownloadStatuses() {
+        rawDownloadStatuses = [:]
+        if !downloadStatuses.isEmpty { downloadStatuses = [:] }
+        let surviving = Array(downloadCells.values)
+        downloadCells.removeAll()
+        for cell in surviving { cell.resetAndInvalidate() }
+    }
+
     public private(set) var downloadError: String? { didSet { announcements.error(downloadError) } }
     @ObservationIgnored var announcements = FeedbackAnnouncements()
     private enum DownloadRetry { case rules, request(String), remove(String) }
@@ -150,6 +257,8 @@ public final class ApplicationModel {
     func settleDownloadPlanForTesting() async { await ruleTask?.value }
     #endif
     @ObservationIgnored private var episodeSearchTask: Task<Void, Never>?
+    @ObservationIgnored private var lastLibraryPageReload: ContinuousClock.Instant?
+    private static let libraryPageReloadInterval: Duration = .milliseconds(400)
 
     @ObservationIgnored private let store: any ConnectionStore
     @ObservationIgnored private let databaseFactory: @Sendable (String) throws -> LocalDatabase
@@ -259,7 +368,7 @@ public final class ApplicationModel {
                 }
                 syncTask?.cancel(); monitor?.cancel(); ruleTask?.cancel()
                 pauseEpisodeSearchIndexing()
-                downloads = nil; downloadStatuses = [:]
+                downloads = nil; clearDownloadStatuses()
             }
             try await install(db: db, address: address, token: token, checkedClient: client)
             guard generation == token else { return }
@@ -291,6 +400,7 @@ public final class ApplicationModel {
         ArtworkImages.shared.origin = address?.origin
         let source = PodcastLibrary(database: db, transport: address.map { transportFactory($0) })
         libraryRevision = initial.revision
+        lastLibraryPageReload = nil
         library = prepared
         #if PODLIST_STATE_BENCH
         StateBenchmarkTrace.current?.visible()
@@ -395,7 +505,7 @@ public final class ApplicationModel {
     }
 
     private func refreshPodcastTitle(_ id: String) -> String? {
-        library?.snapshot.subscriptions.first { $0.id == id }?.title
+        library?.subscription(id)?.title
     }
 
     func feedRefreshAction(_ target: FeedRefreshTarget) -> (() -> Void)? {
@@ -412,7 +522,7 @@ public final class ApplicationModel {
     private func canRefresh(_ target: FeedRefreshTarget) -> Bool {
         guard canRefreshFeeds else { return false }
         if case let .subscription(id) = target {
-            return library?.subscriptions.contains { $0.id == id } == true
+            return library?.activeSubscription(id) != nil
         }
         return true
     }
@@ -544,7 +654,13 @@ public final class ApplicationModel {
         guard let client, let database else { return nil }
         let token = generation
         syncing = true
-        defer { if generation == token { syncing = false } }
+        lastLibraryPageReload = nil
+        defer {
+            if generation == token {
+                syncing = false
+                lastLibraryPageReload = nil
+            }
+        }
         if forceRefresh {
             compatibilityFailure = nil
             await client.retry()
@@ -657,6 +773,11 @@ public final class ApplicationModel {
         let interval = PerformanceSignposts.begin("LibraryPageCommitted")
         defer { PerformanceSignposts.end("LibraryPageCommitted", interval) }
         guard generation == token else { return }
+        let now = ContinuousClock.now
+        if let last = lastLibraryPageReload, last.duration(to: now) < Self.libraryPageReloadInterval {
+            return
+        }
+        lastLibraryPageReload = now
         await reloadLocal()
         guard generation == token else { return }
         playback?.refresh()
@@ -699,15 +820,29 @@ public final class ApplicationModel {
             } catch {
                 LibraryMessages.log(error, operation: "Analyze Episode catalogue")
             }
-            await Self.indexPendingEpisodes(in: database)
+            await Self.indexPendingEpisodes(in: database, isPlaying: { @MainActor [weak self] in
+                self?.playback?.wantsPlayback == true
+            })
             if !Task.isCancelled, self?.generation == token { self?.episodeSearchTask = nil }
         }
     }
 
-    @concurrent private nonisolated static func indexPendingEpisodes(in database: LocalDatabase) async {
+    @concurrent private nonisolated static func indexPendingEpisodes(
+        in database: LocalDatabase,
+        isPlaying: @escaping @Sendable () async -> Bool
+    ) async {
         do {
-            while try await database.indexPendingEpisodes() != 0 {
-                try await Task.sleep(for: .milliseconds(20))
+            while true {
+                let playing = await isPlaying()
+                let batchLimit: Int64 = playing ? 16 : 32
+                let byteBudget = playing ? 256 * 1024 : 2 * 1024 * 1024
+                let indexed = try await database.indexPendingEpisodes(limit: batchLimit, maxBytes: byteBudget)
+                if indexed == 0 { break }
+                if playing {
+                    try await Task.sleep(for: .milliseconds(15))
+                } else {
+                    await Task.yield()
+                }
             }
         } catch is CancellationError {
         } catch {
@@ -858,13 +993,14 @@ public final class ApplicationModel {
     /// Only transitions from a running download are completion announcements;
     /// loading stored downloads at launch must stay silent.
     func receiveDownloadStatuses(_ statuses: [String: DownloadStatus]) async {
+        let previousStatuses = rawDownloadStatuses
         let completed = statuses.keys.sorted().compactMap { id -> (String, Bool)? in
-            guard let next = statuses[id], let previous = downloadStatuses[id] else { return nil }
+            guard let next = statuses[id], let previous = previousStatuses[id] else { return nil }
             if next.phase == .stored, previous.phase != .stored { return (id, true) }
             if next.phase == .failed, previous.phase != .failed || previous.error == nil { return (id, false) }
             return nil
         }
-        downloadStatuses = statuses.mapValues { status in
+        let sanitized = statuses.mapValues { status in
             var safe = status
             if status.phase == .failed {
                 if let details = status.error { LibraryMessages.logDetails(details, operation: "Download Episode") }
@@ -872,6 +1008,7 @@ public final class ApplicationModel {
             }
             return safe
         }
+        updateDownloadStatuses(sanitized)
         guard !completed.isEmpty else { return }
         resolveDownloadedChapters(completed.compactMap { $0.1 ? $0.0 : nil })
         let token = generation
@@ -924,10 +1061,10 @@ public final class ApplicationModel {
         pauseEpisodeSearchIndexing()
         let oldPlayback = playback, oldDownloads = downloads, oldBringOver = bringOver
         cleanupTask = Task { await oldBringOver?.suspend(); await oldPlayback?.shutdown(); await oldDownloads?.suspend() }
-        editing = nil; playback = nil; downloads = nil; downloadStatuses = [:]; downloadError = nil; downloadRetry = nil; ruleTask?.cancel()
+        editing = nil; playback = nil; downloads = nil; clearDownloadStatuses(); if downloadError != nil { downloadError = nil }; downloadRetry = nil; ruleTask?.cancel()
         generation = UUID()
         syncTask?.cancel(); monitor?.cancel()
-        syncTask = nil; syncSchedule = SyncSchedule(); monitor = nil
+        syncTask = nil; syncSchedule = SyncSchedule(); monitor = nil; lastLibraryPageReload = nil
         store.currentOrigin = nil
         database = nil; client = nil; library = nil; libraryEditing = nil; origin = nil; ArtworkImages.shared.origin = nil
         bringOver = nil; bringOverSource = nil; acceptingBringOver = false; bringOverPreview = nil; bringOverJob = nil; bringOverError = nil; bringOverAvailable = false

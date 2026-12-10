@@ -1,10 +1,27 @@
 import { type ReactNode, useEffect, useState } from "react"
-import { runPwaCarryOver } from "./PwaCarryOver.ts"
+import { hasLegacyPwaFiles, journalKey, retirePwa, withPwaCarryOverLocks } from "./legacyFiles.ts"
 
 // Shared across StrictMode remounts. The Web Lock also serializes separate tabs.
 let running: Promise<void> | undefined
 const listeners = new Set<(pending: number) => void>()
 let pendingCount: number | null = null
+
+async function runPwaUpgrade(report: (pending: number) => void) {
+  await withPwaCarryOverLocks(async () => {
+    if (await hasLegacyPwaFiles()) {
+      // Dynamically load SQLite/Effect carry-over code only for returning PWA profiles.
+      const { carryOverLockedPwa } = await import("./PwaCarryOver.ts")
+      await carryOverLockedPwa(report)
+      return
+    }
+    if (localStorage.getItem(journalKey)) {
+      // A missing DB plus a surviving typed-edit journal needs recovery, not
+      // silent deletion. Never let the new app discard it.
+      throw new Error("Saved edits remain but the previous database could not be found")
+    }
+    await retirePwa()
+  })
+}
 
 export function PwaUpgradeGate({ children }: { readonly children: ReactNode }) {
   const [ready, setReady] = useState(false)
@@ -16,7 +33,7 @@ export function PwaUpgradeGate({ children }: { readonly children: ReactNode }) {
     let finished = false
     listeners.add(setPending)
     setError(null)
-    running ??= runPwaCarryOver((count) => {
+    running ??= runPwaUpgrade((count) => {
       pendingCount = count
       for (const listener of listeners) listener(count)
     }).finally(() => {

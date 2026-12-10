@@ -19,25 +19,28 @@ struct ArtworkView: SwiftUI.View {
     @State private var loaded: Loaded?
 
     var effectiveResolution: ArtworkImages.Size {
-        resolution ?? (size <= 64 ? .thumbnail : .standard)
+        if let resolution { return resolution }
+        if size <= 64 { return .thumbnail }
+        if direct && size > 128 { return .large }
+        return .standard
     }
 
-    private struct Loaded { let url: URL; let resolution: ArtworkImages.Size; let image: NSImage }
+    private struct Loaded { let url: URL; let resolution: ArtworkImages.Size; let direct: Bool; let image: NSImage }
 
     var body: some SwiftUI.View {
+        let target = effectiveResolution
+        let resolvedImage: NSImage? = if let url, Self.canLoad(url) {
+            if let loaded, loaded.url == url, loaded.resolution == target, loaded.direct == direct {
+                loaded.image
+            } else {
+                ArtworkImages.shared.cachedImage(url, size: target, direct: direct)
+            }
+        } else {
+            nil
+        }
         Group {
-            if direct, let url, Self.canLoad(url) {
-                AsyncImage(url: url) { phase in
-                    if let image = phase.image {
-                        image.resizable().scaledToFill()
-                            .frame(width: size, height: size)
-                            .clipShape(RoundedRectangle(cornerRadius: min(12, size / 8)))
-                    } else {
-                        placeholder
-                    }
-                }
-            } else if !direct, let loaded, loaded.url == url, loaded.resolution == effectiveResolution {
-                Image(nsImage: loaded.image).resizable().scaledToFill()
+            if let resolvedImage {
+                Image(nsImage: resolvedImage).resizable().scaledToFill()
                     .frame(width: size, height: size)
                     .clipShape(RoundedRectangle(cornerRadius: min(12, size / 8)))
             } else {
@@ -45,11 +48,19 @@ struct ArtworkView: SwiftUI.View {
             }
         }
         .accessibilityLabel("Artwork for \(title)")
-        .task(id: "\(url?.absoluteString ?? "")#\(effectiveResolution.rawValue)") {
-            guard !direct, let url, Self.canLoad(url) else { loaded = nil; return }
-            let target = effectiveResolution
-            if let image = await ArtworkImages.shared.image(url, size: target), !Task.isCancelled {
-                loaded = Loaded(url: url, resolution: target, image: image)
+        .task(id: "\(direct ? "d" : "l")#\(url?.absoluteString ?? "")#\(target.rawValue)") {
+            guard let url, Self.canLoad(url) else { loaded = nil; return }
+            if let cached = ArtworkImages.shared.cachedImage(url, size: target, direct: direct) {
+                if loaded?.url != url || loaded?.resolution != target || loaded?.direct != direct {
+                    loaded = Loaded(url: url, resolution: target, direct: direct, image: cached)
+                }
+                return
+            }
+            let image = direct
+                ? await ArtworkImages.shared.directImage(url, size: target)
+                : await ArtworkImages.shared.image(url, size: target)
+            if let image, !Task.isCancelled {
+                loaded = Loaded(url: url, resolution: target, direct: direct, image: image)
             }
         }
     }
@@ -139,7 +150,8 @@ struct EpisodeInspector: SwiftUI.View {
             let artworkSize: CGFloat = podcastPreview.artworkURL.map(ArtworkView.canLoad) == true ? 180 : 88
             ScrollView {
                 VStack(alignment: .leading, spacing: 16) {
-                    ArtworkView(url: podcastPreview.artworkURL, title: podcastPreview.podcast, size: artworkSize, direct: true)
+                    ArtworkView(url: podcastPreview.artworkURL, title: podcastPreview.podcast, size: artworkSize, direct: true,
+                                resolution: artworkSize > 128 ? .large : .standard)
                         .frame(maxWidth: .infinity)
                     Text(podcastPreview.title).macContentFont(.title2).bold().fixedSize(horizontal: false, vertical: true)
                     Text(podcastPreview.podcast).macContentFont(.headline).foregroundStyle(MacReadableSecondaryStyle())
@@ -287,7 +299,7 @@ private struct InspectorEpisodeDetail: SwiftUI.View {
     @ViewBuilder private var details: some SwiftUI.View {
         if row.available {
             VStack(alignment: .leading, spacing: 8) {
-                LabeledContent("Published", value: row.publishedDate.formatted(date: .abbreviated, time: .omitted))
+                LabeledContent("Published", value: Presentation.shortDate(row.published))
                 LabeledContent("Length", value: row.durationText)
                 LabeledContent("State", value: row.stateText)
                 if let editing = app.editing {
@@ -402,12 +414,30 @@ struct InspectorArtwork: SwiftUI.View {
         return row.position ?? 0
     }
 
-    private var resolvedArtwork: URL? {
+    @MainActor
+    static func resolvedArtworkURL(for row: EpisodeRow, playback: PlaybackController?) -> URL? {
         guard let chapters = row.episode?.chapters, !chapters.isEmpty else { return row.artworkURL }
-        let playback = app.playback?.display
-        let position = Self.artworkPosition(for: row, playback: playback)
-        return PlaybackPolicy.chapterIndex(chapters, position: position)
-            .flatMap { chapters[$0].artwork }.flatMap { URL(string: $0.url) } ?? row.artworkURL
+        let index: Int?
+        if let playback,
+           let target = playback.queueTarget,
+           target.episodeID == row.id,
+           row.badge.playlistID == nil || row.badge.playlistID == target.playlistID {
+            let matchesChapters = playback.chapterRows.count == chapters.count &&
+                zip(playback.chapterRows, chapters).allSatisfy { $0.chapter.start == $1.start }
+            if matchesChapters {
+                index = playback.chapterIndex
+            } else {
+                index = PlaybackPolicy.chapterIndex(chapters, position: Self.artworkPosition(for: row, playback: playback.display))
+            }
+        } else {
+            index = PlaybackPolicy.chapterIndex(chapters, position: row.position ?? 0)
+        }
+        return index.flatMap { chapters.indices.contains($0) ? chapters[$0].artwork : nil }
+            .flatMap { URL(string: $0.url) } ?? row.artworkURL
+    }
+
+    private var resolvedArtwork: URL? {
+        Self.resolvedArtworkURL(for: row, playback: app.playback)
     }
 }
 
@@ -419,10 +449,19 @@ private struct InspectorShowNotes: SwiftUI.View {
     @State private var prepared: (description: String, notes: String)?
 
     var body: some SwiftUI.View {
+        let resolvedNotes: String? = if let description {
+            if let prepared, prepared.description == description {
+                prepared.notes
+            } else {
+                Presentation.cachedPlainShowNotes(description)
+            }
+        } else {
+            nil
+        }
         VStack(alignment: .leading, spacing: 8) {
             Text("Show Notes").macContentFont(.headline)
-            if let prepared, let description, prepared.description == description {
-                Text(prepared.notes.isEmpty ? "No show notes" : prepared.notes)
+            if let resolvedNotes {
+                Text(resolvedNotes.isEmpty ? "No show notes" : resolvedNotes)
                     .macContentFont(font).lineSpacing(3)
                     .textSelection(.enabled)
             } else {
@@ -431,6 +470,10 @@ private struct InspectorShowNotes: SwiftUI.View {
         }
         .task(id: description) {
             guard let description else { return }
+            if let cached = Presentation.cachedPlainShowNotes(description) {
+                if prepared?.description != description { prepared = (description, cached) }
+                return
+            }
             let notes = await Self.prepare(description)
             if !Task.isCancelled { prepared = (description, notes) }
         }
@@ -450,7 +493,7 @@ struct InspectorActions: SwiftUI.View {
     @Environment(\.libraryEditOrigin) private var origin
     private var starred: Bool { row.badge.starred }
     private var played: Bool { row.badge.played }
-    private var playing: Bool { app.playback?.display?.episodeID == row.id && app.playback?.wantsPlayback == true }
+    private var playing: Bool { app.playback?.displayedEpisodeID == row.id && app.playback?.wantsPlayback == true }
     var body: some SwiftUI.View {
         GlassEffectContainer(spacing: 8) {
             VStack(spacing: 10) {

@@ -16,11 +16,17 @@ import app.podlist.data.SyncCompatibilityFailure
 @Composable
 internal fun SubscriptionRefreshStatus(subscription: Row, session: Session, onRefresh: () -> Unit = {}) {
     val recordedFailure = session.source.server == null && ((subscription["refresh_failures"] as? Number)?.toInt() ?: 0) > 0
-    val state by session.feedRefresh.state.collectAsState()
-    val target = FeedRefreshTarget.Podcast(subscription["id"] as String)
-    val result = (state as? FeedRefreshState.Finished)?.takeIf { it.target == target }
+    val subId = subscription["id"] as String
+    val stateHolder = session.feedRefresh.state.collectAsState()
+    val result by remember(stateHolder, subId) {
+        derivedStateOf {
+            (stateHolder.value as? FeedRefreshState.Finished)?.takeIf { it.target == FeedRefreshTarget.Podcast(subId) }
+        }
+    }
     val failure = result?.takeUnless { it.succeeded }
     if (failure == null && (!recordedFailure || result?.succeeded == true)) return
+    val state = stateHolder.value
+    val target = FeedRefreshTarget.Podcast(subId)
     val model = LocalAppModel.current
     Column(Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 8.dp)) {
         if (failure != null) FeedRefreshErrors(failure)

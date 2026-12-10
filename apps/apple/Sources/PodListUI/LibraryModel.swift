@@ -200,8 +200,275 @@ final class SubscriptionListProjection: Sendable {
 
 
 public enum Presentation {
+    final class DateCache: @unchecked Sendable {
+        static let shared = DateCache()
+        /// Cacheable civil range: 0001-01-01T00:00:00Z .. 9999-12-31T23:59:59Z.
+        private static let minCacheableSeconds: Int64 = -62_135_596_800
+        private static let maxCacheableSeconds: Int64 = 253_402_300_799
+        private static let maxTransitionLookbackSeconds: Int64 = 240 * 86_400
+
+        private struct OffsetWindow {
+            let start: Int64
+            let end: Int64
+            let offset: Int64
+        }
+
+        private struct State {
+            var generation: UInt64
+            var locale: Locale
+            var timeZone: TimeZone
+            var shortDateStyle: Date.FormatStyle
+            var tablePublishedStyle: Date.FormatStyle
+            var timelineStyle: Date.FormatStyle
+            var ordinalStyle: IntegerFormatStyle<Int>
+            var shortDates: [Int64: String] = [:]
+            var tablePublishedDates: [Int64: String] = [:]
+            var timelineDates: [Int64: String] = [:]
+            var ordinals: [Int: String] = [:]
+            // Recent exact DST offset brackets so scrolling across seasons avoids CFTimeZone calls.
+            var offsetWindows: [OffsetWindow] = []
+
+            init(locale: Locale, timeZone: TimeZone, generation: UInt64) {
+                self.generation = generation
+                self.locale = locale
+                self.timeZone = timeZone
+                var short = Date.FormatStyle(date: .abbreviated, time: .omitted, locale: locale, timeZone: timeZone)
+                short.timeZone = timeZone
+                shortDateStyle = short
+                var published = Date.FormatStyle.dateTime.day().month(.abbreviated).year().locale(locale)
+                published.timeZone = timeZone
+                tablePublishedStyle = published
+                var timeline = Date.FormatStyle(date: .abbreviated, time: .shortened, locale: locale, timeZone: timeZone)
+                timeline.timeZone = timeZone
+                timelineStyle = timeline
+                ordinalStyle = IntegerFormatStyle<Int>(locale: locale)
+            }
+
+            mutating func gmtOffset(forSeconds sec: Int64) -> Int64 {
+                for window in offsetWindows {
+                    if sec >= window.start && sec < window.end {
+                        return window.offset
+                    }
+                }
+                let date = Date(timeIntervalSince1970: Double(sec))
+                let offset = Int64(timeZone.secondsFromGMT(for: date))
+                let end: Int64
+                if let next = timeZone.nextDaylightSavingTimeTransition(after: date),
+                   next.timeIntervalSince1970.isFinite,
+                   next.timeIntervalSince1970 >= Double(minCacheableSeconds),
+                   next.timeIntervalSince1970 <= Double(maxCacheableSeconds) {
+                    let candidateEnd = Int64(floor(next.timeIntervalSince1970))
+                    end = candidateEnd > sec ? candidateEnd : sec &+ 1
+                } else {
+                    end = maxCacheableSeconds &+ 1
+                }
+
+                // Walk transitions forward from a 240-day lookback to locate the exact transition <= sec.
+                var start = sec
+                let lookbackStart = max(minCacheableSeconds, sec &- maxTransitionLookbackSeconds)
+                var cursor = Date(timeIntervalSince1970: Double(lookbackStart))
+                var latestTransition: Int64?
+                var reachedSec = false
+                for _ in 0..<8 {
+                    guard let transition = timeZone.nextDaylightSavingTimeTransition(after: cursor),
+                          transition.timeIntervalSince1970.isFinite,
+                          transition.timeIntervalSince1970 >= Double(minCacheableSeconds),
+                          transition.timeIntervalSince1970 <= Double(maxCacheableSeconds) else {
+                        reachedSec = true
+                        break
+                    }
+                    let tSec = Int64(floor(transition.timeIntervalSince1970))
+                    if tSec > sec {
+                        reachedSec = true
+                        break
+                    }
+                    latestTransition = tSec
+                    cursor = transition
+                }
+                if reachedSec {
+                    let candidateStart = latestTransition ?? lookbackStart
+                    if candidateStart <= sec {
+                        let startOffset = Int64(timeZone.secondsFromGMT(for: Date(timeIntervalSince1970: Double(candidateStart))))
+                        let midSec = candidateStart &+ (sec &- candidateStart) / 2
+                        let midOffset = Int64(timeZone.secondsFromGMT(for: Date(timeIntervalSince1970: Double(midSec))))
+                        if startOffset == offset && midOffset == offset {
+                            start = candidateStart
+                        }
+                    }
+                }
+
+                // Verify the upper bound matches too before caching a wide open-ended interval.
+                var verifiedEnd = end
+                if verifiedEnd > sec &+ 1 {
+                    let probeEnd = min(verifiedEnd &- 1, sec &+ maxTransitionLookbackSeconds)
+                    if Int64(timeZone.secondsFromGMT(for: Date(timeIntervalSince1970: Double(probeEnd)))) != offset {
+                        verifiedEnd = sec &+ 1
+                    } else if verifiedEnd > probeEnd &+ 1 {
+                        verifiedEnd = probeEnd &+ 1
+                    }
+                }
+
+                let window = OffsetWindow(start: start, end: verifiedEnd, offset: offset)
+                if offsetWindows.count >= 4 {
+                    offsetWindows.removeFirst()
+                }
+                offsetWindows.append(window)
+                return offset
+            }
+        }
+
+        private let state: Mutex<State>
+        private var observers: [NSObjectProtocol] = []
+
+        init(locale: Locale = .current, timeZone: TimeZone = .current, observeSystemChanges: Bool = true) {
+            state = Mutex(State(locale: locale, timeZone: timeZone, generation: 0))
+            if observeSystemChanges {
+                let center = NotificationCenter.default
+                let invalidate: @Sendable (Notification) -> Void = { [weak self] _ in
+                    self?.invalidate(locale: .current, timeZone: .current)
+                }
+                observers = [
+                    center.addObserver(forName: NSLocale.currentLocaleDidChangeNotification, object: nil, queue: nil, using: invalidate),
+                    center.addObserver(forName: .NSSystemTimeZoneDidChange, object: nil, queue: nil, using: invalidate)
+                ]
+            }
+        }
+
+        deinit {
+            let center = NotificationCenter.default
+            for observer in observers { center.removeObserver(observer) }
+        }
+
+        func invalidate(locale: Locale, timeZone: TimeZone) {
+            state.withLock {
+                let nextGen = $0.generation &+ 1
+                $0 = State(locale: locale, timeZone: timeZone, generation: nextGen)
+            }
+        }
+
+        @inline(__always)
+        static func floorDiv(_ a: Int64, _ b: Int64) -> Int64 {
+            let (q, r) = a.quotientAndRemainder(dividingBy: b)
+            return r < 0 ? q - 1 : q
+        }
+
+        @inline(__always)
+        private static func localDayKey(_ sec: Int64, offset: Int64) -> Int64 {
+            floorDiv(sec &+ offset, 86_400)
+        }
+
+        @inline(__always)
+        private static func localMinuteKey(_ sec: Int64, offset: Int64) -> Int64 {
+            floorDiv(sec &+ offset, 60)
+        }
+
+        func shortDate(_ milliseconds: Int64) -> String {
+            let sec = Self.floorDiv(milliseconds, 1000)
+            guard sec >= Self.minCacheableSeconds && sec <= Self.maxCacheableSeconds else {
+                let style = state.withLock { $0.shortDateStyle }
+                return Date(timeIntervalSince1970: Double(sec)).formatted(style)
+            }
+            let lookup = state.withLock { state -> (String?, Int64, Date.FormatStyle, UInt64) in
+                let k = Self.localDayKey(sec, offset: state.gmtOffset(forSeconds: sec))
+                return (state.shortDates[k], k, state.shortDateStyle, state.generation)
+            }
+            if let hit = lookup.0 { return hit }
+            let formatted = Date(timeIntervalSince1970: Double(sec)).formatted(lookup.2)
+            state.withLock { state in
+                guard state.generation == lookup.3 else { return }
+                if state.shortDates.count >= 2048 { state.shortDates.removeAll(keepingCapacity: true) }
+                state.shortDates[lookup.1] = formatted
+            }
+            return formatted
+        }
+
+        func tablePublishedDate(_ milliseconds: Int64) -> String {
+            let sec = Self.floorDiv(milliseconds, 1000)
+            guard sec >= Self.minCacheableSeconds && sec <= Self.maxCacheableSeconds else {
+                let style = state.withLock { $0.tablePublishedStyle }
+                return Date(timeIntervalSince1970: Double(sec)).formatted(style)
+            }
+            let lookup = state.withLock { state -> (String?, Int64, Date.FormatStyle, UInt64) in
+                let k = Self.localDayKey(sec, offset: state.gmtOffset(forSeconds: sec))
+                return (state.tablePublishedDates[k], k, state.tablePublishedStyle, state.generation)
+            }
+            if let hit = lookup.0 { return hit }
+            let formatted = Date(timeIntervalSince1970: Double(sec)).formatted(lookup.2)
+            state.withLock { state in
+                guard state.generation == lookup.3 else { return }
+                if state.tablePublishedDates.count >= 2048 { state.tablePublishedDates.removeAll(keepingCapacity: true) }
+                state.tablePublishedDates[lookup.1] = formatted
+            }
+            return formatted
+        }
+
+        func timelineDate(_ milliseconds: Int64) -> String {
+            let sec = Self.floorDiv(milliseconds, 1000)
+            guard sec >= Self.minCacheableSeconds && sec <= Self.maxCacheableSeconds else {
+                let style = state.withLock { $0.timelineStyle }
+                return Date(timeIntervalSince1970: Double(sec)).formatted(style)
+            }
+            let lookup = state.withLock { state -> (String?, Int64, Date.FormatStyle, UInt64) in
+                let k = Self.localMinuteKey(sec, offset: state.gmtOffset(forSeconds: sec))
+                return (state.timelineDates[k], k, state.timelineStyle, state.generation)
+            }
+            if let hit = lookup.0 { return hit }
+            let formatted = Date(timeIntervalSince1970: Double(sec)).formatted(lookup.2)
+            state.withLock { state in
+                guard state.generation == lookup.3 else { return }
+                if state.timelineDates.count >= 2048 { state.timelineDates.removeAll(keepingCapacity: true) }
+                state.timelineDates[lookup.1] = formatted
+            }
+            return formatted
+        }
+
+        func ordinal(_ number: Int) -> String {
+            let lookup = state.withLock { state -> (String?, IntegerFormatStyle<Int>, UInt64) in
+                (state.ordinals[number], state.ordinalStyle, state.generation)
+            }
+            if let hit = lookup.0 { return hit }
+            let formatted = number.formatted(lookup.1)
+            state.withLock { state in
+                guard state.generation == lookup.2 else { return }
+                if state.ordinals.count >= 1024 { state.ordinals.removeAll(keepingCapacity: true) }
+                state.ordinals[number] = formatted
+            }
+            return formatted
+        }
+    }
+
+    private final class ShowNotesCache: @unchecked Sendable {
+        static let shared = ShowNotesCache()
+        private let cache: NSCache<NSString, NSString> = {
+            let cache = NSCache<NSString, NSString>()
+            cache.countLimit = 256
+            cache.totalCostLimit = 4 * 1024 * 1024
+            return cache
+        }()
+
+        func get(_ input: String) -> String? {
+            cache.object(forKey: input as NSString) as String?
+        }
+
+        func set(_ input: String, value: String) {
+            cache.setObject(value as NSString, forKey: input as NSString, cost: input.utf8.count + value.utf8.count)
+        }
+    }
+
+    static func shortDate(_ milliseconds: Int64) -> String {
+        DateCache.shared.shortDate(milliseconds)
+    }
+
+    static func tablePublishedDate(_ milliseconds: Int64) -> String {
+        DateCache.shared.tablePublishedDate(milliseconds)
+    }
+
     static func timelineDate(_ milliseconds: Int64) -> String {
-        Date(timeIntervalSince1970: Double(milliseconds) / 1000).formatted(date: .abbreviated, time: .shortened)
+        DateCache.shared.timelineDate(milliseconds)
+    }
+
+    static func ordinal(_ number: Int) -> String {
+        DateCache.shared.ordinal(number)
     }
 
     /// Keep tooltip copy brief; full publisher text remains in the visible/accessible content.
@@ -216,62 +483,484 @@ public enum Presentation {
     public static func time(_ seconds: Double) -> String {
         guard seconds.isFinite else { return "—" }
         let total = Int(min(Double(Int.max / 2), max(0, seconds)))
-        if total >= 3600 { return String(format: "%d:%02d:%02d", total / 3600, total / 60 % 60, total % 60) }
-        return String(format: "%d:%02d", total / 60, total % 60)
+        let secs = total % 60
+        let mins = (total / 60) % 60
+        let hours = total / 3600
+        return withUnsafeTemporaryAllocation(of: UInt8.self, capacity: 24) { buf in
+            var idx = 24
+            @inline(__always) func push(_ byte: UInt8) {
+                idx -= 1
+                buf[idx] = byte
+            }
+            @inline(__always) func pushTwoDigits(_ value: Int) {
+                push(UInt8(ascii: "0") &+ UInt8(value % 10))
+                push(UInt8(ascii: "0") &+ UInt8(value / 10))
+            }
+            @inline(__always) func pushInt(_ value: Int) {
+                var n = value
+                repeat {
+                    push(UInt8(ascii: "0") &+ UInt8(n % 10))
+                    n /= 10
+                } while n > 0
+            }
+            pushTwoDigits(secs)
+            push(UInt8(ascii: ":"))
+            if hours > 0 {
+                pushTwoDigits(mins)
+                push(UInt8(ascii: ":"))
+                pushInt(hours)
+            } else {
+                pushInt(mins)
+            }
+            return String(decoding: buf[idx..<24], as: UTF8.self)
+        }
+    }
+
+    static func cachedPlainShowNotes(_ input: String) -> String? {
+        if input.isEmpty { return "" }
+        return ShowNotesCache.shared.get(input)
     }
 
     /// Publisher markup is displayed as text, never as an embedded web document.
     public static func plainShowNotes(_ input: String) -> String {
-        if let text = showNotesWithoutMarkup(input) { return text }
-        return stripShowNotesMarkup(input)
+        if input.isEmpty { return "" }
+        if let cached = ShowNotesCache.shared.get(input) { return cached }
+        let result: String
+        if let text = showNotesWithoutMarkup(input) {
+            result = text
+        } else {
+            result = stripShowNotesMarkup(input)
+        }
+        ShowNotesCache.shared.set(input, value: result)
+        return result
     }
 
     static func showNotesWithoutMarkup(_ input: String) -> String? {
         guard !input.utf8.contains(where: { $0 == UInt8(ascii: "<") || $0 == UInt8(ascii: "&") }) else { return nil }
+        return fastTrim(input)
+    }
+
+    @inline(__always)
+    private static func isASCIIWhitespace(_ byte: UInt8) -> Bool {
+        byte == 0x20 || byte == 0x09 || byte == 0x0A || byte == 0x0D || byte == 0x0B || byte == 0x0C
+    }
+
+    @inline(__always)
+    private static func lowerASCII(_ byte: UInt8) -> UInt8 {
+        (byte >= 0x41 && byte <= 0x5A) ? (byte | 0x20) : byte
+    }
+
+    private static func fastTrim(_ input: String) -> String {
+        let utf8 = input.utf8
+        guard let first = utf8.first, let last = utf8.last else { return input }
+        if first < 0x80 && last < 0x80 && !isASCIIWhitespace(first) && !isASCIIWhitespace(last) {
+            return input
+        }
         return input.trimmingCharacters(in: .whitespacesAndNewlines)
     }
 
-    static func stripShowNotesMarkup(_ input: String, trimming: Bool = true) -> String {
-        let stripped = input
-            .replacingOccurrences(of: "(?is)<(script|style)[^>]*>.*?</\\1\\s*>", with: "", options: .regularExpression)
-            .replacingOccurrences(of: "(?i)<(?:br\\s*/?|/p|/div|/h[1-6]|/li)\\s*>", with: "\n", options: .regularExpression)
-            .replacingOccurrences(of: "<[^>]+>", with: "", options: .regularExpression)
-        var result = ""
-        var index = stripped.startIndex
-        let entities = ["amp": "&", "lt": "<", "gt": ">", "quot": "\"", "apos": "'", "nbsp": " "]
-        while index < stripped.endIndex {
-            if stripped[index] == "&", let end = stripped[index...].prefix(16).firstIndex(of: ";") {
-                let key = String(stripped[stripped.index(after: index)..<end])
-                let number: UInt32? = key.hasPrefix("#x") ? UInt32(key.dropFirst(2), radix: 16) : key.hasPrefix("#") ? UInt32(key.dropFirst()) : nil
-                if let value = entities[key] ?? number.flatMap(Unicode.Scalar.init).map(String.init) {
-                    result += value; index = stripped.index(after: end); continue
+    @inline(__always)
+    private static func matchesScript(_ base: UnsafePointer<UInt8>, at i: Int, count: Int) -> Bool {
+        i &+ 6 <= count
+            && (base[i] | 0x20) == 0x73     // s
+            && (base[i &+ 1] | 0x20) == 0x63 // c
+            && (base[i &+ 2] | 0x20) == 0x72 // r
+            && (base[i &+ 3] | 0x20) == 0x69 // i
+            && (base[i &+ 4] | 0x20) == 0x70 // p
+            && (base[i &+ 5] | 0x20) == 0x74 // t
+    }
+
+    @inline(__always)
+    private static func matchesStyle(_ base: UnsafePointer<UInt8>, at i: Int, count: Int) -> Bool {
+        i &+ 5 <= count
+            && (base[i] | 0x20) == 0x73     // s
+            && (base[i &+ 1] | 0x20) == 0x74 // t
+            && (base[i &+ 2] | 0x20) == 0x79 // y
+            && (base[i &+ 3] | 0x20) == 0x6C // l
+            && (base[i &+ 4] | 0x20) == 0x65 // e
+    }
+
+    private static func findClosingBlockTag(_ base: UnsafePointer<UInt8>, count: Int, from start: Int, isScript: Bool) -> Int? {
+        let nameLen = isScript ? 6 : 5
+        var i = start
+        let limit = count &- 2 &- nameLen
+        while i < limit {
+            if base[i] == 0x3C && base[i &+ 1] == 0x2F { // "</"
+                let matched = isScript ? matchesScript(base, at: i &+ 2, count: count) : matchesStyle(base, at: i &+ 2, count: count)
+                if matched {
+                    var j = i &+ 2 &+ nameLen
+                    while j < count && isASCIIWhitespace(base[j]) { j &+= 1 }
+                    if j < count && base[j] == 0x3E { // ">"
+                        return j
+                    }
                 }
             }
-            result.append(stripped[index]); index = stripped.index(after: index)
+            i &+= 1
         }
-        return trimming ? result.trimmingCharacters(in: .whitespacesAndNewlines) : result
+        return nil
+    }
+
+    @inline(__always)
+    private static func isBlockBreakTag(_ base: UnsafePointer<UInt8>, start: Int, end: Int) -> Bool {
+        let len = end &- start
+        guard len >= 2 else { return false }
+        let b0 = base[start]
+        if b0 == 0x2F { // '/'
+            let b1 = base[start &+ 1] | 0x20
+            var j: Int
+            if b1 == 0x70 { // p
+                j = start &+ 2
+            } else if b1 == 0x64 && len >= 4 && (base[start &+ 2] | 0x20) == 0x69 && (base[start &+ 3] | 0x20) == 0x76 { // div
+                j = start &+ 4
+            } else if b1 == 0x68 && len >= 3 && base[start &+ 2] >= 0x31 && base[start &+ 2] <= 0x36 { // h1-h6
+                j = start &+ 3
+            } else if b1 == 0x6C && len >= 3 && (base[start &+ 2] | 0x20) == 0x69 { // li
+                j = start &+ 3
+            } else {
+                return false
+            }
+            while j < end && isASCIIWhitespace(base[j]) { j &+= 1 }
+            return j == end
+        }
+        if (b0 | 0x20) == 0x62 && (base[start &+ 1] | 0x20) == 0x72 { // br
+            var j = start &+ 2
+            while j < end && isASCIIWhitespace(base[j]) { j &+= 1 }
+            if j < end && base[j] == 0x2F { j &+= 1 }
+            while j < end && isASCIIWhitespace(base[j]) { j &+= 1 }
+            return j == end
+        }
+        return false
+    }
+
+    /// Strips `<script>...</script>` and `<style>...</style>` blocks in a single UTF-8 pass without regexes.
+    static func stripScriptAndStyleBlocks(_ input: String) -> String {
+        var copy = input
+        return copy.withUTF8 { bytes in
+            let n = bytes.count
+            guard n >= 15, let base = bytes.baseAddress else { return input }
+            var out: [UInt8]? = nil
+            var copyFrom = 0
+            var i = 0
+            var noClosingScript = false
+            var noClosingStyle = false
+            while i < n {
+                if base[i] == 0x3C { // '<'
+                    let nextIdx = i &+ 1
+                    if nextIdx < n && (base[nextIdx] | 0x20) == 0x73 { // 's'
+                        let isScript = !noClosingScript && matchesScript(base, at: nextIdx, count: n)
+                        let isStyle = !isScript && !noClosingStyle && matchesStyle(base, at: nextIdx, count: n)
+                        if isScript || isStyle {
+                            var close = i &+ (isScript ? 7 : 6)
+                            while close < n && base[close] != 0x3E { close &+= 1 }
+                            if close == n {
+                                break
+                            }
+                            if let blockEnd = findClosingBlockTag(base, count: n, from: close &+ 1, isScript: isScript) {
+                                if out == nil {
+                                    var buf: [UInt8] = []
+                                    buf.reserveCapacity(n)
+                                    out = buf
+                                }
+                                if i > copyFrom {
+                                    out!.append(contentsOf: bytes[copyFrom..<i])
+                                }
+                                i = blockEnd &+ 1
+                                copyFrom = i
+                                continue
+                            } else if isScript {
+                                noClosingScript = true
+                            } else {
+                                noClosingStyle = true
+                            }
+                        }
+                    }
+                }
+                i &+= 1
+            }
+            guard var result = out else { return input }
+            if copyFrom < n {
+                result.append(contentsOf: bytes[copyFrom..<n])
+            }
+            return String(decoding: result, as: UTF8.self)
+        }
+    }
+
+    @inline(__always)
+    private static func decodeEntity(_ base: UnsafePointer<UInt8>, start: Int, end: Int, dst: UnsafeMutablePointer<UInt8>, outLen: inout Int) -> Bool {
+        let len = end &- start
+        guard len > 0 else { return false }
+        let b0 = base[start]
+        if b0 == 0x23 { // '#'
+            guard len >= 2 else { return false }
+            var value: UInt32 = 0
+            let b1 = base[start &+ 1]
+            if b1 == 0x78 || b1 == 0x58 { // x or X
+                guard len >= 3 else { return false }
+                var k = start &+ 2
+                while k < end {
+                    let b = base[k]
+                    let digit: UInt32
+                    if b >= 0x30 && b <= 0x39 { digit = UInt32(b &- 0x30) }
+                    else if b >= 0x61 && b <= 0x66 { digit = UInt32(b &- 0x57) }
+                    else if b >= 0x41 && b <= 0x46 { digit = UInt32(b &- 0x37) }
+                    else { return false }
+                    let (shifted, ov1) = value.multipliedReportingOverflow(by: 16)
+                    let (added, ov2) = shifted.addingReportingOverflow(digit)
+                    if ov1 || ov2 { return false }
+                    value = added
+                    k &+= 1
+                }
+            } else {
+                var k = start &+ 1
+                while k < end {
+                    let b = base[k]
+                    guard b >= 0x30 && b <= 0x39 else { return false }
+                    let (shifted, ov1) = value.multipliedReportingOverflow(by: 10)
+                    let (added, ov2) = shifted.addingReportingOverflow(UInt32(b &- 0x30))
+                    if ov1 || ov2 { return false }
+                    value = added
+                    k &+= 1
+                }
+            }
+            guard let scalar = Unicode.Scalar(value) else { return false }
+            for u in scalar.utf8 {
+                dst[outLen] = u
+                outLen &+= 1
+            }
+            return true
+        }
+        switch len {
+        case 2:
+            if b0 == 0x6C && base[start &+ 1] == 0x74 { // lt
+                dst[outLen] = 0x3C; outLen &+= 1; return true
+            }
+            if b0 == 0x67 && base[start &+ 1] == 0x74 { // gt
+                dst[outLen] = 0x3E; outLen &+= 1; return true
+            }
+        case 3:
+            if b0 == 0x61 && base[start &+ 1] == 0x6D && base[start &+ 2] == 0x70 { // amp
+                dst[outLen] = 0x26; outLen &+= 1; return true
+            }
+        case 4:
+            if b0 == 0x71 && base[start &+ 1] == 0x75 && base[start &+ 2] == 0x6F && base[start &+ 3] == 0x74 { // quot
+                dst[outLen] = 0x22; outLen &+= 1; return true
+            }
+            if b0 == 0x61 && base[start &+ 1] == 0x70 && base[start &+ 2] == 0x6F && base[start &+ 3] == 0x73 { // apos
+                dst[outLen] = 0x27; outLen &+= 1; return true
+            }
+            if b0 == 0x6E && base[start &+ 1] == 0x62 && base[start &+ 2] == 0x73 && base[start &+ 3] == 0x70 { // nbsp
+                dst[outLen] = 0x20; outLen &+= 1; return true
+            }
+        default:
+            break
+        }
+        return false
+    }
+
+    static func stripShowNotesMarkup(_ input: String, trimming: Bool = true) -> String {
+        var copy = input
+        return copy.withUTF8 { bytes in
+            let n = bytes.count
+            guard n > 0, let base = bytes.baseAddress else { return "" }
+            // Decoded output never exceeds input UTF-8 length (every entity or tag is >= decoded bytes).
+            return withUnsafeTemporaryAllocation(of: UInt8.self, capacity: n) { outBuf in
+                let dst = outBuf.baseAddress!
+                var outLen = 0
+                var i = 0
+                var noClosingAngle = false
+                var noClosingScript = false
+                var noClosingStyle = false
+                while i < n {
+                    let runStart = i
+                    while i < n {
+                        let b = base[i]
+                        if b == 0x3C || b == 0x26 { break } // '<' or '&'
+                        i &+= 1
+                    }
+                    let runLen = i &- runStart
+                    if runLen > 0 {
+                        memcpy(dst.advanced(by: outLen), base.advanced(by: runStart), runLen)
+                        outLen &+= runLen
+                    }
+                    guard i < n else { break }
+                    if base[i] == 0x3C { // '<'
+                        if noClosingAngle {
+                            dst[outLen] = 0x3C
+                            outLen &+= 1
+                            i &+= 1
+                            continue
+                        }
+                        var close = i &+ 1
+                        while close < n && base[close] != 0x3E { close &+= 1 }
+                        if close == n {
+                            noClosingAngle = true
+                            dst[outLen] = 0x3C
+                            outLen &+= 1
+                            i &+= 1
+                            continue
+                        }
+                        if close == i &+ 1 {
+                            dst[outLen] = 0x3C
+                            dst[outLen &+ 1] = 0x3E
+                            outLen &+= 2
+                            i = close &+ 1
+                            continue
+                        }
+                        let tagStart = i &+ 1
+                        if (base[tagStart] | 0x20) == 0x73 { // 's' -> check script/style
+                            let isScript = !noClosingScript && matchesScript(base, at: tagStart, count: close)
+                            let isStyle = !isScript && !noClosingStyle && matchesStyle(base, at: tagStart, count: close)
+                            if isScript || isStyle {
+                                if let blockEnd = findClosingBlockTag(base, count: n, from: close &+ 1, isScript: isScript) {
+                                    i = blockEnd &+ 1
+                                    continue
+                                } else if isScript {
+                                    noClosingScript = true
+                                } else {
+                                    noClosingStyle = true
+                                }
+                            }
+                        }
+                        if isBlockBreakTag(base, start: tagStart, end: close) {
+                            dst[outLen] = 0x0A
+                            outLen &+= 1
+                        }
+                        i = close &+ 1
+                    } else {
+                        // '&'
+                        let limit = min(n, i &+ 16)
+                        var semi = i &+ 1
+                        while semi < limit && base[semi] != 0x3B { semi &+= 1 }
+                        if semi < limit, decodeEntity(base, start: i &+ 1, end: semi, dst: dst, outLen: &outLen) {
+                            i = semi &+ 1
+                        } else {
+                            dst[outLen] = 0x26
+                            outLen &+= 1
+                            i &+= 1
+                        }
+                    }
+                }
+                if !trimming {
+                    return String(decoding: UnsafeBufferPointer(start: dst, count: outLen), as: UTF8.self)
+                }
+                var lo = 0
+                var hi = outLen
+                while lo < hi && isASCIIWhitespace(dst[lo]) { lo &+= 1 }
+                while hi > lo && isASCIIWhitespace(dst[hi &- 1]) { hi &-= 1 }
+                if lo == hi { return "" }
+                let result = String(decoding: UnsafeBufferPointer(start: dst.advanced(by: lo), count: hi &- lo), as: UTF8.self)
+                if dst[lo] >= 0x80 || dst[hi &- 1] >= 0x80 {
+                    return result.trimmingCharacters(in: .whitespacesAndNewlines)
+                }
+                return result
+            }
+        }
+    }
+}
+
+protocol LibraryValueSubscribable: AnyObject, Sendable {
+    @MainActor func addUntypedObserver(_ handler: @escaping @MainActor @Sendable () -> Void) -> @MainActor () -> Void
+}
+
+@MainActor enum LibraryValueTracker {
+    private static var active: [ObjectIdentifier: any LibraryValueSubscribable]?
+    private static var detachedDepth = 0
+
+    static var isTracking: Bool { active != nil }
+    static var isDetachedRead: Bool { detachedDepth > 0 }
+
+    static func record(_ value: any LibraryValueSubscribable) {
+        guard active != nil else { return }
+        active?[ObjectIdentifier(value)] = value
+    }
+
+    static func readDetached<T>(_ body: () -> T) -> T {
+        detachedDepth += 1
+        defer { detachedDepth -= 1 }
+        return body()
+    }
+
+    static func track<T>(_ body: () -> T) -> (value: T, sources: [any LibraryValueSubscribable]) {
+        let previous = active
+        active = [:]
+        defer { active = previous }
+        let result = body()
+        let sources = active.map { Array($0.values) } ?? []
+        return (result, sources)
     }
 }
 
 /// Mutations are on the main actor. Immutable references and locked reads also
 /// allow projection consumers to share values without main-actor isolation.
-final class LibraryValue<Value: Equatable & Sendable>: Observable, Sendable {
+final class LibraryValue<Value: Equatable & Sendable>: Observable, LibraryValueSubscribable, Sendable {
+    private struct Listeners {
+        var nextID: UInt64 = 0
+        var entries: [UInt64: @MainActor @Sendable () -> Void] = [:]
+        var onEmpty: (@MainActor @Sendable () -> Void)?
+    }
+
     private let storage: Mutex<Value>
     private let observation = ObservationRegistrar()
+    private let listeners = Mutex(Listeners())
 
-    init(_ value: Value) { storage = Mutex(value) }
+    init(_ value: Value, onObserversEmpty: (@MainActor @Sendable () -> Void)? = nil) {
+        storage = Mutex(value)
+        if let onObserversEmpty {
+            listeners.withLock { $0.onEmpty = onObserversEmpty }
+        }
+    }
 
     var value: Value {
         observation.access(self, keyPath: \.value)
+        if Thread.isMainThread {
+            MainActor.assumeIsolated { LibraryValueTracker.record(self) }
+        }
         return unobserved
     }
     var unobserved: Value { storage.withLock { $0 } }
+
+    var hasExplicitObservers: Bool {
+        listeners.withLock { !$0.entries.isEmpty }
+    }
+
+    #if DEBUG
+    var explicitObserverCount: Int {
+        listeners.withLock { $0.entries.count }
+    }
+    #endif
+
+    @MainActor func addUntypedObserver(_ handler: @escaping @MainActor @Sendable () -> Void) -> @MainActor () -> Void {
+        let id = listeners.withLock { state -> UInt64 in
+            state.nextID &+= 1
+            let id = state.nextID
+            state.entries[id] = handler
+            return id
+        }
+        return { [weak self] in
+            guard let self else { return }
+            let emptyCallback = self.listeners.withLock { state -> (@MainActor @Sendable () -> Void)? in
+                guard state.entries.removeValue(forKey: id) != nil else { return nil }
+                return state.entries.isEmpty ? state.onEmpty : nil
+            }
+            emptyCallback?()
+        }
+    }
 
     @MainActor func set(_ value: Value) {
         guard value != unobserved else { return }
         observation.withMutation(of: self, keyPath: \.value) {
             storage.withLock { $0 = value }
         }
+        let handlers = listeners.withLock { Array($0.entries.values) }
+        for handler in handlers { handler() }
+    }
+
+    /// Forces observation invalidation and notifies explicit observers even if the stored value
+    /// did not change (used when resetting a session so surviving observers rebind to fresh cells).
+    @MainActor func invalidate() {
+        observation.withMutation(of: self, keyPath: \.value) {}
+        let handlers = listeners.withLock { Array($0.entries.values) }
+        for handler in handlers { handler() }
     }
 }
 
@@ -437,6 +1126,7 @@ public final class LibraryModel: Sendable {
         let now: Int64
         let subscriptionsByID: [String: Subscription]
         let subscriptionsByFeed: [String: Subscription]
+        let activeSubscriptionIDs: Set<String>
         let subscribedFeeds: Set<String>
         let viewsByID: [String: PodListDomain.View]
         let viewDescriptions: [String: ViewDescription.Input]
@@ -444,6 +1134,7 @@ public final class LibraryModel: Sendable {
         let downloadRulesBySubscriptionID: [String: DownloadRule]
         let subscriptions: [Subscription]
         let trash: [TrashedPlaylist]
+        let trashByID: [String: Playlist]
         let sidebarOutline: [SidebarSection]
         let sidebarCountRequests: [EpisodeCountRequest]
         let subscriptionLists = Mutex<(locale: Locale, all: SubscriptionListProjection, filtered: (String, SubscriptionListProjection)?)?>(nil)
@@ -463,8 +1154,10 @@ public final class LibraryModel: Sendable {
             downloadRulesBySubscriptionID = Dictionary(snapshot.state.downloadRules.lazy.filter { $0.deviceId == deviceID }
                 .map { ($0.subscriptionId, $0) }, uniquingKeysWith: { first, _ in first })
             subscriptions = snapshot.subscriptions.filter { $0.unsubscribedAt == nil }
+            activeSubscriptionIDs = Set(subscriptions.map(\.id))
             subscribedFeeds = Set(subscriptions.map(\.feedUrl))
             trash = PlaylistRules.availableTrash(snapshot.state, at: now)
+            trashByID = Dictionary(trash.map { ($0.playlist.id, $0.playlist) }, uniquingKeysWith: { first, _ in first })
             let state = snapshot.state
             sidebarOutline = [
                 SidebarSection(name: "Views", items: [
@@ -673,6 +1366,12 @@ public final class LibraryModel: Sendable {
     }
 
     func subscription(_ id: String) -> Subscription? { cache.subscriptionsByID[id] }
+    func activeSubscription(_ id: String) -> Subscription? {
+        guard let sub = cache.subscriptionsByID[id], sub.unsubscribedAt == nil else { return nil }
+        return sub
+    }
+    var activeSubscriptionIDs: Set<String> { cache.activeSubscriptionIDs }
+    func trashedPlaylist(_ id: String) -> Playlist? { cache.trashByID[id] }
     func subscriptionForFeed(_ feedURL: String) -> Subscription? { cache.subscriptionsByFeed[feedURL] }
     func isSubscribed(to feedURL: String) -> Bool { cache.subscribedFeeds.contains(feedURL) }
     func savedView(_ id: String) -> PodListDomain.View? { cache.viewsByID[id] }
@@ -809,14 +1508,29 @@ public final class LibraryModel: Sendable {
     }
     public func memberships(_ id: String) -> [(id: String, name: String, position: Double)] {
         let positions = positions.withLock { $0[id] }?.memberships.value ?? [:]
-        if cache.playlistIndices.count != state.playlists.count {
-            return state.playlists.compactMap { playlist in
+        let currentCache = cache
+        let playlists = current.withLock { $0.state.playlists }
+        if currentCache.playlistIndices.count != playlists.count {
+            return playlists.compactMap { playlist in
                 playlist.entries.first { $0.episodeId == id }.map { (playlist.id, playlist.name, $0.position) }
             }
         }
-        return state.playlists.compactMap { playlist in
-            positions[playlist.id].map { (playlist.id, playlist.name, $0) }
+        guard !positions.isEmpty else { return [] }
+        if positions.count == 1, let (playlistID, pos) = positions.first,
+           let index = currentCache.playlistIndices[playlistID], playlists.indices.contains(index) {
+            let playlist = playlists[index]
+            return [(playlist.id, playlist.name, pos)]
         }
+        var indexed: [(index: Int, id: String, name: String, position: Double)] = []
+        indexed.reserveCapacity(positions.count)
+        for (playlistID, pos) in positions {
+            if let index = currentCache.playlistIndices[playlistID], playlists.indices.contains(index) {
+                let playlist = playlists[index]
+                indexed.append((index, playlist.id, playlist.name, pos))
+            }
+        }
+        indexed.sort { $0.index < $1.index }
+        return indexed.map { ($0.id, $0.name, $0.position) }
     }
 }
 
@@ -970,7 +1684,7 @@ public final class WindowModel {
     }
 
     func createdView(in library: LibraryModel) -> PodListDomain.View? {
-        library.state.views.first { $0.id == pendingCreatedViewID }
+        pendingCreatedViewID.flatMap(library.savedView)
     }
 
     func openCreatedView(in library: LibraryModel) {

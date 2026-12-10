@@ -5,7 +5,7 @@ import { Schema } from "effect"
 import { AsyncResult } from "effect/reactivity"
 import { ChevronRight, Plus, Settings } from "lucide-react"
 import type * as React from "react"
-import { useEffect, useRef, useState } from "react"
+import { useCallback, useDeferredValue, useEffect, useMemo, useRef, useState } from "react"
 import { localClient } from "#client"
 import { type SubscriptionSummary, subscriptionsAtom } from "../../app/data.ts"
 import { useAppState, useCanEdit, useLibraryReady } from "../../app/hooks.ts"
@@ -77,11 +77,13 @@ function LibraryScreen() {
   const result = useAtomValue(subscriptionsAtom)
   const paging = usePagedItems(AsyncResult.getOrElse(result, () => []))
   const search = useListSearch("library")
-  const filtering = Boolean(search.text.trim())
-  const matches = listTextMatcher(search.text)
-  const subscriptions = filtering
-    ? paging.items.filter((sub) => matches([sub.title, sub.author ?? "", sub.feedUrl]))
-    : paging.items
+  const deferredSearchText = useDeferredValue(search.text)
+  const filtering = Boolean(deferredSearchText.trim())
+  const subscriptions = useMemo(() => {
+    if (!filtering) return paging.items
+    const matches = listTextMatcher(deferredSearchText)
+    return paging.items.filter((sub) => matches([sub.title, sub.author ?? "", sub.feedUrl]))
+  }, [filtering, deferredSearchText, paging.items])
   const subscriptionCount = filtering ? subscriptions.length : paging.total
   const ready = useLibraryReady()
   const [adding, setAdding] = useState(false)
@@ -122,12 +124,25 @@ function LibraryScreen() {
   }, [addFromUrl, feed, navigate])
   const state = useAppState()
   const deviceId = AsyncResult.getOrElse(useAtomValue(deviceIdAtom), () => "")
-  const ruleOf = (subscriptionId: string) => {
-    const rule = state?.downloadRules.find(
-      (r) => r.subscriptionId === subscriptionId && r.deviceId === deviceId
-    )
-    return { mode: rule?.mode ?? ("never" as Mode), keepAtMost: rule?.keepAtMost ?? null }
-  }
+  const defaultRule = useMemo(
+    () => ({ mode: "never" as Mode, keepAtMost: null as number | null }),
+    []
+  )
+  const ruleBySubscription = useMemo(() => {
+    const map = new Map<string, { readonly mode: Mode; readonly keepAtMost: number | null }>()
+    if (state?.downloadRules) {
+      for (const r of state.downloadRules) {
+        if (r.deviceId === deviceId) {
+          map.set(r.subscriptionId, { mode: r.mode, keepAtMost: r.keepAtMost ?? null })
+        }
+      }
+    }
+    return map
+  }, [state?.downloadRules, deviceId])
+  const ruleOf = useCallback(
+    (subscriptionId: string) => ruleBySubscription.get(subscriptionId) ?? defaultRule,
+    [ruleBySubscription, defaultRule]
+  )
   const modeOf = (subscriptionId: string) => ruleOf(subscriptionId).mode
   const record = useAtomSet(recordAtom)
   const confirm = useConfirm()
@@ -206,21 +221,25 @@ function LibraryScreen() {
       : []),
     { label: "Copy feed address", run: () => void copy(() => s.feedUrl, "Feed address") }
   ]
-  const groups = (
-    [
-      ["allNew", ruleNames.allNew],
-      ["onEntry", ruleNames.onEntry],
-      ["never", ruleNames.never]
-    ] as const
-  ).map(([mode, title]) => ({
-    mode,
-    title,
-    items: localClient
-      ? subscriptions.filter((s) => modeOf(s.id) === mode)
-      : mode === "never"
-        ? subscriptions
-        : []
-  }))
+  const groups = useMemo(
+    () =>
+      (
+        [
+          ["allNew", ruleNames.allNew],
+          ["onEntry", ruleNames.onEntry],
+          ["never", ruleNames.never]
+        ] as const
+      ).map(([mode, title]) => ({
+        mode,
+        title,
+        items: localClient
+          ? subscriptions.filter((s) => ruleOf(s.id).mode === mode)
+          : mode === "never"
+            ? subscriptions
+            : []
+      })),
+    [subscriptions, ruleOf]
+  )
   const add = (
     <button
       type="button"

@@ -8,12 +8,14 @@ data class CompiledQuery(val sql: String, val params: List<Any?>)
 object ViewQuery {
     private const val InEntry = "EXISTS (SELECT 1 FROM entry_index x WHERE x.episode_id = e.id)"
     private val whitespace = Regex("[\\s\\u00a0\\u1680\\u2000-\\u200a\\u2028\\u2029\\u202f\\u205f\\u3000\\ufeff]+")
+    private val trimWhitespace = Regex("^${whitespace.pattern}|${whitespace.pattern}$")
     private fun escapeLike(text: String) = text.replace("\\", "\\\\").replace("%", "\\%").replace("_", "\\_")
+    private fun ftsLiteral(text: String) = "\"${text.replace("\"", "\"\"")}\""
 
     fun compile(view: View, now: Long): CompiledQuery = compile(view.filter, view.sort, view.limit, now)
 
     fun compile(filter: ViewFilter, sort: ViewSort, limit: Long?, now: Long): CompiledQuery {
-        val where = mutableListOf("(s.unsubscribed_at IS NULL OR COALESCE(st.starred, 0) = 1 OR $InEntry)")
+        val where = mutableListOf("(s.unsubscribed_at IS NULL OR st.starred = 1 OR $InEntry)")
         val params = mutableListOf<Any?>()
         when (val published = filter.published) {
             is PublishedFilter.LastDays -> { where += "e.published >= ?"; params += now - published.days * 86_400_000.0 }
@@ -30,10 +32,23 @@ object ViewQuery {
         }
         filter.text?.let { text ->
             // ECMAScript whitespace, including BOM/NBSP. An empty word yields LIKE '%%'.
-            val trimmed = text.replace(Regex("^${whitespace.pattern}|${whitespace.pattern}$"), "")
+            val trimmed = text.replace(trimWhitespace, "")
             for (word in trimmed.split(whitespace)) {
+                val folded = Mentions.fold(word)
+                if (folded.codePointCount(0, folded.length) >= 3 && '\u0000' !in folded) {
+                    val ftsQuery = ftsLiteral(folded)
+                    where += """e.rowid IN (
+                        SELECT rowid FROM episode_search WHERE episode_search MATCH ?
+                        UNION
+                        SELECT ep.rowid FROM episode ep
+                        JOIN subscription sub ON sub.id = ep.subscription_id
+                        WHERE sub.rowid IN (SELECT rowid FROM subscription_search WHERE subscription_search MATCH ?)
+                    )"""
+                    params += ftsQuery
+                    params += ftsQuery
+                }
                 where += "(e.title_folded LIKE ? ESCAPE '\\' OR e.description_folded LIKE ? ESCAPE '\\' OR s.title_folded LIKE ? ESCAPE '\\')"
-                val pattern = "%${escapeLike(Mentions.fold(word))}%"
+                val pattern = "%${escapeLike(folded)}%"
                 params.addAll(listOf(pattern, pattern, pattern))
             }
         }
@@ -43,7 +58,7 @@ object ViewQuery {
             PlayedFilter.InProgress -> where += "st.played_at IS NULL AND EXISTS (SELECT 1 FROM entry_index x WHERE x.episode_id = e.id AND x.position > 0)"
             null -> Unit
         }
-        filter.starred?.let { where += "COALESCE(st.starred, 0) = ${if (it) 1 else 0}" }
+        filter.starred?.let { where += if (it) "st.starred = 1" else "COALESCE(st.starred, 0) = 0" }
         if (filter.notInAnyPlaylist == true) where += "NOT $InEntry"
         filter.minDuration?.let { where += "e.duration >= ?"; params += it }
         filter.maxDuration?.let { where += "e.duration <= ?"; params += it }

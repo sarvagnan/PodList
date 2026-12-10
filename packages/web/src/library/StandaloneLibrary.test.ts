@@ -2,7 +2,7 @@ import { describe, expect, it } from "@effect/vitest"
 import { backoffMillis, feedPollDecision } from "@podlist/feeds/polling"
 import { type FeedRead, publisherFeeds } from "@podlist/feeds/publisher"
 import { Operation, PlaybackSettings, State, StateStore, Units } from "@podlist/domain"
-import { Effect, Layer, Schema } from "effect"
+import { Effect, Fiber, Layer, Schema } from "effect"
 import * as Reactivity from "effect/reactivity/Reactivity"
 import { SqlClient } from "effect/sql"
 import directory from "../../../domain/protocol/directory-search.json" with { type: "json" }
@@ -290,3 +290,251 @@ it.effect("a refresh keeps a Chapters answer for the same audio and clears it ot
     ).toBeNull()
   }).pipe(Effect.provide(memory))
 )
+
+describe("Standalone Library feed read cache", () => {
+  it.effect(
+    "caches parsed feeds across search -> readPodcast -> bringEpisode -> subscribe within 5 min TTL",
+    () =>
+      Effect.gen(function* () {
+        let now = 1_000
+        let reads = 0
+        const publisher = {
+          ...publisherFeeds(unexpectedFetch),
+          read: async () => {
+            reads++
+            return feed(["ep-1", "ep-2"])
+          }
+        }
+        const library = yield* makeStandaloneLibrary(publisher, () => now)
+
+        const found = yield* library.search(feedUrl)
+        expect(found).toHaveLength(1)
+        expect(found[0]?.feedUrl).toBe(feedUrl)
+        expect(reads).toBe(1)
+
+        // Podcast page, single-episode bring, and subscribe all reuse the cached feed!
+        const preview = yield* library.readPodcast(feedUrl)
+        expect(preview.episodes).toHaveLength(2)
+        expect(reads).toBe(1)
+
+        const episodeId = yield* library.bringEpisode(feedUrl, "ep-1")
+        expect(episodeId).toBeTruthy()
+        expect(reads).toBe(1)
+
+        const sub = yield* library.subscribe(feedUrl)
+        expect(sub.feedUrl).toBe(feedUrl)
+        expect(reads).toBe(1)
+
+        // After 5 minutes TTL expires, readPodcast re-fetches from the publisher.
+        now += 5 * 60_000
+        yield* library.readPodcast(feedUrl)
+        expect(reads).toBe(2)
+      }).pipe(Effect.provide(memory))
+  )
+
+  it.effect("evicts least-recently-used feeds beyond 16 entries", () =>
+    Effect.gen(function* () {
+      let now = 1_000
+      const readsByUrl = new Map<string, number>()
+      const publisher = {
+        ...publisherFeeds(unexpectedFetch),
+        read: async (url: string) => {
+          readsByUrl.set(url, (readsByUrl.get(url) ?? 0) + 1)
+          return feed(["ep-1"])
+        }
+      }
+      const library = yield* makeStandaloneLibrary(publisher, () => now)
+
+      const urlFor = (i: number) => `https://example.com/feed-${i}.xml`
+      for (let i = 0; i < 16; i++) {
+        yield* library.readPodcast(urlFor(i))
+      }
+      // Touch feed-0 so feed-1 becomes the least-recently-used entry.
+      yield* library.readPodcast(urlFor(0))
+      expect(readsByUrl.get(urlFor(0))).toBe(1)
+
+      // Adding a 17th feed evicts feed-1 (not feed-0).
+      yield* library.readPodcast(urlFor(16))
+      yield* library.readPodcast(urlFor(0))
+      expect(readsByUrl.get(urlFor(0))).toBe(1)
+
+      yield* library.readPodcast(urlFor(1))
+      expect(readsByUrl.get(urlFor(1))).toBe(2)
+      now += 1000
+    }).pipe(Effect.provide(memory))
+  )
+
+  it.effect("bypasses the feed cache on explicit refresh and updates cached data", () =>
+    Effect.gen(function* () {
+      let now = 0
+      let reads = 0
+      let guids = ["first"]
+      const publisher = {
+        ...publisherFeeds(unexpectedFetch),
+        read: async () => {
+          reads++
+          return feed(guids)
+        }
+      }
+      const library = yield* makeStandaloneLibrary(publisher, () => now)
+      const sub = yield* library.subscribe(feedUrl)
+      expect(reads).toBe(1)
+
+      // Within the 5 min window, readPodcast hits cache.
+      expect((yield* library.readPodcast(feedUrl)).episodes.map((e) => e.guid)).toEqual(["first"])
+      expect(reads).toBe(1)
+
+      // Explicit refresh after interval bypasses cache even if cache was recently populated.
+      now = 30 * 60_000
+      yield* library.readPodcast(feedUrl)
+      expect(reads).toBe(2)
+
+      guids = ["first", "second"]
+      const refreshed = yield* library.refresh({ subscriptionId: sub.id })
+      expect(refreshed.updated).toBe(1)
+      expect(reads).toBe(3)
+
+      // Subsequent readPodcast sees the refreshed feed from cache without re-downloading.
+      expect((yield* library.readPodcast(feedUrl)).episodes.map((e) => e.guid)).toEqual([
+        "first",
+        "second"
+      ])
+      expect(reads).toBe(3)
+    }).pipe(Effect.provide(memory))
+  )
+
+  it.effect(
+    "skips unchanged episodes on re-ingest and refreshes multiple feeds with bounded concurrency",
+    () =>
+      Effect.gen(function* () {
+        const sql = yield* SqlClient.SqlClient
+        let now = 0
+        let inFlight = 0
+        let maxInFlight = 0
+        let updatedTitle = "first"
+        const publisher = {
+          ...publisherFeeds(unexpectedFetch),
+          read: async (url: string): Promise<FeedRead> => {
+            inFlight++
+            maxInFlight = Math.max(maxInFlight, inFlight)
+            try {
+              await new Promise((r) => setTimeout(r, 10))
+              if (url === "https://example.com/feed-0") {
+                const base = feed(["first", "second"])
+                if (base.kind === "updated") {
+                  return {
+                    ...base,
+                    feed: {
+                      ...base.feed,
+                      episodes: base.feed.episodes.map((e) =>
+                        e.guid === "first" ? { ...e, title: updatedTitle } : e
+                      )
+                    }
+                  }
+                }
+              }
+              return feed([`${url}-ep`])
+            } finally {
+              inFlight--
+            }
+          }
+        }
+        const library = yield* makeStandaloneLibrary(publisher, () => now)
+        for (let i = 0; i < 6; i++) {
+          yield* library.subscribe(`https://example.com/feed-${i}`)
+        }
+        // Mark rowid of unchanged episode "second" before refresh.
+        const [beforeRow] = yield* sql<{ rowid: number; title: string }>`
+          SELECT rowid, title FROM episode WHERE guid = 'second'`
+        now = 60 * 60_000
+        updatedTitle = "first-renamed"
+        maxInFlight = 0
+        const result = yield* library.refresh()
+        expect(result.updated).toBe(6)
+        expect(maxInFlight).toBeGreaterThan(1)
+        expect(maxInFlight).toBeLessThanOrEqual(5)
+
+        // Unchanged episode kept its exact rowid (skipped re-upsert), while changed episode updated.
+        const [afterSecond] = yield* sql<{ rowid: number; title: string }>`
+          SELECT rowid, title FROM episode WHERE guid = 'second'`
+        const [afterFirst] = yield* sql<{ title: string }>`
+          SELECT title FROM episode WHERE guid = 'first'`
+        expect(afterSecond?.rowid).toBe(beforeRow?.rowid)
+        expect(afterFirst?.title).toBe("first-renamed")
+      }).pipe(Effect.provide(memory))
+  )
+
+  it.effect("discards a slow refresh response superseded by a newer bringEpisode", () =>
+    Effect.gen(function* () {
+      const sql = yield* SqlClient.SqlClient
+      let now = 0
+      let releaseRefresh!: () => void
+      const refreshStarted = new Promise<void>((resolve) => {
+        // resolved when refresh invokes publisher.read
+        releaseRefresh = resolve
+      })
+      let allowRefreshToFinish!: () => void
+      const refreshGate = new Promise<void>((resolve) => {
+        allowRefreshToFinish = resolve
+      })
+      let call = 0
+      const publisher = {
+        ...publisherFeeds(unexpectedFetch),
+        read: async (): Promise<FeedRead> => {
+          call++
+          if (call === 1) {
+            return feed(["ep-1"])
+          }
+          if (call === 2) {
+            // Slow refresh response with stale title for ep-2
+            releaseRefresh()
+            await refreshGate
+            const stale = feed(["ep-1", "ep-2"])
+            if (stale.kind === "updated") {
+              return {
+                ...stale,
+                feed: {
+                  ...stale.feed,
+                  episodes: stale.feed.episodes.map((e) =>
+                    e.guid === "ep-2" ? { ...e, title: "Stale From Refresh" } : e
+                  )
+                }
+              }
+            }
+            return stale
+          }
+          // Newer bringEpisode response with fresh title for ep-2
+          const fresh = feed(["ep-1", "ep-2"])
+          if (fresh.kind === "updated") {
+            return {
+              ...fresh,
+              feed: {
+                ...fresh.feed,
+                episodes: fresh.feed.episodes.map((e) =>
+                  e.guid === "ep-2" ? { ...e, title: "Fresh From BringEpisode" } : e
+                )
+              }
+            }
+          }
+          return fresh
+        }
+      }
+      const library = yield* makeStandaloneLibrary(publisher, () => now)
+      const sub = yield* library.subscribe(feedUrl)
+
+      // Advance past both poll interval and feed cache TTL so refresh & bringEpisode both fetch.
+      now = 60 * 60_000
+      const refreshFiber = yield* library.refresh({ subscriptionId: sub.id }).pipe(Effect.forkChild)
+      yield* Effect.promise(() => refreshStarted)
+
+      // While refresh is in flight, bringEpisode fetches and stores newer metadata for ep-2.
+      yield* library.bringEpisode(feedUrl, "ep-2")
+      allowRefreshToFinish()
+      yield* Fiber.await(refreshFiber)
+
+      const [row] = yield* sql<{ title: string }>`
+        SELECT title FROM episode WHERE guid = 'ep-2'`
+      expect(row?.title).toBe("Fresh From BringEpisode")
+    }).pipe(Effect.provide(memory))
+  )
+})

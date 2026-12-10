@@ -124,6 +124,74 @@ describe("LocalDataLayer", () => {
   )
 
   it.effect(
+    "batches viewCounts accurately and delta-caches entryEpisodes until catalogue invalidation",
+    () =>
+      Effect.gen(function* () {
+        yield* seed
+        const data = yield* DataLayer
+        const sql = yield* SqlClient.SqlClient
+        const reactivity = yield* Reactivity.Reactivity
+
+        yield* data.recordBatch!(function* () {
+          yield change({
+            _tag: "SaveView",
+            view: {
+              id: "v-unplayed",
+              name: "Unplayed",
+              filter: { played: "unplayed" },
+              sort: "publishedDesc",
+              limit: null
+            }
+          })
+          yield change({
+            _tag: "SaveView",
+            view: {
+              id: "v-starred",
+              name: "Starred",
+              filter: { starred: true },
+              sort: "publishedDesc",
+              limit: null
+            }
+          })
+          yield change({
+            _tag: "SaveView",
+            view: { id: "v-limited", name: "Top 1", filter: {}, sort: "publishedDesc", limit: 1 }
+          })
+          yield change({ _tag: "MarkPlayed", episodeId: "e2", source: { _tag: "User" } })
+          yield change({ _tag: "SetStar", episodeId: "e3", starred: true })
+        })
+
+        const counts = yield* data.viewCounts
+        expect(counts.get("v-unplayed")).toBe(2)
+        expect(counts.get("v-starred")).toBe(1)
+        expect(counts.get("v-limited")).toBe(1)
+
+        const page = yield* data.episodePage!("v-unplayed", 0, 1)
+        expect(page.total).toBe(2)
+        expect(page.items).toHaveLength(1)
+        const pastEnd = yield* data.episodePage!("v-unplayed", 10, 5)
+        expect(pastEnd).toEqual({ items: [], total: 2 })
+
+        // entryEpisodes caches hits and refreshes when catalogueKey invalidates.
+        expect((yield* data.entryEpisodes(["e1"])).get("e1")?.title).toBe("Episode e1")
+        yield* sql`UPDATE episode SET title = 'Renamed e1' WHERE id = 'e1'`
+        expect((yield* data.entryEpisodes(["e1"])).get("e1")?.title).toBe("Episode e1")
+        yield* reactivity.invalidate([catalogueKey])
+        expect((yield* data.entryEpisodes(["e1"])).get("e1")?.title).toBe("Renamed e1")
+      }).pipe(
+        Effect.provide(
+          LocalDataLayer.pipe(
+            Layer.provide(DownloadStore.layerWeb),
+            Layer.provideMerge(SyncEngine.layer({ defaults, deviceName: "test" })),
+            Layer.provideMerge(LocalDb.layerMemory),
+            Layer.provideMerge(Reactivity.layer),
+            Layer.provide(Layer.succeed(Transport, transport))
+          )
+        )
+      )
+  )
+
+  it.effect(
     "serves detail and playback without ambient SQL, with stored Chapters while offline",
     () =>
       Effect.gen(function* () {
@@ -349,5 +417,50 @@ describe("Chapters from a download", () => {
       // The file answered: no request to the server, or through it to the publisher.
       expect(server.requests).toBe(0)
     }).pipe(Effect.provide(downloaded))
+  )
+})
+
+describe("LocalDataLayer query edge cases", () => {
+  it.effect("episodePage works with empty filter when all podcasts are subscribed", () =>
+    Effect.gen(function* () {
+      yield* upsertSubscriptions([subscription])
+      yield* upsertEpisodes(episodes.slice(0, 2))
+      const data = yield* DataLayer
+      const page = yield* data.episodePage!(
+        { filter: {}, sort: "publishedDesc", limit: null },
+        0,
+        50
+      )
+      expect(page.total).toBe(2)
+      expect(page.items).toHaveLength(2)
+    }).pipe(Effect.provide(layer))
+  )
+
+  it.effect("entryEpisodes never drops an already-cached hit on LRU eviction", () =>
+    Effect.gen(function* () {
+      yield* upsertSubscriptions([subscription])
+      const bulk = Array.from({ length: 2060 }, (_, i) =>
+        Schema.decodeUnknownSync(Library.Episode)({
+          ...Schema.encodeSync(Library.Episode)(episodes[0]!),
+          id: `bulk-ep-${i}`,
+          guid: `bulk-guid-${i}`,
+          title: `Bulk Episode ${i}`,
+          published: 1_700_000_000_000 + i * 1000
+        })
+      )
+      yield* upsertEpisodes(bulk)
+      const data = yield* DataLayer
+
+      // Warm cache with bulk-ep-0.
+      const warm = yield* data.entryEpisodes(["bulk-ep-0"])
+      expect(warm.get("bulk-ep-0")?.title).toBe("Bulk Episode 0")
+
+      // Request bulk-ep-0 together with 2059 misses (> 2048 LRU capacity): bulk-ep-0 must NOT be dropped!
+      const allIds = bulk.map((e) => e.id)
+      const fetched = yield* data.entryEpisodes(allIds)
+      expect(fetched.size).toBe(bulk.length)
+      expect(fetched.get("bulk-ep-0")?.title).toBe("Bulk Episode 0")
+      expect(fetched.get("bulk-ep-2059")?.title).toBe("Bulk Episode 2059")
+    }).pipe(Effect.provide(layer))
   )
 })

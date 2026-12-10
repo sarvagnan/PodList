@@ -120,4 +120,49 @@ describe("View queries", () => {
     ).toEqual(["e3", "e4", "e5"])
     expect(run({}, "publishedAsc", 2)).toEqual(["e2", "e4"])
   })
+
+  it("compileCount matches compile row counts with and without limits", () => {
+    const db = library()
+    const cases: Array<{
+      filter: unknown
+      sort: "publishedDesc" | "durationAsc"
+      limit: number | null
+    }> = [
+      { filter: {}, sort: "publishedDesc", limit: null },
+      { filter: {}, sort: "publishedDesc", limit: 3 },
+      { filter: { starred: true }, sort: "publishedDesc", limit: null },
+      { filter: { starred: true }, sort: "publishedDesc", limit: 1 },
+      { filter: { played: "unplayed" }, sort: "publishedDesc", limit: null },
+      { filter: { played: "inProgress" }, sort: "publishedDesc", limit: null },
+      { filter: { played: "played" }, sort: "publishedDesc", limit: null },
+      { filter: { text: "100%" }, sort: "publishedDesc", limit: null },
+      { filter: { maxDuration: 1800 }, sort: "durationAsc", limit: 2 }
+    ]
+    for (const c of cases) {
+      const view = Schema.decodeUnknownSync(View.View)({ id: "v", name: "v", ...c })
+      const full = ViewQuery.compile(view, now)
+      const count = ViewQuery.compileCount(view, now)
+      const fullRows = db.prepare(full.sql).all(...full.params)
+      const countRow = db.prepare(count.sql).get(...count.params) as { total: number }
+      expect(countRow.total).toBe(fullRows.length)
+      expect(count.sql).not.toContain("ORDER BY")
+    }
+  })
+
+  it("omits WHERE when compiling an empty filter with allSubscribed: true", () => {
+    const view = Schema.decodeUnknownSync(View.View)({
+      id: "v-empty",
+      name: "All",
+      filter: {},
+      sort: "publishedDesc",
+      limit: null
+    })
+    const compiled = ViewQuery.compile(view, now, { allSubscribed: true })
+    expect(compiled.sql).not.toContain("WHERE")
+    const db = library()
+    db.exec("DELETE FROM episode WHERE subscription_id = 'gone'")
+    db.exec("DELETE FROM subscription WHERE unsubscribed_at IS NOT NULL")
+    const rows = db.prepare(compiled.sql).all(...compiled.params)
+    expect(rows.map((r) => r.id)).toEqual(["e3", "e1", "e5", "e4", "e2"])
+  })
 })

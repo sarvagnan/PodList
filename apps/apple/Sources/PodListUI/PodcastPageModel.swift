@@ -50,7 +50,7 @@ struct PodcastPageEpisode: Identifiable, Sendable {
         self.shareURL = shareURL
         self.hasChapters = hasChapters
         self.badge = badge
-        dateText = Date(timeIntervalSince1970: Double(published) / 1000).formatted(date: .abbreviated, time: .omitted)
+        dateText = Presentation.shortDate(published)
         durationText = duration.map(Presentation.time) ?? "—"
     }
     var stateText: String { badge.text }
@@ -152,8 +152,16 @@ extension PodcastPageRows {
         let words = Mentions.words(search)
         let matching = words.isEmpty ? episodes : episodes.filter { episode in
             let title = Mentions.fold(episode.title)
-            let notes = Mentions.fold(episode.description)
-            return words.allSatisfy { title.contains($0) || notes.contains($0) }
+            var foldedNotes: String?
+            return words.allSatisfy { word in
+                if title.contains(word) { return true }
+                let notes = foldedNotes ?? {
+                    let value = Mentions.fold(episode.description)
+                    foldedNotes = value
+                    return value
+                }()
+                return notes.contains(word)
+            }
         }
         return Self(matching, title: header.title, artworkURL: header.artworkURL)
     }

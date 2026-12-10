@@ -40,17 +40,91 @@ export const showGettingStarted = (navigate: (to: string) => Promise<unknown>) =
 }
 
 export function FirstRun() {
-  const state = useAppState()
-  const ready = useLibraryReady()
+  const [hidden, setHidden] = useState(firstRunDone.get)
+  const [reopened, setReopened] = useState(false)
+  const [adding, setAdding] = useState(false)
+  useEffect(() => {
+    const reopen = () => {
+      setHidden(false)
+      setReopened(true)
+    }
+    document.addEventListener("podlist:getting-started", reopen)
+    return () => document.removeEventListener("podlist:getting-started", reopen)
+  }, [])
+  const sheet = adding && <AddPodcastSheet open={adding} onOpenChange={setAdding} />
+  // Gate subscriptionsAtom behind !firstRunDone so returning users never trigger
+  // GET /api/reads/subscriptions from FirstRun.
+  if (hidden)
+    return (
+      <>
+        {null}
+        {sheet}
+      </>
+    )
+  const onHide = () => {
+    firstRunDone.set()
+    setHidden(true)
+    setReopened(false)
+  }
+  return (
+    <>
+      {reopened ? (
+        <FirstRunBody
+          subscriptions={null}
+          reopened
+          adding={adding}
+          onAdd={() => setAdding(true)}
+          onHide={onHide}
+        />
+      ) : (
+        <FirstRunWithSubscriptions adding={adding} onAdd={() => setAdding(true)} onHide={onHide} />
+      )}
+      {sheet}
+    </>
+  )
+}
+
+function FirstRunWithSubscriptions({
+  adding,
+  onAdd,
+  onHide
+}: {
+  readonly adding: boolean
+  readonly onAdd: () => void
+  readonly onHide: () => void
+}) {
   const subscriptionsResult = useAtomValue(subscriptionsAtom)
   // Not while the list is re-reading after a sync: it may be about to fill (APPEAR-11).
   const subscriptions = AsyncResult.isWaiting(subscriptionsResult)
     ? null
     : AsyncResult.getOrElse(subscriptionsResult, () => null)
+  return (
+    <FirstRunBody
+      subscriptions={subscriptions}
+      reopened={false}
+      adding={adding}
+      onAdd={onAdd}
+      onHide={onHide}
+    />
+  )
+}
+
+function FirstRunBody({
+  subscriptions,
+  reopened,
+  adding,
+  onAdd,
+  onHide
+}: {
+  readonly subscriptions: ReadonlyArray<unknown> | null
+  readonly reopened: boolean
+  readonly adding: boolean
+  readonly onAdd: () => void
+  readonly onHide: () => void
+}) {
+  const state = useAppState()
+  const ready = useLibraryReady()
   const record = useAtomSet(recordAtom)
-  const [hidden, setHidden] = useState(firstRunDone.get)
-  const [reopened, setReopened] = useState(false)
-  const [adding, setAdding] = useState(false)
   // Wide clients open the first View; narrow clients open the Views overview.
   const wide = useMinWidth("44rem")
   const path = useRouterState({ select: (r) => r.location.pathname })
@@ -72,14 +146,6 @@ export function FirstRun() {
     observer.observe(main, { childList: true, subtree: true })
     return () => observer.disconnect()
   }, [])
-  useEffect(() => {
-    const reopen = () => {
-      setHidden(false)
-      setReopened(true)
-    }
-    document.addEventListener("podlist:getting-started", reopen)
-    return () => document.removeEventListener("podlist:getting-started", reopen)
-  }, [])
   const fresh = ready && state !== null && subscriptions !== null && subscriptions.length === 0
   // Retain the last loaded decision during re-reads, and while Add holds its input.
   const [automatic, setAutomatic] = useState(false)
@@ -98,21 +164,11 @@ export function FirstRun() {
     }
   }, [fresh, noViews, record])
 
-  const sheet = adding && <AddPodcastSheet open={adding} onOpenChange={setAdding} />
-  // Keep the Add sheet mounted independently of the card, including when skipped.
-  if (!(automatic || reopened) || hidden || !onLanding)
-    return (
-      <>
-        {null}
-        {sheet}
-      </>
-    )
+  if (!(automatic || reopened) || !onLanding) return null
   const hide = (event?: { readonly currentTarget: HTMLElement }) => {
     // The card goes: focus to the screen's heading, not the page (WKEY-03).
     if (event) focusAfterRemoval(event.currentTarget)
-    firstRunDone.set()
-    setHidden(true)
-    setReopened(false)
+    onHide()
   }
   const point = (n: number, title: string, body: string) => (
     <li className="flex gap-3">
@@ -163,7 +219,7 @@ export function FirstRun() {
       <div className="mt-4 flex flex-wrap gap-2">
         <button
           type="button"
-          onClick={() => setAdding(true)}
+          onClick={onAdd}
           className="h-10 rounded-full bg-primary px-4 text-row font-semibold text-primary-foreground hover:bg-primary/90"
         >
           Add podcasts
@@ -179,10 +235,5 @@ export function FirstRun() {
     </section>
   )
   // Under the screen's title (PageHeader's notice slot), so the heading stays first.
-  return (
-    <>
-      {slot ? createPortal(card, slot) : card}
-      {sheet}
-    </>
-  )
+  return slot ? createPortal(card, slot) : card
 }

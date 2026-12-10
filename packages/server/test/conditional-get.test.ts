@@ -1,7 +1,13 @@
 import { describe, expect, it } from "@effect/vitest"
 import { Mentions, Operation, Protocol, State, StateStore, View } from "@podlist/domain"
 import { Effect, Layer, Schema } from "effect"
-import { HttpClient, HttpClientResponse, HttpRouter, HttpServer } from "effect/http"
+import {
+  HttpClient,
+  HttpClientResponse,
+  HttpRouter,
+  HttpServer,
+  HttpServerResponse
+} from "effect/http"
 import { SqlClient } from "effect/sql"
 import { Catalogue } from "../src/Catalogue.ts"
 import { Chapters } from "../src/Chapters.ts"
@@ -590,6 +596,57 @@ describe("ConditionalGet API middleware", () => {
       expect(second.status).toBe(304)
     } finally {
       await server.dispose()
+    }
+  })
+
+  it("recomputes ETag when state advances between pre-check and response", async () => {
+    const dbLayer = Database.layer(":memory:")
+    const customRoute = HttpRouter.use((router) =>
+      Effect.gen(function* () {
+        const sql = yield* SqlClient.SqlClient
+        yield* router.add(
+          "GET",
+          "/api/live/cursors",
+          Effect.gen(function* () {
+            // Simulate a concurrent write happening while the GET handler runs.
+            yield* sql`INSERT INTO subscription (id, feed_url, title, subscribed_at)
+              VALUES ('race-sub', 'https://example.test/race.xml', 'Race', 0)`.pipe(Effect.orDie)
+            const [row] = yield* sql<{ library: number }>`
+              SELECT COALESCE(max(seq), 0) AS library FROM catalogue_change`.pipe(Effect.orDie)
+            return HttpServerResponse.jsonUnsafe({ state: 0, library: row?.library ?? 0 })
+          })
+        )
+      })
+    )
+    const web = HttpRouter.toWebHandler(
+      Layer.mergeAll(customRoute, ConditionalGetLayer).pipe(
+        Layer.provide(dbLayer),
+        Layer.provide(HttpServer.layerServices)
+      ),
+      { disableLogger: true }
+    )
+    try {
+      const res = await web.handler(
+        new Request("http://podlist.test/api/live/cursors", {
+          headers: { "if-none-match": 'W/"stale-etag"' }
+        })
+      )
+      expect(res.status).toBe(200)
+      const body = (await res.json()) as { state: number; library: number }
+      expect(body.library).toBeGreaterThan(0)
+      const returnedEtag = res.headers.get("etag")!
+      expect(returnedEtag).toMatch(/^W\/"[0-9a-f]{16}"$/)
+
+      // A follow-up request with the returned ETag must match the post-write state (304),
+      // proving preEtag from before the concurrent write was NOT reused.
+      const followUp = await web.handler(
+        new Request("http://podlist.test/api/live/cursors", {
+          headers: { "if-none-match": returnedEtag }
+        })
+      )
+      expect(followUp.status).toBe(304)
+    } finally {
+      await web.dispose()
     }
   })
 })

@@ -144,7 +144,7 @@ export const ArtworkRoute = (cacheDir: string) =>
         sql<{ found: number }>`
           SELECT 1 AS found FROM subscription WHERE artwork_url = ${url}
           UNION ALL SELECT 1 FROM episode WHERE artwork_url = ${url}
-          UNION ALL SELECT 1 FROM episode WHERE instr(chapters, ${JSON.stringify(url)}) > 0
+          UNION ALL SELECT 1 FROM episode WHERE chapters <> '[]' AND instr(chapters, ${JSON.stringify(url)}) > 0
           LIMIT 1`.pipe(
           Effect.map((rows) => rows.length > 0),
           Effect.orDie

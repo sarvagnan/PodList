@@ -59,3 +59,30 @@ export const historyLimit = 500
 
 /** The Default Playlist's fixed id; it exists for every user from the start. */
 export const DefaultPlaylistId = PlaylistId.make("default")
+
+/** Fast prototype-preserving clone for already-validated internal reducer transitions. */
+export const clonePlaylist = (
+  playlist: Playlist,
+  patch: Partial<ConstructorParameters<typeof Playlist>[0]>
+): Playlist => Object.assign(Object.create(Playlist.prototype) as Playlist, playlist, patch)
+
+/** Fast prototype-preserving clone for already-validated Entry transitions. */
+export const cloneEntry = (
+  entry: Entry,
+  patch: Partial<ConstructorParameters<typeof Entry>[0]>
+): Entry => Object.assign(Object.create(Entry.prototype) as Entry, entry, patch)
+
+/** Fast prototype-preserving constructors for already-validated internal fields. */
+export const makeEntry = (props: ConstructorParameters<typeof Entry>[0]): Entry =>
+  Object.assign(Object.create(Entry.prototype) as Entry, props)
+
+export const makeHistoryItem = (props: ConstructorParameters<typeof HistoryItem>[0]): HistoryItem =>
+  Object.assign(Object.create(HistoryItem.prototype) as HistoryItem, props)
+
+export const makeTimelinePoint = (
+  props: ConstructorParameters<typeof TimelinePoint>[0]
+): TimelinePoint => Object.assign(Object.create(TimelinePoint.prototype) as TimelinePoint, props)
+
+export const makePlaylistEdit = (
+  props: ConstructorParameters<typeof PlaylistEdit>[0]
+): PlaylistEdit => Object.assign(Object.create(PlaylistEdit.prototype) as PlaylistEdit, props)
