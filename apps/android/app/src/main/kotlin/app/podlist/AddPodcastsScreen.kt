@@ -82,8 +82,8 @@ internal fun AddPodcastsScreen(model: AppModel, session: Session, open: (String)
         }
     }
     LazyColumn(Modifier.fillMaxSize().imePadding()) {
-        item { Hint(stringResource(R.string.opml_lifecycle)) }
-        item {
+        item(key = "hint", contentType = "hint") { Hint(stringResource(R.string.opml_lifecycle)) }
+        item(key = "search-input", contentType = "search-input") {
             Column {
                 var fieldValue by rememberFieldValue(input)
                 OutlinedTextField(fieldValue, onValueChange = { cancelSearch(); fieldValue = it; input = it.text; error = null }, label = { Text(stringResource(R.string.podcast_name_address)) },
@@ -97,7 +97,7 @@ internal fun AddPodcastsScreen(model: AppModel, session: Session, open: (String)
                 LoadingLine(busy, R.string.find_podcasts, Modifier.padding(16.dp))
             }
         }
-        items(results, key = { it.feedUrl }) { result ->
+        items(results, key = { it.feedUrl }, contentType = { "directory-result" }) { result ->
             val stacked = androidx.compose.ui.platform.LocalDensity.current.fontScale >= 1.5f
             val subscribeAction: @Composable () -> Unit = {
                 val done = result.feedUrl in subscribed

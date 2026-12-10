@@ -31,6 +31,13 @@ export class LiveConnection {
     this.poll = poll
     this.failed = failed
   }
+  get isConnected() {
+    return this.connected
+  }
+  checkNow() {
+    if (this.stopped || this.connected) return
+    this.pollOnce()
+  }
   start() {
     this.connect()
   }

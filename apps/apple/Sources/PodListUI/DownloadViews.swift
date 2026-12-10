@@ -66,7 +66,7 @@ struct DownloadStatusText: SwiftUI.View {
     let id: String
     @Bindable var app: ApplicationModel
     var body: some SwiftUI.View {
-        switch app.downloadStatuses[id]?.phase {
+        switch app.downloadStatus(for: id)?.phase {
         case .stored: Text("Downloaded on this Mac").foregroundStyle(MacReadableSecondaryStyle())
         case .queued: Text("Download queued").foregroundStyle(MacReadableSecondaryStyle())
         case .transferring: Text("Downloading on this Mac").foregroundStyle(MacReadableSecondaryStyle())
@@ -83,7 +83,8 @@ struct DownloadStatusText: SwiftUI.View {
 struct DownloadIcon: SwiftUI.View {
     let id: String
     @Bindable var app: ApplicationModel
-    private var phase: DownloadPhase? { app.downloadStatuses[id]?.phase }
+    private var status: DownloadStatus? { app.downloadStatus(for: id) }
+    private var phase: DownloadPhase? { status?.phase }
     private var working: Bool { phase == .transferring || phase == .queued }
     private var label: String {
         working ? (phase == .queued ? "Cancel Download, queued" : "Cancel Download, downloading") : phase == .stored ? "Remove Download, downloaded on this Mac" : phase == .failed ? "Retry Download, failed" : "Download, not downloaded"
@@ -100,7 +101,7 @@ struct DownloadIcon: SwiftUI.View {
         } label: {
             ZStack {
                 if working {
-                    ProgressView(value: app.downloadStatuses[id]?.progress.fraction).progressViewStyle(.circular).controlSize(.small)
+                    ProgressView(value: status?.progress.fraction).progressViewStyle(.circular).controlSize(.small)
                     Image(systemName: "xmark").font(.system(size: 8))
                 } else { Image(systemName: phase == .stored ? "arrow.down.circle.fill" : phase == .failed ? "arrow.clockwise.circle" : "arrow.down.circle") }
             }.frame(width: 28, height: 28).contentShape(Rectangle()).modifier(MacButtonShape(cornerRadius: 6))

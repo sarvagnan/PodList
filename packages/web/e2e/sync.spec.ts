@@ -71,12 +71,17 @@ test("tabs share one web Device and never reuse an Operation sequence", async ({
   await Promise.all([open(page), open(second)])
   await Promise.all([star(page).click(), star(second).click()])
   await expect.poll(() => operations.size).toBeGreaterThanOrEqual(2)
+  const registrationsBeforeReload = devices.length
+  expect(registrationsBeforeReload).toBeGreaterThanOrEqual(1)
   await page.reload()
   await expect(page.getByRole("row").first()).toBeVisible()
-  await expect.poll(() => devices.length).toBeGreaterThanOrEqual(3)
+  // Persisted registration in IndexedDB means reloads do not re-POST /api/devices.
+  expect(devices.length).toBe(registrationsBeforeReload)
   expect(new Set(devices.map((device) => device.id)).size).toBe(1)
   expect(devices.every((device) => device.kind === "web")).toBe(true)
-  expect(new Set([...operations.values()].map((operation) => operation.deviceId)).size).toBe(1)
+  expect(new Set([...operations.values()].map((operation) => operation.deviceId))).toEqual(
+    new Set([devices[0]?.id])
+  )
   expect(new Set([...operations.values()].map((operation) => operation.sequence)).size).toBe(
     operations.size
   )

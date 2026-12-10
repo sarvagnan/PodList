@@ -58,7 +58,7 @@ class Id3ChaptersTest {
             library.subscribe("https://test/rss")
             val episode = db.query("SELECT id FROM episode").single()["id"] as String
             assertEquals("Chapter café", library.chapters(episode).single().title)
-            assertEquals("bytes=0-${Id3ProbeBytes - 1}", requests.last().second["Range"])
+            assertEquals("bytes=0-${Id3InitialProbeBytes - 1}", requests.last().second["Range"])
             library.chapters(episode)
             assertEquals(2, requests.size)
         }
@@ -140,5 +140,110 @@ class Id3ChaptersTest {
             withStored(ByteArray(64)) { stored -> assertFails { library.chapters("e", stored) } }
             assertNull(fetchedAt(db))
         }
+    }
+
+    private fun id3WithPadding(version: Int, paddingBytes: Int, footerFlag: Boolean = false): ByteArray {
+        fun syncsafe(n: Int): ByteArray = byteArrayOf(
+            (n shr 21 and 127).toByte(), (n shr 14 and 127).toByte(), (n shr 7 and 127).toByte(), (n and 127).toByte()
+        )
+        fun frameSize(n: Int): ByteArray = if (version == 4) syncsafe(n) else byteArrayOf(
+            (n ushr 24).toByte(), (n ushr 16).toByte(), (n ushr 8).toByte(), n.toByte()
+        )
+        fun frame(id: String, body: ByteArray) = id.toByteArray() + frameSize(body.size) + byteArrayOf(0, 0) + body
+        val apic = frame("APIC", ByteArray(paddingBytes))
+        val title = frame("TIT2", byteArrayOf(3) + "Late chapter".toByteArray())
+        val chap = frame("CHAP", "ch2".toByteArray() + byteArrayOf(0, 0, 0, 15, -96) + ByteArray(12) + title)
+        val body = apic + chap
+        val flags = if (version == 4 && footerFlag) 0x10.toByte() else 0.toByte()
+        val footer = if (version == 4 && footerFlag) "3DI".toByteArray() + byteArrayOf(4, 0, flags) + syncsafe(body.size) else byteArrayOf()
+        return "ID3".toByteArray() + byteArrayOf(version.toByte(), 0, flags) + syncsafe(body.size) + body + footer
+    }
+
+    @Test fun `two-stage ID3 probe stops at 16 KiB for non-ID3 and small ID3 audio`() {
+        val nonId3Ranges = mutableListOf<String>()
+        val nonId3 = probeId3Chapters("https://test/mp3", PublisherTransport { _, headers ->
+            nonId3Ranges += headers.getValue("Range")
+            PublisherResponse(206, "", bytes = ByteArray(Id3InitialProbeBytes) { 0xFF.toByte() })
+        })
+        assertTrue(nonId3.isEmpty())
+        assertEquals(listOf("bytes=0-${Id3InitialProbeBytes - 1}"), nonId3Ranges)
+
+        val smallTag = id3(4) + ByteArray(Id3InitialProbeBytes)
+        val smallRanges = mutableListOf<String>()
+        val small = probeId3Chapters("https://test/small", PublisherTransport { _, headers ->
+            smallRanges += headers.getValue("Range")
+            PublisherResponse(206, "", bytes = smallTag.copyOfRange(0, Id3InitialProbeBytes))
+        })
+        assertEquals(listOf("Chapter café"), small.map { it.title })
+        assertEquals(listOf("bytes=0-${Id3InitialProbeBytes - 1}"), smallRanges)
+    }
+
+    @Test fun `two-stage ID3 probe fetches exact remainder for large ID3 and caps at 512 KiB`() {
+        val largeTag = id3WithPadding(version = 4, paddingBytes = 20_000, footerFlag = true)
+        val audio = largeTag + ByteArray(8_192)
+        val ranges = mutableListOf<String>()
+        val chapters = probeId3Chapters("https://test/large", PublisherTransport { _, headers ->
+            val range = headers.getValue("Range")
+            ranges += range
+            val (start, end) = range.removePrefix("bytes=").split("-").map { it.toInt() }
+            PublisherResponse(206, "", bytes = audio.copyOfRange(start, minOf(end + 1, audio.size)))
+        })
+        assertEquals(listOf("Late chapter"), chapters.map { it.title })
+        assertEquals(
+            listOf("bytes=0-${Id3InitialProbeBytes - 1}", "bytes=$Id3InitialProbeBytes-${largeTag.size - 1}"),
+            ranges
+        )
+
+        // Tag claiming > 512 KiB must cap stage 2 at Id3ProbeBytes - 1.
+        val hugeHeader = ByteArray(Id3InitialProbeBytes)
+        val hugeSize = 1_000_000
+        "ID3".toByteArray().copyInto(hugeHeader, 0)
+        hugeHeader[3] = 4
+        hugeHeader[6] = (hugeSize shr 21 and 127).toByte()
+        hugeHeader[7] = (hugeSize shr 14 and 127).toByte()
+        hugeHeader[8] = (hugeSize shr 7 and 127).toByte()
+        hugeHeader[9] = (hugeSize and 127).toByte()
+        val hugeRanges = mutableListOf<String>()
+        probeId3Chapters("https://test/huge", PublisherTransport { _, headers ->
+            val range = headers.getValue("Range")
+            hugeRanges += range
+            val bytes = if (range.startsWith("bytes=0-")) hugeHeader else ByteArray(Id3ProbeBytes - Id3InitialProbeBytes)
+            PublisherResponse(206, "", bytes = bytes)
+        })
+        assertEquals(
+            listOf("bytes=0-${Id3InitialProbeBytes - 1}", "bytes=$Id3InitialProbeBytes-${Id3ProbeBytes - 1}"),
+            hugeRanges
+        )
+    }
+
+    @Test fun `two-stage ID3 probe caps 200 OK full responses to 16 KiB when publisher ignores Range`() {
+        val server = com.sun.net.httpserver.HttpServer.create(java.net.InetSocketAddress("127.0.0.1", 0), 0)
+        val receivedRanges = mutableListOf<String>()
+        val nonId3Audio = ByteArray(Id3ProbeBytes + 1024) { 0x55 }
+        val largeId3Audio = id3WithPadding(version = 3, paddingBytes = 20_000) + ByteArray(64_000)
+        server.createContext("/plain") { exchange ->
+            receivedRanges += exchange.requestHeaders.getFirst("Range")
+            exchange.sendResponseHeaders(200, nonId3Audio.size.toLong())
+            runCatching { exchange.responseBody.use { it.write(nonId3Audio) } }
+        }
+        server.createContext("/large") { exchange ->
+            receivedRanges += exchange.requestHeaders.getFirst("Range")
+            exchange.sendResponseHeaders(200, largeId3Audio.size.toLong())
+            runCatching { exchange.responseBody.use { it.write(largeId3Audio) } }
+        }
+        server.start()
+        try {
+            val base = "http://127.0.0.1:${server.address.port}"
+            val http = PublisherHttp()
+            assertTrue(probeId3Chapters("$base/plain", http).isEmpty())
+            assertEquals(listOf("bytes=0-${Id3InitialProbeBytes - 1}"), receivedRanges)
+
+            receivedRanges.clear()
+            val chapters = probeId3Chapters("$base/large", http)
+            assertEquals(listOf("Late chapter"), chapters.map { it.title })
+            assertEquals(2, receivedRanges.size)
+            assertEquals("bytes=0-${Id3InitialProbeBytes - 1}", receivedRanges[0])
+            assertTrue(receivedRanges[1].startsWith("bytes=$Id3InitialProbeBytes-"))
+        } finally { server.stop(0) }
     }
 }

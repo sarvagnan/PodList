@@ -2,7 +2,8 @@ import { useAtomValue } from "@effect/atom-react"
 import { createFileRoute, useRouter } from "@tanstack/react-router"
 import { AsyncResult } from "effect/reactivity"
 import { ChevronRight, Search as SearchIcon, X } from "lucide-react"
-import { useDeferredValue, useEffect, useId, useRef, useState } from "react"
+import { useCallback, useDeferredValue, useEffect, useId, useMemo, useRef, useState } from "react"
+import { localClient } from "#client"
 import { filterEpisodesAtom } from "../app/data.ts"
 import { useCanEdit } from "../app/hooks.ts"
 import { BulkBar } from "../components/episodes/BulkBar.tsx"
@@ -207,32 +208,87 @@ function SearchPage() {
   const [checked, setCheckedState] = useState<ReadonlySet<string>>(new Set())
   const input = useRef<HTMLInputElement>(null)
   const words = text.trim()
-  const resultWords = useDeferredValue(words)
-  const refinement = fromParams(search as Record<string, unknown>)
+  const [debouncedWords, setDebouncedWords] = useState(words)
+  useEffect(() => {
+    if (localClient || words === "" || words === q) {
+      setDebouncedWords(words)
+      return
+    }
+    const timer = setTimeout(() => setDebouncedWords(words), 250)
+    return () => clearTimeout(timer)
+  }, [words, q])
+  const effectiveWords = localClient || words === "" || words === q ? words : debouncedWords
+  const resultWords = useDeferredValue(effectiveWords)
+  const refinement = useMemo(
+    () =>
+      fromParams({
+        played: search.played,
+        starred: search.starred,
+        unqueued: search.unqueued,
+        min: search.min,
+        max: search.max,
+        days: search.days,
+        dates: search.dates,
+        from: search.from,
+        to: search.to,
+        podcasts: search.podcasts,
+        without: search.without,
+        sort: search.sort,
+        limit: search.limit
+      }),
+    [
+      search.played,
+      search.starred,
+      search.unqueued,
+      search.min,
+      search.max,
+      search.days,
+      search.dates,
+      search.from,
+      search.to,
+      search.podcasts,
+      search.without,
+      search.sort,
+      search.limit
+    ]
+  )
   const narrowed = Object.keys(refinement.filter).length > 0
+  // Stable form draft without text so typing in Search does not re-render ViewFormFields.
+  const formDraft: ViewData = useMemo(
+    () => ({
+      id: "search",
+      name: "Search",
+      filter: refinement.filter,
+      sort: refinement.sort,
+      limit: refinement.limit
+    }),
+    [refinement]
+  )
   // The draft View: Mentions from the field, the rest from the form.
-  const draft: ViewData = {
-    id: "search",
-    name: "Search",
-    filter: { ...refinement.filter, ...(words ? { text: words } : {}) },
-    sort: refinement.sort,
-    limit: refinement.limit
-  }
+  const draft: ViewData = useMemo(
+    () => ({
+      id: "search",
+      name: "Search",
+      filter: { ...refinement.filter, ...(words ? { text: words } : {}) },
+      sort: refinement.sort,
+      limit: refinement.limit
+    }),
+    [refinement, words]
+  )
   const active = words !== "" || narrowed
   const resultsActive = resultWords !== "" || narrowed
-  const result = useAtomValue(
-    filterEpisodesAtom(
-      JSON.stringify(
-        resultsActive
-          ? {
-              filter: { ...refinement.filter, ...(resultWords ? { text: resultWords } : {}) },
-              sort: draft.sort,
-              limit: draft.limit
-            }
-          : { filter: { text: "\u0000" }, sort: "publishedDesc", limit: null }
-      )
-    )
+  const filterKey = useMemo(
+    () =>
+      resultsActive
+        ? JSON.stringify({
+            filter: { ...refinement.filter, ...(resultWords ? { text: resultWords } : {}) },
+            sort: refinement.sort,
+            limit: refinement.limit
+          })
+        : "",
+    [resultsActive, refinement, resultWords]
   )
+  const result = useAtomValue(filterEpisodesAtom(filterKey))
   const ready = resultsActive && !AsyncResult.isInitial(result)
   const settled = AsyncResult.isSuccess(result) && !AsyncResult.isWaiting(result)
   const paging = usePagedItems(resultsActive ? AsyncResult.getOrElse(result, () => []) : [])
@@ -251,9 +307,16 @@ function SearchPage() {
         !paging.more &&
         !episodes.some((item) => item.id === episode))
   )
-  const checkedEpisodes = desktopBuild
-    ? new Set(episodes.filter((episode) => checked.has(episode.id)).map((episode) => episode.id))
-    : checked
+  const checkedEpisodes = useMemo(() => {
+    if (!desktopBuild || checked.size === 0) return checked
+    const next = new Set<string>()
+    for (const episode of episodes) if (checked.has(episode.id)) next.add(episode.id)
+    return next
+  }, [episodes, checked])
+  const selectedSummary = useMemo(
+    () => (selected ? episodes.find((e) => e.id === selected) : undefined),
+    [episodes, selected]
+  )
   useEffect(() => {
     if (invalidSelection)
       void navigate({ search: ({ episode: _, ...rest }) => rest, replace: true })
@@ -286,18 +349,36 @@ function SearchPage() {
       input.current?.focus()
   }, [router, canEdit])
 
-  const refine = (next: ViewData) => {
-    const { text: _, ...filter } = next.filter
-    const value: Refinement = { filter, sort: next.sort, limit: next.limit }
-    void navigate({
-      search: (previous) => ({
-        ...withoutRefinement(previous as Record<string, unknown>),
-        ...toParams(value)
-      }),
-      replace: true
-    })
-  }
-  const form = <ViewFormFields data={draft} onChange={refine} unsaved />
+  const refine = useCallback(
+    (next: ViewData) => {
+      const { text: _, ...filter } = next.filter
+      const value: Refinement = { filter, sort: next.sort, limit: next.limit }
+      void navigate({
+        search: (previous) => ({
+          ...withoutRefinement(previous as Record<string, unknown>),
+          ...toParams(value)
+        }),
+        replace: true
+      })
+    },
+    [navigate]
+  )
+  const form = <ViewFormFields data={formDraft} onChange={refine} unsaved />
+  const onOpenEpisode = useCallback(
+    (episodeId: string, how?: { readonly replace: boolean }) => {
+      if (desktopBuild) setCheckedState(new Set())
+      return navigate({
+        search: (previous) => ({ ...previous, episode: episodeId }),
+        replace: how?.replace ?? desktopBuild
+      })
+    },
+    [navigate]
+  )
+  const setChecked = useCallback(
+    (update: (current: ReadonlySet<string>) => ReadonlySet<string>) =>
+      setCheckedState((previous) => update(previous)),
+    []
+  )
 
   const count = `${paging.total} ${paging.total === 1 ? "Episode" : "Episodes"}`
   return (
@@ -404,15 +485,9 @@ function SearchPage() {
               label="Search results"
               ready={ready}
               selected={selected}
-              onOpen={(episodeId, how) => {
-                if (desktopBuild) setCheckedState(new Set())
-                return navigate({
-                  search: (previous) => ({ ...previous, episode: episodeId }),
-                  replace: how?.replace ?? desktopBuild
-                })
-              }}
+              onOpen={onOpenEpisode}
               checked={checkedEpisodes}
-              setChecked={(update) => setCheckedState((previous) => update(previous))}
+              setChecked={setChecked}
             />
           )}
         </div>
@@ -441,10 +516,7 @@ function SearchPage() {
                     <X aria-hidden="true" className="size-5" />
                   </button>
                 </div>
-                <EpisodeDetail
-                  episodeId={selected}
-                  summary={episodes.find((e) => e.id === selected)}
-                />
+                <EpisodeDetail episodeId={selected} summary={selectedSummary} />
               </>
             ) : (
               <div className="px-4 pt-2">

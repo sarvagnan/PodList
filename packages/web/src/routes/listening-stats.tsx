@@ -4,7 +4,7 @@ import { createFileRoute } from "@tanstack/react-router"
 import { AsyncResult } from "effect/reactivity"
 import { useEffect, useMemo, useState } from "react"
 import { statsCatalogueAtom } from "../app/data.ts"
-import { useAppState, useLibraryReady } from "../app/hooks.ts"
+import { useAppStateValue, useLibraryReady } from "../app/hooks.ts"
 import { EmptyState, LoadingRows } from "../components/lists/ListRow.tsx"
 import { PageHeader } from "../components/shell/PageHeader.tsx"
 import { statsAboutOpen, statsTableOpen } from "../lib/remembered.ts"
@@ -18,24 +18,43 @@ const duration = (seconds: number) => {
 }
 const minutes = (seconds: number) =>
   seconds > 0 && seconds < 6 ? "<0.1" : (seconds / 60).toFixed(1)
-const dateLabel = (day: string) =>
-  new Date(`${day}T12:00:00`).toLocaleDateString(undefined, { month: "short", day: "numeric" })
+
+const dayLabelFormat = new Intl.DateTimeFormat(undefined, { month: "short", day: "numeric" })
+const dayLabelCache = new Map<string, string>()
+const dateLabel = (day: string) => {
+  if (!day) return ""
+  const cached = dayLabelCache.get(day)
+  if (cached !== undefined) return cached
+  const formatted = dayLabelFormat.format(new Date(`${day}T12:00:00`))
+  if (dayLabelCache.size >= 256) dayLabelCache.clear()
+  dayLabelCache.set(day, formatted)
+  return formatted
+}
+
+const localDayKey = (date: Date) => `${date.getFullYear()}-${date.getMonth() + 1}-${date.getDate()}`
 
 function ListeningStats() {
-  const state = useAppState()
+  const hasState = useAppStateValue((s) => s !== null)
+  const facts = useAppStateValue((s) => s?.episodeStates)
+  const listeningLog = useAppStateValue((s) => s?.listeningLog)
   const ready = useLibraryReady()
   const catalogue = useAtomValue(statsCatalogueAtom)
   const [tableOpen, setTableOpen] = useState(() => statsTableOpen.get() ?? false)
   const [aboutOpen, setAboutOpen] = useState(() => statsAboutOpen.get() ?? false)
-  const [now, setNow] = useState(() => new Date())
-  // Refresh calendar periods across midnight, including while this screen stays open.
+  const [dayRollover, setDayRollover] = useState(() => {
+    const now = new Date()
+    return { key: localDayKey(now), at: now.getTime() }
+  })
+  // Refresh calendar periods across midnight without recomputing stats every 30 s.
   useEffect(() => {
-    const timer = setInterval(() => setNow(new Date()), 30_000)
+    const timer = setInterval(() => {
+      const now = new Date()
+      const key = localDayKey(now)
+      setDayRollover((prev) => (prev.key === key ? prev : { key, at: now.getTime() }))
+    }, 30_000)
     return () => clearInterval(timer)
   }, [])
   const episodes = AsyncResult.isSuccess(catalogue) ? catalogue.value.episodes : undefined
-  const facts = state?.episodeStates
-  const listeningLog = state?.listeningLog
   const played = useMemo(
     () =>
       episodes === undefined
@@ -44,11 +63,22 @@ function ListeningStats() {
     [facts, episodes]
   )
   const stats = useMemo(
-    () => Listening.stats(listeningLog ?? {}, played, now),
-    [listeningLog, played, now]
+    () =>
+      Listening.stats(listeningLog ?? {}, played, new Date(Math.max(dayRollover.at, Date.now()))),
+    [listeningLog, played, dayRollover.at]
   )
+  const { empty, maximum, sameTotals } = useMemo(() => {
+    const isEmpty = stats.totals.every((p) => p.seconds === 0 && p.finished === 0)
+    const maxSeconds = Math.max(60, ...stats.days.map((d) => d.seconds))
+    const firstDuration = duration(stats.totals[0]?.seconds ?? 0)
+    const firstFinished = stats.totals[0]?.finished
+    const allSame = stats.totals.every(
+      (p) => duration(p.seconds) === firstDuration && p.finished === firstFinished
+    )
+    return { empty: isEmpty, maximum: maxSeconds, sameTotals: allSame }
+  }, [stats])
   if (
-    state === null ||
+    !hasState ||
     !ready ||
     !AsyncResult.isSuccess(catalogue) ||
     AsyncResult.isWaiting(catalogue)
@@ -64,14 +94,6 @@ function ListeningStats() {
       </>
     )
   }
-  const empty = stats.totals.every((p) => p.seconds === 0 && p.finished === 0)
-  const maximum = Math.max(60, ...stats.days.map((d) => d.seconds))
-  // Equal periods add no comparison: say their shared scope once (TYPE-02, COPY-03).
-  const sameTotals = stats.totals.every(
-    (p) =>
-      duration(p.seconds) === duration(stats.totals[0]?.seconds ?? 0) &&
-      p.finished === stats.totals[0]?.finished
-  )
   return (
     <>
       <PageHeader

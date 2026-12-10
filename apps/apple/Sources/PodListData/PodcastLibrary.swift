@@ -7,6 +7,26 @@ public struct DirectoryPodcast: Codable, Equatable, Identifiable, Sendable {
     public let feedUrl: String
     public let artworkUrl: String?
     public var id: String { feedUrl }
+
+    /// Smaller thumbnail URL for compact (48 pt) search list rows. Rewrites Apple CDN
+    /// `600x600bb` artwork variants to `200x200bb` while preserving `artworkUrl` for protocol parity.
+    public var thumbnailArtworkUrl: String? {
+        guard let artworkUrl else { return nil }
+        return Self.searchThumbnailURL(artworkUrl)
+    }
+
+    public static func searchThumbnailURL(_ raw: String) -> String {
+        guard let url = URL(string: raw),
+              let host = url.host?.lowercased(),
+              host.hasSuffix(".mzstatic.com") || host == "mzstatic.com" else {
+            return raw
+        }
+        return raw.replacing(#/\/(\d+)x(\d+)bb\./#) { match in
+            let w = Int(match.1) ?? 0
+            let h = Int(match.2) ?? 0
+            return max(w, h) > 200 ? "/200x200bb." : String(match.0)
+        }
+    }
 }
 
 /// A feed a refresh left alone because the Library's interval (or backoff) hasn't passed.
@@ -62,99 +82,191 @@ public protocol PublisherReader: Sendable {
     func readFeed(_ url: URL, etag: String?, lastModified: String?) async throws -> PublisherResponse
     func read(_ url: URL) async throws -> Data
     func readPrefix(_ url: URL, bytes: Int) async throws -> Data
+    func readRange(_ url: URL, offset: Int, length: Int) async throws -> Data
 }
 public extension PublisherReader {
     func readFeed(_ url: URL, etag: String?, lastModified: String?) async throws -> PublisherResponse {
         PublisherResponse(data: try await read(url))
     }
     func readPrefix(_ url: URL, bytes: Int) async throws -> Data { Data(try await read(url).prefix(bytes)) }
+    func readRange(_ url: URL, offset: Int, length: Int) async throws -> Data {
+        guard offset >= 0, length > 0 else { return Data() }
+        let data = try await readPrefix(url, bytes: offset + length)
+        guard data.count > offset else { return Data() }
+        return Data(data.dropFirst(offset).prefix(length))
+    }
 }
 public struct PublisherHTTP: PublisherReader {
     public init() {}
+    static var sharedSession: URLSession { PublisherSession.shared.session }
     static func accepts(_ url: URL) -> Bool {
         ["http", "https"].contains(url.scheme?.lowercased() ?? "") && url.host?.isEmpty == false && url.user == nil && url.password == nil
     }
     public func read(_ url: URL) async throws -> Data { try await fetch(url, limit: FeedParser.sizeLimit, prefix: false).data }
-    public func readPrefix(_ url: URL, bytes: Int) async throws -> Data { try await fetch(url, limit: bytes, prefix: true).data }
+    public func readPrefix(_ url: URL, bytes: Int) async throws -> Data {
+        guard bytes > 0 else { return Data() }
+        return try await fetch(url, limit: bytes, prefix: true, range: 0...(bytes - 1)).data
+    }
+    public func readRange(_ url: URL, offset: Int, length: Int) async throws -> Data {
+        guard offset >= 0, length > 0 else { return Data() }
+        let end = offset + length - 1
+        let response = try await fetch(url, limit: length, prefix: true, range: offset...end, fullFallbackLimit: end + 1)
+        if response.status == 416 { return Data() }
+        if response.status == 200 {
+            guard response.data.count > offset else { return Data() }
+            return Data(response.data.dropFirst(offset).prefix(length))
+        }
+        return response.data
+    }
     public func readFeed(_ url: URL, etag: String?, lastModified: String?) async throws -> PublisherResponse {
         try await fetch(url, limit: FeedParser.sizeLimit, prefix: false, etag: etag, lastModified: lastModified)
     }
-    private func fetch(_ url: URL, limit: Int, prefix: Bool, etag: String? = nil, lastModified: String? = nil) async throws -> PublisherResponse {
+    private func fetch(_ url: URL, limit: Int, prefix: Bool, range: ClosedRange<Int>? = nil,
+                       fullFallbackLimit: Int? = nil, etag: String? = nil, lastModified: String? = nil) async throws -> PublisherResponse {
         guard Self.accepts(url) else { throw SyncResponseFailure("Enter an HTTP or HTTPS feed address") }
         var request = URLRequest(url: url); request.timeoutInterval = 30
-        if prefix { request.setValue("bytes=0-\(limit - 1)", forHTTPHeaderField: "Range") }
+        if let range { request.setValue("bytes=\(range.lowerBound)-\(range.upperBound)", forHTTPHeaderField: "Range") }
         request.setValue("PodList/1.0", forHTTPHeaderField: "User-Agent")
         request.setValue(etag, forHTTPHeaderField: "If-None-Match")
         request.setValue(lastModified, forHTTPHeaderField: "If-Modified-Since")
         request.cachePolicy = .reloadIgnoringLocalCacheData
-        let configuration = URLSessionConfiguration.ephemeral
-        configuration.httpCookieStorage = nil; configuration.urlCredentialStorage = nil
-        // Bound publisher responses while reading; a feed never allocates unbounded memory.
-        let body = BoundedBody(limit: limit, prefix: prefix)
-        let session = URLSession(configuration: configuration, delegate: body, delegateQueue: nil)
-        defer { session.invalidateAndCancel() }
-        let task = session.dataTask(with: request)
-        let (data, response) = try await withTaskCancellationHandler {
-            try await withCheckedThrowingContinuation { body.start(task, $0) }
-        } onCancel: { task.cancel() }
+        let (data, response) = try await PublisherSession.shared.data(
+            for: request, limit: limit, fullFallbackLimit: fullFallbackLimit, prefix: prefix
+        )
         guard let http = response as? HTTPURLResponse else { throw SyncResponseFailure("Invalid publisher response") }
-        if http.statusCode == 304 { return PublisherResponse(status: 304) }
+        if http.statusCode == 304 || http.statusCode == 416 { return PublisherResponse(status: http.statusCode) }
         guard (200...299).contains(http.statusCode) else { throw SyncResponseFailure("Could not read the feed. Try again") }
         return PublisherResponse(data: data, status: http.statusCode, etag: http.value(forHTTPHeaderField: "ETag"), lastModified: http.value(forHTTPHeaderField: "Last-Modified"))
     }
 }
 
-/// A publisher's response body, read in the chunks URLSession delivers and never past `limit` bytes.
-/// A prefix read stops at `limit`; any other read over it fails. A response that is not 2xx is not read.
-private final class BoundedBody: NSObject, URLSessionDataDelegate, @unchecked Sendable {
-    private let limit: Int, prefix: Bool
-    private let lock = NSLock()
-    private var data = Data(), response: URLResponse?
-    private var continuation: CheckedContinuation<(Data, URLResponse), any Error>?
-    /// The first outcome; a task cancelled before `start` can finish before there is a continuation.
-    private var outcome: Result<(Data, URLResponse), any Error>?
-    init(limit: Int, prefix: Bool) { self.limit = limit; self.prefix = prefix }
+/// One shared URLSession for all publisher HTTP requests (feeds, chapters, artwork), enabling
+/// HTTP/2 multiplexing and TLS session reuse while enforcing strict per-request byte limits and
+/// clean redirect handling.
+private final class PublisherSession: Sendable {
+    static let shared = PublisherSession()
+    let session: URLSession
+    private let delegate: Delegate
 
-    func start(_ task: URLSessionDataTask, _ continuation: CheckedContinuation<(Data, URLResponse), any Error>) {
-        let early = lock.withLock { () -> Result<(Data, URLResponse), any Error>? in
-            if outcome == nil { self.continuation = continuation }
-            return outcome
+    private final class Transfer {
+        var limit: Int
+        let fullFallbackLimit: Int?
+        let prefix: Bool
+        var data = Data()
+        var response: URLResponse?
+        var continuation: CheckedContinuation<(Data, URLResponse), any Error>?
+        var outcome: Result<(Data, URLResponse), any Error>?
+        init(limit: Int, fullFallbackLimit: Int?, prefix: Bool) {
+            self.limit = limit
+            self.fullFallbackLimit = fullFallbackLimit
+            self.prefix = prefix
         }
-        if let early { continuation.resume(with: early) } else { task.resume() }
     }
-    private func finish(_ result: Result<(Data, URLResponse), any Error>) {
-        lock.withLock { () -> CheckedContinuation<(Data, URLResponse), any Error>? in
-            guard outcome == nil else { return nil }
-            outcome = result
-            defer { continuation = nil }
-            return continuation
-        }?.resume(with: result)
-    }
-    func urlSession(_ session: URLSession, dataTask: URLSessionDataTask, didReceive response: URLResponse,
-                    completionHandler: @escaping @Sendable (URLSession.ResponseDisposition) -> Void) {
-        guard let status = (response as? HTTPURLResponse)?.statusCode, (200...299).contains(status) else {
-            finish(.success((Data(), response))); completionHandler(.cancel); return
+
+    private final class Delegate: NSObject, URLSessionDataDelegate, @unchecked Sendable {
+        private let lock = NSLock()
+        private var transfers: [Int: Transfer] = [:]
+
+        func register(_ transfer: Transfer, for taskIdentifier: Int) {
+            lock.withLock { transfers[taskIdentifier] = transfer }
         }
-        lock.withLock { self.response = response }
-        completionHandler(.allow)
-    }
-    func urlSession(_ session: URLSession, dataTask: URLSessionDataTask, didReceive chunk: Data) {
-        let outcome: Result<(Data, URLResponse), any Error>? = lock.withLock {
-            let room = limit - data.count
-            if chunk.count <= room { data.append(chunk); return nil }
-            guard prefix, let response else { return .failure(SyncResponseFailure("Publisher response is too large")) }
-            data.append(chunk.prefix(room))
-            return .success((data, response))
+
+        func start(_ task: URLSessionDataTask, transfer: Transfer,
+                   continuation: CheckedContinuation<(Data, URLResponse), any Error>) {
+            let early = lock.withLock { () -> Result<(Data, URLResponse), any Error>? in
+                if transfer.outcome == nil { transfer.continuation = continuation }
+                return transfer.outcome
+            }
+            if let early { continuation.resume(with: early) } else { task.resume() }
         }
-        guard let outcome else { return }
-        dataTask.cancel()
-        finish(outcome)
+
+        private func finish(_ taskIdentifier: Int, _ result: Result<(Data, URLResponse), any Error>) {
+            lock.withLock { () -> CheckedContinuation<(Data, URLResponse), any Error>? in
+                guard let transfer = transfers.removeValue(forKey: taskIdentifier), transfer.outcome == nil else { return nil }
+                transfer.outcome = result
+                defer { transfer.continuation = nil }
+                return transfer.continuation
+            }?.resume(with: result)
+        }
+
+        func urlSession(_ session: URLSession, task: URLSessionTask, willPerformHTTPRedirection response: HTTPURLResponse,
+                        newRequest request: URLRequest, completionHandler: @escaping @Sendable (URLRequest?) -> Void) {
+            guard let url = request.url, PublisherHTTP.accepts(url) else {
+                completionHandler(nil)
+                return
+            }
+            var cleaned = request
+            cleaned.setValue(nil, forHTTPHeaderField: "Authorization")
+            cleaned.setValue(nil, forHTTPHeaderField: "Cookie")
+            completionHandler(cleaned)
+        }
+
+        func urlSession(_ session: URLSession, dataTask: URLSessionDataTask, didReceive response: URLResponse,
+                        completionHandler: @escaping @Sendable (URLSession.ResponseDisposition) -> Void) {
+            guard let status = (response as? HTTPURLResponse)?.statusCode, (200...299).contains(status) else {
+                finish(dataTask.taskIdentifier, .success((Data(), response)))
+                completionHandler(.cancel)
+                return
+            }
+            lock.withLock {
+                if let transfer = transfers[dataTask.taskIdentifier] {
+                    if status == 200, let fallback = transfer.fullFallbackLimit {
+                        transfer.limit = fallback
+                    }
+                    transfer.response = response
+                }
+            }
+            completionHandler(.allow)
+        }
+
+        func urlSession(_ session: URLSession, dataTask: URLSessionDataTask, didReceive chunk: Data) {
+            let outcome: Result<(Data, URLResponse), any Error>? = lock.withLock {
+                guard let transfer = transfers[dataTask.taskIdentifier], transfer.outcome == nil else { return nil }
+                let room = transfer.limit - transfer.data.count
+                if chunk.count <= room { transfer.data.append(chunk); return nil }
+                guard transfer.prefix, let response = transfer.response else {
+                    return .failure(SyncResponseFailure("Publisher response is too large"))
+                }
+                transfer.data.append(chunk.prefix(room))
+                return .success((transfer.data, response))
+            }
+            guard let outcome else { return }
+            dataTask.cancel()
+            finish(dataTask.taskIdentifier, outcome)
+        }
+
+        func urlSession(_ session: URLSession, task: URLSessionTask, didCompleteWithError error: (any Error)?) {
+            let snapshot: (Data, URLResponse?)? = lock.withLock {
+                guard let transfer = transfers[task.taskIdentifier] else { return nil }
+                return (transfer.data, transfer.response)
+            }
+            guard let (data, response) = snapshot else { return }
+            if let error { finish(task.taskIdentifier, .failure(error)) }
+            else if let response { finish(task.taskIdentifier, .success((data, response))) }
+            else { finish(task.taskIdentifier, .failure(SyncResponseFailure("Invalid publisher response"))) }
+        }
     }
-    func urlSession(_ session: URLSession, task: URLSessionTask, didCompleteWithError error: (any Error)?) {
-        let (data, response) = lock.withLock { (data, response) }
-        if let error { finish(.failure(error)) }
-        else if let response { finish(.success((data, response))) }
-        else { finish(.failure(SyncResponseFailure("Invalid publisher response"))) }
+
+    init() {
+        let delegate = Delegate()
+        let configuration = URLSessionConfiguration.ephemeral
+        configuration.httpCookieStorage = nil
+        configuration.httpShouldSetCookies = false
+        configuration.urlCredentialStorage = nil
+        configuration.httpMaximumConnectionsPerHost = 6
+        self.delegate = delegate
+        self.session = URLSession(configuration: configuration, delegate: delegate, delegateQueue: nil)
+    }
+
+    func data(for request: URLRequest, limit: Int, fullFallbackLimit: Int?, prefix: Bool) async throws -> (Data, URLResponse) {
+        let task = session.dataTask(with: request)
+        let transfer = Transfer(limit: limit, fullFallbackLimit: fullFallbackLimit, prefix: prefix)
+        delegate.register(transfer, for: task.taskIdentifier)
+        return try await withTaskCancellationHandler {
+            try await withCheckedThrowingContinuation { continuation in
+                delegate.start(task, transfer: transfer, continuation: continuation)
+            }
+        } onCancel: { task.cancel() }
     }
 }
 
@@ -273,28 +385,14 @@ public actor PodcastLibrary {
 
     public func refreshAllFeeds(progress: @escaping @Sendable (Int, Int) async -> Void) async throws -> RefreshSummary {
         if let transport {
-            // Each request checks one publisher, so progress comes from completed
-            // requests and cancellation can stop before the next publisher.
-            let subscriptions = try await db.readSubscriptions(activeOnly: true)
-            await progress(0, subscriptions.count)
-            var updated = 0, notModified = 0, failed = 0
-            var skipped: [SkippedFeed] = []
-            for (index, subscription) in subscriptions.enumerated() {
-                try Task.checkCancellation()
-                do {
-                    switch try await refreshSubscription(subscription.id, using: transport) {
-                    case .updated: updated += 1
-                    case .notModified: notModified += 1
-                    case let .notDue(checkedAt): skipped.append(SkippedFeed(subscriptionId: subscription.id, checkedAt: checkedAt))
-                    }
-                } catch FeedRefreshFailure.publisherFailed, FeedRefreshFailure.subscriptionNotFound {
-                    failed += 1
-                }
-                try Task.checkCancellation()
-                await progress(index + 1, subscriptions.count)
-            }
-            return RefreshSummary(checked: subscriptions.count - skipped.count, updated: updated, notModified: notModified,
-                                  failed: failed, skipped: skipped)
+            try Task.checkCancellation()
+            let summary: RefreshSummary = try ProtocolJSON.decode(
+                from: await transport.request(method: "POST", path: "/api/library/refresh", body: nil)
+            )
+            try Task.checkCancellation()
+            let total = summary.checked + summary.skipped.count
+            if total > 0 { await progress(total, total) }
+            return summary
         }
         return try await pollFeeds(progress: progress)
     }
@@ -356,37 +454,18 @@ public actor PodcastLibrary {
         return RefreshSummary(checked: 1, updated: updated ? 1 : 0, notModified: updated ? 0 : 1, failed: 0)
     }
 
-    /// Checks every active feed that is due under the Library's synced interval; the others are skipped.
-    private func pollFeeds(progress: (@Sendable (Int, Int) async -> Void)? = nil) async throws -> RefreshSummary {
-        guard !refreshing else { throw FeedRefreshFailure.inProgress }
-        refreshing = true
-        defer { refreshing = false }
-        var updated = 0, notModified = 0, failed = 0
-        var skipped: [SkippedFeed] = []
-        let subscriptions = try await db.readSubscriptions(activeOnly: true)
-        let intervalMinutes = try await db.feedRefreshMinutes()
-        await progress?(0, subscriptions.count)
-        for sub in subscriptions {
-            try Task.checkCancellation()
-            let state = try await db.feedPollState(sub.id)
-            if let checkedAt = state.checkedAt, !state.isDue(now: now(), intervalMinutes: intervalMinutes) {
-                skipped.append(SkippedFeed(subscriptionId: sub.id, checkedAt: checkedAt))
-                await progress?(updated + notModified + failed + skipped.count, subscriptions.count)
-                continue
-            }
-            do {
-                if try await poll(sub, state: state) { updated += 1 } else { notModified += 1 }
-            } catch FeedRefreshFailure.publisherFailed {
-                failed += 1
-            }
-            await progress?(updated + notModified + failed + skipped.count, subscriptions.count)
-        }
-        return RefreshSummary(checked: updated + notModified + failed, updated: updated, notModified: notModified,
-                              failed: failed, skipped: skipped)
+    private static let maxConcurrentFeedPolls = 6
+
+    private enum FeedFetchOutcome: Sendable {
+        case fetched(Subscription, FeedPollState, ParsedFeed?, etag: String?, lastModified: String?, unchanged: Bool)
+        case failed(Subscription, errorDescription: String)
     }
 
-    /// Fetches one feed; true when it changed, false for 304 Not Modified.
-    private func poll(_ sub: Subscription, state: FeedPollState) async throws -> Bool {
+    private nonisolated static func fetchFeed(
+        _ sub: Subscription,
+        state: FeedPollState,
+        publisher: any PublisherReader
+    ) async throws -> FeedFetchOutcome {
         try Task.checkCancellation()
         do {
             guard let url = URL(string: sub.feedUrl) else { throw SyncResponseFailure("Invalid feed address") }
@@ -401,13 +480,96 @@ public actor PodcastLibrary {
                 parsed = try FeedParser.parse(xml)
             }
             try Task.checkCancellation()
-            try await db.commitFeedPoll(sub, parsed: parsed, etag: unchanged ? state.etag : result.etag,
-                                        lastModified: unchanged ? state.lastModified : result.lastModified, at: now())
-            return !unchanged
+            return .fetched(sub, state, parsed, etag: unchanged ? state.etag : result.etag,
+                            lastModified: unchanged ? state.lastModified : result.lastModified, unchanged: unchanged)
         } catch {
             try Task.checkCancellation()
             if error is CancellationError { throw error }
-            try await db.failFeedPoll(sub.id, at: now(), error: String(describing: error))
+            return .failed(sub, errorDescription: String(describing: error))
+        }
+    }
+
+    /// Checks every active feed that is due under the Library's synced interval; the others are skipped.
+    private func pollFeeds(progress: (@Sendable (Int, Int) async -> Void)? = nil) async throws -> RefreshSummary {
+        guard !refreshing else { throw FeedRefreshFailure.inProgress }
+        refreshing = true
+        defer { refreshing = false }
+        var updated = 0, notModified = 0, failed = 0
+        var skipped: [SkippedFeed] = []
+        let subscriptions = try await db.readSubscriptions(activeOnly: true)
+        let intervalMinutes = try await db.feedRefreshMinutes()
+        await progress?(0, subscriptions.count)
+
+        var due: [(Subscription, FeedPollState)] = []
+        due.reserveCapacity(subscriptions.count)
+        for sub in subscriptions {
+            try Task.checkCancellation()
+            let state = try await db.feedPollState(sub.id)
+            if let checkedAt = state.checkedAt, !state.isDue(now: now(), intervalMinutes: intervalMinutes) {
+                skipped.append(SkippedFeed(subscriptionId: sub.id, checkedAt: checkedAt))
+                await progress?(updated + notModified + failed + skipped.count, subscriptions.count)
+                continue
+            }
+            due.append((sub, state))
+        }
+
+        if !due.isEmpty {
+            let publisher = self.publisher
+            let concurrency = min(Self.maxConcurrentFeedPolls, due.count)
+            try await withThrowingTaskGroup(of: FeedFetchOutcome.self) { group in
+                var nextIndex = 0
+                for _ in 0..<concurrency {
+                    let (sub, state) = due[nextIndex]
+                    nextIndex += 1
+                    group.addTask { try await Self.fetchFeed(sub, state: state, publisher: publisher) }
+                }
+                while let outcome = try await group.next() {
+                    try Task.checkCancellation()
+                    switch outcome {
+                    case let .fetched(sub, _, parsed, etag, lastModified, unchanged):
+                        do {
+                            try await db.commitFeedPoll(sub, parsed: parsed, etag: etag, lastModified: lastModified, at: now())
+                            if unchanged { notModified += 1 } else { updated += 1 }
+                        } catch {
+                            try Task.checkCancellation()
+                            if error is CancellationError { throw error }
+                            try await db.failFeedPoll(sub.id, at: now(), error: String(describing: error))
+                            failed += 1
+                        }
+                    case let .failed(sub, errorDescription):
+                        try await db.failFeedPoll(sub.id, at: now(), error: errorDescription)
+                        failed += 1
+                    }
+                    await progress?(updated + notModified + failed + skipped.count, subscriptions.count)
+                    if nextIndex < due.count {
+                        let (sub, state) = due[nextIndex]
+                        nextIndex += 1
+                        group.addTask { try await Self.fetchFeed(sub, state: state, publisher: publisher) }
+                    }
+                }
+            }
+        }
+
+        return RefreshSummary(checked: updated + notModified + failed, updated: updated, notModified: notModified,
+                              failed: failed, skipped: skipped)
+    }
+
+    /// Fetches one feed; true when it changed, false for 304 Not Modified.
+    private func poll(_ sub: Subscription, state: FeedPollState) async throws -> Bool {
+        let outcome = try await Self.fetchFeed(sub, state: state, publisher: publisher)
+        switch outcome {
+        case let .fetched(sub, _, parsed, etag, lastModified, unchanged):
+            do {
+                try await db.commitFeedPoll(sub, parsed: parsed, etag: etag, lastModified: lastModified, at: now())
+                return !unchanged
+            } catch {
+                try Task.checkCancellation()
+                if error is CancellationError { throw error }
+                try await db.failFeedPoll(sub.id, at: now(), error: String(describing: error))
+                throw error
+            }
+        case let .failed(sub, errorDescription):
+            try await db.failFeedPoll(sub.id, at: now(), error: errorDescription)
             throw FeedRefreshFailure.publisherFailed
         }
     }
@@ -416,16 +578,19 @@ public actor PodcastLibrary {
 extension LocalDatabase {
     func cachePublisherLinks(_ feed: String, parsed: ParsedFeed, preserveMissing: Bool = false) throws {
         try storage.transaction {
+            let subIDs = try storage.read("SELECT id FROM subscription WHERE feed_url = ?", [.text(feed)]) { $0.text(0)! }
+            guard !subIDs.isEmpty else { return }
             if !preserveMissing || parsed.link != nil {
                 try storage.execute("UPDATE subscription SET website_url = ?1 WHERE feed_url = ?2 AND website_url IS NOT ?1",
                                     [.optional(parsed.link), .text(feed)])
             }
-            for episode in parsed.episodes where !preserveMissing || episode.link != nil {
-                try storage.execute("""
-                    UPDATE episode SET website_url = ?1
-                    WHERE subscription_id IN (SELECT id FROM subscription WHERE feed_url = ?2)
-                        AND guid = ?3 AND website_url IS NOT ?1
-                    """, [.optional(episode.link), .text(feed), .text(episode.guid)])
+            for subID in subIDs {
+                for episode in parsed.episodes where !preserveMissing || episode.link != nil {
+                    try storage.execute("""
+                        UPDATE episode SET website_url = ?1
+                        WHERE subscription_id = ?2 AND guid = ?3 AND website_url IS NOT ?1
+                        """, [.optional(episode.link), .text(subID), .text(episode.guid)])
+                }
             }
         }
     }
@@ -434,8 +599,9 @@ extension LocalDatabase {
         try storage.transaction {
             let now = Int64(Date().timeIntervalSince1970 * 1000)
             let existing = try readSubscription(feedURL: feed)
-            var sub = existing ?? Subscription(id: UUID().uuidString, feedUrl: feed, title: parsed.title, author: parsed.author, description: parsed.description, artwork: parsed.artworkUrl.map(Artwork.init), subscribedAt: now, unsubscribedAt: subscribe ? nil : now, playedThreshold: nil, playbackSettings: .init())
+            var sub = existing ?? Subscription(id: UUID().uuidString, feedUrl: feed, title: parsed.title, author: parsed.author, description: parsed.description, artwork: parsed.artworkUrl.map(Artwork.init), subscribedAt: now, unsubscribedAt: subscribe ? nil : now, playedThreshold: nil, playbackSettings: .init(), websiteUrl: .some(parsed.link))
             sub.title = parsed.title; sub.author = parsed.author; sub.description = parsed.description; sub.artwork = parsed.artworkUrl.map(Artwork.init)
+            sub.websiteUrl = .some(parsed.link)
             if subscribe { sub.unsubscribedAt = nil }
             let stored = try episodeRecords(where: guid == nil ? "e.subscription_id = ?" : "e.subscription_id = ? AND e.guid = ?",
                                             params: [.text(sub.id)] + (guid.map { [.text($0)] } ?? []), includeNotes: false)
@@ -462,7 +628,7 @@ extension LocalDatabase {
                 result[e.guid] = Episode(id: old?.id ?? UUID().uuidString, subscriptionId: sub.id, guid: e.guid,
                     title: e.title, description: e.description, published: e.published, duration: e.duration, audioUrl: e.audioUrl,
                     artwork: e.artworkUrl.map(Artwork.init), chapters: replaced || previous?.chaptersURL != e.chaptersUrl ? [] : old?.chapters ?? [],
-                    audioUpdatedAt: replaced ? now : old?.audioUpdatedAt)
+                    audioUpdatedAt: replaced ? now : old?.audioUpdatedAt, websiteUrl: .some(e.link))
             }
             try upsertLibrary(subscriptions: [sub], episodes: Array(episodes.values))
             for e in parsed.episodes where guid == nil || e.guid == guid {
@@ -473,7 +639,6 @@ extension LocalDatabase {
                     try storage.execute("UPDATE episode SET chapters_url = ?, chapters_fetched_at = CASE WHEN ? THEN NULL ELSE chapters_fetched_at END WHERE id = ? AND (chapters_url IS NOT ?1 OR (?2 AND chapters_fetched_at IS NOT NULL))", [.optional(e.chaptersUrl), .integer(reset ? 1 : 0), .text(episode.id)])
                 }
             }
-            try cachePublisherLinks(feed, parsed: parsed)
             if guid == nil { try setMeta("feedComplete:" + sub.id, "true") }
             return sub
         }

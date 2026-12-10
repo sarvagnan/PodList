@@ -1267,3 +1267,178 @@ func nowPlayingAddPreservesTheCurrentEpisodeAndDetails(placement: Placement) asy
     }
     #expect(lookups.withLock { $0 } == ["a", "a"], "Failed once, then answered none: not asked again")
 }
+
+@MainActor @Test func periodicPlaybackReportsPersistEvery15sButThrottleSyncTo60sWhilePauseSeekFlushSyncImmediately() async throws {
+    let db = try LocalDatabase(path: ":memory:")
+    var state = State.initial()
+    state.playlists[0].entries = [.init(episodeId: "a", position: 0, positionAt: 0)]
+    state.playlists[0].cursor = "a"
+    try await db.saveState(state)
+    try await db.upsertLibrary(subscriptions: [subscription()], episodes: [episode(duration: 600)])
+
+    let audio = FakeAudio()
+    audio.duration = 600
+    let clock = FakePlayerClock(now: 1_000_000)
+    var localUpdates = 0
+    var syncRequests = 0
+    let player = PlaybackController(
+        database: db, origin: nil, audio: audio, clock: clock.clock, systemIntegration: false,
+        changed: { localUpdates += 1 },
+        syncRequested: { syncRequests += 1 }
+    )
+
+    player.play()
+    await player.settle()
+    #expect(syncRequests == 0)
+
+    // 15s, 30s, 45s periodic ticks persist locally to SQLite, but do NOT trigger immediate network sync.
+    for step in [15.0, 30.0, 45.0] {
+        clock.advance(15)
+        audio.tick(step)
+        await player.settle()
+        #expect(try await db.loadState().playlists[0].entries[0].position == step)
+        #expect(syncRequests == 0)
+    }
+    #expect(localUpdates == 3)
+    #expect(try await db.outbox().count == 3)
+
+    // 60s periodic tick triggers network sync.
+    clock.advance(15)
+    audio.tick(60)
+    await player.settle()
+    #expect(try await db.loadState().playlists[0].entries[0].position == 60)
+    #expect(syncRequests == 1)
+
+    // 75s periodic tick defers sync again.
+    clock.advance(15)
+    audio.tick(75)
+    await player.settle()
+    #expect(syncRequests == 1)
+
+    // Pause immediately triggers sync even right after a 15s tick.
+    clock.advance(0.5)
+    audio.position = 75.5
+    player.pause()
+    await player.settle()
+    #expect(syncRequests == 2)
+
+    // Resume, advance 15s (deferred), then flush (app resign) triggers sync immediately.
+    player.play(); await player.settle()
+    clock.advance(15); audio.tick(90.5); await player.settle()
+    #expect(syncRequests == 2)
+    player.flush(); await player.settle()
+    #expect(syncRequests == 3)
+
+    // Seek triggers sync immediately.
+    clock.advance(5)
+    player.seek(200); await player.settle()
+    #expect(syncRequests == 4)
+
+    await player.shutdown()
+}
+
+@MainActor @Test func clockTimerRunsOnlyWhilePlayingOrTimedSleepIsActive() async throws {
+    let (_, player, _, _) = try await playbackFixture()
+    // Idle / paused without sleep timer: no 500ms timer running.
+    #expect(!player.isClockTimerActive)
+
+    // Playing starts the clock timer.
+    player.play(); await player.settle()
+    #expect(player.wantsPlayback && player.isClockTimerActive)
+
+    // Pausing stops the clock timer.
+    player.pause(); await player.settle()
+    #expect(!player.wantsPlayback && !player.isClockTimerActive)
+
+    // Timed sleep timer while paused starts the clock timer.
+    player.sleepAfter(minutes: 5); await player.settle()
+    #expect(!player.wantsPlayback && player.isClockTimerActive)
+
+    // Clearing sleep timer while paused stops the clock timer again.
+    player.setSleep(nil); await player.settle()
+    #expect(!player.isClockTimerActive)
+
+    // End-of-episode sleep while paused does not need a 500ms polling timer.
+    player.setSleep(.episodeEnd); await player.settle()
+    #expect(!player.isClockTimerActive)
+
+    await player.shutdown()
+    #expect(!player.isClockTimerActive)
+}
+
+@MainActor @Test func inspectorAndSleepMenuProjectionsIgnorePositionTicks() async throws {
+    let chapters = [
+        Chapter(start: 0, title: "Intro", artwork: nil, url: nil),
+        Chapter(start: 60, title: "Main", artwork: nil, url: nil),
+    ]
+    let (_, player, audio, clock) = try await playbackFixture(chapters: chapters)
+    player.play(); await player.settle()
+
+    let observedChanged = Mutex(false)
+    withObservationTracking {
+        _ = player.displayedEpisodeID
+        _ = player.queueTarget
+        _ = player.chapterIndex
+        _ = player.chapterRows
+        _ = player.sleepTimer
+        _ = player.wantsPlayback
+    } onChange: {
+        observedChanged.withLock { $0 = true }
+    }
+
+    // Multiple position ticks within the same chapter must not invalidate Inspector or SleepMenu projections.
+    for sec in [5.0, 10.0, 15.0, 20.0] {
+        clock.advance(5)
+        audio.tick(sec)
+        await player.settle()
+    }
+    #expect(player.display?.position == 20)
+    #expect(!observedChanged.withLock { $0 })
+
+    // Crossing a chapter boundary updates chapterIndex as expected.
+    clock.advance(45)
+    audio.tick(65)
+    await player.settle()
+    #expect(player.chapterIndex == 1)
+    #expect(observedChanged.withLock { $0 })
+
+    await player.shutdown()
+}
+
+@MainActor @Test func inspectorChapterArtworkVerifiesChapterStartsBeforeReusingPlaybackIndex() async throws {
+    let playbackChapters = [
+        Chapter(start: 0, title: "Intro", artwork: Artwork(url: "https://example.test/p0.jpg"), url: nil),
+        Chapter(start: 60, title: "Main", artwork: Artwork(url: "https://example.test/p1.jpg"), url: nil),
+    ]
+    let (_, player, audio, clock) = try await playbackFixture(chapters: playbackChapters)
+    player.play(); await player.settle()
+    clock.advance(30)
+    audio.tick(30)
+    await player.settle()
+    #expect(player.chapterIndex == 0)
+
+    // Inspector row has the same chapter count (2), but DIFFERENT start times (0 and 20):
+    // at live position 30s, inspector must pick chapter 1 (start 20s), not playback's chapterIndex 0.
+    let mismatchedChapters = [
+        Chapter(start: 0, title: "A", artwork: Artwork(url: "https://example.test/m0.jpg"), url: nil),
+        Chapter(start: 20, title: "B", artwork: Artwork(url: "https://example.test/m1.jpg"), url: nil),
+    ]
+    let episode = Episode(
+        id: "a", subscriptionId: "s1", guid: "a", title: "Episode",
+        description: "", published: 0, duration: 100,
+        audioUrl: "https://example.test/ep.mp3",
+        artwork: Artwork(url: "https://example.test/show.jpg"),
+        chapters: mismatchedChapters,
+        audioUpdatedAt: nil
+    )
+    let row = EpisodeRow(
+        id: "a", episode: episode, shareURL: nil, title: "Episode", podcast: "Podcast",
+        artworkURL: URL(string: "https://example.test/show.jpg"), published: 0, length: 100,
+        badge: EpisodeBadge(playlistID: defaultPlaylistId), positionSource: nil, initialPosition: 0,
+        isCursor: true, ordinal: 1, available: true, hasChapters: true
+    )
+    let resolved = InspectorArtwork.resolvedArtworkURL(for: row, playback: player)
+    #expect(resolved == URL(string: "https://example.test/m1.jpg"))
+
+    await player.shutdown()
+}

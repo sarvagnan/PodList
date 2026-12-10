@@ -29,6 +29,7 @@ export class Transport extends Context.Service<
   Transport,
   {
     readonly serverVersion?: Effect.Effect<number, Offline>
+    readonly invalidateServerVersion?: Effect.Effect<void>
     readonly bringOverCatalogue?: (
       payload: Subscriptions.BringOverRequest
     ) => Effect.Effect<void, Offline>
@@ -58,23 +59,65 @@ export class Transport extends Context.Service<
     Layer.effect(
       Transport,
       Effect.gen(function* () {
+        let cachedServerVersion: number | undefined
+        let serverAcceptsGzip = false
+        const trackAcceptEncoding = (value: string | null | undefined) => {
+          if (typeof value !== "string") return
+          serverAcceptsGzip = value
+            .toLowerCase()
+            .split(",")
+            .some((part) => part.trim().split(";")[0]?.trim() === "gzip")
+        }
+        const gzipString = async (encoded: string): Promise<Uint8Array<ArrayBuffer>> => {
+          const stream = new Blob([encoded]).stream().pipeThrough(new CompressionStream("gzip"))
+          return new Uint8Array(await new Response(stream).arrayBuffer())
+        }
         const client = yield* HttpApiClient.make(PodListApi, {
-          transformClient: HttpClient.mapRequest(HttpClientRequest.prependUrl(baseUrl))
+          transformClient: (httpClient) =>
+            httpClient.pipe(
+              HttpClient.mapRequest(HttpClientRequest.prependUrl(baseUrl)),
+              HttpClient.tap((response) =>
+                Effect.sync(() => {
+                  trackAcceptEncoding(response.headers["accept-encoding"])
+                })
+              )
+            )
         })
         const offline = (e: unknown) => new Offline(e instanceof Error ? e.message : String(e))
+        const invalidateServerVersion = Effect.sync(() => {
+          cachedServerVersion = undefined
+          serverAcceptsGzip = false
+        })
         const json = (path: string, body?: unknown) =>
           Effect.tryPromise({
             try: async (signal) => {
+              const headers: Record<string, string> = {
+                "content-type": "application/json",
+                [Protocol.versionHeader]: String(Protocol.version)
+              }
+              let requestBody: BodyInit | undefined
+              if (body !== undefined) {
+                const encoded = JSON.stringify(body)
+                if (
+                  serverAcceptsGzip &&
+                  typeof CompressionStream !== "undefined" &&
+                  new TextEncoder().encode(encoded).byteLength >= 1024
+                ) {
+                  requestBody = await gzipString(encoded)
+                  headers["content-encoding"] = "gzip"
+                } else {
+                  requestBody = encoded
+                }
+              }
               const response = await fetch(`${baseUrl}/api/${path}`, {
                 method: body === undefined ? "GET" : "POST",
                 signal,
-                headers: {
-                  "content-type": "application/json",
-                  [Protocol.versionHeader]: String(Protocol.version)
-                },
-                ...(body === undefined ? {} : { body: JSON.stringify(body) })
+                headers,
+                ...(requestBody === undefined ? {} : { body: requestBody })
               })
+              trackAcceptEncoding(response.headers.get("accept-encoding"))
               if (response.status === 426 || response.status === 422) {
+                cachedServerVersion = undefined
                 const error = (await response.json()) as {
                   _tag?: string
                   minimumProtocolVersion?: number
@@ -96,12 +139,21 @@ export class Transport extends Context.Service<
             },
             catch: (error) => (error instanceof Offline ? error : offline(error))
           })
-        const serverVersion = client.system.health().pipe(
-          Effect.map((health) => health.protocolVersion),
-          Effect.mapError(offline)
-        )
+        const serverVersion = Effect.suspend(() => {
+          if (cachedServerVersion !== undefined) return Effect.succeed(cachedServerVersion)
+          return client.system.health().pipe(
+            Effect.map((health) => {
+              if (health.protocolVersion >= Protocol.version) {
+                cachedServerVersion = health.protocolVersion
+              }
+              return health.protocolVersion
+            }),
+            Effect.mapError(offline)
+          )
+        })
         return Transport.of({
           serverVersion,
+          invalidateServerVersion,
           bringOverCatalogue: (payload) =>
             client.subscriptions.bringOver({ payload }).pipe(
               Effect.asVoid,
@@ -121,8 +173,10 @@ export class Transport extends Context.Service<
               const required = Protocol.requiredVersion(operations.map((o) => o.change._tag))
               if (required > Protocol.legacyVersion) {
                 const version = yield* serverVersion
-                if (version < required)
+                if (version < required) {
+                  cachedServerVersion = undefined
                   return yield* Effect.fail(new SyncBlocked("UnsupportedOperation", version))
+                }
               }
               const raw = yield* json("sync/push", {
                 operations: operations.map((operation) =>

@@ -303,4 +303,20 @@ private let art = URL(string: "https://publisher.example/art.png")!
     #expect(InspectorArtwork(row: row, app: app, loadsArtwork: true).resolution == .standard)
     #expect(InspectorArtwork(row: row, app: app, loadsArtwork: true, inNowPlaying: true).resolution == .large)
 }
+
+@MainActor @Test func thumbnailBucketRequests128pxAndNegotiatesAVIFAndWebP() async throws {
+    let directory = temporaryDirectory()
+    defer { try? FileManager.default.removeItem(at: directory) }
+    let server = Requests()
+    let reply = png(width: 128, height: 128)
+    let images = ArtworkImages(directory: directory, publisher: Publisher(), server: { server.record($0); return reply })
+    images.origin = URL(string: "https://podlist.example")!
+    #expect(await images.image(art, size: .thumbnail) != nil)
+    let asked = server.urls.withLock { $0.map(\.absoluteString) }
+    #expect(asked == ["https://podlist.example/api/artwork?url=https%3A%2F%2Fpublisher.example%2Fart.png&size=128"])
+    let request = ArtworkImages.makeRequest(for: try #require(ArtworkImages.serverURL(URL(string: "https://podlist.example")!, image: art, size: .thumbnail)))
+    #expect(request.value(forHTTPHeaderField: "Accept") == "image/avif, image/webp, image/*;q=0.8")
+    #expect(ArtworkView(url: art, title: "Show", size: 44).effectiveResolution == .thumbnail)
+    #expect(ArtworkView(url: art, title: "Show", size: 96).effectiveResolution == .standard)
+}
 #endif

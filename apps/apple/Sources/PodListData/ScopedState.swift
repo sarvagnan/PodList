@@ -11,21 +11,35 @@ struct StateWriteScope {
 
     init() {}
 
+    private static func isASCII(_ value: String) -> Bool {
+        value.utf8.allSatisfy { $0 < 0x80 }
+    }
+
     init?(_ changes: [Change], capturingInverse: Bool) {
         for change in changes {
             switch change {
             case let .setStar(id, _):
+                guard Self.isASCII(id) else { return nil }
                 episodes.insert(id)
             case let .markUnplayed(id):
+                guard Self.isASCII(id) else { return nil }
                 episodes.insert(id)
                 if capturingInverse { memberships.insert(id) }
             case let .markPlayed(id, _):
+                guard Self.isASCII(id) else { return nil }
                 episodes.insert(id)
                 memberships.insert(id)
-            case let .addEntry(id, _, _), let .moveEntry(id, _, _), let .removeEntry(id, _),
-                 let .setCursor(id, _), let .setActivePlaylist(id):
+            case let .addEntry(id, episodeId, _), let .moveEntry(id, episodeId, _), let .removeEntry(id, episodeId):
+                guard Self.isASCII(id), Self.isASCII(episodeId) else { return nil }
                 playlists.insert(id)
-            case let .reportPosition(id, _, _, _, listening):
+            case let .setCursor(id, episodeId):
+                guard Self.isASCII(id), episodeId.map(Self.isASCII) ?? true else { return nil }
+                playlists.insert(id)
+            case let .setActivePlaylist(id):
+                guard Self.isASCII(id) else { return nil }
+                playlists.insert(id)
+            case let .reportPosition(id, episodeId, _, _, listening):
+                guard Self.isASCII(id), Self.isASCII(episodeId) else { return nil }
                 playlists.insert(id)
                 readsListeningLog = readsListeningLog || listening?.isEmpty == false
             case let .recordListening(amounts):
@@ -51,7 +65,7 @@ extension SQLite {
             let related = try read("""
                 SELECT DISTINCT i.playlist_id FROM json_each(?) requested
                 JOIN entry_index i ON i.episode_id = requested.value
-                """, [.text(try ProtocolJSON.encode(scope.memberships))]) { $0.text(0)! }
+                """, [.text(try ProtocolJSON.encodeCompact(scope.memberships))]) { $0.text(0)! }
             playlists.formUnion(related)
         }
         if !playlists.isEmpty {
@@ -66,7 +80,7 @@ extension SQLite {
 
     func stateRows(_ table: String, key: String, matching ids: [String]) throws -> [Row] {
         try query("SELECT * FROM \(table) WHERE \(key) IN (SELECT value FROM json_each(?))",
-                  [.text(try ProtocolJSON.encode(ids))])
+                  [.text(try ProtocolJSON.encodeCompact(ids))])
     }
 }
 
@@ -75,12 +89,12 @@ extension LocalDatabase {
         var after = try StateIndex.stateToRows(state)
         // Slicing the Playlist array changes its Swift indices. Keep the
         // persisted ordinals, which are global across all live Playlists.
-        let ordinals = Dictionary(uniqueKeysWithValues: (before["playlist"] ?? []).map {
-            ($0["id"]!.string!, $0["ordinal"]!)
-        })
+        let ordinals = Dictionary((before["playlist"] ?? []).map {
+            (Data($0["id"]!.string!.utf8), $0["ordinal"]!)
+        }, uniquingKeysWith: { first, _ in first })
         after["playlist"] = after["playlist"]?.map { row in
             var row = row
-            row["ordinal"] = ordinals[row["id"]!.string!]
+            row["ordinal"] = ordinals[Data(row["id"]!.string!.utf8)]
             return row
         }
         try writeStateRows(after, from: before, scoped: true)

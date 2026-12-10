@@ -437,3 +437,27 @@ it.live("releases admission on a refused transport handshake", () =>
     )
   )
 )
+
+it.live("sends a JSON heartbeat frame to an idle client across fallback poll ticks", () =>
+  Effect.gen(function* () {
+    const server = yield* HttpServer.HttpServer
+    const origin = HttpServer.formatAddress(server.address)
+    const client = connect(`${origin.replace("http:", "ws:")}/api/live?state=0&library=0`, origin)
+    try {
+      expect(yield* Effect.promise(client.next)).toEqual({ state: 0, library: 0, reset: false })
+      // Wait past multiple 500ms LibraryCursor fallback ticks; an idle socket must still
+      // receive a heartbeat JSON frame rather than starving its timeout.
+      const heartbeat = yield* Effect.promise(client.next)
+      expect(heartbeat).toEqual({ state: 0, library: 0, reset: false })
+    } finally {
+      client.socket.terminate()
+    }
+  }).pipe(
+    Effect.provide(
+      HttpRouter.serve(makeLiveRoute({ ...liveLimits, heartbeatMs: 1200 })).pipe(
+        Layer.provideMerge(transport()),
+        Layer.provideMerge(services)
+      )
+    )
+  )
+)

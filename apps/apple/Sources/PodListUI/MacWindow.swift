@@ -421,7 +421,7 @@ public struct PodListWindow: SwiftUI.View {
     private func editOrigin(in library: LibraryModel) -> EditOrigin {
         if let podcastFeed { return .podcast(podcastFeed) }
         if case let .subscription(id) = window.destination,
-           let feed = library.subscriptions.first(where: { $0.id == id })?.feedUrl { return .podcast(feed) }
+           let feed = library.activeSubscription(id)?.feedUrl { return .podcast(feed) }
         return .library(window.destination)
     }
 
@@ -599,7 +599,7 @@ public struct PodListWindow: SwiftUI.View {
                             Section {
                                 ForEach(group.subscriptions, id: \.id) { subscription in
                                     HStack(spacing: 12) {
-                                        ArtworkView(url: subscription.artwork.flatMap { URL(string: $0.url) }, title: subscription.title, size: 44)
+                                        ArtworkView(url: subscription.artwork.flatMap { URL(string: $0.url) }, title: subscription.title, size: 44, resolution: .thumbnail)
                                         Text(subscription.title).macContentFont(.headline).fixedSize(horizontal: false, vertical: true)
                                         Spacer()
                                         Button { window.navigate(to: .subscription(subscription.id)) } label: {
@@ -658,7 +658,7 @@ public struct PodListWindow: SwiftUI.View {
                     }.disabled(editing.busy)
                 }
                 Toggle("Clear on Played", isOn: Binding(get: {
-                    app.library?.state.playlists.first { $0.id == id }?.clearOnPlayed ?? playlist.clearOnPlayed
+                    app.library?.playlist(id)?.clearOnPlayed ?? playlist.clearOnPlayed
                 }, set: { value in
                     EditOrigin.start(origin) { await editing.edit([.setClearOnPlayed(playlistId: id, clearOnPlayed: value)], name: "Clear on Played") }
                 })).disabled(editing.busy)
@@ -745,7 +745,7 @@ public struct PodListWindow: SwiftUI.View {
         // Only the deleted Playlist preview needs to observe sheet presentation.
         // A New Playlist or Add sheet is otherwise owned by PlaylistSheetHost.
         guard !isPodcastPage, case let .playlist(id) = window.destination,
-              let playlist = library.trash.first(where: { $0.playlist.id == id })?.playlist,
+              let playlist = library.trashedPlaylist(id),
               case .settings(id) = playlistPresentation.sheet else { return nil }
         return playlist
     }

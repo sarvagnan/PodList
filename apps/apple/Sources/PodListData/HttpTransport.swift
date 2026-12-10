@@ -1,5 +1,7 @@
 import Foundation
 import PodListDomain
+import Synchronization
+import zlib
 
 public struct ServerAddress: Sendable, Equatable {
     public let origin: URL
@@ -23,16 +25,117 @@ private final class NoRedirects: NSObject, URLSessionTaskDelegate {
     }
 }
 
-public struct HttpTransport: SyncTransport {
-    private let address: ServerAddress
-    private let session: URLSession
-    public init(address: ServerAddress) {
-        self.address = address
-        let configuration = URLSessionConfiguration.ephemeral
-        configuration.httpCookieStorage = nil
-        configuration.urlCredentialStorage = nil
-        session = URLSession(configuration: configuration, delegate: NoRedirects(), delegateQueue: nil)
+enum GzipCodec {
+    /// Standard RFC 1952 gzip framing (`windowBits = 15 + 16`) via system `zlib`.
+    static func compress(_ input: Data) -> Data? {
+        var stream = z_stream()
+        let initStatus = deflateInit2_(
+            &stream,
+            Z_DEFAULT_COMPRESSION,
+            Z_DEFLATED,
+            MAX_WBITS + 16,
+            8,
+            Z_DEFAULT_STRATEGY,
+            ZLIB_VERSION,
+            Int32(MemoryLayout<z_stream>.size)
+        )
+        guard initStatus == Z_OK else { return nil }
+        defer { deflateEnd(&stream) }
+
+        let bound = Int(deflateBound(&stream, uLong(input.count))) + 32
+        var output = Data(count: max(64, bound))
+        var produced = 0
+
+        let status: Int32 = input.withUnsafeBytes { rawIn in
+            stream.next_in = UnsafeMutablePointer(mutating: rawIn.bindMemory(to: Bytef.self).baseAddress)
+            stream.avail_in = uInt(input.count)
+            var code: Int32 = Z_OK
+            repeat {
+                if produced >= output.count {
+                    output.count += max(1024, output.count / 2)
+                }
+                let remaining = output.count - produced
+                code = output.withUnsafeMutableBytes { rawOut in
+                    let base = rawOut.bindMemory(to: Bytef.self).baseAddress!
+                    stream.next_out = base.advanced(by: produced)
+                    stream.avail_out = uInt(remaining)
+                    return deflate(&stream, Z_FINISH)
+                }
+                produced = Int(stream.total_out)
+            } while code == Z_OK
+            return code
+        }
+
+        guard status == Z_STREAM_END else { return nil }
+        output.count = produced
+        return output
     }
+}
+
+public struct HttpTransport: SyncTransport {
+    static let memoryCacheCapacity = 16 * 1024 * 1024
+    static let diskCacheCapacity = 64 * 1024 * 1024
+    static let gzipThresholdBytes = 1024
+
+    private static let defaultCache: URLCache = {
+        let dir = FileManager.default.urls(for: .cachesDirectory, in: .userDomainMask).first?
+            .appendingPathComponent("PodList/HTTP", isDirectory: true)
+        if let dir {
+            do {
+                try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+                return URLCache(memoryCapacity: memoryCacheCapacity, diskCapacity: diskCacheCapacity, directory: dir)
+            } catch {}
+        }
+        return URLCache(memoryCapacity: memoryCacheCapacity, diskCapacity: 0)
+    }()
+
+    private final class State: Sendable {
+        let session: URLSession
+        let cache: URLCache
+        let acceptsGzip = Mutex(false)
+        init(cache: URLCache) {
+            self.cache = cache
+            let configuration = URLSessionConfiguration.default
+            configuration.httpCookieStorage = nil
+            configuration.httpShouldSetCookies = false
+            configuration.urlCredentialStorage = nil
+            configuration.urlCache = cache
+            configuration.requestCachePolicy = .useProtocolCachePolicy
+            session = URLSession(configuration: configuration, delegate: NoRedirects(), delegateQueue: nil)
+        }
+        deinit {
+            session.finishTasksAndInvalidate()
+        }
+    }
+
+    private let address: ServerAddress
+    private let state: State
+
+    public init(address: ServerAddress) {
+        self.init(address: address, cache: nil)
+    }
+
+    init(address: ServerAddress, cache: URLCache?) {
+        self.address = address
+        self.state = State(cache: cache ?? Self.defaultCache)
+    }
+
+    var urlCache: URLCache { state.cache }
+    var serverAcceptsGzip: Bool { state.acceptsGzip.withLock { $0 } }
+
+    static func advertisesGzip(_ headerValue: String?) -> Bool {
+        guard let headerValue else { return false }
+        for token in headerValue.split(separator: ",") {
+            let parts = token.split(separator: ";").map { $0.trimmingCharacters(in: .whitespaces).lowercased() }
+            guard parts.first == "gzip" else { continue }
+            let disabled = parts.dropFirst().contains { part in
+                part.hasPrefix("q=") && Double(part.dropFirst(2)) == 0
+            }
+            if !disabled { return true }
+        }
+        return false
+    }
+
     public func request(method: String, path: String, body: String?) async throws -> String {
         guard path.hasPrefix("/api/"), let url = URL(string: address.origin.absoluteString + path),
               url.host == address.origin.host, url.scheme == address.origin.scheme, url.port == address.origin.port
@@ -44,12 +147,36 @@ public struct HttpTransport: SyncTransport {
         request.setValue("application/json", forHTTPHeaderField: "Accept")
         request.setValue(String(SyncProtocol.version), forHTTPHeaderField: SyncProtocol.header)
         if let body {
-            request.httpBody = Data(body.utf8)
+            let rawBody = Data(body.utf8)
+            if method.uppercased() == "POST",
+               rawBody.count >= Self.gzipThresholdBytes,
+               state.acceptsGzip.withLock({ $0 }),
+               let compressed = GzipCodec.compress(rawBody),
+               compressed.count < rawBody.count {
+                request.httpBody = compressed
+                request.setValue("gzip", forHTTPHeaderField: "Content-Encoding")
+            } else {
+                request.httpBody = rawBody
+            }
             request.setValue("application/json; charset=utf-8", forHTTPHeaderField: "Content-Type")
         }
-        let (data, response) = try await session.data(for: request)
+        let (data, response) = try await state.session.data(for: request)
         guard let http = response as? HTTPURLResponse else { throw SyncResponseFailure() }
+        if let acceptEncoding = http.value(forHTTPHeaderField: "Accept-Encoding") {
+            let supportsGzip = Self.advertisesGzip(acceptEncoding)
+            state.acceptsGzip.withLock { $0 = supportsGzip }
+        }
         if [426, 422].contains(http.statusCode), let failure = try? JSONDecoder().decode(SyncCompatibilityFailure.self, from: data), failure.isCompatibilityError { throw failure }
+        if http.statusCode == 304 {
+            if let cached = state.cache.cachedResponse(for: request),
+               let text = String(data: cached.data, encoding: .utf8) {
+                return text
+            }
+            if !data.isEmpty, let text = String(data: data, encoding: .utf8) {
+                return text
+            }
+            throw HttpFailure(status: 304)
+        }
         guard (200...299).contains(http.statusCode) else { throw HttpFailure(status: http.statusCode) }
         guard let text = String(data: data, encoding: .utf8) else { throw SyncResponseFailure("Response is not UTF-8") }
         return text

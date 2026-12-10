@@ -3,6 +3,8 @@ package app.podlist
 import android.app.Application
 import android.net.ConnectivityManager
 import android.net.Network
+import androidx.compose.runtime.Immutable
+import androidx.compose.runtime.Stable
 import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
 import app.podlist.data.*
@@ -25,6 +27,7 @@ import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.update
 import kotlinx.serialization.SerializationException
 
+@Immutable
 data class AppMessage(
     val resource: Int,
     val actionResource: Int = R.string.undo,
@@ -36,15 +39,75 @@ data class AppMessage(
 
 enum class ConnectionError { Address, Offline, Tls, Server, Response }
 enum class SyncStatus { Loading, Ready, Offline, Error, UpdateRequired }
+@Stable
 data class Session(val source: LibrarySource, val db: LocalDatabase, val deviceId: String) {
     internal val feedRefresh = FeedRefresh()
 }
+@Immutable
 data class BringOverUi(val origin: String, val counts: BringOverCounts, val job: BringOverJob? = null, val running: Boolean = false, val error: Boolean = false)
 
 /** Process-local lifecycle adapter; all protocol decisions and durable data live in :data. */
+@Stable
 class AppModel(application: Application) : AndroidViewModel(application) {
     internal val playback = MutableStateFlow<PlaybackUi?>(null)
+    internal val playbackProgress = MutableStateFlow(PlaybackProgress())
     internal var playbackHost: PlaybackHost? = null
+
+    internal fun currentPlaybackPosition(fallback: Double): Double {
+        val current = playback.value
+        val progress = playbackProgress.value
+        return if (current != null && progress.episodeId == current.metadata.episodeId) progress.position else fallback
+    }
+
+    internal fun clearPlayback() {
+        playback.value = null
+        playbackProgress.value = PlaybackProgress()
+    }
+
+    /**
+     * Emits a high-frequency playback tick to [playbackProgress] while keeping [playback]
+     * reference-equal whenever non-ticking UI state (episode, play/pause, speed, sleep,
+     * chapterIndex, artwork, queue counts) is unchanged.
+     */
+    internal fun updatePlaybackTick(
+        episodeId: String,
+        position: Double,
+        duration: Double?,
+        chapterIndex: Int,
+        artwork: String?,
+        playing: Boolean,
+        speed: Float,
+        buffering: Boolean,
+        error: Boolean,
+        sleep: SleepTimer?,
+    ): Boolean {
+        val current = playback.value ?: return false
+        if (current.metadata.episodeId != episodeId) return false
+        playbackProgress.value = PlaybackProgress(episodeId, position, duration)
+        if (current.duration == duration &&
+            current.playing == playing &&
+            current.speed == speed &&
+            current.buffering == buffering &&
+            current.error == error &&
+            current.sleep == sleep &&
+            current.chapterIndex == chapterIndex &&
+            current.artwork == artwork
+        ) {
+            return false
+        }
+        playback.value = current.copy(
+            position = position,
+            duration = duration,
+            playing = playing,
+            speed = speed,
+            buffering = buffering,
+            error = error,
+            sleep = sleep,
+            chapterIndex = chapterIndex,
+            artwork = artwork,
+        )
+        return true
+    }
     private var mediaController: com.google.common.util.concurrent.ListenableFuture<MediaController>? = null
     val gettingStartedRequest = MutableStateFlow<OneShotEvent<Unit>?>(null)
     internal val incomingFeed = MutableStateFlow<String?>(null)
@@ -87,7 +150,10 @@ class AppModel(application: Application) : AndroidViewModel(application) {
     fun seek(seconds: Double) = withPlayback { it.seek(seconds) }
     fun speed(value: Float) = withPlayback { it.speed(value) }
     fun sleep(timer: SleepTimer?) = withPlayback { it.sleep(timer) }
-    fun flushPlayback() { playbackHost?.flush() }
+    fun flushPlayback() {
+        playbackHost?.flush()
+        flushDeferredSync()
+    }
     internal val restorePlaylistDraft = MutableStateFlow<OneShotEvent<List<String>>?>(null)
     internal val reveal = MutableStateFlow<OneShotEvent<Reveal>?>(null)
     internal val settingReveal = MutableStateFlow<SettingReveal?>(null)
@@ -412,7 +478,19 @@ class AppModel(application: Application) : AndroidViewModel(application) {
             if (supported) edit(change) else messages.trySend(AppMessage(R.string.feed_check_server_update))
         }
     }
-    fun requestSync() { triggers.trySend(Unit) }
+    @Volatile private var lastSyncCompletedAt = 0L
+    @Volatile private var deferredPlaybackSync = false
+    fun requestSync() {
+        deferredPlaybackSync = false
+        triggers.trySend(Unit)
+    }
+    internal fun requestDeferredSync() {
+        deferredPlaybackSync = true
+        if (android.os.SystemClock.elapsedRealtime() - lastSyncCompletedAt >= 60_000L) requestSync()
+    }
+    internal fun flushDeferredSync() {
+        if (deferredPlaybackSync) requestSync()
+    }
     fun retrySync() {
         viewModelScope.launch {
             withContext(Dispatchers.IO) { (_session.value?.source as? ServerLibrary)?.retrySync() }
@@ -544,12 +622,14 @@ class AppModel(application: Application) : AndroidViewModel(application) {
                 if (address != null && revision.value == 0L && status.value != SyncStatus.UpdateRequired) status.value = SyncStatus.Loading
                 try {
                     compatibilityFailure?.let { throw it }
+                    deferredPlaybackSync = false
                     val pendingBringOver = address != null && withContext(Dispatchers.IO) { next.db.bringOverPending() }
                     if (pendingBringOver) {
                         _bringOver.update { it?.copy(running = true, error = false) }
                         val transfer = transfer(next)
                         withContext(Dispatchers.IO) { transfer.resume(); next.db.setMeta("bringOverError", "false") }
                     } else withContext(Dispatchers.IO) { next.source.refresh() }
+                    lastSyncCompletedAt = android.os.SystemClock.elapsedRealtime()
                     withContext(Dispatchers.IO) { next.db.initializeGettingStarted() }
                     status.value = SyncStatus.Ready
                 } catch (error: Exception) {

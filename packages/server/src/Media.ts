@@ -17,6 +17,7 @@ export const AudioRoute = HttpRouter.use((router) =>
   Effect.gen(function* () {
     const sql = yield* SqlClient.SqlClient
     const upstream = yield* Upstream
+    // HttpRouter automatically dispatches HEAD requests to GET routes with request.method === "HEAD".
     yield* router.add("GET", MediaContract.audioPath, serveAudio(sql, upstream))
   })
 )
@@ -34,8 +35,17 @@ const serveAudio = (sql: SqlClient.SqlClient, upstream: (request: Request) => Pr
       const value = request.headers[name]
       if (value !== undefined) headers.set(name, value)
     }
-    const response = yield* Effect.tryPromise(() =>
-      upstream(new Request(episode.audio_url, { headers, redirect: "follow" }))
+    const method = request.method === "HEAD" ? "HEAD" : "GET"
+    const controller = new AbortController()
+    const response = yield* Effect.tryPromise((signal) =>
+      upstream(
+        new Request(episode.audio_url, {
+          method,
+          headers,
+          redirect: "follow",
+          signal: AbortSignal.any([controller.signal, signal])
+        })
+      )
     ).pipe(Effect.orElseSucceed(() => new Response("Upstream unreachable", { status: 502 })))
 
     const outHeaders = new Headers()
@@ -43,7 +53,40 @@ const serveAudio = (sql: SqlClient.SqlClient, upstream: (request: Request) => Pr
       const value = response.headers.get(name)
       if (value !== null) outHeaders.set(name, value)
     }
+    if (method === "HEAD") {
+      controller.abort()
+      void response.body?.cancel().catch(() => undefined)
+      return HttpServerResponse.fromWeb(
+        new Response(null, { status: response.status, headers: outHeaders })
+      )
+    }
+    const upstreamBody = response.body
+    if (upstreamBody === null) {
+      return HttpServerResponse.fromWeb(
+        new Response(null, { status: response.status, headers: outHeaders })
+      )
+    }
+    const reader = upstreamBody.getReader()
+    const body = new ReadableStream<Uint8Array>({
+      async pull(streamController) {
+        try {
+          const { done, value } = await reader.read()
+          if (done) {
+            streamController.close()
+          } else {
+            streamController.enqueue(value)
+          }
+        } catch (error) {
+          controller.abort()
+          streamController.error(error)
+        }
+      },
+      async cancel(reason) {
+        controller.abort()
+        await reader.cancel(reason).catch(() => undefined)
+      }
+    })
     return HttpServerResponse.fromWeb(
-      new Response(response.body, { status: response.status, headers: outHeaders })
+      new Response(body, { status: response.status, headers: outHeaders })
     )
   })

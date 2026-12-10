@@ -7,7 +7,12 @@ import java.io.IOException
 import java.net.URLEncoder
 import java.security.MessageDigest
 import java.util.UUID
+import java.util.concurrent.Callable
 import java.util.concurrent.CancellationException
+import java.util.concurrent.CompletableFuture
+import java.util.concurrent.ExecutionException
+import java.util.concurrent.Executors
+import java.util.concurrent.ThreadFactory
 
 /** One boundary for everything a server ordinarily supplies. State edits always use the local DB. */
 interface LibrarySource {
@@ -34,8 +39,18 @@ interface LibrarySource {
 }
 class ServerLibrary(private val db: LocalDatabase, override val server: ServerAddress, private val http: SyncTransport = HttpTransport(server), onFailure: (Exception) -> Unit = {}) : LibrarySource {
     private val sync = SyncClient(db, http, onFailure)
+    @Volatile private var needsHealthRefresh = true
     override val key = server.origin
-    override fun refresh() = sync.sync(refreshHealth = true)
+    override fun refresh() {
+        val checkHealth = needsHealthRefresh || db.getMeta("serverProtocolVersion") == null
+        try {
+            sync.sync(refreshHealth = checkHealth)
+            if (!checkHealth || sync.lastHealthRefreshed) needsHealthRefresh = false
+        } catch (error: Exception) {
+            needsHealthRefresh = true
+            throw error
+        }
+    }
     override fun refreshAllFeeds(): RefreshSummary =
         ProtocolJson.decodeFromString(http.request("POST", "/api/library/refresh", null))
 
@@ -58,7 +73,10 @@ class ServerLibrary(private val db: LocalDatabase, override val server: ServerAd
         }
     }
 
-    fun retrySync() = sync.retry()
+    fun retrySync() {
+        needsHealthRefresh = true
+        sync.retry()
+    }
     override fun search(query: String): List<DirectoryResult> = ProtocolJson.decodeFromString(http.request("GET", "/api/directory/search?q=${URLEncoder.encode(query, "UTF-8")}", null))
     override fun readPodcast(feedUrl: String): ParsedFeed = ProtocolJson.decodeFromString(http.request("POST", "/api/podcasts/read", ProtocolJson.encodeToString(mapOf("feedUrl" to feedUrl))))
     override fun bringEpisode(feedUrl: String, guid: String): String {
@@ -97,10 +115,38 @@ class ServerLibrary(private val db: LocalDatabase, override val server: ServerAd
     override fun audioFallback(episodeId: String) = server.audio(episodeId)
 }
 
-class DeviceLibrary(private val db: LocalDatabase, private val http: PublisherTransport = PublisherHttp(), private val now: () -> Long = System::currentTimeMillis) : LibrarySource {
+private const val SQL_SELECT_DEVICE_EPISODES = """SELECT id, guid, audio_url, title, published, duration, chapters_url, audio_updated_at, chapters_fetched_at
+FROM episode WHERE subscription_id = ?"""
+
+private const val SQL_UPSERT_DEVICE_EPISODE = """INSERT INTO episode (id, subscription_id, guid, title, title_folded, description, description_folded, published, duration, audio_url, artwork_url, chapters_url, audio_updated_at, chapters_fetched_at, website_url)
+VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?) ON CONFLICT(id) DO UPDATE SET guid = excluded.guid, title = excluded.title, title_folded = excluded.title_folded,
+description = excluded.description, description_folded = excluded.description_folded, published = excluded.published, duration = excluded.duration, audio_url = excluded.audio_url,
+artwork_url = excluded.artwork_url, chapters_url = excluded.chapters_url, audio_updated_at = excluded.audio_updated_at, chapters_fetched_at = excluded.chapters_fetched_at, website_url = excluded.website_url"""
+
+private val hexDigits = "0123456789abcdef".toCharArray()
+
+private fun sha256Hex24(digest: MessageDigest, input: String): String {
+    digest.reset()
+    val bytes = digest.digest(input.toByteArray(Charsets.UTF_8))
+    val chars = CharArray(24)
+    for (i in 0 until 12) {
+        val b = bytes[i].toInt()
+        chars[i * 2] = hexDigits[(b ushr 4) and 0x0f]
+        chars[i * 2 + 1] = hexDigits[b and 0x0f]
+    }
+    return String(chars)
+}
+
+class DeviceLibrary(
+    private val db: LocalDatabase,
+    private val http: PublisherTransport = PublisherHttp(),
+    private val now: () -> Long = System::currentTimeMillis
+) : LibrarySource {
     override val key = "standalone"
     override val server: ServerAddress? = null
     private val lock = Any()
+    private val inFlightFeeds = HashMap<String, CompletableFuture<FeedOutcome>>()
+    private val feedGenerations = HashMap<String, Long>()
     override fun artwork(url: String, size: Int) = url
     override fun audioFallback(episodeId: String): String? = null
     override fun search(query: String) = PodcastDirectory(http).search(query)
@@ -139,27 +185,29 @@ class DeviceLibrary(private val db: LocalDatabase, private val http: PublisherTr
             val id = it["id"] as String
             if (it["unsubscribed_at"] != null && db.query("SELECT subscription_id FROM feed_state WHERE subscription_id = ?", listOf(id)).isEmpty()) {
                 val feed = readPodcast(feedUrl)
-                db.transaction { store(id, feed); remember(id, PublisherResponse(200, "")) }
+                db.transaction { store(id, feed); remember(id, null, null) }
             }
             db.execute("UPDATE subscription SET unsubscribed_at = NULL WHERE id = ?", listOf(id))
+            bumpGeneration(id)
             db.notifyChanged()
             return@synchronized subscription(id)
         }
-        val response = http.get(feedUrl, mapOf("Accept" to "application/rss+xml, application/xml, text/xml"))
-        if (response.status !in 200..299) throw HttpFailure(response.status)
-        val feed = readPodcastFeed(response.body)
+        val fetched = fetchAndParse(feedUrl, null, null, requireBody = true)
+        val feed = checkNotNull(fetched.feed)
         val id = "sub_${UUID.randomUUID()}"
         db.transaction {
             execute("INSERT INTO subscription (id, feed_url, title, title_folded, subscribed_at) VALUES (?, ?, ?, ?, ?)", listOf(id, feedUrl, feed.title, Mentions.fold(feed.title), now()))
             store(id, feed)
-            remember(id, response)
+            remember(id, fetched.etag, fetched.lastModified)
         }
+        bumpGeneration(id)
         db.notifyChanged()
         subscription(id)
     }
     override fun unsubscribe(id: String) = synchronized(lock) {
         subscription(id) // Missing ids fail before changing anything.
         db.execute("UPDATE subscription SET unsubscribed_at = coalesce(unsubscribed_at, ?) WHERE id = ?", listOf(now(), id))
+        bumpGeneration(id)
         db.notifyChanged()
     }
     fun subscriptions() = db.query("SELECT id FROM subscription ORDER BY title").map { subscription(it["id"] as String) }
@@ -190,94 +238,433 @@ class DeviceLibrary(private val db: LocalDatabase, private val http: PublisherTr
         (db.query("SELECT value FROM setting WHERE key = 'feedRefreshMinutes'").firstOrNull()?.get("value") as? String)
             ?.let { ProtocolJson.decodeFromString<Long>(it) } ?: FeedPolling.DefaultMinutes
 
+    private data class FeedStateSnapshot(
+        val checkedAt: Long?,
+        val failures: Int,
+        val etag: String?,
+        val lastModified: String?,
+        val lastError: String?,
+    )
+
+    private data class DueFeed(
+        val id: String,
+        val url: String,
+        val generation: Long,
+        val snapshot: FeedStateSnapshot,
+    )
+
+    private data class ClaimedFeed(
+        val target: DueFeed,
+        val future: CompletableFuture<FeedOutcome>,
+    )
+
+    private data class FetchedFeed(
+        val feed: ParsedFeed?,
+        val etag: String?,
+        val lastModified: String?,
+    )
+
+    private sealed interface FeedOutcome {
+        data object Updated : FeedOutcome
+        data object NotModified : FeedOutcome
+        data object Missing : FeedOutcome
+        data object Stale : FeedOutcome
+        data class Failed(val cause: Exception) : FeedOutcome
+    }
+
+    private fun bumpGeneration(id: String) {
+        feedGenerations[id] = (feedGenerations[id] ?: 0L) + 1L
+    }
+
+    private fun isStillCurrentLocked(id: String, generation: Long, snapshot: FeedStateSnapshot): Boolean {
+        if ((feedGenerations[id] ?: 0L) != generation) return false
+        val row = db.query(
+            "SELECT checked_at, COALESCE(failures, 0) AS failures, etag, last_modified, last_error FROM feed_state WHERE subscription_id = ?",
+            listOf(id)
+        ).firstOrNull()
+        val current = FeedStateSnapshot(
+            checkedAt = (row?.get("checked_at") as? Number)?.toLong(),
+            failures = (row?.get("failures") as? Number)?.toInt() ?: 0,
+            etag = row?.get("etag") as? String,
+            lastModified = row?.get("last_modified") as? String,
+            lastError = row?.get("last_error") as? String,
+        )
+        return current == snapshot
+    }
+
+    private fun fetchAndParse(
+        url: String,
+        etag: String?,
+        lastModified: String?,
+        requireBody: Boolean = false,
+    ): FetchedFeed {
+        val headers = mutableMapOf("Accept" to "application/rss+xml, application/xml, text/xml")
+        etag?.let { headers["If-None-Match"] = it }
+        lastModified?.let { headers["If-Modified-Since"] = it }
+        var response: PublisherResponse? = http.get(url, headers)
+        val status = response!!.status
+        val responseEtag = response.etag
+        val responseLastModified = response.lastModified
+        val feed = when {
+            !requireBody && status == 304 -> {
+                response = null
+                null
+            }
+            status in 200..299 -> {
+                val body = response.body
+                response = null
+                readPodcastFeed(body)
+            }
+            else -> throw HttpFailure(status)
+        }
+        return FetchedFeed(
+            feed = feed,
+            etag = if (status == 304) etag else responseEtag,
+            lastModified = if (status == 304) lastModified else responseLastModified,
+        )
+    }
+
+    private fun executeClaimedTarget(target: DueFeed, future: CompletableFuture<FeedOutcome>): FeedOutcome {
+        var result: FeedOutcome? = null
+        var failure: Throwable? = null
+        try {
+            val fetched = try {
+                fetchAndParse(target.url, target.snapshot.etag, target.snapshot.lastModified)
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                var notified = false
+                val outcome = synchronized(lock) {
+                    db.transaction {
+                        val active = db.query("SELECT 1 FROM subscription WHERE id = ? AND unsubscribed_at IS NULL", listOf(target.id)).isNotEmpty()
+                        if (!active) return@transaction FeedOutcome.Missing
+                        if (!isStillCurrentLocked(target.id, target.generation, target.snapshot)) return@transaction FeedOutcome.Stale
+                        db.execute(
+                            """INSERT INTO feed_state (subscription_id, checked_at, failures, last_error) VALUES (?, ?, 1, ?)
+                            ON CONFLICT(subscription_id) DO UPDATE SET checked_at = excluded.checked_at, failures = feed_state.failures + 1, last_error = excluded.last_error""",
+                            listOf(target.id, now(), e.message)
+                        )
+                        bumpGeneration(target.id)
+                        notified = true
+                        FeedOutcome.Failed(e)
+                    }
+                }
+                if (notified) db.notifyChanged()
+                result = outcome
+                return outcome
+            }
+
+            var notified = false
+            val outcome = synchronized(lock) {
+                db.transaction {
+                    val active = db.query("SELECT 1 FROM subscription WHERE id = ? AND unsubscribed_at IS NULL", listOf(target.id)).isNotEmpty()
+                    if (!active) return@transaction FeedOutcome.Missing
+                    if (!isStillCurrentLocked(target.id, target.generation, target.snapshot)) return@transaction FeedOutcome.Stale
+                    if (fetched.feed != null) store(target.id, fetched.feed)
+                    remember(target.id, fetched.etag, fetched.lastModified)
+                    bumpGeneration(target.id)
+                    notified = true
+                    if (fetched.feed != null) FeedOutcome.Updated else FeedOutcome.NotModified
+                }
+            }
+            if (notified) db.notifyChanged()
+            result = outcome
+            return outcome
+        } catch (t: Throwable) {
+            failure = t
+            throw t
+        } finally {
+            synchronized(lock) {
+                if (inFlightFeeds[target.id] === future) inFlightFeeds.remove(target.id)
+            }
+            when {
+                result != null -> future.complete(result)
+                failure != null -> future.completeExceptionally(failure)
+                else -> future.cancel(false)
+            }
+        }
+    }
+
     private fun pollFeeds(): RefreshSummary {
-        val rows = db.query("SELECT id FROM subscription WHERE unsubscribed_at IS NULL")
         val interval = intervalMinutes()
         val skipped = mutableListOf<SkippedFeed>()
+        val claimed = mutableListOf<ClaimedFeed>()
+        synchronized(lock) {
+            val rows = db.query("""SELECT s.id, s.feed_url, f.etag, f.last_modified, f.checked_at, COALESCE(f.failures, 0) AS failures, f.last_error
+                FROM subscription s LEFT JOIN feed_state f ON f.subscription_id = s.id
+                WHERE s.unsubscribed_at IS NULL""")
+            val currentTime = now()
+            for (row in rows) {
+                val id = row["id"] as String
+                val checked = (row["checked_at"] as? Number)?.toLong()
+                val failures = (row["failures"] as Number).toInt()
+                if (!FeedPolling.decide(checked, failures, currentTime, interval).due) {
+                    skipped += SkippedFeed(id, checkNotNull(checked))
+                } else if (id !in inFlightFeeds) {
+                    val future = CompletableFuture<FeedOutcome>()
+                    inFlightFeeds[id] = future
+                    val snapshot = FeedStateSnapshot(
+                        checkedAt = checked,
+                        failures = failures,
+                        etag = row["etag"] as? String,
+                        lastModified = row["last_modified"] as? String,
+                        lastError = row["last_error"] as? String,
+                    )
+                    claimed += ClaimedFeed(
+                        target = DueFeed(id, row["feed_url"] as String, feedGenerations[id] ?: 0L, snapshot),
+                        future = future,
+                    )
+                }
+            }
+        }
+        if (claimed.isEmpty()) return RefreshSummary(0, 0, 0, 0, skipped)
+
+        val outcomes: List<FeedOutcome> = try {
+            if (claimed.size == 1) {
+                val item = claimed[0]
+                listOf(executeClaimedTarget(item.target, item.future))
+            } else {
+                val poolSize = minOf(PollConcurrency, claimed.size)
+                val executor = Executors.newFixedThreadPool(poolSize, ThreadFactory { r ->
+                    Thread(r, "podlist-feed-poll").apply { isDaemon = true }
+                })
+                try {
+                    val futures = claimed.map { item ->
+                        executor.submit(Callable { executeClaimedTarget(item.target, item.future) })
+                    }
+                    try {
+                        futures.map { future ->
+                            try {
+                                future.get()
+                            } catch (e: ExecutionException) {
+                                throw (e.cause ?: e)
+                            }
+                        }
+                    } catch (error: Throwable) {
+                        futures.forEach { it.cancel(true) }
+                        throw error
+                    }
+                } finally {
+                    executor.shutdownNow()
+                }
+            }
+        } finally {
+            // Release any claimed feeds that were cancelled before their worker task began.
+            synchronized(lock) {
+                for (item in claimed) {
+                    if (!item.future.isDone) {
+                        if (inFlightFeeds[item.target.id] === item.future) inFlightFeeds.remove(item.target.id)
+                        item.future.cancel(false)
+                    }
+                }
+            }
+        }
+
         var updated = 0
         var notModified = 0
         var failed = 0
-        for (row in rows) {
-            val id = row["id"] as String
-            try {
-                when (pollFeed(id, interval) { skipped += SkippedFeed(id, it) }) {
-                    true -> updated++
-                    false -> notModified++
-                    null -> Unit
-                }
-            } catch (_: SubscriptionNotFound) {
-                // The person unsubscribed after this pass had selected its feeds.
-            } catch (_: PublisherRefreshFailed) {
-                failed++
+        for (outcome in outcomes) {
+            when (outcome) {
+                FeedOutcome.Updated -> updated++
+                FeedOutcome.NotModified -> notModified++
+                is FeedOutcome.Failed -> failed++
+                FeedOutcome.Missing, FeedOutcome.Stale -> Unit
             }
         }
         return RefreshSummary(updated + notModified + failed, updated, notModified, failed, skipped)
     }
 
     /** True when the feed changed, false when it didn't, null when it wasn't due (reported to [notDue]). */
-    private fun pollFeed(id: String, intervalMinutes: Long, notDue: (checkedAt: Long) -> Unit): Boolean? = synchronized(lock) {
-        val url = db.query("SELECT feed_url FROM subscription WHERE id = ? AND unsubscribed_at IS NULL", listOf(id))
-            .firstOrNull()?.get("feed_url") as? String ?: throw SubscriptionNotFound()
-        val state = db.query("SELECT * FROM feed_state WHERE subscription_id = ?", listOf(id)).firstOrNull()
-        val checked = (state?.get("checked_at") as? Number)?.toLong()
-        val failures = (state?.get("failures") as? Number)?.toInt() ?: 0
-        if (!FeedPolling.decide(checked, failures, now(), intervalMinutes).due) {
-            notDue(checkNotNull(checked))
-            return@synchronized null
+    private fun pollFeed(id: String, intervalMinutes: Long, notDue: (checkedAt: Long) -> Unit): Boolean? {
+        var existingFuture: CompletableFuture<FeedOutcome>? = null
+        var claimed: ClaimedFeed? = null
+        var notDueCheckedAt: Long? = null
+        synchronized(lock) {
+            val active = db.query("SELECT feed_url FROM subscription WHERE id = ? AND unsubscribed_at IS NULL", listOf(id))
+                .firstOrNull()?.get("feed_url") as? String ?: throw SubscriptionNotFound()
+            existingFuture = inFlightFeeds[id]
+            if (existingFuture == null) {
+                val state = db.query("SELECT * FROM feed_state WHERE subscription_id = ?", listOf(id)).firstOrNull()
+                val checked = (state?.get("checked_at") as? Number)?.toLong()
+                val failures = (state?.get("failures") as? Number)?.toInt() ?: 0
+                if (!FeedPolling.decide(checked, failures, now(), intervalMinutes).due) {
+                    notDueCheckedAt = checkNotNull(checked)
+                } else {
+                    val future = CompletableFuture<FeedOutcome>()
+                    inFlightFeeds[id] = future
+                    val snapshot = FeedStateSnapshot(
+                        checkedAt = checked,
+                        failures = failures,
+                        etag = state?.get("etag") as? String,
+                        lastModified = state?.get("last_modified") as? String,
+                        lastError = state?.get("last_error") as? String,
+                    )
+                    claimed = ClaimedFeed(DueFeed(id, active, feedGenerations[id] ?: 0L, snapshot), future)
+                }
+            }
+        }
+        notDueCheckedAt?.let {
+            notDue(it)
+            return null
         }
 
-        val etag = state?.get("etag") as? String
-        val lastModified = state?.get("last_modified") as? String
-        val headers = mutableMapOf("Accept" to "application/rss+xml, application/xml, text/xml")
-        etag?.let { headers["If-None-Match"] = it }
-        lastModified?.let { headers["If-Modified-Since"] = it }
-        val response: PublisherResponse
-        val feed: ParsedFeed?
-        try {
-            response = http.get(url, headers)
-            feed = when (response.status) {
-                304 -> null
-                in 200..299 -> readPodcastFeed(response.body)
-                else -> throw HttpFailure(response.status)
+        val outcome = if (existingFuture != null) {
+            try {
+                existingFuture!!.get()
+            } catch (e: ExecutionException) {
+                throw (e.cause ?: e)
             }
-        } catch (e: CancellationException) {
-            throw e
-        } catch (e: Exception) {
-            db.execute("""INSERT INTO feed_state (subscription_id, checked_at, failures, last_error) VALUES (?, ?, 1, ?)
-                ON CONFLICT(subscription_id) DO UPDATE SET checked_at = excluded.checked_at, failures = feed_state.failures + 1, last_error = excluded.last_error""", listOf(id, now(), e.message))
-            db.notifyChanged()
-            throw PublisherRefreshFailed(e)
+        } else {
+            val item = checkNotNull(claimed)
+            executeClaimedTarget(item.target, item.future)
         }
-        db.transaction {
-            if (feed == null) remember(id, PublisherResponse(304, "", etag, lastModified))
-            else {
-                store(id, feed)
-                remember(id, response)
+
+        return when (outcome) {
+            FeedOutcome.Updated -> true
+            FeedOutcome.NotModified -> false
+            FeedOutcome.Missing -> throw SubscriptionNotFound()
+            is FeedOutcome.Failed -> throw PublisherRefreshFailed(outcome.cause)
+            FeedOutcome.Stale -> {
+                val checked = synchronized(lock) {
+                    (db.query("SELECT checked_at FROM feed_state WHERE subscription_id = ?", listOf(id))
+                        .firstOrNull()?.get("checked_at") as? Number)?.toLong()
+                }
+                if (checked != null) {
+                    notDue(checked)
+                    null
+                } else {
+                    false
+                }
             }
         }
-        db.notifyChanged()
-        feed != null
     }
-    private fun remember(id: String, response: PublisherResponse) {
-        db.setMeta("feedRefreshed:$id", now().toString())
+    private fun remember(id: String, etag: String?, lastModified: String?) {
+        val current = now()
+        db.setMeta("feedRefreshed:$id", current.toString())
         db.execute("""INSERT INTO feed_state (subscription_id, etag, last_modified, checked_at, failures) VALUES (?, ?, ?, ?, 0)
-        ON CONFLICT(subscription_id) DO UPDATE SET etag = excluded.etag, last_modified = excluded.last_modified, checked_at = excluded.checked_at, failures = 0, last_error = NULL""", listOf(id, response.etag, response.lastModified, now()))
+        ON CONFLICT(subscription_id) DO UPDATE SET etag = excluded.etag, last_modified = excluded.last_modified, checked_at = excluded.checked_at, failures = 0, last_error = NULL""", listOf(id, etag, lastModified, current))
     }
+
+    private class ExistingEpisode(
+        val id: String,
+        var guid: String,
+        var audioUrl: String,
+        var title: String,
+        var published: Long,
+        var duration: Double?,
+        var chaptersUrl: String?,
+        var audioUpdatedAt: Long?,
+        var chaptersFetchedAt: Long?,
+    )
+
     private fun store(id: String, feed: ParsedFeed) {
         db.execute("UPDATE subscription SET title = ?, title_folded = ?, author = ?, description = ?, artwork_url = ?, website_url = ? WHERE id = ?", listOf(feed.title, Mentions.fold(feed.title), feed.author, feed.description, feed.artworkUrl, feed.link, id))
-        val guids = feed.episodes.map { it.guid }.toSet()
+        val guids = HashSet<String>(feed.episodes.size * 2)
+        for (e in feed.episodes) guids.add(e.guid)
+
+        val existingEpisodes = db.withCachedStatement(SQL_SELECT_DEVICE_EPISODES) { stmt ->
+            stmt.bindText(1, id)
+            buildList {
+                while (stmt.step()) {
+                    add(
+                        ExistingEpisode(
+                            id = stmt.getText(0),
+                            guid = stmt.getText(1),
+                            audioUrl = stmt.getText(2),
+                            title = stmt.getText(3),
+                            published = stmt.getLong(4),
+                            duration = if (stmt.isNull(5)) null else stmt.getDouble(5),
+                            chaptersUrl = if (stmt.isNull(6)) null else stmt.getText(6),
+                            audioUpdatedAt = if (stmt.isNull(7)) null else stmt.getLong(7),
+                            chaptersFetchedAt = if (stmt.isNull(8)) null else stmt.getLong(8),
+                        )
+                    )
+                }
+            }
+        }
+
+        val byGuid = HashMap<String, ExistingEpisode>(existingEpisodes.size * 2 + feed.episodes.size)
+        val byAudio = HashMap<String, MutableList<ExistingEpisode>>(existingEpisodes.size * 2)
+        val byTitlePublished = HashMap<Pair<String, Long>, MutableList<ExistingEpisode>>(existingEpisodes.size * 2)
+        for (ep in existingEpisodes) {
+            byGuid[ep.guid] = ep
+            if (ep.guid !in guids) {
+                byAudio.getOrPut(ep.audioUrl) { ArrayList(2) }.add(ep)
+                byTitlePublished.getOrPut(ep.title to ep.published) { ArrayList(2) }.add(ep)
+            }
+        }
+
+        val sha256 = MessageDigest.getInstance("SHA-256")
         for (e in feed.episodes) {
-            val existing = db.query("SELECT * FROM episode WHERE subscription_id = ? AND guid = ?", listOf(id, e.guid)).firstOrNull()
-                ?: db.query("SELECT * FROM episode WHERE subscription_id = ? AND (audio_url = ? OR (title = ? AND published = ?))", listOf(id, e.audioUrl, e.title, e.published)).filter { it["guid"] !in guids }.singleOrNull()
-            val episodeId = existing?.get("id") as? String ?: "ep_" + MessageDigest.getInstance("SHA-256").digest("$id\n${e.guid}".toByteArray()).joinToString("") { "%02x".format(it) }.take(24)
-            val replaced = (existing?.get("duration") as? Number)?.toDouble()?.let { old -> e.duration?.let { kotlin.math.abs(old - it) > 30 } } == true
-            val resetChapters = replaced || existing?.get("chapters_url") != e.chaptersUrl
-            db.execute("""INSERT INTO episode (id, subscription_id, guid, title, title_folded, description, description_folded, published, duration, audio_url, artwork_url, chapters_url, audio_updated_at, chapters_fetched_at, website_url)
-                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?) ON CONFLICT(id) DO UPDATE SET guid = excluded.guid, title = excluded.title, title_folded = excluded.title_folded,
-                description = excluded.description, description_folded = excluded.description_folded, published = excluded.published, duration = excluded.duration, audio_url = excluded.audio_url,
-                artwork_url = excluded.artwork_url, chapters_url = excluded.chapters_url, audio_updated_at = excluded.audio_updated_at, chapters_fetched_at = excluded.chapters_fetched_at, website_url = excluded.website_url""",
-                listOf(episodeId, id, e.guid, e.title, Mentions.fold(e.title), e.description, Mentions.fold(e.description), e.published, e.duration, e.audioUrl, e.artworkUrl, e.chaptersUrl,
-                    if (replaced) now() else existing?.get("audio_updated_at"), if (resetChapters) null else existing?.get("chapters_fetched_at"), e.link))
+            var existing = byGuid[e.guid]
+            if (existing == null) {
+                var match: ExistingEpisode? = null
+                var ambiguous = false
+                val audioHits = byAudio[e.audioUrl]
+                if (audioHits != null) {
+                    for (cand in audioHits) {
+                        if (cand.guid in guids) continue
+                        if (match == null) match = cand
+                        else if (match.id != cand.id) { ambiguous = true; break }
+                    }
+                }
+                if (!ambiguous) {
+                    val tpHits = byTitlePublished[e.title to e.published]
+                    if (tpHits != null) {
+                        for (cand in tpHits) {
+                            if (cand.guid in guids) continue
+                            if (match == null) match = cand
+                            else if (match.id != cand.id) { ambiguous = true; break }
+                        }
+                    }
+                }
+                existing = if (ambiguous) null else match
+            }
+
+            val episodeId = existing?.id ?: ("ep_" + sha256Hex24(sha256, "$id\n${e.guid}"))
+            val replaced = existing?.duration?.let { old -> e.duration?.let { kotlin.math.abs(old - it) > 30 } } == true
+            val resetChapters = replaced || existing?.chaptersUrl != e.chaptersUrl
+            val nextAudioUpdatedAt = if (replaced) now() else existing?.audioUpdatedAt
+            val nextChaptersFetchedAt = if (resetChapters) null else existing?.chaptersFetchedAt
+            val titleFolded = Mentions.fold(e.title)
+            val descriptionFolded = Mentions.fold(e.description)
+
+            db.withCachedStatement(SQL_UPSERT_DEVICE_EPISODE) { stmt ->
+                stmt.bindText(1, episodeId)
+                stmt.bindText(2, id)
+                stmt.bindText(3, e.guid)
+                stmt.bindText(4, e.title)
+                stmt.bindText(5, titleFolded)
+                stmt.bindText(6, e.description)
+                stmt.bindText(7, descriptionFolded)
+                stmt.bindLong(8, e.published)
+                if (e.duration == null) stmt.bindNull(9) else stmt.bindDouble(9, e.duration)
+                stmt.bindText(10, e.audioUrl)
+                if (e.artworkUrl == null) stmt.bindNull(11) else stmt.bindText(11, e.artworkUrl)
+                if (e.chaptersUrl == null) stmt.bindNull(12) else stmt.bindText(12, e.chaptersUrl)
+                if (nextAudioUpdatedAt == null) stmt.bindNull(13) else stmt.bindLong(13, nextAudioUpdatedAt)
+                if (nextChaptersFetchedAt == null) stmt.bindNull(14) else stmt.bindLong(14, nextChaptersFetchedAt)
+                if (e.link == null) stmt.bindNull(15) else stmt.bindText(15, e.link)
+                stmt.step()
+            }
+
+            if (existing != null) {
+                if (existing.guid != e.guid) byGuid.remove(existing.guid)
+                existing.guid = e.guid
+                existing.audioUrl = e.audioUrl
+                existing.title = e.title
+                existing.published = e.published
+                existing.duration = e.duration
+                existing.chaptersUrl = e.chaptersUrl
+                existing.audioUpdatedAt = nextAudioUpdatedAt
+                existing.chaptersFetchedAt = nextChaptersFetchedAt
+                byGuid[e.guid] = existing
+            } else {
+                byGuid[e.guid] = ExistingEpisode(
+                    episodeId, e.guid, e.audioUrl, e.title, e.published, e.duration,
+                    e.chaptersUrl, nextAudioUpdatedAt, nextChaptersFetchedAt
+                )
+            }
         }
     }
     override fun chapters(episodeId: String, stored: File?): List<Chapter> = synchronized(lock) {
@@ -295,9 +682,7 @@ class DeviceLibrary(private val db: LocalDatabase, private val http: PublisherTr
             // A download answers for the audio; the publisher's copy has the same bytes.
             if (stored != null) return@ifEmpty runCatching { storedChapters(stored) }.getOrElse { failed = true; emptyList() }
             runCatching {
-                val response = http.get(row["audio_url"] as String, mapOf("Range" to "bytes=0-${Id3ProbeBytes - 1}"))
-                require(response.status in 200..299)
-                id3Chapters(response.bytes ?: byteArrayOf())
+                probeId3Chapters(row["audio_url"] as String, http)
             }.getOrElse { failed = true; emptyList() }
         }
         // Nothing found because a source couldn't be asked is not an answer: the caller retries at
@@ -310,5 +695,6 @@ class DeviceLibrary(private val db: LocalDatabase, private val http: PublisherTr
     companion object {
         /** How often the device wakes to check feeds: the shortest interval, so every choice is honoured. */
         const val PollMillis = FeedPolling.MinimumMillis
+        private const val PollConcurrency = 3
     }
 }

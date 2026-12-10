@@ -18,6 +18,8 @@ export const storedChaptersKey = (episodeId: string) => `${chaptersKey}:${episod
 export const chaptersFound = (episodeId: string) => ({ [chaptersKey]: [episodeId] })
 export const entryMembershipKey = "local:entry-membership"
 export const progressMembershipKey = "local:progress-membership"
+/** Invalidated when saved View definitions change on the server. */
+export const viewsKey = "views"
 
 /** A sequence of edits that can read intermediate State to prepare the next edit or Undo. */
 export type RecordPlan<A> = (state: State.State) => Generator<Operation.Change, A, State.State>

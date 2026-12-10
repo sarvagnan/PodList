@@ -137,7 +137,7 @@ struct PlaylistSettingsSheet: SwiftUI.View {
     @State private var draft: PlaylistSettingsDraft?
     @State private var retrySave = false
     private var playlist: Playlist? { app.library?.playlist(id) }
-    private var trashedPlaylist: Playlist? { app.library?.trash.first { $0.playlist.id == id }?.playlist }
+    private var trashedPlaylist: Playlist? { app.library?.trashedPlaylist(id) }
     private var isDeleted: Bool { trashedPlaylist != nil }
     private var name: Binding<String> { Binding(get: { draft?.name ?? playlist?.name ?? "" }, set: { value in
         guard var updated = draft else { return }; updated.name = value
@@ -286,7 +286,7 @@ struct PlaylistTrashView: SwiftUI.View {
                     HStack {
                         VStack(alignment: .leading, spacing: 4) {
                             Text(item.playlist.name).macContentFont(.headline)
-                            Text("\(CountText.format(item.playlist.entries.count, .entry)) · Deleted \(Date(timeIntervalSince1970: Double(item.deletedAt) / 1000).formatted(date: .abbreviated, time: .omitted))").foregroundStyle(MacReadableSecondaryStyle(isSelected: selection == item.playlist.id))
+                            Text("\(CountText.format(item.playlist.entries.count, .entry)) · Deleted \(Presentation.shortDate(item.deletedAt))").foregroundStyle(MacReadableSecondaryStyle(isSelected: selection == item.playlist.id))
                         }
                         Spacer()
                         Button("Restore") { EditOrigin.start(origin) { _ = await editing.restore(item.playlist.id) } }

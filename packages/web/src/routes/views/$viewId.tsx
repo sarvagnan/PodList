@@ -2,7 +2,7 @@ import { useAtomValue } from "@effect/atom-react"
 import { createFileRoute, Link } from "@tanstack/react-router"
 import { AsyncResult } from "effect/reactivity"
 import { SlidersHorizontal, X } from "lucide-react"
-import { useEffect, useRef, useState } from "react"
+import { useCallback, useEffect, useMemo, useRef, useState } from "react"
 import { subscriptionsAtom, viewEpisodesAtom } from "../../app/data.ts"
 import { useLibraryReady } from "../../app/hooks.ts"
 import { stateAtom } from "../../app/runtime.ts"
@@ -35,6 +35,8 @@ export const Route = createFileRoute("/views/$viewId")({
   })
 })
 
+const emptySet: ReadonlySet<string> = new Set()
+
 function ViewDetail() {
   const { viewId } = Route.useParams()
   const { episode: requestedSelection, edit: editing = false } = Route.useSearch()
@@ -47,13 +49,14 @@ function ViewDetail() {
   const [selection, setSelection] = useState<{
     readonly viewId: string
     readonly ids: ReadonlySet<string>
-  }>({ viewId, ids: new Set() })
+  }>({ viewId, ids: emptySet })
   const result = useAtomValue(viewEpisodesAtom(viewId))
   const paging = usePagedItems(AsyncResult.getOrElse(result, () => []))
   const search = useEpisodeListSearch(viewId, !editing)
-  const episodes = search.query
-    ? paging.items.filter((e) => search.matches.has(e.id))
-    : paging.items
+  const episodes = useMemo(
+    () => (search.query ? paging.items.filter((e) => search.matches.has(e.id)) : paging.items),
+    [paging.items, search.query, search.matches]
+  )
   const {
     selected,
     invalid: invalidSelection,
@@ -71,19 +74,30 @@ function ViewDetail() {
     if (invalidSelection) void navigate({ search: {}, replace: true })
   }, [invalidSelection, navigate])
   // Only rows still in the View count: Mark Played can take them out (the bar's count).
-  const checked: ReadonlySet<string> =
-    selection.viewId === viewId
-      ? new Set(episodes.filter((e) => selection.ids.has(e.id)).map((e) => e.id))
-      : new Set()
+  const checked: ReadonlySet<string> = useMemo(() => {
+    if (selection.viewId !== viewId || selection.ids.size === 0) return emptySet
+    const next = new Set<string>()
+    for (const e of episodes) if (selection.ids.has(e.id)) next.add(e.id)
+    return next.size === 0 ? emptySet : next
+  }, [selection, viewId, episodes])
+  const episodesRef = useRef(episodes)
+  episodesRef.current = episodes
   // From the latest selection, so ticks made in one keystroke (Shift+↓) build on each other.
-  const setChecked = (update: (current: ReadonlySet<string>) => ReadonlySet<string>) =>
-    setSelection((previous) => {
-      const current =
-        previous.viewId === viewId
-          ? new Set(episodes.filter((e) => previous.ids.has(e.id)).map((e) => e.id))
-          : new Set<string>()
-      return { viewId, ids: update(current) }
-    })
+  const setChecked = useCallback(
+    (update: (current: ReadonlySet<string>) => ReadonlySet<string>) =>
+      setSelection((previous) => {
+        const current =
+          previous.viewId === viewId && previous.ids.size > 0
+            ? new Set(episodesRef.current.filter((e) => previous.ids.has(e.id)).map((e) => e.id))
+            : emptySet
+        return { viewId, ids: update(current) }
+      }),
+    [viewId]
+  )
+  const selectedSummary = useMemo(
+    () => (selected ? episodes.find((e) => e.id === selected) : undefined),
+    [episodes, selected]
+  )
   const state = AsyncResult.getOrElse(useAtomValue(stateAtom), () => null)
   const view = state?.views.find((v) => v.id === viewId)
   // A new View left as New View made it (no name, no condition) goes when it's left. Each
@@ -109,10 +123,13 @@ function ViewDetail() {
     !AsyncResult.isWaiting(subscriptionsResult) &&
     AsyncResult.getOrElse(subscriptionsResult, () => null)?.length === 0
 
-  const open = (episodeId: string, how?: { readonly replace: boolean }) => {
-    if (desktopBuild) setSelection({ viewId, ids: new Set() })
-    return navigate({ search: { episode: episodeId }, replace: how?.replace ?? desktopBuild })
-  }
+  const open = useCallback(
+    (episodeId: string, how?: { readonly replace: boolean }) => {
+      if (desktopBuild) setSelection({ viewId, ids: emptySet })
+      return navigate({ search: { episode: episodeId }, replace: how?.replace ?? desktopBuild })
+    },
+    [viewId, navigate]
+  )
   const clearSelection = () => {
     forget()
     if (checked.size > 0) setSelection({ viewId, ids: new Set() })
@@ -330,10 +347,7 @@ function ViewDetail() {
                   <X aria-hidden="true" className="size-5" />
                 </button>
               </div>
-              <EpisodeDetail
-                episodeId={selected}
-                summary={episodes.find((e) => e.id === selected)}
-              />
+              <EpisodeDetail episodeId={selected} summary={selectedSummary} />
             </>
           ) : (
             <TargetPanel onOpen={open} />

@@ -1,5 +1,4 @@
-import { useAtomMount, useAtomSet, useAtomValue } from "@effect/atom-react"
-import { State } from "@podlist/domain"
+import { RegistryContext, useAtomMount, useAtomSet, useAtomValue } from "@effect/atom-react"
 import { Link, Outlet, useRouter, useRouterState } from "@tanstack/react-router"
 import { AsyncResult } from "effect/reactivity"
 import {
@@ -15,9 +14,27 @@ import {
   SkipForward,
   Trash2
 } from "lucide-react"
-import { type CSSProperties, useEffect, useRef, useState } from "react"
+import {
+  type ComponentType,
+  type CSSProperties,
+  lazy,
+  memo,
+  Suspense,
+  useCallback,
+  useContext,
+  useEffect,
+  useMemo,
+  useRef,
+  useState
+} from "react"
 import { type DrawerPage, drawerAtom } from "../../app/drawer.ts"
-import { useAppState, useCanEdit, useLibraryReady, useNowPlaying } from "../../app/hooks.ts"
+import {
+  useAppStateValue,
+  useCanEdit,
+  useLibraryReady,
+  usePlayingPlaylistId,
+  useSidebarState
+} from "../../app/hooks.ts"
 import { useReplayJournal } from "../../app/journal.ts"
 import {
   backgroundSyncAtom,
@@ -25,7 +42,6 @@ import {
   nowPlayingAtom,
   playbackAtom
 } from "../../app/runtime.ts"
-import { Automation } from "../../automation/Automation.tsx"
 import { useBackLayers } from "../../lib/backLayers.ts"
 import { cameFrom, sectionOf } from "../../lib/cameFrom.ts"
 import {
@@ -34,29 +50,23 @@ import {
   playingArtwork,
   previousChapterStart
 } from "../../lib/chapters.ts"
+import { readDialogDraft } from "../../lib/dialogDraft.ts"
+import { useAnyMenuOpen } from "../../lib/menuLayer.ts"
 import { singleKeyShortcuts } from "../../lib/remembered.ts"
 import { leftFrom, selectorFor } from "../../lib/returnFocus.ts"
 import { inMacApp } from "../../lib/share.ts"
+import { useMinWidth } from "../../lib/useWide.ts"
 import { backSeconds, forwardSeconds } from "../../playback/Playback.ts"
-import { openShortcuts, Shortcuts } from "../feedback/Shortcuts.tsx"
 import { Tip } from "../feedback/Tip.tsx"
 import { Toasts } from "../feedback/Toasts.tsx"
 import { UndoShortcut } from "../feedback/UndoShortcut.tsx"
-import { BringOverPrompt } from "../library/DesktopBringOver.tsx"
-import { DesktopFeedRefreshStatus } from "../library/DesktopFeedRefresh.tsx"
-import { NowPlayingDrawer } from "../player/NowPlayingDrawer.tsx"
 import { PlayerMenus } from "../player/PlayerMenus.tsx"
 import { Scrubber } from "../player/Scrubber.tsx"
 import { SkipIcon } from "../player/SkipIcon.tsx"
 import { usePlaybackProblem } from "../player/usePlaybackProblem.ts"
-import { NewPlaylistDialog } from "../playlists/NewPlaylistDialog.tsx"
 import { useEpisodeDrop } from "../playlists/useEpisodeDrop.ts"
-import { DesktopCreatedView } from "../views/DesktopCreatedView.tsx"
 import { useViewActions } from "../views/useViewActions.ts"
 import { Artwork } from "./Artwork.tsx"
-import { DesktopLibraryDrop } from "./DesktopLibraryDrop.tsx"
-import { DesktopOpenLinks } from "./DesktopOpenLinks.tsx"
-import { DesktopOpenOpml } from "./DesktopOpenOpml.tsx"
 import {
   DesktopPanes,
   DesktopPaneToolbar,
@@ -64,11 +74,188 @@ import {
   desktopBuild,
   useDesktopPanes
 } from "./DesktopPanes.tsx"
-import { DesktopRestoredEntries } from "./DesktopRestoredEntries.tsx"
 import { FirstRun, showGettingStarted } from "./FirstRun.tsx"
-import { RestoreDialog } from "./RestoreDialog.tsx"
 import { SyncIndicator } from "./SyncIndicator.tsx"
 import { VersionNotice } from "./VersionNotice.tsx"
+
+let loadedNowPlayingDrawer: ComponentType | null = null
+let drawerPromise: Promise<ComponentType> | null = null
+const loadNowPlayingDrawer = () => {
+  if (loadedNowPlayingDrawer !== null) return Promise.resolve(loadedNowPlayingDrawer)
+  drawerPromise ??= import("../player/NowPlayingDrawer.tsx").then(
+    (m) => {
+      loadedNowPlayingDrawer = m.NowPlayingDrawer
+      return m.NowPlayingDrawer
+    },
+    (error: unknown) => {
+      drawerPromise = null
+      throw error
+    }
+  )
+  return drawerPromise
+}
+const preloadNowPlayingDrawer = () => {
+  void loadNowPlayingDrawer().catch(() => {})
+}
+const LazyShortcuts = lazy(() =>
+  import("../feedback/Shortcuts.tsx").then((m) => ({ default: m.Shortcuts }))
+)
+const LazyRestoreDialog = lazy(() =>
+  import("./RestoreDialog.tsx").then((m) => ({ default: m.RestoreDialog }))
+)
+const LazyNewPlaylistDialog = lazy(() =>
+  import("../playlists/NewPlaylistDialog.tsx").then((m) => ({ default: m.NewPlaylistDialog }))
+)
+const LazyAutomation = lazy(() =>
+  import("../../automation/Automation.tsx").then((m) => ({ default: m.Automation }))
+)
+const DesktopMainNotices =
+  import.meta.env.MODE === "desktop"
+    ? lazy(() =>
+        import("./DesktopShellExtras.tsx").then((m) => ({ default: m.DesktopMainNotices }))
+      )
+    : null
+const DesktopShellOverlays =
+  import.meta.env.MODE === "desktop"
+    ? lazy(() =>
+        import("./DesktopShellExtras.tsx").then((m) => ({ default: m.DesktopShellOverlays }))
+      )
+    : null
+
+const openShortcuts = () => document.dispatchEvent(new CustomEvent("podlist:shortcuts"))
+const openNewPlaylist = () =>
+  document.dispatchEvent(new CustomEvent("podlist:command", { detail: "newPlaylist" }))
+
+const isTypingTarget = (el: Element | null) =>
+  el instanceof HTMLElement &&
+  (el.isContentEditable ||
+    el instanceof HTMLTextAreaElement ||
+    el instanceof HTMLSelectElement ||
+    (el instanceof HTMLInputElement && !["checkbox", "radio", "range", "button"].includes(el.type)))
+
+function NowPlayingDrawerSlot() {
+  const { open } = useAtomValue(drawerAtom)
+  const [DrawerComponent, setDrawerComponent] = useState<ComponentType | null>(null)
+  const Resolved = DrawerComponent ?? (open ? loadedNowPlayingDrawer : null)
+  useEffect(() => {
+    if (!open || DrawerComponent !== null) return
+    if (loadedNowPlayingDrawer !== null) {
+      setDrawerComponent(() => loadedNowPlayingDrawer)
+      return
+    }
+    let cancelled = false
+    const attempt = () => {
+      void loadNowPlayingDrawer().then(
+        (Component) => {
+          if (!cancelled) setDrawerComponent(() => Component)
+        },
+        () => {
+          // Transient chunk failure: drawerPromise was cleared so the next open or reconnect retries.
+        }
+      )
+    }
+    attempt()
+    window.addEventListener("online", attempt)
+    return () => {
+      cancelled = true
+      window.removeEventListener("online", attempt)
+    }
+  }, [open, DrawerComponent])
+  return Resolved ? <Resolved /> : null
+}
+
+function ShortcutsSlot() {
+  const [open, setOpen] = useState(false)
+  const [mounted, setMounted] = useState(false)
+  useEffect(() => {
+    const show = () => {
+      setMounted(true)
+      setOpen(true)
+    }
+    const onKey = (event: KeyboardEvent) => {
+      if (
+        event.key === "/" &&
+        (event.metaKey || event.ctrlKey) &&
+        !isTypingTarget(document.activeElement)
+      ) {
+        event.preventDefault()
+        show()
+      }
+    }
+    document.addEventListener("podlist:shortcuts", show)
+    document.addEventListener("keydown", onKey)
+    return () => {
+      document.removeEventListener("podlist:shortcuts", show)
+      document.removeEventListener("keydown", onKey)
+    }
+  }, [])
+  if (!mounted) return null
+  return (
+    <Suspense fallback={null}>
+      <LazyShortcuts open={open} onOpenChange={setOpen} />
+    </Suspense>
+  )
+}
+
+function NewPlaylistSlot() {
+  const canEdit = useCanEdit()
+  const { create: createView } = useViewActions()
+  const router = useRouter()
+  const [mounted, setMounted] = useState(false)
+  const [newPlaylist, setNewPlaylist] = useState(false)
+  const openedFrom = useRef<Element | null>(null)
+  const returnFocus = useCallback(() => {
+    const opener = openedFrom.current
+    if (opener instanceof HTMLElement && opener.isConnected && opener.getClientRects().length > 0) {
+      return opener
+    }
+    const candidates = [
+      ...document.querySelectorAll<HTMLElement>(
+        'button[aria-label="New Playlist"], nav[aria-label="Library and lists"] a[href], nav[aria-label="Sections"] a[href], main h1'
+      )
+    ]
+    return candidates.find((el) => el.getClientRects().length > 0) ?? true
+  }, [])
+  // The Mac app's File and Help menus, plus Sidebar's New Playlist button (survives narrow resize).
+  useEffect(() => {
+    const onCommand = (event: Event) => {
+      const command = (event as CustomEvent<string>).detail
+      if (!canEdit && (command === "newPlaylist" || command === "newView")) return
+      if (command === "newPlaylist") {
+        openedFrom.current = document.activeElement
+        setMounted(true)
+        setNewPlaylist(true)
+      }
+      if (command === "newView") void createView()
+      if (command === "gettingStarted") showGettingStarted((to) => router.navigate({ to }))
+    }
+    document.addEventListener("podlist:command", onCommand)
+    return () => document.removeEventListener("podlist:command", onCommand)
+  }, [createView, router, canEdit])
+  if (!mounted) return null
+  return (
+    <Suspense fallback={null}>
+      <LazyNewPlaylistDialog
+        open={newPlaylist}
+        onOpenChange={setNewPlaylist}
+        onOpenChangeComplete={(stillOpen) => {
+          if (!stillOpen) setMounted(false)
+        }}
+        finalFocus={returnFocus}
+      />
+    </Suspense>
+  )
+}
+
+function RestoreDialogSlot() {
+  const [hasDraft] = useState(() => readDialogDraft() !== null)
+  if (!hasDraft) return null
+  return (
+    <Suspense fallback={null}>
+      <LazyRestoreDialog />
+    </Suspense>
+  )
+}
 
 // Variant A (docs/design/ui-layout.md): phone has Views / Playlists / Library tabs with a
 // mini-player above them; desktop has a sidebar of Views and Playlists and a player bar.
@@ -80,7 +267,13 @@ const tabs = [
 ] as const
 
 /** The playing Episode's title; a placeholder bar while its details are still syncing. */
-function TrackTitle({ title, className }: { readonly title: string; readonly className: string }) {
+const TrackTitle = memo(function TrackTitle({
+  title,
+  className
+}: {
+  readonly title: string
+  readonly className: string
+}) {
   const ready = useLibraryReady()
   // "Unavailable" only once it has had a moment to arrive: a cold start looks the Episode
   // up after the bar first draws, and mustn't flash an error meanwhile (APPEAR-11).
@@ -117,26 +310,47 @@ function TrackTitle({ title, className }: { readonly title: string; readonly cla
       </p>
     </div>
   )
-}
+})
 
 function NowPlaying({ variant }: { readonly variant: "phone" | "desktop" }) {
   const desktopBar = useRef<HTMLElement>(null)
-  const state = useAppState()
   const current = AsyncResult.getOrElse(useAtomValue(nowPlayingAtom), () => null)
   // The enlarged player reserves its actual height for content and focus (WTYPE-02).
   const hasCurrent = current !== null
   useEffect(() => {
+    if (!hasCurrent) return
+    if (typeof window.requestIdleCallback === "function") {
+      const idleId = window.requestIdleCallback(() => void preloadNowPlayingDrawer(), {
+        timeout: 1000
+      })
+      return () => window.cancelIdleCallback(idleId)
+    }
+    const timer = setTimeout(() => void preloadNowPlayingDrawer(), 600)
+    return () => clearTimeout(timer)
+  }, [hasCurrent])
+  useEffect(() => {
     if (!hasCurrent || variant !== "desktop") return
     const bar = desktopBar.current
     if (bar === null) return
-    const measure = () =>
-      document.documentElement.style.setProperty("--desktop-player", `${bar.offsetHeight}px`)
-    const observer = new ResizeObserver(measure)
+    let written: number | null = null
+    const apply = (height: number) => {
+      const rounded = Math.ceil(height)
+      // All CSS consumers clamp to at least 96 px; skip :root writes at default text sizes.
+      const next = rounded > 96 ? rounded : null
+      if (next === written) return
+      written = next
+      if (next === null) document.documentElement.style.removeProperty("--desktop-player")
+      else document.documentElement.style.setProperty("--desktop-player", `${next}px`)
+    }
+    const observer = new ResizeObserver((entries) => {
+      const entry = entries[0]
+      if (!entry) return
+      apply(entry.borderBoxSize[0]?.blockSize ?? entry.contentRect.height)
+    })
     observer.observe(bar)
-    measure()
     return () => {
       observer.disconnect()
-      document.documentElement.style.removeProperty("--desktop-player")
+      if (written !== null) document.documentElement.style.removeProperty("--desktop-player")
     }
   }, [hasCurrent, variant])
   const control = useAtomSet(playbackAtom)
@@ -144,16 +358,30 @@ function NowPlaying({ variant }: { readonly variant: "phone" | "desktop" }) {
   const openDrawer = (stack: ReadonlyArray<DrawerPage>) =>
     setDrawer({ open: true, stack, openedOn: stack.length })
   const problem = usePlaybackProblem(current)
-  if (current === null) return null
-  const playlist = state?.playlists.find((p) => p.id === current.playlistId)
-  // Nothing half-filled while the catalogue arrives on a new Device (APPEAR-11).
-  const label = current.title ? `${current.podcast} · ${playlist?.name ?? ""}` : "\u00a0"
-  const progress = current.duration ? Math.min(100, (current.position / current.duration) * 100) : 0
-  const queued = playlist
-    ? playlist.entries.length -
+  const currentPlaylistId = current?.playlistId
+  const currentEpisodeId = current?.episodeId
+  const playlistName = useAppStateValue((state) =>
+    currentPlaylistId === undefined
+      ? null
+      : (state?.playlists.find((p) => p.id === currentPlaylistId)?.name ?? null)
+  )
+  const playlistEntries = useAppStateValue((state) =>
+    currentPlaylistId === undefined
+      ? undefined
+      : state?.playlists.find((item) => item.id === currentPlaylistId)?.entries
+  )
+  const queued = useMemo(() => {
+    if (playlistEntries === undefined || currentEpisodeId === undefined) return 0
+    return (
+      playlistEntries.length -
       1 -
-      playlist.entries.findIndex((e) => e.episodeId === current.episodeId)
-    : 0
+      playlistEntries.findIndex((e) => e.episodeId === currentEpisodeId)
+    )
+  }, [playlistEntries, currentEpisodeId])
+  if (current === null) return null
+  // Nothing half-filled while the catalogue arrives on a new Device (APPEAR-11).
+  const label = current.title ? `${current.podcast} · ${playlistName ?? ""}` : "\u00a0"
+  const progress = current.duration ? Math.min(100, (current.position / current.duration) * 100) : 0
   const button =
     "grid size-11 shrink-0 place-items-center rounded-full text-player-foreground hover:bg-player-track active:bg-player-track/70"
   const toggle = (
@@ -233,6 +461,8 @@ function NowPlaying({ variant }: { readonly variant: "phone" | "desktop" }) {
         <button
           type="button"
           aria-label={`Open Now Playing: ${current.title}`}
+          onPointerEnter={() => void preloadNowPlayingDrawer()}
+          onFocus={() => void preloadNowPlayingDrawer()}
           onClick={() => openDrawer([])}
           className="flex min-w-0 flex-1 items-center gap-3 rounded-xl text-left"
         >
@@ -269,10 +499,12 @@ function NowPlaying({ variant }: { readonly variant: "phone" | "desktop" }) {
         {forward}
         {/* The queue badge (docs/design/ui-layout.md): Entries after this one; it opens
             Now Playing on Up next. */}
-        {playlist && (
+        {playlistName !== null && (
           <button
             type="button"
-            aria-label={`Up next: ${queued} in ${playlist.name}`}
+            aria-label={`Up next: ${queued} in ${playlistName}`}
+            onPointerEnter={() => void preloadNowPlayingDrawer()}
+            onFocus={() => void preloadNowPlayingDrawer()}
             onClick={() => openDrawer(["queue"])}
             className={`${button} relative @max-[17rem]:hidden`}
           >
@@ -315,6 +547,8 @@ function NowPlaying({ variant }: { readonly variant: "phone" | "desktop" }) {
         <button
           type="button"
           aria-label={`Open Now Playing: ${current.title}`}
+          onPointerEnter={() => void preloadNowPlayingDrawer()}
+          onFocus={() => void preloadNowPlayingDrawer()}
           onClick={() => openDrawer([])}
           className="flex min-w-0 items-center gap-3 rounded-xl text-left"
         >
@@ -367,10 +601,12 @@ function NowPlaying({ variant }: { readonly variant: "phone" | "desktop" }) {
         <span className="hidden @min-[18rem]:flex">
           <PlayerMenus current={current} />
         </span>
-        {playlist && (
-          <Tip label={`Up next in ${playlist.name}`}>
+        {playlistName !== null && (
+          <Tip label={`Up next in ${playlistName}`}>
             <button
               type="button"
+              onPointerEnter={() => void preloadNowPlayingDrawer()}
+              onFocus={() => void preloadNowPlayingDrawer()}
               onClick={() => openDrawer(["queue"])}
               className="inline-flex min-h-10 items-center gap-2 rounded-full px-3 text-row whitespace-nowrap text-player-foreground hover:bg-player-track active:bg-player-track/70"
             >
@@ -384,6 +620,13 @@ function NowPlaying({ variant }: { readonly variant: "phone" | "desktop" }) {
       </div>
     </section>
   )
+}
+
+/** Mounts only the active responsive NowPlaying bar so phone and desktop never both tick. */
+function ResponsiveNowPlaying({ variant }: { readonly variant: "phone" | "desktop" }) {
+  const wide = useMinWidth("44rem")
+  if (variant === "phone") return desktopBuild || wide ? null : <NowPlaying variant="phone" />
+  return desktopBuild || wide ? <NowPlaying variant="desktop" /> : null
 }
 
 /** Placeholder rows while the Library loads, so headings never sit over nothing (FLOW-06). */
@@ -400,26 +643,12 @@ function SidebarSkeleton() {
   )
 }
 
-function Sidebar() {
+const Sidebar = memo(function Sidebar() {
   const canEdit = useCanEdit()
   const episodeDrop = useEpisodeDrop(desktopBuild && canEdit)
-  const now = useNowPlaying()
-  const state = useAppState()
+  const playingPlaylistId = usePlayingPlaylistId()
+  const sidebar = useSidebarState()
   const { create: createView } = useViewActions()
-  const [newPlaylist, setNewPlaylist] = useState(false)
-  const router = useRouter()
-  // The Mac app's File and Help menus.
-  useEffect(() => {
-    const onCommand = (event: Event) => {
-      const command = (event as CustomEvent<string>).detail
-      if (!canEdit && (command === "newPlaylist" || command === "newView")) return
-      if (command === "newPlaylist") setNewPlaylist(true)
-      if (command === "newView") void createView()
-      if (command === "gettingStarted") showGettingStarted((to) => router.navigate({ to }))
-    }
-    document.addEventListener("podlist:command", onCommand)
-    return () => document.removeEventListener("podlist:command", onCommand)
-  }, [createView, router, canEdit])
   const ready = useLibraryReady()
   // An Episode keeps the highlight of the list it was opened from (LIST-06).
   const path = useRouterState({ select: (r) => r.location.pathname })
@@ -466,11 +695,11 @@ function Sidebar() {
           </button>
         </Tip>
       </div>
-      {state === null && <SidebarSkeleton />}
-      {state?.views.length === 0 && ready && (
+      {sidebar === null && <SidebarSkeleton />}
+      {sidebar?.views.length === 0 && ready && (
         <p className="px-2.5 py-1.5 text-small text-muted-foreground">No Views yet</p>
       )}
-      {state?.views.map((v) => (
+      {sidebar?.views.map((v) => (
         <Link
           key={v.id}
           to="/views/$viewId"
@@ -489,16 +718,16 @@ function Sidebar() {
             type="button"
             disabled={!canEdit}
             aria-label="New Playlist"
-            onClick={() => setNewPlaylist(true)}
+            onClick={openNewPlaylist}
             className="mt-4 grid size-8 place-items-center rounded-full text-muted-foreground hover:bg-secondary hover:text-foreground active:bg-input"
           >
             <Plus aria-hidden="true" className="size-4" />
           </button>
         </Tip>
       </div>
-      {state === null && <SidebarSkeleton />}
-      {state?.playlists.map((p) => {
-        const active = p.id === state.activePlaylistId
+      {sidebar === null && <SidebarSkeleton />}
+      {sidebar?.playlists.map((p) => {
+        const active = p.id === sidebar.activePlaylistId
         return (
           <Link
             key={p.id}
@@ -513,7 +742,7 @@ function Sidebar() {
               {/* The Active Playlist: a waveform while it plays, a dot while it waits, so the
                   mark doesn't say "playing" when nothing is (a shape too, not only colour). */}
               {active &&
-                (now?.playlistId === p.id && now.playing ? (
+                (playingPlaylistId === p.id ? (
                   <AudioLines
                     aria-label="Active Playlist, playing"
                     className="size-4 shrink-0 text-primary"
@@ -531,11 +760,11 @@ function Sidebar() {
                   </Tip>
                 ))}
             </span>
-            <span className="text-small text-muted-foreground">{p.entries.length}</span>
+            <span className="text-small text-muted-foreground">{p.count}</span>
           </Link>
         )
       })}
-      {state !== null && (State.trashOf(state).length > 0 || path === "/playlists/trash") && (
+      {sidebar !== null && (sidebar.trashCount > 0 || path === "/playlists/trash") && (
         // Set apart from the Playlists above it: an icon and a little space, so it doesn't
         // read as one of them.
         <Link to="/playlists/trash" className={`${link} mt-1 text-muted-foreground`}>
@@ -543,10 +772,9 @@ function Sidebar() {
             <Trash2 aria-hidden="true" className="size-4" />
             Trash
           </span>
-          <span className="text-xs">{State.trashOf(state).length}</span>
+          <span className="text-xs">{sidebar.trashCount}</span>
         </Link>
       )}
-      {newPlaylist && <NewPlaylistDialog open={newPlaylist} onOpenChange={setNewPlaylist} />}
       <div className="flex-1" />
       <SyncIndicator variant="desktop" />
       <Link to="/library" className={`${link}${held("/library")}`}>
@@ -567,6 +795,12 @@ function Sidebar() {
       </button>
     </nav>
   )
+})
+
+/** Mounts the web Sidebar only at desktop widths so phones skip its subscriptions and links. */
+function ResponsiveSidebar() {
+  const wide = useMinWidth("44rem")
+  return wide ? <Sidebar /> : null
 }
 
 function BottomTabs() {
@@ -612,23 +846,8 @@ function BottomTabs() {
  * closes it, as Esc does, rather than leaving the screen or closing the drawer under it
  * (BROWSER-01).
  */
-function useMenuBackLayer() {
-  const [open, setOpen] = useState(false)
-  useEffect(() => {
-    const check = () => setOpen(document.querySelector('[role="menu"]') !== null)
-    check()
-    const containsMenu = (node: Node) =>
-      node instanceof Element &&
-      (node.matches('[role="menu"]') || node.querySelector('[role="menu"]') !== null)
-    const observer = new MutationObserver((records) => {
-      if (
-        records.some((record) => [...record.addedNodes, ...record.removedNodes].some(containsMenu))
-      )
-        check()
-    })
-    observer.observe(document.body, { childList: true, subtree: true })
-    return () => observer.disconnect()
-  }, [])
+function MenuBackLayer() {
+  const open = useAnyMenuOpen()
   useBackLayers(open ? 1 : 0, () => {
     const menu = document.querySelector<HTMLElement>('[role="menu"]')
     const target = menu?.contains(document.activeElement)
@@ -638,6 +857,7 @@ function useMenuBackLayer() {
       new KeyboardEvent("keydown", { key: "Escape", bubbles: true, cancelable: true })
     )
   })
+  return null
 }
 
 /** A file dropped anywhere but a drop area must not open in place of the app (DRAG-01). */
@@ -736,13 +956,12 @@ function useFocusOnNavigation() {
 }
 
 /** The Mac app's Controls menu: play/pause, skips and Chapters, sent as an event. */
-function useMenuControls() {
+function DesktopMenuControls() {
+  const registry = useContext(RegistryContext)
   const control = useAtomSet(playbackAtom)
   const setDrawer = useAtomSet(drawerAtom)
-  const current = useRef<ReturnType<typeof useNowPlaying>>(null)
-  current.current = useNowPlaying()
+  useAtomMount(nowPlayingAtom)
   useEffect(() => {
-    if (!desktopBuild) return
     const onControl = (event: Event) => {
       if (!(event instanceof CustomEvent) || typeof event.detail !== "string") return
       const command: string = event.detail
@@ -752,7 +971,7 @@ function useMenuControls() {
           control({ _tag: "stop" })
         return
       }
-      const playing = current.current
+      const playing = AsyncResult.getOrElse(registry.get(nowPlayingAtom), () => null)
       if (playing === null) return
       if (command === "nowPlaying") return setDrawer({ open: true, stack: [] })
       if (command.startsWith("speed:")) {
@@ -820,7 +1039,8 @@ function useMenuControls() {
       document.removeEventListener("podlist:control", onControl)
       document.removeEventListener("keydown", onKey)
     }
-  }, [control, setDrawer])
+  }, [control, registry, setDrawer])
+  return null
 }
 
 /** Cmd/Ctrl-K: Search, from anywhere. Also the Mac app's Go menu ("podlist:go"). */
@@ -967,10 +1187,8 @@ function Shell() {
   useFocusOnNavigation()
   useReplayJournal()
   useStrayDropGuard()
-  useMenuBackLayer()
   usePlayPauseKey()
   useSearchKey()
-  useMenuControls()
   // Toasts sit just above the phone's bottom stack, however tall it is (the Offline strip
   // comes and goes): its height is --bottom-stack.
   const bottomStack = useRef<HTMLDivElement>(null)
@@ -999,7 +1217,7 @@ function Shell() {
           <Sidebar />
         </DesktopSidebar>
       ) : (
-        <Sidebar />
+        <ResponsiveSidebar />
       )}
       <main
         id="main"
@@ -1009,32 +1227,38 @@ function Shell() {
         {panes && <DesktopPaneToolbar />}
         <VersionNotice />
         <FirstRun />
-        {desktopBuild && <DesktopRestoredEntries />}
-        {desktopBuild && <DesktopCreatedView />}
-        {desktopBuild && <DesktopFeedRefreshStatus />}
+        {DesktopMainNotices && (
+          <Suspense fallback={null}>
+            <DesktopMainNotices />
+          </Suspense>
+        )}
         <EditRegion />
       </main>
       {!panes && (
         <div ref={bottomStack} className="fixed inset-x-0 bottom-0 z-10 bg-background md:hidden">
           <SyncIndicator variant="phone" />
-          <NowPlaying variant="phone" />
+          <ResponsiveNowPlaying variant="phone" />
           <BottomTabs />
         </div>
       )}
-      <NowPlaying variant="desktop" />
-      <NowPlayingDrawer />
+      <ResponsiveNowPlaying variant="desktop" />
+      <MenuBackLayer />
+      {desktopBuild && <DesktopMenuControls />}
+      <NowPlayingDrawerSlot />
       <Toasts />
       <UndoShortcut />
-      <Automation />
-      <Shortcuts />
-      <RestoreDialog />
-      {desktopBuild && <BringOverPrompt />}
-      {desktopBuild && (
-        <>
-          <DesktopLibraryDrop />
-          <DesktopOpenLinks />
-          <DesktopOpenOpml />
-        </>
+      {window.podlistApp?.automation && (
+        <Suspense fallback={null}>
+          <LazyAutomation />
+        </Suspense>
+      )}
+      <ShortcutsSlot />
+      <NewPlaylistSlot />
+      <RestoreDialogSlot />
+      {DesktopShellOverlays && (
+        <Suspense fallback={null}>
+          <DesktopShellOverlays />
+        </Suspense>
       )}
     </div>
   )

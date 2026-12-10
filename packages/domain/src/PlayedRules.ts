@@ -1,5 +1,11 @@
 import type { EpisodeId } from "./Ids.ts"
-import { Entry, HistoryItem, historyLimit, Playlist } from "./Playlist.ts"
+import {
+  cloneEntry,
+  clonePlaylist,
+  historyLimit,
+  makeHistoryItem,
+  type Playlist
+} from "./Playlist.ts"
 import * as PlaylistRules from "./PlaylistRules.ts"
 import { type EpochMillis, Seconds } from "./Units.ts"
 
@@ -38,19 +44,17 @@ export const onPlayed = (
   if (finishedHere) {
     const followedBy = playlist.entries[index + 1]?.episodeId ?? null
     const history = [
-      new HistoryItem({ episodeId, finishedAt: at, followedBy }),
+      makeHistoryItem({ episodeId, finishedAt: at, followedBy }),
       ...playlist.history
     ].slice(0, historyLimit)
-    next = new Playlist({ ...next, history })
+    next = clonePlaylist(next, { history })
     if (!playlist.clearOnPlayed) {
       const entries = next.entries.map((e) =>
-        e.episodeId === episodeId
-          ? new Entry({ ...e, position: Seconds.make(0), positionAt: at })
-          : e
+        e.episodeId === episodeId ? cloneEntry(e, { position: Seconds.make(0), positionAt: at }) : e
       )
       const cursor =
         next.cursor === episodeId ? (next.entries[index + 1]?.episodeId ?? null) : next.cursor
-      next = new Playlist({ ...next, entries, cursor })
+      next = clonePlaylist(next, { entries, cursor })
     }
   }
   return playlist.clearOnPlayed ? PlaylistRules.removeEntry(next, episodeId) : next

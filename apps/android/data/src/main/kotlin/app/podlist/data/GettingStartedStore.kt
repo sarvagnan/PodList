@@ -21,6 +21,24 @@ fun LocalDatabase.initializeGettingStarted() = transaction {
     setMeta("gettingStartedChecked", "true")
 }
 
+/** True if onboarding evaluation may need to write metadata or starter views. */
+fun LocalDatabase.needsGettingStartedMutation(addFlowOpen: Boolean = false): Boolean = readTransaction {
+    if (getMeta("gettingStartedChecked") == null) return@readTransaction true
+    if (getMeta("gettingStartedHidden") == "true") return@readTransaction false
+    if (getMeta("gettingStartedReopened") == "true") return@readTransaction false
+    !addFlowOpen && getMeta("gettingStartedBegun") == "true"
+}
+
+/** Read-only visibility check safe to call inside a deferred read transaction (never writes). */
+fun LocalDatabase.readGettingStartedVisible(addFlowOpen: Boolean = false): Boolean {
+    if (getMeta("gettingStartedHidden") == "true") return false
+    if (getMeta("gettingStartedReopened") == "true") return true
+    val begun = getMeta("gettingStartedBegun") == "true"
+    val ready = getMeta("starterViewsMade") != null || (getMeta("userCursor") != null && getMeta("catalogueCursor") != null)
+    if (!ready || !begun || addFlowOpen) return begun
+    return query("SELECT id FROM subscription WHERE unsubscribed_at IS NULL LIMIT 1").isEmpty()
+}
+
 /** Reopened help is explicit; automatic help waits for Add (including its Podcast pages). */
 fun LocalDatabase.gettingStartedVisible(addFlowOpen: Boolean = false): Boolean = transaction {
     initializeGettingStarted()

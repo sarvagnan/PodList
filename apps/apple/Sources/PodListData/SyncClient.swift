@@ -170,22 +170,30 @@ public actor SyncClient {
         let interval = PerformanceSignposts.begin("SyncState")
         let started = measurement == nil ? nil : ContinuousClock.now
         defer { PerformanceSignposts.end("SyncState", interval) }
-        let sent = try await db.outbox()
+        let sent = try await db.coalesceOutbox()
         // Recheck after restart or a server rollback, including Operations imported by bring-over.
         let minimum = try sent.map { try SyncProtocol.minimumVersion($0.change) }.max() ?? SyncProtocol.legacyVersion
         if minimum > SyncProtocol.legacyVersion { try await requireServerVersion(minimum) }
         if !sent.isEmpty {
+            try await db.markOutboxPushAttempted(sent)
             let _: PushResult = try ProtocolJSON.decode(from: await transport.request(method: "POST", path: "/api/sync/push", body: ProtocolJSON.encode(PushBody(operations: sent))))
         }
-        let since = try await db.getMeta("userCursor").flatMap(Int64.init) ?? 0
+        let since = try await db.userCursor() ?? 0
         let text = try await transport.request(method: "GET", path: "/api/sync/pull?since=\(since)", body: nil)
-        let object = try JSONSerialization.jsonObject(with: Data(text.utf8)) as? [String: Any]
-        let operations = object?["operations"] as? [[String: Any]] ?? []
-        if operations.contains(where: { operation in
-            guard let change = operation["change"] as? [String: Any], let tag = change["_tag"] as? String else { return false }
-            return SyncProtocol.minimumVersions[tag] == nil
-        }) { throw SyncCompatibilityFailure("UpdateRequired", minimumProtocolVersion: SyncProtocol.version + 1) }
-        let page: PullPage = try ProtocolJSON.decode(from: text)
+        let page: PullPage
+        do {
+            page = try ProtocolJSON.decode(from: text)
+        } catch {
+            if let object = try? JSONSerialization.jsonObject(with: Data(text.utf8)) as? [String: Any],
+               let operations = object["operations"] as? [[String: Any]],
+               operations.contains(where: { operation in
+                   guard let change = operation["change"] as? [String: Any], let tag = change["_tag"] as? String else { return false }
+                   return SyncProtocol.minimumVersions[tag] == nil
+               }) {
+                throw SyncCompatibilityFailure("UpdateRequired", minimumProtocolVersion: SyncProtocol.version + 1)
+            }
+            throw error
+        }
         guard page.cursor >= since else { throw SyncResponseFailure("State cursor moved backwards") }
         try await db.commitPull(page, sent: sent)
         if let started { measurement?(.state(started.duration(to: .now))) }

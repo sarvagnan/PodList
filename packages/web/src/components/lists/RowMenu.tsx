@@ -1,13 +1,24 @@
-import { ContextMenu } from "@base-ui/react/context-menu"
+import { Menu } from "@base-ui/react/menu"
 import { Check } from "lucide-react"
-import { cloneElement, type ReactElement, type ReactNode, useEffect, useId, useRef } from "react"
+import type * as React from "react"
+import {
+  cloneElement,
+  type ReactElement,
+  type ReactNode,
+  useEffect,
+  useId,
+  useRef,
+  useState
+} from "react"
+import { useMenuOpenTracker } from "../../lib/menuLayer.ts"
 import { inMacApp } from "../../lib/share.ts"
 import { useCopyLink } from "../feedback/useCopyLink.ts"
 
-// A row's right-click menu, described once: a Base UI menu in a desktop browser, a native
-// menu in the Mac app (packages/desktop/src/main.ts reads data-row-menu and sends the
-// chosen label back as "podlist:row-menu"), and on the phone the browser's own long-press
-// menu, which keeps links working.
+// A row's right-click menu, described once: a Base UI menu in a desktop browser (mounted
+// lazily on contextmenu so scrolling rows carry zero Floating UI overhead), a native menu
+// in the Mac app (packages/desktop/src/main.ts reads data-row-menu and sends the chosen
+// label back as "podlist:row-menu"), and on the phone the browser's own long-press menu,
+// which keeps links working.
 
 export type RowCommand =
   | {
@@ -18,8 +29,13 @@ export type RowCommand =
     }
   | { readonly separator: true }
 
+export type RowCommands = ReadonlyArray<RowCommand> | (() => ReadonlyArray<RowCommand>)
+
+export const resolveRowCommands = (commands: RowCommands): ReadonlyArray<RowCommand> =>
+  typeof commands === "function" ? commands() : commands
+
 export interface RowMenuProps {
-  readonly commands: ReadonlyArray<RowCommand>
+  readonly commands: RowCommands
   readonly canEdit: boolean
   readonly wide: boolean
   /** The row's page in the app: adds Copy Link, a link to the PodList server (and in the
@@ -67,18 +83,18 @@ export function RowMenuItems({
   return all.map((command, index) =>
     "separator" in command ? (
       // oxlint-disable-next-line react/no-array-index-key -- Separators have no identity of their own.
-      <ContextMenu.Separator key={`separator-${index}`} className="my-1 h-px bg-border" />
+      <Menu.Separator key={`separator-${index}`} className="my-1 h-px bg-border" />
     ) : command.checked === undefined ? (
-      <ContextMenu.Item
+      <Menu.Item
         key={command.label}
         disabled={!allowed(canEdit, command.label)}
         onClick={command.run}
         className={itemClass}
       >
         {command.label}
-      </ContextMenu.Item>
+      </Menu.Item>
     ) : (
-      <ContextMenu.CheckboxItem
+      <Menu.CheckboxItem
         key={command.label}
         checked={command.checked}
         disabled={!canEdit}
@@ -88,47 +104,30 @@ export function RowMenuItems({
         className={`${itemClass} gap-2 pl-2`}
       >
         <span className="grid w-4 place-items-center">
-          <ContextMenu.CheckboxItemIndicator>
+          <Menu.CheckboxItemIndicator>
             <Check aria-hidden="true" className="size-4" />
-          </ContextMenu.CheckboxItemIndicator>
+          </Menu.CheckboxItemIndicator>
         </span>
         {command.label}
-      </ContextMenu.CheckboxItem>
+      </Menu.CheckboxItem>
     )
   )
 }
 
-/**
- * Links, fields and selected text in a row keep the browser's own menu (BROWSER-06): the
- * right-click stops at the row, before the row's menu (which listens further up) sees it.
- */
 /** Where focus was when each row's menu was opened, to return it there on close. */
 const openedFrom = new WeakMap<HTMLElement, Element | null>()
 
-const keepBrowserMenus = (row: HTMLElement | null) => {
-  if (row === null) return
-  const onContextMenu = (event: MouseEvent) => {
-    openedFrom.set(row, document.activeElement)
-    const target = event.target as Element
-    const selected = window.getSelection()
-    if (
-      // Links and text fields have the browser's own commands (open, paste); a select or a
-      // checkbox has none worth keeping, so the row's menu opens there.
-      target.closest('a[href], textarea, input:not([type="checkbox"], [type="radio"])') ||
-      (selected !== null && !selected.isCollapsed && row.contains(selected.anchorNode))
-    ) {
-      event.stopPropagation()
-    }
-  }
-  row.addEventListener("contextmenu", onContextMenu, { capture: true })
-  return () => row.removeEventListener("contextmenu", onContextMenu, { capture: true })
-}
-
-export function RowMenu({ commands, canEdit, wide, link, render, children }: RowMenuProps) {
-  const id = useId()
+/** Desktop right-click menu branch: scoped so narrowing past 64rem unmounts it and releases menuLayer. */
+function WideRowMenu({ commands, canEdit, link, render, children }: Omit<RowMenuProps, "wide">) {
   // Closing the menu returns focus to the row (WKEY-03): to what had focus in it, or its
   // title. A row that has gone (Mark Played in an Unplayed View) leaves focus to the list.
   const row = useRef<HTMLElement | null>(null)
+  const [popup, setPopup] = useState<{
+    readonly open: boolean
+    readonly x: number
+    readonly y: number
+  } | null>(null)
+  const trackMenu = useMenuOpenTracker()
   const backToRow = () => {
     const element = row.current
     if (element === null || !element.isConnected) return false
@@ -141,6 +140,77 @@ export function RowMenu({ commands, canEdit, wide, link, render, children }: Row
       false
     )
   }
+  const existingOnContextMenu = render.props.onContextMenu as
+    | React.MouseEventHandler<HTMLElement>
+    | undefined
+  return (
+    <>
+      {cloneElement(
+        render,
+        {
+          "data-popup-open": popup?.open ? "" : undefined,
+          onContextMenu: (event: React.MouseEvent<HTMLElement>) => {
+            existingOnContextMenu?.(event)
+            const element = event.currentTarget
+            row.current = element
+            openedFrom.set(element, document.activeElement)
+            const target = event.target as Element
+            const selected = window.getSelection()
+            // Links, fields and selected text keep the browser's own menu (BROWSER-06).
+            if (
+              target.closest('a[href], textarea, input:not([type="checkbox"], [type="radio"])') ||
+              (selected !== null && !selected.isCollapsed && element.contains(selected.anchorNode))
+            ) {
+              return
+            }
+            event.preventDefault()
+            setPopup({ open: true, x: event.clientX, y: event.clientY })
+            trackMenu(true)
+          }
+        },
+        children
+      )}
+      {popup !== null && (
+        <Menu.Root
+          open={popup.open}
+          onOpenChange={(next) => {
+            setPopup((prev) => (prev ? { ...prev, open: next } : null))
+            trackMenu(next)
+          }}
+          onOpenChangeComplete={(stillOpen) => {
+            if (!stillOpen) setPopup(null)
+          }}
+        >
+          <Menu.Portal>
+            <Menu.Positioner
+              anchor={{
+                getBoundingClientRect: () =>
+                  DOMRect.fromRect({ x: popup.x, y: popup.y, width: 0, height: 0 })
+              }}
+              side="bottom"
+              align="start"
+              className="z-50"
+            >
+              <Menu.Popup
+                finalFocus={backToRow}
+                className="min-w-56 rounded-xl border bg-popover p-1 text-row text-popover-foreground shadow-lg"
+              >
+                <RowMenuItems
+                  commands={resolveRowCommands(commands)}
+                  canEdit={canEdit}
+                  {...(link === undefined ? {} : { link })}
+                />
+              </Menu.Popup>
+            </Menu.Positioner>
+          </Menu.Portal>
+        </Menu.Root>
+      )}
+    </>
+  )
+}
+
+export function RowMenu({ commands, canEdit, wide, link, render, children }: RowMenuProps) {
+  const id = useId()
   // The Mac app's menu answers with a label; run that command as it is now.
   const current = useRef(commands)
   current.current = commands
@@ -149,7 +219,7 @@ export function RowMenu({ commands, canEdit, wide, link, render, children }: Row
     const onChoose = (event: Event) => {
       const chosen = (event as CustomEvent<{ id: string; label: string }>).detail
       if (chosen.id !== id) return
-      for (const command of current.current) {
+      for (const command of resolveRowCommands(current.current)) {
         if (
           "label" in command &&
           command.label === chosen.label &&
@@ -163,9 +233,10 @@ export function RowMenu({ commands, canEdit, wide, link, render, children }: Row
   }, [id, canEdit])
 
   if (inMacApp) {
+    const resolved = resolveRowCommands(commands)
     const native: NativeRowMenu = {
       id,
-      items: commands.map((c) =>
+      items: resolved.map((c) =>
         "separator" in c
           ? null
           : {
@@ -180,30 +251,13 @@ export function RowMenu({ commands, canEdit, wide, link, render, children }: Row
   }
   if (!wide) return cloneElement(render, {}, children)
   return (
-    <ContextMenu.Root>
-      <ContextMenu.Trigger
-        ref={(element: HTMLElement | null) => {
-          row.current = element
-          return keepBrowserMenus(element)
-        }}
-        render={render}
-      >
-        {children}
-      </ContextMenu.Trigger>
-      <ContextMenu.Portal>
-        <ContextMenu.Positioner className="z-50">
-          <ContextMenu.Popup
-            finalFocus={backToRow}
-            className="min-w-56 rounded-xl border bg-popover p-1 text-row text-popover-foreground shadow-lg"
-          >
-            <RowMenuItems
-              commands={commands}
-              canEdit={canEdit}
-              {...(link === undefined ? {} : { link })}
-            />
-          </ContextMenu.Popup>
-        </ContextMenu.Positioner>
-      </ContextMenu.Portal>
-    </ContextMenu.Root>
+    <WideRowMenu
+      commands={commands}
+      canEdit={canEdit}
+      render={render}
+      {...(link === undefined ? {} : { link })}
+    >
+      {children}
+    </WideRowMenu>
   )
 }

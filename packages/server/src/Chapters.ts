@@ -1,19 +1,45 @@
 import { Library as Domain } from "@podlist/domain"
-import { type ChapterData, fromId3, id3ProbeBytes } from "@podlist/feeds/id3"
-import { Context, Data, Duration, Effect, Layer, Schema } from "effect"
+import {
+  type ChapterData,
+  fromId3,
+  id3TagByteLength,
+  initialProbeBytes,
+  maxProbeBytes
+} from "@podlist/feeds/id3"
+import {
+  Context,
+  Data,
+  Deferred,
+  Duration,
+  Effect,
+  Layer,
+  Option,
+  Pull,
+  Schema,
+  Stream
+} from "effect"
 import { HttpClient, HttpClientRequest, HttpClientResponse } from "effect/http"
 import { SqlClient } from "effect/sql"
 
 // Chapters (Q35) are resolved when an Episode is first opened or played rather than for
 // a whole Back Catalogue at once. Podcasting 2.0 JSON chapters are preferred; otherwise
-// ID3 CHAP frames are read from the start of the MP3. The result is stored on the
-// Episode, so clients receive it through catalogue sync.
+// ID3 CHAP frames are read from the start of the MP3 using a two-stage adaptive Range
+// probe. The result is stored on the Episode, so clients receive it through catalogue sync.
 
-export { type ChapterData, fromId3, id3ProbeBytes } from "@podlist/feeds/id3"
+export {
+  type ChapterData,
+  fromId3,
+  id3ProbeBytes,
+  id3TagByteLength,
+  initialProbeBytes,
+  maxProbeBytes,
+  probeBytes
+} from "@podlist/feeds/id3"
 
 export class EpisodeNotFound extends Data.TaggedError("EpisodeNotFound")<{ readonly id: string }> {}
 
 const timeout = Duration.seconds(15)
+const jsonChaptersSizeLimit = 2 * 1024 * 1024
 
 const JsonChapters = Schema.Struct({
   chapters: Schema.Array(
@@ -49,6 +75,92 @@ const toDomain = (chapters: ReadonlyArray<ChapterData>) =>
     })
   )
 
+const readWebPrefix = async (
+  body: ReadableStream<Uint8Array>,
+  limit: number,
+  signal: AbortSignal
+): Promise<Uint8Array> => {
+  const prefix = new Uint8Array(limit)
+  const reader = body.getReader()
+  const onAbort = () => {
+    void reader.cancel().catch(() => undefined)
+  }
+  signal.addEventListener("abort", onAbort, { once: true })
+  let length = 0
+  try {
+    while (length < limit) {
+      const { value, done } = await reader.read()
+      if (done) break
+      const chunk = value.subarray(0, limit - length)
+      prefix.set(chunk, length)
+      length += chunk.length
+    }
+  } finally {
+    signal.removeEventListener("abort", onAbort)
+    await reader.cancel().catch(() => undefined)
+    reader.releaseLock()
+  }
+  return prefix.subarray(0, length)
+}
+
+const readPrefix = (
+  response: HttpClientResponse.HttpClientResponse,
+  limit: number
+): Effect.Effect<Uint8Array, unknown> => {
+  if (limit <= 0) {
+    const web = HttpClientResponse.toWeb(response)
+    if (Option.isSome(web)) void web.value.body?.cancel().catch(() => undefined)
+    return Effect.succeed(new Uint8Array(0))
+  }
+  const web = HttpClientResponse.toWeb(response)
+  if (Option.isSome(web)) {
+    const body = web.value.body
+    if (body === null) return Effect.succeed(new Uint8Array(0))
+    return Effect.tryPromise((signal) => readWebPrefix(body, limit, signal))
+  }
+  return Effect.scoped(
+    Effect.gen(function* () {
+      const pull = yield* Stream.toPull(response.stream)
+      const prefix = new Uint8Array(limit)
+      let length = 0
+      while (length < limit) {
+        const batch = yield* Pull.catchDone(pull, () => Effect.succeed(undefined))
+        if (batch === undefined) break
+        for (const chunk of batch) {
+          const slice = chunk.subarray(0, limit - length)
+          prefix.set(slice, length)
+          length += slice.length
+          if (length >= limit) break
+        }
+      }
+      return prefix.subarray(0, length)
+    })
+  )
+}
+
+const cancelBody = (response: HttpClientResponse.HttpClientResponse) => {
+  const web = HttpClientResponse.toWeb(response)
+  if (Option.isSome(web)) void web.value.body?.cancel().catch(() => undefined)
+}
+
+const readBoundedJsonText = (
+  response: HttpClientResponse.HttpClientResponse,
+  limit: number
+): Effect.Effect<string, unknown> => {
+  const contentLength = Number(response.headers["content-length"])
+  if (Number.isFinite(contentLength) && contentLength > limit) {
+    cancelBody(response)
+    return Effect.fail(new Error("Chapters response is too large"))
+  }
+  return readPrefix(response, limit + 1).pipe(
+    Effect.flatMap((bytes) =>
+      bytes.byteLength > limit
+        ? Effect.fail(new Error("Chapters response is too large"))
+        : Effect.succeed(new TextDecoder().decode(bytes))
+    )
+  )
+}
+
 export class Chapters extends Context.Service<
   Chapters,
   {
@@ -63,32 +175,72 @@ export class Chapters extends Context.Service<
     Effect.gen(function* () {
       const sql = yield* SqlClient.SqlClient
       const http = yield* HttpClient.HttpClient
+      const inFlight = new Map<
+        string,
+        Deferred.Deferred<ReadonlyArray<Domain.Chapter>, EpisodeNotFound>
+      >()
+
+      const decodeJsonChapters = Schema.decodeUnknownEffect(JsonChapters)
 
       const fetchJson = (url: string) =>
-        http
-          .execute(HttpClientRequest.get(url))
-          .pipe(
-            Effect.flatMap(HttpClientResponse.filterStatusOk),
-            Effect.flatMap(HttpClientResponse.schemaBodyJson(JsonChapters)),
-            Effect.map(fromJsonChapters),
-            Effect.timeout(timeout)
-          )
+        http.execute(HttpClientRequest.get(url)).pipe(
+          Effect.flatMap(HttpClientResponse.filterStatusOk),
+          Effect.flatMap((response) => readBoundedJsonText(response, jsonChaptersSizeLimit)),
+          Effect.flatMap((text) => Effect.try(() => JSON.parse(text) as unknown)),
+          Effect.flatMap(decodeJsonChapters),
+          Effect.map(fromJsonChapters),
+          Effect.timeout(timeout)
+        )
 
       const fetchId3 = (audioUrl: string) =>
-        http
-          .execute(
+        Effect.gen(function* () {
+          const stage1Response = yield* http.execute(
             HttpClientRequest.get(audioUrl).pipe(
-              HttpClientRequest.setHeader("range", `bytes=0-${id3ProbeBytes - 1}`)
+              HttpClientRequest.setHeader("range", `bytes=0-${initialProbeBytes - 1}`)
             )
           )
-          .pipe(
-            Effect.flatMap(HttpClientResponse.filterStatusOk),
-            Effect.flatMap((r) => r.arrayBuffer),
-            Effect.map((buffer) => fromId3(new Uint8Array(buffer).subarray(0, id3ProbeBytes))),
-            Effect.timeout(timeout)
-          )
+          if (stage1Response.status < 200 || stage1Response.status >= 300) {
+            cancelBody(stage1Response)
+            return []
+          }
+          const stage1 = yield* readPrefix(stage1Response, initialProbeBytes)
+          const tagLength = id3TagByteLength(stage1)
+          if (
+            tagLength === null ||
+            tagLength <= stage1.length ||
+            stage1.length < initialProbeBytes ||
+            ((stage1[5] ?? 0) & 0xc0) !== 0
+          ) {
+            return fromId3(stage1)
+          }
 
-      const forEpisode = (episodeId: string) =>
+          const targetLength = Math.min(tagLength, maxProbeBytes)
+          const stage2Response = yield* http.execute(
+            HttpClientRequest.get(audioUrl).pipe(
+              HttpClientRequest.setHeader("range", `bytes=${stage1.length}-${targetLength - 1}`)
+            )
+          )
+          if (stage2Response.status === 416) {
+            cancelBody(stage2Response)
+            return fromId3(stage1)
+          }
+          if (stage2Response.status < 200 || stage2Response.status >= 300) {
+            cancelBody(stage2Response)
+            return fromId3(stage1)
+          }
+          if (stage2Response.status === 206) {
+            const rest = yield* readPrefix(stage2Response, targetLength - stage1.length)
+            const combined = new Uint8Array(stage1.length + rest.length)
+            combined.set(stage1, 0)
+            combined.set(rest, stage1.length)
+            return fromId3(combined)
+          }
+          // Server ignored Range on Stage 2 and returned 200 OK from byte 0.
+          const full = yield* readPrefix(stage2Response, targetLength)
+          return fromId3(full)
+        }).pipe(Effect.timeout(timeout))
+
+      const resolveEpisode = (episodeId: string) =>
         Effect.gen(function* () {
           const [row] = yield* sql<{
             audio_url: string
@@ -119,6 +271,20 @@ export class Chapters extends Context.Service<
               chapters_fetched_at = ${Date.now()}
             WHERE id = ${episodeId}`.pipe(Effect.orDie)
           return chapters
+        })
+
+      const forEpisode = (episodeId: string) =>
+        Effect.suspend(() => {
+          const existing = inFlight.get(episodeId)
+          if (existing !== undefined) return Deferred.await(existing)
+          const deferred = Deferred.makeUnsafe<ReadonlyArray<Domain.Chapter>, EpisodeNotFound>()
+          inFlight.set(episodeId, deferred)
+          return resolveEpisode(episodeId).pipe(
+            Effect.onExit((exit) => {
+              inFlight.delete(episodeId)
+              return Deferred.done(deferred, exit)
+            })
+          )
         })
 
       return Chapters.of({ forEpisode })

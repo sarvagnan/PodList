@@ -8,7 +8,7 @@ import { createRoot } from "react-dom/client"
 import { afterEach, describe, expect, it, vi } from "vitest"
 import * as LocalDb from "../platform/LocalDb.ts"
 import { Offline, Transport } from "../sync/Transport.ts"
-import { carryOverPwa, legacyFiles, runPwaCarryOver } from "./PwaCarryOver.ts"
+import { carryOverPwa, hasLegacyPwaFiles, legacyFiles, runPwaCarryOver } from "./PwaCarryOver.ts"
 import { PwaUpgradeGate } from "./PwaUpgradeGate.tsx"
 
 const defaults = new PlaybackSettings.PlaybackSettings({
@@ -384,6 +384,56 @@ describe("one-time PWA carry-over using the actual OPFS database", () => {
       expect(await legacyFiles(name)).toBeNull()
     } finally {
       release()
+      root.unmount()
+      container.remove()
+    }
+  })
+
+  it("opens cleanly without legacy OPFS files while still retiring old workers and caches", async () => {
+    expect(await hasLegacyPwaFiles("podlist.db")).toBe(false)
+    await caches.open("workbox-clean-visit")
+    await caches.open("artwork")
+    const unregister = vi.fn(async () => true)
+    vi.spyOn(navigator.serviceWorker, "getRegistrations").mockResolvedValue([
+      { scope: `${location.origin}/`, unregister } as unknown as ServiceWorkerRegistration
+    ])
+    const container = document.createElement("div")
+    document.body.append(container)
+    const root = createRoot(container)
+    try {
+      root.render(
+        createElement(
+          StrictMode,
+          null,
+          createElement(PwaUpgradeGate, null, createElement("p", null, "Clean visit ready"))
+        )
+      )
+      await vi.waitFor(() => expect(container.textContent).toBe("Clean visit ready"))
+      expect(unregister).toHaveBeenCalledOnce()
+      expect(await caches.keys()).not.toContain("workbox-clean-visit")
+      expect(await caches.keys()).not.toContain("artwork")
+    } finally {
+      root.unmount()
+      container.remove()
+    }
+  })
+
+  it("blocks startup and preserves a surviving journal when no legacy DB is found", async () => {
+    localStorage.setItem("podlist:journal", JSON.stringify([{ id: "orphan", change: {} }]))
+    const container = document.createElement("div")
+    document.body.append(container)
+    const root = createRoot(container)
+    try {
+      root.render(
+        createElement(PwaUpgradeGate, null, createElement("p", null, "Should stay blocked"))
+      )
+      await vi.waitFor(() =>
+        expect(container.textContent).toContain("previous database could not be found")
+      )
+      expect(container.textContent).not.toContain("Should stay blocked")
+      expect(container.querySelector("button")?.textContent).toBe("Retry")
+      expect(localStorage.getItem("podlist:journal")).not.toBeNull()
+    } finally {
       root.unmount()
       container.remove()
     }

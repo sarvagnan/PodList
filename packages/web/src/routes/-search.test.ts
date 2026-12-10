@@ -19,10 +19,18 @@ const matches: Record<string, ReadonlyArray<typeof rice>> = {
   market: [rice, market]
 }
 
+const queries: string[] = []
+vi.mock("#client", () => ({ localClient: false }))
 vi.mock("../app/hooks.ts", () => ({ useCanEdit: () => true }))
-vi.mock("../app/data.ts", () => ({ filterEpisodesAtom: (query: string) => query }))
+vi.mock("../app/data.ts", () => ({
+  filterEpisodesAtom: (query: string) => {
+    queries.push(query)
+    return query
+  }
+}))
 vi.mock("@effect/atom-react", () => ({
   useAtomValue: (query: string) => {
+    if (query === "") return AsyncResult.success([])
     const { filter } = JSON.parse(query) as Pick<ViewData, "filter">
     return AsyncResult.success(matches[filter.text ?? ""] ?? [])
   }
@@ -88,6 +96,7 @@ const type = (value: string) =>
 const advance = (ms: number) => act(async () => vi.advanceTimersByTime(ms))
 
 beforeEach(() => {
+  queries.length = 0
   vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] })
   host = document.createElement("div")
   document.body.append(host)
@@ -100,18 +109,30 @@ afterEach(async () => {
   vi.useRealTimers()
 })
 
-it("filters and prepares a View from typed words while delaying the address", async () => {
+it("skips querying when search input is empty without sending a dummy sentinel", async () => {
+  await render("/search")
+  expect(queries.every((query) => query === "")).toBe(true)
+  expect(queries.some((query) => query.includes("\u0000"))).toBe(false)
+})
+
+it("debounces network search queries by 250 ms and delays the address by 300 ms", async () => {
   const history = await render("/search?played=unplayed")
   await type("ric")
-  expect(titles()).toEqual([rice.title])
+  // Typing does not query immediately; intermediate words cancelled within 250 ms never fire.
+  expect(titles()).toEqual([])
   await advance(200)
+  expect(titles()).toEqual([])
   await type("  market ")
+  await advance(249)
+  expect(titles()).toEqual([])
+  await advance(1)
   expect(titles()).toEqual([rice.title, market.title])
+  expect(queries.some((query) => query.includes('"ric"'))).toBe(false)
   expect(host.querySelector('[aria-live="polite"]')?.textContent).toBe("2 Episodes · ")
   expect(saveButton().disabled).toBe(false)
   await act(async () => saveButton().click())
   expect(host.querySelector("output")?.textContent).toBe('{"played":"unplayed","text":"market"}')
-  await advance(299)
+  await advance(49)
   expect(history.location.search).toBe("?played=unplayed")
   await advance(1)
   expect(new URLSearchParams(history.location.search).get("q")).toBe("market")
@@ -124,6 +145,7 @@ it("restores the address on Back and clears the results before removing q", asyn
   expect(field().value).toBe("market")
   expect(titles()).toEqual([rice.title, market.title])
   await type("missing")
+  await advance(250)
   expect(host.textContent).toContain("Nothing matches")
   await act(async () => history.back())
   expect(field().value).toBe("rice")
@@ -142,6 +164,7 @@ it("clears a desktop selection when the new results exclude it", async () => {
   const history = await render("/search?q=market&episode=market")
   expect(host.querySelector("aside")?.textContent).toBe(market.id)
   await type("rice")
+  await advance(250)
   expect(titles()).toEqual([rice.title])
   expect(host.querySelector("aside")).toBeNull()
   expect(history.location.search).toBe("?q=market")

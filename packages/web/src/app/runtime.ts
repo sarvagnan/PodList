@@ -39,7 +39,8 @@ const PlaybackLive = Layer.unwrap(
       audioUrl,
       ...(desktopStandalone ? { publisherAudioUrl } : {}),
       localAudio: downloads.playableUrl,
-      artworkUrl: (url) => new URL(artworkSrc(url, 256), location.origin).href
+      // Reuse the 256 px artwork bucket for MediaSession instead of fetching a separate 512 px copy.
+      artworkUrl: (url) => new URL(artworkSrc(url, 128), location.origin).href
     })
   })
 )

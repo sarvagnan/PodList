@@ -14,8 +14,10 @@ class PodcastDirectoryTest {
         for (value in ProtocolJson.parseToJsonElement(Files.readString(file)).jsonObject.getValue("cases").jsonArray) {
             val row = value.jsonObject
             val directory = PodcastDirectory { _, _ -> PublisherResponse(200, row.getValue("response").toString()) }
-            assertEquals(ProtocolJson.decodeFromJsonElement<List<DirectoryResult>>(row.getValue("standalone")),
-                directory.search("podcasts"), row.getValue("name").jsonPrimitive.content)
+            val expected = ProtocolJson.decodeFromJsonElement<List<DirectoryResult>>(row.getValue("standalone")).map {
+                it.copy(artworkUrl = it.artworkUrl?.replace("/600x600bb.", "/100x100bb."))
+            }
+            assertEquals(expected, directory.search("podcasts"), row.getValue("name").jsonPrimitive.content)
         }
     }
 
@@ -23,15 +25,16 @@ class PodcastDirectoryTest {
         var requested = ""
         val directory = PodcastDirectory { url, _ ->
             requested = url
-            PublisherResponse(200, """{"results":[{"collectionName":"Show","artistName":"Author","feedUrl":"https://test/rss","artworkUrl600":"https://test/600","artworkUrl100":"https://test/100"},{"feedUrl":"https://test/fallback","artistName":"","artworkUrl100":"https://test/small"},{"collectionName":"No feed"}]}""")
+            PublisherResponse(200, """{"results":[{"collectionName":"Show","artistName":"Author","feedUrl":"https://test/rss","artworkUrl600":"https://test/600","artworkUrl100":"https://test/100"},{"feedUrl":"https://test/fallback","artistName":"","artworkUrl100":"https://test/small"},{"collectionName":"Large Only","feedUrl":"https://test/large","artworkUrl600":"https://test/only600"},{"collectionName":"No feed"}]}""")
         }
         val results = directory.search("fish & chips")
         assertEquals("https://itunes.apple.com/search?media=podcast&entity=podcast&limit=30&term=fish+%26+chips", requested)
-        assertEquals(2, results.size)
-        assertEquals(DirectoryResult("Show", "Author", "https://test/rss", "https://test/600", "itunes"), results.first())
-        assertEquals("https://test/fallback", results.last().title)
-        assertNull(results.last().author)
-        assertEquals("https://test/small", results.last().artworkUrl)
+        assertEquals(3, results.size)
+        assertEquals(DirectoryResult("Show", "Author", "https://test/rss", "https://test/100", "itunes"), results[0])
+        assertEquals("https://test/fallback", results[1].title)
+        assertNull(results[1].author)
+        assertEquals("https://test/small", results[1].artworkUrl)
+        assertEquals("https://test/only600", results[2].artworkUrl)
     }
     @Test fun `pasted address resolves directly without searching a directory`() {
         var requested = ""

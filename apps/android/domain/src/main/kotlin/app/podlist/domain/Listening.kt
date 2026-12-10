@@ -32,4 +32,15 @@ object Listening {
         }
         return next
     }
+
+    /** Combines listening amounts for the same (day, subscriptionId), preserving first-seen order. */
+    fun coalesce(amounts: List<ListeningAmount>): List<ListeningAmount> {
+        if (amounts.size <= 1) return amounts
+        val totals = LinkedHashMap<Pair<String, String>, Double>()
+        for (amount in amounts) {
+            val key = amount.day to amount.subscriptionId
+            totals[key] = (totals[key] ?: 0.0) + amount.seconds
+        }
+        return totals.map { (key, seconds) -> ListeningAmount(key.first, key.second, seconds) }
+    }
 }

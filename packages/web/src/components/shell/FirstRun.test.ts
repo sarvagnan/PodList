@@ -8,13 +8,16 @@ const library = vi.hoisted(() => ({
   path: "/views/v",
   wide: true,
   subscriptions: null as unknown,
-  waiting: false
+  waiting: false,
+  subscriptionReads: 0
 }))
 vi.mock("@effect/atom-react", () => ({
-  useAtomValue: () =>
-    library.waiting
+  useAtomValue: () => {
+    library.subscriptionReads++
+    return library.waiting
       ? AsyncResult.waiting(AsyncResult.success(library.subscriptions))
-      : AsyncResult.success(library.subscriptions),
+      : AsyncResult.success(library.subscriptions)
+  },
   useAtomSet: () => () => {}
 }))
 vi.mock("@tanstack/react-router", () => ({ useRouterState: () => library.path }))
@@ -59,6 +62,7 @@ beforeEach(() => {
   library.wide = true
   library.waiting = false
   library.subscriptions = []
+  library.subscriptionReads = 0
   host = document.createElement("div")
   document.body.append(host)
   root = createRoot(host)
@@ -162,4 +166,11 @@ it("shows the introduction only on the landing screen, never a second View", asy
   library.path = "/views/second"
   await render()
   expect(card()).toBeNull()
+})
+
+it("does not read subscriptionsAtom for returning users who dismissed first run", async () => {
+  firstRunDone.set()
+  await render()
+  expect(card()).toBeNull()
+  expect(library.subscriptionReads).toBe(0)
 })
