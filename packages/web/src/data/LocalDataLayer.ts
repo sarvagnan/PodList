@@ -24,6 +24,7 @@ import {
   type EpisodeSummary,
   type SubscriptionDetail,
   type SubscriptionSummary,
+  catalogueKey,
   chaptersFound,
   type ViewEpisode
 } from "./DataLayer.ts"
@@ -32,6 +33,11 @@ const compiled = (state: State.State, viewId: string) => {
   const view = state.views.find((v) => v.id === viewId)
   return view && ViewQuery.compile(view, Units.EpochMillis.make(Date.now()))
 }
+
+const SUMMARY_CACHE_MAX = 4096
+const ENTRY_EPISODE_BATCH = 400
+const VIEW_COUNT_MAX_VIEWS_PER_BATCH = 64
+const VIEW_COUNT_MAX_PARAMS_PER_BATCH = 500
 
 type EpisodeRowData = {
   id: string
@@ -155,6 +161,27 @@ export const LocalDataLayer = Layer.effect(
     const withSql = <A, E>(effect: Effect.Effect<A, E, SqlClient.SqlClient>) =>
       Effect.provideService(effect, SqlClient.SqlClient, sql)
 
+    const summaryCache = new Map<string, EpisodeSummary>()
+    let catalogueGeneration = 0
+    const maybeReactivity = yield* Effect.serviceOption(Reactivity.Reactivity)
+    if (maybeReactivity._tag === "Some") {
+      const stop = maybeReactivity.value.registerUnsafe([catalogueKey], () => {
+        summaryCache.clear()
+        catalogueGeneration++
+      })
+      yield* Effect.addFinalizer(() => Effect.sync(stop))
+    }
+
+    const rememberSummary = (summary: EpisodeSummary) => {
+      if (summaryCache.has(summary.id)) {
+        summaryCache.delete(summary.id)
+      } else if (summaryCache.size >= SUMMARY_CACHE_MAX) {
+        const oldest = summaryCache.keys().next().value
+        if (oldest !== undefined) summaryCache.delete(oldest)
+      }
+      summaryCache.set(summary.id, summary)
+    }
+
     return DataLayer.of({
       state: engine.state,
       status: engine.status,
@@ -165,34 +192,52 @@ export const LocalDataLayer = Layer.effect(
       runInBackground: engine.runInBackground,
       entryEpisodes: (ids) =>
         Effect.gen(function* () {
-          const rows =
-            ids.length === 0
-              ? []
-              : yield* sql<{
-                  id: string
-                  title: string
-                  podcast: string
-                  duration: number | null
-                  artwork_url: string | null
-                  podcast_artwork_url: string | null
-                }>`SELECT e.id, e.title, s.title AS podcast, e.duration, e.artwork_url,
-               s.artwork_url AS podcast_artwork_url
-             FROM episode e
-             JOIN subscription s ON s.id = e.subscription_id
-             WHERE ${sql.in("e.id", [...ids])}`
-          return new Map<string, EpisodeSummary>(
-            rows.map((r) => [
-              r.id,
-              {
-                id: r.id,
-                title: r.title,
-                podcast: r.podcast,
-                duration: r.duration,
-                artworkUrl: ArtworkRules.resolveLevels(null, r.artwork_url, r.podcast_artwork_url)
-                  .artwork
+          if (ids.length === 0) return new Map<string, EpisodeSummary>()
+          const generation = catalogueGeneration
+          const missingSet = new Set<string>()
+          for (let i = 0; i < ids.length; i++) {
+            const id = ids[i]!
+            if (!summaryCache.has(id)) missingSet.add(id)
+          }
+          const fetched = new Map<string, EpisodeSummary>()
+          if (missingSet.size > 0) {
+            const missing = [...missingSet]
+            for (let offset = 0; offset < missing.length; offset += ENTRY_EPISODE_BATCH) {
+              const batch = missing.slice(offset, offset + ENTRY_EPISODE_BATCH)
+              const rows = yield* sql<{
+                id: string
+                title: string
+                podcast: string
+                duration: number | null
+                artwork_url: string | null
+                podcast_artwork_url: string | null
+              }>`SELECT e.id, e.title, s.title AS podcast, e.duration, e.artwork_url,
+                 s.artwork_url AS podcast_artwork_url
+               FROM episode e
+               JOIN subscription s ON s.id = e.subscription_id
+               WHERE ${sql.in("e.id", batch)}`
+              for (let i = 0; i < rows.length; i++) {
+                const r = rows[i]!
+                const summary: EpisodeSummary = {
+                  id: r.id,
+                  title: r.title,
+                  podcast: r.podcast,
+                  duration: r.duration,
+                  artworkUrl: ArtworkRules.resolveLevels(null, r.artwork_url, r.podcast_artwork_url)
+                    .artwork
+                }
+                fetched.set(r.id, summary)
+                if (generation === catalogueGeneration) rememberSummary(summary)
               }
-            ])
-          )
+            }
+          }
+          const result = new Map<string, EpisodeSummary>()
+          for (let i = 0; i < ids.length; i++) {
+            const id = ids[i]!
+            const cached = summaryCache.get(id) ?? fetched.get(id)
+            if (cached !== undefined) result.set(id, cached)
+          }
+          return result
         }),
       subscriptions: Effect.gen(function* () {
         const rows = yield* sql<
@@ -203,9 +248,22 @@ export const LocalDataLayer = Layer.effect(
         >`
       SELECT s.id, s.feed_url AS feedUrl, s.title, s.author, s.artwork_url AS artworkUrl,
         s.playback_settings AS playbackSettings, s.played_threshold AS playedThreshold,
-        (SELECT count(*) FROM episode e LEFT JOIN episode_state st ON st.episode_id = e.id
-          WHERE e.subscription_id = s.id AND st.played_at IS NULL) AS unplayed
-      FROM subscription s WHERE s.unsubscribed_at IS NULL ORDER BY s.title COLLATE NOCASE`
+        COALESCE(ec.episodes, 0) - COALESCE(pc.played, 0) AS unplayed
+      FROM subscription s
+      LEFT JOIN (
+        SELECT subscription_id, count(*) AS episodes
+        FROM episode
+        GROUP BY subscription_id
+      ) ec ON ec.subscription_id = s.id
+      LEFT JOIN (
+        SELECT e.subscription_id, count(*) AS played
+        FROM episode_state st
+        JOIN episode e ON e.id = st.episode_id
+        WHERE st.played_at IS NOT NULL
+        GROUP BY e.subscription_id
+      ) pc ON pc.subscription_id = s.id
+      WHERE s.unsubscribed_at IS NULL
+      ORDER BY s.title COLLATE NOCASE`
         return rows.map(({ playbackSettings, playedThreshold, ...row }): SubscriptionSummary => {
           let overrides: PlaybackSettings.PlaybackSettingsOverride = {}
           try {
@@ -236,11 +294,12 @@ export const LocalDataLayer = Layer.effect(
             played_threshold: number | null
             playback_settings: string
             episodes: number
-            unplayed: number
+            played: number
           }>`
-          SELECT s.*, (SELECT count(*) FROM episode e WHERE e.subscription_id = s.id) AS episodes,
-            (SELECT count(*) FROM episode e LEFT JOIN episode_state st ON st.episode_id = e.id
-              WHERE e.subscription_id = s.id AND st.played_at IS NULL) AS unplayed
+          SELECT s.*,
+            (SELECT count(*) FROM episode e WHERE e.subscription_id = s.id) AS episodes,
+            (SELECT count(*) FROM episode_state st JOIN episode e ON e.id = st.episode_id
+              WHERE e.subscription_id = s.id AND st.played_at IS NOT NULL) AS played
           FROM subscription s WHERE s.id = ${subscriptionId}`
           if (row === undefined) return null
           let playbackSettings: PlaybackSettings.PlaybackSettingsOverride = {}
@@ -263,7 +322,7 @@ export const LocalDataLayer = Layer.effect(
             playedThreshold: row.played_threshold,
             playbackSettings,
             episodes: row.episodes,
-            unplayed: row.unplayed
+            unplayed: row.episodes - row.played
           } satisfies SubscriptionDetail
         }),
       viewEpisodes: (viewId) =>
@@ -275,34 +334,74 @@ export const LocalDataLayer = Layer.effect(
         withSql(episodesFor(ViewQuery.compile(input, Units.EpochMillis.make(Date.now())))),
       episodePage: (source, offset, limit) =>
         Effect.gen(function* () {
-          const query =
+          const input: ViewQuery.ViewQueryInput | undefined =
             typeof source === "string"
-              ? compiled(yield* SubscriptionRef.get(engine.state), source)
-              : ViewQuery.compile(source, Units.EpochMillis.make(Date.now()))
-          if (query === undefined) return { items: [], total: 0 }
-          const [row] = yield* sql.unsafe<{ n: number }>(
-            `SELECT count(*) AS n FROM (${query.sql})`,
-            [...query.params]
-          )
+              ? (yield* SubscriptionRef.get(engine.state)).views.find((v) => v.id === source)
+              : source
+          if (input === undefined) return { items: [], total: 0 }
+          const [unsubRow] = yield* sql<{ hasUnsub: number }>`
+            SELECT EXISTS (SELECT 1 FROM subscription WHERE unsubscribed_at IS NOT NULL) AS hasUnsub`
+          const compileOptions = { allSubscribed: (unsubRow?.hasUnsub ?? 0) === 0 }
+          const now = Units.EpochMillis.make(Date.now())
+          const countQuery = ViewQuery.compileCount(input, now, compileOptions)
+          const [row] = yield* sql.unsafe<{ total: number }>(countQuery.sql, [...countQuery.params])
+          const total = row?.total ?? 0
+          if (total === 0 || offset >= total) return { items: [], total }
+          const itemsQuery = ViewQuery.compile(input, now, compileOptions)
+          const itemsSql =
+            input.limit !== null
+              ? `SELECT * FROM (${itemsQuery.sql}) LIMIT ? OFFSET ?`
+              : `${itemsQuery.sql}\nLIMIT ? OFFSET ?`
           const items = yield* withSql(
             episodesFor({
-              sql: `SELECT * FROM (${query.sql}) LIMIT ? OFFSET ?`,
-              params: [...query.params, limit, offset]
+              sql: itemsSql,
+              params: [...itemsQuery.params, limit, offset]
             })
           )
-          return { items, total: row?.n ?? 0 }
+          return { items, total }
         }).pipe(sql.withTransaction),
       viewCounts: Effect.gen(function* () {
         const state = yield* SubscriptionRef.get(engine.state)
         const counts = new Map<string, number>()
-        for (const view of state.views) {
-          const query = ViewQuery.compile(view, Units.EpochMillis.make(Date.now()))
-          const [row] = yield* sql.unsafe<{ n: number }>(
-            `SELECT count(*) AS n FROM (${query.sql})`,
-            [...query.params]
-          )
-          counts.set(view.id, row?.n ?? 0)
+        if (state.views.length === 0) return counts
+        const [unsubRow] = yield* sql<{ hasUnsub: number }>`
+          SELECT EXISTS (SELECT 1 FROM subscription WHERE unsubscribed_at IS NOT NULL) AS hasUnsub`
+        const allSubscribed = (unsubRow?.hasUnsub ?? 0) === 0
+        const now = Units.EpochMillis.make(Date.now())
+        const options = { allSubscribed }
+
+        let parts: Array<string> = []
+        let params: Array<string | number> = []
+        const flushBatch = () =>
+          Effect.gen(function* () {
+            if (parts.length === 0) return
+            const rows = yield* sql.unsafe<{ id: string; n: number }>(
+              parts.join("\nUNION ALL\n"),
+              params
+            )
+            for (let i = 0; i < rows.length; i++) {
+              const r = rows[i]!
+              counts.set(r.id, r.n ?? 0)
+            }
+            parts = []
+            params = []
+          })
+
+        for (let i = 0; i < state.views.length; i++) {
+          const view = state.views[i]!
+          const query = ViewQuery.compileCount(view, now, options)
+          const neededParams = 1 + query.params.length
+          if (
+            parts.length > 0 &&
+            (parts.length >= VIEW_COUNT_MAX_VIEWS_PER_BATCH ||
+              params.length + neededParams > VIEW_COUNT_MAX_PARAMS_PER_BATCH)
+          ) {
+            yield* flushBatch()
+          }
+          parts.push(`SELECT ? AS id, (${query.sql}) AS n`)
+          params.push(view.id, ...query.params)
         }
+        yield* flushBatch()
         return counts
       }),
       episodeDetail: (episodeId) =>
@@ -330,15 +429,20 @@ export const LocalDataLayer = Layer.effect(
           }
         }),
       statsCatalogue: Effect.gen(function* () {
-        const subscriptions = yield* sql<{
-          id: string
-          title: string
-        }>`SELECT id, title FROM subscription`
-        const episodes = yield* sql<{ id: string }>`SELECT id FROM episode`
-        return {
-          podcasts: new Map(subscriptions.map((s) => [s.id, s.title])),
-          episodes: new Set(episodes.map((e) => e.id))
+        const [subscriptions, episodes] = yield* Effect.all([
+          sql`SELECT id, title FROM subscription`.values,
+          sql`SELECT id FROM episode`.values
+        ])
+        const podcasts = new Map<string, string>()
+        for (let i = 0; i < subscriptions.length; i++) {
+          const row = subscriptions[i]!
+          podcasts.set(row[0] as string, row[1] as string)
         }
+        const episodeIds = new Set<string>()
+        for (let i = 0; i < episodes.length; i++) {
+          episodeIds.add(episodes[i]![0] as string)
+        }
+        return { podcasts, episodes: episodeIds }
       }),
       hasLibraryEpisode: (id) =>
         sql`SELECT e.id FROM episode e JOIN subscription s ON s.id = e.subscription_id

@@ -203,6 +203,7 @@ describe("publisher media", () => {
       )
       expect(res1.status).toBe(200)
       expect(first.fetcher).toHaveBeenCalledTimes(1)
+      await cache1.flush?.()
 
       // Fresh cache pointing to the same disk dir serves alpha without hitting network.
       const cache2 = createArtworkCache({ cacheDir: dir, maxEntries: 2, maxDiskEntries: 2 })
@@ -231,6 +232,7 @@ describe("publisher media", () => {
         )
         expect(res.status).toBe(200)
       }
+      await cache1.flush?.()
       const files = (await readdir(dir)).filter((f) => f.endsWith(".art"))
       expect(files.length).toBeLessThanOrEqual(2)
     } finally {

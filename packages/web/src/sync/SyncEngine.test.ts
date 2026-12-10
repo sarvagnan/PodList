@@ -13,6 +13,7 @@ import {
 } from "../data/DataLayer.ts"
 import * as LocalDb from "../platform/LocalDb.ts"
 import { localWorkLayer } from "../platform/LocalWorkLive.ts"
+import { restoreStateClasses } from "../platform/workerState.ts"
 import { upsertEpisodes, upsertSubscriptions } from "./Catalogue.ts"
 import {
   catalogueKey,
@@ -20,6 +21,7 @@ import {
   LiveSync,
   type LiveSyncHandle,
   type LiveSyncListener,
+  readConfirmedState,
   SyncEngine
 } from "./SyncEngine.ts"
 import { Offline, Transport } from "./Transport.ts"
@@ -793,5 +795,118 @@ describe("SyncEngine", () => {
           expect(server.counts()).toEqual({ pulls: 0, catalogue: 0 })
         }).pipe(Effect.provide(device(server, db, { live: liveHandle })))
       })
+  )
+
+  it.effect(
+    "journals confirmedDelta across restarts and compacts into confirmedState at 256 ops",
+    () =>
+      Effect.gen(function* () {
+        const server = makeServer()
+        const db = yield* newDatabase
+
+        // Initial snapshot + 3 incremental syncs stored in confirmedDelta rows.
+        yield* Effect.gen(function* () {
+          const engine = yield* SyncEngine
+          const sql = yield* SqlClient.SqlClient
+          yield* engine.sync
+          yield* engine.record(add("e1"))
+          yield* engine.sync
+          yield* engine.record(add("e2"))
+          yield* engine.sync
+          const beforeState = yield* SubscriptionRef.get(engine.state)
+          yield* engine.record(
+            change({
+              _tag: "ReportPosition",
+              playlistId: "default",
+              episodeId: "e1",
+              position: 42,
+              listenedAt: Date.now() + 10_000
+            })
+          )
+          const afterRecord = yield* SubscriptionRef.get(engine.state)
+          expect(afterRecord).not.toBe(beforeState)
+          // Pure-echo fast path keeps the same State reference on echo!
+          yield* engine.sync
+          expect(yield* SubscriptionRef.get(engine.state)).toBe(afterRecord)
+
+          const deltaRows = yield* sql<{ key: string }>`
+            SELECT key FROM sync_meta WHERE key >= 'confirmedDelta:' AND key < 'confirmedDelta;'`
+          expect(deltaRows.length).toBeGreaterThan(0)
+        }).pipe(Effect.provide(device(server, db)))
+
+        // Cold restart replays confirmedDelta accurately.
+        yield* Effect.gen(function* () {
+          const engine = yield* SyncEngine
+          const sql = yield* SqlClient.SqlClient
+          const reloaded = yield* readConfirmedState(defaults)
+          expect(reloaded.deltaOps).toBe(2)
+          expect(order(reloaded.confirmed)).toEqual(["e1", "e2"])
+          expect(
+            reloaded.confirmed.playlists[0]?.entries.find((e) => e.episodeId === "e1")?.position
+          ).toBe(42)
+
+          // Push 255 more ops in one batch so total deltaOps >= 256 -> triggers compaction!
+          yield* engine.recordBatch(function* () {
+            for (let i = 1; i <= 255; i++) {
+              yield change({ _tag: "SetStar", episodeId: `ep-compact-${i}`, starred: true })
+            }
+          })
+          yield* engine.sync
+
+          const deltaRows = yield* sql<{ key: string }>`
+            SELECT key FROM sync_meta WHERE key >= 'confirmedDelta:' AND key < 'confirmedDelta;'`
+          expect(deltaRows).toEqual([])
+          const compacted = yield* readConfirmedState(defaults)
+          expect(compacted.deltaOps).toBe(0)
+          expect(compacted.confirmed.episodeStates["ep-compact-255"]?.starred).toBe(true)
+          expect(Schema.encodeSync(State.State)(compacted.confirmed)).toEqual(
+            Schema.encodeSync(State.State)(server.state())
+          )
+        }).pipe(Effect.provide(device(server, db)))
+      })
+  )
+
+  it.effect("restoreStateClasses restores all Schema.Class prototypes without setPrototypeOf", () =>
+    Effect.gen(function* () {
+      const base = State.initial(defaults)
+      const populated = State.applyOperations(base, [
+        Schema.decodeUnknownSync(Operation.Operation)({
+          id: "op-1",
+          deviceId: "dev-1",
+          sequence: 0,
+          recordedAt: 1000,
+          change: { _tag: "AddEntry", playlistId: "default", episodeId: "e1", placement: "last" }
+        }),
+        Schema.decodeUnknownSync(Operation.Operation)({
+          id: "op-2",
+          deviceId: "dev-1",
+          sequence: 1,
+          recordedAt: 2000,
+          change: {
+            _tag: "ReportPosition",
+            playlistId: "default",
+            episodeId: "e1",
+            position: 30,
+            listenedAt: 2000
+          }
+        }),
+        Schema.decodeUnknownSync(Operation.Operation)({
+          id: "op-3",
+          deviceId: "dev-1",
+          sequence: 2,
+          recordedAt: 3000,
+          change: { _tag: "MarkPlayed", episodeId: "e1", source: { _tag: "User" } }
+        })
+      ]).state
+      const cloned = structuredClone(populated) as State.State
+      expect(cloned).not.toBeInstanceOf(State.State)
+      const restored = yield* restoreStateClasses(cloned)
+      expect(restored).toBeInstanceOf(State.State)
+      expect(restored.episodeStates.e1).toBeInstanceOf(Library.EpisodeState)
+      expect(restored.episodeStates.e1?.played).toBeInstanceOf(Library.Played)
+      expect(Schema.encodeSync(State.State)(restored)).toEqual(
+        Schema.encodeSync(State.State)(populated)
+      )
+    })
   )
 })

@@ -5,7 +5,7 @@ import { SqlClient } from "effect/sql"
 import { expect, it, vi } from "vitest"
 import fixture from "../../../domain/protocol/sync-engine.json"
 import { layerMemory } from "../platform/LocalDb.ts"
-import { SyncEngine } from "./SyncEngine.ts"
+import { readConfirmedState, SyncEngine } from "./SyncEngine.ts"
 import { Transport } from "./Transport.ts"
 
 interface Exchange {
@@ -102,9 +102,9 @@ it("replays the offline client's sync exchanges and durable checkpoints", async 
                   r.value
                 ])
               )
-              expect(meta.confirmedState ? JSON.parse(meta.confirmedState) : initial).toEqual(
-                step.expected.confirmed
-              )
+              const durableConfirmed = (yield* readConfirmedState(initial.playbackSettings))
+                .confirmed
+              expect(JSON.parse(JSON.stringify(durableConfirmed))).toEqual(step.expected.confirmed)
               expect(yield* SubscriptionRef.get(engine.state)).toEqual(step.expected.local)
               expect(
                 (yield* sql<{ operation: string }>`SELECT operation FROM outbox ORDER BY seq`).map(

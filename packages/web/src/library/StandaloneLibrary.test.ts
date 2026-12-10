@@ -402,4 +402,65 @@ describe("Standalone Library feed read cache", () => {
       expect(reads).toBe(3)
     }).pipe(Effect.provide(memory))
   )
+
+  it.effect(
+    "skips unchanged episodes on re-ingest and refreshes multiple feeds with bounded concurrency",
+    () =>
+      Effect.gen(function* () {
+        const sql = yield* SqlClient.SqlClient
+        let now = 0
+        let inFlight = 0
+        let maxInFlight = 0
+        let updatedTitle = "first"
+        const publisher = {
+          ...publisherFeeds(unexpectedFetch),
+          read: async (url: string): Promise<FeedRead> => {
+            inFlight++
+            maxInFlight = Math.max(maxInFlight, inFlight)
+            try {
+              await new Promise((r) => setTimeout(r, 10))
+              if (url === "https://example.com/feed-0") {
+                const base = feed(["first", "second"])
+                if (base.kind === "updated") {
+                  return {
+                    ...base,
+                    feed: {
+                      ...base.feed,
+                      episodes: base.feed.episodes.map((e) =>
+                        e.guid === "first" ? { ...e, title: updatedTitle } : e
+                      )
+                    }
+                  }
+                }
+              }
+              return feed([`${url}-ep`])
+            } finally {
+              inFlight--
+            }
+          }
+        }
+        const library = yield* makeStandaloneLibrary(publisher, () => now)
+        for (let i = 0; i < 6; i++) {
+          yield* library.subscribe(`https://example.com/feed-${i}`)
+        }
+        // Mark rowid of unchanged episode "second" before refresh.
+        const [beforeRow] = yield* sql<{ rowid: number; title: string }>`
+          SELECT rowid, title FROM episode WHERE guid = 'second'`
+        now = 60 * 60_000
+        updatedTitle = "first-renamed"
+        maxInFlight = 0
+        const result = yield* library.refresh()
+        expect(result.updated).toBe(6)
+        expect(maxInFlight).toBeGreaterThan(1)
+        expect(maxInFlight).toBeLessThanOrEqual(5)
+
+        // Unchanged episode kept its exact rowid (skipped re-upsert), while changed episode updated.
+        const [afterSecond] = yield* sql<{ rowid: number; title: string }>`
+          SELECT rowid, title FROM episode WHERE guid = 'second'`
+        const [afterFirst] = yield* sql<{ title: string }>`
+          SELECT title FROM episode WHERE guid = 'first'`
+        expect(afterSecond?.rowid).toBe(beforeRow?.rowid)
+        expect(afterFirst?.title).toBe("first-renamed")
+      }).pipe(Effect.provide(memory))
+  )
 })

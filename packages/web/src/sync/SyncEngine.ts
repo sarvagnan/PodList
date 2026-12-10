@@ -36,6 +36,7 @@ export { catalogueKey } from "../data/DataLayer.ts"
 // Network calls happen outside the lock, so editing never waits on a slow connection.
 
 const OperationJson = Schema.fromJsonString(Operation.Operation)
+const OperationsJson = Schema.fromJsonString(Schema.Array(Operation.Operation))
 const StateJson = Schema.fromJsonString(State.State)
 const InFlightPushJson = Schema.fromJsonString(
   Schema.Struct({
@@ -43,6 +44,55 @@ const InFlightPushJson = Schema.fromJsonString(
     operations: Schema.Array(Operation.Operation)
   })
 )
+
+const CONFIRMED_DELTA_PREFIX = "confirmedDelta:"
+const CONFIRMED_DELTA_END = "confirmedDelta;"
+const CONFIRMED_DELTA_COMPACT_THRESHOLD = 256
+const emptyDirty: StateStore.QueryChanges = {
+  played: false,
+  episodeFacts: false,
+  entries: false,
+  progress: false
+}
+
+/** Reads the durable confirmed State by replaying any incremental confirmedDelta journal rows. */
+export const readConfirmedState = (
+  defaults: PlaybackSettings.PlaybackSettings,
+  decodeState?: (json: string) => Effect.Effect<State.State>
+) =>
+  Effect.gen(function* () {
+    const sql = yield* SqlClient.SqlClient
+    const [baseRow] = yield* sql<{ value: string }>`
+      SELECT value FROM sync_meta WHERE key = 'confirmedState'`
+    let confirmed =
+      baseRow === undefined
+        ? State.initial(defaults)
+        : decodeState !== undefined
+          ? yield* decodeState(baseRow.value)
+          : Schema.decodeSync(StateJson)(baseRow.value)
+    const deltaRows = yield* sql<{ key: string; value: string }>`
+      SELECT key, value FROM sync_meta
+      WHERE key >= ${CONFIRMED_DELTA_PREFIX} AND key < ${CONFIRMED_DELTA_END}
+      ORDER BY key`
+    let deltaOps = 0
+    let deltaSeq = 0
+    for (let i = 0; i < deltaRows.length; i++) {
+      const row = deltaRows[i]!
+      const ops = Schema.decodeSync(OperationsJson)(row.value)
+      if (ops.length > 0) {
+        confirmed = State.applyOperations(confirmed, ops).state
+        deltaOps += ops.length
+      }
+      const parsed = Number(row.key.slice(CONFIRMED_DELTA_PREFIX.length))
+      if (Number.isFinite(parsed) && parsed > deltaSeq) deltaSeq = parsed
+    }
+    return {
+      confirmed,
+      deltaOps,
+      deltaSeq,
+      hasBase: baseRow !== undefined
+    }
+  })
 
 const minPollDelayMillis = 60_000
 const maxPollDelayMillis = 5 * 60_000
@@ -378,15 +428,25 @@ export class SyncEngine extends Context.Service<
           })
         }
         const deviceKind = options.deviceKind ?? "pwa"
-        const confirmedJson = yield* getMeta("confirmedState")
-        let confirmed =
-          confirmedJson === undefined
-            ? State.initial(options.defaults)
-            : worker._tag === "Some"
-              ? yield* worker.value
-                  .run({ task: "decodeState", json: confirmedJson })
-                  .pipe(Effect.flatMap(restoreStateClasses))
-              : Schema.decodeSync(StateJson)(confirmedJson)
+        const initialRegistered = yield* getMeta("registered")
+        let deviceRegistered =
+          initialRegistered !== undefined &&
+          (deviceKind !== "desktop" || initialRegistered === "desktop")
+        const initialConfirmed = yield* withSql(
+          readConfirmedState(
+            options.defaults,
+            worker._tag === "Some"
+              ? (json) =>
+                  worker.value
+                    .run({ task: "decodeState", json })
+                    .pipe(Effect.flatMap(restoreStateClasses), Effect.orDie)
+              : undefined
+          )
+        )
+        let confirmed = initialConfirmed.confirmed
+        let confirmedDeltaOps = initialConfirmed.deltaOps
+        let confirmedDeltaSeq = initialConfirmed.deltaSeq
+        let hasConfirmedBase = initialConfirmed.hasBase
         let userCursor = Number((yield* getMeta("userCursor")) ?? "0")
         let catalogueCursor: number | undefined =
           initialCatalogueCursor === undefined ? undefined : Number(initialCatalogueCursor)
@@ -485,18 +545,26 @@ export class SyncEngine extends Context.Service<
               )
 
         const syncCatalogue = Effect.gen(function* () {
-          let since = Number((yield* getMeta("catalogueCursor").pipe(Effect.orDie)) ?? "0")
+          const storedCursorRaw = yield* getMeta("catalogueCursor").pipe(Effect.orDie)
+          let since = Number(storedCursorRaw ?? "0")
           const start = since
+          let hasStoredCursor = storedCursorRaw !== undefined
           let receivedRows = false
           for (;;) {
             const page = yield* catalogueRows(since)
-            yield* Effect.gen(function* () {
-              yield* withSql(insertCatalogueRows("subscription", page.subscriptions))
-              yield* withSql(insertCatalogueRows("episode", page.episodes))
-              yield* setMeta("catalogueCursor", String(page.cursor))
-            }).pipe(sql.withTransaction, Effect.orDie)
+            const hasRows = page.subscriptions.length > 0 || page.episodes.length > 0
+            if (hasRows || !hasStoredCursor || page.cursor !== since) {
+              yield* Effect.gen(function* () {
+                if (page.subscriptions.length > 0)
+                  yield* withSql(insertCatalogueRows("subscription", page.subscriptions))
+                if (page.episodes.length > 0)
+                  yield* withSql(insertCatalogueRows("episode", page.episodes))
+                yield* setMeta("catalogueCursor", String(page.cursor))
+              }).pipe(sql.withTransaction, Effect.orDie)
+              hasStoredCursor = true
+            }
             catalogueCursor = page.cursor
-            if (page.subscriptions.length > 0 || page.episodes.length > 0) {
+            if (hasRows) {
               receivedRows = true
               yield* reactivity.invalidate([catalogueKey])
             }
@@ -518,27 +586,32 @@ export class SyncEngine extends Context.Service<
             const idlePoll = syncOptions.idlePoll ?? false
             if (retry) blocked = undefined
             if (blocked) return yield* Effect.fail(blocked)
-            const registered = yield* getMeta("registered").pipe(Effect.orDie)
-            // Older Electron builds saved "1" after registering this ID as a PWA.
-            if (
-              registered === undefined ||
-              (deviceKind === "desktop" && registered !== "desktop")
-            ) {
-              yield* transport.registerDevice(
-                Schema.decodeUnknownSync(Device.Device)({
-                  id: myDevice,
-                  name: options.deviceName,
-                  kind: deviceKind,
-                  registeredAt: Date.now()
-                })
-              )
-              yield* setMeta("registered", deviceKind === "desktop" ? deviceKind : "1").pipe(
-                Effect.orDie
-              )
+            if (!deviceRegistered) {
+              const registered = yield* getMeta("registered").pipe(Effect.orDie)
+              // Older Electron builds saved "1" after registering this ID as a PWA.
+              if (
+                registered === undefined ||
+                (deviceKind === "desktop" && registered !== "desktop")
+              ) {
+                yield* transport.registerDevice(
+                  Schema.decodeUnknownSync(Device.Device)({
+                    id: myDevice,
+                    name: options.deviceName,
+                    kind: deviceKind,
+                    registeredAt: Date.now()
+                  })
+                )
+                yield* setMeta("registered", deviceKind === "desktop" ? deviceKind : "1").pipe(
+                  Effect.orDie
+                )
+              }
+              deviceRegistered = true
             }
             // Network first, outside the lock.
             const toSend = yield* outbox.pipe(Effect.orDie)
             const sentUpTo = toSend.at(-1)?.seq ?? 0
+            let pushedOps: ReadonlyArray<Operation.Operation> = []
+            let wasCoalescedOrResumed = false
             if (toSend.length > 0) {
               const activeInFlight =
                 inFlightPush !== null && toSend.some((row) => row.seq <= inFlightPush!.sentUpToSeq)
@@ -553,6 +626,9 @@ export class SyncEngine extends Context.Service<
                 activeInFlight === null
                   ? freshCoalesced
                   : [...activeInFlight.operations, ...freshCoalesced]
+              wasCoalescedOrResumed =
+                activeInFlight !== null || freshCoalesced.length !== toSend.length
+              pushedOps = pushOperations
               const nextInFlight = { sentUpToSeq: sentUpTo, operations: pushOperations }
               const changedInFlight =
                 inFlightPush === null || inFlightPush.sentUpToSeq !== nextInFlight.sentUpToSeq
@@ -597,61 +673,151 @@ export class SyncEngine extends Context.Service<
 
             let changed = sentUpTo > 0
             if (!skipPull) {
-              const storedCursor = Number((yield* getMeta("userCursor").pipe(Effect.orDie)) ?? "0")
+              const storedCursorRaw = yield* getMeta("userCursor").pipe(Effect.orDie)
+              const storedCursor = Number(storedCursorRaw ?? "0")
               const cursor = needsFullPull ? 0 : storedCursor
               const pulled = yield* transport.pull(cursor)
 
-              const nextConfirmed =
-                pulled.snapshot ?? State.applyOperations(confirmed, pulled.operations).state
-              const confirmedJson =
-                confirmed === nextConfirmed
-                  ? undefined
-                  : worker._tag === "Some"
-                    ? yield* worker.value
-                        .run({ task: "encodeState", state: nextConfirmed })
-                        .pipe(Effect.mapError((error) => new Offline(error.message)))
-                    : Schema.encodeSync(StateJson)(nextConfirmed)
-
-              // Keep edits made while the server and Worker were preparing the confirmed State.
-              yield* Effect.gen(function* () {
-                const durable = yield* Effect.gen(function* () {
-                  if (sentUpTo > 0) {
-                    yield* sql`DELETE FROM outbox WHERE seq <= ${sentUpTo}`
-                    yield* sql`DELETE FROM sync_meta WHERE key = 'inFlightPush'`
-                  }
-                  const stillPending = (yield* outbox).map((o) => o.operation)
-                  const before = yield* SubscriptionRef.get(state)
-                  const after =
-                    confirmed === nextConfirmed && sentUpTo === 0
-                      ? before
-                      : State.applyOperations(nextConfirmed, stillPending).state
-                  const dirty = yield* withSql(StateStore.saveChanges(before, after))
-                  if (confirmedJson !== undefined) yield* setMeta("confirmedState", confirmedJson)
-                  yield* setMeta("userCursor", String(pulled.cursor))
-                  return { after, before, dirty, pending: stillPending.length }
-                }).pipe(sql.withTransaction)
-                confirmed = nextConfirmed
+              // Idle no-op pull fast path: no snapshot, no ops, nothing sent, cursor unchanged.
+              if (
+                pulled.snapshot === null &&
+                pulled.operations.length === 0 &&
+                sentUpTo === 0 &&
+                storedCursorRaw !== undefined &&
+                pulled.cursor === storedCursor
+              ) {
                 userCursor = pulled.cursor
                 needsFullPull = false
-                if (sentUpTo > 0) inFlightPush = null
-                if (durable.after !== durable.before)
-                  yield* SubscriptionRef.set(state, durable.after)
-                yield* invalidate(durable.dirty)
                 yield* SubscriptionRef.update(status, (s) => ({
                   ...s,
-                  pending: durable.pending,
                   lastSyncedAt: Date.now(),
                   error: null,
                   syncBlocked: undefined
                 }))
-              }).pipe(Effect.orDie, Effect.uninterruptible, lock.withPermits(1))
+              } else {
+                const isPureEchoCandidate =
+                  !wasCoalescedOrResumed &&
+                  sentUpTo > 0 &&
+                  pulled.snapshot === null &&
+                  pulled.operations.length === pushedOps.length &&
+                  pulled.operations.every((op, i) => op.id === pushedOps[i]?.id)
 
-              if (
-                pulled.snapshot !== null ||
-                pulled.operations.length > 0 ||
-                pulled.cursor !== storedCursor
-              ) {
-                changed = true
+                const snapshotChanged =
+                  pulled.snapshot !== null && (pulled.snapshot !== confirmed || !hasConfirmedBase)
+                const confirmedChanged = snapshotChanged || pulled.operations.length > 0
+                const shouldCompact =
+                  snapshotChanged ||
+                  (confirmedChanged &&
+                    (!hasConfirmedBase ||
+                      confirmedDeltaOps + pulled.operations.length >=
+                        CONFIRMED_DELTA_COMPACT_THRESHOLD))
+
+                const preparedNextConfirmed =
+                  !isPureEchoCandidate || shouldCompact
+                    ? (pulled.snapshot ??
+                      (pulled.operations.length === 0
+                        ? confirmed
+                        : State.applyOperations(confirmed, pulled.operations).state))
+                    : undefined
+
+                let fullConfirmedJson: string | undefined
+                let deltaOpsJson: string | undefined
+                if (shouldCompact && preparedNextConfirmed !== undefined) {
+                  fullConfirmedJson =
+                    worker._tag === "Some"
+                      ? yield* worker.value
+                          .run({ task: "encodeState", state: preparedNextConfirmed })
+                          .pipe(Effect.mapError((error) => new Offline(error.message)))
+                      : JSON.stringify(preparedNextConfirmed)
+                } else if (confirmedChanged && pulled.operations.length > 0) {
+                  deltaOpsJson = Schema.encodeSync(OperationsJson)(pulled.operations)
+                }
+
+                // Keep edits made while the server and Worker were preparing the confirmed State.
+                yield* Effect.gen(function* () {
+                  const durable = yield* Effect.gen(function* () {
+                    if (sentUpTo > 0) {
+                      yield* sql`DELETE FROM outbox WHERE seq <= ${sentUpTo}`
+                      yield* sql`DELETE FROM sync_meta WHERE key = 'inFlightPush'`
+                    }
+                    const stillPending = (yield* outbox).map((o) => o.operation)
+                    const before = yield* SubscriptionRef.get(state)
+                    const pureEcho = isPureEchoCandidate && stillPending.length === 0
+                    const nextConfirmed = pureEcho
+                      ? before
+                      : (preparedNextConfirmed ??
+                        State.applyOperations(confirmed, pulled.operations).state)
+                    const after = pureEcho
+                      ? before
+                      : !confirmedChanged && sentUpTo === 0
+                        ? before
+                        : State.applyOperations(nextConfirmed, stillPending).state
+                    const dirty =
+                      after === before
+                        ? emptyDirty
+                        : yield* withSql(
+                            StateStore.saveChanges(
+                              before,
+                              after,
+                              pulled.snapshot === null && stillPending.length === 0
+                                ? pulled.operations.map((o) => o.change)
+                                : undefined
+                            )
+                          )
+                    if (fullConfirmedJson !== undefined) {
+                      yield* setMeta("confirmedState", fullConfirmedJson)
+                      if (confirmedDeltaOps > 0 || confirmedDeltaSeq > 0) {
+                        yield* sql`DELETE FROM sync_meta
+                          WHERE key >= ${CONFIRMED_DELTA_PREFIX} AND key < ${CONFIRMED_DELTA_END}`
+                      }
+                    } else if (deltaOpsJson !== undefined) {
+                      const nextSeq = confirmedDeltaSeq + 1
+                      const deltaKey = `${CONFIRMED_DELTA_PREFIX}${String(nextSeq).padStart(6, "0")}`
+                      yield* setMeta(deltaKey, deltaOpsJson)
+                    }
+                    if (storedCursorRaw === undefined || pulled.cursor !== storedCursor) {
+                      yield* setMeta("userCursor", String(pulled.cursor))
+                    }
+                    return { nextConfirmed, after, before, dirty, pending: stillPending.length }
+                  }).pipe(sql.withTransaction)
+                  confirmed = durable.nextConfirmed
+                  if (fullConfirmedJson !== undefined) {
+                    hasConfirmedBase = true
+                    confirmedDeltaOps = 0
+                    confirmedDeltaSeq = 0
+                  } else if (deltaOpsJson !== undefined) {
+                    confirmedDeltaOps += pulled.operations.length
+                    confirmedDeltaSeq += 1
+                  }
+                  userCursor = pulled.cursor
+                  needsFullPull = false
+                  if (sentUpTo > 0) inFlightPush = null
+                  if (durable.after !== durable.before)
+                    yield* SubscriptionRef.set(state, durable.after)
+                  if (
+                    durable.dirty.played ||
+                    durable.dirty.episodeFacts ||
+                    durable.dirty.entries ||
+                    durable.dirty.progress
+                  ) {
+                    yield* invalidate(durable.dirty)
+                  }
+                  yield* SubscriptionRef.update(status, (s) => ({
+                    ...s,
+                    pending: durable.pending,
+                    lastSyncedAt: Date.now(),
+                    error: null,
+                    syncBlocked: undefined
+                  }))
+                }).pipe(Effect.orDie, Effect.uninterruptible, lock.withPermits(1))
+
+                if (
+                  pulled.snapshot !== null ||
+                  pulled.operations.length > 0 ||
+                  pulled.cursor !== storedCursor
+                ) {
+                  changed = true
+                }
               }
             }
 

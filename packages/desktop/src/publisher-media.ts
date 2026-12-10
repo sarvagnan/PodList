@@ -41,6 +41,7 @@ export interface CachedArtwork {
 export interface ArtworkCache {
   readonly get: (key: string) => Promise<CachedArtwork | null> | CachedArtwork | null
   readonly set: (key: string, entry: CachedArtwork) => Promise<void> | void
+  readonly flush?: () => Promise<void>
 }
 
 export interface ArtworkCacheOptions {
@@ -147,6 +148,9 @@ const decodeDiskEntry = (raw: Buffer): CachedArtwork | null => {
   }
 }
 
+const PRUNE_IO_BATCH_SIZE = 32
+const DISK_WRITE_CONCURRENCY = 2
+
 export const createArtworkCache = (options: ArtworkCacheOptions = {}): ArtworkCache => {
   const maxEntries = options.maxEntries ?? 128
   const maxBytes = options.maxBytes ?? 32 * 1024 * 1024
@@ -159,7 +163,13 @@ export const createArtworkCache = (options: ArtworkCacheOptions = {}): ArtworkCa
   let dirReady: Promise<void> | null = null
   let partSeq = 0
   let diskWrites = 0
-  let pruning = false
+  let prunePromise: Promise<void> | null = null
+  let pruneQueued = false
+  let pruneTimer: ReturnType<typeof setTimeout> | null = null
+  const writeQueue: Array<{ readonly key: string; readonly entry: CachedArtwork }> = []
+  let activeWrites = 0
+  let drainScheduled = false
+  const drainWaiters: Array<() => void> = []
 
   const remember = (key: string, entry: CachedArtwork) => {
     const existing = memory.get(key)
@@ -191,9 +201,8 @@ export const createArtworkCache = (options: ArtworkCacheOptions = {}): ArtworkCa
   const fileFor = (key: string) =>
     join(cacheDir as string, `${createHash("sha256").update(key).digest("hex")}.art`)
 
-  const pruneDisk = async () => {
-    if (!cacheDir || pruning) return
-    pruning = true
+  const runPrune = async () => {
+    if (!cacheDir) return
     try {
       const names = (await readdir(cacheDir)).filter((name) => name.endsWith(".art"))
       const files: Array<{
@@ -202,31 +211,138 @@ export const createArtworkCache = (options: ArtworkCacheOptions = {}): ArtworkCa
         readonly mtimeMs: number
       }> = []
       let totalBytes = 0
-      for (const name of names) {
-        const path = join(cacheDir, name)
-        const info = await stat(path).catch(() => null)
-        if (!info || !info.isFile()) continue
-        totalBytes += info.size
-        files.push({ path, size: info.size, mtimeMs: info.mtimeMs })
+      for (let offset = 0; offset < names.length; offset += PRUNE_IO_BATCH_SIZE) {
+        const batch = names.slice(offset, offset + PRUNE_IO_BATCH_SIZE)
+        const stats = await Promise.all(
+          batch.map(async (name) => {
+            const path = join(cacheDir, name)
+            const info = await stat(path).catch(() => null)
+            return info && info.isFile() ? { path, size: info.size, mtimeMs: info.mtimeMs } : null
+          })
+        )
+        for (let i = 0; i < stats.length; i++) {
+          const item = stats[i]
+          if (!item) continue
+          totalBytes += item.size
+          files.push(item)
+        }
       }
       if (files.length <= maxDiskEntries && totalBytes <= maxDiskBytes) return
       files.sort((a, b) => a.mtimeMs - b.mtimeMs)
+      const toRemove: string[] = []
       let remaining = files.length
       for (const file of files) {
         if (remaining <= maxDiskEntries && totalBytes <= maxDiskBytes) break
-        await unlink(file.path).catch(() => undefined)
+        toRemove.push(file.path)
         remaining--
         totalBytes -= file.size
       }
+      for (let offset = 0; offset < toRemove.length; offset += PRUNE_IO_BATCH_SIZE) {
+        const batch = toRemove.slice(offset, offset + PRUNE_IO_BATCH_SIZE)
+        await Promise.all(batch.map((path) => unlink(path).catch(() => undefined)))
+      }
     } catch {
       // Best-effort cache maintenance.
-    } finally {
-      pruning = false
+    }
+  }
+
+  const startPruneNow = () => {
+    if (!cacheDir) return
+    if (pruneTimer !== null) {
+      clearTimeout(pruneTimer)
+      pruneTimer = null
+    }
+    if (prunePromise !== null) {
+      pruneQueued = true
+      return
+    }
+    const loop = async () => {
+      do {
+        pruneQueued = false
+        await runPrune()
+      } while (pruneQueued)
+    }
+    prunePromise = loop().finally(() => {
+      prunePromise = null
+    })
+  }
+
+  const schedulePrune = () => {
+    if (!cacheDir || pruneTimer !== null) return
+    if (prunePromise !== null) {
+      pruneQueued = true
+      return
+    }
+    // Defer pruning slightly so bursts of artwork deliveries never contend on libuv threads.
+    pruneTimer = setTimeout(() => {
+      pruneTimer = null
+      startPruneNow()
+    }, 25)
+    pruneTimer.unref?.()
+  }
+
+  const notifyDrained = () => {
+    if (activeWrites === 0 && writeQueue.length === 0 && drainWaiters.length > 0) {
+      const waiters = drainWaiters.splice(0)
+      for (let i = 0; i < waiters.length; i++) waiters[i]!()
+    }
+  }
+
+  const pumpWrites = () => {
+    while (activeWrites < DISK_WRITE_CONCURRENCY && writeQueue.length > 0) {
+      const next = writeQueue.shift()!
+      activeWrites++
+      void (async () => {
+        try {
+          await ensureDir()
+          const target = fileFor(next.key)
+          const partial = `${target}.${process.pid}.${++partSeq}.part`
+          await writeFile(partial, encodeDiskEntry(next.entry))
+          await rename(partial, target)
+          diskWrites++
+          if (diskWrites > maxDiskEntries || diskWrites % 16 === 0) schedulePrune()
+        } catch {
+          // Cache write errors never fail image delivery.
+        } finally {
+          activeWrites--
+          if (writeQueue.length > 0) pumpWrites()
+          else notifyDrained()
+        }
+      })()
+    }
+  }
+
+  const enqueueDiskWrite = (key: string, entry: CachedArtwork) => {
+    writeQueue.push({ key, entry })
+    if (!drainScheduled) {
+      drainScheduled = true
+      setImmediate(() => {
+        drainScheduled = false
+        pumpWrites()
+      })
+    }
+  }
+
+  const flush = async () => {
+    if (writeQueue.length > 0 || activeWrites > 0) {
+      pumpWrites()
+      if (writeQueue.length > 0 || activeWrites > 0) {
+        await new Promise<void>((resolve) => {
+          drainWaiters.push(resolve)
+        })
+      }
+    }
+    if (pruneTimer !== null) startPruneNow()
+    for (;;) {
+      const activePrune = prunePromise
+      if (activePrune === null) break
+      await activePrune
+      if (pruneTimer !== null) startPruneNow()
     }
   }
 
   return {
-    get: async (key) => {
+    get: (key) => {
       const hit = memory.get(key)
       if (hit) {
         // Touch LRU order.
@@ -235,31 +351,25 @@ export const createArtworkCache = (options: ArtworkCacheOptions = {}): ArtworkCa
         return hit
       }
       if (!cacheDir) return null
-      try {
-        const raw = await readFile(fileFor(key))
-        const decoded = decodeDiskEntry(raw)
-        if (!decoded) return null
-        remember(key, decoded)
-        return decoded
-      } catch {
-        return null
-      }
+      return (async () => {
+        try {
+          const raw = await readFile(fileFor(key))
+          const decoded = decodeDiskEntry(raw)
+          if (!decoded) return null
+          remember(key, decoded)
+          return decoded
+        } catch {
+          return null
+        }
+      })()
     },
-    set: async (key, entry) => {
+    set: (key, entry) => {
       remember(key, entry)
       if (!cacheDir) return
-      try {
-        await ensureDir()
-        const target = fileFor(key)
-        const partial = `${target}.${process.pid}.${++partSeq}.part`
-        await writeFile(partial, encodeDiskEntry(entry))
-        await rename(partial, target)
-        diskWrites++
-        if (diskWrites > maxDiskEntries || diskWrites % 16 === 0) await pruneDisk()
-      } catch {
-        // Cache write errors never fail image delivery.
-      }
-    }
+      // Persist to disk off the critical image-delivery response path.
+      enqueueDiskWrite(key, entry)
+    },
+    flush
   }
 }
 
@@ -365,7 +475,8 @@ export const publisherMedia = async (
     const cacheKey = `${address.href}#${size ?? "orig"}`
     const ifNoneMatch = request.headers.get("if-none-match")
     if (cache) {
-      const cached = await cache.get(cacheKey)
+      const maybeCached = cache.get(cacheKey)
+      const cached = maybeCached instanceof Promise ? await maybeCached : maybeCached
       if (cached) return artworkResponse(cached, ifNoneMatch)
     }
 
@@ -409,7 +520,10 @@ export const publisherMedia = async (
           etag: etagFor(bytes),
           cacheControl: upstream.headers.get("cache-control") || defaultArtworkCacheControl
         }
-        if (cache) await cache.set(cacheKey, entry)
+        if (cache) {
+          const write = cache.set(cacheKey, entry)
+          if (write instanceof Promise) await write
+        }
         return { kind: "ok", entry }
       } catch (error) {
         if (error instanceof ArtworkTooLargeError) return { kind: "status", status: 413 }
