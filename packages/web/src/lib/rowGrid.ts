@@ -9,12 +9,10 @@ import { type FocusEvent, type KeyboardEvent, type RefObject, useEffect, useRef 
 // Markup: each row has `data-row={index}`; each control in it `data-cell`; the title
 // `data-cell="title"`; a row's tick box is its `input[type=checkbox]`.
 
+const isVisible = (el: HTMLElement) => el.getClientRects().length > 0
+
 const visibleCells = (row: Element | null | undefined) =>
-  row
-    ? [...row.querySelectorAll<HTMLElement>("[data-cell]")].filter(
-        (el) => el.getClientRects().length > 0
-      )
-    : []
+  row ? [...row.querySelectorAll<HTMLElement>("[data-cell]")].filter(isVisible) : []
 
 const titleCellIndex = (cells: ReadonlyArray<HTMLElement>) =>
   Math.max(
@@ -43,6 +41,11 @@ export function useRowGrid(container: RefObject<HTMLElement | null>, grid: RowGr
   // the View), focus goes to the row that takes its place (FLOW-02).
   const focused = useRef<HTMLElement | null>(null)
   const tabbable = useRef<HTMLElement | null>(null)
+  const tabbableRow = useRef<HTMLElement | null>(null)
+  const observed = useRef<{ readonly root: HTMLElement; readonly disconnect: () => void } | null>(
+    null
+  )
+  const ensureSyncRef = useRef<() => void>(() => {})
 
   const rowAt = (index: number) =>
     container.current?.querySelector<HTMLElement>(`[data-row="${index}"]`) ?? null
@@ -56,8 +59,8 @@ export function useRowGrid(container: RefObject<HTMLElement | null>, grid: RowGr
     let target: HTMLElement | null = null
     if (row !== null) {
       if (active.current.cell === null) {
-        target =
-          row.querySelector<HTMLElement>('[data-cell="title"]') ?? visibleCells(row)[0] ?? null
+        const title = row.querySelector<HTMLElement>('[data-cell="title"]')
+        target = title !== null && isVisible(title) ? title : (visibleCells(row)[0] ?? null)
       } else {
         const cells = visibleCells(row)
         target = cells[Math.min(active.current.cell, cells.length - 1)] ?? null
@@ -71,23 +74,86 @@ export function useRowGrid(container: RefObject<HTMLElement | null>, grid: RowGr
     }
     if (target !== null && target.tabIndex !== 0) target.tabIndex = 0
     tabbable.current = target
+    tabbableRow.current = target !== null ? row : null
   }
+  const ensureSync = () => {
+    const root = container.current
+    if (root === null) return
+    const currentTabbable = tabbable.current
+    const currentRow = tabbableRow.current
+    // Fast O(1) path: skip DOM queries when the tracked tabbable cell still owns the active row
+    // and remains visible (not CSS-hidden by a container query).
+    const intact =
+      currentTabbable !== null &&
+      currentTabbable.isConnected &&
+      currentTabbable.tabIndex === 0 &&
+      isVisible(currentTabbable) &&
+      currentRow !== null &&
+      currentRow.isConnected &&
+      currentRow.dataset.row === String(active.current.row) &&
+      currentRow.contains(currentTabbable) &&
+      root.contains(currentRow) &&
+      (active.current.cell !== null || currentTabbable.dataset.cell === "title")
+    if (intact) return
+    const expectedRow = rowAt(active.current.row) ?? root.querySelector<HTMLElement>("[data-row]")
+    if (expectedRow === null) {
+      tabbable.current = null
+      tabbableRow.current = null
+      return
+    }
+    const visibleTitle =
+      active.current.cell === null
+        ? expectedRow.querySelector<HTMLElement>('[data-cell="title"]')
+        : null
+    const needsSync =
+      currentTabbable === null ||
+      !currentTabbable.isConnected ||
+      !expectedRow.contains(currentTabbable) ||
+      currentTabbable.tabIndex !== 0 ||
+      !isVisible(currentTabbable) ||
+      (active.current.cell === null &&
+        currentTabbable.dataset.cell !== "title" &&
+        visibleTitle !== null &&
+        isVisible(visibleTitle))
+    if (needsSync) sync()
+  }
+  ensureSyncRef.current = ensureSync
   useEffect(() => {
     const root = container.current
-    if (root !== null) {
-      const currentTabbable = tabbable.current
-      const expectedRow = rowAt(active.current.row) ?? root.querySelector<HTMLElement>("[data-row]")
-      const needsSync =
-        expectedRow !== null &&
-        (currentTabbable === null ||
-          !currentTabbable.isConnected ||
-          !expectedRow.contains(currentTabbable) ||
-          currentTabbable.tabIndex !== 0 ||
-          (active.current.cell === null &&
-            currentTabbable.dataset.cell !== "title" &&
-            expectedRow.querySelector('[data-cell="title"]') !== null))
-      if (needsSync) sync()
+    if (observed.current !== null && observed.current.root !== root) {
+      observed.current.disconnect()
+      observed.current = null
     }
+    if (root !== null && observed.current === null) {
+      const mutation = new MutationObserver(() => ensureSyncRef.current())
+      mutation.observe(root, { childList: true, subtree: true })
+      let resize: ResizeObserver | null = null
+      if (typeof ResizeObserver !== "undefined") {
+        let lastWidth = -1
+        resize = new ResizeObserver((entries) => {
+          const entry = entries[0]
+          if (!entry) return
+          const width = entry.contentRect.width
+          if (lastWidth < 0) {
+            lastWidth = width
+            return
+          }
+          if (lastWidth !== width) {
+            lastWidth = width
+            ensureSyncRef.current()
+          }
+        })
+        resize.observe(root)
+      }
+      observed.current = {
+        root,
+        disconnect: () => {
+          mutation.disconnect()
+          resize?.disconnect()
+        }
+      }
+    }
+    ensureSync()
     if (focused.current === null || focused.current.isConnected) return
     const lost = document.activeElement === null || document.activeElement === document.body
     if (!lost) return
@@ -152,6 +218,8 @@ export function useRowGrid(container: RefObject<HTMLElement | null>, grid: RowGr
   // The list went away with focus in it (its last row removed): the heading takes focus.
   useEffect(
     () => () => {
+      observed.current?.disconnect()
+      observed.current = null
       const was = focused.current
       requestAnimationFrame(() => {
         const lost = document.activeElement === null || document.activeElement === document.body

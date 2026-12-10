@@ -117,8 +117,8 @@ export function RowMenuItems({
 /** Where focus was when each row's menu was opened, to return it there on close. */
 const openedFrom = new WeakMap<HTMLElement, Element | null>()
 
-export function RowMenu({ commands, canEdit, wide, link, render, children }: RowMenuProps) {
-  const id = useId()
+/** Desktop right-click menu branch: scoped so narrowing past 64rem unmounts it and releases menuLayer. */
+function WideRowMenu({ commands, canEdit, link, render, children }: Omit<RowMenuProps, "wide">) {
   // Closing the menu returns focus to the row (WKEY-03): to what had focus in it, or its
   // title. A row that has gone (Mark Played in an Unplayed View) leaves focus to the list.
   const row = useRef<HTMLElement | null>(null)
@@ -140,45 +140,6 @@ export function RowMenu({ commands, canEdit, wide, link, render, children }: Row
       false
     )
   }
-  // The Mac app's menu answers with a label; run that command as it is now.
-  const current = useRef(commands)
-  current.current = commands
-  useEffect(() => {
-    if (!inMacApp) return
-    const onChoose = (event: Event) => {
-      const chosen = (event as CustomEvent<{ id: string; label: string }>).detail
-      if (chosen.id !== id) return
-      for (const command of resolveRowCommands(current.current)) {
-        if (
-          "label" in command &&
-          command.label === chosen.label &&
-          (command.checked === undefined ? allowed(canEdit, command.label) : canEdit)
-        )
-          command.run()
-      }
-    }
-    document.addEventListener("podlist:row-menu", onChoose)
-    return () => document.removeEventListener("podlist:row-menu", onChoose)
-  }, [id, canEdit])
-
-  if (inMacApp) {
-    const resolved = resolveRowCommands(commands)
-    const native: NativeRowMenu = {
-      id,
-      items: resolved.map((c) =>
-        "separator" in c
-          ? null
-          : {
-              label: c.label,
-              enabled: c.checked === undefined ? allowed(canEdit, c.label) : canEdit,
-              ...(c.checked === undefined ? {} : { checked: c.checked })
-            }
-      ),
-      ...(link === undefined ? {} : { link })
-    }
-    return cloneElement(render, { "data-row-menu": JSON.stringify(native) }, children)
-  }
-  if (!wide) return cloneElement(render, {}, children)
   const existingOnContextMenu = render.props.onContextMenu as
     | React.MouseEventHandler<HTMLElement>
     | undefined
@@ -245,5 +206,58 @@ export function RowMenu({ commands, canEdit, wide, link, render, children }: Row
         </Menu.Root>
       )}
     </>
+  )
+}
+
+export function RowMenu({ commands, canEdit, wide, link, render, children }: RowMenuProps) {
+  const id = useId()
+  // The Mac app's menu answers with a label; run that command as it is now.
+  const current = useRef(commands)
+  current.current = commands
+  useEffect(() => {
+    if (!inMacApp) return
+    const onChoose = (event: Event) => {
+      const chosen = (event as CustomEvent<{ id: string; label: string }>).detail
+      if (chosen.id !== id) return
+      for (const command of resolveRowCommands(current.current)) {
+        if (
+          "label" in command &&
+          command.label === chosen.label &&
+          (command.checked === undefined ? allowed(canEdit, command.label) : canEdit)
+        )
+          command.run()
+      }
+    }
+    document.addEventListener("podlist:row-menu", onChoose)
+    return () => document.removeEventListener("podlist:row-menu", onChoose)
+  }, [id, canEdit])
+
+  if (inMacApp) {
+    const resolved = resolveRowCommands(commands)
+    const native: NativeRowMenu = {
+      id,
+      items: resolved.map((c) =>
+        "separator" in c
+          ? null
+          : {
+              label: c.label,
+              enabled: c.checked === undefined ? allowed(canEdit, c.label) : canEdit,
+              ...(c.checked === undefined ? {} : { checked: c.checked })
+            }
+      ),
+      ...(link === undefined ? {} : { link })
+    }
+    return cloneElement(render, { "data-row-menu": JSON.stringify(native) }, children)
+  }
+  if (!wide) return cloneElement(render, {}, children)
+  return (
+    <WideRowMenu
+      commands={commands}
+      canEdit={canEdit}
+      render={render}
+      {...(link === undefined ? {} : { link })}
+    >
+      {children}
+    </WideRowMenu>
   )
 }

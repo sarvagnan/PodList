@@ -1,7 +1,7 @@
 import { Menu } from "@base-ui/react/menu"
 import { useAtomSet } from "@effect/atom-react"
 import { Check, Gauge, Moon } from "lucide-react"
-import { useRef, useState } from "react"
+import { useId, useRef, useState } from "react"
 import { playbackAtom } from "../../app/runtime.ts"
 import { useMenuOpenTracker } from "../../lib/menuLayer.ts"
 import type { NowPlaying, SleepRequest } from "../../playback/Playback.ts"
@@ -35,12 +35,42 @@ export const sleepLabel = (sleep: NowPlaying["sleep"], at = Date.now()) => {
   }
 }
 
+const focusMenuItem = (popupId: string, which: "first" | "last" | "checked") => {
+  const pick = () => {
+    const popupEl = document.getElementById(popupId)
+    if (!popupEl) return false
+    if (which === "checked") {
+      const checked = popupEl.querySelector<HTMLElement>(
+        '[aria-checked="true"]:not([aria-disabled="true"])'
+      )
+      if (checked) {
+        checked.focus()
+        return true
+      }
+    }
+    const items = [
+      ...popupEl.querySelectorAll<HTMLElement>(
+        '[role="menuitem"]:not([aria-disabled="true"]), [role="menuitemcheckbox"]:not([aria-disabled="true"]), [role="menuitemradio"]:not([aria-disabled="true"])'
+      )
+    ]
+    const target = which === "last" ? items.at(-1) : items[0]
+    if (!target) return false
+    target.focus()
+    return true
+  }
+  requestAnimationFrame(() => {
+    if (!pick()) requestAnimationFrame(() => void pick())
+  })
+}
+
 /** Speed and sleep timer, for the Now Playing drawer and the desktop player bar.
  * Mounts Base UI Menu popups lazily on open to keep player/drawer mount fast. */
 export function PlayerMenus({ current }: { readonly current: NowPlaying }) {
   const control = useAtomSet(playbackAtom)
   const trackSpeedMenu = useMenuOpenTracker()
   const trackSleepMenu = useMenuOpenTracker()
+  const speedMenuId = useId()
+  const sleepMenuId = useId()
   const speedTrigger = useRef<HTMLButtonElement>(null)
   const sleepTrigger = useRef<HTMLButtonElement>(null)
   const speedClosing = useRef(false)
@@ -55,16 +85,18 @@ export function PlayerMenus({ current }: { readonly current: NowPlaying }) {
       : speeds
   const sleep = (request: SleepRequest | null) => control({ _tag: "setSleep", sleep: request })
 
-  const openSpeed = () => {
+  const openSpeed = (focus: "first" | "last" | "checked" = "checked") => {
     setSpeedMounted(true)
     setSpeedOpen(true)
     trackSpeedMenu(true)
-    // Opens on the speed that's set, not the list's first (a radio group's checked item).
-    requestAnimationFrame(() =>
-      requestAnimationFrame(() =>
-        document.querySelector<HTMLElement>('[data-speed-menu] [aria-checked="true"]')?.focus()
-      )
-    )
+    focusMenuItem(speedMenuId, focus)
+  }
+
+  const openSleep = (focus?: "first" | "last") => {
+    setSleepMounted(true)
+    setSleepOpen(true)
+    trackSleepMenu(true)
+    if (focus !== undefined) focusMenuItem(sleepMenuId, focus)
   }
 
   return (
@@ -74,11 +106,17 @@ export function PlayerMenus({ current }: { readonly current: NowPlaying }) {
         type="button"
         aria-haspopup="menu"
         aria-expanded={speedOpen}
+        aria-controls={speedOpen ? speedMenuId : undefined}
         data-popup-open={speedOpen ? "" : undefined}
         className={trigger}
         aria-label={`Speed: ${speedLabel(current.speed)}`}
         onPointerDown={() => {
           if (speedOpen) speedClosing.current = true
+        }}
+        onKeyDown={(event) => {
+          if (event.key !== "ArrowDown" && event.key !== "ArrowUp") return
+          event.preventDefault()
+          openSpeed(event.key === "ArrowUp" ? "last" : "first")
         }}
         onClick={() => {
           if (speedClosing.current) {
@@ -90,7 +128,7 @@ export function PlayerMenus({ current }: { readonly current: NowPlaying }) {
             trackSpeedMenu(false)
             return
           }
-          openSpeed()
+          openSpeed("checked")
         }}
       >
         <Gauge aria-hidden="true" className="size-4" />
@@ -109,7 +147,12 @@ export function PlayerMenus({ current }: { readonly current: NowPlaying }) {
         >
           <Menu.Portal>
             <Menu.Positioner anchor={speedTrigger} side="top" sideOffset={8} className="z-[60]">
-              <Menu.Popup finalFocus={speedTrigger} data-speed-menu="" className={popup}>
+              <Menu.Popup
+                id={speedMenuId}
+                finalFocus={speedTrigger}
+                data-speed-menu=""
+                className={popup}
+              >
                 <Menu.RadioGroup
                   value={current.speed}
                   onValueChange={(speed: number) => control({ _tag: "setSpeed", speed })}
@@ -135,11 +178,17 @@ export function PlayerMenus({ current }: { readonly current: NowPlaying }) {
         type="button"
         aria-haspopup="menu"
         aria-expanded={sleepOpen}
+        aria-controls={sleepOpen ? sleepMenuId : undefined}
         data-popup-open={sleepOpen ? "" : undefined}
         className={trigger}
         aria-label={current.sleep ? `Sleep timer: ${sleepLabel(current.sleep)}` : "Sleep timer"}
         onPointerDown={() => {
           if (sleepOpen) sleepClosing.current = true
+        }}
+        onKeyDown={(event) => {
+          if (event.key !== "ArrowDown" && event.key !== "ArrowUp") return
+          event.preventDefault()
+          openSleep(event.key === "ArrowUp" ? "last" : "first")
         }}
         onClick={() => {
           if (sleepClosing.current) {
@@ -151,9 +200,7 @@ export function PlayerMenus({ current }: { readonly current: NowPlaying }) {
             trackSleepMenu(false)
             return
           }
-          setSleepMounted(true)
-          setSleepOpen(true)
-          trackSleepMenu(true)
+          openSleep()
         }}
       >
         <Moon aria-hidden="true" className={`size-4 ${current.sleep ? "fill-current" : ""}`} />
@@ -172,7 +219,7 @@ export function PlayerMenus({ current }: { readonly current: NowPlaying }) {
         >
           <Menu.Portal>
             <Menu.Positioner anchor={sleepTrigger} side="top" sideOffset={8} className="z-[60]">
-              <Menu.Popup finalFocus={sleepTrigger} className={popup}>
+              <Menu.Popup id={sleepMenuId} finalFocus={sleepTrigger} className={popup}>
                 {sleepMinutes.map((minutes) => (
                   <Menu.Item
                     key={minutes}

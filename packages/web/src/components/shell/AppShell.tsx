@@ -73,13 +73,22 @@ import { VersionNotice } from "./VersionNotice.tsx"
 
 let loadedNowPlayingDrawer: ComponentType | null = null
 let drawerPromise: Promise<ComponentType> | null = null
-const preloadNowPlayingDrawer = () => {
+const loadNowPlayingDrawer = () => {
   if (loadedNowPlayingDrawer !== null) return Promise.resolve(loadedNowPlayingDrawer)
-  drawerPromise ??= import("../player/NowPlayingDrawer.tsx").then((m) => {
-    loadedNowPlayingDrawer = m.NowPlayingDrawer
-    return m.NowPlayingDrawer
-  })
+  drawerPromise ??= import("../player/NowPlayingDrawer.tsx").then(
+    (m) => {
+      loadedNowPlayingDrawer = m.NowPlayingDrawer
+      return m.NowPlayingDrawer
+    },
+    (error: unknown) => {
+      drawerPromise = null
+      throw error
+    }
+  )
   return drawerPromise
+}
+const preloadNowPlayingDrawer = () => {
+  void loadNowPlayingDrawer().catch(() => {})
 }
 const LazyShortcuts = lazy(() =>
   import("../feedback/Shortcuts.tsx").then((m) => ({ default: m.Shortcuts }))
@@ -126,11 +135,21 @@ function NowPlayingDrawerSlot() {
       return
     }
     let cancelled = false
-    void preloadNowPlayingDrawer().then((Component) => {
-      if (!cancelled) setDrawerComponent(() => Component)
-    })
+    const attempt = () => {
+      void loadNowPlayingDrawer().then(
+        (Component) => {
+          if (!cancelled) setDrawerComponent(() => Component)
+        },
+        () => {
+          // Transient chunk failure: drawerPromise was cleared so the next open or reconnect retries.
+        }
+      )
+    }
+    attempt()
+    window.addEventListener("online", attempt)
     return () => {
       cancelled = true
+      window.removeEventListener("online", attempt)
     }
   }, [open, DrawerComponent])
   return Resolved ? <Resolved /> : null

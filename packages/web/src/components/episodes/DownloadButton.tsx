@@ -52,6 +52,59 @@ function ProgressRing({ fraction }: { readonly fraction: number | null }) {
   )
 }
 
+type RenderDownloadButton = (props: {
+  readonly icon: ReactNode
+  readonly label: string
+  readonly pressed: boolean
+  readonly onClick?: () => void
+  /** Menu trigger props (ref, handlers, aria-*) to spread onto the button. */
+  readonly buttonProps?: React.ComponentProps<"button">
+}) => ReactNode
+
+/** Scoped menu branch so removing a download while the menu is open unmounts and releases menuLayer. */
+function StoredDownloadMenu({
+  episodeId,
+  bytes,
+  run,
+  renderButton
+}: {
+  readonly episodeId: string
+  readonly bytes: number
+  readonly run: (command: DownloadCommand) => void
+  readonly renderButton: RenderDownloadButton
+}) {
+  const trackMenu = useMenuOpenTracker()
+  return (
+    <Menu.Root onOpenChange={trackMenu}>
+      <Menu.Trigger
+        render={(props) =>
+          renderButton({
+            icon: <CircleArrowDown aria-hidden="true" className="size-5" />,
+            label: "Downloaded",
+            pressed: true,
+            buttonProps: props
+          }) as React.ReactElement
+        }
+      />
+      <Menu.Portal>
+        <Menu.Positioner sideOffset={6} className="z-50">
+          <Menu.Popup className="min-w-48 rounded-xl border bg-popover p-1 text-row text-popover-foreground shadow-lg">
+            <p className="px-3 py-2 text-small text-muted-foreground">
+              Stored on this Device · {megabytes(bytes)}
+            </p>
+            <Menu.Item
+              onClick={() => run({ _tag: "remove", episodeId })}
+              className="flex min-h-10 cursor-default items-center rounded-lg px-3 text-destructive outline-none data-[highlighted]:bg-secondary"
+            >
+              Remove download
+            </Menu.Item>
+          </Menu.Popup>
+        </Menu.Positioner>
+      </Menu.Portal>
+    </Menu.Root>
+  )
+}
+
 /**
  * Download, stop, or remove an Episode's download on this Device. Removing asks first,
  * from a small menu: offline, a removed download can't be fetched back.
@@ -66,47 +119,18 @@ export function DownloadButton({
   readonly status: DownloadStatus | undefined
   readonly run: (command: DownloadCommand) => void
   /** Draws the control: an icon-only row button, or a labelled action. */
-  readonly renderButton: (props: {
-    readonly icon: ReactNode
-    readonly label: string
-    readonly pressed: boolean
-    readonly onClick?: () => void
-    /** Menu trigger props (ref, handlers, aria-*) to spread onto the button. */
-    readonly buttonProps?: React.ComponentProps<"button">
-  }) => ReactNode
+  readonly renderButton: RenderDownloadButton
 }) {
-  const trackMenu = useMenuOpenTracker()
   if (!localClient) return null
 
   if (status?._tag === "Stored") {
     return (
-      <Menu.Root onOpenChange={trackMenu}>
-        <Menu.Trigger
-          render={(props) =>
-            renderButton({
-              icon: <CircleArrowDown aria-hidden="true" className="size-5" />,
-              label: "Downloaded",
-              pressed: true,
-              buttonProps: props
-            }) as React.ReactElement
-          }
-        />
-        <Menu.Portal>
-          <Menu.Positioner sideOffset={6} className="z-50">
-            <Menu.Popup className="min-w-48 rounded-xl border bg-popover p-1 text-row text-popover-foreground shadow-lg">
-              <p className="px-3 py-2 text-small text-muted-foreground">
-                Stored on this Device · {megabytes(status.bytes)}
-              </p>
-              <Menu.Item
-                onClick={() => run({ _tag: "remove", episodeId })}
-                className="flex min-h-10 cursor-default items-center rounded-lg px-3 text-destructive outline-none data-[highlighted]:bg-secondary"
-              >
-                Remove download
-              </Menu.Item>
-            </Menu.Popup>
-          </Menu.Positioner>
-        </Menu.Portal>
-      </Menu.Root>
+      <StoredDownloadMenu
+        episodeId={episodeId}
+        bytes={status.bytes}
+        run={run}
+        renderButton={renderButton}
+      />
     )
   }
   if (status?._tag === "Downloading") {

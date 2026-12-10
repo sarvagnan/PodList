@@ -1,9 +1,28 @@
 import { Menu } from "@base-ui/react/menu"
 import { Ellipsis } from "lucide-react"
-import { useRef, useState } from "react"
+import { useId, useRef, useState } from "react"
 import { useMenuOpenTracker } from "../../lib/menuLayer.ts"
 import { Tip } from "../feedback/Tip.tsx"
 import { resolveRowCommands, type RowCommands, RowMenuItems } from "./RowMenu.tsx"
+
+const focusMenuItem = (popupId: string, which: "first" | "last") => {
+  const pick = () => {
+    const popup = document.getElementById(popupId)
+    if (!popup) return false
+    const items = [
+      ...popup.querySelectorAll<HTMLElement>(
+        '[role="menuitem"]:not([aria-disabled="true"]), [role="menuitemcheckbox"]:not([aria-disabled="true"]), [role="menuitemradio"]:not([aria-disabled="true"])'
+      )
+    ]
+    const target = which === "last" ? items.at(-1) : items[0]
+    if (!target) return false
+    target.focus()
+    return true
+  }
+  requestAnimationFrame(() => {
+    if (!pick()) requestAnimationFrame(() => void pick())
+  })
+}
 
 /**
  * A row's commands behind a ⋯ button: where there is no right-click (a phone) and no room
@@ -27,11 +46,18 @@ export function MoreMenu({
   readonly sizeClass?: string
   readonly className?: string
 }) {
+  const menuId = useId()
   const triggerRef = useRef<HTMLButtonElement>(null)
   const closingFromTrigger = useRef(false)
   const [mounted, setMounted] = useState(false)
   const [open, setOpen] = useState(false)
   const trackMenu = useMenuOpenTracker()
+  const openMenu = (focus?: "first" | "last") => {
+    setMounted(true)
+    setOpen(true)
+    trackMenu(true)
+    if (focus !== undefined) focusMenuItem(menuId, focus)
+  }
   return (
     <>
       <Tip label="More actions">
@@ -42,10 +68,17 @@ export function MoreMenu({
           tabIndex={-1}
           aria-haspopup="menu"
           aria-expanded={open}
+          aria-controls={open ? menuId : undefined}
           data-popup-open={open ? "" : undefined}
           aria-label={`More actions for ${label}`}
           onPointerDown={() => {
             if (open) closingFromTrigger.current = true
+          }}
+          onKeyDown={(event) => {
+            if (event.key !== "ArrowDown" && event.key !== "ArrowUp") return
+            event.preventDefault()
+            event.stopPropagation()
+            openMenu(event.key === "ArrowUp" ? "last" : "first")
           }}
           onClick={() => {
             if (closingFromTrigger.current) {
@@ -57,9 +90,7 @@ export function MoreMenu({
               trackMenu(false)
               return
             }
-            setMounted(true)
-            setOpen(true)
-            trackMenu(true)
+            openMenu()
           }}
           className={`grid ${sizeClass} shrink-0 place-items-center rounded-full data-[popup-open]:bg-secondary ${className}`}
         >
@@ -80,6 +111,7 @@ export function MoreMenu({
           <Menu.Portal>
             <Menu.Positioner anchor={triggerRef} sideOffset={6} align="end" className="z-[60]">
               <Menu.Popup
+                id={menuId}
                 finalFocus={triggerRef}
                 className="min-w-56 rounded-xl border bg-popover p-1 text-row text-popover-foreground shadow-lg"
               >

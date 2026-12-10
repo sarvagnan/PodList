@@ -106,25 +106,34 @@ function PillButton({
   )
 }
 
-function MainPage({ current }: { readonly current: NowPlaying }) {
+const emptyChapters: NowPlaying["chapters"] = []
+
+function MainPage() {
+  const current = useNowPlaying()
   const problem = usePlaybackProblem(current)
   const state = useAppState()
   const control = useAtomSet(playbackAtom)
   const { push } = useDrawer()
+  const currentPlaylistId = current?.playlistId
+  const currentEpisodeId = current?.episodeId
   const playlist = useMemo(
-    () => state?.playlists.find((p) => p.id === current.playlistId),
-    [state?.playlists, current.playlistId]
+    () =>
+      currentPlaylistId === undefined
+        ? undefined
+        : state?.playlists.find((p) => p.id === currentPlaylistId),
+    [state?.playlists, currentPlaylistId]
   )
-  const chapter = current.chapters[chapterAt(current.chapters, current.position)]
   const queued = useMemo(
     () =>
-      playlist
+      playlist && currentEpisodeId !== undefined
         ? playlist.entries.length -
           1 -
-          playlist.entries.findIndex((e) => e.episodeId === current.episodeId)
+          playlist.entries.findIndex((e) => e.episodeId === currentEpisodeId)
         : 0,
-    [playlist, current.episodeId]
+    [playlist, currentEpisodeId]
   )
+  if (current === null) return null
+  const chapter = current.chapters[chapterAt(current.chapters, current.position)]
   const seek = (seconds: number | null) => seconds !== null && control({ _tag: "seek", seconds })
   return (
     // A short window (a zoomed laptop) keeps Play in view: smaller artwork, tighter gaps.
@@ -640,24 +649,55 @@ function SwitchPlaylist() {
   )
 }
 
-/** Subscribes to 250ms nowPlaying ticks only while the drawer portal is actually mounted. */
+function ChaptersPage() {
+  const chapters = useNowPlayingValue((now) => now?.chapters ?? emptyChapters)
+  const activeChapter = useNowPlayingValue((now) =>
+    now ? chapterAt(now.chapters, now.position) : -1
+  )
+  return <ChaptersList chapters={chapters} playing={activeChapter} />
+}
+
+function DesktopChaptersSection() {
+  const chapters = useNowPlayingValue((now) => now?.chapters ?? emptyChapters)
+  const activeChapter = useNowPlayingValue((now) =>
+    now ? chapterAt(now.chapters, now.position) : -1
+  )
+  if (chapters.length === 0) return null
+  return (
+    <section>
+      <h3 className="px-6 pb-2 text-xs font-semibold tracking-[0.08em] text-player-muted uppercase">
+        Chapters
+      </h3>
+      <ChaptersList chapters={chapters} playing={activeChapter} />
+    </section>
+  )
+}
+
+function UpNextPage() {
+  const playlistId = useNowPlayingValue((now) => now?.playlistId ?? null)
+  const episodeId = useNowPlayingValue((now) => now?.episodeId ?? null)
+  if (playlistId === null || episodeId === null) return null
+  return <UpNext playlistId={playlistId} episodeId={episodeId} />
+}
+
+/** Keeps ticking nowPlaying subscriptions isolated to live playback views so static
+ * drawer pages (SwitchPlaylist, Episode, UpNext) only subscribe to identity selectors. */
 function NowPlayingDrawerBody({
+  currentEpisodeId,
   page,
   pinned,
   back,
   close,
   home
 }: {
+  readonly currentEpisodeId: string
   readonly page: DrawerPage | undefined
   readonly pinned: string | null
   readonly back: () => void
   readonly close: () => void
   readonly home: () => void
 }) {
-  const current = useNowPlaying()
   const wideDrawer = useMinWidth("44rem")
-  if (current === null) return null
-  const activeChapter = chapterAt(current.chapters, current.position)
   return (
     <>
       <Drawer.Backdrop className="fixed inset-0 z-40 bg-black/50 transition-opacity duration-300 data-[ending-style]:opacity-0 data-[starting-style]:opacity-0" />
@@ -713,23 +753,16 @@ function NowPlayingDrawerBody({
             // Desktop: the player and Up next side by side in one centred column, not at
             // the sheet's far edges.
             <div className="md:mx-auto md:grid md:max-w-[64rem] md:grid-cols-[minmax(0,28rem)_minmax(0,28rem)] md:justify-center md:gap-12 md:px-6">
-              <MainPage current={current} />
+              <MainPage />
               {/* Desktop: Chapters and Up next beside the player. Avoid mounting on narrow viewports. */}
               {wideDrawer && (
                 <aside className="space-y-6">
-                  {current.chapters.length > 0 && (
-                    <section>
-                      <h3 className="px-6 pb-2 text-xs font-semibold tracking-[0.08em] text-player-muted uppercase">
-                        Chapters
-                      </h3>
-                      <ChaptersList chapters={current.chapters} playing={activeChapter} />
-                    </section>
-                  )}
+                  <DesktopChaptersSection />
                   <section>
                     <h3 className="px-6 pb-2 text-xs font-semibold tracking-[0.08em] text-player-muted uppercase">
                       Up next
                     </h3>
-                    <UpNext playlistId={current.playlistId} episodeId={current.episodeId} />
+                    <UpNextPage />
                   </section>
                 </aside>
               )}
@@ -738,15 +771,11 @@ function NowPlayingDrawerBody({
           {/* Each page centred under its centred title. */}
           {page !== undefined && (
             <div className="mx-auto w-full max-w-[44rem]">
-              {page === "queue" && (
-                <UpNext playlistId={current.playlistId} episodeId={current.episodeId} />
-              )}
-              {page === "chapters" && (
-                <ChaptersList chapters={current.chapters} playing={activeChapter} />
-              )}
+              {page === "queue" && <UpNextPage />}
+              {page === "chapters" && <ChaptersPage />}
               {page === "playlists" && <SwitchPlaylist />}
               {page === "episode" && (
-                <EpisodeDetail episodeId={pinned ?? current.episodeId} tone="dark" onPlay={home} />
+                <EpisodeDetail episodeId={pinned ?? currentEpisodeId} tone="dark" onPlay={home} />
               )}
             </div>
           )}
@@ -814,7 +843,14 @@ export function NowPlayingDrawer() {
       }}
     >
       <Drawer.Portal>
-        <NowPlayingDrawerBody page={page} pinned={pinned} back={back} close={close} home={home} />
+        <NowPlayingDrawerBody
+          currentEpisodeId={currentEpisodeId}
+          page={page}
+          pinned={pinned}
+          back={back}
+          close={close}
+          home={home}
+        />
       </Drawer.Portal>
     </Drawer.Root>
   )

@@ -10,6 +10,7 @@ import {
   type ReactNode,
   type Ref,
   type RefObject,
+  useCallback,
   useEffect,
   useImperativeHandle,
   useLayoutEffect,
@@ -99,61 +100,111 @@ export function VirtualSortableList({
     }
   })
   const [margin, setMargin] = useState(0)
+  const marginRef = useRef(margin)
+  marginRef.current = margin
+  const measureRef = useRef<() => number>(() => marginRef.current)
   const [dragged, setDragged] = useState<string | null>(null)
   const [focused, setFocused] = useState<string | null>(null)
   const scrollElement = () => root.current?.closest<HTMLElement>("[data-drawer-scroll]") ?? null
   useLayoutEffect(() => {
     const element = root.current
     if (!element) return
+    const scroll = drawer ? element.closest<HTMLElement>("[data-drawer-scroll]") : null
+    const stop: HTMLElement | null = scroll ?? document.body
     const update = () => {
-      const scroll = element.closest<HTMLElement>("[data-drawer-scroll]")
       const next =
         drawer && scroll
           ? element.getBoundingClientRect().top -
             scroll.getBoundingClientRect().top +
             scroll.scrollTop
           : element.getBoundingClientRect().top + window.scrollY
-      setMargin((prev) => (Math.abs(prev - next) < 0.5 ? prev : next))
+      if (Math.abs(marginRef.current - next) >= 0.5) {
+        marginRef.current = next
+        setMargin(next)
+      }
+      return next
     }
+    measureRef.current = update
     update()
     // Virtual row measurements change parentElement's height on every scroll frame.
-    // Only re-measure margin when the container width changes (header reflow) or a
-    // preceding sibling changes height, avoiding forced reflows during scroll.
+    // Observe the container parent's width (header reflow) and all preceding siblings
+    // up to the scroll container (e.g. dynamic Chapters arriving above Up Next) plus
+    // direct-child additions/removals along that ancestor chain, avoiding scroll reflows.
     const parent = element.parentElement ?? element
-    const sibling = element.previousElementSibling
     let lastWidth = -1
-    let lastSiblingHeight = -1
-    const observer = new ResizeObserver((entries) => {
+    const siblingHeights = new Map<Element, number>()
+    const resizeObserver = new ResizeObserver((entries) => {
       let shouldUpdate = false
       for (const entry of entries) {
-        if (entry.target === sibling) {
-          const height = entry.contentRect.height
-          if (lastSiblingHeight < 0) {
-            lastSiblingHeight = height
+        if (entry.target === parent) {
+          const width = entry.contentRect.width
+          if (lastWidth < 0) {
+            lastWidth = width
             continue
           }
-          if (lastSiblingHeight !== height) {
-            lastSiblingHeight = height
+          if (lastWidth !== width) {
+            lastWidth = width
             shouldUpdate = true
           }
           continue
         }
-        const width = entry.contentRect.width
-        if (lastWidth < 0) {
-          lastWidth = width
+        const height = entry.contentRect.height
+        const prevHeight = siblingHeights.get(entry.target)
+        if (prevHeight === undefined) {
+          siblingHeights.set(entry.target, height)
           continue
         }
-        if (lastWidth !== width) {
-          lastWidth = width
+        if (prevHeight !== height) {
+          siblingHeights.set(entry.target, height)
           shouldUpdate = true
         }
       }
       if (shouldUpdate) update()
     })
-    observer.observe(parent)
-    if (sibling !== null) observer.observe(sibling)
-    return () => observer.disconnect()
+    const observedSiblings = new Set<Element>()
+    const syncPrecedingSiblings = () => {
+      const currentSiblings = new Set<Element>()
+      let node: HTMLElement | null = element
+      while (node !== null && node !== stop) {
+        let prev = node.previousElementSibling
+        while (prev !== null) {
+          currentSiblings.add(prev)
+          prev = prev.previousElementSibling
+        }
+        node = node.parentElement
+      }
+      for (const el of observedSiblings) {
+        if (!currentSiblings.has(el)) {
+          resizeObserver.unobserve(el)
+          observedSiblings.delete(el)
+          siblingHeights.delete(el)
+        }
+      }
+      for (const el of currentSiblings) {
+        if (!observedSiblings.has(el)) {
+          observedSiblings.add(el)
+          resizeObserver.observe(el)
+        }
+      }
+    }
+    resizeObserver.observe(parent)
+    syncPrecedingSiblings()
+    const mutationObserver = new MutationObserver(() => {
+      syncPrecedingSiblings()
+      update()
+    })
+    let ancestor: HTMLElement | null = element.parentElement
+    while (ancestor !== null) {
+      mutationObserver.observe(ancestor, { childList: true })
+      if (ancestor === stop) break
+      ancestor = ancestor.parentElement
+    }
+    return () => {
+      resizeObserver.disconnect()
+      mutationObserver.disconnect()
+    }
   }, [drawer])
+  const refreshMargin = useCallback(() => measureRef.current(), [])
   const options = {
     count: ids.length,
     initialMeasurementsCache,
@@ -196,10 +247,19 @@ export function VirtualSortableList({
     getScrollElement: scrollElement
   })
   const list = drawer ? drawerList : windowList
+  const syncScrollMarginRef = useRef(() => {})
+  syncScrollMarginRef.current = () => {
+    const nextMargin = refreshMargin()
+    if (drawer) drawerList.setOptions({ ...drawerList.options, scrollMargin: nextMargin })
+    else windowList.setOptions({ ...windowList.options, scrollMargin: nextMargin })
+  }
   useLayoutEffect(() => {
     if (keyboard.active !== null) {
       const idx = indexById.get(keyboard.active)
-      if (idx !== undefined) list.scrollToIndex(idx, { align: "auto" })
+      if (idx !== undefined) {
+        syncScrollMarginRef.current()
+        list.scrollToIndex(idx, { align: "auto" })
+      }
     }
   }, [indexById, keyboard.active, list])
   const listRef = useRef(list)
@@ -225,7 +285,10 @@ export function VirtualSortableList({
     }
   }, [memoryKey, drawer])
   useImperativeHandle(scroller, () => ({
-    scrollToIndex: (index) => list.scrollToIndex(index, { align: "auto" })
+    scrollToIndex: (index) => {
+      syncScrollMarginRef.current()
+      list.scrollToIndex(index, { align: "auto" })
+    }
   }))
   const { ref: gridRef, ...gridProps } = grid ?? {}
   return (
