@@ -18,16 +18,27 @@ export const formatLength = (seconds: number) => {
 
 const dayMillis = 86_400_000
 
+// Module-level formatters avoid reconstructing Intl.DateTimeFormat per virtual EpisodeRow.
+const sameYearFormat = new Intl.DateTimeFormat("en-GB", {
+  day: "numeric",
+  month: "short"
+})
+const withYearFormat = new Intl.DateTimeFormat("en-GB", {
+  day: "numeric",
+  month: "short",
+  year: "numeric"
+})
+
 /** "Today", "Yesterday", "3 Nov", or "3 Nov 2025" outside the current year. */
 export const formatPublished = (published: number, now = Date.now()) => {
-  const startOfToday = new Date(now).setHours(0, 0, 0, 0)
+  const today = new Date(now)
+  const currentYear = today.getFullYear()
+  today.setHours(0, 0, 0, 0)
+  const startOfToday = today.getTime()
   if (published >= startOfToday) return "Today"
   if (published >= startOfToday - dayMillis) return "Yesterday"
   const date = new Date(published)
-  const sameYear = date.getFullYear() === new Date(now).getFullYear()
-  return date.toLocaleDateString("en-GB", {
-    day: "numeric",
-    month: "short",
-    ...(sameYear ? {} : { year: "numeric" })
-  })
+  return date.getFullYear() === currentYear
+    ? sameYearFormat.format(date)
+    : withYearFormat.format(date)
 }

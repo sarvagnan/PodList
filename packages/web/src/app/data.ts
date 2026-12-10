@@ -13,6 +13,7 @@ import {
   type ViewEpisode,
   viewsKey
 } from "../data/DataLayer.ts"
+import { seedEpisodeSummaries } from "../playback/Playback.ts"
 import { runtime, stateAtom } from "./runtime.ts"
 
 // React bindings only. Storage, query compilation and sync live behind DataLayer.
@@ -24,27 +25,97 @@ export type {
   ViewEpisode
 } from "../data/DataLayer.ts"
 
-/** Membership is stable across Positions and reorders: avoid re-querying 500 titles
- * and blanking the grid on every playback report (pod-b90). */
-const entryEpisodeIdsAtom = Atom.make((get) => {
-  const state = get(stateAtom)
-  const ids = new Set<string>()
-  if (AsyncResult.isSuccess(state)) {
-    for (const p of state.value.playlists) {
-      for (const e of p.entries) ids.add(e.episodeId)
-      for (const h of p.history) ids.add(h.episodeId)
-      for (const t of p.timeline) ids.add(t.episodeId)
-      for (const e of p.edits ?? []) ids.add(e.episodeId)
-    }
+/** Membership is stable across Positions, cursors and reorders: avoid re-sorting,
+ * stringifying, or re-querying 500 titles on every state update (pod-b90). */
+const emptyEntryIds: ReadonlyArray<string> = []
+const entryEpisodeIdsAtom = (() => {
+  type Playlist = State.State["playlists"][number]
+  type PlaylistSnapshot = {
+    readonly id: string
+    readonly entries: Playlist["entries"]
+    readonly history: Playlist["history"]
+    readonly timeline: Playlist["timeline"]
+    readonly edits: Playlist["edits"]
+    readonly ids: Set<string>
   }
-  return JSON.stringify([...ids].sort())
-})
+  let prevPlaylists: State.State["playlists"] | null = null
+  let prevById = new Map<string, PlaylistSnapshot>()
+  let prevIdSet = new Set<string>()
+  let prevIds: ReadonlyArray<string> = emptyEntryIds
+
+  const samePlaylistArrays = (p: Playlist, snap: PlaylistSnapshot | undefined) =>
+    snap !== undefined &&
+    p.entries === snap.entries &&
+    p.history === snap.history &&
+    p.timeline === snap.timeline &&
+    p.edits === snap.edits
+
+  const collectPlaylistIds = (p: Playlist) => {
+    const ids = new Set<string>()
+    for (const e of p.entries) ids.add(e.episodeId)
+    for (const h of p.history) ids.add(h.episodeId)
+    for (const t of p.timeline) ids.add(t.episodeId)
+    if (p.edits !== undefined) {
+      for (const e of p.edits) ids.add(e.episodeId)
+    }
+    return ids
+  }
+
+  return Atom.make((get): ReadonlyArray<string> => {
+    const state = get(stateAtom)
+    if (!AsyncResult.isSuccess(state)) return emptyEntryIds
+    const playlists = state.value.playlists
+    if (playlists === prevPlaylists) return prevIds
+    // Fast path for SetCursor / RenamePlaylist / ClearOnPlayed: array refs are unchanged.
+    if (
+      playlists.length === prevById.size &&
+      playlists.every((p) => samePlaylistArrays(p, prevById.get(p.id)))
+    ) {
+      prevPlaylists = playlists
+      return prevIds
+    }
+    const nextById = new Map<string, PlaylistSnapshot>()
+    const nextIdSet = new Set<string>()
+    for (const p of playlists) {
+      const existing = prevById.get(p.id)
+      const ids = samePlaylistArrays(p, existing) ? existing!.ids : collectPlaylistIds(p)
+      nextById.set(p.id, {
+        id: p.id,
+        entries: p.entries,
+        history: p.history,
+        timeline: p.timeline,
+        edits: p.edits,
+        ids
+      })
+      for (const id of ids) nextIdSet.add(id)
+    }
+    prevPlaylists = playlists
+    prevById = nextById
+    if (nextIdSet.size === prevIdSet.size) {
+      let unchanged = true
+      for (const id of nextIdSet) {
+        if (!prevIdSet.has(id)) {
+          unchanged = false
+          break
+        }
+      }
+      if (unchanged) return prevIds
+    }
+    prevIdSet = nextIdSet
+    prevIds = nextIdSet.size === 0 ? emptyEntryIds : [...nextIdSet]
+    return prevIds
+  })
+})()
 
 /** Titles and podcasts for every Episode that is an Entry in some Playlist. */
 export const entryEpisodesAtom = runtime
   .atom((get) => {
-    const ids: string[] = JSON.parse(get(entryEpisodeIdsAtom))
-    return Effect.flatMap(DataLayer, (data) => data.entryEpisodes(ids))
+    const ids = get(entryEpisodeIdsAtom)
+    return Effect.flatMap(DataLayer, (data) =>
+      data
+        .entryEpisodes(ids)
+        .pipe(Effect.tap((episodes) => Effect.sync(() => seedEpisodeSummaries(episodes))))
+    )
   })
   .pipe(Atom.withReactivity([catalogueKey]))
 

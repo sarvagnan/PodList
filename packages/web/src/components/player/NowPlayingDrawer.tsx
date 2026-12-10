@@ -16,11 +16,11 @@ import {
   SkipForward,
   X
 } from "lucide-react"
-import { type ReactNode, useEffect, useRef, useState } from "react"
+import { memo, type ReactNode, useEffect, useMemo, useRef, useState } from "react"
 import { entryEpisodesAtom } from "../../app/data.ts"
 import { type DrawerPage, drawerAtom } from "../../app/drawer.ts"
 import { moveUpcomingEntryAtom } from "../../app/episodeActions.ts"
-import { useAppState, useCanEdit, useNowPlaying } from "../../app/hooks.ts"
+import { useAppState, useCanEdit, useNowPlaying, useNowPlayingValue } from "../../app/hooks.ts"
 import { playbackAtom, recordAtom } from "../../app/runtime.ts"
 import { useBackLayers } from "../../lib/backLayers.ts"
 import {
@@ -33,6 +33,7 @@ import { focusAfterRemoval } from "../../lib/focusAfterRemoval.ts"
 import { wrapTab } from "../../lib/focusTrap.ts"
 import { useRowGrid } from "../../lib/rowGrid.ts"
 import { formatLength, formatTime } from "../../lib/time.ts"
+import { useMinWidth } from "../../lib/useWide.ts"
 import type { NowPlaying } from "../../playback/Playback.ts"
 import { backSeconds, forwardSeconds } from "../../playback/Playback.ts"
 import { EpisodeDetail } from "../episodes/EpisodeDetail.tsx"
@@ -110,13 +111,20 @@ function MainPage({ current }: { readonly current: NowPlaying }) {
   const state = useAppState()
   const control = useAtomSet(playbackAtom)
   const { push } = useDrawer()
-  const playlist = state?.playlists.find((p) => p.id === current.playlistId)
+  const playlist = useMemo(
+    () => state?.playlists.find((p) => p.id === current.playlistId),
+    [state?.playlists, current.playlistId]
+  )
   const chapter = current.chapters[chapterAt(current.chapters, current.position)]
-  const queued = playlist
-    ? playlist.entries.length -
-      1 -
-      playlist.entries.findIndex((e) => e.episodeId === current.episodeId)
-    : 0
+  const queued = useMemo(
+    () =>
+      playlist
+        ? playlist.entries.length -
+          1 -
+          playlist.entries.findIndex((e) => e.episodeId === current.episodeId)
+        : 0,
+    [playlist, current.episodeId]
+  )
   const seek = (seconds: number | null) => seconds !== null && control({ _tag: "seek", seconds })
   return (
     // A short window (a zoomed laptop) keeps Play in view: smaller artwork, tighter gaps.
@@ -262,13 +270,18 @@ function MainPage({ current }: { readonly current: NowPlaying }) {
   )
 }
 
-function ChaptersList({ current }: { readonly current: NowPlaying }) {
+const ChaptersList = memo(function ChaptersList({
+  chapters,
+  playing
+}: {
+  readonly chapters: NowPlaying["chapters"]
+  readonly playing: number
+}) {
   const control = useAtomSet(playbackAtom)
   const { home } = useDrawer()
-  const playing = chapterAt(current.chapters, current.position)
   return (
     <ol aria-label="Chapters" className="px-3">
-      {current.chapters.map((c, i) => (
+      {chapters.map((c, i) => (
         <li key={c.start}>
           <button
             type="button"
@@ -290,12 +303,19 @@ function ChaptersList({ current }: { readonly current: NowPlaying }) {
       ))}
     </ol>
   )
-}
+})
 
 const decodeChange = Schema.decodeUnknownSync(Operation.Change)
 
-function UpNext({ current }: { readonly current: NowPlaying }) {
+const UpNext = memo(function UpNext({
+  playlistId,
+  episodeId
+}: {
+  readonly playlistId: string
+  readonly episodeId: string
+}) {
   const canEdit = useCanEdit()
+  const wide = useMinWidth("64rem")
   const moveUpcoming = useAtomSet(moveUpcomingEntryAtom, { mode: "promise" })
   const state = useAppState()
   const control = useAtomSet(playbackAtom)
@@ -304,11 +324,21 @@ function UpNext({ current }: { readonly current: NowPlaying }) {
   const episodes = AsyncResult.getOrElse(useAtomValue(entryEpisodesAtom), () => new Map())
   const { home, push } = useDrawer()
   const act = useEpisodeActions()
-  const playlist = state?.playlists.find((p) => p.id === current.playlistId)
+  const playlist = useMemo(
+    () => state?.playlists.find((p) => p.id === playlistId),
+    [state?.playlists, playlistId]
+  )
   // What plays now and after it: Entries before it aren't "up next".
-  const at = playlist?.entries.findIndex((e) => e.episodeId === current.episodeId) ?? -1
-  const nowEntry = at >= 0 ? playlist?.entries[at] : undefined
-  const after = playlist?.entries.slice(at + 1) ?? []
+  const { nowEntry, after, afterIds, afterIndexById } = useMemo(() => {
+    const entries = playlist?.entries ?? []
+    const at = entries.findIndex((e) => e.episodeId === episodeId)
+    const nowItem = at >= 0 ? entries[at] : undefined
+    const upcoming = entries.slice(at + 1)
+    const ids = upcoming.map((e) => e.episodeId)
+    const indexById = new Map<string, number>()
+    for (let i = 0; i < ids.length; i++) indexById.set(ids[i]!, i)
+    return { nowEntry: nowItem, after: upcoming, afterIds: ids, afterIndexById: indexById }
+  }, [playlist?.entries, episodeId])
   const listRef = useRef<HTMLDivElement>(null)
   const scroller = useRef<EntryScroller>(null)
   const copyLink = useCopyEpisodeLink()
@@ -352,6 +382,7 @@ function UpNext({ current }: { readonly current: NowPlaying }) {
         <button
           type="button"
           data-cell={isCurrent ? undefined : "title"}
+          tabIndex={isCurrent ? undefined : -1}
           data-episode-title={entry.episodeId}
           aria-current={isCurrent ? "true" : undefined}
           aria-label={
@@ -384,14 +415,34 @@ function UpNext({ current }: { readonly current: NowPlaying }) {
           </span>
         </button>
         {/* Below desktop: moves (no drag needed, AX-04) and Remove, behind ⋯. */}
-        {!isCurrent && (
-          <span className="lg:hidden">
+        {!isCurrent &&
+          (wide ? (
+            <Tip label={`Remove from ${playlist.name}`}>
+              <button
+                type="button"
+                aria-label={`Remove ${episode?.title ?? "Entry"} from ${playlist.name}`}
+                data-upnext-remove=""
+                data-cell=""
+                tabIndex={-1}
+                onClick={async (event) => {
+                  const control = event.currentTarget
+                  // Capture a peer before it moves; wait for the last Entry to leave (WKEY-03).
+                  if (after.length > 1) focusAfterRemoval(control, "[data-upnext-remove]")
+                  await act({ _tag: "Remove", episodeId: entry.episodeId, playlistId: playlist.id })
+                  if (after.length === 1) focusAfterRemoval(control)
+                }}
+                className="grid size-11 shrink-0 place-items-center rounded-full text-player-muted hover:bg-player-track hover:text-player-foreground"
+              >
+                <X aria-hidden="true" className="size-5" />
+              </button>
+            </Tip>
+          ) : (
             <MoreMenu
               canEdit={canEdit}
               label={episode?.title ?? "Entry"}
               className="text-player-muted hover:bg-player-track hover:text-player-foreground"
-              commands={(() => {
-                const index = after.findIndex((e) => e.episodeId === entry.episodeId)
+              commands={() => {
+                const index = afterIndexById.get(entry.episodeId) ?? -1
                 const last = after.at(-1)?.episodeId ?? null
                 return [
                   ...(index > 0
@@ -403,7 +454,7 @@ function UpNext({ current }: { readonly current: NowPlaying }) {
                         }
                       ]
                     : []),
-                  ...(index < after.length - 1
+                  ...(index >= 0 && index < after.length - 1
                     ? [
                         {
                           label: "Move down",
@@ -428,30 +479,9 @@ function UpNext({ current }: { readonly current: NowPlaying }) {
                     }
                   }
                 ]
-              })()}
-            />
-          </span>
-        )}
-        {!isCurrent && (
-          <Tip label={`Remove from ${playlist.name}`}>
-            <button
-              type="button"
-              aria-label={`Remove ${episode?.title ?? "Entry"} from ${playlist.name}`}
-              data-upnext-remove=""
-              data-cell=""
-              onClick={async (event) => {
-                const control = event.currentTarget
-                // Capture a peer before it moves; wait for the last Entry to leave (WKEY-03).
-                if (after.length > 1) focusAfterRemoval(control, "[data-upnext-remove]")
-                await act({ _tag: "Remove", episodeId: entry.episodeId, playlistId: playlist.id })
-                if (after.length === 1) focusAfterRemoval(control)
               }}
-              className="grid size-11 shrink-0 place-items-center rounded-full text-player-muted hover:bg-player-track hover:text-player-foreground max-lg:hidden"
-            >
-              <X aria-hidden="true" className="size-5" />
-            </button>
-          </Tip>
-        )}
+            />
+          ))}
       </>
     )
   }
@@ -478,16 +508,17 @@ function UpNext({ current }: { readonly current: NowPlaying }) {
           rowVersion={(id, index) => [
             episodes.get(id),
             canEdit,
+            wide,
             after[index]?.position,
-            current.playlistId,
-            current.episodeId,
+            playlistId,
+            episodeId,
             after[index - 2]?.episodeId,
             after[index - 1]?.episodeId,
             after[index + 1]?.episodeId,
             after.at(-1)?.episodeId
           ]}
           drawer
-          ids={after.map((e) => e.episodeId)}
+          ids={afterIds}
           label={title}
           onMove={moveEntry}
         >
@@ -511,6 +542,7 @@ function UpNext({ current }: { readonly current: NowPlaying }) {
                           type="button"
                           {...sortable.handle}
                           data-cell=""
+                          tabIndex={-1}
                           aria-label={`Move ${title(entry.episodeId)}`}
                           // oxlint-disable-next-line jsx-a11y/role-supports-aria-props -- aria-description is a global ARIA attribute and describes the keyboard action.
                           aria-description="Up and down arrows move it one place"
@@ -520,7 +552,7 @@ function UpNext({ current }: { readonly current: NowPlaying }) {
                             void moveUpcoming({
                               playlistId: playlist.id,
                               episodeId: entry.episodeId,
-                              currentEpisodeId: current.episodeId,
+                              currentEpisodeId: episodeId,
                               direction: event.key === "ArrowUp" ? -1 : 1
                             })
                               .then((move) => {
@@ -564,7 +596,7 @@ function UpNext({ current }: { readonly current: NowPlaying }) {
       )}
     </div>
   )
-}
+})
 
 function SwitchPlaylist() {
   const state = useAppState()
@@ -608,17 +640,134 @@ function SwitchPlaylist() {
   )
 }
 
-export function NowPlayingDrawer() {
+/** Subscribes to 250ms nowPlaying ticks only while the drawer portal is actually mounted. */
+function NowPlayingDrawerBody({
+  page,
+  pinned,
+  back,
+  close,
+  home
+}: {
+  readonly page: DrawerPage | undefined
+  readonly pinned: string | null
+  readonly back: () => void
+  readonly close: () => void
+  readonly home: () => void
+}) {
   const current = useNowPlaying()
+  const wideDrawer = useMinWidth("44rem")
+  if (current === null) return null
+  const activeChapter = chapterAt(current.chapters, current.position)
+  return (
+    <>
+      <Drawer.Backdrop className="fixed inset-0 z-40 bg-black/50 transition-opacity duration-300 data-[ending-style]:opacity-0 data-[starting-style]:opacity-0" />
+      <Drawer.Popup
+        data-sheet="drawer"
+        onKeyDown={wrapTab}
+        // While a toast shows, its foot is kept free for it (components/feedback/Toasts).
+        // Desktop: at least its usual height, and taller (to just under the window's top)
+        // when the player, Chapters and Up next need it, rather than scrolling under a
+        // dimmed strip.
+        className="forced-colors:border forced-colors:border-[CanvasText] surface-dark fixed inset-x-0 bottom-0 z-50 flex h-[calc(100dvh-2.5rem)] pb-[var(--toast-space,0px)] translate-y-[var(--drawer-swipe-movement-y)] flex-col rounded-t-3xl bg-player text-player-foreground shadow-2xl transition-transform duration-300 data-[ending-style]:translate-y-full data-[starting-style]:translate-y-full md:h-auto md:max-h-[calc(100dvh-1rem)] md:min-h-[min(46rem,calc(100dvh-4rem))] md:rounded-t-2xl short:md:h-[calc(100dvh-1rem)] focus-visible:outline-none"
+      >
+        <div className="flex h-14 shrink-0 items-center gap-2 px-3">
+          {page ? (
+            <button
+              type="button"
+              onClick={back}
+              className="inline-flex h-11 items-center gap-0.5 rounded-full pr-3 pl-1 text-row font-medium hover:bg-player-track"
+            >
+              <ChevronLeft aria-hidden="true" className="size-5" />
+              Back
+            </button>
+          ) : (
+            <span
+              aria-hidden="true"
+              className="mx-auto mt-1 h-1 w-10 rounded-full bg-player-track md:hidden"
+            />
+          )}
+          {/* The top page's heading names the dialog (AX-01), as the Episode's title does
+              on the main page. */}
+          {page && (
+            <Drawer.Title
+              tabIndex={-1}
+              data-page-title=""
+              className="flex-1 text-center text-row font-semibold"
+            >
+              {pageTitles[page]}
+            </Drawer.Title>
+          )}
+          <Tip label={"Close"}>
+            <button
+              type="button"
+              aria-label="Close Now Playing"
+              onClick={close}
+              className={`${iconButton} ${page ? "" : "absolute right-3"}`}
+            >
+              <ChevronDown aria-hidden="true" className="size-6" />
+            </button>
+          </Tip>
+        </div>
+        <div data-drawer-scroll="" className="min-h-0 flex-1 overflow-y-auto overscroll-contain">
+          {page === undefined && (
+            // Desktop: the player and Up next side by side in one centred column, not at
+            // the sheet's far edges.
+            <div className="md:mx-auto md:grid md:max-w-[64rem] md:grid-cols-[minmax(0,28rem)_minmax(0,28rem)] md:justify-center md:gap-12 md:px-6">
+              <MainPage current={current} />
+              {/* Desktop: Chapters and Up next beside the player. Avoid mounting on narrow viewports. */}
+              {wideDrawer && (
+                <aside className="space-y-6">
+                  {current.chapters.length > 0 && (
+                    <section>
+                      <h3 className="px-6 pb-2 text-xs font-semibold tracking-[0.08em] text-player-muted uppercase">
+                        Chapters
+                      </h3>
+                      <ChaptersList chapters={current.chapters} playing={activeChapter} />
+                    </section>
+                  )}
+                  <section>
+                    <h3 className="px-6 pb-2 text-xs font-semibold tracking-[0.08em] text-player-muted uppercase">
+                      Up next
+                    </h3>
+                    <UpNext playlistId={current.playlistId} episodeId={current.episodeId} />
+                  </section>
+                </aside>
+              )}
+            </div>
+          )}
+          {/* Each page centred under its centred title. */}
+          {page !== undefined && (
+            <div className="mx-auto w-full max-w-[44rem]">
+              {page === "queue" && (
+                <UpNext playlistId={current.playlistId} episodeId={current.episodeId} />
+              )}
+              {page === "chapters" && (
+                <ChaptersList chapters={current.chapters} playing={activeChapter} />
+              )}
+              {page === "playlists" && <SwitchPlaylist />}
+              {page === "episode" && (
+                <EpisodeDetail episodeId={pinned ?? current.episodeId} tone="dark" onPlay={home} />
+              )}
+            </div>
+          )}
+        </div>
+      </Drawer.Popup>
+    </>
+  )
+}
+
+export function NowPlayingDrawer() {
+  const currentEpisodeId = useNowPlayingValue((now) => now?.episodeId ?? null)
   const { drawer, back, close, home } = useDrawer()
   const setDrawer = useAtomSet(drawerAtom)
   const page = drawer.stack.at(-1)
   // The Episode page stays on the Episode it opened for, even when Played moves playback on.
   const [pinned, setPinned] = useState<string | null>(null)
-  if (page === "episode" && pinned === null && current !== null) setPinned(current.episodeId)
+  if (page === "episode" && pinned === null && currentEpisodeId !== null)
+    setPinned(currentEpisodeId)
   if (page !== "episode" && pinned !== null) setPinned(null)
   // Back pops a stacked page, then closes the drawer (BROWSER-01).
-  useBackLayers(drawer.open && current !== null ? 1 + drawer.stack.length : 0, () =>
+  useBackLayers(drawer.open && currentEpisodeId !== null ? 1 + drawer.stack.length : 0, () =>
     setDrawer((d) =>
       d.stack.length > 0 ? { ...d, stack: d.stack.slice(0, -1) } : { open: false, stack: [] }
     )
@@ -646,7 +795,7 @@ export function NowPlayingDrawer() {
     })
     return () => cancelAnimationFrame(frame)
   }, [page, drawer.open])
-  if (current === null) return null
+  if (currentEpisodeId === null) return null
   return (
     <Drawer.Root
       open={drawer.open}
@@ -665,96 +814,7 @@ export function NowPlayingDrawer() {
       }}
     >
       <Drawer.Portal>
-        <Drawer.Backdrop className="fixed inset-0 z-40 bg-black/50 transition-opacity duration-300 data-[ending-style]:opacity-0 data-[starting-style]:opacity-0" />
-        <Drawer.Popup
-          data-sheet="drawer"
-          onKeyDown={wrapTab}
-          // While a toast shows, its foot is kept free for it (components/feedback/Toasts).
-          // Desktop: at least its usual height, and taller (to just under the window's top)
-          // when the player, Chapters and Up next need it, rather than scrolling under a
-          // dimmed strip.
-          className="forced-colors:border forced-colors:border-[CanvasText] surface-dark fixed inset-x-0 bottom-0 z-50 flex h-[calc(100dvh-2.5rem)] pb-[var(--toast-space,0px)] translate-y-[var(--drawer-swipe-movement-y)] flex-col rounded-t-3xl bg-player text-player-foreground shadow-2xl transition-transform duration-300 data-[ending-style]:translate-y-full data-[starting-style]:translate-y-full md:h-auto md:max-h-[calc(100dvh-1rem)] md:min-h-[min(46rem,calc(100dvh-4rem))] md:rounded-t-2xl short:md:h-[calc(100dvh-1rem)] focus-visible:outline-none"
-        >
-          <div className="flex h-14 shrink-0 items-center gap-2 px-3">
-            {page ? (
-              <button
-                type="button"
-                onClick={back}
-                className="inline-flex h-11 items-center gap-0.5 rounded-full pr-3 pl-1 text-row font-medium hover:bg-player-track"
-              >
-                <ChevronLeft aria-hidden="true" className="size-5" />
-                Back
-              </button>
-            ) : (
-              <span
-                aria-hidden="true"
-                className="mx-auto mt-1 h-1 w-10 rounded-full bg-player-track md:hidden"
-              />
-            )}
-            {/* The top page's heading names the dialog (AX-01), as the Episode's title does
-                on the main page. */}
-            {page && (
-              <Drawer.Title
-                tabIndex={-1}
-                data-page-title=""
-                className="flex-1 text-center text-row font-semibold"
-              >
-                {pageTitles[page]}
-              </Drawer.Title>
-            )}
-            <Tip label={"Close"}>
-              <button
-                type="button"
-                aria-label="Close Now Playing"
-                onClick={close}
-                className={`${iconButton} ${page ? "" : "absolute right-3"}`}
-              >
-                <ChevronDown aria-hidden="true" className="size-6" />
-              </button>
-            </Tip>
-          </div>
-          <div data-drawer-scroll="" className="min-h-0 flex-1 overflow-y-auto overscroll-contain">
-            {page === undefined && (
-              // Desktop: the player and Up next side by side in one centred column, not at
-              // the sheet's far edges.
-              <div className="md:mx-auto md:grid md:max-w-[64rem] md:grid-cols-[minmax(0,28rem)_minmax(0,28rem)] md:justify-center md:gap-12 md:px-6">
-                <MainPage current={current} />
-                {/* Desktop: Chapters and Up next beside the player. */}
-                <aside className="hidden space-y-6 md:block">
-                  {current.chapters.length > 0 && (
-                    <section>
-                      <h3 className="px-6 pb-2 text-xs font-semibold tracking-[0.08em] text-player-muted uppercase">
-                        Chapters
-                      </h3>
-                      <ChaptersList current={current} />
-                    </section>
-                  )}
-                  <section>
-                    <h3 className="px-6 pb-2 text-xs font-semibold tracking-[0.08em] text-player-muted uppercase">
-                      Up next
-                    </h3>
-                    <UpNext current={current} />
-                  </section>
-                </aside>
-              </div>
-            )}
-            {/* Each page centred under its centred title. */}
-            {page !== undefined && (
-              <div className="mx-auto w-full max-w-[44rem]">
-                {page === "queue" && <UpNext current={current} />}
-                {page === "chapters" && <ChaptersList current={current} />}
-                {page === "playlists" && <SwitchPlaylist />}
-                {page === "episode" && (
-                  <EpisodeDetail
-                    episodeId={pinned ?? current.episodeId}
-                    tone="dark"
-                    onPlay={home}
-                  />
-                )}
-              </div>
-            )}
-          </div>
-        </Drawer.Popup>
+        <NowPlayingDrawerBody page={page} pinned={pinned} back={back} close={close} home={home} />
       </Drawer.Portal>
     </Drawer.Root>
   )

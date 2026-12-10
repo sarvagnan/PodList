@@ -1,49 +1,98 @@
 import { Menu } from "@base-ui/react/menu"
 import { Ellipsis } from "lucide-react"
+import { useRef, useState } from "react"
+import { useMenuOpenTracker } from "../../lib/menuLayer.ts"
 import { Tip } from "../feedback/Tip.tsx"
-import { type RowCommand, RowMenuItems } from "./RowMenu.tsx"
+import { resolveRowCommands, type RowCommands, RowMenuItems } from "./RowMenu.tsx"
 
 /**
  * A row's commands behind a ⋯ button: where there is no right-click (a phone) and no room
  * for each command (AX-04). Moving an Entry, as well as dragging it, is one of them, so
- * reordering never needs a drag.
+ * reordering never needs a drag. Mounts Base UI's Menu lazily on open so virtual scrolling
+ * never builds hidden popup subtrees per row.
  */
 export function MoreMenu({
   commands,
   canEdit,
   label,
   link,
+  sizeClass = "size-11",
   className = "text-muted-foreground hover:bg-secondary hover:text-foreground active:bg-input"
 }: {
-  readonly commands: ReadonlyArray<RowCommand>
+  readonly commands: RowCommands
   readonly canEdit: boolean
   /** Names the row it acts on: "More actions for <title>". */
   readonly label: string
   readonly link?: string
+  readonly sizeClass?: string
   readonly className?: string
 }) {
+  const triggerRef = useRef<HTMLButtonElement>(null)
+  const closingFromTrigger = useRef(false)
+  const [mounted, setMounted] = useState(false)
+  const [open, setOpen] = useState(false)
+  const trackMenu = useMenuOpenTracker()
   return (
-    <Menu.Root>
+    <>
       <Tip label="More actions">
-        <Menu.Trigger
+        <button
+          ref={triggerRef}
+          type="button"
           data-cell=""
+          tabIndex={-1}
+          aria-haspopup="menu"
+          aria-expanded={open}
+          data-popup-open={open ? "" : undefined}
           aria-label={`More actions for ${label}`}
-          className={`grid size-11 shrink-0 place-items-center rounded-full data-[popup-open]:bg-secondary ${className}`}
+          onPointerDown={() => {
+            if (open) closingFromTrigger.current = true
+          }}
+          onClick={() => {
+            if (closingFromTrigger.current) {
+              closingFromTrigger.current = false
+              return
+            }
+            if (open) {
+              setOpen(false)
+              trackMenu(false)
+              return
+            }
+            setMounted(true)
+            setOpen(true)
+            trackMenu(true)
+          }}
+          className={`grid ${sizeClass} shrink-0 place-items-center rounded-full data-[popup-open]:bg-secondary ${className}`}
         >
           <Ellipsis aria-hidden="true" className="size-5" />
-        </Menu.Trigger>
+        </button>
       </Tip>
-      <Menu.Portal>
-        <Menu.Positioner sideOffset={6} align="end" className="z-[60]">
-          <Menu.Popup className="min-w-56 rounded-xl border bg-popover p-1 text-row text-popover-foreground shadow-lg">
-            <RowMenuItems
-              commands={commands}
-              canEdit={canEdit}
-              {...(link === undefined ? {} : { link })}
-            />
-          </Menu.Popup>
-        </Menu.Positioner>
-      </Menu.Portal>
-    </Menu.Root>
+      {mounted && (
+        <Menu.Root
+          open={open}
+          onOpenChange={(next) => {
+            setOpen(next)
+            trackMenu(next)
+          }}
+          onOpenChangeComplete={(stillOpen) => {
+            if (!stillOpen) setMounted(false)
+          }}
+        >
+          <Menu.Portal>
+            <Menu.Positioner anchor={triggerRef} sideOffset={6} align="end" className="z-[60]">
+              <Menu.Popup
+                finalFocus={triggerRef}
+                className="min-w-56 rounded-xl border bg-popover p-1 text-row text-popover-foreground shadow-lg"
+              >
+                <RowMenuItems
+                  commands={resolveRowCommands(commands)}
+                  canEdit={canEdit}
+                  {...(link === undefined ? {} : { link })}
+                />
+              </Menu.Popup>
+            </Menu.Positioner>
+          </Menu.Portal>
+        </Menu.Root>
+      )}
+    </>
   )
 }

@@ -5,7 +5,7 @@ import { Schema } from "effect"
 import { AsyncResult } from "effect/reactivity"
 import { GripVertical, Pause, Play, Settings, X } from "lucide-react"
 import type * as React from "react"
-import { useEffect, useRef, useState } from "react"
+import { useEffect, useMemo, useRef, useState } from "react"
 import { localClient } from "#client"
 import { entryEpisodesAtom } from "../../app/data.ts"
 import { useAppState, useCanEdit, useLibraryReady, useNowPlayingValue } from "../../app/hooks.ts"
@@ -54,6 +54,70 @@ export const Route = createFileRoute("/playlists/$playlistId")({
 const plainClick = (event: React.MouseEvent) =>
   event.button === 0 && !event.metaKey && !event.ctrlKey && !event.shiftKey && !event.altKey
 
+function EntryProgress({
+  position,
+  duration,
+  loading
+}: {
+  readonly position: number
+  readonly duration: number | null | undefined
+  readonly loading: boolean
+}) {
+  const progress = duration ? Math.min(100, (position / duration) * 100) : 0
+  // Started: time left. Not started: its length. Never one figure for both.
+  const time =
+    position > 0 && duration
+      ? `${formatTime(duration - position)} left`
+      : duration
+        ? formatLength(duration)
+        : ""
+  return (
+    <span className="mt-1.5 flex flex-wrap items-center gap-x-2 gap-y-1">
+      {/* Only a started Entry has progress to show. Too narrow for both on
+          one line, the time goes under the bar rather than squeeze it. */}
+      {position > 0 && (
+        <span className="progress-track h-1 min-w-12 flex-1 basis-12 overflow-hidden rounded-full bg-border">
+          <span className="progress-fill block h-1 bg-primary" style={{ width: `${progress}%` }} />
+        </span>
+      )}
+      <span className="text-small whitespace-nowrap text-muted-foreground tabular-nums">
+        {loading ? (
+          <span aria-hidden="true" className="flex h-[1.5em] w-16 items-center">
+            <span className="block h-3 w-full rounded bg-secondary" />
+          </span>
+        ) : (
+          time
+        )}
+      </span>
+    </span>
+  )
+}
+
+/** Isolates 250ms position ticks to the single actively loaded row's progress indicator. */
+function LiveEntryProgress({
+  playlistId,
+  episodeId,
+  fallbackPosition,
+  fallbackDuration,
+  loading
+}: {
+  readonly playlistId: string
+  readonly episodeId: string
+  readonly fallbackPosition: number
+  readonly fallbackDuration: number | null | undefined
+  readonly loading: boolean
+}) {
+  const position = useNowPlayingValue((now) =>
+    now?.playlistId === playlistId && now.episodeId === episodeId ? now.position : fallbackPosition
+  )
+  const duration = useNowPlayingValue((now) =>
+    now?.playlistId === playlistId && now.episodeId === episodeId && now.duration
+      ? now.duration
+      : fallbackDuration
+  )
+  return <EntryProgress position={position} duration={duration} loading={loading} />
+}
+
 function PlaylistDetail() {
   const { playlistId } = Route.useParams()
   const state = useAppState()
@@ -64,7 +128,12 @@ function PlaylistDetail() {
   const record = useAtomSet(recordAtom)
   const recordMove = useAtomSet(recordAtom, { mode: "promise" })
   const control = useAtomSet(playbackAtom)
-  const playing = useNowPlayingValue((now) => (now?.playlistId === playlistId ? now : null))
+  const loadedEpisodeId = useNowPlayingValue((now) =>
+    now?.playlistId === playlistId ? now.episodeId : null
+  )
+  const playingThisPlaylist = useNowPlayingValue(
+    (now) => now?.playlistId === playlistId && now.playing
+  )
   const act = useEpisodeActions()
   const [adding, setAdding] = useState<{ id: string; title: string } | null>(null)
   const confirm = useConfirm()
@@ -103,10 +172,16 @@ function PlaylistDetail() {
   // The Entries: one Tab stop, arrows between Entries and their buttons (lib/rowGrid.ts).
   const listRef = useRef<HTMLDivElement>(null)
   const search = useEpisodeListSearch(playlistId, tab === undefined)
-  const allEntries = playlist?.entries ?? []
-  const entries = search.query
-    ? allEntries.filter((e) => search.matches.has(e.episodeId))
-    : allEntries
+  const allEntries = playlist?.entries
+  const entries = useMemo(() => {
+    const list = allEntries ?? []
+    return search.query ? list.filter((e) => search.matches.has(e.episodeId)) : list
+  }, [allEntries, search.query, search.matches])
+  const { entryIds, entriesById } = useMemo(() => {
+    const ids = entries.map((e) => e.episodeId)
+    const byId = new Map<string, (typeof entries)[number]>(entries.map((e) => [e.episodeId, e]))
+    return { entryIds: ids, entriesById: byId }
+  }, [entries])
   const scroller = useRef<EntryScroller>(null)
   const [restored, setRestored] = useAtom(restoredSelectionAtom)
   const restoredIndex =
@@ -185,11 +260,11 @@ function PlaylistDetail() {
     )
   }
   const active = playlist.id === state.activePlaylistId
-  const isPlaying = active && playing?.playlistId === playlist.id && playing.playing
+  const isPlaying = active && playingThisPlaylist
 
   // One button in the header that changes its words, so focus stays put (FLOW-02).
   const headerAction = () => {
-    if (active && playing?.playlistId === playlist.id) return control({ _tag: "toggle" })
+    if (active && loadedEpisodeId !== null) return control({ _tag: "toggle" })
     const start = playlist.cursor ?? playlist.entries[0]?.episodeId
     if (start !== undefined) {
       return control({ _tag: "playEntry", playlistId: playlist.id, episodeId: start })
@@ -261,36 +336,37 @@ function PlaylistDetail() {
 
   const panelEpisode =
     selected ?? (entries.some((e) => e.episodeId === playlist.cursor) ? playlist.cursor : null)
-  const panel = desktopBuild ? null : (
-    <aside
-      aria-label="Episode"
-      className="sticky top-0 hidden max-h-dvh self-start overflow-y-auto border-l pt-2 pr-4 pb-28 lg:block"
-    >
-      {selected && (
-        <div className="flex justify-end px-3">
-          <button
-            type="button"
-            aria-label="Close Episode"
-            onClick={closePanel}
-            className="grid size-10 place-items-center rounded-full text-muted-foreground hover:bg-secondary active:bg-input"
-          >
-            <X aria-hidden="true" className="size-5" />
-          </button>
-        </div>
-      )}
-      {panelEpisode ? (
-        <EpisodeDetail episodeId={panelEpisode} />
-      ) : (
-        <div className="p-5">
-          <EmptyState inPanel title="No current Entry">
-            {entries.length === 0
-              ? "Add Episodes to this Playlist to start listening."
-              : "You’ve reached the end of this Playlist. Open an Episode or play from an Entry to listen again."}
-          </EmptyState>
-        </div>
-      )}
-    </aside>
-  )
+  const panel =
+    desktopBuild || !wide ? null : (
+      <aside
+        aria-label="Episode"
+        className="sticky top-0 max-h-dvh self-start overflow-y-auto border-l pt-2 pr-4 pb-28"
+      >
+        {selected && (
+          <div className="flex justify-end px-3">
+            <button
+              type="button"
+              aria-label="Close Episode"
+              onClick={closePanel}
+              className="grid size-10 place-items-center rounded-full text-muted-foreground hover:bg-secondary active:bg-input"
+            >
+              <X aria-hidden="true" className="size-5" />
+            </button>
+          </div>
+        )}
+        {panelEpisode ? (
+          <EpisodeDetail episodeId={panelEpisode} />
+        ) : (
+          <div className="p-5">
+            <EmptyState inPanel title="No current Entry">
+              {entries.length === 0
+                ? "Add Episodes to this Playlist to start listening."
+                : "You’ve reached the end of this Playlist. Open an Episode or play from an Entry to listen again."}
+            </EmptyState>
+          </div>
+        )}
+      </aside>
+    )
 
   return (
     <>
@@ -425,7 +501,8 @@ function PlaylistDetail() {
                 id === playlist.cursor,
                 id === selected,
                 id === playlist.cursor && active,
-                playing?.playlistId === playlist.id && playing.episodeId === id ? playing : null,
+                id === loadedEpisodeId,
+                id === loadedEpisodeId && playingThisPlaylist,
                 entries[index]?.position,
                 state.episodeStates[id]?.starred,
                 (state.episodeStates[id]?.played ?? null) !== null,
@@ -436,36 +513,26 @@ function PlaylistDetail() {
                 Boolean(search.query)
               ]}
               scroller={scroller}
-              ids={entries.map((e) => e.episodeId)}
+              ids={entryIds}
               label={(id) => episodes.get(id)?.title ?? "Entry"}
               onMove={moveEntry}
             >
               {(id, index) => {
-                const entry = entries.find((entry) => entry.episodeId === id)
+                const entry = entriesById.get(id)
                 if (!entry) return null
                 const episode = episodes.get(entry.episodeId)
                 // Open beside the list has an edge; NOW keeps its blue tint (SIDE-04).
                 const opened = entry.episodeId === selected
                 const current = entry.episodeId === playlist.cursor
-                const live =
-                  playing?.playlistId === playlist.id && playing.episodeId === entry.episodeId
-                const position = live ? playing.position : entry.position
-                const duration = live && playing.duration ? playing.duration : episode?.duration
-                const progress = duration ? Math.min(100, (position / duration) * 100) : 0
-                // Started: time left. Not started: its length. Never one figure for both.
-                const time =
-                  position > 0 && duration
-                    ? `${formatTime(duration - position)} left`
-                    : duration
-                      ? formatLength(duration)
-                      : ""
+                const live = loadedEpisodeId === entry.episodeId
+                const livePlaying = live && playingThisPlaylist
                 const title = episode?.title
                 const episodeState = state.episodeStates[entry.episodeId]
                 const starred = episodeState?.starred ?? false
                 const played = (episodeState?.played ?? null) !== null
                 const last = entries[entries.length - 1]?.episodeId ?? null
-                const commands: ReadonlyArray<RowCommand> = [
-                  live && playing.playing
+                const commands = (): ReadonlyArray<RowCommand> => [
+                  livePlaying
                     ? { label: "Pause", run: () => control({ _tag: "toggle" }) }
                     : {
                         label: "Play from here",
@@ -615,7 +682,7 @@ function PlaylistDetail() {
                           {current
                             ? active
                               ? "NOW"
-                              : position > 0
+                              : entry.position > 0
                                 ? "RESUME"
                                 : "HERE"
                             : index + 1}
@@ -634,7 +701,7 @@ function PlaylistDetail() {
                           <div className="min-w-0 flex-1">
                             {current && (
                               <span className="block text-xs font-semibold tracking-wider text-primary @min-[30rem]:hidden">
-                                {active ? "NOW" : position > 0 ? "RESUME" : "HERE"}
+                                {active ? "NOW" : entry.position > 0 ? "RESUME" : "HERE"}
                               </span>
                             )}
                             {title === undefined && !ready ? (
@@ -662,6 +729,7 @@ function PlaylistDetail() {
                                   ? episodeDragSource(() => [entry.episodeId], playlist.id)
                                   : {})}
                                 data-cell="title"
+                                tabIndex={-1}
                                 data-episode-title={entry.episodeId}
                                 onClick={(event) => {
                                   if (plainClick(event) && (desktopBuild || wide)) {
@@ -676,30 +744,21 @@ function PlaylistDetail() {
                                 {title}
                               </Link>
                             )}
-                            <span className="mt-1.5 flex flex-wrap items-center gap-x-2 gap-y-1">
-                              {/* Only a started Entry has progress to show. Too narrow for both on
-                                  one line, the time goes under the bar rather than squeeze it. */}
-                              {position > 0 && (
-                                <span className="progress-track h-1 min-w-12 flex-1 basis-12 overflow-hidden rounded-full bg-border">
-                                  <span
-                                    className="progress-fill block h-1 bg-primary"
-                                    style={{ width: `${progress}%` }}
-                                  />
-                                </span>
-                              )}
-                              <span className="text-small whitespace-nowrap text-muted-foreground tabular-nums">
-                                {title === undefined && !ready ? (
-                                  <span
-                                    aria-hidden="true"
-                                    className="flex h-[1.5em] w-16 items-center"
-                                  >
-                                    <span className="block h-3 w-full rounded bg-secondary" />
-                                  </span>
-                                ) : (
-                                  time
-                                )}
-                              </span>
-                            </span>
+                            {live ? (
+                              <LiveEntryProgress
+                                playlistId={playlist.id}
+                                episodeId={entry.episodeId}
+                                fallbackPosition={entry.position}
+                                fallbackDuration={episode?.duration}
+                                loading={title === undefined && !ready}
+                              />
+                            ) : (
+                              <EntryProgress
+                                position={entry.position}
+                                duration={episode?.duration}
+                                loading={title === undefined && !ready}
+                              />
+                            )}
                           </div>
                         </GridCell>
                         {/* Inert until the Entry's details arrive: nothing to act on yet. */}
@@ -712,12 +771,13 @@ function PlaylistDetail() {
                         >
                           {/* One button that stays put (and keeps focus) as it toggles. */}
                           <GridCell>
-                            <Tip label={live && playing.playing ? "Pause" : "Play from here"}>
+                            <Tip label={livePlaying ? "Pause" : "Play from here"}>
                               <button
                                 type="button"
                                 data-cell=""
+                                tabIndex={-1}
                                 aria-label={
-                                  live && playing.playing
+                                  livePlaying
                                     ? `Pause ${title ?? "Entry"}`
                                     : `Play ${title ?? "Entry"} from here`
                                 }
@@ -735,7 +795,7 @@ function PlaylistDetail() {
                                 // The same tinted round Play as a View's rows.
                                 className={`grid size-11 shrink-0 place-items-center rounded-full text-primary hover:bg-primary hover:text-primary-foreground active:bg-primary/80 ${current ? "bg-card" : "bg-accent"}`}
                               >
-                                {live && playing.playing ? (
+                                {livePlaying ? (
                                   <Pause aria-hidden="true" className="size-5 fill-current" />
                                 ) : (
                                   <Play aria-hidden="true" className="size-5 fill-current" />
@@ -745,33 +805,37 @@ function PlaylistDetail() {
                           </GridCell>
                           {/* Below desktop (no right-click, no keyboard grid): the row's commands,
                               moves among them, behind ⋯; Remove is one of them. */}
-                          <GridCell className="lg:hidden">
-                            <MoreMenu
-                              commands={commands}
-                              canEdit={canEdit}
-                              label={title ?? "Entry"}
-                              link={`/episodes/${entry.episodeId}`}
-                            />
-                          </GridCell>
-                          <GridCell className="max-lg:hidden">
-                            <Tip label={`Remove from ${playlist.name}`}>
-                              <button
-                                type="button"
-                                data-cell=""
-                                aria-label={`Remove ${title ?? "Entry"} from ${playlist.name}`}
-                                onClick={() =>
-                                  void act({
-                                    _tag: "Remove",
-                                    episodeId: entry.episodeId,
-                                    playlistId: playlist.id
-                                  })
-                                }
-                                className="grid size-11 shrink-0 place-items-center rounded-full text-muted-foreground hover:bg-secondary hover:text-foreground active:bg-input"
-                              >
-                                <X aria-hidden="true" className="size-5" />
-                              </button>
-                            </Tip>
-                          </GridCell>
+                          {wide ? (
+                            <GridCell>
+                              <Tip label={`Remove from ${playlist.name}`}>
+                                <button
+                                  type="button"
+                                  data-cell=""
+                                  tabIndex={-1}
+                                  aria-label={`Remove ${title ?? "Entry"} from ${playlist.name}`}
+                                  onClick={() =>
+                                    void act({
+                                      _tag: "Remove",
+                                      episodeId: entry.episodeId,
+                                      playlistId: playlist.id
+                                    })
+                                  }
+                                  className="grid size-11 shrink-0 place-items-center rounded-full text-muted-foreground hover:bg-secondary hover:text-foreground active:bg-input"
+                                >
+                                  <X aria-hidden="true" className="size-5" />
+                                </button>
+                              </Tip>
+                            </GridCell>
+                          ) : (
+                            <GridCell>
+                              <MoreMenu
+                                commands={commands}
+                                canEdit={canEdit}
+                                label={title ?? "Entry"}
+                                link={`/episodes/${entry.episodeId}`}
+                              />
+                            </GridCell>
+                          )}
                         </div>
                       </RowMenu>
                     )}

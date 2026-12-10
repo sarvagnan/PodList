@@ -72,6 +72,7 @@ vi.mock("@tanstack/react-router", () => {
   }
 })
 vi.mock("../../lib/scrollMemory.ts", () => ({ useScrollMemory: () => {} }))
+vi.mock("../../lib/useWide.ts", () => ({ useMinWidth: () => true }))
 vi.mock("../shell/DesktopPanes.tsx", () => ({ desktopBuild: false }))
 vi.mock("./AddToPlaylist.tsx", () => ({ AddToPlaylist: () => null }))
 vi.mock("../../lib/time.ts", async (importOriginal) => {

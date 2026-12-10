@@ -21,7 +21,14 @@ import {
   SubscriptionRef
 } from "effect"
 import * as Reactivity from "effect/reactivity/Reactivity"
-import { catalogueKey, chaptersKey, DataLayer, storedChaptersKey } from "../data/DataLayer.ts"
+import {
+  catalogueKey,
+  chaptersKey,
+  DataLayer,
+  type EpisodeSummary,
+  recordBatch,
+  storedChaptersKey
+} from "../data/DataLayer.ts"
 import { nextChapterStart, type PlayerChapter, toPlayerChapter } from "../lib/chapters.ts"
 import { effectiveSettings } from "../lib/playbackSettings.ts"
 import { Player } from "../platform/Player.ts"
@@ -66,6 +73,16 @@ export const backSeconds = 15
 export const forwardSeconds = 30
 
 const decodeChange = Schema.decodeUnknownSync(Operation.Change)
+
+// Optimistic episode metadata seeded from already-loaded list summaries so NowPlaying
+// renders immediately on playEntry without waiting for a playbackEpisode round-trip.
+const episodeSummarySeed = new Map<string, EpisodeSummary>()
+
+export function seedEpisodeSummaries(episodes: ReadonlyMap<string, EpisodeSummary>) {
+  for (const [id, summary] of episodes) {
+    episodeSummarySeed.set(id, summary)
+  }
+}
 
 export class Playback extends Context.Service<
   Playback,
@@ -123,7 +140,14 @@ export class Playback extends Context.Service<
             return { url: downloaded ?? host ?? fallback, proxyUrl: fallback }
           })
         let sample: Listening.Sample | null = null
-        let pending: Array<Listening.Amount> = []
+        let pending: Array<{ day: string; subscriptionId: string; seconds: number }> = []
+        let tzCache = { at: Number.NaN, offset: 0 }
+        const timezoneOffsetAt = (at: number) => {
+          if (!(Math.abs(at - tzCache.at) < 60_000)) {
+            tzCache = { at, offset: new Date(at).getTimezoneOffset() }
+          }
+          return tzCache.offset
+        }
         let lastReport = { at: 0, position: -1 }
         // The loaded Entry's Played threshold, and whether it has been finished (marked
         // Played) and has reached the end of its audio.
@@ -181,6 +205,25 @@ export class Playback extends Context.Service<
             // Leaving an Entry: keep where it got to.
             if (current !== null) yield* report(current.position)
             sample = null
+            const previousSleep = current?.sleep ?? null
+            const seeded = episodeSummarySeed.get(next.entry.episodeId)
+            if (seeded !== undefined) {
+              yield* SubscriptionRef.set(now, {
+                playlistId: next.playlist.id,
+                episodeId: next.entry.episodeId,
+                title: seeded.title,
+                podcast: seeded.podcast,
+                artworkUrl: seeded.artworkUrl,
+                duration: seeded.duration,
+                chapters: [],
+                playing: false,
+                position: next.entry.position,
+                error: null,
+                note: null,
+                speed: state.playbackSettings.speed,
+                sleep: previousSleep?._tag === "At" ? previousSleep : null
+              })
+            }
             const { threshold, subscriptionId, override, audioUrl, ...info } =
               yield* engine.playbackEpisode(next.entry.episodeId)
             const settings = effectiveSettings(state.playbackSettings, override)
@@ -200,7 +243,6 @@ export class Playback extends Context.Service<
               (info.duration === null || info.duration > settings.skipIntro)
                 ? settings.skipIntro
                 : next.entry.position
-            const previousSleep = current?.sleep ?? null
             const track: NowPlaying = {
               playlistId: next.playlist.id,
               episodeId: next.entry.episodeId,
@@ -214,7 +256,18 @@ export class Playback extends Context.Service<
               sleep: previousSleep?._tag === "At" ? previousSleep : null
             }
             lastReport = { at: yield* Clock.currentTimeMillis, position: next.entry.position }
-            yield* SubscriptionRef.set(now, track)
+            if (
+              seeded === undefined ||
+              track.title !== seeded.title ||
+              track.podcast !== seeded.podcast ||
+              track.artworkUrl !== seeded.artworkUrl ||
+              track.duration !== seeded.duration ||
+              track.position !== next.entry.position ||
+              track.speed !== state.playbackSettings.speed ||
+              track.chapters.length > 0
+            ) {
+              yield* SubscriptionRef.set(now, track)
+            }
             yield* player.load({
               ...(yield* sources(track.episodeId, audioUrl)),
               volumeBoost: settings.volumeBoost,
@@ -381,12 +434,19 @@ export class Playback extends Context.Service<
         const playEntry = (playlistId: string, episodeId: string) =>
           Effect.gen(function* () {
             const state = yield* SubscriptionRef.get(engine.state)
-            if (state.activePlaylistId !== playlistId) {
-              yield* engine.record(decodeChange({ _tag: "SetActivePlaylist", playlistId }))
-            }
             const playlist = state.playlists.find((p) => p.id === playlistId)
-            if (playlist?.cursor !== episodeId) {
-              yield* engine.record(decodeChange({ _tag: "SetCursor", playlistId, episodeId }))
+            if (state.activePlaylistId !== playlistId || playlist?.cursor !== episodeId) {
+              // Batch SetActivePlaylist + SetCursor so subscribers never observe a
+              // transient cursor === null state that unmounts NowPlaying and reflows.
+              yield* recordBatch(engine, function* (current) {
+                if (current.activePlaylistId !== playlistId) {
+                  current = yield decodeChange({ _tag: "SetActivePlaylist", playlistId })
+                }
+                const targetPlaylist = current.playlists.find((p) => p.id === playlistId)
+                if (targetPlaylist?.cursor !== episodeId) {
+                  yield decodeChange({ _tag: "SetCursor", playlistId, episodeId })
+                }
+              })
             }
             yield* follow(yield* SubscriptionRef.get(engine.state))
             if ((yield* SubscriptionRef.get(now)) !== null) yield* start
@@ -439,23 +499,25 @@ export class Playback extends Context.Service<
                   const previous = yield* SubscriptionRef.get(now)
                   const point = { at: yield* Clock.currentTimeMillis, position: event.seconds }
                   if (previous?.playing && loaded.subscriptionId !== null) {
+                    const subscriptionId = loaded.subscriptionId
                     for (const amount of Listening.sample(
                       sample,
                       point,
                       previous.speed,
-                      new Date(point.at).getTimezoneOffset()
+                      timezoneOffsetAt(point.at)
                     )) {
-                      const index = pending.findIndex(
-                        (a) => a.day === amount.day && a.subscriptionId === loaded.subscriptionId
+                      const existing = pending.find(
+                        (a) => a.day === amount.day && a.subscriptionId === subscriptionId
                       )
-                      const value = {
-                        ...amount,
-                        subscriptionId: loaded.subscriptionId,
-                        seconds: amount.seconds + (index < 0 ? 0 : (pending[index]?.seconds ?? 0))
+                      if (existing === undefined) {
+                        pending.push({
+                          day: amount.day,
+                          subscriptionId,
+                          seconds: amount.seconds
+                        })
+                      } else {
+                        existing.seconds += amount.seconds
                       }
-                      const decoded = Schema.decodeUnknownSync(Listening.Amount)(value)
-                      if (index < 0) pending.push(decoded)
-                      else pending[index] = decoded
                     }
                   }
                   sample = previous?.playing ? point : null
@@ -493,10 +555,9 @@ export class Playback extends Context.Service<
                     yield* clearSleep
                     yield* player.pause
                   }
-                  const at = yield* Clock.currentTimeMillis
                   if (
                     current?.playing &&
-                    at - lastReport.at >= (options.reportEveryMillis ?? reportEveryMillis)
+                    point.at - lastReport.at >= (options.reportEveryMillis ?? reportEveryMillis)
                   ) {
                     yield* report(event.seconds)
                   }

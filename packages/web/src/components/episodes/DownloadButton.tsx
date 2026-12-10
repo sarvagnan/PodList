@@ -7,6 +7,7 @@ import type { ReactNode } from "react"
 import { localClient } from "#client"
 import { type DownloadCommand, downloadsAtom } from "../../app/runtime.ts"
 import type { DownloadStatus } from "../../downloads/DownloadService.ts"
+import { useMenuOpenTracker } from "../../lib/menuLayer.ts"
 
 /** This Device's download of an Episode: none, in progress, stored, or failed. */
 export function useDownloadStatus(episodeId: string): DownloadStatus | undefined {
@@ -74,11 +75,12 @@ export function DownloadButton({
     readonly buttonProps?: React.ComponentProps<"button">
   }) => ReactNode
 }) {
+  const trackMenu = useMenuOpenTracker()
   if (!localClient) return null
 
   if (status?._tag === "Stored") {
     return (
-      <Menu.Root>
+      <Menu.Root onOpenChange={trackMenu}>
         <Menu.Trigger
           render={(props) =>
             renderButton({

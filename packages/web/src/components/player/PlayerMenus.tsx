@@ -1,7 +1,9 @@
 import { Menu } from "@base-ui/react/menu"
 import { useAtomSet } from "@effect/atom-react"
 import { Check, Gauge, Moon } from "lucide-react"
+import { useRef, useState } from "react"
 import { playbackAtom } from "../../app/runtime.ts"
+import { useMenuOpenTracker } from "../../lib/menuLayer.ts"
 import type { NowPlaying, SleepRequest } from "../../playback/Playback.ts"
 import { desktopBuild } from "../shell/DesktopPanes.tsx"
 
@@ -33,92 +35,171 @@ export const sleepLabel = (sleep: NowPlaying["sleep"], at = Date.now()) => {
   }
 }
 
-/** Speed and sleep timer, for the Now Playing drawer and the desktop player bar. */
+/** Speed and sleep timer, for the Now Playing drawer and the desktop player bar.
+ * Mounts Base UI Menu popups lazily on open to keep player/drawer mount fast. */
 export function PlayerMenus({ current }: { readonly current: NowPlaying }) {
   const control = useAtomSet(playbackAtom)
+  const trackSpeedMenu = useMenuOpenTracker()
+  const trackSleepMenu = useMenuOpenTracker()
+  const speedTrigger = useRef<HTMLButtonElement>(null)
+  const sleepTrigger = useRef<HTMLButtonElement>(null)
+  const speedClosing = useRef(false)
+  const sleepClosing = useRef(false)
+  const [speedMounted, setSpeedMounted] = useState(false)
+  const [speedOpen, setSpeedOpen] = useState(false)
+  const [sleepMounted, setSleepMounted] = useState(false)
+  const [sleepOpen, setSleepOpen] = useState(false)
   const availableSpeeds =
     desktopBuild && !speeds.includes(current.speed)
       ? [...speeds, current.speed].sort((a, b) => a - b)
       : speeds
   const sleep = (request: SleepRequest | null) => control({ _tag: "setSleep", sleep: request })
+
+  const openSpeed = () => {
+    setSpeedMounted(true)
+    setSpeedOpen(true)
+    trackSpeedMenu(true)
+    // Opens on the speed that's set, not the list's first (a radio group's checked item).
+    requestAnimationFrame(() =>
+      requestAnimationFrame(() =>
+        document.querySelector<HTMLElement>('[data-speed-menu] [aria-checked="true"]')?.focus()
+      )
+    )
+  }
+
   return (
     <div className="flex items-center justify-center gap-2">
-      <Menu.Root
-        // Opens on the speed that's set, not the list's first (a radio group's checked item).
-        onOpenChange={(open) => {
-          if (open)
-            requestAnimationFrame(() =>
-              requestAnimationFrame(() =>
-                document
-                  .querySelector<HTMLElement>('[data-speed-menu] [aria-checked="true"]')
-                  ?.focus()
-              )
-            )
+      <button
+        ref={speedTrigger}
+        type="button"
+        aria-haspopup="menu"
+        aria-expanded={speedOpen}
+        data-popup-open={speedOpen ? "" : undefined}
+        className={trigger}
+        aria-label={`Speed: ${speedLabel(current.speed)}`}
+        onPointerDown={() => {
+          if (speedOpen) speedClosing.current = true
+        }}
+        onClick={() => {
+          if (speedClosing.current) {
+            speedClosing.current = false
+            return
+          }
+          if (speedOpen) {
+            setSpeedOpen(false)
+            trackSpeedMenu(false)
+            return
+          }
+          openSpeed()
         }}
       >
-        <Menu.Trigger className={trigger} aria-label={`Speed: ${speedLabel(current.speed)}`}>
-          <Gauge aria-hidden="true" className="size-4" />
-          <span className="tabular-nums">{speedLabel(current.speed)}</span>
-        </Menu.Trigger>
-        <Menu.Portal>
-          <Menu.Positioner side="top" sideOffset={8} className="z-[60]">
-            <Menu.Popup data-speed-menu="" className={popup}>
-              <Menu.RadioGroup
-                value={current.speed}
-                onValueChange={(speed: number) => control({ _tag: "setSpeed", speed })}
-              >
-                {availableSpeeds.map((s) => (
-                  <Menu.RadioItem key={s} value={s} className={item}>
-                    <span className="w-4">
-                      <Menu.RadioItemIndicator>
-                        <Check aria-hidden="true" className="size-4" />
-                      </Menu.RadioItemIndicator>
-                    </span>
-                    <span className="tabular-nums">{speedLabel(s)}</span>
-                  </Menu.RadioItem>
-                ))}
-              </Menu.RadioGroup>
-            </Menu.Popup>
-          </Menu.Positioner>
-        </Menu.Portal>
-      </Menu.Root>
-      <Menu.Root>
-        <Menu.Trigger
-          className={trigger}
-          aria-label={current.sleep ? `Sleep timer: ${sleepLabel(current.sleep)}` : "Sleep timer"}
+        <Gauge aria-hidden="true" className="size-4" />
+        <span className="tabular-nums">{speedLabel(current.speed)}</span>
+      </button>
+      {speedMounted && (
+        <Menu.Root
+          open={speedOpen}
+          onOpenChange={(open) => {
+            setSpeedOpen(open)
+            trackSpeedMenu(open)
+          }}
+          onOpenChangeComplete={(stillOpen) => {
+            if (!stillOpen) setSpeedMounted(false)
+          }}
         >
-          <Moon aria-hidden="true" className={`size-4 ${current.sleep ? "fill-current" : ""}`} />
-          {sleepLabel(current.sleep)}
-        </Menu.Trigger>
-        <Menu.Portal>
-          <Menu.Positioner side="top" sideOffset={8} className="z-[60]">
-            <Menu.Popup className={popup}>
-              {sleepMinutes.map((minutes) => (
-                <Menu.Item
-                  key={minutes}
-                  onClick={() => sleep({ _tag: "Minutes", minutes })}
-                  className={item}
+          <Menu.Portal>
+            <Menu.Positioner anchor={speedTrigger} side="top" sideOffset={8} className="z-[60]">
+              <Menu.Popup finalFocus={speedTrigger} data-speed-menu="" className={popup}>
+                <Menu.RadioGroup
+                  value={current.speed}
+                  onValueChange={(speed: number) => control({ _tag: "setSpeed", speed })}
                 >
-                  In {minutes} minutes
+                  {availableSpeeds.map((s) => (
+                    <Menu.RadioItem key={s} value={s} className={item}>
+                      <span className="w-4">
+                        <Menu.RadioItemIndicator>
+                          <Check aria-hidden="true" className="size-4" />
+                        </Menu.RadioItemIndicator>
+                      </span>
+                      <span className="tabular-nums">{speedLabel(s)}</span>
+                    </Menu.RadioItem>
+                  ))}
+                </Menu.RadioGroup>
+              </Menu.Popup>
+            </Menu.Positioner>
+          </Menu.Portal>
+        </Menu.Root>
+      )}
+      <button
+        ref={sleepTrigger}
+        type="button"
+        aria-haspopup="menu"
+        aria-expanded={sleepOpen}
+        data-popup-open={sleepOpen ? "" : undefined}
+        className={trigger}
+        aria-label={current.sleep ? `Sleep timer: ${sleepLabel(current.sleep)}` : "Sleep timer"}
+        onPointerDown={() => {
+          if (sleepOpen) sleepClosing.current = true
+        }}
+        onClick={() => {
+          if (sleepClosing.current) {
+            sleepClosing.current = false
+            return
+          }
+          if (sleepOpen) {
+            setSleepOpen(false)
+            trackSleepMenu(false)
+            return
+          }
+          setSleepMounted(true)
+          setSleepOpen(true)
+          trackSleepMenu(true)
+        }}
+      >
+        <Moon aria-hidden="true" className={`size-4 ${current.sleep ? "fill-current" : ""}`} />
+        {sleepLabel(current.sleep)}
+      </button>
+      {sleepMounted && (
+        <Menu.Root
+          open={sleepOpen}
+          onOpenChange={(open) => {
+            setSleepOpen(open)
+            trackSleepMenu(open)
+          }}
+          onOpenChangeComplete={(stillOpen) => {
+            if (!stillOpen) setSleepMounted(false)
+          }}
+        >
+          <Menu.Portal>
+            <Menu.Positioner anchor={sleepTrigger} side="top" sideOffset={8} className="z-[60]">
+              <Menu.Popup finalFocus={sleepTrigger} className={popup}>
+                {sleepMinutes.map((minutes) => (
+                  <Menu.Item
+                    key={minutes}
+                    onClick={() => sleep({ _tag: "Minutes", minutes })}
+                    className={item}
+                  >
+                    In {minutes} minutes
+                  </Menu.Item>
+                ))}
+                {current.chapters.length > 0 && (
+                  <Menu.Item onClick={() => sleep({ _tag: "EndOfChapter" })} className={item}>
+                    At the end of this Chapter
+                  </Menu.Item>
+                )}
+                <Menu.Item onClick={() => sleep({ _tag: "EndOfEpisode" })} className={item}>
+                  At the end of this Episode
                 </Menu.Item>
-              ))}
-              {current.chapters.length > 0 && (
-                <Menu.Item onClick={() => sleep({ _tag: "EndOfChapter" })} className={item}>
-                  At the end of this Chapter
-                </Menu.Item>
-              )}
-              <Menu.Item onClick={() => sleep({ _tag: "EndOfEpisode" })} className={item}>
-                At the end of this Episode
-              </Menu.Item>
-              {current.sleep && (
-                <Menu.Item onClick={() => sleep(null)} className={`${item} text-player-danger`}>
-                  Turn off
-                </Menu.Item>
-              )}
-            </Menu.Popup>
-          </Menu.Positioner>
-        </Menu.Portal>
-      </Menu.Root>
+                {current.sleep && (
+                  <Menu.Item onClick={() => sleep(null)} className={`${item} text-player-danger`}>
+                    Turn off
+                  </Menu.Item>
+                )}
+              </Menu.Popup>
+            </Menu.Positioner>
+          </Menu.Portal>
+        </Menu.Root>
+      )}
     </div>
   )
 }

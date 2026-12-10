@@ -13,6 +13,7 @@ import {
   useEffect,
   useImperativeHandle,
   useLayoutEffect,
+  useMemo,
   useRef,
   useState
 } from "react"
@@ -76,6 +77,17 @@ export function VirtualSortableList({
 }) {
   const keyboard = useKeyboardReorder({ ids: savedIds, label, onMove, enabled: !drawer })
   const ids = keyboard.ids
+  const savedIndexById = useMemo(() => {
+    const map = new Map<string, number>()
+    for (let i = 0; i < savedIds.length; i++) map.set(savedIds[i]!, i)
+    return map
+  }, [savedIds])
+  const indexById = useMemo(() => {
+    if (ids === savedIds) return savedIndexById
+    const map = new Map<string, number>()
+    for (let i = 0; i < ids.length; i++) map.set(ids[i]!, i)
+    return map
+  }, [ids, savedIds, savedIndexById])
   const root = useRef<HTMLDivElement>(null)
   const storageKey = () =>
     `podlist:entry-sizes:${drawer ? "drawer" : "page"}:${memoryKey}:${window.innerWidth}`
@@ -95,17 +107,51 @@ export function VirtualSortableList({
     if (!element) return
     const update = () => {
       const scroll = element.closest<HTMLElement>("[data-drawer-scroll]")
-      setMargin(
+      const next =
         drawer && scroll
           ? element.getBoundingClientRect().top -
-              scroll.getBoundingClientRect().top +
-              scroll.scrollTop
+            scroll.getBoundingClientRect().top +
+            scroll.scrollTop
           : element.getBoundingClientRect().top + window.scrollY
-      )
+      setMargin((prev) => (Math.abs(prev - next) < 0.5 ? prev : next))
     }
     update()
-    const observer = new ResizeObserver(update)
-    observer.observe(element.parentElement ?? element)
+    // Virtual row measurements change parentElement's height on every scroll frame.
+    // Only re-measure margin when the container width changes (header reflow) or a
+    // preceding sibling changes height, avoiding forced reflows during scroll.
+    const parent = element.parentElement ?? element
+    const sibling = element.previousElementSibling
+    let lastWidth = -1
+    let lastSiblingHeight = -1
+    const observer = new ResizeObserver((entries) => {
+      let shouldUpdate = false
+      for (const entry of entries) {
+        if (entry.target === sibling) {
+          const height = entry.contentRect.height
+          if (lastSiblingHeight < 0) {
+            lastSiblingHeight = height
+            continue
+          }
+          if (lastSiblingHeight !== height) {
+            lastSiblingHeight = height
+            shouldUpdate = true
+          }
+          continue
+        }
+        const width = entry.contentRect.width
+        if (lastWidth < 0) {
+          lastWidth = width
+          continue
+        }
+        if (lastWidth !== width) {
+          lastWidth = width
+          shouldUpdate = true
+        }
+      }
+      if (shouldUpdate) update()
+    })
+    observer.observe(parent)
+    if (sibling !== null) observer.observe(sibling)
     return () => observer.disconnect()
   }, [drawer])
   const options = {
@@ -129,12 +175,14 @@ export function VirtualSortableList({
       (drawer ? 72 : 88),
     scrollMargin: margin,
     rangeExtractor: (range: Parameters<typeof defaultRangeExtractor>[0]) => {
-      const indexes = new Set(defaultRangeExtractor(range))
+      const base = defaultRangeExtractor(range)
+      if (dragged === null && keyboard.active === null && focused === null) return base
+      const indexes = new Set(base)
       for (const id of [dragged, keyboard.active, focused]) {
-        const index = id === null ? -1 : ids.indexOf(id)
+        const index = id === null ? -1 : (indexById.get(id) ?? -1)
         if (index >= 0) indexes.add(index)
       }
-      return [...indexes].sort((a, b) => a - b)
+      return indexes.size === base.length ? base : [...indexes].sort((a, b) => a - b)
     }
   }
   const windowList = useWindowVirtualizer({
@@ -149,16 +197,22 @@ export function VirtualSortableList({
   })
   const list = drawer ? drawerList : windowList
   useLayoutEffect(() => {
-    if (keyboard.active !== null)
-      list.scrollToIndex(ids.indexOf(keyboard.active), { align: "auto" })
-  }, [ids, keyboard.active, list])
+    if (keyboard.active !== null) {
+      const idx = indexById.get(keyboard.active)
+      if (idx !== undefined) list.scrollToIndex(idx, { align: "auto" })
+    }
+  }, [indexById, keyboard.active, list])
+  const listRef = useRef(list)
+  listRef.current = list
   useEffect(() => {
     // Pixel restoration needs the same measured heights, including after a reload.
     const save = () => {
       try {
+        const snapshot = listRef.current.takeSnapshot()
+        if (snapshot.length === 0) return
         sessionStorage.setItem(
           `podlist:entry-sizes:${drawer ? "drawer" : "page"}:${memoryKey}:${window.innerWidth}`,
-          JSON.stringify(list.takeSnapshot())
+          JSON.stringify(snapshot)
         )
       } catch {
         /* Storage may be full. */
@@ -169,7 +223,7 @@ export function VirtualSortableList({
       save()
       window.removeEventListener("pagehide", save)
     }
-  }, [list, memoryKey, drawer])
+  }, [memoryKey, drawer])
   useImperativeHandle(scroller, () => ({
     scrollToIndex: (index) => list.scrollToIndex(index, { align: "auto" })
   }))
@@ -230,7 +284,7 @@ export function VirtualSortableList({
                   id={id}
                   index={item.index}
                   render={children}
-                  version={rowVersion(id, savedIds.indexOf(id))}
+                  version={rowVersion(id, savedIndexById.get(id) ?? -1)}
                 />
               </div>
             )

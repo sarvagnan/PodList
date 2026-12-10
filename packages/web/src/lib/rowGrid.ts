@@ -16,10 +16,10 @@ const visibleCells = (row: Element | null | undefined) =>
       )
     : []
 
-const titleCell = (row: Element | null | undefined) =>
+const titleCellIndex = (cells: ReadonlyArray<HTMLElement>) =>
   Math.max(
     0,
-    visibleCells(row).findIndex((el) => el.dataset.cell === "title")
+    cells.findIndex((el) => el.dataset.cell === "title")
   )
 
 export interface RowGrid {
@@ -42,25 +42,55 @@ export function useRowGrid(container: RefObject<HTMLElement | null>, grid: RowGr
   // The control focused in the list. If its row leaves (removed, or no longer matching
   // the View), focus goes to the row that takes its place (FLOW-02).
   const focused = useRef<HTMLElement | null>(null)
+  const tabbable = useRef<HTMLElement | null>(null)
 
   const rowAt = (index: number) =>
     container.current?.querySelector<HTMLElement>(`[data-row="${index}"]`) ?? null
 
-  /** Exactly one control in the list is in the Tab order: the last one used. */
+  /** Exactly one control in the list is in the Tab order: the last one used.
+   * Read layout/visibility before mutating tabIndex to avoid read-after-write reflows. */
   const sync = () => {
     const root = container.current
     if (!root) return
-    for (const el of root.querySelectorAll<HTMLElement>("[data-cell]")) el.tabIndex = -1
     const row = rowAt(active.current.row) ?? root.querySelector<HTMLElement>("[data-row]")
-    const cells = visibleCells(row)
-    const index = Math.min(active.current.cell ?? titleCell(row), cells.length - 1)
-    const target = cells[index]
-    if (target) target.tabIndex = 0
+    let target: HTMLElement | null = null
+    if (row !== null) {
+      if (active.current.cell === null) {
+        target =
+          row.querySelector<HTMLElement>('[data-cell="title"]') ?? visibleCells(row)[0] ?? null
+      } else {
+        const cells = visibleCells(row)
+        target = cells[Math.min(active.current.cell, cells.length - 1)] ?? null
+      }
+    }
+    if (tabbable.current !== null && tabbable.current !== target) {
+      tabbable.current.tabIndex = -1
+    }
+    for (const el of root.querySelectorAll<HTMLElement>('[data-cell]:not([tabindex="-1"])')) {
+      if (el !== target) el.tabIndex = -1
+    }
+    if (target !== null && target.tabIndex !== 0) target.tabIndex = 0
+    tabbable.current = target
   }
   useEffect(() => {
-    sync()
+    const root = container.current
+    if (root !== null) {
+      const currentTabbable = tabbable.current
+      const expectedRow = rowAt(active.current.row) ?? root.querySelector<HTMLElement>("[data-row]")
+      const needsSync =
+        expectedRow !== null &&
+        (currentTabbable === null ||
+          !currentTabbable.isConnected ||
+          !expectedRow.contains(currentTabbable) ||
+          currentTabbable.tabIndex !== 0 ||
+          (active.current.cell === null &&
+            currentTabbable.dataset.cell !== "title" &&
+            expectedRow.querySelector('[data-cell="title"]') !== null))
+      if (needsSync) sync()
+    }
+    if (focused.current === null || focused.current.isConnected) return
     const lost = document.activeElement === null || document.activeElement === document.body
-    if (focused.current === null || focused.current.isConnected || !lost) return
+    if (!lost) return
     focused.current = null
     // An empty state can replace the grid without unmounting this hook (WKEY-03).
     if (grid.count === 0) {
@@ -75,7 +105,7 @@ export function useRowGrid(container: RefObject<HTMLElement | null>, grid: RowGr
     if (row === null) return
     active.current = { row: index, cell: active.current.cell }
     const cells = visibleCells(row)
-    cells[Math.min(active.current.cell ?? titleCell(row), cells.length - 1)]?.focus({
+    cells[Math.min(active.current.cell ?? titleCellIndex(cells), cells.length - 1)]?.focus({
       preventScroll: true
     })
   })
@@ -87,10 +117,11 @@ export function useRowGrid(container: RefObject<HTMLElement | null>, grid: RowGr
     if (moved) grid.onRowMove?.(index, then !== undefined)
     let frames = 10
     const land = () => {
-      const cells = visibleCells(rowAt(index))
+      const rowEl = rowAt(index)
+      const cells = visibleCells(rowEl)
       // Concurrent rendering can need another frame to mount a distant virtual row.
       if (cells.length === 0 && --frames > 0) return requestAnimationFrame(land)
-      const target = cells[Math.min(cell ?? titleCell(rowAt(index)), cells.length - 1)]
+      const target = cells[Math.min(cell ?? titleCellIndex(cells), cells.length - 1)]
       sync()
       target?.focus()
       then?.()

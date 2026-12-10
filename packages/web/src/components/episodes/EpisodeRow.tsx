@@ -1,17 +1,7 @@
-import { Menu } from "@base-ui/react/menu"
 import { RegistryContext, useAtomSet, useAtomValue } from "@effect/atom-react"
 import { Link } from "@tanstack/react-router"
 import { AsyncResult } from "effect/reactivity"
-import {
-  ArrowDownToLine,
-  Check,
-  Ellipsis,
-  ListEnd,
-  ListStart,
-  Play,
-  Plus,
-  Star
-} from "lucide-react"
+import { ArrowDownToLine, Check, ListEnd, ListStart, Play, Plus, Star } from "lucide-react"
 import type * as React from "react"
 import { Fragment, memo, type ReactNode, useContext, useEffect, useRef, useState } from "react"
 import { localClient } from "#client"
@@ -19,13 +9,14 @@ import { episodeDetailAtom, type ViewEpisode } from "../../app/data.ts"
 import { nextLastTargetAtom } from "../../app/episodeActions.ts"
 import { type DownloadCommand, stateAtom } from "../../app/runtime.ts"
 import type { DownloadStatus } from "../../downloads/DownloadService.ts"
-import { episodeDragSource } from "../../lib/episodeDrag.ts"
 import type { EpisodeAction } from "../../lib/episodeActions.ts"
+import { episodeDragSource } from "../../lib/episodeDrag.ts"
 import { nextLastTarget } from "../../lib/remembered.ts"
 import { formatLength, formatPublished } from "../../lib/time.ts"
 import { Tip } from "../feedback/Tip.tsx"
 import { GridCell } from "../lists/Grid.tsx"
-import { type RowCommand, RowMenu, RowMenuItems } from "../lists/RowMenu.tsx"
+import { MoreMenu } from "../lists/MoreMenu.tsx"
+import { type RowCommand, RowMenu } from "../lists/RowMenu.tsx"
 import { Artwork } from "../shell/Artwork.tsx"
 import { desktopBuild } from "../shell/DesktopPanes.tsx"
 import { AddToPlaylist } from "./AddToPlaylist.tsx"
@@ -53,6 +44,7 @@ function IconButton({
           type="button"
           {...buttonProps}
           data-cell=""
+          tabIndex={-1}
           aria-label={label}
           aria-pressed={buttonProps ? undefined : pressed}
           onClick={onClick ?? buttonProps?.onClick}
@@ -93,6 +85,7 @@ export const EpisodeRow = memo(function EpisodeRow({
   runDownload,
   onOpen,
   selected,
+  beforeSelected = false,
   checked,
   onCheck,
   showPodcast,
@@ -112,6 +105,8 @@ export const EpisodeRow = memo(function EpisodeRow({
   readonly onOpen: (episodeId: string) => void
   /** Open in the panel beside the list. */
   readonly selected: boolean
+  /** Immediately precedes the selected row, so its bottom divider stays clear. */
+  readonly beforeSelected?: boolean
   /** Desktop: ticked for bulk actions. */
   readonly checked: boolean
   /** Desktop: tick or untick; with Shift, the range from the last tick. */
@@ -179,6 +174,7 @@ export const EpisodeRow = memo(function EpisodeRow({
         <button
           type="button"
           data-cell=""
+          tabIndex={-1}
           aria-label={`Play ${title}`}
           onClick={() => void act({ _tag: "PlayNow", episodeId: id })}
           // Quiet until the row is in hand, so a View reads as titles, not a column of buttons.
@@ -197,7 +193,7 @@ export const EpisodeRow = memo(function EpisodeRow({
     targetId !== undefined &&
     void act({ _tag: "Add", episodeId: id, playlistId: targetId, placement })
   // One list of commands for the right-click menu and the narrow row's More menu.
-  const commands: ReadonlyArray<RowCommand> = [
+  const commands = (): ReadonlyArray<RowCommand> => [
     { label: "Play Now", run: () => void act({ _tag: "PlayNow", episodeId: id }) },
     { label: `Play Next in ${targetName ?? "Playlist"}`, run: () => addTo("next") },
     { label: `Play Last in ${targetName ?? "Playlist"}`, run: () => addTo("last") },
@@ -259,6 +255,8 @@ export const EpisodeRow = memo(function EpisodeRow({
   ]
   const link = `/episodes/${id}`
   const rowClass = `episode-row group @container relative mx-1 flex min-h-[76px] items-center gap-3 rounded-lg border-b border-transparent py-2 pr-2 pl-4 lg:cursor-pointer ${
+    beforeSelected ? "before-selected-row " : ""
+  }${
     selected
       ? "selected-row select-bar-tall bg-secondary"
       : checked
@@ -273,6 +271,7 @@ export const EpisodeRow = memo(function EpisodeRow({
           <input
             type="checkbox"
             data-cell=""
+            tabIndex={-1}
             checked={checked}
             readOnly
             onClick={(event) => onCheck(id, event.currentTarget.checked, event.shiftKey)}
@@ -290,6 +289,7 @@ export const EpisodeRow = memo(function EpisodeRow({
             params={{ episodeId: id }}
             {...(desktopBuild ? episodeDragSource(() => dragEpisodes(id)) : {})}
             data-cell="title"
+            tabIndex={-1}
             data-episode-title={id}
             onClick={(event) => {
               if (plainClick(event) && (desktopBuild || wide)) {
@@ -336,98 +336,89 @@ export const EpisodeRow = memo(function EpisodeRow({
         </div>
       </GridCell>
 
-      <div role="presentation" className="flex items-center gap-1 lg:hidden">
-        <IconButton label={`Add ${title} to a Playlist`} onClick={() => setAdding(true)}>
-          <Plus aria-hidden="true" className="size-5" />
-        </IconButton>
-        {play}
-      </div>
-
-      <div role="presentation" className="hidden items-center gap-0.5 lg:flex">
-        {/* Too narrow for every action (a side panel open, a small window): one menu,
-            quiet until the row is in hand, as the actions it stands for are. */}
-        <GridCell className={`relative z-10 hidden shrink-0 @max-[46rem]:block ${quiet}`}>
-          <Menu.Root>
-            <Tip label="More actions">
-              <Menu.Trigger
-                data-cell=""
-                aria-label={`More actions for ${title}`}
-                className="grid size-10 place-items-center rounded-full text-muted-foreground hover:bg-secondary hover:text-foreground active:bg-input data-[popup-open]:bg-secondary"
-              >
-                <Ellipsis aria-hidden="true" className="size-5" />
-              </Menu.Trigger>
-            </Tip>
-            <Menu.Portal>
-              <Menu.Positioner sideOffset={6} align="end" className="z-50">
-                <Menu.Popup className="min-w-56 rounded-xl border bg-popover p-1 text-row text-popover-foreground shadow-lg">
-                  <RowMenuItems commands={commands} link={link} canEdit={canEdit} />
-                </Menu.Popup>
-              </Menu.Positioner>
-            </Menu.Portal>
-          </Menu.Root>
-        </GridCell>
-        <div
-          role="presentation"
-          className={`hidden items-center gap-0.5 @min-[46rem]:flex ${quiet}`}
-        >
-          <IconButton label="Play Next" onClick={() => addTo("next")}>
-            <ListStart aria-hidden="true" className="size-[18px]" />
-          </IconButton>
-          <IconButton label="Play Last" onClick={() => addTo("last")}>
-            <ListEnd aria-hidden="true" className="size-[18px]" />
-          </IconButton>
-          <IconButton label="Add to a Playlist…" onClick={() => setAdding(true)}>
-            <Plus aria-hidden="true" className="size-[18px]" />
-          </IconButton>
-          <IconButton
-            label="Star"
-            pressed={starred}
-            onClick={() =>
-              void act({
-                _tag: "Star",
-                episodeId: id,
-                starred: !starred
-              })
-            }
-            className={starred ? "text-star hover:text-star" : ""}
+      {wide ? (
+        <div role="presentation" className="flex items-center gap-0.5">
+          {/* Too narrow for every action (a side panel open, a small window): one menu,
+              quiet until the row is in hand, as the actions it stands for are. */}
+          <GridCell className={`relative z-10 hidden shrink-0 @max-[46rem]:block ${quiet}`}>
+            <MoreMenu
+              commands={commands}
+              canEdit={canEdit}
+              label={title}
+              link={link}
+              sizeClass="size-10"
+            />
+          </GridCell>
+          <div
+            role="presentation"
+            className={`hidden items-center gap-0.5 @min-[46rem]:flex ${quiet}`}
           >
-            <Star aria-hidden="true" className={`size-[18px] ${starred ? "fill-current" : ""}`} />
-          </IconButton>
-          <IconButton
-            label="Played"
-            pressed={played}
-            onClick={() =>
-              void act({
-                _tag: "Played",
-                episodeId: id,
-                played: !played
-              })
-            }
-            className={played ? "text-positive hover:text-positive" : ""}
-          >
-            <Check aria-hidden="true" className="size-[18px]" />
-          </IconButton>
-          <DownloadButton
-            episodeId={id}
-            status={downloadStatus}
-            run={runDownload}
-            renderButton={({ icon, label, pressed, onClick, buttonProps }) => (
-              <IconButton
-                label={label}
-                pressed={pressed}
-                {...(onClick ? { onClick } : {})}
-                {...(buttonProps ? { buttonProps } : {})}
-                className={pressed ? "text-foreground" : ""}
-              >
-                {icon}
-              </IconButton>
-            )}
-          />
+            <IconButton label="Play Next" onClick={() => addTo("next")}>
+              <ListStart aria-hidden="true" className="size-[18px]" />
+            </IconButton>
+            <IconButton label="Play Last" onClick={() => addTo("last")}>
+              <ListEnd aria-hidden="true" className="size-[18px]" />
+            </IconButton>
+            <IconButton label="Add to a Playlist…" onClick={() => setAdding(true)}>
+              <Plus aria-hidden="true" className="size-[18px]" />
+            </IconButton>
+            <IconButton
+              label="Star"
+              pressed={starred}
+              onClick={() =>
+                void act({
+                  _tag: "Star",
+                  episodeId: id,
+                  starred: !starred
+                })
+              }
+              className={starred ? "text-star hover:text-star" : ""}
+            >
+              <Star aria-hidden="true" className={`size-[18px] ${starred ? "fill-current" : ""}`} />
+            </IconButton>
+            <IconButton
+              label="Played"
+              pressed={played}
+              onClick={() =>
+                void act({
+                  _tag: "Played",
+                  episodeId: id,
+                  played: !played
+                })
+              }
+              className={played ? "text-positive hover:text-positive" : ""}
+            >
+              <Check aria-hidden="true" className="size-[18px]" />
+            </IconButton>
+            <DownloadButton
+              episodeId={id}
+              status={downloadStatus}
+              run={runDownload}
+              renderButton={({ icon, label, pressed, onClick, buttonProps }) => (
+                <IconButton
+                  label={label}
+                  pressed={pressed}
+                  {...(onClick ? { onClick } : {})}
+                  {...(buttonProps ? { buttonProps } : {})}
+                  className={pressed ? "text-foreground" : ""}
+                >
+                  {icon}
+                </IconButton>
+              )}
+            />
+          </div>
+          <span role="presentation" className="ml-2 flex">
+            {play}
+          </span>
         </div>
-        <span role="presentation" className="ml-2 flex">
+      ) : (
+        <div role="presentation" className="flex items-center gap-1">
+          <IconButton label={`Add ${title} to a Playlist`} onClick={() => setAdding(true)}>
+            <Plus aria-hidden="true" className="size-5" />
+          </IconButton>
           {play}
-        </span>
-      </div>
+        </div>
+      )}
 
       {adding && (
         <AddToPlaylist

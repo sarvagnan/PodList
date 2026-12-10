@@ -1,4 +1,4 @@
-import { useAtomMount, useAtomSet, useAtomValue } from "@effect/atom-react"
+import { RegistryContext, useAtomMount, useAtomSet, useAtomValue } from "@effect/atom-react"
 import { State } from "@podlist/domain"
 import { Link, Outlet, useRouter, useRouterState } from "@tanstack/react-router"
 import { AsyncResult } from "effect/reactivity"
@@ -15,9 +15,19 @@ import {
   SkipForward,
   Trash2
 } from "lucide-react"
-import { type CSSProperties, lazy, Suspense, useEffect, useRef, useState } from "react"
+import {
+  type ComponentType,
+  type CSSProperties,
+  lazy,
+  Suspense,
+  useContext,
+  useEffect,
+  useMemo,
+  useRef,
+  useState
+} from "react"
 import { type DrawerPage, drawerAtom } from "../../app/drawer.ts"
-import { useAppState, useCanEdit, useLibraryReady, useNowPlaying } from "../../app/hooks.ts"
+import { useAppState, useCanEdit, useLibraryReady, usePlayingPlaylistId } from "../../app/hooks.ts"
 import { useReplayJournal } from "../../app/journal.ts"
 import {
   backgroundSyncAtom,
@@ -34,9 +44,11 @@ import {
   previousChapterStart
 } from "../../lib/chapters.ts"
 import { readDialogDraft } from "../../lib/dialogDraft.ts"
+import { useAnyMenuOpen } from "../../lib/menuLayer.ts"
 import { singleKeyShortcuts } from "../../lib/remembered.ts"
 import { leftFrom, selectorFor } from "../../lib/returnFocus.ts"
 import { inMacApp } from "../../lib/share.ts"
+import { useMinWidth } from "../../lib/useWide.ts"
 import { backSeconds, forwardSeconds } from "../../playback/Playback.ts"
 import { Tip } from "../feedback/Tip.tsx"
 import { Toasts } from "../feedback/Toasts.tsx"
@@ -59,9 +71,16 @@ import { FirstRun, showGettingStarted } from "./FirstRun.tsx"
 import { SyncIndicator } from "./SyncIndicator.tsx"
 import { VersionNotice } from "./VersionNotice.tsx"
 
-const LazyNowPlayingDrawer = lazy(() =>
-  import("../player/NowPlayingDrawer.tsx").then((m) => ({ default: m.NowPlayingDrawer }))
-)
+let loadedNowPlayingDrawer: ComponentType | null = null
+let drawerPromise: Promise<ComponentType> | null = null
+const preloadNowPlayingDrawer = () => {
+  if (loadedNowPlayingDrawer !== null) return Promise.resolve(loadedNowPlayingDrawer)
+  drawerPromise ??= import("../player/NowPlayingDrawer.tsx").then((m) => {
+    loadedNowPlayingDrawer = m.NowPlayingDrawer
+    return m.NowPlayingDrawer
+  })
+  return drawerPromise
+}
 const LazyShortcuts = lazy(() =>
   import("../feedback/Shortcuts.tsx").then((m) => ({ default: m.Shortcuts }))
 )
@@ -98,14 +117,23 @@ const isTypingTarget = (el: Element | null) =>
 
 function NowPlayingDrawerSlot() {
   const { open } = useAtomValue(drawerAtom)
-  const [mounted, setMounted] = useState(open)
-  if (open && !mounted) setMounted(true)
-  if (!mounted) return null
-  return (
-    <Suspense fallback={null}>
-      <LazyNowPlayingDrawer />
-    </Suspense>
-  )
+  const [DrawerComponent, setDrawerComponent] = useState<ComponentType | null>(null)
+  const Resolved = DrawerComponent ?? (open ? loadedNowPlayingDrawer : null)
+  useEffect(() => {
+    if (!open || DrawerComponent !== null) return
+    if (loadedNowPlayingDrawer !== null) {
+      setDrawerComponent(() => loadedNowPlayingDrawer)
+      return
+    }
+    let cancelled = false
+    void preloadNowPlayingDrawer().then((Component) => {
+      if (!cancelled) setDrawerComponent(() => Component)
+    })
+    return () => {
+      cancelled = true
+    }
+  }, [open, DrawerComponent])
+  return Resolved ? <Resolved /> : null
 }
 
 function ShortcutsSlot() {
@@ -207,6 +235,11 @@ function NowPlaying({ variant }: { readonly variant: "phone" | "desktop" }) {
   // The enlarged player reserves its actual height for content and focus (WTYPE-02).
   const hasCurrent = current !== null
   useEffect(() => {
+    if (!hasCurrent) return
+    const timer = setTimeout(() => void preloadNowPlayingDrawer(), 0)
+    return () => clearTimeout(timer)
+  }, [hasCurrent])
+  useEffect(() => {
     if (!hasCurrent || variant !== "desktop") return
     const bar = desktopBar.current
     if (bar === null) return
@@ -225,16 +258,27 @@ function NowPlaying({ variant }: { readonly variant: "phone" | "desktop" }) {
   const openDrawer = (stack: ReadonlyArray<DrawerPage>) =>
     setDrawer({ open: true, stack, openedOn: stack.length })
   const problem = usePlaybackProblem(current)
+  const currentPlaylistId = current?.playlistId
+  const currentEpisodeId = current?.episodeId
+  const playlist = useMemo(
+    () =>
+      currentPlaylistId === undefined
+        ? undefined
+        : state?.playlists.find((p) => p.id === currentPlaylistId),
+    [state?.playlists, currentPlaylistId]
+  )
+  const queued = useMemo(() => {
+    if (!playlist || currentEpisodeId === undefined) return 0
+    return (
+      playlist.entries.length -
+      1 -
+      playlist.entries.findIndex((e) => e.episodeId === currentEpisodeId)
+    )
+  }, [playlist, currentEpisodeId])
   if (current === null) return null
-  const playlist = state?.playlists.find((p) => p.id === current.playlistId)
   // Nothing half-filled while the catalogue arrives on a new Device (APPEAR-11).
   const label = current.title ? `${current.podcast} · ${playlist?.name ?? ""}` : "\u00a0"
   const progress = current.duration ? Math.min(100, (current.position / current.duration) * 100) : 0
-  const queued = playlist
-    ? playlist.entries.length -
-      1 -
-      playlist.entries.findIndex((e) => e.episodeId === current.episodeId)
-    : 0
   const button =
     "grid size-11 shrink-0 place-items-center rounded-full text-player-foreground hover:bg-player-track active:bg-player-track/70"
   const toggle = (
@@ -314,6 +358,8 @@ function NowPlaying({ variant }: { readonly variant: "phone" | "desktop" }) {
         <button
           type="button"
           aria-label={`Open Now Playing: ${current.title}`}
+          onPointerEnter={() => void preloadNowPlayingDrawer()}
+          onFocus={() => void preloadNowPlayingDrawer()}
           onClick={() => openDrawer([])}
           className="flex min-w-0 flex-1 items-center gap-3 rounded-xl text-left"
         >
@@ -354,6 +400,8 @@ function NowPlaying({ variant }: { readonly variant: "phone" | "desktop" }) {
           <button
             type="button"
             aria-label={`Up next: ${queued} in ${playlist.name}`}
+            onPointerEnter={() => void preloadNowPlayingDrawer()}
+            onFocus={() => void preloadNowPlayingDrawer()}
             onClick={() => openDrawer(["queue"])}
             className={`${button} relative @max-[17rem]:hidden`}
           >
@@ -396,6 +444,8 @@ function NowPlaying({ variant }: { readonly variant: "phone" | "desktop" }) {
         <button
           type="button"
           aria-label={`Open Now Playing: ${current.title}`}
+          onPointerEnter={() => void preloadNowPlayingDrawer()}
+          onFocus={() => void preloadNowPlayingDrawer()}
           onClick={() => openDrawer([])}
           className="flex min-w-0 items-center gap-3 rounded-xl text-left"
         >
@@ -452,6 +502,8 @@ function NowPlaying({ variant }: { readonly variant: "phone" | "desktop" }) {
           <Tip label={`Up next in ${playlist.name}`}>
             <button
               type="button"
+              onPointerEnter={() => void preloadNowPlayingDrawer()}
+              onFocus={() => void preloadNowPlayingDrawer()}
               onClick={() => openDrawer(["queue"])}
               className="inline-flex min-h-10 items-center gap-2 rounded-full px-3 text-row whitespace-nowrap text-player-foreground hover:bg-player-track active:bg-player-track/70"
             >
@@ -465,6 +517,13 @@ function NowPlaying({ variant }: { readonly variant: "phone" | "desktop" }) {
       </div>
     </section>
   )
+}
+
+/** Mounts only the active responsive NowPlaying bar so phone and desktop never both tick. */
+function ResponsiveNowPlaying({ variant }: { readonly variant: "phone" | "desktop" }) {
+  const wide = useMinWidth("44rem")
+  if (variant === "phone") return desktopBuild || wide ? null : <NowPlaying variant="phone" />
+  return desktopBuild || wide ? <NowPlaying variant="desktop" /> : null
 }
 
 /** Placeholder rows while the Library loads, so headings never sit over nothing (FLOW-06). */
@@ -484,7 +543,7 @@ function SidebarSkeleton() {
 function Sidebar() {
   const canEdit = useCanEdit()
   const episodeDrop = useEpisodeDrop(desktopBuild && canEdit)
-  const now = useNowPlaying()
+  const playingPlaylistId = usePlayingPlaylistId()
   const state = useAppState()
   const { create: createView } = useViewActions()
   const [newPlaylist, setNewPlaylist] = useState(false)
@@ -594,7 +653,7 @@ function Sidebar() {
               {/* The Active Playlist: a waveform while it plays, a dot while it waits, so the
                   mark doesn't say "playing" when nothing is (a shape too, not only colour). */}
               {active &&
-                (now?.playlistId === p.id && now.playing ? (
+                (playingPlaylistId === p.id ? (
                   <AudioLines
                     aria-label="Active Playlist, playing"
                     className="size-4 shrink-0 text-primary"
@@ -697,23 +756,8 @@ function BottomTabs() {
  * closes it, as Esc does, rather than leaving the screen or closing the drawer under it
  * (BROWSER-01).
  */
-function useMenuBackLayer() {
-  const [open, setOpen] = useState(false)
-  useEffect(() => {
-    const check = () => setOpen(document.querySelector('[role="menu"]') !== null)
-    check()
-    const containsMenu = (node: Node) =>
-      node instanceof Element &&
-      (node.matches('[role="menu"]') || node.querySelector('[role="menu"]') !== null)
-    const observer = new MutationObserver((records) => {
-      if (
-        records.some((record) => [...record.addedNodes, ...record.removedNodes].some(containsMenu))
-      )
-        check()
-    })
-    observer.observe(document.body, { childList: true, subtree: true })
-    return () => observer.disconnect()
-  }, [])
+function MenuBackLayer() {
+  const open = useAnyMenuOpen()
   useBackLayers(open ? 1 : 0, () => {
     const menu = document.querySelector<HTMLElement>('[role="menu"]')
     const target = menu?.contains(document.activeElement)
@@ -723,6 +767,7 @@ function useMenuBackLayer() {
       new KeyboardEvent("keydown", { key: "Escape", bubbles: true, cancelable: true })
     )
   })
+  return null
 }
 
 /** A file dropped anywhere but a drop area must not open in place of the app (DRAG-01). */
@@ -821,13 +866,12 @@ function useFocusOnNavigation() {
 }
 
 /** The Mac app's Controls menu: play/pause, skips and Chapters, sent as an event. */
-function useMenuControls() {
+function DesktopMenuControls() {
+  const registry = useContext(RegistryContext)
   const control = useAtomSet(playbackAtom)
   const setDrawer = useAtomSet(drawerAtom)
-  const current = useRef<ReturnType<typeof useNowPlaying>>(null)
-  current.current = useNowPlaying()
+  useAtomMount(nowPlayingAtom)
   useEffect(() => {
-    if (!desktopBuild) return
     const onControl = (event: Event) => {
       if (!(event instanceof CustomEvent) || typeof event.detail !== "string") return
       const command: string = event.detail
@@ -837,7 +881,7 @@ function useMenuControls() {
           control({ _tag: "stop" })
         return
       }
-      const playing = current.current
+      const playing = AsyncResult.getOrElse(registry.get(nowPlayingAtom), () => null)
       if (playing === null) return
       if (command === "nowPlaying") return setDrawer({ open: true, stack: [] })
       if (command.startsWith("speed:")) {
@@ -905,7 +949,8 @@ function useMenuControls() {
       document.removeEventListener("podlist:control", onControl)
       document.removeEventListener("keydown", onKey)
     }
-  }, [control, setDrawer])
+  }, [control, registry, setDrawer])
+  return null
 }
 
 /** Cmd/Ctrl-K: Search, from anywhere. Also the Mac app's Go menu ("podlist:go"). */
@@ -1052,10 +1097,8 @@ function Shell() {
   useFocusOnNavigation()
   useReplayJournal()
   useStrayDropGuard()
-  useMenuBackLayer()
   usePlayPauseKey()
   useSearchKey()
-  useMenuControls()
   // Toasts sit just above the phone's bottom stack, however tall it is (the Offline strip
   // comes and goes): its height is --bottom-stack.
   const bottomStack = useRef<HTMLDivElement>(null)
@@ -1104,11 +1147,13 @@ function Shell() {
       {!panes && (
         <div ref={bottomStack} className="fixed inset-x-0 bottom-0 z-10 bg-background md:hidden">
           <SyncIndicator variant="phone" />
-          <NowPlaying variant="phone" />
+          <ResponsiveNowPlaying variant="phone" />
           <BottomTabs />
         </div>
       )}
-      <NowPlaying variant="desktop" />
+      <ResponsiveNowPlaying variant="desktop" />
+      <MenuBackLayer />
+      {desktopBuild && <DesktopMenuControls />}
       <NowPlayingDrawerSlot />
       <Toasts />
       <UndoShortcut />

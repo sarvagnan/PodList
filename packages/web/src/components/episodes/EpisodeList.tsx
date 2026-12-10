@@ -190,6 +190,7 @@ export function EpisodeList({
                 checked={ticked}
                 onCheck={tick}
                 selected={opened}
+                beforeSelected={selected !== undefined && episodes[item.index + 1]?.id === selected}
                 onOpen={openEpisode}
                 showPodcast={showPodcast}
               />
