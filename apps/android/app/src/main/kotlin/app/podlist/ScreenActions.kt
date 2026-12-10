@@ -158,6 +158,7 @@ internal fun AppModel.showGettingStarted() {
     }
 }
 
+@androidx.compose.runtime.Immutable
 internal data class Reveal(val route: String, val episode: String? = null, val token: Long = System.nanoTime())
 
 internal fun editMessage(change: Change): Int = when (change) {

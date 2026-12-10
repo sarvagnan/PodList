@@ -32,7 +32,9 @@ internal fun SearchScreen(data: ScreenData, session: Session, open: (String) -> 
     val drafts = LocalFormDrafts.current
     var naming by rememberSaveable { mutableStateOf(drafts.get("search-view/open") == "true") }
     var name by rememberDraftText("search-view/name")
-    val nameProblem = ViewNames.validate(name, data.state.views)
+    val nameProblem = remember(naming, text, name, data.state.views) {
+        if (naming && text.isNotBlank()) ViewNames.validate(name, data.state.views) else null
+    }
     var rejected by remember { mutableStateOf<Names.Problem?>(null) }
     LaunchedEffect(data.state.views) { rejected = null }
     val problem = nameProblem ?: rejected
@@ -50,16 +52,17 @@ internal fun SearchScreen(data: ScreenData, session: Session, open: (String) -> 
             }
         }
     }
-    val search = View("search", "", ViewFilter(text = text.takeUnless { it.isBlank() }), ViewSort.PublishedDesc, null)
+    val normalizedQuery = remember(text) { text.takeUnless { it.isBlank() } }
+    val search = remember(normalizedQuery) { View("search", "", ViewFilter(text = normalizedQuery), ViewSort.PublishedDesc, null) }
     val revision by model.revision.collectAsState()
-    var lastEvaluatedText by remember { mutableStateOf(text) }
+    var lastEvaluatedQuery by remember { mutableStateOf<String?>(normalizedQuery) }
     var lastSubmitted by remember { mutableIntStateOf(submitted) }
-    LaunchedEffect(text, revision, submitted) {
-        val textChanged = text != lastEvaluatedText
+    LaunchedEffect(normalizedQuery, revision, submitted) {
+        val queryChanged = normalizedQuery != lastEvaluatedQuery
         val submitTriggered = submitted != lastSubmitted
-        lastEvaluatedText = text
+        lastEvaluatedQuery = normalizedQuery
         lastSubmitted = submitted
-        if (textChanged && !submitTriggered && text.isNotEmpty()) {
+        if (queryChanged && !submitTriggered && normalizedQuery != null) {
             delay(150)
         }
         rows = withContext(Dispatchers.IO) { session.db.evaluate(search, System.currentTimeMillis()) }
@@ -94,7 +97,7 @@ internal fun SearchScreen(data: ScreenData, session: Session, open: (String) -> 
         } else if (text.isNotBlank()) ContentTextButton(modifier = Modifier.padding(horizontal = 16.dp), enabled = rows != null, onClick = { drafts.put("search-view/open", "true"); naming = true; if (name.isEmpty()) name = text }) { Text(stringResource(R.string.m4_save_as_view)) }
         rows?.let { Text(pluralStringResource(R.plurals.episode_count, it.size, it.size), Modifier.padding(start = 16.dp, end = 16.dp, top = 8.dp, bottom = ListHeaderGap), style = MaterialTheme.typography.titleSmall) }
         if (rows == null) Loading()
-        else if (data.subscriptions.none { it["unsubscribed_at"] == null } && rows!!.isEmpty()) EmptyState(R.string.no_subscriptions, R.string.add_podcasts) { open("add-podcasts") }
+        else if (data.activeSubscriptions.isEmpty() && rows!!.isEmpty()) EmptyState(R.string.no_subscriptions, R.string.add_podcasts) { open("add-podcasts") }
         else if (rows!!.isEmpty()) EmptyState(R.string.no_search_matches, R.string.clear_search, actionEnabled = !saving) { text = "" }
         else EpisodeList(rows!!, data, session, open, R.string.no_search_matches)
     }

@@ -3,6 +3,8 @@ package app.podlist
 import android.app.Application
 import android.net.ConnectivityManager
 import android.net.Network
+import androidx.compose.runtime.Immutable
+import androidx.compose.runtime.Stable
 import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
 import app.podlist.data.*
@@ -25,6 +27,7 @@ import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.update
 import kotlinx.serialization.SerializationException
 
+@Immutable
 data class AppMessage(
     val resource: Int,
     val actionResource: Int = R.string.undo,
@@ -36,15 +39,75 @@ data class AppMessage(
 
 enum class ConnectionError { Address, Offline, Tls, Server, Response }
 enum class SyncStatus { Loading, Ready, Offline, Error, UpdateRequired }
+@Stable
 data class Session(val source: LibrarySource, val db: LocalDatabase, val deviceId: String) {
     internal val feedRefresh = FeedRefresh()
 }
+@Immutable
 data class BringOverUi(val origin: String, val counts: BringOverCounts, val job: BringOverJob? = null, val running: Boolean = false, val error: Boolean = false)
 
 /** Process-local lifecycle adapter; all protocol decisions and durable data live in :data. */
+@Stable
 class AppModel(application: Application) : AndroidViewModel(application) {
     internal val playback = MutableStateFlow<PlaybackUi?>(null)
+    internal val playbackProgress = MutableStateFlow(PlaybackProgress())
     internal var playbackHost: PlaybackHost? = null
+
+    internal fun currentPlaybackPosition(fallback: Double): Double {
+        val current = playback.value
+        val progress = playbackProgress.value
+        return if (current != null && progress.episodeId == current.metadata.episodeId) progress.position else fallback
+    }
+
+    internal fun clearPlayback() {
+        playback.value = null
+        playbackProgress.value = PlaybackProgress()
+    }
+
+    /**
+     * Emits a high-frequency playback tick to [playbackProgress] while keeping [playback]
+     * reference-equal whenever non-ticking UI state (episode, play/pause, speed, sleep,
+     * chapterIndex, artwork, queue counts) is unchanged.
+     */
+    internal fun updatePlaybackTick(
+        episodeId: String,
+        position: Double,
+        duration: Double?,
+        chapterIndex: Int,
+        artwork: String?,
+        playing: Boolean,
+        speed: Float,
+        buffering: Boolean,
+        error: Boolean,
+        sleep: SleepTimer?,
+    ): Boolean {
+        playbackProgress.value = PlaybackProgress(episodeId, position, duration)
+        val current = playback.value ?: return false
+        if (current.metadata.episodeId == episodeId &&
+            current.duration == duration &&
+            current.playing == playing &&
+            current.speed == speed &&
+            current.buffering == buffering &&
+            current.error == error &&
+            current.sleep == sleep &&
+            current.chapterIndex == chapterIndex &&
+            current.artwork == artwork
+        ) {
+            return false
+        }
+        playback.value = current.copy(
+            position = position,
+            duration = duration,
+            playing = playing,
+            speed = speed,
+            buffering = buffering,
+            error = error,
+            sleep = sleep,
+            chapterIndex = chapterIndex,
+            artwork = artwork,
+        )
+        return true
+    }
     private var mediaController: com.google.common.util.concurrent.ListenableFuture<MediaController>? = null
     val gettingStartedRequest = MutableStateFlow<OneShotEvent<Unit>?>(null)
     internal val incomingFeed = MutableStateFlow<String?>(null)

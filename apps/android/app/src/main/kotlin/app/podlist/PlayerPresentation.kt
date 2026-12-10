@@ -111,8 +111,10 @@ internal fun PlayerContainer(model: AppModel, session: Session, openPlaylist: (S
             Unit
         }
     }
+    val addEpisodeAction = remember { { episodeId: String -> addEpisodes = listOf(episodeId) } }
+    val playbackStartedAction = remember { { pages = emptyList() } }
     // Registered after destination navigation so it receives Back before the normal stack.
-    CompositionLocalProvider(LocalSheetFeedback provides feedback, LocalAppModel provides model, LocalAddEpisode provides { addEpisodes = listOf(it) }, LocalPlaybackStarted provides { pages = emptyList() }) {
+    CompositionLocalProvider(LocalSheetFeedback provides feedback, LocalAppModel provides model, LocalAddEpisode provides addEpisodeAction, LocalPlaybackStarted provides playbackStartedAction) {
         BoxWithConstraints(Modifier.fillMaxSize()) {
             val height = (maxHeight - 8.dp).coerceAtLeast(72.dp)
             BottomSheetScaffold(
@@ -169,14 +171,15 @@ internal fun PlayerContainer(model: AppModel, session: Session, openPlaylist: (S
 internal fun MiniPlayer(now: PlaybackUi, session: Session, model: AppModel, expand: () -> Unit, openPlaylist: () -> Unit) {
     val currentExpand by rememberUpdatedState(expand)
     val accessible = stringResource(R.string.open_now_playing, now.metadata.podcast ?: stringResource(R.string.app_name), now.metadata.title ?: stringResource(R.string.metadata_pending))
-    val progressLabel = stringResource(R.string.playback_position)
+    val seekBack = remember(model, now.position) { { model.seek(model.currentPlaybackPosition(now.position) - 15) } }
+    val seekForward = remember(model, now.position) { { model.seek(model.currentPlaybackPosition(now.position) + 30) } }
     // Keep taps on the player background, with one accessible Open Now Playing target.
     // A clickable parent would merge identity/transport descriptions into another focus stop.
     Column(Modifier.fillMaxWidth().background(MaterialTheme.colorScheme.surfaceContainerHigh).height(72.dp).pointerInput(Unit) { detectTapGestures(onTap = { currentExpand() }) }.semantics(mergeDescendants = false) { isTraversalGroup = true }) {
         Row(Modifier.weight(1f).fillMaxWidth().padding(horizontal = 16.dp), verticalAlignment = Alignment.CenterVertically) {
             Box(Modifier.size(48.dp).semantics { traversalIndex = 0f }.iconControlSemantics(accessible, action = expand).clickable(onClick = expand), contentAlignment = Alignment.Center) { ArtworkImage(session, now.artwork, 48.dp, placeholderTitle = now.metadata.podcast) }
             Row(Modifier.weight(1f).semantics { isTraversalGroup = true; traversalIndex = 1f }, horizontalArrangement = Arrangement.SpaceEvenly, verticalAlignment = Alignment.CenterVertically) {
-                SkipButton(false, false) { model.seek(now.position - 15) }
+                SkipButton(false, false, seekBack)
                 val actionLabel = stringResource(if (now.error) R.string.retry_playback else if (now.buffering) R.string.buffering else if (now.playing) R.string.pause else R.string.play)
                 ActionTooltip(actionLabel) {
                     FilledTonalIconButton(onClick = model::togglePlayback, modifier = Modifier.size(48.dp).iconControlSemantics(actionLabel, action = model::togglePlayback), colors = if (now.error) IconButtonDefaults.filledTonalIconButtonColors(containerColor = MaterialTheme.colorScheme.errorContainer, contentColor = MaterialTheme.colorScheme.onErrorContainer) else IconButtonDefaults.filledTonalIconButtonColors()) {
@@ -184,12 +187,24 @@ internal fun MiniPlayer(now: PlaybackUi, session: Session, model: AppModel, expa
                         else Icon(painterResource(if (now.error) R.drawable.ic_retry else if (now.playing) R.drawable.ic_pause else R.drawable.ic_play), null)
                     }
                 }
-                SkipButton(true, false) { model.seek(now.position + 30) }
+                SkipButton(true, false, seekForward)
             }
             ActionIcon(R.drawable.ic_playlists, pluralStringResource(R.plurals.active_playlist_next, now.activeNextCount, now.activePlaylistName, now.activeNextCount), modifier = Modifier.semantics { traversalIndex = 2f }, action = openPlaylist)
         }
-        LinearProgressIndicator(progress = { (now.position / (now.duration ?: Double.MAX_VALUE)).toFloat().coerceIn(0f, 1f) }, modifier = Modifier.fillMaxWidth().height(2.dp).semantics { contentDescription = progressLabel; stateDescription = duration(now.position) })
+        MiniPlayerProgressBar(now.metadata.episodeId, now.position, now.duration, model)
     }
+}
+
+@Composable
+private fun MiniPlayerProgressBar(episodeId: String, fallbackPosition: Double, fallbackDuration: Double?, model: AppModel) {
+    val progress by model.playbackProgress.collectAsState()
+    val position = if (progress.episodeId == episodeId) progress.position else fallbackPosition
+    val total = if (progress.episodeId == episodeId) (progress.duration ?: fallbackDuration) else fallbackDuration
+    val progressLabel = stringResource(R.string.playback_position)
+    LinearProgressIndicator(
+        progress = { (position / (total ?: Double.MAX_VALUE)).toFloat().coerceIn(0f, 1f) },
+        modifier = Modifier.fillMaxWidth().height(2.dp).semantics { contentDescription = progressLabel; stateDescription = duration(position) }
+    )
 }
 
 @Composable
@@ -203,25 +218,30 @@ private fun NowPlaying(now: PlaybackUi, session: Session, model: AppModel, open:
         if (now.metadata.chapters.isNotEmpty()) Box {
             Row(Modifier.fillMaxWidth().padding(horizontal = 12.dp), verticalAlignment = Alignment.CenterVertically) {
                 ActionIcon(R.drawable.ic_previous, stringResource(R.string.previous_chapter), enabled = now.chapterIndex > 0 || now.metadata.chapters.isNotEmpty()) {
-                    val index = now.chapterIndex
+                    val pos = model.currentPlaybackPosition(now.position)
+                    val index = PlaybackPolicy.chapterIndex(now.metadata.chapters, pos)
                     val current = now.metadata.chapters.getOrNull(index)
-                    val previous = if (current != null && now.position - current.start > 3) current else now.metadata.chapters.getOrNull(index - 1) ?: now.metadata.chapters.firstOrNull()
+                    val previous = if (current != null && pos - current.start > 3) current else now.metadata.chapters.getOrNull(index - 1) ?: now.metadata.chapters.firstOrNull()
                     previous?.let { model.seek(it.start) }
                 }
                 Column(Modifier.weight(1f), horizontalAlignment = Alignment.CenterHorizontally) {
                     Text(now.metadata.chapters.getOrNull(now.chapterIndex)?.title ?: stringResource(R.string.no_chapters), style = MaterialTheme.typography.titleSmall, maxLines = 3, overflow = androidx.compose.ui.text.style.TextOverflow.Ellipsis)
                     if (now.chapterIndex >= 0) Text(stringResource(R.string.chapter_number, now.chapterIndex + 1, now.metadata.chapters.size), style = MaterialTheme.typography.bodySmall)
                 }
-                ActionIcon(R.drawable.ic_next, stringResource(R.string.next_chapter), enabled = now.metadata.chapters.any { it.start > now.position }) { now.metadata.chapters.firstOrNull { it.start > now.position }?.let { model.seek(it.start) } }
+                val hasNextChapter = now.metadata.chapters.isNotEmpty() && now.chapterIndex < now.metadata.chapters.lastIndex
+                ActionIcon(R.drawable.ic_next, stringResource(R.string.next_chapter), enabled = hasNextChapter) {
+                    val pos = model.currentPlaybackPosition(now.position)
+                    now.metadata.chapters.firstOrNull { it.start > pos }?.let { model.seek(it.start) }
+                }
             }
         }
         ChapterSeek(now, model)
         Box {
             Row(Modifier.fillMaxWidth().padding(vertical = 12.dp), horizontalArrangement = Arrangement.spacedBy(16.dp, Alignment.CenterHorizontally), verticalAlignment = Alignment.CenterVertically) {
-                SkipButton(false, true) { model.seek(now.position - 15) }
+                SkipButton(false, true) { model.seek(model.currentPlaybackPosition(now.position) - 15) }
                 val playLabel = stringResource(if (now.error) R.string.retry_playback else if (now.playing) R.string.pause else R.string.play)
                 ActionTooltip(playLabel) { FilledIconButton(onClick = model::togglePlayback, modifier = Modifier.width(112.dp).height(88.dp).iconControlSemantics(playLabel, action = model::togglePlayback), shape = MaterialTheme.shapes.extraLarge) { Icon(painterResource(if (now.error) R.drawable.ic_retry else if (now.playing) R.drawable.ic_pause else R.drawable.ic_play), null, Modifier.size(40.dp)) } }
-                SkipButton(true, true) { model.seek(now.position + 30) }
+                SkipButton(true, true) { model.seek(model.currentPlaybackPosition(now.position) + 30) }
             }
         }
         if (now.buffering) Box { Text(stringResource(R.string.buffering), style = MaterialTheme.typography.bodySmall) }
@@ -229,9 +249,7 @@ private fun NowPlaying(now: PlaybackUi, session: Session, model: AppModel, open:
             verticalArrangement = Arrangement.spacedBy(8.dp)) {
             val speedLabel = stringResource(R.string.speed_accessibility, speedSetting(now.speed.toDouble()))
             LabelledAction(R.drawable.ic_speed, speedSetting(now.speed.toDouble()), accessibilityLabel = speedLabel, labelColor = MaterialTheme.colorScheme.onSurfaceVariant) { speed = true }
-            val sleepText = sleepLabel(now)
-            LabelledAction(R.drawable.ic_sleep, sleepText,
-                accessibilityLabel = if (now.sleep == null) stringResource(R.string.sleep_off_accessibility) else sleepText) { sleep = true }
+            SleepAction(now, model) { sleep = true }
             LabelledAction(R.drawable.ic_episode, stringResource(R.string.episode)) { open("episode") }
             if (now.metadata.chapters.isNotEmpty()) LabelledAction(R.drawable.ic_chapters, stringResource(R.string.chapters)) { open("chapters") }
             LabelledAction(R.drawable.ic_entries, stringResource(R.string.entries_next, now.nextCount),
@@ -294,25 +312,33 @@ internal fun PlayerLayout(artwork: @Composable (Dp) -> Unit, controls: @Composab
 }
 
 @Composable private fun ChapterSeek(now: PlaybackUi, model: AppModel) {
+    val progress by model.playbackProgress.collectAsState()
+    val position = if (progress.episodeId == now.metadata.episodeId) progress.position else now.position
+    val rawDuration = if (progress.episodeId == now.metadata.episodeId) (progress.duration ?: now.duration) else now.duration
     var dragging by remember { mutableStateOf<Float?>(null) }
     val seekLabel = stringResource(R.string.seek)
-    val duration = (now.duration ?: 1.0).coerceAtLeast(1.0).toFloat()
-    val timeLabel = stringResource(R.string.seek_time, duration((dragging ?: now.position.toFloat()).toDouble()), duration(duration.toDouble()))
-    val color = MaterialTheme.colorScheme.onSurfaceVariant
+    val duration = (rawDuration ?: 1.0).coerceAtLeast(1.0).toFloat()
+    val timeLabel = stringResource(R.string.seek_time, duration((dragging ?: position.toFloat()).toDouble()), duration(duration.toDouble()))
     Column(Modifier.fillMaxWidth().padding(horizontal = 24.dp)) {
         Box {
-            Slider(value = dragging ?: now.position.toFloat().coerceIn(0f, duration), onValueChange = { dragging = it }, onValueChangeFinished = { dragging?.let { model.seek(it.toDouble()) }; dragging = null }, valueRange = 0f..duration, enabled = now.duration != null, modifier = Modifier.fillMaxWidth().semantics { contentDescription = seekLabel; stateDescription = timeLabel })
-            Canvas(Modifier.fillMaxWidth().height(48.dp).padding(horizontal = 10.dp)) {
-                now.metadata.chapters.forEach { chapter -> if (chapter.start > 0 && chapter.start < duration) {
-                    val x = (chapter.start / duration * size.width).toFloat()
-                    drawLine(color, androidx.compose.ui.geometry.Offset(x, size.height / 2 - 4.dp.toPx()), androidx.compose.ui.geometry.Offset(x, size.height / 2 + 4.dp.toPx()), 2.dp.toPx())
-                } }
-            }
+            Slider(value = dragging ?: position.toFloat().coerceIn(0f, duration), onValueChange = { dragging = it }, onValueChangeFinished = { dragging?.let { model.seek(it.toDouble()) }; dragging = null }, valueRange = 0f..duration, enabled = rawDuration != null, modifier = Modifier.fillMaxWidth().semantics { contentDescription = seekLabel; stateDescription = timeLabel })
+            ChapterTickMarks(now.metadata.chapters, duration)
         }
         Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
-            Text(duration(now.position), style = MaterialTheme.typography.bodySmall)
-            Text(stringResource(R.string.remaining, duration(((now.duration ?: now.position) - now.position).coerceAtLeast(0.0))), style = MaterialTheme.typography.bodySmall)
+            Text(duration(position), style = MaterialTheme.typography.bodySmall)
+            Text(stringResource(R.string.remaining, duration(((rawDuration ?: position) - position).coerceAtLeast(0.0))), style = MaterialTheme.typography.bodySmall)
         }
+    }
+}
+
+@Composable private fun ChapterTickMarks(chapters: List<Chapter>, duration: Float) {
+    if (chapters.isEmpty()) return
+    val color = MaterialTheme.colorScheme.onSurfaceVariant
+    Canvas(Modifier.fillMaxWidth().height(48.dp).padding(horizontal = 10.dp)) {
+        chapters.forEach { chapter -> if (chapter.start > 0 && chapter.start < duration) {
+            val x = (chapter.start / duration * size.width).toFloat()
+            drawLine(color, androidx.compose.ui.geometry.Offset(x, size.height / 2 - 4.dp.toPx()), androidx.compose.ui.geometry.Offset(x, size.height / 2 + 4.dp.toPx()), 2.dp.toPx())
+        } }
     }
 }
 
@@ -336,7 +362,17 @@ internal fun PlayerLayout(artwork: @Composable (Dp) -> Unit, controls: @Composab
     }
 }
 
-@Composable private fun sleepLabel(now: PlaybackUi): String {
+@Composable private fun RowScope.SleepAction(now: PlaybackUi, model: AppModel, onClick: () -> Unit) {
+    val sleepText = sleepLabel(now, model)
+    LabelledAction(
+        R.drawable.ic_sleep,
+        sleepText,
+        accessibilityLabel = if (now.sleep == null) stringResource(R.string.sleep_off_accessibility) else sleepText,
+        action = onClick
+    )
+}
+
+@Composable private fun sleepLabel(now: PlaybackUi, model: AppModel): String {
     val timer = now.sleep ?: return stringResource(R.string.sleep)
     return when (timer) {
         is SleepTimer.Until -> {
@@ -349,8 +385,17 @@ internal fun PlayerLayout(artwork: @Composable (Dp) -> Unit, controls: @Composab
             }
             stringResource(R.string.sleep_remaining, duration(((timer.elapsedRealtimeMillis - clock) / 1000.0).coerceAtLeast(0.0)))
         }
-        is SleepTimer.ChapterEnd -> stringResource(R.string.sleep_remaining, duration(((timer.position - now.position) / now.speed).coerceAtLeast(0.0)))
-        SleepTimer.EpisodeEnd -> now.duration?.let { stringResource(R.string.sleep_remaining, duration(((it - now.position) / now.speed).coerceAtLeast(0.0))) } ?: stringResource(R.string.end_episode)
+        is SleepTimer.ChapterEnd -> {
+            val progress by model.playbackProgress.collectAsState()
+            val pos = if (progress.episodeId == now.metadata.episodeId) progress.position else now.position
+            stringResource(R.string.sleep_remaining, duration(((timer.position - pos) / now.speed).coerceAtLeast(0.0)))
+        }
+        SleepTimer.EpisodeEnd -> {
+            val progress by model.playbackProgress.collectAsState()
+            val pos = if (progress.episodeId == now.metadata.episodeId) progress.position else now.position
+            val total = if (progress.episodeId == now.metadata.episodeId) (progress.duration ?: now.duration) else now.duration
+            total?.let { stringResource(R.string.sleep_remaining, duration(((it - pos) / now.speed).coerceAtLeast(0.0))) } ?: stringResource(R.string.end_episode)
+        }
     }
 }
 
@@ -361,12 +406,12 @@ internal fun PlayerLayout(artwork: @Composable (Dp) -> Unit, controls: @Composab
     val valid = value != null && value in 1.0..1440.0
     fun submit() { if (valid) { model.sleep(SleepTimer.Until(SystemClock.elapsedRealtime() + (value * 60_000).toLong())); drafts.clear("sleep/"); close() } }
     EditorSheet(stringResource(R.string.sleep), close, done = ::submit, doneEnabled = valid, doneLabel = R.string.sleep_duration_start) {
-        Text(sleepLabel(now))
+        Text(sleepLabel(now, model))
         OutlinedTextField(value = minutes, onValueChange = { minutes = it }, label = { Text(stringResource(R.string.sleep_duration)) }, singleLine = true,
             isError = !valid, supportingText = if (!valid) ({ InlineError(stringResource(R.string.sleep_duration_error)) }) else null,
             keyboardOptions = androidx.compose.foundation.text.KeyboardOptions(keyboardType = androidx.compose.ui.text.input.KeyboardType.Decimal, imeAction = androidx.compose.ui.text.input.ImeAction.Done),
             keyboardActions = androidx.compose.foundation.text.KeyboardActions(onDone = { submit() }), modifier = Modifier.fillMaxWidth())
-        if (now.metadata.chapters.isNotEmpty()) ContentTextButton(onClick = { model.sleep(PlaybackPolicy.chapterSleep(now.metadata.chapters, now.position)); drafts.clear("sleep/"); close() }) { Text(stringResource(R.string.end_chapter)) }
+        if (now.metadata.chapters.isNotEmpty()) ContentTextButton(onClick = { model.sleep(PlaybackPolicy.chapterSleep(now.metadata.chapters, model.currentPlaybackPosition(now.position))); drafts.clear("sleep/"); close() }) { Text(stringResource(R.string.end_chapter)) }
         ContentTextButton(onClick = { model.sleep(SleepTimer.EpisodeEnd); drafts.clear("sleep/"); close() }) { Text(stringResource(R.string.end_episode)) }
         if (now.sleep != null) ContentTextButton(onClick = { model.sleep(null); drafts.clear("sleep/"); close() }) { Text(stringResource(R.string.cancel_sleep)) }
     }
@@ -374,8 +419,8 @@ internal fun PlayerLayout(artwork: @Composable (Dp) -> Unit, controls: @Composab
 
 @Composable private fun ChapterPage(now: PlaybackUi, session: Session, model: AppModel, started: () -> Unit) {
     LazyColumn {
-        if (now.metadata.chapters.isEmpty()) item { EmptyState(R.string.no_chapters) }
-        items(now.metadata.chapters, key = { it.start }) { chapter ->
+        if (now.metadata.chapters.isEmpty()) item(key = "empty", contentType = "empty") { EmptyState(R.string.no_chapters) }
+        items(now.metadata.chapters, key = { it.start }, contentType = { "chapter" }) { chapter ->
             ListItem(colors = ListItemDefaults.colors(containerColor = androidx.compose.ui.graphics.Color.Transparent), modifier = Modifier.clickable { model.seek(chapter.start); started() }, headlineContent = { Text(chapter.title, style = MaterialTheme.typography.titleMedium, maxLines = 3, overflow = androidx.compose.ui.text.style.TextOverflow.Ellipsis) }, supportingContent = { Text(duration(chapter.start)) }, leadingContent = { ArtworkImage(session, chapter.artwork?.url ?: now.metadata.episodeArtwork ?: now.metadata.podcastArtwork, placeholderTitle = now.metadata.podcast) })
         }
     }
@@ -385,13 +430,13 @@ internal fun PlayerLayout(artwork: @Composable (Dp) -> Unit, controls: @Composab
     var data by remember { mutableStateOf<ScreenData?>(null) }
     LaunchedEffect(revision, now.playlistId) { data = withContext(Dispatchers.IO) { readScreen(session.db, "playlist:${now.playlistId}") } }
     val loaded = data ?: return
-    val playlist = loaded.state.playlists.find { it.id == now.playlistId } ?: return
+    val playlist = loaded.playlistsById[now.playlistId] ?: return
     EntryList(playlist, loaded, session, openEpisode, header = {
-        item { Section(stringResource(R.string.switch_playlist)) }
-        items(loaded.state.playlists, key = { "playlist:${it.id}" }) { target ->
+        item(key = "switch-header", contentType = "section") { Section(stringResource(R.string.switch_playlist)) }
+        items(loaded.state.playlists, key = { "playlist:${it.id}" }, contentType = { "playlist" }) { target ->
             ListItem(colors = ListItemDefaults.colors(containerColor = androidx.compose.ui.graphics.Color.Transparent), headlineContent = { Text(target.name, style = MaterialTheme.typography.titleMedium, maxLines = 3, overflow = androidx.compose.ui.text.style.TextOverflow.Ellipsis) }, supportingContent = { Text(pluralStringResource(R.plurals.entry_count, target.entries.size, target.entries.size)) }, trailingContent = { if (target.id != loaded.state.activePlaylistId) ContentTextButton(onClick = { model.switchPlaylist(target.id); started() }) { Text(stringResource(R.string.switch_playlist)) } else Text(stringResource(R.string.active), style = MaterialTheme.typography.bodyMedium) })
         }
-        item { Section(stringResource(R.string.entries)) }
+        item(key = "entries-header", contentType = "section") { Section(stringResource(R.string.entries)) }
     })
 }
 
@@ -421,11 +466,11 @@ internal fun PlaylistAddSheet(ids: List<String>, state: State, model: AppModel, 
         Column(Modifier.fillMaxWidth().heightIn(max = height.coerceAtLeast(200.dp)).padding(horizontal = 16.dp)) {
             Text(stringResource(R.string.add_to_playlist), Modifier.semantics { heading() }, style = MaterialTheme.typography.titleLarge)
             LazyColumn(Modifier.weight(1f, fill = false)) {
-                items(state.playlists, key = { it.id }) { playlist ->
+                items(state.playlists, key = { it.id }, contentType = { "playlist" }) { playlist ->
                     ChoiceRows(listOf(playlist.id as String? to if (playlist.id == state.activePlaylistId) stringResource(R.string.m4_active_target, playlist.name) else playlist.name), target, enabled = !submitting) { target = it; rejected = null }
                 }
-                item { ChoiceRows(listOf(null to stringResource(R.string.new_playlist)), target, enabled = !submitting) { target = null; rejected = null } }
-                if (target == null) item {
+                item(key = "new-playlist", contentType = "new-playlist") { ChoiceRows(listOf(null to stringResource(R.string.new_playlist)), target, enabled = !submitting) { target = null; rejected = null } }
+                if (target == null) item(key = "new-playlist-name", contentType = "input") {
                     var fieldValue by rememberDraftFieldValue(draftPrefix + "name", name)
                     OutlinedTextField(fieldValue, { if (!submitting) { fieldValue = it; name = it.text; interacted = "true"; rejected = null } }, label = { Text(stringResource(R.string.m4_name)) }, readOnly = submitting, isError = shownProblem != null,
                     supportingText = shownProblem?.let { error -> ({ InlineError(playlistProblem(error, name, state.playlists.map { it.name })) }) }, modifier = Modifier.fillMaxWidth().then(FocusedInputModifier()), singleLine = true) }

@@ -56,10 +56,10 @@ internal fun PlaylistPage(playlist: Playlist, data: ScreenData, session: Session
         if (tab == 2) TimelineScreen(playlist, data, session, open) { tab = 0 }
         else if (tab == 0) EntryList(playlist, data, session, { id -> open("episode:$id") }, reveal = revealEpisode?.let { Reveal("playlist:${playlist.id}", it, revealToken) }, revealConsumed = { revealEpisode = null })
         else {
-            val episodesById = remember(data.episodes) { data.episodes.associateBy { it["id"] as String } }
+            val episodesById = data.episodesById
             LazyColumn(state = rememberBrowsingListState("history")) {
-                if (playlist.history.isEmpty()) item { EmptyState(R.string.no_history, R.string.show_entries) { tab = 0 } }
-                itemsIndexed(playlist.history, key = { index, history -> "${history.episodeId}:${history.finishedAt}:$index" }) { _, history ->
+                if (playlist.history.isEmpty()) item(key = "empty", contentType = "empty") { EmptyState(R.string.no_history, R.string.show_entries) { tab = 0 } }
+                itemsIndexed(playlist.history, key = { index, history -> "${history.episodeId}:${history.finishedAt}:$index" }, contentType = { _, _ -> "history" }) { _, history ->
                     ListItem(
                         colors = ListItemDefaults.colors(containerColor = androidx.compose.ui.graphics.Color.Transparent),
                         modifier = Modifier.clickable { open("episode:${history.episodeId}") },
@@ -109,8 +109,8 @@ private fun performDownloadAction(downloads: AndroidDownloads, episode: String, 
 @Composable
 internal fun DownloadMenuItem(episode: String, session: Session, close: () -> Unit) {
     val downloads = LocalAppModel.current.downloads(session)
-    val statuses by downloads.status.collectAsState()
-    val phase = statuses[episode]?.phase
+    val statuses = downloads.status.collectAsState()
+    val phase by remember(statuses, episode) { derivedStateOf { statuses.value[episode]?.phase } }
     DropdownMenuItem(text = { Text(stringResource(downloadActionLabel(phase))) }, onClick = {
         close()
         performDownloadAction(downloads, episode, phase)
@@ -120,8 +120,8 @@ internal fun DownloadMenuItem(episode: String, session: Session, close: () -> Un
 @Composable
 internal fun RowScope.DownloadAction(episode: String, session: Session) {
     val downloads = LocalAppModel.current.downloads(session)
-    val statuses by downloads.status.collectAsState()
-    val phase = statuses[episode]?.phase
+    val statuses = downloads.status.collectAsState()
+    val phase by remember(statuses, episode) { derivedStateOf { statuses.value[episode]?.phase } }
     LabelledAction(when (phase) {
         DownloadPhase.Stored -> R.drawable.ic_downloaded
         DownloadPhase.Failed -> R.drawable.ic_retry
@@ -134,23 +134,24 @@ internal fun RowScope.DownloadAction(episode: String, session: Session) {
 @Composable
 internal fun DownloadStatus(episode: String, session: Session, modifier: Modifier = Modifier) {
     val downloads = LocalAppModel.current.downloads(session)
-    val statuses by downloads.status.collectAsState()
-    val status = statuses[episode] ?: return
+    val statuses = downloads.status.collectAsState()
+    val status by remember(statuses, episode) { derivedStateOf { statuses.value[episode] } }
+    val current = status ?: return
     Column(modifier, verticalArrangement = Arrangement.spacedBy(8.dp)) {
-        val message = stringResource(when (status.phase) {
+        val message = stringResource(when (current.phase) {
             DownloadPhase.Stored -> R.string.download_stored
-            DownloadPhase.Failed -> if (status.storageFull) R.string.download_storage_full else R.string.download_failed
+            DownloadPhase.Failed -> if (current.storageFull) R.string.download_storage_full else R.string.download_failed
             DownloadPhase.Queued -> R.string.download_queued
             DownloadPhase.Transferring -> R.string.download_in_progress
         })
-        if (status.phase == DownloadPhase.Failed) InlineError(message)
+        if (current.phase == DownloadPhase.Failed) InlineError(message)
         else Text(message, style = MaterialTheme.typography.bodyMedium)
-        if (status.phase == DownloadPhase.Failed) {
-            ContentTextButton(onClick = { performDownloadAction(downloads, episode, status.phase) }) { Text(stringResource(R.string.retry_download)) }
+        if (current.phase == DownloadPhase.Failed) {
+            ContentTextButton(onClick = { performDownloadAction(downloads, episode, current.phase) }) { Text(stringResource(R.string.retry_download)) }
         }
-        if (status.phase == DownloadPhase.Transferring) {
+        if (current.phase == DownloadPhase.Transferring) {
             val progressModifier = Modifier.fillMaxWidth().then(ProgressModifier(R.string.download_in_progress))
-            if (status.total > 0) LinearProgressIndicator(progress = { (status.received.toFloat() / status.total).coerceIn(0f, 1f) }, modifier = progressModifier)
+            if (current.total > 0) LinearProgressIndicator(progress = { (current.received.toFloat() / current.total).coerceIn(0f, 1f) }, modifier = progressModifier)
             else LinearProgressIndicator(modifier = progressModifier)
         }
     }
@@ -180,12 +181,18 @@ internal fun PlaybackSettingsEditor(settings: PlaybackSettings, field: SettingKe
 
 
 private val localizedTimeFormatters = java.util.concurrent.ConcurrentHashMap<Pair<java.util.Locale, java.time.ZoneId>, java.time.format.DateTimeFormatter>()
+private data class DateTimeCacheKey(val locale: java.util.Locale, val zone: java.time.ZoneId, val epochMinute: Long)
+private val dateTimeCache = android.util.LruCache<DateTimeCacheKey, String>(2048)
 
 internal fun dateTime(at: Long): String {
-    val key = java.util.Locale.getDefault() to java.time.ZoneId.systemDefault()
-    val formatter = localizedTimeFormatters.computeIfAbsent(key) { (locale, zone) ->
-        java.time.format.DateTimeFormatter.ofLocalizedTime(java.time.format.FormatStyle.SHORT).withLocale(locale).withZone(zone)
+    val locale = java.util.Locale.getDefault()
+    val zone = java.time.ZoneId.systemDefault()
+    val epochMinute = Math.floorDiv(at, 60_000L)
+    val cacheKey = DateTimeCacheKey(locale, zone, epochMinute)
+    dateTimeCache.get(cacheKey)?.let { return it }
+    val formatter = localizedTimeFormatters.computeIfAbsent(locale to zone) { (loc, z) ->
+        java.time.format.DateTimeFormatter.ofLocalizedTime(java.time.format.FormatStyle.SHORT).withLocale(loc).withZone(z)
     }
     val time = formatter.format(java.time.Instant.ofEpochMilli(at))
-    return "${shortDate(at)} · ${time.replace(' ', '\u00a0')}"
+    return "${shortDate(at)} · ${time.replace(' ', '\u00a0')}".also { dateTimeCache.put(cacheKey, it) }
 }

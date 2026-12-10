@@ -1,15 +1,86 @@
 package app.podlist
 
+import androidx.compose.runtime.Immutable
 import app.podlist.data.*
 import app.podlist.domain.*
 import java.time.Instant
 import java.time.ZoneId
+import java.util.concurrent.ConcurrentHashMap
 
+@Immutable
 internal data class ScreenData(
     val state: State, val subscriptions: List<Row>, val episodes: List<Row>, val hasState: Boolean,
     val hasLibrary: Boolean, val gettingStarted: Boolean = false, val listeningStats: ListeningStats? = null,
     val episodePositions: Map<String, Double> = emptyMap(),
-)
+) {
+    // Lazily materialized O(1) lookup tables cached per immutable ScreenData snapshot.
+    val playlistsById: Map<String, Playlist> by lazy(LazyThreadSafetyMode.PUBLICATION) {
+        HashMap<String, Playlist>(state.playlists.size * 2).apply {
+            for (playlist in state.playlists) put(playlist.id, playlist)
+        }
+    }
+    val viewsById: Map<String, View> by lazy(LazyThreadSafetyMode.PUBLICATION) {
+        HashMap<String, View>(state.views.size * 2).apply {
+            for (view in state.views) put(view.id, view)
+        }
+    }
+    val subscriptionsById: Map<String, Row> by lazy(LazyThreadSafetyMode.PUBLICATION) {
+        HashMap<String, Row>(subscriptions.size * 2).apply {
+            for (sub in subscriptions) (sub["id"] as? String)?.let { put(it, sub) }
+        }
+    }
+    val subscriptionsByFeedUrl: Map<String, Row> by lazy(LazyThreadSafetyMode.PUBLICATION) {
+        HashMap<String, Row>(subscriptions.size * 2).apply {
+            for (sub in subscriptions) (sub["feed_url"] as? String)?.let { put(it, sub) }
+        }
+    }
+    val activeSubscriptions: List<Row> by lazy(LazyThreadSafetyMode.PUBLICATION) {
+        subscriptions.filter { it["unsubscribed_at"] == null }
+    }
+    val episodesById: Map<String, Row> by lazy(LazyThreadSafetyMode.PUBLICATION) {
+        HashMap<String, Row>(episodes.size * 2).apply {
+            for (row in episodes) (row["id"] as? String)?.let { put(it, row) }
+        }
+    }
+    val playlistEntriesByEpisodeId: Map<String, List<Pair<Playlist, Entry>>> by lazy(LazyThreadSafetyMode.PUBLICATION) {
+        val map = HashMap<String, MutableList<Pair<Playlist, Entry>>>()
+        for (playlist in state.playlists) {
+            for (entry in playlist.entries) {
+                map.getOrPut(entry.episodeId) { ArrayList(2) }.add(playlist to entry)
+            }
+        }
+        map
+    }
+    private val downloadRulesByKey: Map<Pair<String, String>, DownloadRule> by lazy(LazyThreadSafetyMode.PUBLICATION) {
+        HashMap<Pair<String, String>, DownloadRule>(state.downloadRules.size * 2).apply {
+            for (rule in state.downloadRules) put(rule.deviceId to rule.subscriptionId, rule)
+        }
+    }
+    private val groupedByDevice = ConcurrentHashMap<String, Map<DownloadMode, List<Row>>>()
+
+    fun downloadRuleFor(subscriptionId: String, deviceId: String): DownloadRule? =
+        downloadRulesByKey[deviceId to subscriptionId]
+
+    fun subscriptionsByDownloadMode(deviceId: String): Map<DownloadMode, List<Row>> =
+        groupedByDevice.computeIfAbsent(deviceId) { dev ->
+            val never = ArrayList<Row>()
+            val onEntry = ArrayList<Row>()
+            val allNew = ArrayList<Row>()
+            for (sub in activeSubscriptions) {
+                val subId = sub["id"] as String
+                when (downloadRulesByKey[dev to subId]?.mode ?: DownloadMode.Never) {
+                    DownloadMode.Never -> never.add(sub)
+                    DownloadMode.OnEntry -> onEntry.add(sub)
+                    DownloadMode.AllNew -> allNew.add(sub)
+                }
+            }
+            mapOf(
+                DownloadMode.Never to never,
+                DownloadMode.OnEntry to onEntry,
+                DownloadMode.AllNew to allNew,
+            )
+        }
+}
 
 /** One consistent local read. Saved Views always execute the shared compiler, never a cached id list.
  * Background player reads cannot declare an Add flow closed; navigation supplies its actual state. */

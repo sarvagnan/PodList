@@ -1,6 +1,8 @@
 package app.podlist
 
 import android.content.res.Resources
+import androidx.compose.runtime.Immutable
+import androidx.compose.runtime.Stable
 import app.podlist.data.RefreshSummary
 import app.podlist.domain.FeedRefreshNotice
 import app.podlist.domain.FeedRefreshNotice.SpanUnit
@@ -8,11 +10,13 @@ import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.asStateFlow
 
+@Immutable
 internal sealed interface FeedRefreshTarget {
     data object All : FeedRefreshTarget
     data class Podcast(val id: String) : FeedRefreshTarget
 }
 
+@Immutable
 internal sealed interface FeedRefreshState {
     data object Idle : FeedRefreshState
     data class Refreshing(val target: FeedRefreshTarget) : FeedRefreshState
@@ -26,6 +30,7 @@ internal sealed interface FeedRefreshState {
     }
 }
 
+@Stable
 internal class FeedRefresh {
     private val _state = MutableStateFlow<FeedRefreshState>(FeedRefreshState.Idle)
     val state = _state.asStateFlow()

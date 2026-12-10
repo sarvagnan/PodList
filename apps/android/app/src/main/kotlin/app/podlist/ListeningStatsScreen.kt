@@ -69,14 +69,15 @@ internal fun ListeningStatsScreen(data: ScreenData, session: Session, findEpisod
         EmptyState(R.string.m4_no_listening, R.string.find_something_to_play, onAction = findEpisodes)
         return
     }
+    val most = remember(stats.podcasts) { stats.podcasts.maxOfOrNull { it.second }?.coerceAtLeast(1.0) ?: 1.0 }
     LazyColumn(state = rememberBrowsingListState(), contentPadding = PaddingValues(start = 16.dp, end = 16.dp, bottom = 16.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
         item { StatHeading(R.string.m4_time_listened, R.string.stats_time_help); PeriodTiles(stats.totals.map { listened(it.seconds) }) }
         item { StatHeading(R.string.m4_episodes_finished, R.string.stats_finished_help, R.string.stats_finished_changes); PeriodTiles(stats.totals.map { it.finished.toString() }) }
         item { StatHeading(R.string.listening_streak, R.string.stats_streak_help); Text(pluralStringResource(R.plurals.m4_streak, stats.streak, stats.streak)) }
         item { StatHeading(R.string.m4_last_30, R.string.stats_daily_help) }
         if (table) {
-            item { Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) { Text(stringResource(R.string.m4_day)); Text(stringResource(R.string.m4_time_listened)) } }
-            items(stats.days.asReversed(), key = { it.day.toString() }) { day ->
+            item(key = "table-header", contentType = "table-header") { Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) { Text(stringResource(R.string.m4_day)); Text(stringResource(R.string.m4_time_listened)) } }
+            items(stats.days.asReversed(), key = { it.day.toString() }, contentType = { "day" }) { day ->
                 if (androidx.compose.ui.platform.LocalDensity.current.fontScale >= 1.5f) Column(Modifier.fillMaxWidth().padding(vertical = 8.dp)) { Text(chartDate(day.day)); Text(listened(day.seconds)) }
                 else Row(Modifier.fillMaxWidth().heightIn(min = 48.dp), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) { Text(chartDate(day.day)); Text(listened(day.seconds)) }
             }
@@ -122,9 +123,8 @@ internal fun ListeningStatsScreen(data: ScreenData, session: Session, findEpisod
         }
         item { ContentActionButton(onClick = { table = !table }) { Text(stringResource(if (table) R.string.m4_show_chart else R.string.m4_show_table)) } }
         item { StatHeading(R.string.m4_top_podcasts, R.string.stats_podcasts_help) }
-        val most = stats.podcasts.maxOfOrNull { it.second }?.coerceAtLeast(1.0) ?: 1.0
-        items(stats.podcasts, key = { it.first }) { (id, seconds) ->
-            val subscription = data.subscriptions.find { it["id"] == id }
+        items(stats.podcasts, key = { it.first }, contentType = { "podcast-stat" }) { (id, seconds) ->
+            val subscription = data.subscriptionsById[id]
             Row(Modifier.fillMaxWidth().padding(vertical = 4.dp), horizontalArrangement = Arrangement.spacedBy(12.dp), verticalAlignment = Alignment.CenterVertically) {
                 ArtworkImage(session, subscription?.get("artwork_url") as? String, 48.dp, placeholderTitle = subscription?.get("title") as? String)
                 Column(Modifier.weight(1f)) {

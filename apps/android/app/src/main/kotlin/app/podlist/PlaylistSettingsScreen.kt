@@ -104,13 +104,13 @@ internal fun NewPlaylistScreen(model: AppModel, data: ScreenData, created: (Stri
 @Composable
 internal fun TrashScreen(data: ScreenData, openPlaylists: () -> Unit) {
     val model = LocalAppModel.current
-    val trash = PlaylistRules.availableTrash(data.state, System.currentTimeMillis())
+    val trash = remember(data.state) { PlaylistRules.availableTrash(data.state, System.currentTimeMillis()) }
     LazyColumn(state = rememberBrowsingListState("trash")) {
-        if (trash.isEmpty()) item {
+        if (trash.isEmpty()) item(key = "empty", contentType = "empty") {
             EmptyState(R.string.no_trash, R.string.back_to_playlists,
                 message = stringResource(R.string.no_trash) + ". " + stringResource(R.string.empty_trash_help, data.state.trashDays ?: 30), onAction = openPlaylists)
         }
-        items(trash, key = { it.playlist.id }) { trash ->
+        items(trash, key = { it.playlist.id }, contentType = { "trash-playlist" }) { trash ->
             ListItem(colors = ListItemDefaults.colors(containerColor = androidx.compose.ui.graphics.Color.Transparent), headlineContent = { Text(trash.playlist.name, style = MaterialTheme.typography.titleMedium, maxLines = 3, overflow = androidx.compose.ui.text.style.TextOverflow.Ellipsis) }, supportingContent = { Text(stringResource(R.string.deleted, date(trash.deletedAt))) }, trailingContent = {
                 ContentTextButton(onClick = { model.changeWithUndo(listOf(Change.RestorePlaylist(trash.playlist.id)), R.string.m4_playlist_restored, formatArgs = listOf(trash.playlist.name)) { before -> EditUndo.inverse(before, Change.RestorePlaylist(trash.playlist.id), System.currentTimeMillis()) } }) { Text(stringResource(R.string.m4_restore)) }
             })

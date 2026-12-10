@@ -51,9 +51,88 @@ import java.net.URLEncoder
 internal fun podcastRoute(result: DirectoryResult) = "podcast:" + URLEncoder.encode(ProtocolJson.encodeToString(result), "UTF-8")
 internal fun podcastFromRoute(route: String): DirectoryResult = ProtocolJson.decodeFromString(URLDecoder.decode(route.substringAfter(':'), "UTF-8"))
 
-private data class PodcastEpisodeDisplay(
+@Immutable
+internal data class PodcastEpisodeDisplay(
     val rows: List<Row>, val count: PodcastEpisodeCount, val keys: List<String>, val selectionOrder: List<String>,
 )
+
+/**
+ * Pre-extracted episode search index built once per podcast episode snapshot.
+ * Eliminates repeated Map lookups and per-keystroke `.lowercase()` string allocations,
+ * and narrows progressive typing queries directly against the previous matching subset.
+ */
+internal class PodcastEpisodeIndex(private val allRows: List<Row>) {
+    private val guids = Array(allRows.size) { i -> allRows[i]["guid"] as String }
+    private val ids = Array(allRows.size) { i -> allRows[i]["id"] as String }
+    private val titlesLower = Array(allRows.size) { i -> (allRows[i]["title"] as? String).orEmpty().lowercase(java.util.Locale.ROOT) }
+    private val descriptionsLower = Array(allRows.size) { i -> (allRows[i]["description"] as? String).orEmpty().lowercase(java.util.Locale.ROOT) }
+
+    val fullDisplay: PodcastEpisodeDisplay by lazy {
+        val keys = ArrayList<String>(allRows.size + 1).apply {
+            add("header")
+            for (g in guids) add(g)
+        }
+        PodcastEpisodeDisplay(
+            rows = allRows,
+            count = PodcastEpisodeCount(allRows.size, allRows.size, false),
+            keys = keys,
+            selectionOrder = ids.asList(),
+        )
+    }
+
+    private var lastNeedle: String? = null
+    private var lastIndices: IntArray? = null
+    private var lastDisplay: PodcastEpisodeDisplay? = null
+
+    fun filter(query: String): PodcastEpisodeDisplay {
+        val needle = query.trim().lowercase(java.util.Locale.ROOT)
+        if (needle.isEmpty()) return fullDisplay
+        if (needle == lastNeedle && lastDisplay != null) return lastDisplay!!
+
+        val prevNeedle = lastNeedle
+        val prevIndices = lastIndices
+        val canRefine = prevNeedle != null && prevIndices != null && needle.contains(prevNeedle)
+        val matchedIdx = IntArray(if (canRefine) prevIndices!!.size else allRows.size)
+        var matchCount = 0
+        if (canRefine) {
+            val source = prevIndices!!
+            for (k in 0 until source.size) {
+                val i = source[k]
+                if (titlesLower[i].contains(needle) || descriptionsLower[i].contains(needle)) {
+                    matchedIdx[matchCount++] = i
+                }
+            }
+        } else {
+            for (i in 0 until allRows.size) {
+                if (titlesLower[i].contains(needle) || descriptionsLower[i].contains(needle)) {
+                    matchedIdx[matchCount++] = i
+                }
+            }
+        }
+
+        val rowsOut = ArrayList<Row>(matchCount)
+        val keysOut = ArrayList<String>(matchCount + 1).apply { add("header") }
+        val orderOut = ArrayList<String>(matchCount)
+        val compactIdx = IntArray(matchCount)
+        for (k in 0 until matchCount) {
+            val idx = matchedIdx[k]
+            compactIdx[k] = idx
+            rowsOut.add(allRows[idx])
+            keysOut.add(guids[idx])
+            orderOut.add(ids[idx])
+        }
+        val display = PodcastEpisodeDisplay(
+            rows = rowsOut,
+            count = PodcastEpisodeCount(matchCount, allRows.size, true),
+            keys = keysOut,
+            selectionOrder = orderOut,
+        )
+        lastNeedle = needle
+        lastIndices = compactIdx
+        lastDisplay = display
+        return display
+    }
+}
 
 @Composable
 internal fun PodcastPageScreen(result: DirectoryResult, data: ScreenData, session: Session, fromSearch: Boolean, open: (String) -> Unit, back: () -> Unit) {
@@ -64,7 +143,7 @@ internal fun PodcastPageScreen(result: DirectoryResult, data: ScreenData, sessio
     val scope = rememberCoroutineScope()
     val add = LocalAddEpisode.current
     val started = LocalPlaybackStarted.current
-    val subscription = data.subscriptions.find { it["feed_url"] == result.feedUrl }
+    val subscription = data.subscriptionsByFeedUrl[result.feedUrl]
     val subscribed = podcastIsSubscribed(subscription)
     val id = subscription?.get("id") as? String
     val refreshTarget = id?.let { FeedRefreshTarget.Podcast(it) }
@@ -171,14 +250,28 @@ internal fun PodcastPageScreen(result: DirectoryResult, data: ScreenData, sessio
         val fetched = remote
         if (localLoaded) value = withContext(Dispatchers.Default) { mergePodcastEpisodeRows(stored, fetched) }
     }
-    val shown by produceState<PodcastEpisodeDisplay?>(null, rows, query) {
-        val all = rows ?: return@produceState
-        val text = query
-        value = withContext(Dispatchers.Default) {
-            val filtered = filterPodcastEpisodes(all, text)
-            PodcastEpisodeDisplay(filtered, PodcastEpisodeCount(filtered.size, all.size, text.isNotBlank()),
-                listOf("header") + filtered.map { it["guid"] as String }, filtered.map { it["id"] as String })
+    val localByGuid = remember(localRows) {
+        HashMap<String, Row>(localRows.size * 2).apply {
+            for (row in localRows) (row["guid"] as? String)?.let { put(it, row) }
         }
+    }
+    val localIds = remember(localRows) {
+        HashSet<String>(localRows.size * 2).apply {
+            for (row in localRows) (row["id"] as? String)?.let { add(it) }
+        }
+    }
+    val episodeIndex by produceState<PodcastEpisodeIndex?>(null, rows) {
+        val all = rows ?: return@produceState
+        value = withContext(Dispatchers.Default) { PodcastEpisodeIndex(all) }
+    }
+    val shown by produceState<PodcastEpisodeDisplay?>(null, episodeIndex, query) {
+        val index = episodeIndex ?: return@produceState
+        val text = query
+        if (text.isBlank()) {
+            value = index.fullDisplay
+            return@produceState
+        }
+        value = withContext(Dispatchers.Default) { index.filter(text) }
     }
     val filtered = shown?.rows.orEmpty()
     val count = shown?.count ?: PodcastEpisodeCount(0, 0, query.isNotBlank())
@@ -204,7 +297,7 @@ internal fun PodcastPageScreen(result: DirectoryResult, data: ScreenData, sessio
             busy = true; resolvingGuid = row["guid"] as String
             try {
                 val episode = withContext(Dispatchers.IO) {
-                    localRows.find { it["guid"] == row["guid"] }?.get("id") as? String
+                    localByGuid[row["guid"] as String]?.get("id") as? String
                         ?: session.source.bringEpisode(result.feedUrl, row["guid"] as String)
                 }
                 model.requestSync()
@@ -259,7 +352,7 @@ internal fun PodcastPageScreen(result: DirectoryResult, data: ScreenData, sessio
         }
     }
     val collapsingTitle = remember(result.feedUrl) { CollapsingTitle() }
-    val inspected = rows.orEmpty().find { it["guid"] == inspectingGuid }
+    val inspected = remember(rows, inspectingGuid) { inspectingGuid?.let { guid -> rows?.find { it["guid"] == guid } } }
     if (inspected != null) {
         BackHandler { inspectingGuid = null }
         val episodeScroll = TopAppBarDefaults.pinnedScrollBehavior()
@@ -271,7 +364,7 @@ internal fun PodcastPageScreen(result: DirectoryResult, data: ScreenData, sessio
         }) { padding ->
             Box(Modifier.fillMaxSize().padding(padding)) {
                 CompositionLocalProvider(LocalCollapsingTitle provides episodeTitle) {
-                    EpisodeDetail(data.copy(episodes = listOf(inspected)), session, resolve = if (localRows.any { it["id"] == inspected["id"] }) null else ::resolve,
+                    EpisodeDetail(data.copy(episodes = listOf(inspected)), session, resolve = if (inspected["id"] in localIds) null else ::resolve,
                         actionsEnabled = !busy, actionBusy = resolvingGuid == inspected["guid"], actionError = {
                             episodeFailures[inspected["guid"]]?.let { (error, retry) ->
                                 EpisodeActionFailure(inspected["title"] as String, error, !busy, retry)
@@ -287,9 +380,14 @@ internal fun PodcastPageScreen(result: DirectoryResult, data: ScreenData, sessio
     LaunchedEffect(selection?.ids) {
         if (selection?.ids?.isNotEmpty() == true) confirmation = confirmation.disarm()
     }
+    val selectionOrder = shown?.selectionOrder.orEmpty()
+    val selectionOrderSet = remember(selectionOrder) { selectionOrder.toHashSet() }
     SideEffect {
-        selection?.order = shown?.selectionOrder.orEmpty()
-        if (selection != null) selection.ids = selection.ids.intersect(selection.order.toSet())
+        if (selection != null) {
+            if (selection.order != selectionOrder) selection.order = selectionOrder
+            val pruned = selection.ids.intersect(selectionOrderSet)
+            if (pruned != selection.ids) selection.ids = pruned
+        }
     }
     val pullThreshold = with(LocalDensity.current) { 64.dp.toPx() }
     val pull = remember(list, pullThreshold) {
@@ -414,7 +512,7 @@ internal fun PodcastPageScreen(result: DirectoryResult, data: ScreenData, sessio
         LazyColumn(state = list, modifier = Modifier.fillMaxSize().padding(padding).then(collapsingTitle.viewport()).imePadding().listSelectionKeys(selection).nestedScroll(pull).semantics {
             customActions = listOf(CustomAccessibilityAction(detailsLabel) { toggleDetails(); true })
         }) {
-            item(key = "header") {
+            item(key = "header", contentType = "header") {
                 Column(Modifier.padding(start = 16.dp, end = 16.dp, top = 16.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
                     Text(title, headlineVisibility(collapsingTitle).semantics { heading() }, style = MaterialTheme.typography.titleLarge)
                     author?.let { Text(it, style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurfaceVariant) }
@@ -441,7 +539,7 @@ internal fun PodcastPageScreen(result: DirectoryResult, data: ScreenData, sessio
                     }
                 }
             }
-            if (!preparingRows && filtered.isEmpty() && failure == null) item {
+            if (!preparingRows && filtered.isEmpty() && failure == null) item(key = "empty", contentType = "empty") {
                 EmptyState(if (query.isBlank()) R.string.no_episodes else R.string.no_search_matches,
                     if (query.isBlank()) R.string.refresh_podcast else R.string.clear_search,
                     actionEnabled = query.isNotBlank() || !subscribed || (refreshing == null && !busy && !changingSubscription),
@@ -451,19 +549,20 @@ internal fun PodcastPageScreen(result: DirectoryResult, data: ScreenData, sessio
                         else -> ::load
                     })
             }
-            items(filtered, key = { it["guid"] as String }) { row ->
+            items(filtered, key = { it["guid"] as String }, contentType = { "episode" }) { row ->
+                val guid = row["guid"] as String
                 CompositionLocalProvider(LocalEpisodeSelection provides selection) {
-                    EpisodeRow(row, data, session, showArtwork = false, showPodcast = false, actionsEnabled = !busy, actionBusy = resolvingGuid == row["guid"], reserveBusySlot = true,
+                    EpisodeRow(row, data, session, showArtwork = false, showPodcast = false, actionsEnabled = !busy, actionBusy = resolvingGuid == guid, reserveBusySlot = true,
                         addAction = { resolve(row, add) },
                         playAction = { resolve(row) { model.playNow(it); started() } },
                         actionError = {
-                            episodeFailures[row["guid"]]?.let { (error, retry) ->
+                            episodeFailures[guid]?.let { (error, retry) ->
                                 EpisodeActionFailure(row["title"] as String, error, !busy, retry)
                             }
                         }) {
-                        val stored = localRows.find { it["guid"] == row["guid"] }
+                        val stored = localByGuid[guid]
                         confirmation = confirmation.disarm()
-                        if (stored != null) openPage("episode:${stored["id"]}") else inspectingGuid = row["guid"] as String
+                        if (stored != null) openPage("episode:${stored["id"]}") else inspectingGuid = guid
                     }
                 }
             }
