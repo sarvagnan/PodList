@@ -183,41 +183,68 @@ export const serverDataLayer = (options: {
       const reservedRanges: Array<{ next: number; readonly end: number }> = [
         { next: identity.nextSequence, end: identity.nextSequence + sequenceBlockSize }
       ]
-      let refillingSequences = false
+      let allocationTail: Promise<void> = Promise.resolve()
+      let refillScheduled = false
       const remainingReserved = () => {
         let total = 0
         for (const range of reservedRanges) total += range.end - range.next
         return total
       }
-      const refillSequences = () => {
-        if (refillingSequences) return
-        refillingSequences = true
-        void profile
-          .allocateCount(sequenceBlockSize)
-          .then((allocation) => {
-            reservedRanges.push({
-              next: allocation.nextSequence,
-              end: allocation.nextSequence + sequenceBlockSize
-            })
+      // Serialize every profile.allocateCount call so reservedRanges stays strictly ascending.
+      const enqueueAllocation = (count: number): Promise<void> => {
+        const run = allocationTail.then(async () => {
+          const allocation = await profile.allocateCount(count)
+          reservedRanges.push({
+            next: allocation.nextSequence,
+            end: allocation.nextSequence + count
           })
+        })
+        allocationTail = run.catch(() => {})
+        return run
+      }
+      const refillSequences = () => {
+        if (refillScheduled) return
+        refillScheduled = true
+        void enqueueAllocation(sequenceBlockSize)
           .catch(() => {})
           .finally(() => {
-            refillingSequences = false
+            refillScheduled = false
           })
       }
-      const takeReservedSequence = (): number | undefined => {
-        while (reservedRanges.length > 0) {
+      const takeReservedBatch = (count: number): Array<number> | null => {
+        if (count <= 0) return []
+        if (remainingReserved() < count) return null
+        const sequences: Array<number> = []
+        while (sequences.length < count && reservedRanges.length > 0) {
           const head = reservedRanges[0]!
-          if (head.next < head.end) {
-            const seq = head.next++
-            if (head.next >= head.end) reservedRanges.shift()
-            if (remainingReserved() < 16) refillSequences()
-            return seq
+          while (sequences.length < count && head.next < head.end) {
+            sequences.push(head.next++)
           }
-          reservedRanges.shift()
+          if (head.next >= head.end) reservedRanges.shift()
         }
-        return undefined
+        if (remainingReserved() < 16) refillSequences()
+        return sequences
       }
+      const allocateBatch = (count: number): Effect.Effect<Array<number>, Offline> =>
+        Effect.gen(function* () {
+          if (count <= 0) return []
+          const immediate = takeReservedBatch(count)
+          if (immediate !== null) return immediate
+          // Drain any in-flight background refill first so sequences stay strictly monotonic.
+          yield* Effect.promise(() => allocationTail)
+          const afterRefill = takeReservedBatch(count)
+          if (afterRefill !== null) return afterRefill
+          const needed = Math.max(sequenceBlockSize, count - remainingReserved())
+          yield* Effect.tryPromise({
+            try: () => enqueueAllocation(needed),
+            catch: (e) => new Offline(String(e))
+          })
+          const allocated = takeReservedBatch(count)
+          if (allocated === null) {
+            return yield* Effect.fail(new Offline("Unable to reserve operation sequences"))
+          }
+          return allocated
+        })
       let confirmed = State.initial(options.defaults)
       let cursor = 0
       let libraryCursor: number | null = null
@@ -230,11 +257,14 @@ export const serverDataLayer = (options: {
       let knownOffline = !navigator.onLine
       let catalogueGeneration = 0
       const summaryCache = new Map<string, Reads.EpisodeSummary>()
+      let nextBatchId = 0
       type Pending = {
         readonly id: string
+        readonly batchId: number
         readonly recordedAt: number
         readonly change: Operation.Change
         operation?: Operation.Operation
+        allocating?: boolean
         pushed?: boolean
       }
       let pending: Array<Pending> = []
@@ -288,13 +318,19 @@ export const serverDataLayer = (options: {
           })
           const merged: Pending = {
             id: tail.id,
+            batchId: tail.batchId,
             recordedAt: edit.recordedAt,
             change: mergedChange,
             ...(tail.operation === undefined
               ? {}
               : {
                   operation: encodeOperation(
-                    { id: tail.id, recordedAt: edit.recordedAt, change: mergedChange },
+                    {
+                      id: tail.id,
+                      batchId: tail.batchId,
+                      recordedAt: edit.recordedAt,
+                      change: mergedChange
+                    },
                     tail.operation.sequence
                   )
                 })
@@ -340,15 +376,16 @@ export const serverDataLayer = (options: {
             Effect.ignore
           )
         }
-        const sent = [...pending]
+        const sent: Array<Pending> = []
+        for (const edit of pending) {
+          if (edit.allocating) break
+          sent.push(edit)
+        }
         const unallocated = sent.filter((edit) => edit.operation === undefined)
         if (unallocated.length > 0) {
-          const allocation = yield* Effect.tryPromise({
-            try: () => profile.allocateCount(unallocated.length),
-            catch: (e) => new Offline(String(e))
-          })
+          const sequences = yield* allocateBatch(unallocated.length)
           for (const [index, edit] of unallocated.entries()) {
-            edit.operation = encodeOperation(edit, allocation.nextSequence + index)
+            edit.operation = encodeOperation(edit, sequences[index]!)
           }
         }
         for (const edit of sent) edit.pushed = true
@@ -435,39 +472,37 @@ export const serverDataLayer = (options: {
               }
             }
             const recordedAt = Date.now()
-            staged.push({ id: crypto.randomUUID(), recordedAt, change })
+            staged.push({ id: crypto.randomUUID(), batchId: nextBatchId + 1, recordedAt, change })
             after = State.apply(after, change, { at: Units.EpochMillis.make(recordedAt) })
             step = iterator.next(after)
           }
+          nextBatchId += 1
           for (const edit of staged) appendPending(edit)
-          // Assign sequences synchronously from this tab's pre-reserved IndexedDB block so
-          // pagehide keepalive always has encoded operations ready even on immediate reload.
+          // Assign sequences atomically for the entire batch from this tab's pre-reserved
+          // IndexedDB block so pagehide keepalive never sends a partial prefix on reload.
           const toAllocate = staged.filter(
             (edit) => edit.operation === undefined && pending.includes(edit)
           )
           if (toAllocate.length > 0) {
-            const unallocated: Array<Pending> = []
-            for (const edit of toAllocate) {
-              const seq = takeReservedSequence()
-              if (seq !== undefined) edit.operation = encodeOperation(edit, seq)
-              else unallocated.push(edit)
-            }
-            if (unallocated.length > 0) {
-              const count = Math.max(sequenceBlockSize, unallocated.length)
-              const allocation = yield* Effect.tryPromise(() => profile.allocateCount(count)).pipe(
-                Effect.option
-              )
-              if (allocation._tag === "Some") {
-                const start = allocation.value.nextSequence
-                for (const [index, edit] of unallocated.entries()) {
-                  if (edit.operation !== undefined || !pending.includes(edit)) continue
-                  edit.operation = encodeOperation(edit, start + index)
-                }
-                if (count > unallocated.length) {
-                  reservedRanges.push({
-                    next: start + unallocated.length,
-                    end: start + count
+            const immediate = takeReservedBatch(toAllocate.length)
+            if (immediate !== null) {
+              for (const [index, edit] of toAllocate.entries()) {
+                edit.operation = encodeOperation(edit, immediate[index]!)
+              }
+            } else {
+              for (const edit of toAllocate) edit.allocating = true
+              const sequences = yield* allocateBatch(toAllocate.length).pipe(
+                Effect.option,
+                Effect.ensuring(
+                  Effect.sync(() => {
+                    for (const edit of toAllocate) edit.allocating = false
                   })
+                )
+              )
+              if (sequences._tag === "Some") {
+                for (const [index, edit] of toAllocate.entries()) {
+                  if (edit.operation !== undefined || !pending.includes(edit)) continue
+                  edit.operation = encodeOperation(edit, sequences.value[index]!)
                 }
               }
             }
@@ -544,10 +579,18 @@ export const serverDataLayer = (options: {
         const pageHide = () => {
           if (pending.length === 0) return
           if (!blocked && !knownOffline && registered) {
-            const ready = pending.filter(
-              (edit): edit is Pending & { readonly operation: Operation.Operation } =>
-                edit.operation !== undefined && !edit.pushed
-            )
+            // Expose a batch to keepalive only once every edit in it has its sequence,
+            // and never skip past an earlier unallocated batch.
+            const incompleteBatches = new Set<number>()
+            for (const edit of pending) {
+              if (edit.operation === undefined) incompleteBatches.add(edit.batchId)
+            }
+            const ready: Array<Pending & { readonly operation: Operation.Operation }> = []
+            for (const edit of pending) {
+              if (edit.pushed) continue
+              if (edit.operation === undefined || incompleteBatches.has(edit.batchId)) break
+              ready.push(edit as Pending & { readonly operation: Operation.Operation })
+            }
             if (ready.length > 0) {
               for (const edit of ready) edit.pushed = true
               const body = JSON.stringify({

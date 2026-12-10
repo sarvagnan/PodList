@@ -1,4 +1,4 @@
-import { describe, expect, it } from "@effect/vitest"
+import { describe, expect, it, vi } from "@effect/vitest"
 import { Sync } from "@podlist/api"
 import {
   type Operation,
@@ -11,6 +11,7 @@ import { Deferred, Effect, Fiber, Layer, Schema, Stream, SubscriptionRef } from 
 import { FetchHttpClient } from "effect/http"
 import * as Reactivity from "effect/reactivity/Reactivity"
 import { Offline, SyncBlocked, Transport } from "../sync/Transport.ts"
+import { BrowserDevice } from "./BrowserDevice.ts"
 import {
   catalogueKey,
   DataLayer,
@@ -763,6 +764,128 @@ it.live(
       Effect.scoped,
       Effect.ensuring(
         Effect.sync(() => {
+          globalThis.WebSocket = previousWs
+        })
+      )
+    )
+  }
+)
+
+it.live(
+  "keeps >64-op batches atomic on pagehide and strictly monotonic across in-flight refills",
+  () => {
+    const server = setup()
+    const deviceId = crypto.randomUUID()
+    const registeredAt = Date.now()
+    let nextSeq = 1
+    const pendingResolvers: Array<() => void> = []
+    let delayNextAllocations = false
+    const fakeProfile = {
+      allocateCount: (count: number) => {
+        const start = nextSeq
+        nextSeq += count
+        const result = { id: deviceId, registeredAt, nextSequence: start }
+        if (!delayNextAllocations) return Promise.resolve(result)
+        return new Promise<typeof result>((resolve) => {
+          pendingResolvers.push(() => resolve(result))
+        })
+      },
+      isRegistered: () => Promise.resolve(true),
+      markRegistered: () => Promise.resolve(),
+      clearRegistered: () => Promise.resolve(),
+      close: () => {}
+    }
+    const openSpy = vi.spyOn(BrowserDevice, "open").mockResolvedValue(fakeProfile as never)
+    const keepalivePayloads: Array<ReadonlyArray<{ readonly sequence: number }>> = []
+    const fetchSpy = vi.spyOn(globalThis, "fetch").mockImplementation(async (input, init) => {
+      const url = input instanceof Request ? input.url : String(input)
+      if (url.endsWith("/api/sync/push") && typeof init?.body === "string") {
+        const parsed = JSON.parse(init.body) as {
+          operations: ReadonlyArray<{ readonly sequence: number }>
+        }
+        keepalivePayloads.push(parsed.operations)
+        return Response.json({ cursor: 100, accepted: parsed.operations.length, acknowledged: [] })
+      }
+      return new Response(null, { status: 404 })
+    })
+    const previousWs = globalThis.WebSocket
+    class SilentWebSocket {
+      close() {}
+    }
+    globalThis.WebSocket = SilentWebSocket as unknown as typeof WebSocket
+
+    return Effect.gen(function* () {
+      const data = yield* DataLayer
+      const background = yield* Effect.forkChild(data.runInBackground)
+      yield* Effect.sleep("25 millis")
+
+      // Delay the overflow allocation and start a 65-op batch (exceeding the 64-op pre-reserved block).
+      delayNextAllocations = true
+      const batchFiber = yield* Effect.forkChild(
+        recordBatch(data, function* () {
+          for (let i = 0; i < 65; i++) {
+            yield change({
+              _tag: "SetStar",
+              episodeId: `ep-bulk-${i}`,
+              starred: true
+            })
+          }
+        })
+      )
+      yield* Effect.sleep("15 millis")
+      expect(pendingResolvers).toHaveLength(1)
+
+      // pagehide while the 65-op batch allocation is pending must NOT send a partial 64-op prefix!
+      window.dispatchEvent(new Event("pagehide"))
+      expect(keepalivePayloads).toHaveLength(0)
+
+      // Release the delayed allocation; all 65 operations now become ready atomically.
+      const release = pendingResolvers.shift()!
+      release()
+      yield* Fiber.join(batchFiber)
+
+      window.dispatchEvent(new Event("pagehide"))
+      expect(keepalivePayloads).toHaveLength(1)
+      expect(keepalivePayloads[0]).toHaveLength(65)
+      const seqs = keepalivePayloads[0]!.map((op) => op.sequence)
+      expect(seqs).toEqual(Array.from({ length: 65 }, (_, i) => i + 1))
+
+      // Trigger a background refill (remaining reserved drops below 16) while keeping allocation delayed,
+      // then submit another bulk batch exceeding remaining reserved and verify sequences stay strictly monotonic.
+      for (let i = 0; i < 50; i++) {
+        yield* data.record(change({ _tag: "SetStar", episodeId: `ep-drain-${i}`, starred: true }))
+      }
+      // Background refill should now be in flight (remaining = 13 < 16).
+      yield* Effect.sleep("10 millis")
+      expect(pendingResolvers.length).toBeGreaterThanOrEqual(1)
+
+      const secondBatchFiber = yield* Effect.forkChild(
+        recordBatch(data, function* () {
+          for (let i = 0; i < 20; i++) {
+            yield change({ _tag: "SetStar", episodeId: `ep-after-refill-${i}`, starred: true })
+          }
+        })
+      )
+      yield* Effect.sleep("15 millis")
+      // Release the in-flight refill; second batch must consume it in order without leapfrogging.
+      while (pendingResolvers.length > 0) pendingResolvers.shift()!()
+      yield* Fiber.join(secondBatchFiber)
+
+      delayNextAllocations = false
+      yield* data.sync
+      const pushedSeqs = server.submitted.flat().map((op) => op.sequence)
+      for (let i = 1; i < pushedSeqs.length; i++) {
+        expect(pushedSeqs[i]).toBeGreaterThan(pushedSeqs[i - 1]!)
+      }
+
+      yield* Fiber.interrupt(background)
+    }).pipe(
+      Effect.provide(server.layer),
+      Effect.scoped,
+      Effect.ensuring(
+        Effect.sync(() => {
+          openSpy.mockRestore()
+          fetchSpy.mockRestore()
           globalThis.WebSocket = previousWs
         })
       )

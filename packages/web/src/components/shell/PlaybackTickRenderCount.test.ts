@@ -212,6 +212,7 @@ vi.mock("@tanstack/react-router", () => {
   }
 })
 
+import { sidebarStateAtom } from "../../app/hooks.ts"
 import { Route as PlaylistRoute } from "../../routes/playlists/$playlistId.tsx"
 import { AppShell } from "./AppShell.tsx"
 
@@ -350,5 +351,41 @@ describe("playback-tick render isolation", () => {
     expect(shellRenderSpy).toHaveBeenCalledTimes(0)
     expect(sidebarRenderSpy).toHaveBeenCalledTimes(0)
     expect(playlistRenderSpy).toHaveBeenCalledTimes(0)
+  })
+
+  it("keeps sidebarStateAtom previous projection isolated per AtomRegistry", () => {
+    const regA = AtomRegistry.make()
+    const regB = AtomRegistry.make()
+    try {
+      const stateA = makeState()
+      const stateB = State.apply(
+        makeState(),
+        decodeChange({
+          _tag: "CreatePlaylist",
+          playlistId: "p-b",
+          name: "Registry B",
+          clearOnPlayed: false
+        }),
+        { at: Units.EpochMillis.make(2) }
+      )
+      regA.set(stateAtom, AsyncResult.success(stateA))
+      regB.set(stateAtom, AsyncResult.success(stateB))
+      const snapA1 = regA.get(sidebarStateAtom)
+      const snapB1 = regB.get(sidebarStateAtom)
+      expect(snapA1?.playlists).toHaveLength(1)
+      expect(snapB1?.playlists).toHaveLength(2)
+
+      // Unrelated edit in regA must preserve snapA1 reference even after regB evaluated sidebarStateAtom.
+      const stateA2 = State.apply(
+        stateA,
+        decodeChange({ _tag: "SetStar", episodeId: "ep-1", starred: true }),
+        { at: Units.EpochMillis.make(3) }
+      )
+      regA.set(stateAtom, AsyncResult.success(stateA2))
+      expect(regA.get(sidebarStateAtom)).toBe(snapA1)
+    } finally {
+      regA.dispose()
+      regB.dispose()
+    }
   })
 })

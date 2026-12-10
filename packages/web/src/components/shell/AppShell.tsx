@@ -20,8 +20,10 @@ import {
   lazy,
   memo,
   Suspense,
+  useCallback,
   useContext,
   useEffect,
+  useMemo,
   useRef,
   useState
 } from "react"
@@ -199,23 +201,48 @@ function NewPlaylistSlot() {
   const canEdit = useCanEdit()
   const { create: createView } = useViewActions()
   const router = useRouter()
+  const [mounted, setMounted] = useState(false)
   const [newPlaylist, setNewPlaylist] = useState(false)
+  const openedFrom = useRef<Element | null>(null)
+  const returnFocus = useCallback(() => {
+    const opener = openedFrom.current
+    if (opener instanceof HTMLElement && opener.isConnected && opener.getClientRects().length > 0) {
+      return opener
+    }
+    const candidates = [
+      ...document.querySelectorAll<HTMLElement>(
+        'button[aria-label="New Playlist"], nav[aria-label="Library and lists"] a[href], nav[aria-label="Sections"] a[href], main h1'
+      )
+    ]
+    return candidates.find((el) => el.getClientRects().length > 0) ?? true
+  }, [])
   // The Mac app's File and Help menus, plus Sidebar's New Playlist button (survives narrow resize).
   useEffect(() => {
     const onCommand = (event: Event) => {
       const command = (event as CustomEvent<string>).detail
       if (!canEdit && (command === "newPlaylist" || command === "newView")) return
-      if (command === "newPlaylist") setNewPlaylist(true)
+      if (command === "newPlaylist") {
+        openedFrom.current = document.activeElement
+        setMounted(true)
+        setNewPlaylist(true)
+      }
       if (command === "newView") void createView()
       if (command === "gettingStarted") showGettingStarted((to) => router.navigate({ to }))
     }
     document.addEventListener("podlist:command", onCommand)
     return () => document.removeEventListener("podlist:command", onCommand)
   }, [createView, router, canEdit])
-  if (!newPlaylist) return null
+  if (!mounted) return null
   return (
     <Suspense fallback={null}>
-      <LazyNewPlaylistDialog open={newPlaylist} onOpenChange={setNewPlaylist} />
+      <LazyNewPlaylistDialog
+        open={newPlaylist}
+        onOpenChange={setNewPlaylist}
+        onOpenChangeComplete={(stillOpen) => {
+          if (!stillOpen) setMounted(false)
+        }}
+        finalFocus={returnFocus}
+      />
     </Suspense>
   )
 }
@@ -338,12 +365,19 @@ function NowPlaying({ variant }: { readonly variant: "phone" | "desktop" }) {
       ? null
       : (state?.playlists.find((p) => p.id === currentPlaylistId)?.name ?? null)
   )
-  const queued = useAppStateValue((state) => {
-    if (currentPlaylistId === undefined || currentEpisodeId === undefined) return 0
-    const p = state?.playlists.find((item) => item.id === currentPlaylistId)
-    if (!p) return 0
-    return p.entries.length - 1 - p.entries.findIndex((e) => e.episodeId === currentEpisodeId)
-  })
+  const playlistEntries = useAppStateValue((state) =>
+    currentPlaylistId === undefined
+      ? undefined
+      : state?.playlists.find((item) => item.id === currentPlaylistId)?.entries
+  )
+  const queued = useMemo(() => {
+    if (playlistEntries === undefined || currentEpisodeId === undefined) return 0
+    return (
+      playlistEntries.length -
+      1 -
+      playlistEntries.findIndex((e) => e.episodeId === currentEpisodeId)
+    )
+  }, [playlistEntries, currentEpisodeId])
   if (current === null) return null
   // Nothing half-filled while the catalogue arrives on a new Device (APPEAR-11).
   const label = current.title ? `${current.podcast} · ${playlistName ?? ""}` : "\u00a0"

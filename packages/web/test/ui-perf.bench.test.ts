@@ -193,7 +193,18 @@ describe("UI performance benchmarks", () => {
     document.body.append(host)
     root = createRoot(host)
     registry = AtomRegistry.make()
-    registry.set(stateAtom, AsyncResult.success(initial))
+    // Seed playlist with an entry so SetCursor exercises a real cursor change below.
+    const seededState = State.apply(
+      initial,
+      Schema.decodeUnknownSync(Operation.Change)({
+        _tag: "AddEntry",
+        playlistId: "default",
+        episodeId: "ep-001",
+        placement: "last"
+      }),
+      { at: Units.EpochMillis.make(1) }
+    )
+    registry.set(stateAtom, AsyncResult.success(seededState))
 
     const renderList = (selected?: string) =>
       root!.render(
@@ -251,19 +262,34 @@ describe("UI performance benchmarks", () => {
     const starMs = performance.now() - starStart
     const starRowRenders = renderFacts.mock.calls.length
 
-    // Unrelated playlist/cursor update via stateAtom (simulating play/cursor change)
+    // Playlist cursor update via stateAtom (simulating play/cursor change)
     renderFacts.mockClear()
-    const unrelatedStart = performance.now()
+    const cursorStart = performance.now()
     const setCursor = Schema.decodeUnknownSync(Operation.Change)({
+      _tag: "SetCursor",
+      playlistId: "default",
+      episodeId: "ep-001"
+    })
+    const curState = AsyncResult.getOrThrow(registry.get(stateAtom))
+    const afterCursorState = State.apply(curState, setCursor, { at: Units.EpochMillis.make(2) })
+    await act(async () => registry!.set(stateAtom, AsyncResult.success(afterCursorState)))
+    const cursorUpdateMs = performance.now() - cursorStart
+    const cursorUpdateRowRenders = renderFacts.mock.calls.length
+
+    // Unrelated episode star update via stateAtom
+    renderFacts.mockClear()
+    const unrelatedStarStart = performance.now()
+    const unrelatedStar = Schema.decodeUnknownSync(Operation.Change)({
       _tag: "SetStar",
       episodeId: "ep-unrelated-999",
       starred: true
     })
-    const curState = AsyncResult.getOrThrow(registry.get(stateAtom))
-    const nextState = State.apply(curState, setCursor, { at: Units.EpochMillis.make(2) })
-    await act(async () => registry!.set(stateAtom, AsyncResult.success(nextState)))
-    const unrelatedMs = performance.now() - unrelatedStart
-    const unrelatedRowRenders = renderFacts.mock.calls.length
+    const afterUnrelatedStar = State.apply(afterCursorState, unrelatedStar, {
+      at: Units.EpochMillis.make(3)
+    })
+    await act(async () => registry!.set(stateAtom, AsyncResult.success(afterUnrelatedStar)))
+    const unrelatedStarMs = performance.now() - unrelatedStarStart
+    const unrelatedStarRowRenders = renderFacts.mock.calls.length
 
     console.log(
       "BENCH EpisodeList:",
@@ -276,8 +302,10 @@ describe("UI performance benchmarks", () => {
         sweep20AvgRowRenders: Number((sweepRowRenders / 20).toFixed(2)),
         starRowRenders,
         starMs: Number(starMs.toFixed(2)),
-        unrelatedStateRowRenders: unrelatedRowRenders,
-        unrelatedMs: Number(unrelatedMs.toFixed(2))
+        cursorUpdateRowRenders,
+        cursorUpdateMs: Number(cursorUpdateMs.toFixed(2)),
+        unrelatedStarRowRenders,
+        unrelatedStarMs: Number(unrelatedStarMs.toFixed(2))
       })
     )
   })

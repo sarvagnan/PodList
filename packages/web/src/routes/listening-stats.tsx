@@ -41,16 +41,16 @@ function ListeningStats() {
   const catalogue = useAtomValue(statsCatalogueAtom)
   const [tableOpen, setTableOpen] = useState(() => statsTableOpen.get() ?? false)
   const [aboutOpen, setAboutOpen] = useState(() => statsAboutOpen.get() ?? false)
-  const [today, setToday] = useState(() => {
+  const [dayRollover, setDayRollover] = useState(() => {
     const now = new Date()
-    return { key: localDayKey(now), date: now }
+    return { key: localDayKey(now), at: now.getTime() }
   })
   // Refresh calendar periods across midnight without recomputing stats every 30 s.
   useEffect(() => {
     const timer = setInterval(() => {
       const now = new Date()
       const key = localDayKey(now)
-      setToday((prev) => (prev.key === key ? prev : { key, date: now }))
+      setDayRollover((prev) => (prev.key === key ? prev : { key, at: now.getTime() }))
     }, 30_000)
     return () => clearInterval(timer)
   }, [])
@@ -63,8 +63,9 @@ function ListeningStats() {
     [facts, episodes]
   )
   const stats = useMemo(
-    () => Listening.stats(listeningLog ?? {}, played, today.date),
-    [listeningLog, played, today.date]
+    () =>
+      Listening.stats(listeningLog ?? {}, played, new Date(Math.max(dayRollover.at, Date.now()))),
+    [listeningLog, played, dayRollover.at]
   )
   const { empty, maximum, sameTotals } = useMemo(() => {
     const isEmpty = stats.totals.every((p) => p.seconds === 0 && p.finished === 0)

@@ -1,5 +1,6 @@
 import { useAtomValue } from "@effect/atom-react"
 import { State } from "@podlist/domain"
+import { Option } from "effect"
 import { AsyncResult, Atom } from "effect/reactivity"
 import { nextLastTargetAtom } from "./episodeActions.ts"
 import { nowPlayingAtom, stateAtom, syncStatusAtom } from "./runtime.ts"
@@ -22,44 +23,39 @@ export interface SidebarState {
   readonly trashCount: number
 }
 
-const sidebarStateAtom = (() => {
-  let prev: SidebarState | null = null
-  return Atom.make((get): SidebarState | null => {
-    const state = AsyncResult.getOrElse(get(stateAtom), () => null)
-    if (state === null) {
-      prev = null
-      return null
-    }
-    const trashCount = State.trashOf(state).length
-    if (
-      prev !== null &&
-      prev.activePlaylistId === state.activePlaylistId &&
-      prev.trashCount === trashCount &&
-      prev.views.length === state.views.length &&
-      prev.playlists.length === state.playlists.length &&
-      prev.views.every((v, i) => v.id === state.views[i]!.id && v.name === state.views[i]!.name) &&
-      prev.playlists.every(
-        (p, i) =>
-          p.id === state.playlists[i]!.id &&
-          p.name === state.playlists[i]!.name &&
-          p.count === state.playlists[i]!.entries.length
-      )
-    ) {
-      return prev
-    }
-    prev = {
-      views: state.views.map((v) => ({ id: v.id, name: v.name })),
-      playlists: state.playlists.map((p) => ({
-        id: p.id,
-        name: p.name,
-        count: p.entries.length
-      })),
-      activePlaylistId: state.activePlaylistId,
-      trashCount
-    }
+// Registry-local projection via get.self() avoids cross-registry shared state.
+export const sidebarStateAtom = Atom.make((get): SidebarState | null => {
+  const prev = Option.getOrElse(get.self<SidebarState | null>(), () => null)
+  const state = AsyncResult.getOrElse(get(stateAtom), () => null)
+  if (state === null) return null
+  const trashCount = State.trashOf(state).length
+  if (
+    prev !== null &&
+    prev.activePlaylistId === state.activePlaylistId &&
+    prev.trashCount === trashCount &&
+    prev.views.length === state.views.length &&
+    prev.playlists.length === state.playlists.length &&
+    prev.views.every((v, i) => v.id === state.views[i]!.id && v.name === state.views[i]!.name) &&
+    prev.playlists.every(
+      (p, i) =>
+        p.id === state.playlists[i]!.id &&
+        p.name === state.playlists[i]!.name &&
+        p.count === state.playlists[i]!.entries.length
+    )
+  ) {
     return prev
-  })
-})()
+  }
+  return {
+    views: state.views.map((v) => ({ id: v.id, name: v.name })),
+    playlists: state.playlists.map((p) => ({
+      id: p.id,
+      name: p.name,
+      count: p.entries.length
+    })),
+    activePlaylistId: state.activePlaylistId,
+    trashCount
+  }
+})
 
 /** Narrow sidebar projection: ignores Positions, cursors, reorders, stars and played toggles. */
 export const useSidebarState = () => useAtomValue(sidebarStateAtom)

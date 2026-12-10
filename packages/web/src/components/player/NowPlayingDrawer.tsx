@@ -135,12 +135,19 @@ const MainPage = memo(function MainPage() {
       ? ""
       : (state?.playlists.find((p) => p.id === currentPlaylistId)?.name ?? "")
   )
-  const queued = useAppStateValue((state) => {
-    if (currentPlaylistId === undefined || currentEpisodeId === undefined) return 0
-    const p = state?.playlists.find((item) => item.id === currentPlaylistId)
-    if (!p) return 0
-    return p.entries.length - 1 - p.entries.findIndex((e) => e.episodeId === currentEpisodeId)
-  })
+  const playlistEntries = useAppStateValue((state) =>
+    currentPlaylistId === undefined
+      ? undefined
+      : state?.playlists.find((item) => item.id === currentPlaylistId)?.entries
+  )
+  const queued = useMemo(() => {
+    if (playlistEntries === undefined || currentEpisodeId === undefined) return 0
+    return (
+      playlistEntries.length -
+      1 -
+      playlistEntries.findIndex((e) => e.episodeId === currentEpisodeId)
+    )
+  }, [playlistEntries, currentEpisodeId])
   if (current === null) return null
   const chapter = current.chapters[chapterAt(current.chapters, current.position)]
   const seek = (seconds: number | null) => seconds !== null && control({ _tag: "seek", seconds })

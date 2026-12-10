@@ -9,9 +9,13 @@ const notesCache = new Map<string, ReadonlyArray<ReadonlyArray<NotePart>>>()
 
 const namedEntities: Record<string, string> = {
   amp: "&",
+  AMP: "&",
   lt: "<",
+  LT: "<",
   gt: ">",
+  GT: ">",
   quot: '"',
+  QUOT: '"',
   apos: "'",
   nbsp: "\u00a0",
   mdash: "\u2014",
@@ -22,7 +26,9 @@ const namedEntities: Record<string, string> = {
   ldquo: "\u201c",
   rdquo: "\u201d",
   copy: "\u00a9",
+  COPY: "\u00a9",
   reg: "\u00ae",
+  REG: "\u00ae",
   trade: "\u2122",
   bull: "\u2022",
   middot: "\u00b7",
@@ -45,6 +51,37 @@ const namedEntities: Record<string, string> = {
   zwj: "\u200d"
 }
 
+// HTML5 numeric character reference replacement table for 0x80..0x9F (Windows-1252).
+const windows1252: Record<number, number> = {
+  0x80: 0x20ac,
+  0x82: 0x201a,
+  0x83: 0x0192,
+  0x84: 0x201e,
+  0x85: 0x2026,
+  0x86: 0x2020,
+  0x87: 0x2021,
+  0x88: 0x02c6,
+  0x89: 0x2030,
+  0x8a: 0x0160,
+  0x8b: 0x2039,
+  0x8c: 0x0152,
+  0x8e: 0x017d,
+  0x91: 0x2018,
+  0x92: 0x2019,
+  0x93: 0x201c,
+  0x94: 0x201d,
+  0x95: 0x2022,
+  0x96: 0x2013,
+  0x97: 0x2014,
+  0x98: 0x02dc,
+  0x99: 0x2122,
+  0x9a: 0x0161,
+  0x9b: 0x203a,
+  0x9c: 0x0153,
+  0x9e: 0x017e,
+  0x9f: 0x0178
+}
+
 const rareEntityCache = new Map<string, string>()
 let entityDecoder: HTMLTextAreaElement | null = null
 
@@ -64,10 +101,11 @@ const codePointToChar = (cp: number): string => {
   if (!Number.isFinite(cp) || cp <= 0 || cp > 0x10ffff || (cp >= 0xd800 && cp <= 0xdfff)) {
     return "\ufffd"
   }
-  return String.fromCodePoint(cp)
+  const mapped = cp >= 0x80 && cp <= 0x9f ? windows1252[cp] : undefined
+  return String.fromCodePoint(mapped ?? cp)
 }
 
-const entityPattern = /&(?:#(\d+);?|#x([0-9a-fA-F]+);?|([a-zA-Z][a-zA-Z0-9]+);)/g
+const entityPattern = /&(?:#(\d+);?|#[xX]([0-9a-fA-F]+);?|([a-zA-Z][a-zA-Z0-9]+);)/g
 
 const decodeEntities = (text: string): string => {
   if (!text.includes("&")) return text
@@ -75,8 +113,7 @@ const decodeEntities = (text: string): string => {
     if (dec !== undefined) return codePointToChar(Number.parseInt(dec, 10))
     if (hex !== undefined) return codePointToChar(Number.parseInt(hex, 16))
     if (named !== undefined) {
-      const known = namedEntities[named] ?? namedEntities[named.toLowerCase()]
-      return known !== undefined ? known : decodeRareEntity(match)
+      return Object.hasOwn(namedEntities, named) ? namedEntities[named]! : decodeRareEntity(match)
     }
     return match
   })
@@ -97,16 +134,14 @@ const safeLink = (href: string | null): string | null => {
   }
 }
 
-const rawSkipTags = new Set(["script", "style", "noscript", "iframe"])
+const rawSkipTags = new Set(["script", "style", "noscript", "iframe", "title"])
 const nestedSkipTags = new Set(["template", "object", "svg", "math"])
 const blockBreakTags = new Set(["p", "div", "li", "h1", "h2", "h3", "h4", "h5", "h6"])
 
+const isAsciiAlpha = (code: number) => (code >= 65 && code <= 90) || (code >= 97 && code <= 122)
+
 const isTagNameChar = (code: number) =>
-  (code >= 65 && code <= 90) ||
-  (code >= 97 && code <= 122) ||
-  (code >= 48 && code <= 57) ||
-  code === 45 ||
-  code === 58
+  isAsciiAlpha(code) || (code >= 48 && code <= 57) || code === 45 || code === 58
 
 const isWhitespace = (code: number) =>
   code === 32 || code === 9 || code === 10 || code === 13 || code === 12
@@ -178,32 +213,44 @@ const scanTagEnd = (
   return { end: len, selfClosing: false, href }
 }
 
-/** Find the closing `</tag>` for raw-text skip tags like `<script>` or `<style>`. */
-const findRawCloseTag = (html: string, from: number, tag: string): number => {
+/** Find the closing `</tag>` for raw-text/RCDATA tags (`<script>`, `<style>`, `<textarea>`). */
+const findRawCloseTagBounds = (
+  html: string,
+  from: number,
+  tag: string
+): { readonly contentEnd: number; readonly tagEnd: number } => {
   const len = html.length
   const tagLen = tag.length
   let i = from
   while (i < len) {
     const lt = html.indexOf("</", i)
-    if (lt === -1) return len
+    if (lt === -1) return { contentEnd: len, tagEnd: len }
     const nameStart = lt + 2
     const nameEnd = nameStart + tagLen
     if (nameEnd <= len && html.slice(nameStart, nameEnd).toLowerCase() === tag) {
       const next = nameEnd < len ? html.charCodeAt(nameEnd) : 62
       if (next === 62 /* > */ || isWhitespace(next) || next === 47 /* / */) {
         const gt = html.indexOf(">", nameEnd)
-        return gt === -1 ? len : gt + 1
+        return { contentEnd: lt, tagEnd: gt === -1 ? len : gt + 1 }
       }
     }
     i = lt + 2
   }
-  return len
+  return { contentEnd: len, tagEnd: len }
 }
 
-/** Skip a nested container like `<svg>...</svg>` or `<template>...</template>`. */
-const findNestedCloseTag = (html: string, from: number, tag: string): number => {
+const findRawCloseTag = (html: string, from: number, tag: string): number =>
+  findRawCloseTagBounds(html, from, tag).tagEnd
+
+/** Skip a nested container like `<svg>...</svg>`, `<template>...</template>`, or `<head>...</head>`,
+ * respecting comments, raw-text children, and quoted attribute values. */
+const findNestedCloseTag = (
+  html: string,
+  from: number,
+  tag: string,
+  stopBeforeBody = false
+): number => {
   const len = html.length
-  const tagLen = tag.length
   let depth = 1
   let i = from
   while (i < len && depth > 0) {
@@ -214,20 +261,37 @@ const findNestedCloseTag = (html: string, from: number, tag: string): number => 
       i = close === -1 ? len : close + 3
       continue
     }
-    const isClose = lt + 1 < len && html.charCodeAt(lt + 1) === 47 /* / */
-    const nameStart = isClose ? lt + 2 : lt + 1
-    const nameEnd = nameStart + tagLen
-    if (nameEnd <= len && html.slice(nameStart, nameEnd).toLowerCase() === tag) {
-      const next = nameEnd < len ? html.charCodeAt(nameEnd) : 62
-      if (next === 62 /* > */ || isWhitespace(next) || next === 47 /* / */) {
-        const scanned = scanTagEnd(html, nameEnd, false)
-        if (isClose) depth--
-        else if (!scanned.selfClosing) depth++
-        i = scanned.end
-        continue
-      }
+    if (html.startsWith("<![CDATA[", lt)) {
+      const close = html.indexOf("]]>", lt + 9)
+      i = close === -1 ? len : close + 3
+      continue
     }
-    i = lt + 1
+    if (lt + 1 >= len) return len
+    const nextCode = html.charCodeAt(lt + 1)
+    const isClose = nextCode === 47 /* / */
+    const nameStart = isClose ? lt + 2 : lt + 1
+    if (nameStart >= len || !isAsciiAlpha(html.charCodeAt(nameStart))) {
+      i = lt + 1
+      continue
+    }
+    let nameEnd = nameStart + 1
+    while (nameEnd < len && isTagNameChar(html.charCodeAt(nameEnd))) nameEnd++
+    const otherTag = html.slice(nameStart, nameEnd).toLowerCase()
+    if (stopBeforeBody && !isClose && otherTag === "body") {
+      return lt
+    }
+    const scanned = scanTagEnd(html, nameEnd, false)
+    if (otherTag === tag) {
+      if (isClose) depth--
+      else if (!scanned.selfClosing) depth++
+      i = scanned.end
+      continue
+    }
+    if (!isClose && !scanned.selfClosing && rawSkipTags.has(otherTag)) {
+      i = findRawCloseTag(html, scanned.end, otherTag)
+      continue
+    }
+    i = scanned.end
   }
   return i
 }
@@ -362,15 +426,20 @@ const parseShowNotes = (html: string): ReadonlyArray<ReadonlyArray<NotePart>> =>
 
     const isClose = nextCode === 47 /* / */
     const nameStart = isClose ? lt + 2 : lt + 1
-    let nameEnd = nameStart
-    while (nameEnd < len && isTagNameChar(html.charCodeAt(nameEnd))) nameEnd++
-
-    if (nameEnd === nameStart) {
-      // Bare `<` or `</` not starting a valid tag name: treat literally.
-      appendText("<", currentHref)
-      i = lt + 1
+    if (nameStart >= len || !isAsciiAlpha(html.charCodeAt(nameStart))) {
+      if (isClose) {
+        // HTML5 end-tag open with non-alpha: `</>` is ignored, `</...>` is a bogus comment.
+        const close = html.indexOf(">", nameStart)
+        i = close === -1 ? len : close + 1
+      } else {
+        // Bare `<` followed by a digit/punctuation (e.g. `<3`): literal text per HTML5.
+        appendText("<", currentHref)
+        i = lt + 1
+      }
       continue
     }
+    let nameEnd = nameStart + 1
+    while (nameEnd < len && isTagNameChar(html.charCodeAt(nameEnd))) nameEnd++
 
     const tag = html.slice(nameStart, nameEnd).toLowerCase()
     const scanned = scanTagEnd(html, nameEnd, !isClose && tag === "a")
@@ -390,6 +459,22 @@ const parseShowNotes = (html: string): ReadonlyArray<ReadonlyArray<NotePart>> =>
       continue
     }
 
+    if (tag === "head") {
+      flush()
+      if (!scanned.selfClosing) i = findNestedCloseTag(html, i, "head", true)
+      continue
+    }
+    if (tag === "textarea") {
+      if (!scanned.selfClosing) {
+        const bounds = findRawCloseTagBounds(html, i, "textarea")
+        appendText(
+          decodeEntities(html.slice(i, bounds.contentEnd).replace(/\r\n?/g, "\n")),
+          currentHref
+        )
+        i = bounds.tagEnd
+      }
+      continue
+    }
     if (rawSkipTags.has(tag)) {
       flush()
       i = findRawCloseTag(html, i, tag)

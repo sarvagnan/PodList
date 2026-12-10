@@ -11,10 +11,14 @@ import { usePlaylistActions } from "./usePlaylistActions.ts"
 /** Names a new Playlist; a Playlist needs a name. */
 export function NewPlaylistDialog({
   open,
-  onOpenChange
+  onOpenChange,
+  onOpenChangeComplete,
+  finalFocus
 }: {
   readonly open: boolean
   readonly onOpenChange: (open: boolean) => void
+  readonly onOpenChangeComplete?: (open: boolean) => void
+  readonly finalFocus?: Dialog.Popup.Props["finalFocus"]
 }) {
   const canEdit = useCanEdit()
   const id = useId()
@@ -52,13 +56,18 @@ export function NewPlaylistDialog({
     close(false)
   }
   return (
-    <Dialog.Root open={open} onOpenChange={close}>
+    <Dialog.Root
+      open={open}
+      onOpenChange={close}
+      {...(onOpenChangeComplete === undefined ? {} : { onOpenChangeComplete })}
+    >
       <Dialog.Portal>
         <Dialog.Backdrop className="fixed inset-0 z-40 bg-black/40 transition-opacity data-[ending-style]:opacity-0 data-[starting-style]:opacity-0" />
         <Dialog.Popup
           data-sheet="dialog"
           onKeyDown={wrapTab}
           initialFocus={nameField}
+          {...(finalFocus === undefined ? {} : { finalFocus })}
           className="fixed inset-x-0 bottom-0 z-50 max-h-[90dvh] overflow-y-auto rounded-t-2xl bg-card px-5 pt-5 pb-[max(env(safe-area-inset-bottom),20px)] shadow-xl transition-transform data-[ending-style]:translate-y-full data-[starting-style]:translate-y-full md:inset-auto md:top-1/2 md:left-1/2 md:w-[min(26rem,calc(100vw-32px))] md:-translate-x-1/2 md:-translate-y-1/2 md:rounded-2xl md:data-[ending-style]:translate-y-[-45%] md:data-[ending-style]:opacity-0 md:data-[starting-style]:translate-y-[-45%] md:data-[starting-style]:opacity-0"
         >
           <div className="flex items-start justify-between gap-4">
