@@ -13,7 +13,7 @@ private class FeedNetwork : PublisherTransport {
     var body = xml()
     var status = 200
     val statusByUrl = mutableMapOf<String, Int>()
-    val requests = mutableListOf<Pair<String, Map<String, String>>>()
+    val requests: MutableList<Pair<String, Map<String, String>>> = java.util.Collections.synchronizedList(mutableListOf())
     override fun get(url: String, headers: Map<String, String>): PublisherResponse {
         requests += url to headers
         return PublisherResponse(statusByUrl[url] ?: status, body, "etag-v1", "yesterday")
@@ -279,6 +279,34 @@ class DeviceLibraryTest {
         assertEquals(listOf(feedUrl), Opml.parse(library.exportOpml()))
         assertFails { library.importOpml("<broken>") }
     }
+    @Test fun `pollFeeds fetches multiple due feeds with bounded concurrency and serializes DB writes`() {
+        LocalDatabase(":memory:", standalone = true).use { db ->
+            db.ensureState()
+            val active = java.util.concurrent.atomic.AtomicInteger(0)
+            val maxConcurrent = java.util.concurrent.atomic.AtomicInteger(0)
+            val barrier = java.util.concurrent.CountDownLatch(3)
+            var now = 1_800_000_000_000L
+            val library = DeviceLibrary(db, PublisherTransport { url, _ ->
+                if (now > 1_800_000_000_000L) {
+                    val cur = active.incrementAndGet()
+                    maxConcurrent.accumulateAndGet(cur, ::maxOf)
+                    barrier.countDown()
+                    barrier.await(2, java.util.concurrent.TimeUnit.SECONDS)
+                    active.decrementAndGet()
+                }
+                PublisherResponse(200, xml(guid = "g-${url.substringAfterLast('/')}", audio = "$url/audio.mp3"), "etag-$url", null)
+            }) { now }
+            val subs = (1..8).map { i -> library.subscribe("https://podcast.test/feed-$i") }
+            now += DeviceLibrary.PollMillis + 1_000L
+            val summary = library.refreshAllFeeds()
+            assertEquals(8, summary.checked)
+            assertEquals(8, summary.updated)
+            assertEquals(0, summary.failed)
+            assertTrue(maxConcurrent.get() in 2..6, "Expected bounded concurrency in 2..6, saw ${maxConcurrent.get()}")
+            assertEquals(8, subs.sumOf { db.podcastEpisodes(it.id).size })
+        }
+    }
+
     @Test fun `local edits listening and concrete intentions survive restart with no outbox`() {
         val path = Files.createTempFile("device-library", ".sqlite")
         try {

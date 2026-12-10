@@ -6,7 +6,7 @@ package app.podlist.data
  * Space is bounded by the feed size plus a 101-element stack; no recursive parsing.
  */
 internal class FeedXml(source: String) {
-    private val xml = source.replace("\r\n", "\n").replace('\r', '\n')
+    private val xml = if ('\r' in source) source.replace("\r\n", "\n").replace('\r', '\n') else source
     private var pos = 0
     private fun after(marker: String, start: Int): Int {
         val end = xml.indexOf(marker, start)
@@ -33,7 +33,21 @@ internal class FeedXml(source: String) {
     fun read(open: (String, Map<String, String>) -> Unit, close: (String) -> Unit, text: (String) -> Unit) {
         val stack = ArrayList<String>()
         val pending = StringBuilder()
-        fun flush() { text(decodeFeedEntities(pending.toString().trim())); pending.setLength(0) }
+        fun flush() {
+            val n = pending.length
+            if (n == 0) return
+            var start = 0
+            while (start < n && pending[start] <= ' ') start++
+            var end = n
+            while (end > start && pending[end - 1] <= ' ') end--
+            if (start < end) {
+                val slice = pending.substring(start, end)
+                pending.setLength(0)
+                text(decodeFeedEntities(slice))
+            } else {
+                pending.setLength(0)
+            }
+        }
         while (pos < xml.length) {
             if (xml[pos] != '<') {
                 val end = xml.indexOf('<', pos).let { if (it < 0) xml.length else it }
@@ -58,7 +72,7 @@ internal class FeedXml(source: String) {
                     while (pos < xml.length && !xml[pos].isWhitespace() && xml[pos] != '/' && xml[pos] != '>') pos++
                     val name = xml.substring(start, pos)
                     require(name.isNotEmpty()) { "Missing tag name" }
-                    val attributes = HashMap<String, String>()
+                    var attributes: HashMap<String, String>? = null
                     var selfClosing = false
                     while (true) {
                         while (pos < xml.length && xml[pos].isWhitespace()) pos++
@@ -78,12 +92,13 @@ internal class FeedXml(source: String) {
                                 val valueStart = pos
                                 pos = xml.indexOf(quote, pos)
                                 require(pos >= 0) { "Unclosed attribute" }
-                                attributes[key] = decodeFeedEntities(xml.substring(valueStart, pos).trim()); pos++
+                                val map = attributes ?: HashMap<String, String>(4).also { attributes = it }
+                                map[key] = decodeFeedEntities(xml.substring(valueStart, pos).trim()); pos++
                             }
                         }
                     }
                     require(selfClosing || stack.size <= 100) { "XML nesting is too deep" }
-                    open(name, attributes)
+                    open(name, attributes ?: emptyMap())
                     if (selfClosing) close(name) else stack.add(name)
                 }
             }
@@ -104,7 +119,7 @@ private val feedEntities = mapOf(
     "inr" to "₹", "af" to "؋", "birr" to "ብር", "peso" to "₱", "rub" to "₽", "won" to "₩", "yuan" to "¥", "cedil" to "¸"
 )
 private val feedReference = Regex("&(#x[0-9a-fA-F]+|#X[0-9a-fA-F]+|#[0-9]+|[a-zA-Z][a-zA-Z0-9]*);")
-private fun decodeFeedEntities(raw: String): String = feedReference.replace(raw) { match ->
+private fun decodeFeedEntities(raw: String): String = if ('&' !in raw) raw else feedReference.replace(raw) { match ->
     val token = match.groupValues[1]
     if (!token.startsWith('#')) feedEntities[token] ?: match.value
     else {

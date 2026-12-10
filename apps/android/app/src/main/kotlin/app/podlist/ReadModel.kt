@@ -14,16 +14,34 @@ internal data class ScreenData(
 /** One consistent local read. Saved Views always execute the shared compiler, never a cached id list.
  * Background player reads cannot declare an Add flow closed; navigation supplies its actual state. */
 internal fun readScreen(db: LocalDatabase, route: String?, addFlowOpen: Boolean? = null): ScreenData {
-    val data = db.transaction {
-        initializeGettingStarted()
+    val data = db.readTransaction {
+        if (getMeta("gettingStartedChecked") == null) initializeGettingStarted()
         val state = loadState()
-        val subscriptionRows = query("SELECT s.*, f.failures AS refresh_failures, f.checked_at AS refresh_checked_at, (SELECT count(*) FROM episode e WHERE e.subscription_id = s.id) AS episode_count FROM subscription s LEFT JOIN feed_state f ON f.subscription_id = s.id ORDER BY s.title COLLATE NOCASE, s.id")
+        val subscriptionRows = query("""
+            SELECT s.*, f.failures AS refresh_failures, f.checked_at AS refresh_checked_at,
+              COALESCE(ec.cnt, 0) AS episode_count, rm.value AS refreshed_at_raw
+            FROM subscription s
+            LEFT JOIN feed_state f ON f.subscription_id = s.id
+            LEFT JOIN (SELECT subscription_id, count(*) AS cnt FROM episode GROUP BY subscription_id) ec ON ec.subscription_id = s.id
+            LEFT JOIN sync_meta rm ON rm.key = 'feedRefreshed:' || s.id
+            ORDER BY s.title COLLATE NOCASE, s.id
+        """.trimIndent())
         val overrides = pendingSubscriptionOverrides()
+        val overridesBySub = if (overrides.isEmpty()) emptyMap() else overrides.associateBy { it.subscriptionId }
         val subscriptions = subscriptionRows.map { original ->
-            val row = original + ("refreshed_at" to getMeta("feedRefreshed:${original["id"]}")?.toLongOrNull())
-            overrides.lastOrNull { it.subscriptionId == row["id"] }?.let {
-            row + mapOf("playback_settings" to ProtocolJson.encodeToString(PlaybackSettingsOverride.serializer(), it.playbackSettings), "played_threshold" to it.playedThreshold)
-        } ?: row }
+            val subId = original["id"] as String
+            val refreshedAt = (original["refreshed_at_raw"] as? String)?.toLongOrNull()
+            val override = overridesBySub[subId]
+            val mutable = LinkedHashMap<String, Any?>(original.size + 2)
+            mutable.putAll(original)
+            mutable.remove("refreshed_at_raw")
+            mutable["refreshed_at"] = refreshedAt
+            if (override != null) {
+                mutable["playback_settings"] = ProtocolJson.encodeToString(PlaybackSettingsOverride.serializer(), override.playbackSettings)
+                mutable["played_threshold"] = override.playedThreshold
+            }
+            mutable
+        }
         val id = route?.substringAfter(':', "")
         val episodes = when {
             route?.startsWith("view:") == true -> state.views.find { it.id == id }?.let { evaluate(it, System.currentTimeMillis()) }.orEmpty()
@@ -31,7 +49,7 @@ internal fun readScreen(db: LocalDatabase, route: String?, addFlowOpen: Boolean?
             (route?.startsWith("playlist:") == true || route?.startsWith("playlist-settings:") == true) -> {
                 val playlist = state.playlists.find { it.id == id }
                 val ids = (playlist?.entries.orEmpty().map { it.episodeId } + playlist?.history.orEmpty().map { it.episodeId } + playlist?.timeline.orEmpty().map { it.episodeId } + playlist?.edits.orEmpty().map { it.episodeId }).distinct()
-                ids.chunked(500).flatMap { chunk -> episodeRows(chunk) }
+                ids.chunked(500).flatMap { chunk -> episodeSummaryRows(chunk) }
             }
             route == "listening-stats" -> query("SELECT e.id FROM episode_state st JOIN episode e ON e.id = st.episode_id WHERE st.played_source IS NOT NULL")
             route?.startsWith("episode:") == true -> episodeRows(listOf(id!!))
@@ -39,7 +57,8 @@ internal fun readScreen(db: LocalDatabase, route: String?, addFlowOpen: Boolean?
         }
         // Android opens the Views overview. Its detail Views keep their own empty states.
         val introduction = gettingStartedVisible(addFlowOpen = addFlowOpen != false) && (route == null || addFlowOpen == true)
-        ScreenData(state, subscriptions, episodes, getMeta("starterViewsMade") != null || getMeta("userCursor") != null, getMeta("starterViewsMade") != null || getMeta("catalogueCursor") != null, introduction)
+        val starterViewsMade = getMeta("starterViewsMade") != null
+        ScreenData(state, subscriptions, episodes, starterViewsMade || getMeta("userCursor") != null, starterViewsMade || getMeta("catalogueCursor") != null, introduction)
     }
     val positions = buildMap {
         for (playlist in data.state.playlists) for (entry in playlist.entries) {
@@ -53,6 +72,15 @@ internal fun readScreen(db: LocalDatabase, route: String?, addFlowOpen: Boolean?
     } else null
     return data.copy(episodePositions = positions, listeningStats = stats)
 }
+
+private fun LocalDatabase.episodeSummaryRows(ids: List<String>): List<Row> = query("""
+    SELECT e.id, e.subscription_id, e.title, e.published, e.duration, e.artwork_url,
+      s.title AS podcast, s.artwork_url AS podcast_artwork_url, s.website_url AS podcast_website_url, s.feed_url AS feed_url,
+      st.played_at, COALESCE(st.starred, 0) AS starred
+    FROM episode e JOIN subscription s ON s.id = e.subscription_id
+    LEFT JOIN episode_state st ON st.episode_id = e.id
+    WHERE e.id IN (${ids.joinToString(",") { "?" }})
+""".trimIndent(), ids)
 
 private fun LocalDatabase.episodeRows(ids: List<String>): List<Row> = query("""
     SELECT e.*, s.title AS podcast, s.artwork_url AS podcast_artwork_url, s.website_url AS podcast_website_url, s.feed_url AS feed_url,

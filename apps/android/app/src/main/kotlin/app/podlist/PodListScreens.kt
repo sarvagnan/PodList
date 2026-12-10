@@ -493,7 +493,7 @@ internal fun EpisodeList(rows: List<Row>, data: ScreenData, session: Session, op
 }
 
 @Composable
-internal fun EpisodeRow(row: Row, data: ScreenData, session: Session, position: Double? = null, entryPlaylist: String? = null, entryLabel: String? = null, showActions: Boolean = true, showArtwork: Boolean = true, showPodcast: Boolean = true, detail: Boolean = false, actionsEnabled: Boolean = true, actionBusy: Boolean = false, reserveBusySlot: Boolean = false, rowModifier: Modifier = Modifier, addAction: (() -> Unit)? = null, playAction: (() -> Unit)? = null, actionError: @Composable () -> Unit = {}, onClick: (() -> Unit)? = null) {
+internal fun EpisodeRow(row: Row, data: ScreenData, session: Session, position: Double? = null, entryPlaylist: String? = null, entryLabel: String? = null, showActions: Boolean = true, showArtwork: Boolean = true, showPodcast: Boolean = true, detail: Boolean = false, actionsEnabled: Boolean = true, actionBusy: Boolean = false, reserveBusySlot: Boolean = false, rowModifier: Modifier = Modifier, addAction: (() -> Unit)? = null, playAction: (() -> Unit)? = null, actionError: @Composable () -> Unit = {}, entryIndex: Int = -1, entryPlaylistObj: Playlist? = null, onClick: (() -> Unit)? = null) {
     val model = LocalAppModel.current
     val add = LocalAddEpisode.current
     val started = LocalPlaybackStarted.current
@@ -503,6 +503,7 @@ internal fun EpisodeRow(row: Row, data: ScreenData, session: Session, position: 
     val progress = position ?: data.episodePositions[id] ?: 0.0
     val duration = (row["duration"] as? Number)?.toDouble()
     val stacked = LocalDensity.current.fontScale >= 1.5f && entryPlaylist == null
+    val resolvedPlaylist = entryPlaylistObj ?: entryPlaylist?.let { pid -> data.state.playlists.first { it.id == pid } }
     val actions: @Composable () -> Unit = {
         if (entryPlaylist == null) ActionIcon(R.drawable.ic_playlist_add, stringResource(R.string.add_to_playlist), enabled = actionsEnabled) { if (addAction != null) addAction() else add(id) }
         ActionIcon(R.drawable.ic_play, stringResource(if (entryPlaylist == null) R.string.play_now else R.string.play_from_here), enabled = actionsEnabled) {
@@ -511,7 +512,7 @@ internal fun EpisodeRow(row: Row, data: ScreenData, session: Session, position: 
                 started()
             }
         }
-        if (entryPlaylist != null) EntryMenu(data.state.playlists.first { it.id == entryPlaylist }, id)
+        if (resolvedPlaylist != null) EntryMenu(resolvedPlaylist, id, entryIndex = entryIndex)
     }
     val progressLabel = stringResource(R.string.playback_position)
     val downloads by model.downloads(session).status.collectAsState()
@@ -530,7 +531,7 @@ internal fun EpisodeRow(row: Row, data: ScreenData, session: Session, position: 
     Column(Modifier.background(if (selecting && id in selection.ids) MaterialTheme.colorScheme.secondaryContainer else androidx.compose.ui.graphics.Color.Transparent)) {
         Row(rowModifier.fillMaxWidth().semantics { stateDescription = accessibleState }.then(if (selecting) Modifier.toggleable(id in selection.ids, role = Role.Checkbox) { selection.toggle(id) }.semantics(mergeDescendants = true) {} else if (onClick != null && selection != null) Modifier.combinedClickable(onClick = onClick, onLongClickLabel = stringResource(R.string.select_episode), onLongClick = { selection.toggle(id) }) else if (onClick != null) Modifier.clickable(onClick = onClick) else Modifier).padding(horizontal = 16.dp, vertical = if (entryPlaylist != null || stacked) 8.dp else 14.dp), horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = androidx.compose.ui.Alignment.CenterVertically) {
             if (selecting) Checkbox(id in selection.ids, null)
-            else if (entryPlaylist != null) EntryDragHandle(data.state.playlists.first { it.id == entryPlaylist }, id)
+            else if (resolvedPlaylist != null) EntryDragHandle(resolvedPlaylist, id, entryIndex = entryIndex)
             else if (showArtwork) ArtworkImage(session, row["artwork_url"] as? String ?: row["podcast_artwork_url"] as? String, placeholderTitle = row["podcast"] as? String)
             Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(4.dp)) {
                 entryLabel?.let { Text(it, color = MaterialTheme.colorScheme.onSurfaceVariant, style = MaterialTheme.typography.labelLarge) }
@@ -657,7 +658,16 @@ internal fun EmptyState(resource: Int, actionLabel: Int? = null, actionEnabled: 
 }
 @Composable internal fun Loading() { Column(Modifier.fillMaxSize().safeDrawingPadding().padding(24.dp), verticalArrangement = Arrangement.spacedBy(16.dp)) { CircularProgressIndicator(Modifier.then(ProgressModifier(R.string.loading))); Text(stringResource(R.string.loading)) } }
 
-internal fun date(millis: Long): String = DateTimeFormatter.ofLocalizedDate(FormatStyle.MEDIUM).withZone(ZoneId.systemDefault()).format(Instant.ofEpochMilli(millis))
+private val localizedDateFormatters = java.util.concurrent.ConcurrentHashMap<Pair<java.util.Locale, ZoneId>, DateTimeFormatter>()
+private val shortDateFormatters = java.util.concurrent.ConcurrentHashMap<Pair<java.util.Locale, String>, DateTimeFormatter>()
+
+internal fun date(millis: Long): String {
+    val key = java.util.Locale.getDefault() to ZoneId.systemDefault()
+    val formatter = localizedDateFormatters.computeIfAbsent(key) { (locale, zone) ->
+        DateTimeFormatter.ofLocalizedDate(FormatStyle.MEDIUM).withLocale(locale).withZone(zone)
+    }
+    return formatter.format(Instant.ofEpochMilli(millis))
+}
 @Composable internal fun lengthLabel(seconds: Double): String {
     val minutes = ((seconds + 30) / 60).toLong()
     return if (minutes >= 60) stringResource(R.string.length_hours, minutes / 60, minutes % 60) else stringResource(R.string.length_minutes, minutes)
@@ -667,8 +677,12 @@ internal fun shortDate(millis: Long): String {
     val zone = ZoneId.systemDefault()
     val at = Instant.ofEpochMilli(millis).atZone(zone)
     val skeleton = if (at.year == java.time.Year.now(zone).value) "MMMd" else "yMMMd"
-    val pattern = android.text.format.DateFormat.getBestDateTimePattern(java.util.Locale.getDefault(), skeleton)
-    return DateTimeFormatter.ofPattern(pattern).format(at).replace(' ', '\u00a0')
+    val locale = java.util.Locale.getDefault()
+    val formatter = shortDateFormatters.computeIfAbsent(locale to skeleton) { (loc, skel) ->
+        val pattern = android.text.format.DateFormat.getBestDateTimePattern(loc, skel)
+        DateTimeFormatter.ofPattern(pattern, loc)
+    }
+    return formatter.format(at).replace(' ', '\u00a0')
 }
 
 internal fun duration(seconds: Double): String { val s = seconds.toLong(); return if (s >= 3600) "%d:%02d:%02d".format(s / 3600, s / 60 % 60, s % 60) else "%d:%02d".format(s / 60, s % 60) }

@@ -78,12 +78,19 @@ class SyncClient(private val db: LocalDatabase, private val transport: SyncTrans
         }
         val since = db.getMeta("userCursor")?.toLong() ?: 0
         val text = transport.request("GET", "/api/sync/pull?since=$since", null)
-        val operations = ProtocolJson.parseToJsonElement(text).jsonObject["operations"] as? JsonArray
-        if (operations.orEmpty().any { operation ->
-            val tag = (operation as? JsonObject)?.get("change")?.let { it as? JsonObject }?.get("_tag")?.jsonPrimitive?.content
-            tag != null && tag !in SyncProtocol.minimumVersions
-        }) throw SyncCompatibilityFailure("UpdateRequired", minimumProtocolVersion = SyncProtocol.Version + 1)
-        val pull = ProtocolJson.decodeFromString<PullPage>(text)
+        val pull = try {
+            ProtocolJson.decodeFromString<PullPage>(text)
+        } catch (error: kotlinx.serialization.SerializationException) {
+            val hasUnknownTag = runCatching {
+                val operations = ProtocolJson.parseToJsonElement(text).jsonObject["operations"] as? JsonArray
+                operations.orEmpty().any { operation ->
+                    val tag = (operation as? JsonObject)?.get("change")?.let { it as? JsonObject }?.get("_tag")?.jsonPrimitive?.content
+                    tag != null && tag !in SyncProtocol.minimumVersions
+                }
+            }.getOrDefault(false)
+            if (hasUnknownTag) throw SyncCompatibilityFailure("UpdateRequired", minimumProtocolVersion = SyncProtocol.Version + 1)
+            throw error
+        }
         require(pull.cursor >= since) { "State cursor moved backwards" }
         db.commitPull(pull, sent)
         inFlightIds = emptySet()

@@ -36,10 +36,12 @@ internal class EntryDragState(val list: LazyListState) {
     var grabOffset by mutableFloatStateOf(0f)
     var sourceTop by mutableFloatStateOf(0f)
     var retained by mutableStateOf<String?>(null)
+    var entryIndexById: Map<String, Int> = emptyMap()
     fun locate(playlist: Playlist) {
-        val rows = list.layoutInfo.visibleItemsInfo.filter { info -> playlist.entries.any { it.episodeId == info.key } }
+        val indexMap = entryIndexById
+        val rows = list.layoutInfo.visibleItemsInfo.filter { info -> (info.key as? String)?.let { it in indexMap } == true }
         val nearest = rows.minByOrNull { kotlin.math.abs(pointer - (it.offset + it.size / 2f)) } ?: return
-        val index = playlist.entries.indexOfFirst { it.episodeId == nearest.key }
+        val index = indexMap[nearest.key as? String] ?: playlist.entries.indexOfFirst { it.episodeId == nearest.key }
         boundary = index + if (pointer > nearest.offset + nearest.size / 2f) 1 else 0
     }
 }
@@ -54,12 +56,19 @@ internal fun EntryList(playlist: Playlist, data: ScreenData, session: Session, o
     }
     val list = rememberBrowsingListState("entries:${playlist.id}", if (header == null) playlist.entries.map { it.episodeId } else null)
     val drag = remember(list) { EntryDragState(list) }
+    val episodesById = remember(data.episodes) { data.episodes.associateBy { it["id"] as String } }
+    val entryIndexById = remember(playlist.entries) {
+        HashMap<String, Int>(playlist.entries.size * 2).apply {
+            playlist.entries.forEachIndexed { idx, entry -> put(entry.episodeId, idx) }
+        }
+    }
+    drag.entryIndexById = entryIndexById
     val edge = with(androidx.compose.ui.platform.LocalDensity.current) { 64.dp.toPx() }
     var revealed by rememberSaveable { mutableStateOf<Long?>(null) }
     LaunchedEffect(reveal?.token, playlist.entries) {
         if (revealed == reveal?.token) return@LaunchedEffect
         val target = reveal?.takeIf { it.route == "playlist:${playlist.id}" }?.episode
-        val index = playlist.entries.indexOfFirst { it.episodeId == target }
+        val index = target?.let { entryIndexById[it] } ?: -1
         if (index >= 0) {
             drag.retained = target
             revealed = reveal?.token
@@ -103,7 +112,7 @@ internal fun EntryList(playlist: Playlist, data: ScreenData, session: Session, o
                     animationSpec = tween(if (marked || moving) 120 else 900), label = "Entry move highlight")
                 val indicator = MaterialTheme.colorScheme.primary
                 val movedLabel = stringResource(R.string.entry_destination, index + 1, playlist.entries.size)
-                val row = data.episodes.find { it["id"] == entry.episodeId }
+                val row = episodesById[entry.episodeId]
                 LaunchedEffect(marked, playlist.entries, row != null) { if (marked && drag.source == null && row != null) focus.requestFocus() }
                 Column(Modifier.animateItem().fillMaxWidth().zIndex(if (moving) 1f else 0f).graphicsLayer {
                     if (moving) {
@@ -117,7 +126,7 @@ internal fun EntryList(playlist: Playlist, data: ScreenData, session: Session, o
                     .semantics { if (playlist.cursor == entry.episodeId) stateDescription = currentLabel; if (marked) { stateDescription = movedLabel; liveRegion = LiveRegionMode.Polite } }) {
                     if (drag.source != null && drag.boundary == index) HorizontalDivider(thickness = 3.dp, color = MaterialTheme.colorScheme.primary)
                     if (row == null) Hint(stringResource(R.string.metadata_pending))
-                    else EpisodeRow(row, data, session, entry.position, playlist.id, entryLabel = currentLabel.takeIf { current }, rowModifier = Modifier.focusRequester(focus)) { openEpisode(entry.episodeId) }
+                    else EpisodeRow(row, data, session, entry.position, playlist.id, entryLabel = currentLabel.takeIf { current }, rowModifier = Modifier.focusRequester(focus), entryIndex = index, entryPlaylistObj = playlist) { openEpisode(entry.episodeId) }
                     if (drag.source != null && index == playlist.entries.lastIndex && drag.boundary == playlist.entries.size) HorizontalDivider(thickness = 3.dp, color = MaterialTheme.colorScheme.primary)
                 }
             }
@@ -126,11 +135,12 @@ internal fun EntryList(playlist: Playlist, data: ScreenData, session: Session, o
 }
 
 @Composable
-internal fun EntryDragHandle(playlist: Playlist, episode: String) {
+internal fun EntryDragHandle(playlist: Playlist, episode: String, entryIndex: Int = -1) {
     val model = LocalAppModel.current
     val haptic = androidx.compose.ui.platform.LocalHapticFeedback.current
     val drag = LocalEntryDrag.current ?: return
     val currentPlaylist by rememberUpdatedState(playlist)
+    val currentIndex by rememberUpdatedState(entryIndex)
     val container = LocalPinnableContainer.current
     var pin by remember { mutableStateOf<PinnableContainer.PinnedHandle?>(null) }
     var handleTop by remember { mutableFloatStateOf(0f) }
@@ -145,7 +155,7 @@ internal fun EntryDragHandle(playlist: Playlist, episode: String) {
             drag.grabOffset = drag.pointer - drag.sourceTop
             drag.locate(currentPlaylist)
         }, onDrag = { change, amount -> change.consume(); drag.pointer += amount.y; drag.locate(currentPlaylist) }, onDragEnd = {
-            val sourceIndex = currentPlaylist.entries.indexOfFirst { it.episodeId == episode }
+            val sourceIndex = drag.entryIndexById[episode] ?: currentPlaylist.entries.indexOfFirst { it.episodeId == episode }
             val destination = (drag.boundary - if (sourceIndex < drag.boundary) 1 else 0).coerceIn(0, currentPlaylist.entries.lastIndex)
             if (sourceIndex != destination) model.moveEntry(playlist.id, episode, destination)
             haptic.performHapticFeedback(androidx.compose.ui.hapticfeedback.HapticFeedbackType.TextHandleMove)
@@ -159,8 +169,8 @@ internal fun EntryDragHandle(playlist: Playlist, episode: String) {
     Box(modifier.size(48.dp).semantics {
         contentDescription = dragLabel
         customActions = listOf(
-            CustomAccessibilityAction(up) { val index = playlist.entries.indexOfFirst { it.episodeId == episode }; if (index > 0) { model.moveEntry(playlist.id, episode, index - 1); true } else false },
-            CustomAccessibilityAction(down) { val index = playlist.entries.indexOfFirst { it.episodeId == episode }; if (index < playlist.entries.lastIndex) { model.moveEntry(playlist.id, episode, index + 1); true } else false }
+            CustomAccessibilityAction(up) { val index = if (currentIndex >= 0) currentIndex else drag.entryIndexById[episode] ?: playlist.entries.indexOfFirst { it.episodeId == episode }; if (index > 0) { model.moveEntry(playlist.id, episode, index - 1); true } else false },
+            CustomAccessibilityAction(down) { val index = if (currentIndex >= 0) currentIndex else drag.entryIndexById[episode] ?: playlist.entries.indexOfFirst { it.episodeId == episode }; if (index < playlist.entries.lastIndex) { model.moveEntry(playlist.id, episode, index + 1); true } else false }
         )
     }, contentAlignment = androidx.compose.ui.Alignment.Center) {
         Icon(androidx.compose.ui.res.painterResource(R.drawable.ic_drag), null)

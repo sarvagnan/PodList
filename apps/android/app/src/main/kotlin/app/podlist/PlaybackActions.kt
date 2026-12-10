@@ -5,6 +5,7 @@ import androidx.compose.foundation.gestures.detectDragGesturesAfterLongPress
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material3.*
@@ -54,17 +55,27 @@ internal fun PlaylistPage(playlist: Playlist, data: ScreenData, session: Session
         }
         if (tab == 2) TimelineScreen(playlist, data, session, open) { tab = 0 }
         else if (tab == 0) EntryList(playlist, data, session, { id -> open("episode:$id") }, reveal = revealEpisode?.let { Reveal("playlist:${playlist.id}", it, revealToken) }, revealConsumed = { revealEpisode = null })
-        else LazyColumn(state = rememberBrowsingListState("history")) {
-            if (playlist.history.isEmpty()) item { EmptyState(R.string.no_history, R.string.show_entries) { tab = 0 } }
-            items(playlist.history) { history -> ListItem(colors = ListItemDefaults.colors(containerColor = androidx.compose.ui.graphics.Color.Transparent), modifier = Modifier.clickable { open("episode:${history.episodeId}") }, headlineContent = { Text(data.episodes.find { it["id"] == history.episodeId }?.get("title") as? String ?: stringResource(R.string.metadata_pending), style = MaterialTheme.typography.titleMedium, maxLines = 3, overflow = androidx.compose.ui.text.style.TextOverflow.Ellipsis) }, supportingContent = { Text(stringResource(R.string.finished_at, dateTime(history.finishedAt))) }) }
+        else {
+            val episodesById = remember(data.episodes) { data.episodes.associateBy { it["id"] as String } }
+            LazyColumn(state = rememberBrowsingListState("history")) {
+                if (playlist.history.isEmpty()) item { EmptyState(R.string.no_history, R.string.show_entries) { tab = 0 } }
+                itemsIndexed(playlist.history, key = { index, history -> "${history.episodeId}:${history.finishedAt}:$index" }) { _, history ->
+                    ListItem(
+                        colors = ListItemDefaults.colors(containerColor = androidx.compose.ui.graphics.Color.Transparent),
+                        modifier = Modifier.clickable { open("episode:${history.episodeId}") },
+                        headlineContent = { Text(episodesById[history.episodeId]?.get("title") as? String ?: stringResource(R.string.metadata_pending), style = MaterialTheme.typography.titleMedium, maxLines = 3, overflow = androidx.compose.ui.text.style.TextOverflow.Ellipsis) },
+                        supportingContent = { Text(stringResource(R.string.finished_at, dateTime(history.finishedAt))) }
+                    )
+                }
+            }
         }
     }
 }
 
 @Composable
-internal fun EntryMenu(playlist: Playlist, episode: String, modifier: Modifier = Modifier) {
+internal fun EntryMenu(playlist: Playlist, episode: String, modifier: Modifier = Modifier, entryIndex: Int = -1) {
     val model = LocalAppModel.current
-    val index = playlist.entries.indexOfFirst { it.episodeId == episode }
+    val index = if (entryIndex >= 0) entryIndex else playlist.entries.indexOfFirst { it.episodeId == episode }
     var menu by remember { mutableStateOf(false) }
     Row {
         Box {
@@ -168,7 +179,13 @@ internal fun PlaybackSettingsEditor(settings: PlaybackSettings, field: SettingKe
 }
 
 
+private val localizedTimeFormatters = java.util.concurrent.ConcurrentHashMap<Pair<java.util.Locale, java.time.ZoneId>, java.time.format.DateTimeFormatter>()
+
 internal fun dateTime(at: Long): String {
-    val time = java.time.format.DateTimeFormatter.ofLocalizedTime(java.time.format.FormatStyle.SHORT).withZone(java.time.ZoneId.systemDefault()).format(java.time.Instant.ofEpochMilli(at))
+    val key = java.util.Locale.getDefault() to java.time.ZoneId.systemDefault()
+    val formatter = localizedTimeFormatters.computeIfAbsent(key) { (locale, zone) ->
+        java.time.format.DateTimeFormatter.ofLocalizedTime(java.time.format.FormatStyle.SHORT).withLocale(locale).withZone(zone)
+    }
+    val time = formatter.format(java.time.Instant.ofEpochMilli(at))
     return "${shortDate(at)} · ${time.replace(' ', '\u00a0')}"
 }

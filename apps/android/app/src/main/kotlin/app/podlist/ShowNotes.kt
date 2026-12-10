@@ -21,8 +21,11 @@ import androidx.compose.ui.unit.em
 @Composable
 internal fun showNotes(html: String): AnnotatedString {
     val typography = MaterialTheme.typography
-    val links = TextLinkStyles(style = SpanStyle(color = MaterialTheme.colorScheme.primary, textDecoration = TextDecoration.Underline))
-    return remember(html, typography, links) { formatShowNotes(html, typography, links) }
+    val primary = MaterialTheme.colorScheme.primary
+    return remember(html, typography, primary) {
+        val links = TextLinkStyles(style = SpanStyle(color = primary, textDecoration = TextDecoration.Underline))
+        formatShowNotes(html, typography, links)
+    }
 }
 
 /** Native text only: publisher layout, images, embedded content and executable links never reach the UI. */
@@ -53,7 +56,7 @@ internal fun formatShowNotes(html: String, typography: Typography, links: TextLi
                     fontStyle = if (span.style and Typeface.ITALIC != 0) FontStyle.Italic else null), start, end)
             }
         }
-        Regex("(?m)^\\h*(?:•|[0-9]+\\.) .+$").findAll(value).forEach { line ->
+        notesListLine.findAll(value).forEach { line ->
             val indent = line.value.takeWhile { it == '\u00a0' }.length / 2
             addStyle(ParagraphStyle(textIndent = TextIndent(restLine = (1.25f + indent).em)), line.range.first, line.range.last + 1)
         }
@@ -65,6 +68,7 @@ internal fun formatShowNotes(html: String, typography: Typography, links: TextLi
     }.toAnnotatedString()
 }
 
+private val notesListLine = Regex("(?m)^\\h*(?:•|[0-9]+\\.) .+$")
 private val hiddenNotesContent = Regex("<(script|style|iframe|object|svg)\\b[^>]*>.*?(?:</\\1\\s*>|$)", setOf(RegexOption.IGNORE_CASE, RegexOption.DOT_MATCHES_ALL))
 private val notesTags = Regex("<!--[\\s\\S]*?(?:-->|$)|<\\s*(/?)\\s*([a-zA-Z][a-zA-Z0-9-]*)\\b[^>]*>")
 private val notesAllowedTags = setOf("h1", "h2", "h3", "h4", "h5", "h6", "p", "br", "b", "strong", "i", "em")

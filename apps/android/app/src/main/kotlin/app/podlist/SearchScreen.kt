@@ -12,6 +12,7 @@ import androidx.compose.ui.unit.dp
 import app.podlist.data.Row
 import app.podlist.domain.*
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.withContext
 import java.util.UUID
 import androidx.compose.foundation.text.KeyboardActions
@@ -26,7 +27,7 @@ internal fun SearchScreen(data: ScreenData, session: Session, open: (String) -> 
     val selection = LocalEpisodeSelection.current
     val browsing = LocalBrowsingState.current
     var text by rememberSaveable { mutableStateOf(browsing?.context?.searchText.orEmpty()) }
-    LaunchedEffect(text) { if (browsing != null) browsing.context = browsing.context.copy(searchText = text) }
+    val currentText by rememberUpdatedState(text)
     var rows by remember { mutableStateOf<List<Row>?>(null) }
     val drafts = LocalFormDrafts.current
     var naming by rememberSaveable { mutableStateOf(drafts.get("search-view/open") == "true") }
@@ -37,9 +38,32 @@ internal fun SearchScreen(data: ScreenData, session: Session, open: (String) -> 
     val problem = nameProblem ?: rejected
     var saving by remember { mutableStateOf(false) }
     var submitted by remember { mutableIntStateOf(0) }
+    LaunchedEffect(text, submitted) {
+        if (browsing == null || browsing.context.searchText == text) return@LaunchedEffect
+        if (text.isNotEmpty()) delay(150)
+        browsing.context = browsing.context.copy(searchText = text)
+    }
+    DisposableEffect(browsing) {
+        onDispose {
+            if (browsing != null && browsing.context.searchText != currentText) {
+                browsing.context = browsing.context.copy(searchText = currentText)
+            }
+        }
+    }
     val search = View("search", "", ViewFilter(text = text.takeUnless { it.isBlank() }), ViewSort.PublishedDesc, null)
     val revision by model.revision.collectAsState()
-    LaunchedEffect(text, revision, submitted) { rows = withContext(Dispatchers.IO) { session.db.evaluate(search, System.currentTimeMillis()) } }
+    var lastEvaluatedText by remember { mutableStateOf(text) }
+    var lastSubmitted by remember { mutableIntStateOf(submitted) }
+    LaunchedEffect(text, revision, submitted) {
+        val textChanged = text != lastEvaluatedText
+        val submitTriggered = submitted != lastSubmitted
+        lastEvaluatedText = text
+        lastSubmitted = submitted
+        if (textChanged && !submitTriggered && text.isNotEmpty()) {
+            delay(150)
+        }
+        rows = withContext(Dispatchers.IO) { session.db.evaluate(search, System.currentTimeMillis()) }
+    }
     fun saveView() {
         if (problem != null || saving || text.isBlank()) return
         val id = UUID.randomUUID().toString()

@@ -93,6 +93,24 @@ internal fun PlayerContainer(model: AppModel, session: Session, openPlaylist: (S
         if (playbackError) model.messages.send(AppMessage(R.string.playback_error, R.string.retry_playback, undo = model::togglePlayback))
     }
     LaunchedEffect(episode) { if (episode == null) { pages = emptyList(); sheet.bottomSheetState.partialExpand() } }
+    val currentOpenPlaylist by rememberUpdatedState(openPlaylist)
+    val expandMiniPlayer = remember(scope, sheet) {
+        {
+            pages = emptyList()
+            scope.launch { sheet.bottomSheetState.expand() }
+            Unit
+        }
+    }
+    val openActivePlaylist = remember(scope, sheet, session) {
+        {
+            scope.launch {
+                sheet.bottomSheetState.partialExpand()
+                val active = withContext(Dispatchers.IO) { session.db.loadState().activePlaylistId }
+                currentOpenPlaylist(active)
+            }
+            Unit
+        }
+    }
     // Registered after destination navigation so it receives Back before the normal stack.
     CompositionLocalProvider(LocalSheetFeedback provides feedback, LocalAppModel provides model, LocalAddEpisode provides { addEpisodes = listOf(it) }, LocalPlaybackStarted provides { pages = emptyList() }) {
         BoxWithConstraints(Modifier.fillMaxSize()) {
@@ -105,9 +123,7 @@ internal fun PlayerContainer(model: AppModel, session: Session, openPlaylist: (S
                 sheetContent = {
                     playback.value?.let { current ->
                         Column(Modifier.fillMaxWidth().height(height).then(if (expanded) Modifier.statusBarsPadding() else Modifier).graphicsLayer { translationY = predictiveProgress * 24.dp.toPx() }) {
-                            if (!expanded && !contextual) MiniPlayer(current, session, model, expand = { pages = emptyList(); scope.launch { sheet.bottomSheetState.expand() } }, openPlaylist = {
-                                scope.launch { sheet.bottomSheetState.partialExpand(); val active = withContext(Dispatchers.IO) { session.db.loadState().activePlaylistId }; openPlaylist(active) }
-                            })
+                            if (!expanded && !contextual) MiniPlayer(current, session, model, expand = expandMiniPlayer, openPlaylist = openActivePlaylist)
                             else if (!contextual) {
                                 Box(Modifier.fillMaxWidth().height(20.dp), contentAlignment = Alignment.Center) { HorizontalDivider(Modifier.width(32.dp), thickness = 4.dp) }
                                 val episode = page?.takeIf { it.startsWith("episode:") }?.substringAfter(':')
@@ -151,11 +167,12 @@ internal fun PlayerContainer(model: AppModel, session: Session, openPlaylist: (S
 
 @Composable
 internal fun MiniPlayer(now: PlaybackUi, session: Session, model: AppModel, expand: () -> Unit, openPlaylist: () -> Unit) {
+    val currentExpand by rememberUpdatedState(expand)
     val accessible = stringResource(R.string.open_now_playing, now.metadata.podcast ?: stringResource(R.string.app_name), now.metadata.title ?: stringResource(R.string.metadata_pending))
     val progressLabel = stringResource(R.string.playback_position)
     // Keep taps on the player background, with one accessible Open Now Playing target.
     // A clickable parent would merge identity/transport descriptions into another focus stop.
-    Column(Modifier.fillMaxWidth().background(MaterialTheme.colorScheme.surfaceContainerHigh).height(72.dp).pointerInput(expand) { detectTapGestures(onTap = { expand() }) }.semantics(mergeDescendants = false) { isTraversalGroup = true }) {
+    Column(Modifier.fillMaxWidth().background(MaterialTheme.colorScheme.surfaceContainerHigh).height(72.dp).pointerInput(Unit) { detectTapGestures(onTap = { currentExpand() }) }.semantics(mergeDescendants = false) { isTraversalGroup = true }) {
         Row(Modifier.weight(1f).fillMaxWidth().padding(horizontal = 16.dp), verticalAlignment = Alignment.CenterVertically) {
             Box(Modifier.size(48.dp).semantics { traversalIndex = 0f }.iconControlSemantics(accessible, action = expand).clickable(onClick = expand), contentAlignment = Alignment.Center) { ArtworkImage(session, now.artwork, 48.dp, placeholderTitle = now.metadata.podcast) }
             Row(Modifier.weight(1f).semantics { isTraversalGroup = true; traversalIndex = 1f }, horizontalArrangement = Arrangement.SpaceEvenly, verticalAlignment = Alignment.CenterVertically) {
@@ -320,13 +337,20 @@ internal fun PlayerLayout(artwork: @Composable (Dp) -> Unit, controls: @Composab
 }
 
 @Composable private fun sleepLabel(now: PlaybackUi): String {
-    var clock by remember { mutableLongStateOf(SystemClock.elapsedRealtime()) }
-    LaunchedEffect(now.sleep) { while (true) { clock = SystemClock.elapsedRealtime(); kotlinx.coroutines.delay(1000) } }
-    return when (val timer = now.sleep) {
-        is SleepTimer.Until -> stringResource(R.string.sleep_remaining, duration(((timer.elapsedRealtimeMillis - clock) / 1000.0).coerceAtLeast(0.0)))
+    val timer = now.sleep ?: return stringResource(R.string.sleep)
+    return when (timer) {
+        is SleepTimer.Until -> {
+            var clock by remember(timer) { mutableLongStateOf(SystemClock.elapsedRealtime()) }
+            LaunchedEffect(timer) {
+                while (true) {
+                    clock = SystemClock.elapsedRealtime()
+                    kotlinx.coroutines.delay(1000)
+                }
+            }
+            stringResource(R.string.sleep_remaining, duration(((timer.elapsedRealtimeMillis - clock) / 1000.0).coerceAtLeast(0.0)))
+        }
         is SleepTimer.ChapterEnd -> stringResource(R.string.sleep_remaining, duration(((timer.position - now.position) / now.speed).coerceAtLeast(0.0)))
         SleepTimer.EpisodeEnd -> now.duration?.let { stringResource(R.string.sleep_remaining, duration(((it - now.position) / now.speed).coerceAtLeast(0.0))) } ?: stringResource(R.string.end_episode)
-        null -> stringResource(R.string.sleep)
     }
 }
 
