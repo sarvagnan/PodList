@@ -29,11 +29,6 @@ export const failureRetryMillis = 24 * 60 * 60 * 1000
 
 type ArtworkFormat = "avif" | "webp"
 
-interface EncodedVariants {
-  readonly webp: ReadonlyMap<number, Buffer>
-  readonly avif: ReadonlyMap<number, Buffer>
-}
-
 interface CachedEtag {
   readonly size: bigint
   readonly mtimeNs: bigint
@@ -166,13 +161,22 @@ export const ArtworkRoute = (cacheDir: string) =>
         await rename(partial, file)
       }
 
-      // One publisher fetch per image makes every size and format, so later requests come
-      // from disk. Concurrent first requests share it; a publisher's refusal is remembered.
-      const inFlight = new Map<string, Promise<EncodedVariants>>()
-      const fetchAll = (url: string) => {
-        const running = inFlight.get(url)
+      // One publisher fetch per image caches the original bytes on disk, then each requested
+      // (size, format) variant is encoded lazily on first demand and cached on disk. Concurrent
+      // first requests share both the upstream download and any identical variant encode.
+      const inFlightOriginal = new Map<string, Promise<Buffer>>()
+      const inFlightVariant = new Map<string, Promise<Buffer>>()
+
+      const fetchOriginal = (url: string): Promise<Buffer> => {
+        const running = inFlightOriginal.get(url)
         if (running) return running
         const work = (async () => {
+          const origFile = fileFor(url, "orig")
+          try {
+            return await readFile(origFile)
+          } catch {
+            // Original not cached on disk yet: fetch once from publisher.
+          }
           // Only a publisher's answer is remembered: a network failure stays retryable.
           let answered = false
           const controller = new AbortController()
@@ -198,39 +202,51 @@ export const ArtworkRoute = (cacheDir: string) =>
             }
             const body = await readBounded(response, largestDownload, controller)
             answered = true
-            const original = sharp(body)
-            const webp = new Map<number, Buffer>()
-            const avif = new Map<number, Buffer>()
-            for (const size of sizes) {
-              const resized = original
-                .clone()
-                .resize(size, size, { fit: "cover", withoutEnlargement: true })
-              const webpBytes = await resized
-                .clone()
-                .webp({
-                  quality: size <= 128 ? 70 : 75,
-                  effort: 6,
-                  smartSubsample: true
-                })
-                .toBuffer()
-              webp.set(size, webpBytes)
-              await save(fileFor(url, `${size}.webp`), webpBytes).catch(() => undefined)
-
-              const avifBytes = await resized.clone().avif({ quality: 55, effort: 4 }).toBuffer()
-              avif.set(size, avifBytes)
-              await save(fileFor(url, `${size}.avif`), avifBytes).catch(() => undefined)
-            }
-            return { webp, avif }
+            // Validate decodability before caching so corrupt responses are remembered as failed.
+            await sharp(body).metadata()
+            await save(origFile, body).catch(() => undefined)
+            return body
           } catch (error) {
             if (answered || error instanceof ImageTooLargeError) {
               await save(fileFor(url, "failed"), new Uint8Array()).catch(() => undefined)
             }
             throw error
           } finally {
-            inFlight.delete(url)
+            inFlightOriginal.delete(url)
           }
         })()
-        inFlight.set(url, work)
+        inFlightOriginal.set(url, work)
+        return work
+      }
+
+      const encodeVariant = (url: string, size: number, format: ArtworkFormat): Promise<Buffer> => {
+        const key = `${url}#${size}.${format}`
+        const running = inFlightVariant.get(key)
+        if (running) return running
+        const work = (async () => {
+          try {
+            const body = await fetchOriginal(url)
+            const resized = sharp(body).resize(size, size, {
+              fit: "cover",
+              withoutEnlargement: true
+            })
+            const encoded =
+              format === "avif"
+                ? await resized.avif({ quality: 55, effort: 4 }).toBuffer()
+                : await resized
+                    .webp({
+                      quality: size <= 128 ? 70 : 75,
+                      effort: 4,
+                      smartSubsample: true
+                    })
+                    .toBuffer()
+            await save(fileFor(url, `${size}.${format}`), encoded).catch(() => undefined)
+            return encoded
+          } finally {
+            inFlightVariant.delete(key)
+          }
+        })()
+        inFlightVariant.set(key, work)
         return work
       }
 
@@ -292,10 +308,8 @@ export const ArtworkRoute = (cacheDir: string) =>
           if (!(yield* inCatalogue(url))) {
             return HttpServerResponse.text("Not a catalogue image", { status: 404 })
           }
-          return yield* Effect.tryPromise(() => fetchAll(url)).pipe(
-            Effect.map((variants) => {
-              const bytes = variants[format].get(size)
-              if (bytes === undefined) return unavailable()
+          return yield* Effect.tryPromise(() => encodeVariant(url, size, format)).pipe(
+            Effect.map((bytes) => {
               const data = new Uint8Array(bytes)
               return imageResponse(data, format, etagFor(data, format), ifNoneMatch)
             }),
