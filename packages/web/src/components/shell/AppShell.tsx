@@ -15,7 +15,7 @@ import {
   SkipForward,
   Trash2
 } from "lucide-react"
-import { type CSSProperties, useEffect, useRef, useState } from "react"
+import { type CSSProperties, lazy, Suspense, useEffect, useRef, useState } from "react"
 import { type DrawerPage, drawerAtom } from "../../app/drawer.ts"
 import { useAppState, useCanEdit, useLibraryReady, useNowPlaying } from "../../app/hooks.ts"
 import { useReplayJournal } from "../../app/journal.ts"
@@ -25,7 +25,6 @@ import {
   nowPlayingAtom,
   playbackAtom
 } from "../../app/runtime.ts"
-import { Automation } from "../../automation/Automation.tsx"
 import { useBackLayers } from "../../lib/backLayers.ts"
 import { cameFrom, sectionOf } from "../../lib/cameFrom.ts"
 import {
@@ -34,29 +33,21 @@ import {
   playingArtwork,
   previousChapterStart
 } from "../../lib/chapters.ts"
+import { readDialogDraft } from "../../lib/dialogDraft.ts"
 import { singleKeyShortcuts } from "../../lib/remembered.ts"
 import { leftFrom, selectorFor } from "../../lib/returnFocus.ts"
 import { inMacApp } from "../../lib/share.ts"
 import { backSeconds, forwardSeconds } from "../../playback/Playback.ts"
-import { openShortcuts, Shortcuts } from "../feedback/Shortcuts.tsx"
 import { Tip } from "../feedback/Tip.tsx"
 import { Toasts } from "../feedback/Toasts.tsx"
 import { UndoShortcut } from "../feedback/UndoShortcut.tsx"
-import { BringOverPrompt } from "../library/DesktopBringOver.tsx"
-import { DesktopFeedRefreshStatus } from "../library/DesktopFeedRefresh.tsx"
-import { NowPlayingDrawer } from "../player/NowPlayingDrawer.tsx"
 import { PlayerMenus } from "../player/PlayerMenus.tsx"
 import { Scrubber } from "../player/Scrubber.tsx"
 import { SkipIcon } from "../player/SkipIcon.tsx"
 import { usePlaybackProblem } from "../player/usePlaybackProblem.ts"
-import { NewPlaylistDialog } from "../playlists/NewPlaylistDialog.tsx"
 import { useEpisodeDrop } from "../playlists/useEpisodeDrop.ts"
-import { DesktopCreatedView } from "../views/DesktopCreatedView.tsx"
 import { useViewActions } from "../views/useViewActions.ts"
 import { Artwork } from "./Artwork.tsx"
-import { DesktopLibraryDrop } from "./DesktopLibraryDrop.tsx"
-import { DesktopOpenLinks } from "./DesktopOpenLinks.tsx"
-import { DesktopOpenOpml } from "./DesktopOpenOpml.tsx"
 import {
   DesktopPanes,
   DesktopPaneToolbar,
@@ -64,11 +55,101 @@ import {
   desktopBuild,
   useDesktopPanes
 } from "./DesktopPanes.tsx"
-import { DesktopRestoredEntries } from "./DesktopRestoredEntries.tsx"
 import { FirstRun, showGettingStarted } from "./FirstRun.tsx"
-import { RestoreDialog } from "./RestoreDialog.tsx"
 import { SyncIndicator } from "./SyncIndicator.tsx"
 import { VersionNotice } from "./VersionNotice.tsx"
+
+const LazyNowPlayingDrawer = lazy(() =>
+  import("../player/NowPlayingDrawer.tsx").then((m) => ({ default: m.NowPlayingDrawer }))
+)
+const LazyShortcuts = lazy(() =>
+  import("../feedback/Shortcuts.tsx").then((m) => ({ default: m.Shortcuts }))
+)
+const LazyRestoreDialog = lazy(() =>
+  import("./RestoreDialog.tsx").then((m) => ({ default: m.RestoreDialog }))
+)
+const LazyNewPlaylistDialog = lazy(() =>
+  import("../playlists/NewPlaylistDialog.tsx").then((m) => ({ default: m.NewPlaylistDialog }))
+)
+const LazyAutomation = lazy(() =>
+  import("../../automation/Automation.tsx").then((m) => ({ default: m.Automation }))
+)
+const DesktopMainNotices =
+  import.meta.env.MODE === "desktop"
+    ? lazy(() =>
+        import("./DesktopShellExtras.tsx").then((m) => ({ default: m.DesktopMainNotices }))
+      )
+    : null
+const DesktopShellOverlays =
+  import.meta.env.MODE === "desktop"
+    ? lazy(() =>
+        import("./DesktopShellExtras.tsx").then((m) => ({ default: m.DesktopShellOverlays }))
+      )
+    : null
+
+const openShortcuts = () => document.dispatchEvent(new CustomEvent("podlist:shortcuts"))
+
+const isTypingTarget = (el: Element | null) =>
+  el instanceof HTMLElement &&
+  (el.isContentEditable ||
+    el instanceof HTMLTextAreaElement ||
+    el instanceof HTMLSelectElement ||
+    (el instanceof HTMLInputElement && !["checkbox", "radio", "range", "button"].includes(el.type)))
+
+function NowPlayingDrawerSlot() {
+  const { open } = useAtomValue(drawerAtom)
+  const [mounted, setMounted] = useState(open)
+  if (open && !mounted) setMounted(true)
+  if (!mounted) return null
+  return (
+    <Suspense fallback={null}>
+      <LazyNowPlayingDrawer />
+    </Suspense>
+  )
+}
+
+function ShortcutsSlot() {
+  const [open, setOpen] = useState(false)
+  const [mounted, setMounted] = useState(false)
+  useEffect(() => {
+    const show = () => {
+      setMounted(true)
+      setOpen(true)
+    }
+    const onKey = (event: KeyboardEvent) => {
+      if (
+        event.key === "/" &&
+        (event.metaKey || event.ctrlKey) &&
+        !isTypingTarget(document.activeElement)
+      ) {
+        event.preventDefault()
+        show()
+      }
+    }
+    document.addEventListener("podlist:shortcuts", show)
+    document.addEventListener("keydown", onKey)
+    return () => {
+      document.removeEventListener("podlist:shortcuts", show)
+      document.removeEventListener("keydown", onKey)
+    }
+  }, [])
+  if (!mounted) return null
+  return (
+    <Suspense fallback={null}>
+      <LazyShortcuts open={open} onOpenChange={setOpen} />
+    </Suspense>
+  )
+}
+
+function RestoreDialogSlot() {
+  const [hasDraft] = useState(() => readDialogDraft() !== null)
+  if (!hasDraft) return null
+  return (
+    <Suspense fallback={null}>
+      <LazyRestoreDialog />
+    </Suspense>
+  )
+}
 
 // Variant A (docs/design/ui-layout.md): phone has Views / Playlists / Library tabs with a
 // mini-player above them; desktop has a sidebar of Views and Playlists and a player bar.
@@ -546,7 +627,11 @@ function Sidebar() {
           <span className="text-xs">{State.trashOf(state).length}</span>
         </Link>
       )}
-      {newPlaylist && <NewPlaylistDialog open={newPlaylist} onOpenChange={setNewPlaylist} />}
+      {newPlaylist && (
+        <Suspense fallback={null}>
+          <LazyNewPlaylistDialog open={newPlaylist} onOpenChange={setNewPlaylist} />
+        </Suspense>
+      )}
       <div className="flex-1" />
       <SyncIndicator variant="desktop" />
       <Link to="/library" className={`${link}${held("/library")}`}>
@@ -1009,9 +1094,11 @@ function Shell() {
         {panes && <DesktopPaneToolbar />}
         <VersionNotice />
         <FirstRun />
-        {desktopBuild && <DesktopRestoredEntries />}
-        {desktopBuild && <DesktopCreatedView />}
-        {desktopBuild && <DesktopFeedRefreshStatus />}
+        {DesktopMainNotices && (
+          <Suspense fallback={null}>
+            <DesktopMainNotices />
+          </Suspense>
+        )}
         <EditRegion />
       </main>
       {!panes && (
@@ -1022,19 +1109,20 @@ function Shell() {
         </div>
       )}
       <NowPlaying variant="desktop" />
-      <NowPlayingDrawer />
+      <NowPlayingDrawerSlot />
       <Toasts />
       <UndoShortcut />
-      <Automation />
-      <Shortcuts />
-      <RestoreDialog />
-      {desktopBuild && <BringOverPrompt />}
-      {desktopBuild && (
-        <>
-          <DesktopLibraryDrop />
-          <DesktopOpenLinks />
-          <DesktopOpenOpml />
-        </>
+      {window.podlistApp?.automation && (
+        <Suspense fallback={null}>
+          <LazyAutomation />
+        </Suspense>
+      )}
+      <ShortcutsSlot />
+      <RestoreDialogSlot />
+      {DesktopShellOverlays && (
+        <Suspense fallback={null}>
+          <DesktopShellOverlays />
+        </Suspense>
       )}
     </div>
   )
