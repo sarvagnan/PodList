@@ -1,6 +1,7 @@
 import {
   Device,
   Ids,
+  type Listening,
   Operation,
   type PlaybackSettings,
   Protocol,
@@ -36,6 +37,131 @@ export { catalogueKey } from "../data/DataLayer.ts"
 
 const OperationJson = Schema.fromJsonString(Operation.Operation)
 const StateJson = Schema.fromJsonString(State.State)
+const InFlightPushJson = Schema.fromJsonString(
+  Schema.Struct({
+    sentUpToSeq: Schema.Int,
+    operations: Schema.Array(Operation.Operation)
+  })
+)
+
+const minPollDelayMillis = 60_000
+const maxPollDelayMillis = 5 * 60_000
+
+export interface LiveCursors {
+  readonly state: number
+  readonly library: number
+}
+
+export interface LiveSyncListener {
+  readonly onCursors: (
+    cursors: LiveCursors,
+    info: { readonly reset: boolean; readonly connected: boolean }
+  ) => void
+  readonly onConnectionChange: (connected: boolean) => void
+}
+
+/** Optional live cursor source (e.g. WebSocket `/api/live` or `/api/live/cursors`). */
+export interface LiveSyncHandle {
+  readonly start?: (getCursors: () => LiveCursors, listener: LiveSyncListener) => () => void
+  readonly checkCursors?: () => Promise<LiveCursors>
+}
+
+export class LiveSync extends Context.Service<LiveSync, LiveSyncHandle>()(
+  "@podlist/web/LiveSync"
+) {}
+
+const mergeListeningAmounts = (
+  first: ReadonlyArray<Listening.Amount> | undefined,
+  second: ReadonlyArray<Listening.Amount> | undefined
+): ReadonlyArray<Listening.Amount> | undefined => {
+  if (!first?.length && !second?.length) return undefined
+  const totals = new Map<
+    string,
+    {
+      readonly day: Listening.Amount["day"]
+      readonly subscriptionId: Listening.Amount["subscriptionId"]
+      seconds: number
+    }
+  >()
+  for (const amount of [...(first ?? []), ...(second ?? [])]) {
+    const key = `${amount.day}\0${amount.subscriptionId}`
+    const existing = totals.get(key)
+    if (existing) existing.seconds += amount.seconds
+    else
+      totals.set(key, {
+        day: amount.day,
+        subscriptionId: amount.subscriptionId,
+        seconds: amount.seconds
+      })
+  }
+  return [...totals.values()].map((entry) => ({
+    day: entry.day,
+    subscriptionId: entry.subscriptionId,
+    seconds: Units.Seconds.make(entry.seconds)
+  }))
+}
+
+/**
+ * Coalesces consecutive unpushed ReportPosition ops for the same (playlistId, episodeId)
+ * and consecutive RecordListening ops without reordering across any other operation.
+ */
+export const coalesceOperations = (
+  operations: ReadonlyArray<Operation.Operation>
+): ReadonlyArray<Operation.Operation> => {
+  if (operations.length <= 1) return operations
+  const coalesced: Array<Operation.Operation> = []
+  for (const next of operations) {
+    const previous = coalesced.at(-1)
+    if (
+      previous &&
+      previous.deviceId === next.deviceId &&
+      previous.change._tag === "ReportPosition" &&
+      next.change._tag === "ReportPosition" &&
+      previous.change.playlistId === next.change.playlistId &&
+      previous.change.episodeId === next.change.episodeId
+    ) {
+      const latest =
+        next.change.listenedAt >= previous.change.listenedAt ? next.change : previous.change
+      const listening = mergeListeningAmounts(previous.change.listening, next.change.listening)
+      coalesced[coalesced.length - 1] = new Operation.Operation({
+        id: next.id,
+        deviceId: next.deviceId,
+        sequence: next.sequence,
+        recordedAt: next.recordedAt,
+        change: {
+          _tag: "ReportPosition",
+          playlistId: next.change.playlistId,
+          episodeId: next.change.episodeId,
+          position: latest.position,
+          listenedAt: latest.listenedAt,
+          ...(listening ? { listening } : {})
+        }
+      })
+      continue
+    }
+    if (
+      previous &&
+      previous.deviceId === next.deviceId &&
+      previous.change._tag === "RecordListening" &&
+      next.change._tag === "RecordListening"
+    ) {
+      const amounts = mergeListeningAmounts(previous.change.amounts, next.change.amounts) ?? []
+      coalesced[coalesced.length - 1] = new Operation.Operation({
+        id: next.id,
+        deviceId: next.deviceId,
+        sequence: next.sequence,
+        recordedAt: next.recordedAt,
+        change: {
+          _tag: "RecordListening",
+          amounts
+        }
+      })
+      continue
+    }
+    coalesced.push(next)
+  }
+  return coalesced
+}
 
 export class SyncEngine extends Context.Service<
   SyncEngine,
@@ -63,6 +189,7 @@ export class SyncEngine extends Context.Service<
     readonly deviceName: string
     readonly deviceKind?: "pwa" | "desktop"
     readonly standalone?: boolean
+    readonly live?: LiveSyncHandle
   }) =>
     Layer.effect(
       SyncEngine,
@@ -71,6 +198,9 @@ export class SyncEngine extends Context.Service<
         const reactivity = yield* Reactivity.Reactivity
         const transport = yield* Transport
         const worker = yield* Effect.serviceOption(LocalWork)
+        const liveService = yield* Effect.serviceOption(LiveSync)
+        const liveHandle =
+          options.live ?? (liveService._tag === "Some" ? liveService.value : undefined)
         const lock = yield* Semaphore.make(1)
         const withSql = <A, E>(effect: Effect.Effect<A, E, SqlClient.SqlClient>) =>
           Effect.provideService(effect, SqlClient.SqlClient, sql)
@@ -110,14 +240,23 @@ export class SyncEngine extends Context.Service<
             ...(dirty.progress ? [progressMembershipKey] : [])
           ])
         const triggers = yield* Queue.sliding<void>(1)
+        let pendingEdit = false
+        let pendingLive = false
+        let pendingWake = false
+        let pendingConnectionChange = false
+        const triggerEdit = () => {
+          pendingEdit = true
+          return Queue.offer(triggers, undefined)
+        }
         const countPending = sql<{ n: number }>`SELECT count(*) AS n FROM outbox`.pipe(
           Effect.map(([row]) => row?.n ?? 0)
         )
+        const initialCatalogueCursor = yield* getMeta("catalogueCursor")
         const status = yield* SubscriptionRef.make<DataStatus>({
           pending: options.standalone ? 0 : yield* countPending,
           lastSyncedAt: null,
           error: null,
-          ready: options.standalone === true || (yield* getMeta("catalogueCursor")) !== undefined
+          ready: options.standalone === true || initialCatalogueCursor !== undefined
         })
         const recordBatch: RecordBatch = (plan) =>
           Effect.gen(function* () {
@@ -217,7 +356,7 @@ export class SyncEngine extends Context.Service<
                 ...s,
                 pending: s.pending + recorded.count
               }))
-              yield* Queue.offer(triggers, undefined)
+              yield* triggerEdit()
             }
             return recorded.result
           }).pipe(Effect.orDie, Effect.uninterruptible, lock.withPermits(1))
@@ -248,6 +387,27 @@ export class SyncEngine extends Context.Service<
                   .run({ task: "decodeState", json: confirmedJson })
                   .pipe(Effect.flatMap(restoreStateClasses))
               : Schema.decodeSync(StateJson)(confirmedJson)
+        let userCursor = Number((yield* getMeta("userCursor")) ?? "0")
+        let catalogueCursor: number | undefined =
+          initialCatalogueCursor === undefined ? undefined : Number(initialCatalogueCursor)
+        let liveConnected = false
+        let liveStateCursor: number | undefined
+        let liveLibraryCursor: number | undefined
+        let needsFullPull = false
+
+        let inFlightPush: {
+          readonly sentUpToSeq: number
+          readonly operations: ReadonlyArray<Operation.Operation>
+        } | null = null
+        const savedInFlight = yield* getMeta("inFlightPush")
+        if (savedInFlight !== undefined) {
+          try {
+            inFlightPush = Schema.decodeSync(InFlightPushJson)(savedInFlight)
+          } catch {
+            inFlightPush = null
+          }
+        }
+
         const syncLock = yield* Semaphore.make(1)
         let blocked: SyncBlocked | undefined
 
@@ -295,7 +455,7 @@ export class SyncEngine extends Context.Service<
               ...previous,
               pending: applied.pending
             }))
-            yield* Queue.offer(triggers, undefined)
+            yield* triggerEdit()
           }).pipe(
             lock.withPermits(1),
             Effect.uninterruptible,
@@ -326,6 +486,8 @@ export class SyncEngine extends Context.Service<
 
         const syncCatalogue = Effect.gen(function* () {
           let since = Number((yield* getMeta("catalogueCursor").pipe(Effect.orDie)) ?? "0")
+          const start = since
+          let receivedRows = false
           for (;;) {
             const page = yield* catalogueRows(since)
             yield* Effect.gen(function* () {
@@ -333,16 +495,27 @@ export class SyncEngine extends Context.Service<
               yield* withSql(insertCatalogueRows("episode", page.episodes))
               yield* setMeta("catalogueCursor", String(page.cursor))
             }).pipe(sql.withTransaction, Effect.orDie)
+            catalogueCursor = page.cursor
             if (page.subscriptions.length > 0 || page.episodes.length > 0) {
+              receivedRows = true
               yield* reactivity.invalidate([catalogueKey])
             }
             since = page.cursor
-            if (!page.more) return
+            if (!page.more) return receivedRows || since !== start
           }
         })
 
-        const sync = (retry = false) =>
+        const sync = (
+          syncOptions: {
+            readonly retry?: boolean
+            readonly forceCatalogue?: boolean
+            readonly idlePoll?: boolean
+          } = {}
+        ) =>
           Effect.gen(function* () {
+            const retry = syncOptions.retry ?? false
+            const forceCatalogue = syncOptions.forceCatalogue ?? true
+            const idlePoll = syncOptions.idlePoll ?? false
             if (retry) blocked = undefined
             if (blocked) return yield* Effect.fail(blocked)
             const registered = yield* getMeta("registered").pipe(Effect.orDie)
@@ -365,51 +538,129 @@ export class SyncEngine extends Context.Service<
             }
             // Network first, outside the lock.
             const toSend = yield* outbox.pipe(Effect.orDie)
-            if (toSend.length > 0) yield* transport.push(toSend.map((o) => o.operation))
-            const cursor = Number((yield* getMeta("userCursor").pipe(Effect.orDie)) ?? "0")
-            const pulled = yield* transport.pull(cursor)
+            const sentUpTo = toSend.at(-1)?.seq ?? 0
+            if (toSend.length > 0) {
+              const activeInFlight =
+                inFlightPush !== null && toSend.some((row) => row.seq <= inFlightPush!.sentUpToSeq)
+                  ? inFlightPush
+                  : null
+              const freshRows =
+                activeInFlight === null
+                  ? toSend
+                  : toSend.filter((row) => row.seq > activeInFlight.sentUpToSeq)
+              const freshCoalesced = coalesceOperations(freshRows.map((row) => row.operation))
+              const pushOperations =
+                activeInFlight === null
+                  ? freshCoalesced
+                  : [...activeInFlight.operations, ...freshCoalesced]
+              const nextInFlight = { sentUpToSeq: sentUpTo, operations: pushOperations }
+              const changedInFlight =
+                inFlightPush === null || inFlightPush.sentUpToSeq !== nextInFlight.sentUpToSeq
+              inFlightPush = nextInFlight
+              // Persist frozen pushed payloads so a lost-response retry never mutates or
+              // double-counts already-sent operations even across a process restart.
+              if (changedInFlight) {
+                yield* setMeta(
+                  "inFlightPush",
+                  Schema.encodeSync(InFlightPushJson)(nextInFlight)
+                ).pipe(Effect.orDie)
+              }
+              yield* transport.push(pushOperations)
+            }
 
-            const nextConfirmed =
-              pulled.snapshot ?? State.applyOperations(confirmed, pulled.operations).state
-            const confirmedJson =
-              confirmed === nextConfirmed
-                ? undefined
-                : worker._tag === "Some"
-                  ? yield* worker.value
-                      .run({ task: "encodeState", state: nextConfirmed })
-                      .pipe(Effect.mapError((error) => new Offline(error.message)))
-                  : Schema.encodeSync(StateJson)(nextConfirmed)
+            let skipPull = false
+            let skipCatalogue = false
+            if (!forceCatalogue && catalogueCursor !== undefined) {
+              if (liveConnected) {
+                if (
+                  toSend.length === 0 &&
+                  !needsFullPull &&
+                  liveStateCursor !== undefined &&
+                  liveStateCursor === userCursor
+                ) {
+                  skipPull = true
+                }
+                if (liveLibraryCursor !== undefined && liveLibraryCursor === catalogueCursor) {
+                  skipCatalogue = true
+                }
+              } else if (idlePoll && toSend.length === 0 && liveHandle?.checkCursors) {
+                const checked = yield* Effect.tryPromise(() => liveHandle.checkCursors!()).pipe(
+                  Effect.option
+                )
+                if (checked._tag === "Some") {
+                  if (checked.value.state < userCursor) needsFullPull = true
+                  if (!needsFullPull && checked.value.state === userCursor) skipPull = true
+                  if (checked.value.library === catalogueCursor) skipCatalogue = true
+                }
+              }
+            }
 
-            // Keep edits made while the server and Worker were preparing the confirmed State.
-            yield* Effect.gen(function* () {
-              const durable = yield* Effect.gen(function* () {
-                const sentUpTo = toSend.at(-1)?.seq ?? 0
-                if (sentUpTo > 0) yield* sql`DELETE FROM outbox WHERE seq <= ${sentUpTo}`
-                const stillPending = (yield* outbox).map((o) => o.operation)
-                const before = yield* SubscriptionRef.get(state)
-                const after =
-                  confirmed === nextConfirmed && sentUpTo === 0
-                    ? before
-                    : State.applyOperations(nextConfirmed, stillPending).state
-                const dirty = yield* withSql(StateStore.saveChanges(before, after))
-                if (confirmedJson !== undefined) yield* setMeta("confirmedState", confirmedJson)
-                yield* setMeta("userCursor", String(pulled.cursor))
-                return { after, before, dirty, pending: stillPending.length }
-              }).pipe(sql.withTransaction)
-              confirmed = nextConfirmed
-              if (durable.after !== durable.before) yield* SubscriptionRef.set(state, durable.after)
-              yield* invalidate(durable.dirty)
-              yield* SubscriptionRef.update(status, (s) => ({
-                ...s,
-                pending: durable.pending,
-                lastSyncedAt: Date.now(),
-                error: null,
-                syncBlocked: undefined
-              }))
-            }).pipe(Effect.orDie, Effect.uninterruptible, lock.withPermits(1))
+            let changed = sentUpTo > 0
+            if (!skipPull) {
+              const storedCursor = Number((yield* getMeta("userCursor").pipe(Effect.orDie)) ?? "0")
+              const cursor = needsFullPull ? 0 : storedCursor
+              const pulled = yield* transport.pull(cursor)
 
-            yield* syncCatalogue
+              const nextConfirmed =
+                pulled.snapshot ?? State.applyOperations(confirmed, pulled.operations).state
+              const confirmedJson =
+                confirmed === nextConfirmed
+                  ? undefined
+                  : worker._tag === "Some"
+                    ? yield* worker.value
+                        .run({ task: "encodeState", state: nextConfirmed })
+                        .pipe(Effect.mapError((error) => new Offline(error.message)))
+                    : Schema.encodeSync(StateJson)(nextConfirmed)
+
+              // Keep edits made while the server and Worker were preparing the confirmed State.
+              yield* Effect.gen(function* () {
+                const durable = yield* Effect.gen(function* () {
+                  if (sentUpTo > 0) {
+                    yield* sql`DELETE FROM outbox WHERE seq <= ${sentUpTo}`
+                    yield* sql`DELETE FROM sync_meta WHERE key = 'inFlightPush'`
+                  }
+                  const stillPending = (yield* outbox).map((o) => o.operation)
+                  const before = yield* SubscriptionRef.get(state)
+                  const after =
+                    confirmed === nextConfirmed && sentUpTo === 0
+                      ? before
+                      : State.applyOperations(nextConfirmed, stillPending).state
+                  const dirty = yield* withSql(StateStore.saveChanges(before, after))
+                  if (confirmedJson !== undefined) yield* setMeta("confirmedState", confirmedJson)
+                  yield* setMeta("userCursor", String(pulled.cursor))
+                  return { after, before, dirty, pending: stillPending.length }
+                }).pipe(sql.withTransaction)
+                confirmed = nextConfirmed
+                userCursor = pulled.cursor
+                needsFullPull = false
+                if (sentUpTo > 0) inFlightPush = null
+                if (durable.after !== durable.before)
+                  yield* SubscriptionRef.set(state, durable.after)
+                yield* invalidate(durable.dirty)
+                yield* SubscriptionRef.update(status, (s) => ({
+                  ...s,
+                  pending: durable.pending,
+                  lastSyncedAt: Date.now(),
+                  error: null,
+                  syncBlocked: undefined
+                }))
+              }).pipe(Effect.orDie, Effect.uninterruptible, lock.withPermits(1))
+
+              if (
+                pulled.snapshot !== null ||
+                pulled.operations.length > 0 ||
+                pulled.cursor !== storedCursor
+              ) {
+                changed = true
+              }
+            }
+
+            if (!skipCatalogue) {
+              const catalogueChanged = yield* syncCatalogue
+              if (catalogueChanged) changed = true
+            }
             yield* SubscriptionRef.update(status, (s) => ({ ...s, ready: true }))
+            return changed
           }).pipe(
             Effect.tapError((e) => {
               if (e instanceof SyncBlocked) blocked = e
@@ -425,28 +676,114 @@ export class SyncEngine extends Context.Service<
         const runInBackground = Effect.gen(function* () {
           // Sync when the connection returns, and when the app is looked at again (the
           // phone brought back from the background), so it never shows a stale Library.
-          const online = () => Queue.offerUnsafe(triggers, undefined)
+          const online = () => {
+            pendingWake = true
+            Queue.offerUnsafe(triggers, undefined)
+          }
           const visible = () => {
-            if (document.visibilityState === "visible") Queue.offerUnsafe(triggers, undefined)
+            if (document.visibilityState === "visible") {
+              pendingWake = true
+              Queue.offerUnsafe(triggers, undefined)
+            }
+          }
+          const listener: LiveSyncListener = {
+            onCursors: (cursors, info) => {
+              const wasConnected = liveConnected
+              liveConnected = info.connected
+              liveStateCursor = cursors.state
+              liveLibraryCursor = cursors.library
+              if (info.reset || cursors.state < userCursor) needsFullPull = true
+              const stateChanged = needsFullPull || cursors.state !== userCursor
+              const libraryChanged =
+                catalogueCursor === undefined || cursors.library !== catalogueCursor
+              if (stateChanged || libraryChanged) {
+                pendingLive = true
+                Queue.offerUnsafe(triggers, undefined)
+              } else if (wasConnected !== liveConnected) {
+                pendingConnectionChange = true
+                Queue.offerUnsafe(triggers, undefined)
+              }
+            },
+            onConnectionChange: (connected) => {
+              if (liveConnected === connected) return
+              liveConnected = connected
+              if (!connected) {
+                liveStateCursor = undefined
+                liveLibraryCursor = undefined
+              }
+              pendingConnectionChange = true
+              Queue.offerUnsafe(triggers, undefined)
+            }
           }
           yield* Effect.acquireRelease(
             Effect.sync(() => {
               window.addEventListener("online", online)
               document.addEventListener("visibilitychange", visible)
+              return liveHandle?.start?.(
+                () => ({ state: userCursor, library: catalogueCursor ?? 0 }),
+                listener
+              )
             }),
-            () =>
+            (stopLive) =>
               Effect.sync(() => {
+                stopLive?.()
+                liveConnected = false
+                liveStateCursor = undefined
+                liveLibraryCursor = undefined
                 window.removeEventListener("online", online)
                 document.removeEventListener("visibilitychange", visible)
               })
           )
           // Sync at once on start, so a fresh Device shows its Library without a wait.
-          yield* Effect.ignore(sync())
+          yield* Effect.ignore(sync({ retry: false, forceCatalogue: false }))
+          if (liveHandle === undefined) {
+            for (;;) {
+              yield* Queue.take(triggers).pipe(Effect.timeout(Duration.minutes(1)), Effect.ignore)
+              yield* Effect.sleep(Duration.seconds(2)) // let a burst of edits settle
+              yield* Queue.clear(triggers)
+              yield* Effect.ignore(sync({ retry: false, forceCatalogue: false }))
+            }
+          }
+          let pollDelayMillis = minPollDelayMillis
           for (;;) {
-            yield* Queue.take(triggers).pipe(Effect.timeout(Duration.minutes(1)), Effect.ignore)
-            yield* Effect.sleep(Duration.seconds(2)) // let a burst of edits settle
-            yield* Queue.clear(triggers)
-            yield* Effect.ignore(sync())
+            const woke = liveConnected
+              ? yield* Queue.take(triggers).pipe(Effect.as(true))
+              : yield* Queue.take(triggers).pipe(
+                  Effect.as(true),
+                  Effect.timeoutOption(Duration.millis(pollDelayMillis)),
+                  Effect.map((option) => option._tag === "Some")
+                )
+            const hadEdit = pendingEdit
+            const hadLive = pendingLive
+            const hadWake = pendingWake
+            const hadConnectionChange = pendingConnectionChange
+            pendingEdit = false
+            pendingLive = false
+            pendingWake = false
+            pendingConnectionChange = false
+
+            if (woke && hadConnectionChange && !hadEdit && !hadLive && !hadWake) {
+              if (liveConnected) pollDelayMillis = minPollDelayMillis
+              continue
+            }
+
+            if (hadEdit) {
+              yield* Effect.sleep(Duration.seconds(2)) // let a burst of edits settle
+              pendingEdit = false
+              yield* Queue.clear(triggers)
+            }
+
+            const changed = yield* sync({
+              retry: false,
+              forceCatalogue: false,
+              idlePoll: !woke
+            }).pipe(Effect.orElseSucceed(() => false))
+
+            if (hadEdit || hadLive || hadWake || changed || liveConnected) {
+              pollDelayMillis = minPollDelayMillis
+            } else {
+              pollDelayMillis = Math.min(pollDelayMillis * 2, maxPollDelayMillis)
+            }
           }
         }).pipe(Effect.scoped) as Effect.Effect<never>
 
@@ -456,7 +793,7 @@ export class SyncEngine extends Context.Service<
           deviceId: myDevice,
           record,
           recordBatch,
-          sync: sync(true),
+          sync: sync({ retry: true, forceCatalogue: true }).pipe(Effect.asVoid),
           queueBringOver,
           runInBackground
         })

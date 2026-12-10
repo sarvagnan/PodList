@@ -11,6 +11,9 @@ import { episodeRow, insertCatalogueRows, upsertSubscriptions } from "../sync/Ca
 import { LibraryError } from "./LibraryClient.ts"
 
 type Publisher = ReturnType<typeof publisherFeeds>
+type UpdatedFeedRead = Extract<Awaited<ReturnType<Publisher["read"]>>, { readonly kind: "updated" }>
+const feedCacheTtlMillis = 5 * 60_000
+const feedCacheMaxEntries = 16
 type PollState = {
   readonly etag: string | null
   readonly last_modified: string | null
@@ -182,15 +185,45 @@ export const makeStandaloneLibrary = (publisher: Publisher, now = Date.now) =>
         return { subscription: sub, episodeId: episodes.at(-1)?.id }
       })
 
+    const feedCache = new Map<
+      string,
+      { readonly response: UpdatedFeedRead; readonly cachedAt: number }
+    >()
+    const readCachedFeed = (feedUrl: string): UpdatedFeedRead | undefined => {
+      const entry = feedCache.get(feedUrl)
+      if (!entry) return undefined
+      if (now() - entry.cachedAt >= feedCacheTtlMillis) {
+        feedCache.delete(feedUrl)
+        return undefined
+      }
+      feedCache.delete(feedUrl)
+      feedCache.set(feedUrl, entry)
+      return entry.response
+    }
+    const rememberFeed = (feedUrl: string, response: UpdatedFeedRead) => {
+      feedCache.delete(feedUrl)
+      while (feedCache.size >= feedCacheMaxEntries) {
+        const oldest = feedCache.keys().next().value
+        if (oldest === undefined) break
+        feedCache.delete(oldest)
+      }
+      feedCache.set(feedUrl, { response, cachedAt: now() })
+    }
+
     const read = (feedUrl: string) =>
-      Effect.tryPromise({
-        try: async (signal) => {
-          const response = await publisher.read(feedUrl, undefined, signal)
-          if (response.kind !== "updated")
-            throw new LibraryError("Could not read the feed. Try again.")
-          return response
-        },
-        catch: libraryError
+      Effect.suspend(() => {
+        const cached = readCachedFeed(feedUrl)
+        if (cached) return Effect.succeed(cached)
+        return Effect.tryPromise({
+          try: async (signal) => {
+            const response = await publisher.read(feedUrl, undefined, signal)
+            if (response.kind !== "updated")
+              throw new LibraryError("Could not read the feed. Try again.")
+            rememberFeed(feedUrl, response)
+            return response
+          },
+          catch: libraryError
+        })
       })
 
     const refreshOne = (sub: Domain.Subscription, state: PollState | undefined) =>
@@ -213,6 +246,7 @@ export const makeStandaloneLibrary = (publisher: Publisher, now = Date.now) =>
         )
         yield* Effect.gen(function* () {
           if (response.kind === "updated") {
+            rememberFeed(sub.feedUrl, response)
             yield* store(sub.feedUrl, response.feed, false)
             yield* saveCheck(sub.id, response.validators.etag, response.validators.lastModified)
           } else {
@@ -265,11 +299,26 @@ export const makeStandaloneLibrary = (publisher: Publisher, now = Date.now) =>
           Effect.mapError(libraryError)
         ),
       readPodcast: (feedUrl: string) => read(feedUrl).pipe(Effect.map((result) => result.feed)),
-      search: (query: string) =>
-        Effect.tryPromise({
+      search: (query: string) => {
+        const text = query.trim()
+        if (/^https?:\/\//i.test(text)) {
+          return read(text).pipe(
+            Effect.map(({ feed }) => [
+              {
+                title: feed.title,
+                author: feed.author,
+                artworkUrl: feed.artworkUrl,
+                feedUrl: text,
+                source: "feed" as const
+              }
+            ])
+          )
+        }
+        return Effect.tryPromise({
           try: (signal) => publisher.search(query, signal),
           catch: libraryError
-        }),
+        })
+      },
       subscribe: (feedUrl: string) =>
         Effect.gen(function* () {
           const old = yield* subscription(feedUrl)

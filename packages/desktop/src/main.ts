@@ -10,6 +10,7 @@ import {
   ipcMain,
   Menu,
   type MenuItemConstructorOptions,
+  nativeImage,
   nativeTheme,
   net,
   protocol,
@@ -27,7 +28,7 @@ import { BringOverSource } from "./bring-over-source.ts"
 import { desktopEntry, registerDesktopAssociations } from "./desktop-associations.ts"
 import { hiddenMenu } from "./hidden-window.ts"
 import { type OpenedOpml, opmlByteLimit, opmlPath, readOpmlFile } from "./native-opml.ts"
-import { publisherMedia } from "./publisher-media.ts"
+import { type ArtworkResizer, createArtworkCache, publisherMedia } from "./publisher-media.ts"
 import { publisherRequest } from "./publisher-requests.ts"
 import { checkServer, serverOrigin } from "./server-connection.ts"
 
@@ -233,6 +234,30 @@ const forward = async (request: Request, server: string) => {
   return decodedResponse(upstream)
 }
 
+const standaloneArtworkCache = createArtworkCache({
+  cacheDir: join(app.getPath("userData"), "artwork-cache")
+})
+
+const resizeArtwork: ArtworkResizer = (bytes, size, contentType) => {
+  if (/^image\/(?:svg\+xml|gif)\b/i.test(contentType)) return null
+  const image = nativeImage.createFromBuffer(Buffer.from(bytes))
+  if (image.isEmpty()) return null
+  const { width, height } = image.getSize()
+  if (width <= 0 || height <= 0 || (width <= size && height <= size)) return null
+  const resized =
+    width >= height
+      ? image.resize({ width: size, quality: "good" })
+      : image.resize({ height: size, quality: "good" })
+  if (resized.isEmpty()) return null
+  const isJpeg = /^image\/jpe?g\b/i.test(contentType)
+  const encoded = isJpeg ? resized.toJPEG(82) : resized.toPNG()
+  if (encoded.byteLength === 0 || encoded.byteLength >= bytes.byteLength) return null
+  return {
+    bytes: new Uint8Array(encoded),
+    contentType: isJpeg ? "image/jpeg" : "image/png"
+  }
+}
+
 /** Standalone and each server own a separate SQLite and OPFS profile. */
 const profileFor = (server: string | null) => {
   const partition =
@@ -262,7 +287,10 @@ const profileFor = (server: string | null) => {
       }
       if (url.pathname === "/audio-download") return publisherMedia(request, url, "audio")
       if (url.pathname === "/publisher/artwork" && server === null)
-        return publisherMedia(request, url, "artwork")
+        return publisherMedia(request, url, "artwork", fetch, {
+          artworkCache: standaloneArtworkCache,
+          resizeArtwork
+        })
       if (url.pathname.startsWith("/publisher/"))
         return server === null
           ? publisherRequest(request, url)
