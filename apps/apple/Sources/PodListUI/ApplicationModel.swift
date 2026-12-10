@@ -130,39 +130,87 @@ public final class ApplicationModel {
     private final class EpisodeDownloadCell {
         let status: LibraryValue<DownloadStatus?>
         let isStored: LibraryValue<Bool>
+        var observedExternally = false
 
-        init(_ value: DownloadStatus?) {
-            status = LibraryValue(value)
-            isStored = LibraryValue(value?.phase == .stored)
+        init(_ value: DownloadStatus?, onObserversEmpty: @escaping @MainActor @Sendable () -> Void) {
+            status = LibraryValue(value, onObserversEmpty: onObserversEmpty)
+            isStored = LibraryValue(value?.phase == .stored, onObserversEmpty: onObserversEmpty)
+        }
+
+        var hasExplicitObservers: Bool {
+            status.hasExplicitObservers || isStored.hasExplicitObservers
         }
 
         @MainActor func set(_ value: DownloadStatus?) {
             status.set(value)
             isStored.set(value?.phase == .stored)
         }
+
+        @MainActor func resetAndInvalidate() {
+            let statusChanged = status.unobserved != nil
+            let storedChanged = isStored.unobserved != false
+            status.set(nil)
+            isStored.set(false)
+            if !statusChanged { status.invalidate() }
+            if !storedChanged { isStored.invalidate() }
+        }
     }
 
+    private static let maxExternalDownloadCells = 512
     public private(set) var downloadStatuses: [String: DownloadStatus] = [:]
     @ObservationIgnored private var rawDownloadStatuses: [String: DownloadStatus] = [:]
     @ObservationIgnored private var downloadCells: [String: EpisodeDownloadCell] = [:]
 
+    #if DEBUG
+    var downloadCellCountForTesting: Int { downloadCells.count }
+    #endif
+
     /// Fine-grained per-episode download status observation. Progress ticks on one
     /// episode never invalidate views observing a different episode.
     func downloadStatus(for id: String) -> DownloadStatus? {
-        downloadCell(for: id).status.value
+        if LibraryValueTracker.isDetachedRead { return rawDownloadStatuses[id] }
+        return downloadCell(for: id).status.value
     }
 
     /// Fine-grained per-episode stored-download observation. Only invalidates when
     /// this specific episode transitions to or from `.stored`.
     func isDownloaded(_ id: String) -> Bool {
-        downloadCell(for: id).isStored.value
+        if LibraryValueTracker.isDetachedRead { return rawDownloadStatuses[id]?.phase == .stored }
+        return downloadCell(for: id).isStored.value
     }
 
     private func downloadCell(for id: String) -> EpisodeDownloadCell {
-        if let existing = downloadCells[id] { return existing }
-        let cell = EpisodeDownloadCell(rawDownloadStatuses[id])
+        let external = !LibraryValueTracker.isTracking
+        if let existing = downloadCells[id] {
+            if external { existing.observedExternally = true }
+            return existing
+        }
+        if external && downloadCells.count >= Self.maxExternalDownloadCells {
+            pruneExternalDownloadCells()
+        }
+        let cell = EpisodeDownloadCell(rawDownloadStatuses[id]) { [weak self] in
+            self?.pruneDownloadCellIfUnused(id)
+        }
+        cell.observedExternally = external
         downloadCells[id] = cell
         return cell
+    }
+
+    private func pruneDownloadCellIfUnused(_ id: String) {
+        guard let cell = downloadCells[id], !cell.observedExternally, !cell.hasExplicitObservers,
+              rawDownloadStatuses[id] == nil else { return }
+        downloadCells.removeValue(forKey: id)
+    }
+
+    private func pruneExternalDownloadCells() {
+        var evicted: [EpisodeDownloadCell] = []
+        for (id, cell) in downloadCells where !cell.hasExplicitObservers && rawDownloadStatuses[id] == nil {
+            downloadCells.removeValue(forKey: id)
+            evicted.append(cell)
+        }
+        for cell in evicted {
+            cell.resetAndInvalidate()
+        }
     }
 
     private func updateDownloadStatuses(_ next: [String: DownloadStatus]) {
@@ -175,17 +223,19 @@ public final class ApplicationModel {
         }
         for id in previous.keys where next[id] == nil {
             downloadCells[id]?.set(nil)
+            pruneDownloadCellIfUnused(id)
         }
     }
 
     private func clearDownloadStatuses() {
         rawDownloadStatuses = [:]
         if !downloadStatuses.isEmpty { downloadStatuses = [:] }
-        for cell in downloadCells.values { cell.set(nil) }
+        let surviving = Array(downloadCells.values)
         downloadCells.removeAll()
+        for cell in surviving { cell.resetAndInvalidate() }
     }
 
-    public private(set) var downloadError: String? { didSet { if downloadError != oldValue { announcements.error(downloadError) } } }
+    public private(set) var downloadError: String? { didSet { announcements.error(downloadError) } }
     @ObservationIgnored var announcements = FeedbackAnnouncements()
     private enum DownloadRetry { case rules, request(String), remove(String) }
     @ObservationIgnored private var downloadRetry: DownloadRetry?

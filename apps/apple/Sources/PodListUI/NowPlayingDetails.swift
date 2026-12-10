@@ -389,7 +389,7 @@ enum PlaybackShowNotes {
     }
 
     @inline(__always)
-    private static func isWordOrColon(_ b: UInt8) -> Bool {
+    private static func isWordOrColonASCII(_ b: UInt8) -> Bool {
         (b >= 0x30 && b <= 0x39) || (b >= 0x41 && b <= 0x5A) || (b >= 0x61 && b <= 0x7A) || b == 0x5F || b == 0x3A
     }
 
@@ -399,8 +399,169 @@ enum PlaybackShowNotes {
     }
 
     @inline(__always)
-    private static func isURLTerminator(_ b: UInt8) -> Bool {
+    private static func isASCIIURLTerminator(_ b: UInt8) -> Bool {
         b <= 0x20 || b == 0x3C || b == 0x3E || b == 0x22 || b == 0x27
+    }
+
+    /// Decodes a single UTF-8 scalar at `index` in `base[0..<count]`, returning the scalar and its UTF-8 byte length.
+    private static func decodeUTF8Scalar(_ base: UnsafePointer<UInt8>, at index: Int, count: Int) -> (scalar: Unicode.Scalar, length: Int)? {
+        guard index < count else { return nil }
+        let b0 = base[index]
+        if b0 < 0x80 {
+            return (Unicode.Scalar(b0), 1)
+        }
+        let len: Int
+        var value: UInt32
+        if (b0 & 0xE0) == 0xC0 {
+            len = 2; value = UInt32(b0 & 0x1F)
+        } else if (b0 & 0xF0) == 0xE0 {
+            len = 3; value = UInt32(b0 & 0x0F)
+        } else if (b0 & 0xF8) == 0xF0 {
+            len = 4; value = UInt32(b0 & 0x07)
+        } else {
+            return nil
+        }
+        guard index &+ len <= count else { return nil }
+        for k in 1..<len {
+            let cont = base[index &+ k]
+            guard (cont & 0xC0) == 0x80 else { return nil }
+            value = (value << 6) | UInt32(cont & 0x3F)
+        }
+        guard let scalar = Unicode.Scalar(value) else { return nil }
+        return (scalar, len)
+    }
+
+    private static func isUnicodeWordOrColon(_ scalar: Unicode.Scalar) -> Bool {
+        if scalar == "_" || scalar == ":" { return true }
+        let p = scalar.properties
+        switch p.generalCategory {
+        case .decimalNumber, .letterNumber, .otherNumber, .nonspacingMark, .spacingMark, .connectorPunctuation:
+            return true
+        default:
+            return p.isAlphabetic
+        }
+    }
+
+    private static func isWordOrColonBefore(_ base: UnsafePointer<UInt8>, byteIndex: Int) -> Bool {
+        guard byteIndex > 0 else { return false }
+        let b = base[byteIndex &- 1]
+        if b < 0x80 { return isWordOrColonASCII(b) }
+        var start = byteIndex &- 1
+        while start > 0 && (base[start] & 0xC0) == 0x80 { start &-= 1 }
+        guard let decoded = decodeUTF8Scalar(base, at: start, count: byteIndex) else { return false }
+        return isUnicodeWordOrColon(decoded.scalar)
+    }
+
+    private static func isWordOrColonAt(_ base: UnsafePointer<UInt8>, byteIndex: Int, count: Int) -> Bool {
+        guard byteIndex < count else { return false }
+        let b = base[byteIndex]
+        if b < 0x80 { return isWordOrColonASCII(b) }
+        guard let decoded = decodeUTF8Scalar(base, at: byteIndex, count: count) else { return false }
+        return isUnicodeWordOrColon(decoded.scalar)
+    }
+
+    private static func isBareWWWBoundaryBefore(_ base: UnsafePointer<UInt8>, byteIndex: Int) -> Bool {
+        guard byteIndex > 0 else { return true }
+        let b = base[byteIndex &- 1]
+        if b < 0x80 {
+            if isWordOrColonASCII(b) || b == 0x2E || b == 0x2F || b == 0x40 || b == 0x2D { return false }
+            return true
+        }
+        var start = byteIndex &- 1
+        while start > 0 && (base[start] & 0xC0) == 0x80 { start &-= 1 }
+        guard let decoded = decodeUTF8Scalar(base, at: start, count: byteIndex) else { return true }
+        return !isUnicodeWordOrColon(decoded.scalar)
+    }
+
+    /// Scans a URL starting at `urlStart` (content beginning at `scanFrom`) in O(L) time, stopping at
+    /// ASCII terminators or Unicode whitespace (including NBSP), and trimming trailing punctuation
+    /// and unbalanced closing brackets in a single pass.
+    private static func scanURLBounds(_ base: UnsafePointer<UInt8>, count n: Int, urlStart: Int, scanFrom: Int) -> Int {
+        var end = scanFrom
+        var parensOpen = 0, parensClose = 0
+        var bracketsOpen = 0, bracketsClose = 0
+        var bracesOpen = 0, bracesClose = 0
+        var k = urlStart
+        while k < scanFrom {
+            switch base[k] {
+            case 0x28: parensOpen &+= 1
+            case 0x29: parensClose &+= 1
+            case 0x5B: bracketsOpen &+= 1
+            case 0x5D: bracketsClose &+= 1
+            case 0x7B: bracesOpen &+= 1
+            case 0x7D: bracesClose &+= 1
+            default: break
+            }
+            k &+= 1
+        }
+        while end < n {
+            let b = base[end]
+            if b < 0x80 {
+                if isASCIIURLTerminator(b) { break }
+                switch b {
+                case 0x28: parensOpen &+= 1
+                case 0x29: parensClose &+= 1
+                case 0x5B: bracketsOpen &+= 1
+                case 0x5D: bracketsClose &+= 1
+                case 0x7B: bracesOpen &+= 1
+                case 0x7D: bracesClose &+= 1
+                default: break
+                }
+                end &+= 1
+            } else if let decoded = decodeUTF8Scalar(base, at: end, count: n) {
+                if decoded.scalar.properties.isWhitespace || CharacterSet.whitespacesAndNewlines.contains(decoded.scalar) {
+                    break
+                }
+                end &+= decoded.length
+            } else {
+                end &+= 1
+            }
+        }
+        while end > scanFrom {
+            let last = base[end &- 1]
+            if last == 0x2E || last == 0x2C || last == 0x3B || last == 0x21 || last == 0x3F || last == 0x3A {
+                end &-= 1
+                continue
+            }
+            if last == 0x29 && parensClose > parensOpen {
+                parensClose &-= 1
+                end &-= 1
+                continue
+            }
+            if last == 0x5D && bracketsClose > bracketsOpen {
+                bracketsClose &-= 1
+                end &-= 1
+                continue
+            }
+            if last == 0x7D && bracesClose > bracesOpen {
+                bracesClose &-= 1
+                end &-= 1
+                continue
+            }
+            break
+        }
+        return end
+    }
+
+    private static func mightContainLinkOrTimestamp(_ text: String) -> Bool {
+        var copy = text
+        return copy.withUTF8 { bytes in
+            let n = bytes.count
+            guard n >= 4, let base = bytes.baseAddress else { return false }
+            var i = 0
+            while i < n {
+                let b = base[i]
+                if b == 0x3A { return true } // ':'
+                if (b | 0x20) == 0x77, i &+ 4 < n,
+                   (base[i &+ 1] | 0x20) == 0x77,
+                   (base[i &+ 2] | 0x20) == 0x77,
+                   base[i &+ 3] == 0x2E {
+                    return true
+                }
+                i &+= 1
+            }
+            return false
+        }
     }
 
     private static func scanLinksAndTimestamps(in text: String, duration: Double?) -> [(startByte: Int, endByte: Int, url: URL)] {
@@ -411,7 +572,25 @@ enum PlaybackShowNotes {
             var matches: [(Int, Int, URL)] = []
             var i = 0
             while i < n {
-                if base[i] != 0x3A { // ':'
+                let b = base[i]
+                // Check for bare www. URLs (e.g. www.example.org/notes)
+                if (b | 0x20) == 0x77, i &+ 4 < n,
+                   (base[i &+ 1] | 0x20) == 0x77,
+                   (base[i &+ 2] | 0x20) == 0x77,
+                   base[i &+ 3] == 0x2E,
+                   matches.last.map({ $0.1 <= i }) ?? true,
+                   isBareWWWBoundaryBefore(base, byteIndex: i) {
+                    let end = scanURLBounds(base, count: n, urlStart: i, scanFrom: i &+ 4)
+                    if end > i &+ 4 {
+                        let candidate = String(decoding: UnsafeBufferPointer(start: base.advanced(by: i), count: end &- i), as: UTF8.self)
+                        if let url = ShareLinks.web("https://" + candidate) {
+                            matches.append((i, end, url))
+                            i = end
+                            continue
+                        }
+                    }
+                }
+                if b != 0x3A { // ':'
                     i &+= 1
                     continue
                 }
@@ -433,27 +612,7 @@ enum PlaybackShowNotes {
                         urlStart = i &- 4
                     }
                     if urlStart >= 0, matches.last.map({ $0.1 <= urlStart }) ?? true {
-                        var end = i &+ 3
-                        while end < n && !isURLTerminator(base[end]) { end &+= 1 }
-                        while end > i &+ 3 {
-                            let last = base[end &- 1]
-                            if last == 0x2E || last == 0x2C || last == 0x3B || last == 0x21 || last == 0x3F || last == 0x3A {
-                                end &-= 1
-                                continue
-                            }
-                            if last == 0x29 || last == 0x5D || last == 0x7D {
-                                let open: UInt8 = last == 0x29 ? 0x28 : last == 0x5D ? 0x5B : 0x7B
-                                var opens = 0, closes = 0
-                                var k = urlStart
-                                while k < end {
-                                    if base[k] == open { opens &+= 1 }
-                                    else if base[k] == last { closes &+= 1 }
-                                    k &+= 1
-                                }
-                                if closes > opens { end &-= 1; continue }
-                            }
-                            break
-                        }
+                        let end = scanURLBounds(base, count: n, urlStart: urlStart, scanFrom: i &+ 3)
                         if end > i &+ 3 {
                             let candidate = String(decoding: UnsafeBufferPointer(start: base.advanced(by: urlStart), count: end &- urlStart), as: UTF8.self)
                             if let url = ShareLinks.web(candidate) {
@@ -464,10 +623,10 @@ enum PlaybackShowNotes {
                         }
                     }
                 }
-                // Check for timestamp: (?<![\w:])(?:(\d{1,3}):)?(\d{1,3}):([0-5]\d)(?![\w:])
+                // Check for timestamp: (?<![\w:])(?:(\d{1,3}):)?(\d{1,3}):([0-5]\d)(?![\w:]) with Unicode word boundaries.
                 if i &+ 2 < n && base[i &+ 1] >= 0x30 && base[i &+ 1] <= 0x35 && isDigit(base[i &+ 2]) {
                     let afterSec = i &+ 3
-                    if afterSec == n || !isWordOrColon(base[afterSec]) {
+                    if !isWordOrColonAt(base, byteIndex: afterSec, count: n) {
                         // Scan 1..3 minute digits backwards from i
                         var mStart = i
                         while mStart > 0 && (i &- mStart) < 3 && isDigit(base[mStart &- 1]) { mStart &-= 1 }
@@ -480,7 +639,7 @@ enum PlaybackShowNotes {
                                 var hStart = colonPos
                                 while hStart > 0 && (colonPos &- hStart) < 3 && isDigit(base[hStart &- 1]) { hStart &-= 1 }
                                 let hLen = colonPos &- hStart
-                                if hLen >= 1 && hLen <= 3 && (hStart == 0 || !isWordOrColon(base[hStart &- 1])) {
+                                if hLen >= 1 && hLen <= 3 && !isWordOrColonBefore(base, byteIndex: hStart) {
                                     tsStart = hStart
                                     var k = hStart
                                     while k < colonPos { h = h &* 10 &+ Int(base[k] &- 0x30); k &+= 1 }
@@ -488,7 +647,7 @@ enum PlaybackShowNotes {
                                     i &+= 1
                                     continue
                                 }
-                            } else if mStart > 0 && isWordOrColon(base[mStart &- 1]) {
+                            } else if isWordOrColonBefore(base, byteIndex: mStart) {
                                 i &+= 1
                                 continue
                             }
@@ -541,7 +700,7 @@ enum PlaybackShowNotes {
         func appendText(_ raw: Substring) {
             let text = Presentation.stripShowNotesMarkup(String(raw), trimming: false)
             guard !text.isEmpty else { return }
-            guard text.utf8.contains(UInt8(ascii: ":")) else {
+            guard mightContainLinkOrTimestamp(text) else {
                 result += AttributedString(text)
                 return
             }

@@ -337,12 +337,13 @@ struct MacUIPerformanceTests {
             }
         }
         #expect(decodedColdCount == 20)
+        #expect(maxDecodedPixels == ArtworkImages.Size.thumbnail.rawValue)
 
-        // Warm memory cache hits (200 lookups)
+        // Warm memory cache hits (200 lookups) via synchronous cachedImage
         var warmHitCount = 0
-        let warmHits = await clock.measure {
+        let warmHits = clock.measure {
             for i in 0..<200 {
-                if await serverImages.image(urls[i % 20], size: .thumbnail) != nil {
+                if serverImages.cachedImage(urls[i % 20], size: .thumbnail) != nil {
                     warmHitCount += 1
                 }
             }

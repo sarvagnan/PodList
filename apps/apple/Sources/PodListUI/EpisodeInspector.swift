@@ -19,18 +19,21 @@ struct ArtworkView: SwiftUI.View {
     @State private var loaded: Loaded?
 
     var effectiveResolution: ArtworkImages.Size {
-        resolution ?? (size <= 64 ? .thumbnail : .standard)
+        if let resolution { return resolution }
+        if size <= 64 { return .thumbnail }
+        if direct && size > 128 { return .large }
+        return .standard
     }
 
-    private struct Loaded { let url: URL; let resolution: ArtworkImages.Size; let image: NSImage }
+    private struct Loaded { let url: URL; let resolution: ArtworkImages.Size; let direct: Bool; let image: NSImage }
 
     var body: some SwiftUI.View {
         let target = effectiveResolution
         let resolvedImage: NSImage? = if let url, Self.canLoad(url) {
-            if let loaded, loaded.url == url, loaded.resolution == target {
+            if let loaded, loaded.url == url, loaded.resolution == target, loaded.direct == direct {
                 loaded.image
             } else {
-                ArtworkImages.shared.cachedImage(url, size: target)
+                ArtworkImages.shared.cachedImage(url, size: target, direct: direct)
             }
         } else {
             nil
@@ -47,9 +50,9 @@ struct ArtworkView: SwiftUI.View {
         .accessibilityLabel("Artwork for \(title)")
         .task(id: "\(direct ? "d" : "l")#\(url?.absoluteString ?? "")#\(target.rawValue)") {
             guard let url, Self.canLoad(url) else { loaded = nil; return }
-            if let cached = ArtworkImages.shared.cachedImage(url, size: target) {
-                if loaded?.url != url || loaded?.resolution != target {
-                    loaded = Loaded(url: url, resolution: target, image: cached)
+            if let cached = ArtworkImages.shared.cachedImage(url, size: target, direct: direct) {
+                if loaded?.url != url || loaded?.resolution != target || loaded?.direct != direct {
+                    loaded = Loaded(url: url, resolution: target, direct: direct, image: cached)
                 }
                 return
             }
@@ -57,7 +60,7 @@ struct ArtworkView: SwiftUI.View {
                 ? await ArtworkImages.shared.directImage(url, size: target)
                 : await ArtworkImages.shared.image(url, size: target)
             if let image, !Task.isCancelled {
-                loaded = Loaded(url: url, resolution: target, image: image)
+                loaded = Loaded(url: url, resolution: target, direct: direct, image: image)
             }
         }
     }
@@ -147,7 +150,8 @@ struct EpisodeInspector: SwiftUI.View {
             let artworkSize: CGFloat = podcastPreview.artworkURL.map(ArtworkView.canLoad) == true ? 180 : 88
             ScrollView {
                 VStack(alignment: .leading, spacing: 16) {
-                    ArtworkView(url: podcastPreview.artworkURL, title: podcastPreview.podcast, size: artworkSize, direct: true)
+                    ArtworkView(url: podcastPreview.artworkURL, title: podcastPreview.podcast, size: artworkSize, direct: true,
+                                resolution: artworkSize > 128 ? .large : .standard)
                         .frame(maxWidth: .infinity)
                     Text(podcastPreview.title).macContentFont(.title2).bold().fixedSize(horizontal: false, vertical: true)
                     Text(podcastPreview.podcast).macContentFont(.headline).foregroundStyle(MacReadableSecondaryStyle())

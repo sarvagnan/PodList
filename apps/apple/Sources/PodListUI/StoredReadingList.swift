@@ -16,7 +16,7 @@ struct StoredReadingRow: Equatable, Sendable {
 
     init(_ value: EpisodeSummary, edit: EpisodeListFactEdit?) {
         summary = value
-        ordinal = value.entryOrdinal.map { $0 < 1000 ? String($0) : $0.formatted() }
+        ordinal = value.entryOrdinal.map { Presentation.ordinal($0) }
         if let finished = value.finishedAt {
             metadata = "Finished \(Presentation.timelineDate(finished))"
         } else {

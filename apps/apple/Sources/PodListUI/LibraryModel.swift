@@ -200,50 +200,119 @@ final class SubscriptionListProjection: Sendable {
 
 
 public enum Presentation {
-    private final class DateCache: @unchecked Sendable {
+    final class DateCache: @unchecked Sendable {
         static let shared = DateCache()
+        /// Cacheable civil range: 0001-01-01T00:00:00Z .. 9999-12-31T23:59:59Z.
+        private static let minCacheableSeconds: Int64 = -62_135_596_800
+        private static let maxCacheableSeconds: Int64 = 253_402_300_799
+        private static let maxTransitionLookbackSeconds: Int64 = 240 * 86_400
+
+        private struct OffsetWindow {
+            let start: Int64
+            let end: Int64
+            let offset: Int64
+        }
 
         private struct State {
+            var generation: UInt64
+            var locale: Locale
             var timeZone: TimeZone
+            var shortDateStyle: Date.FormatStyle
             var tablePublishedStyle: Date.FormatStyle
+            var timelineStyle: Date.FormatStyle
+            var ordinalStyle: IntegerFormatStyle<Int>
             var shortDates: [Int64: String] = [:]
             var tablePublishedDates: [Int64: String] = [:]
             var timelineDates: [Int64: String] = [:]
-            // Fast-path cached DST interval so localDayKey/localMinuteKey avoids CFTimeZone calls.
-            var offsetWindowStart: Int64 = 0
-            var offsetWindowEnd: Int64 = 0
-            var cachedOffset: Int64 = 0
+            var ordinals: [Int: String] = [:]
+            // Recent exact DST offset brackets so scrolling across seasons avoids CFTimeZone calls.
+            var offsetWindows: [OffsetWindow] = []
 
-            init(locale: Locale, timeZone: TimeZone) {
+            init(locale: Locale, timeZone: TimeZone, generation: UInt64) {
+                self.generation = generation
+                self.locale = locale
                 self.timeZone = timeZone
-                tablePublishedStyle = Date.FormatStyle.dateTime.day().month(.abbreviated).year().locale(locale)
+                var short = Date.FormatStyle(date: .abbreviated, time: .omitted, locale: locale, timeZone: timeZone)
+                short.timeZone = timeZone
+                shortDateStyle = short
+                var published = Date.FormatStyle.dateTime.day().month(.abbreviated).year().locale(locale)
+                published.timeZone = timeZone
+                tablePublishedStyle = published
+                var timeline = Date.FormatStyle(date: .abbreviated, time: .shortened, locale: locale, timeZone: timeZone)
+                timeline.timeZone = timeZone
+                timelineStyle = timeline
+                ordinalStyle = IntegerFormatStyle<Int>(locale: locale)
             }
 
             mutating func gmtOffset(forSeconds sec: Int64) -> Int64 {
-                if sec >= offsetWindowStart && sec < offsetWindowEnd {
-                    return cachedOffset
+                for window in offsetWindows {
+                    if sec >= window.start && sec < window.end {
+                        return window.offset
+                    }
                 }
                 let date = Date(timeIntervalSince1970: Double(sec))
                 let offset = Int64(timeZone.secondsFromGMT(for: date))
-                if let nextTransition = timeZone.nextDaylightSavingTimeTransition(after: date) {
-                    let end = Int64(nextTransition.timeIntervalSince1970)
-                    let probe = Date(timeIntervalSince1970: Double(sec &- 240 * 86_400))
-                    if let prev = timeZone.nextDaylightSavingTimeTransition(after: probe) {
-                        let prevSec = Int64(prev.timeIntervalSince1970)
-                        if prevSec <= sec && prevSec < end {
-                            offsetWindowStart = prevSec
-                            offsetWindowEnd = end
-                            cachedOffset = offset
-                            return offset
+                let end: Int64
+                if let next = timeZone.nextDaylightSavingTimeTransition(after: date),
+                   next.timeIntervalSince1970.isFinite,
+                   next.timeIntervalSince1970 >= Double(minCacheableSeconds),
+                   next.timeIntervalSince1970 <= Double(maxCacheableSeconds) {
+                    let candidateEnd = Int64(floor(next.timeIntervalSince1970))
+                    end = candidateEnd > sec ? candidateEnd : sec &+ 1
+                } else {
+                    end = maxCacheableSeconds &+ 1
+                }
+
+                // Walk transitions forward from a 240-day lookback to locate the exact transition <= sec.
+                var start = sec
+                let lookbackStart = max(minCacheableSeconds, sec &- maxTransitionLookbackSeconds)
+                var cursor = Date(timeIntervalSince1970: Double(lookbackStart))
+                var latestTransition: Int64?
+                var reachedSec = false
+                for _ in 0..<8 {
+                    guard let transition = timeZone.nextDaylightSavingTimeTransition(after: cursor),
+                          transition.timeIntervalSince1970.isFinite,
+                          transition.timeIntervalSince1970 >= Double(minCacheableSeconds),
+                          transition.timeIntervalSince1970 <= Double(maxCacheableSeconds) else {
+                        reachedSec = true
+                        break
+                    }
+                    let tSec = Int64(floor(transition.timeIntervalSince1970))
+                    if tSec > sec {
+                        reachedSec = true
+                        break
+                    }
+                    latestTransition = tSec
+                    cursor = transition
+                }
+                if reachedSec {
+                    let candidateStart = latestTransition ?? lookbackStart
+                    if candidateStart <= sec {
+                        let startOffset = Int64(timeZone.secondsFromGMT(for: Date(timeIntervalSince1970: Double(candidateStart))))
+                        let midSec = candidateStart &+ (sec &- candidateStart) / 2
+                        let midOffset = Int64(timeZone.secondsFromGMT(for: Date(timeIntervalSince1970: Double(midSec))))
+                        if startOffset == offset && midOffset == offset {
+                            start = candidateStart
                         }
                     }
-                    offsetWindowStart = sec
-                    offsetWindowEnd = end
-                } else {
-                    offsetWindowStart = Int64.min
-                    offsetWindowEnd = Int64.max
                 }
-                cachedOffset = offset
+
+                // Verify the upper bound matches too before caching a wide open-ended interval.
+                var verifiedEnd = end
+                if verifiedEnd > sec &+ 1 {
+                    let probeEnd = min(verifiedEnd &- 1, sec &+ maxTransitionLookbackSeconds)
+                    if Int64(timeZone.secondsFromGMT(for: Date(timeIntervalSince1970: Double(probeEnd)))) != offset {
+                        verifiedEnd = sec &+ 1
+                    } else if verifiedEnd > probeEnd &+ 1 {
+                        verifiedEnd = probeEnd &+ 1
+                    }
+                }
+
+                let window = OffsetWindow(start: start, end: verifiedEnd, offset: offset)
+                if offsetWindows.count >= 4 {
+                    offsetWindows.removeFirst()
+                }
+                offsetWindows.append(window)
                 return offset
             }
         }
@@ -251,43 +320,62 @@ public enum Presentation {
         private let state: Mutex<State>
         private var observers: [NSObjectProtocol] = []
 
-        init() {
-            state = Mutex(State(locale: .current, timeZone: .current))
-            let center = NotificationCenter.default
-            let invalidate: @Sendable (Notification) -> Void = { [weak self] _ in
-                self?.reset()
+        init(locale: Locale = .current, timeZone: TimeZone = .current, observeSystemChanges: Bool = true) {
+            state = Mutex(State(locale: locale, timeZone: timeZone, generation: 0))
+            if observeSystemChanges {
+                let center = NotificationCenter.default
+                let invalidate: @Sendable (Notification) -> Void = { [weak self] _ in
+                    self?.invalidate(locale: .current, timeZone: .current)
+                }
+                observers = [
+                    center.addObserver(forName: NSLocale.currentLocaleDidChangeNotification, object: nil, queue: nil, using: invalidate),
+                    center.addObserver(forName: .NSSystemTimeZoneDidChange, object: nil, queue: nil, using: invalidate)
+                ]
             }
-            observers = [
-                center.addObserver(forName: NSLocale.currentLocaleDidChangeNotification, object: nil, queue: nil, using: invalidate),
-                center.addObserver(forName: .NSSystemTimeZoneDidChange, object: nil, queue: nil, using: invalidate)
-            ]
         }
 
-        private func reset() {
-            state.withLock { $0 = State(locale: .current, timeZone: .current) }
+        deinit {
+            let center = NotificationCenter.default
+            for observer in observers { center.removeObserver(observer) }
+        }
+
+        func invalidate(locale: Locale, timeZone: TimeZone) {
+            state.withLock {
+                let nextGen = $0.generation &+ 1
+                $0 = State(locale: locale, timeZone: timeZone, generation: nextGen)
+            }
+        }
+
+        @inline(__always)
+        static func floorDiv(_ a: Int64, _ b: Int64) -> Int64 {
+            let (q, r) = a.quotientAndRemainder(dividingBy: b)
+            return r < 0 ? q - 1 : q
         }
 
         @inline(__always)
         private static func localDayKey(_ sec: Int64, offset: Int64) -> Int64 {
-            let adjusted = sec &+ offset
-            return adjusted >= 0 ? adjusted / 86_400 : (adjusted - 86_399) / 86_400
+            floorDiv(sec &+ offset, 86_400)
         }
 
         @inline(__always)
         private static func localMinuteKey(_ sec: Int64, offset: Int64) -> Int64 {
-            let adjusted = sec &+ offset
-            return adjusted >= 0 ? adjusted / 60 : (adjusted - 59) / 60
+            floorDiv(sec &+ offset, 60)
         }
 
         func shortDate(_ milliseconds: Int64) -> String {
-            let sec = milliseconds >= 0 ? milliseconds / 1000 : (milliseconds - 999) / 1000
-            let lookup = state.withLock { state -> (String?, Int64) in
+            let sec = Self.floorDiv(milliseconds, 1000)
+            guard sec >= Self.minCacheableSeconds && sec <= Self.maxCacheableSeconds else {
+                let style = state.withLock { $0.shortDateStyle }
+                return Date(timeIntervalSince1970: Double(sec)).formatted(style)
+            }
+            let lookup = state.withLock { state -> (String?, Int64, Date.FormatStyle, UInt64) in
                 let k = Self.localDayKey(sec, offset: state.gmtOffset(forSeconds: sec))
-                return (state.shortDates[k], k)
+                return (state.shortDates[k], k, state.shortDateStyle, state.generation)
             }
             if let hit = lookup.0 { return hit }
-            let formatted = Date(timeIntervalSince1970: Double(sec)).formatted(date: .abbreviated, time: .omitted)
+            let formatted = Date(timeIntervalSince1970: Double(sec)).formatted(lookup.2)
             state.withLock { state in
+                guard state.generation == lookup.3 else { return }
                 if state.shortDates.count >= 2048 { state.shortDates.removeAll(keepingCapacity: true) }
                 state.shortDates[lookup.1] = formatted
             }
@@ -295,14 +383,19 @@ public enum Presentation {
         }
 
         func tablePublishedDate(_ milliseconds: Int64) -> String {
-            let sec = milliseconds >= 0 ? milliseconds / 1000 : (milliseconds - 999) / 1000
-            let lookup = state.withLock { state -> (String?, Int64, Date.FormatStyle) in
+            let sec = Self.floorDiv(milliseconds, 1000)
+            guard sec >= Self.minCacheableSeconds && sec <= Self.maxCacheableSeconds else {
+                let style = state.withLock { $0.tablePublishedStyle }
+                return Date(timeIntervalSince1970: Double(sec)).formatted(style)
+            }
+            let lookup = state.withLock { state -> (String?, Int64, Date.FormatStyle, UInt64) in
                 let k = Self.localDayKey(sec, offset: state.gmtOffset(forSeconds: sec))
-                return (state.tablePublishedDates[k], k, state.tablePublishedStyle)
+                return (state.tablePublishedDates[k], k, state.tablePublishedStyle, state.generation)
             }
             if let hit = lookup.0 { return hit }
             let formatted = Date(timeIntervalSince1970: Double(sec)).formatted(lookup.2)
             state.withLock { state in
+                guard state.generation == lookup.3 else { return }
                 if state.tablePublishedDates.count >= 2048 { state.tablePublishedDates.removeAll(keepingCapacity: true) }
                 state.tablePublishedDates[lookup.1] = formatted
             }
@@ -310,16 +403,35 @@ public enum Presentation {
         }
 
         func timelineDate(_ milliseconds: Int64) -> String {
-            let sec = milliseconds >= 0 ? milliseconds / 1000 : (milliseconds - 999) / 1000
-            let lookup = state.withLock { state -> (String?, Int64) in
+            let sec = Self.floorDiv(milliseconds, 1000)
+            guard sec >= Self.minCacheableSeconds && sec <= Self.maxCacheableSeconds else {
+                let style = state.withLock { $0.timelineStyle }
+                return Date(timeIntervalSince1970: Double(sec)).formatted(style)
+            }
+            let lookup = state.withLock { state -> (String?, Int64, Date.FormatStyle, UInt64) in
                 let k = Self.localMinuteKey(sec, offset: state.gmtOffset(forSeconds: sec))
-                return (state.timelineDates[k], k)
+                return (state.timelineDates[k], k, state.timelineStyle, state.generation)
             }
             if let hit = lookup.0 { return hit }
-            let formatted = Date(timeIntervalSince1970: Double(sec)).formatted(date: .abbreviated, time: .shortened)
+            let formatted = Date(timeIntervalSince1970: Double(sec)).formatted(lookup.2)
             state.withLock { state in
+                guard state.generation == lookup.3 else { return }
                 if state.timelineDates.count >= 2048 { state.timelineDates.removeAll(keepingCapacity: true) }
                 state.timelineDates[lookup.1] = formatted
+            }
+            return formatted
+        }
+
+        func ordinal(_ number: Int) -> String {
+            let lookup = state.withLock { state -> (String?, IntegerFormatStyle<Int>, UInt64) in
+                (state.ordinals[number], state.ordinalStyle, state.generation)
+            }
+            if let hit = lookup.0 { return hit }
+            let formatted = number.formatted(lookup.1)
+            state.withLock { state in
+                guard state.generation == lookup.2 else { return }
+                if state.ordinals.count >= 1024 { state.ordinals.removeAll(keepingCapacity: true) }
+                state.ordinals[number] = formatted
             }
             return formatted
         }
@@ -353,6 +465,10 @@ public enum Presentation {
 
     static func timelineDate(_ milliseconds: Int64) -> String {
         DateCache.shared.timelineDate(milliseconds)
+    }
+
+    static func ordinal(_ number: Int) -> String {
+        DateCache.shared.ordinal(number)
     }
 
     /// Keep tooltip copy brief; full publisher text remains in the visible/accessible content.
@@ -525,16 +641,21 @@ public enum Presentation {
             var out: [UInt8]? = nil
             var copyFrom = 0
             var i = 0
+            var noClosingScript = false
+            var noClosingStyle = false
             while i < n {
                 if base[i] == 0x3C { // '<'
                     let nextIdx = i &+ 1
                     if nextIdx < n && (base[nextIdx] | 0x20) == 0x73 { // 's'
-                        let isScript = matchesScript(base, at: nextIdx, count: n)
-                        let isStyle = !isScript && matchesStyle(base, at: nextIdx, count: n)
+                        let isScript = !noClosingScript && matchesScript(base, at: nextIdx, count: n)
+                        let isStyle = !isScript && !noClosingStyle && matchesStyle(base, at: nextIdx, count: n)
                         if isScript || isStyle {
                             var close = i &+ (isScript ? 7 : 6)
                             while close < n && base[close] != 0x3E { close &+= 1 }
-                            if close < n, let blockEnd = findClosingBlockTag(base, count: n, from: close &+ 1, isScript: isScript) {
+                            if close == n {
+                                break
+                            }
+                            if let blockEnd = findClosingBlockTag(base, count: n, from: close &+ 1, isScript: isScript) {
                                 if out == nil {
                                     var buf: [UInt8] = []
                                     buf.reserveCapacity(n)
@@ -546,6 +667,10 @@ public enum Presentation {
                                 i = blockEnd &+ 1
                                 copyFrom = i
                                 continue
+                            } else if isScript {
+                                noClosingScript = true
+                            } else {
+                                noClosingStyle = true
                             }
                         }
                     }
@@ -642,6 +767,9 @@ public enum Presentation {
                 let dst = outBuf.baseAddress!
                 var outLen = 0
                 var i = 0
+                var noClosingAngle = false
+                var noClosingScript = false
+                var noClosingStyle = false
                 while i < n {
                     let runStart = i
                     while i < n {
@@ -656,9 +784,16 @@ public enum Presentation {
                     }
                     guard i < n else { break }
                     if base[i] == 0x3C { // '<'
+                        if noClosingAngle {
+                            dst[outLen] = 0x3C
+                            outLen &+= 1
+                            i &+= 1
+                            continue
+                        }
                         var close = i &+ 1
                         while close < n && base[close] != 0x3E { close &+= 1 }
                         if close == n {
+                            noClosingAngle = true
                             dst[outLen] = 0x3C
                             outLen &+= 1
                             i &+= 1
@@ -673,12 +808,17 @@ public enum Presentation {
                         }
                         let tagStart = i &+ 1
                         if (base[tagStart] | 0x20) == 0x73 { // 's' -> check script/style
-                            let isScript = matchesScript(base, at: tagStart, count: close)
-                            let isStyle = !isScript && matchesStyle(base, at: tagStart, count: close)
-                            if (isScript || isStyle),
-                               let blockEnd = findClosingBlockTag(base, count: n, from: close &+ 1, isScript: isScript) {
-                                i = blockEnd &+ 1
-                                continue
+                            let isScript = !noClosingScript && matchesScript(base, at: tagStart, count: close)
+                            let isStyle = !isScript && !noClosingStyle && matchesStyle(base, at: tagStart, count: close)
+                            if isScript || isStyle {
+                                if let blockEnd = findClosingBlockTag(base, count: n, from: close &+ 1, isScript: isScript) {
+                                    i = blockEnd &+ 1
+                                    continue
+                                } else if isScript {
+                                    noClosingScript = true
+                                } else {
+                                    noClosingStyle = true
+                                }
                             }
                         }
                         if isBlockBreakTag(base, start: tagStart, end: close) {
@@ -718,25 +858,109 @@ public enum Presentation {
     }
 }
 
+protocol LibraryValueSubscribable: AnyObject, Sendable {
+    @MainActor func addUntypedObserver(_ handler: @escaping @MainActor @Sendable () -> Void) -> @MainActor () -> Void
+}
+
+@MainActor enum LibraryValueTracker {
+    private static var active: [ObjectIdentifier: any LibraryValueSubscribable]?
+    private static var detachedDepth = 0
+
+    static var isTracking: Bool { active != nil }
+    static var isDetachedRead: Bool { detachedDepth > 0 }
+
+    static func record(_ value: any LibraryValueSubscribable) {
+        guard active != nil else { return }
+        active?[ObjectIdentifier(value)] = value
+    }
+
+    static func readDetached<T>(_ body: () -> T) -> T {
+        detachedDepth += 1
+        defer { detachedDepth -= 1 }
+        return body()
+    }
+
+    static func track<T>(_ body: () -> T) -> (value: T, sources: [any LibraryValueSubscribable]) {
+        let previous = active
+        active = [:]
+        defer { active = previous }
+        let result = body()
+        let sources = active.map { Array($0.values) } ?? []
+        return (result, sources)
+    }
+}
+
 /// Mutations are on the main actor. Immutable references and locked reads also
 /// allow projection consumers to share values without main-actor isolation.
-final class LibraryValue<Value: Equatable & Sendable>: Observable, Sendable {
+final class LibraryValue<Value: Equatable & Sendable>: Observable, LibraryValueSubscribable, Sendable {
+    private struct Listeners {
+        var nextID: UInt64 = 0
+        var entries: [UInt64: @MainActor @Sendable () -> Void] = [:]
+        var onEmpty: (@MainActor @Sendable () -> Void)?
+    }
+
     private let storage: Mutex<Value>
     private let observation = ObservationRegistrar()
+    private let listeners = Mutex(Listeners())
 
-    init(_ value: Value) { storage = Mutex(value) }
+    init(_ value: Value, onObserversEmpty: (@MainActor @Sendable () -> Void)? = nil) {
+        storage = Mutex(value)
+        if let onObserversEmpty {
+            listeners.withLock { $0.onEmpty = onObserversEmpty }
+        }
+    }
 
     var value: Value {
         observation.access(self, keyPath: \.value)
+        if Thread.isMainThread {
+            MainActor.assumeIsolated { LibraryValueTracker.record(self) }
+        }
         return unobserved
     }
     var unobserved: Value { storage.withLock { $0 } }
+
+    var hasExplicitObservers: Bool {
+        listeners.withLock { !$0.entries.isEmpty }
+    }
+
+    #if DEBUG
+    var explicitObserverCount: Int {
+        listeners.withLock { $0.entries.count }
+    }
+    #endif
+
+    @MainActor func addUntypedObserver(_ handler: @escaping @MainActor @Sendable () -> Void) -> @MainActor () -> Void {
+        let id = listeners.withLock { state -> UInt64 in
+            state.nextID &+= 1
+            let id = state.nextID
+            state.entries[id] = handler
+            return id
+        }
+        return { [weak self] in
+            guard let self else { return }
+            let emptyCallback = self.listeners.withLock { state -> (@MainActor @Sendable () -> Void)? in
+                guard state.entries.removeValue(forKey: id) != nil else { return nil }
+                return state.entries.isEmpty ? state.onEmpty : nil
+            }
+            emptyCallback?()
+        }
+    }
 
     @MainActor func set(_ value: Value) {
         guard value != unobserved else { return }
         observation.withMutation(of: self, keyPath: \.value) {
             storage.withLock { $0 = value }
         }
+        let handlers = listeners.withLock { Array($0.entries.values) }
+        for handler in handlers { handler() }
+    }
+
+    /// Forces observation invalidation and notifies explicit observers even if the stored value
+    /// did not change (used when resetting a session so surviving observers rebind to fresh cells).
+    @MainActor func invalidate() {
+        observation.withMutation(of: self, keyPath: \.value) {}
+        let handlers = listeners.withLock { Array($0.entries.values) }
+        for handler in handlers { handler() }
     }
 }
 

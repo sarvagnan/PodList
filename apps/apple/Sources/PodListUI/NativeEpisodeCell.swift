@@ -49,6 +49,7 @@ class NativeEpisodeCell: NSTableCellView {
     private let wrapsLabel: Bool
     private var observationToken: UInt64 = 0
     private var observeTick: (@MainActor (UInt64) -> Void)?
+    private var subscriptions: [@MainActor () -> Void] = []
     private var lastText: String = ""
 
     private static let singleLineHeight: CGFloat = {
@@ -74,7 +75,15 @@ class NativeEpisodeCell: NSTableCellView {
 
     required init?(coder: NSCoder) { nil }
 
-    isolated deinit { observationToken &+= 1 }
+    isolated deinit {
+        cancelSubscriptions()
+        observationToken &+= 1
+    }
+
+    override func prepareForReuse() {
+        super.prepareForReuse()
+        stopObservation()
+    }
 
     override func layout() {
         super.layout()
@@ -91,7 +100,12 @@ class NativeEpisodeCell: NSTableCellView {
 
     override func viewDidMoveToWindow() {
         super.viewDidMoveToWindow()
-        restartObservation()
+        if window == nil {
+            cancelSubscriptions()
+            observationToken &+= 1
+        } else {
+            restartObservation()
+        }
     }
 
     func present(_ text: String) {
@@ -113,9 +127,9 @@ class NativeEpisodeCell: NSTableCellView {
         }
     }
 
-    /// Only attached cells watch live values. Uses synchronous `withObservationTracking`
-    /// with a generation token instead of spawning per-cell `Task` + `Observations` streams
-    /// during scrolling.
+    /// Only attached cells watch live values. Uses explicit cancellable observer registration
+    /// on `LibraryValue` instead of permanent one-shot `withObservationTracking` closures so
+    /// detaching or recycling removes every observer in O(1).
     func observe<Value: Sendable>(_ read: (@MainActor () -> Value)?,
                                   update: @escaping @MainActor (NativeEpisodeCell, Value) -> Void) {
         guard let read else {
@@ -124,30 +138,45 @@ class NativeEpisodeCell: NSTableCellView {
         }
         observeTick = { [weak self] token in
             guard let self, self.observationToken == token, self.window != nil else { return }
-            let value = withObservationTracking {
-                read()
-            } onChange: { [weak self] in
-                Task { @MainActor [weak self] in
-                    guard let self, self.observationToken == token, self.window != nil else { return }
-                    self.observeTick?(token)
+            self.cancelSubscriptions()
+            let (value, sources) = LibraryValueTracker.track { read() }
+            if !sources.isEmpty {
+                var cancels: [@MainActor () -> Void] = []
+                cancels.reserveCapacity(sources.count)
+                for source in sources {
+                    cancels.append(source.addUntypedObserver { [weak self] in
+                        guard let self, self.observationToken == token, self.window != nil else { return }
+                        self.observeTick?(token)
+                    })
                 }
+                self.subscriptions = cancels
             }
             update(self, value)
         }
+        cancelSubscriptions()
         observationToken &+= 1
         if window != nil {
             observeTick?(observationToken)
         } else {
-            update(self, read())
+            update(self, LibraryValueTracker.readDetached { read() })
         }
     }
 
     func stopObservation() {
+        cancelSubscriptions()
         observationToken &+= 1
         observeTick = nil
     }
 
+    private func cancelSubscriptions() {
+        guard !subscriptions.isEmpty else { return }
+        let existing = subscriptions
+        subscriptions.removeAll(keepingCapacity: true)
+        for cancel in existing { cancel() }
+    }
+
     private func restartObservation() {
+        cancelSubscriptions()
         observationToken &+= 1
         guard window != nil, let tick = observeTick else { return }
         tick(observationToken)
@@ -231,6 +260,8 @@ private final class NativeTitleTextContainer: NSView {
         let text = NSTextField(labelWithString: "Current Entry")
         text.font = Self.captionFont
         text.textColor = currentAccent
+        text.lineBreakMode = .byTruncatingTail
+        text.maximumNumberOfLines = 1
         addSubview(icon)
         addSubview(text)
         currentEntryIcon = icon
@@ -239,19 +270,41 @@ private final class NativeTitleTextContainer: NSView {
 
     override func layout() {
         super.layout()
-        let width = bounds.width
+        let width = max(0, bounds.width)
         titleLabel.frame = NSRect(x: 0, y: 0, width: width, height: Self.titleHeight)
         let subY = Self.titleHeight + Self.spacing
         if showsCurrentEntry, let icon = currentEntryIcon, let entry = currentEntryLabel {
             let iconSize = Self.subtitleHeight
-            let badgeTotal = 6 + iconSize + 4 + Self.currentEntryWidth
-            let maxPodcastWidth = max(0, width - badgeTotal)
-            let podcastFit = ceil(podcastLabel.cell?.cellSize(forBounds: NSRect(x: 0, y: 0, width: maxPodcastWidth, height: Self.subtitleHeight)).width ?? maxPodcastWidth)
+            let isRTL = userInterfaceLayoutDirection == .rightToLeft
+            let gapToBadge: CGFloat = 6
+            let desiredIconSize = min(iconSize, width)
+            let desiredEntryWidth = min(Self.currentEntryWidth, max(0, width - desiredIconSize - 4))
+            let desiredIconTextGap: CGFloat = desiredEntryWidth > 0 ? 4 : 0
+            let badgeTotal = desiredIconSize + desiredIconTextGap + desiredEntryWidth
+            let maxPodcastWidth = max(0, width - badgeTotal - gapToBadge)
+            let podcastFit = maxPodcastWidth > 0
+                ? ceil(podcastLabel.cell?.cellSize(forBounds: NSRect(x: 0, y: 0, width: maxPodcastWidth, height: Self.subtitleHeight)).width ?? maxPodcastWidth)
+                : 0
             let podcastWidth = min(maxPodcastWidth, podcastFit)
-            podcastLabel.frame = NSRect(x: 0, y: subY, width: podcastWidth, height: Self.subtitleHeight)
-            let iconX = podcastWidth + 6
-            icon.frame = NSRect(x: iconX, y: subY, width: iconSize, height: Self.subtitleHeight)
-            entry.frame = NSRect(x: iconX + iconSize + 4, y: subY, width: Self.currentEntryWidth, height: Self.subtitleHeight)
+            let effectiveGap = podcastWidth > 0 ? gapToBadge : 0
+            let remainingForBadge = max(0, width - podcastWidth - effectiveGap)
+            let clampedIconWidth = min(iconSize, remainingForBadge)
+            let clampedIconTextGap: CGFloat = remainingForBadge > clampedIconWidth + 4 ? 4 : 0
+            let clampedEntryWidth = min(Self.currentEntryWidth, max(0, remainingForBadge - clampedIconWidth - clampedIconTextGap))
+
+            if isRTL {
+                let podcastX = width - podcastWidth
+                let iconX = podcastX - effectiveGap - clampedIconWidth
+                let entryX = iconX - clampedIconTextGap - clampedEntryWidth
+                podcastLabel.frame = NSRect(x: podcastX, y: subY, width: podcastWidth, height: Self.subtitleHeight)
+                icon.frame = NSRect(x: iconX, y: subY, width: clampedIconWidth, height: Self.subtitleHeight)
+                entry.frame = NSRect(x: entryX, y: subY, width: clampedEntryWidth, height: Self.subtitleHeight)
+            } else {
+                podcastLabel.frame = NSRect(x: 0, y: subY, width: podcastWidth, height: Self.subtitleHeight)
+                let iconX = podcastWidth + effectiveGap
+                icon.frame = NSRect(x: iconX, y: subY, width: clampedIconWidth, height: Self.subtitleHeight)
+                entry.frame = NSRect(x: iconX + clampedIconWidth + clampedIconTextGap, y: subY, width: clampedEntryWidth, height: Self.subtitleHeight)
+            }
         } else {
             podcastLabel.frame = NSRect(x: 0, y: subY, width: width, height: Self.subtitleHeight)
         }
@@ -383,7 +436,7 @@ final class NativeEpisodeTitleCell: NativeEpisodeCell {
         if lastOrdinal != number {
             lastOrdinal = number
             if let number {
-                ordinal.stringValue = number < 1000 ? String(number) : number.formatted()
+                ordinal.stringValue = Presentation.ordinal(number)
                 if ordinal.isHidden { ordinal.isHidden = false }
             } else if !ordinal.isHidden {
                 ordinal.isHidden = true
