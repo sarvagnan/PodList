@@ -112,13 +112,13 @@ struct StoredEpisodeList: SwiftUI.View {
                     if textScale > 1 {
                         StoredReadingList(rows: rows, window: window, activate: activate, menu: menu, rowAction: perform(id:action:),
                                           showsRowActions: app.editing != nil,
-                                          isDownloaded: { app.downloadStatuses[$0]?.phase == .stored })
+                                          isDownloaded: { app.isDownloaded($0) })
                     } else {
                         EpisodeTableViewport { layout in
                             NativeEpisodeTable(rows: rows, layout: layout, selection: window.listBinding(\.selection),
                         anchor: window.listBinding(\.scrollAnchor), activate: { activate(rows.menuSelection($0).ids) }, contextMenu: menu,
                         rowAction: perform, showsRowActions: app.editing != nil,
-                        isDownloaded: { [app] in app.downloadStatuses[$0]?.phase == .stored },
+                        isDownloaded: { [app] in app.isDownloaded($0) },
                         copyStoredRows: { [rows] ids in
                             EpisodePasteboardProvider.copy(ids: ids, rows: rows)
                         },

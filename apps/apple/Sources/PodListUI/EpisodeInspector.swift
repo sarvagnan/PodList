@@ -25,19 +25,19 @@ struct ArtworkView: SwiftUI.View {
     private struct Loaded { let url: URL; let resolution: ArtworkImages.Size; let image: NSImage }
 
     var body: some SwiftUI.View {
+        let target = effectiveResolution
+        let resolvedImage: NSImage? = if let url, Self.canLoad(url) {
+            if let loaded, loaded.url == url, loaded.resolution == target {
+                loaded.image
+            } else {
+                ArtworkImages.shared.cachedImage(url, size: target)
+            }
+        } else {
+            nil
+        }
         Group {
-            if direct, let url, Self.canLoad(url) {
-                AsyncImage(url: url) { phase in
-                    if let image = phase.image {
-                        image.resizable().scaledToFill()
-                            .frame(width: size, height: size)
-                            .clipShape(RoundedRectangle(cornerRadius: min(12, size / 8)))
-                    } else {
-                        placeholder
-                    }
-                }
-            } else if !direct, let loaded, loaded.url == url, loaded.resolution == effectiveResolution {
-                Image(nsImage: loaded.image).resizable().scaledToFill()
+            if let resolvedImage {
+                Image(nsImage: resolvedImage).resizable().scaledToFill()
                     .frame(width: size, height: size)
                     .clipShape(RoundedRectangle(cornerRadius: min(12, size / 8)))
             } else {
@@ -45,10 +45,18 @@ struct ArtworkView: SwiftUI.View {
             }
         }
         .accessibilityLabel("Artwork for \(title)")
-        .task(id: "\(url?.absoluteString ?? "")#\(effectiveResolution.rawValue)") {
-            guard !direct, let url, Self.canLoad(url) else { loaded = nil; return }
-            let target = effectiveResolution
-            if let image = await ArtworkImages.shared.image(url, size: target), !Task.isCancelled {
+        .task(id: "\(direct ? "d" : "l")#\(url?.absoluteString ?? "")#\(target.rawValue)") {
+            guard let url, Self.canLoad(url) else { loaded = nil; return }
+            if let cached = ArtworkImages.shared.cachedImage(url, size: target) {
+                if loaded?.url != url || loaded?.resolution != target {
+                    loaded = Loaded(url: url, resolution: target, image: cached)
+                }
+                return
+            }
+            let image = direct
+                ? await ArtworkImages.shared.directImage(url, size: target)
+                : await ArtworkImages.shared.image(url, size: target)
+            if let image, !Task.isCancelled {
                 loaded = Loaded(url: url, resolution: target, image: image)
             }
         }
@@ -287,7 +295,7 @@ private struct InspectorEpisodeDetail: SwiftUI.View {
     @ViewBuilder private var details: some SwiftUI.View {
         if row.available {
             VStack(alignment: .leading, spacing: 8) {
-                LabeledContent("Published", value: row.publishedDate.formatted(date: .abbreviated, time: .omitted))
+                LabeledContent("Published", value: Presentation.shortDate(row.published))
                 LabeledContent("Length", value: row.durationText)
                 LabeledContent("State", value: row.stateText)
                 if let editing = app.editing {
@@ -437,10 +445,19 @@ private struct InspectorShowNotes: SwiftUI.View {
     @State private var prepared: (description: String, notes: String)?
 
     var body: some SwiftUI.View {
+        let resolvedNotes: String? = if let description {
+            if let prepared, prepared.description == description {
+                prepared.notes
+            } else {
+                Presentation.cachedPlainShowNotes(description)
+            }
+        } else {
+            nil
+        }
         VStack(alignment: .leading, spacing: 8) {
             Text("Show Notes").macContentFont(.headline)
-            if let prepared, let description, prepared.description == description {
-                Text(prepared.notes.isEmpty ? "No show notes" : prepared.notes)
+            if let resolvedNotes {
+                Text(resolvedNotes.isEmpty ? "No show notes" : resolvedNotes)
                     .macContentFont(font).lineSpacing(3)
                     .textSelection(.enabled)
             } else {
@@ -449,6 +466,10 @@ private struct InspectorShowNotes: SwiftUI.View {
         }
         .task(id: description) {
             guard let description else { return }
+            if let cached = Presentation.cachedPlainShowNotes(description) {
+                if prepared?.description != description { prepared = (description, cached) }
+                return
+            }
             let notes = await Self.prepare(description)
             if !Task.isCancelled { prepared = (description, notes) }
         }

@@ -117,7 +117,7 @@ struct NowPlayingDetails: SwiftUI.View {
     @concurrent private static func prepare(_ metadata: NowPlayingEpisodeMetadata, library: LibraryModel) async -> Details {
         let row = library.row(metadata.id, detail: metadata.detail)
         let subtitle = if row.episode != nil {
-            "\(row.podcast) · \(row.publishedDate.formatted(date: .abbreviated, time: .omitted)) · \(row.durationText)"
+            "\(row.podcast) · \(Presentation.shortDate(row.published)) · \(row.durationText)"
         } else {
             row.podcast
         }
@@ -293,35 +293,84 @@ enum PlaybackShowNotes {
         }
     }
 
+    private final class CachedDocument: NSObject {
+        let document: Document
+        init(_ document: Document) { self.document = document }
+    }
+
+    private final class DocumentCache: @unchecked Sendable {
+        static let shared = DocumentCache()
+        private let cache: NSCache<NSString, CachedDocument> = {
+            let cache = NSCache<NSString, CachedDocument>()
+            cache.countLimit = 64
+            cache.totalCostLimit = 4 * 1024 * 1024
+            return cache
+        }()
+
+        private static func key(_ description: String, duration: Double?, base: URL?) -> NSString {
+            let durationBits = duration.map { String($0.bitPattern) } ?? "nil"
+            let baseString = base?.absoluteString ?? ""
+            return "\(durationBits)|\(baseString)|\(description)" as NSString
+        }
+
+        func get(_ description: String, duration: Double?, base: URL?) -> Document? {
+            cache.object(forKey: Self.key(description, duration: duration, base: base))?.document
+        }
+
+        func set(_ description: String, duration: Double?, base: URL?, document: Document) {
+            let cost = max(256, description.utf8.count * 2)
+            cache.setObject(CachedDocument(document), forKey: Self.key(description, duration: duration, base: base), cost: cost)
+        }
+    }
+
+    private static let markersRegex = try! NSRegularExpression(
+        pattern: #"(?is)<(?:[a-z][\w:-]*)\b[^>]*?\s+(?:id|name)\s*=\s*(?:"([^"]+)"|'([^']+)'|([^\s>]+))[^>]*>"#
+    )
+    private static let anchorRegex = try! NSRegularExpression(
+        pattern: #"(?is)<a\b[^>]*?\s+href\s*=\s*(?:"([^"]*)"|'([^']*)'|([^\s>]+))[^>]*>(.*?)</a\s*>"#
+    )
+
     static func prepare(_ description: String, duration: Double?, base: URL? = nil) -> AttributedString {
         document(description, duration: duration, base: base).sections.reduce(into: AttributedString()) { $0 += $1.text }
     }
 
     static func document(_ description: String, duration: Double?, base: URL? = nil) -> Document {
-        let source = description.replacingOccurrences(of: "(?is)<(script|style)[^>]*>.*?</\\1\\s*>", with: "", options: .regularExpression)
+        if let cached = DocumentCache.shared.get(description, duration: duration, base: base) {
+            return cached
+        }
+        let source = Presentation.stripScriptAndStyleBlocks(description)
             .trimmingCharacters(in: .whitespacesAndNewlines)
-        let markers = try! NSRegularExpression(pattern: #"(?is)<(?:[a-z][\w:-]*)\b[^>]*?\s+(?:id|name)\s*=\s*(?:"([^"]+)"|'([^']+)'|([^\s>]+))[^>]*>"#)
         var sections: [Section] = []
         var anchors = Set<String>()
-        var id = ""
-        var start = source.startIndex
-        for marker in markers.matches(in: source, range: NSRange(source.startIndex..., in: source)) {
-            guard let tag = Range(marker.range, in: source),
-                  let value = (1...3).lazy.compactMap({ Range(marker.range(at: $0), in: source) }).first else { continue }
-            let nextID = Presentation.stripShowNotesMarkup(String(source[value]))
-            guard !nextID.isEmpty, anchors.insert(nextID).inserted else { continue }
-            sections.append(Section(id: id, text: prepareText(String(source[start..<tag.lowerBound]), duration: duration, base: base)))
-            id = nextID
-            start = tag.lowerBound
+        if source.utf8.contains(UInt8(ascii: "<")) {
+            var id = ""
+            var start = source.startIndex
+            for marker in markersRegex.matches(in: source, range: NSRange(source.startIndex..., in: source)) {
+                guard let tag = Range(marker.range, in: source),
+                      let value = (1...3).lazy.compactMap({ Range(marker.range(at: $0), in: source) }).first else { continue }
+                let nextID = Presentation.stripShowNotesMarkup(String(source[value]))
+                guard !nextID.isEmpty, anchors.insert(nextID).inserted else { continue }
+                sections.append(Section(id: id, text: prepareText(String(source[start..<tag.lowerBound]), duration: duration, base: base)))
+                id = nextID
+                start = tag.lowerBound
+            }
+            sections.append(Section(id: id, text: prepareText(String(source[start...]), duration: duration, base: base)))
+        } else {
+            sections.append(Section(id: "", text: prepareText(source, duration: duration, base: base)))
         }
-        sections.append(Section(id: id, text: prepareText(String(source[start...]), duration: duration, base: base)))
         if sections.allSatisfy({ String($0.text.characters).trimmingCharacters(in: .whitespacesAndNewlines).isEmpty }) {
             sections = [Section(id: "", text: AttributedString("No show notes"))]
         }
-        return Document(sections: sections, anchors: anchors)
+        let built = Document(sections: sections, anchors: anchors)
+        DocumentCache.shared.set(description, duration: duration, base: base, document: built)
+        return built
     }
 
     private static func link(_ href: String, base: URL?) -> URL? {
+        if !href.utf8.contains(UInt8(ascii: "#")) {
+            let absolute = URL(string: href, relativeTo: base)?.absoluteURL
+            return ShareLinks.web(absolute?.absoluteString)
+        }
         let absolute = URL(string: href, relativeTo: base)?.absoluteURL
         if let absolute, let fragment = absolute.fragment(percentEncoded: false) {
             var page = URLComponents(url: absolute, resolvingAgainstBaseURL: true)
@@ -339,53 +388,187 @@ enum PlaybackShowNotes {
         return ShareLinks.web(absolute?.absoluteString)
     }
 
-    private static func prepareText(_ source: String, duration: Double?, base: URL?) -> AttributedString {
-        let anchor = try! NSRegularExpression(pattern: #"(?is)<a\b[^>]*?\s+href\s*=\s*(?:"([^"]*)"|'([^']*)'|([^\s>]+))[^>]*>(.*?)</a\s*>"#)
-        let links = try! NSDataDetector(types: NSTextCheckingResult.CheckingType.link.rawValue)
-        let times = try! NSRegularExpression(pattern: #"(?<![\w:])(?:(\d{1,3}):)?(\d{1,3}):([0-5]\d)(?![\w:])"#)
-        var result = AttributedString()
-        var start = source.startIndex
-        for match in anchor.matches(in: source, range: NSRange(source.startIndex..., in: source)) {
-            guard let whole = Range(match.range, in: source), let label = Range(match.range(at: 4), in: source) else { continue }
-            appendText(source[start..<whole.lowerBound])
-            let text = Presentation.stripShowNotesMarkup(String(source[label]))
-            let href = (1...3).compactMap { Range(match.range(at: $0), in: source) }.first
-            if let href, let url = link(Presentation.stripShowNotesMarkup(String(source[href])), base: base) {
-                var link = AttributedString(text.isEmpty ? url.absoluteString : text)
-                link.link = url
-                result += link
-            } else {
-                appendText(source[label])
+    @inline(__always)
+    private static func isWordOrColon(_ b: UInt8) -> Bool {
+        (b >= 0x30 && b <= 0x39) || (b >= 0x41 && b <= 0x5A) || (b >= 0x61 && b <= 0x7A) || b == 0x5F || b == 0x3A
+    }
+
+    @inline(__always)
+    private static func isDigit(_ b: UInt8) -> Bool {
+        b >= 0x30 && b <= 0x39
+    }
+
+    @inline(__always)
+    private static func isURLTerminator(_ b: UInt8) -> Bool {
+        b <= 0x20 || b == 0x3C || b == 0x3E || b == 0x22 || b == 0x27
+    }
+
+    private static func scanLinksAndTimestamps(in text: String, duration: Double?) -> [(startByte: Int, endByte: Int, url: URL)] {
+        var copy = text
+        return copy.withUTF8 { bytes in
+            let n = bytes.count
+            guard n >= 4, let base = bytes.baseAddress else { return [] }
+            var matches: [(Int, Int, URL)] = []
+            var i = 0
+            while i < n {
+                if base[i] != 0x3A { // ':'
+                    i &+= 1
+                    continue
+                }
+                // Check for http:// or https://
+                if i &+ 2 < n && base[i &+ 1] == 0x2F && base[i &+ 2] == 0x2F {
+                    var urlStart = -1
+                    if i >= 5
+                        && (base[i &- 5] | 0x20) == 0x68
+                        && (base[i &- 4] | 0x20) == 0x74
+                        && (base[i &- 3] | 0x20) == 0x74
+                        && (base[i &- 2] | 0x20) == 0x70
+                        && (base[i &- 1] | 0x20) == 0x73 {
+                        urlStart = i &- 5
+                    } else if i >= 4
+                        && (base[i &- 4] | 0x20) == 0x68
+                        && (base[i &- 3] | 0x20) == 0x74
+                        && (base[i &- 2] | 0x20) == 0x74
+                        && (base[i &- 1] | 0x20) == 0x70 {
+                        urlStart = i &- 4
+                    }
+                    if urlStart >= 0, matches.last.map({ $0.1 <= urlStart }) ?? true {
+                        var end = i &+ 3
+                        while end < n && !isURLTerminator(base[end]) { end &+= 1 }
+                        while end > i &+ 3 {
+                            let last = base[end &- 1]
+                            if last == 0x2E || last == 0x2C || last == 0x3B || last == 0x21 || last == 0x3F || last == 0x3A {
+                                end &-= 1
+                                continue
+                            }
+                            if last == 0x29 || last == 0x5D || last == 0x7D {
+                                let open: UInt8 = last == 0x29 ? 0x28 : last == 0x5D ? 0x5B : 0x7B
+                                var opens = 0, closes = 0
+                                var k = urlStart
+                                while k < end {
+                                    if base[k] == open { opens &+= 1 }
+                                    else if base[k] == last { closes &+= 1 }
+                                    k &+= 1
+                                }
+                                if closes > opens { end &-= 1; continue }
+                            }
+                            break
+                        }
+                        if end > i &+ 3 {
+                            let candidate = String(decoding: UnsafeBufferPointer(start: base.advanced(by: urlStart), count: end &- urlStart), as: UTF8.self)
+                            if let url = ShareLinks.web(candidate) {
+                                matches.append((urlStart, end, url))
+                                i = end
+                                continue
+                            }
+                        }
+                    }
+                }
+                // Check for timestamp: (?<![\w:])(?:(\d{1,3}):)?(\d{1,3}):([0-5]\d)(?![\w:])
+                if i &+ 2 < n && base[i &+ 1] >= 0x30 && base[i &+ 1] <= 0x35 && isDigit(base[i &+ 2]) {
+                    let afterSec = i &+ 3
+                    if afterSec == n || !isWordOrColon(base[afterSec]) {
+                        // Scan 1..3 minute digits backwards from i
+                        var mStart = i
+                        while mStart > 0 && (i &- mStart) < 3 && isDigit(base[mStart &- 1]) { mStart &-= 1 }
+                        let mLen = i &- mStart
+                        if mLen >= 1 && mLen <= 3 {
+                            var tsStart = mStart
+                            var h = 0
+                            if mStart >= 2 && base[mStart &- 1] == 0x3A {
+                                let colonPos = mStart &- 1
+                                var hStart = colonPos
+                                while hStart > 0 && (colonPos &- hStart) < 3 && isDigit(base[hStart &- 1]) { hStart &-= 1 }
+                                let hLen = colonPos &- hStart
+                                if hLen >= 1 && hLen <= 3 && (hStart == 0 || !isWordOrColon(base[hStart &- 1])) {
+                                    tsStart = hStart
+                                    var k = hStart
+                                    while k < colonPos { h = h &* 10 &+ Int(base[k] &- 0x30); k &+= 1 }
+                                } else {
+                                    i &+= 1
+                                    continue
+                                }
+                            } else if mStart > 0 && isWordOrColon(base[mStart &- 1]) {
+                                i &+= 1
+                                continue
+                            }
+                            if matches.last.map({ $0.1 <= tsStart }) ?? true {
+                                var m = 0
+                                var k = mStart
+                                while k < i { m = m &* 10 &+ Int(base[k] &- 0x30); k &+= 1 }
+                                let s = Int(base[i &+ 1] &- 0x30) &* 10 &+ Int(base[i &+ 2] &- 0x30)
+                                let seconds = h &* 3600 &+ m &* 60 &+ s
+                                if duration.map({ Double(seconds) <= $0 }) ?? true,
+                                   let url = URL(string: "\(seekScheme)://position/\(seconds)") {
+                                    matches.append((tsStart, afterSec, url))
+                                    i = afterSec
+                                    continue
+                                }
+                            }
+                        }
+                    }
+                }
+                i &+= 1
             }
-            start = whole.upperBound
+            return matches
         }
-        appendText(source[start...])
+    }
+
+    private static func prepareText(_ source: String, duration: Double?, base: URL?) -> AttributedString {
+        var result = AttributedString()
+        if source.utf8.contains(UInt8(ascii: "<")) {
+            var start = source.startIndex
+            for match in anchorRegex.matches(in: source, range: NSRange(source.startIndex..., in: source)) {
+                guard let whole = Range(match.range, in: source), let label = Range(match.range(at: 4), in: source) else { continue }
+                appendText(source[start..<whole.lowerBound])
+                let text = Presentation.stripShowNotesMarkup(String(source[label]))
+                let href = (1...3).compactMap { Range(match.range(at: $0), in: source) }.first
+                if let href, let url = link(Presentation.stripShowNotesMarkup(String(source[href])), base: base) {
+                    var link = AttributedString(text.isEmpty ? url.absoluteString : text)
+                    link.link = url
+                    result += link
+                } else {
+                    appendText(source[label])
+                }
+                start = whole.upperBound
+            }
+            appendText(source[start...])
+        } else {
+            appendText(source[...])
+        }
         return result
 
         func appendText(_ raw: Substring) {
             let text = Presentation.stripShowNotesMarkup(String(raw), trimming: false)
-            let whole = NSRange(text.startIndex..., in: text)
-            let webLinks: [(NSRange, URL)] = links.matches(in: text, range: whole).compactMap { match in
-                guard let url = ShareLinks.web(match.url?.absoluteString) else { return nil }
-                return (match.range, url)
+            guard !text.isEmpty else { return }
+            guard text.utf8.contains(UInt8(ascii: ":")) else {
+                result += AttributedString(text)
+                return
             }
-            let timestamps: [(NSRange, URL)] = times.matches(in: text, range: whole).compactMap { match in
-                let parts = (1...3).map { Range(match.range(at: $0), in: text).flatMap { Int(text[$0]) } ?? 0 }
-                let seconds = parts[0] * 3600 + parts[1] * 60 + parts[2]
-                guard duration.map({ Double(seconds) <= $0 }) ?? true else { return nil }
-                return (match.range, URL(string: "\(seekScheme)://position/\(seconds)")!)
+            let matches = scanLinksAndTimestamps(in: text, duration: duration)
+            guard !matches.isEmpty else {
+                result += AttributedString(text)
+                return
             }
-            var cursor = text.startIndex
-            let matches = (webLinks + timestamps).sorted { $0.0.location < $1.0.location }
-            for (range, url) in matches {
-                guard let match = Range(range, in: text), match.lowerBound >= cursor else { continue }
-                result += AttributedString(text[cursor..<match.lowerBound])
-                var link = AttributedString(text[match])
+            let utf8 = text.utf8
+            var cursor = utf8.startIndex
+            var cursorOffset = 0
+            for (startByte, endByte, url) in matches {
+                guard startByte >= cursorOffset else { continue }
+                let matchStart = utf8.index(cursor, offsetBy: startByte &- cursorOffset)
+                let matchEnd = utf8.index(matchStart, offsetBy: endByte &- startByte)
+                if matchStart > cursor {
+                    result += AttributedString(text[cursor..<matchStart])
+                }
+                var link = AttributedString(text[matchStart..<matchEnd])
                 link.link = url
                 result += link
-                cursor = match.upperBound
+                cursor = matchEnd
+                cursorOffset = endByte
             }
-            result += AttributedString(text[cursor...])
+            if cursor < utf8.endIndex {
+                result += AttributedString(text[cursor...])
+            }
         }
     }
 }

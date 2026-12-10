@@ -59,7 +59,7 @@ struct WindowContext: Codable, Equatable {
             result.destination = .subscriptions
         case let .view(id) where library.savedView(id) == nil:
             result.destination = .views
-        case let .subscription(id) where !library.subscriptions.contains(where: { $0.id == id }):
+        case let .subscription(id) where library.activeSubscription(id) == nil:
             result.destination = .subscriptions
         default: break
         }
@@ -69,30 +69,51 @@ struct WindowContext: Codable, Equatable {
             result.podcastOrigin = nil
             result.scrollAnchor = nil
         }
-        result.subscriptionSelection.formIntersection(Set(library.subscriptions.map(\.id)))
+        if !result.subscriptionSelection.isEmpty {
+            result.subscriptionSelection.formIntersection(library.activeSubscriptionIDs)
+        }
         if result.isPodcastPage {
             // The publisher page reconciles local IDs and publisher GUIDs after its feed read.
             return result
         }
-        let scrollIDs: [String]
         switch result.destination {
         case .playlist, .view, .search:
             // The row source resolves selection and anchors against its committed list.
             if result.destination == .search { result.timelineSelection = nil }
             return result
         case .subscriptions:
-            scrollIDs = library.subscriptionGroups(search: result.search).flatMap { $0.subscriptions.map(\.id) }
+            result.timelineSelection = nil
+            let list = library.subscriptionList(search: result.search)
+            if result.scrollAnchor != nil {
+                let scrollIDs = list.keyboardRows.map(\.id)
+                result.scrollAnchor = result.scrollAnchor?.reconciled(with: scrollIDs)
+            }
+            if !result.selection.isEmpty {
+                result.selection.formIntersection(list.ids)
+            }
+            return result
         case .views:
-            scrollIDs = library.savedViews(search: result.search).map(\.id)
+            result.timelineSelection = nil
+            let scrollIDs = library.savedViews(search: result.search).map(\.id)
+            result.scrollAnchor = result.scrollAnchor?.reconciled(with: scrollIDs)
+            if !result.selection.isEmpty {
+                result.selection.formIntersection(Set(scrollIDs))
+            }
+            return result
         case .trash:
-            scrollIDs = library.trash(search: result.search).map { $0.playlist.id }
-        default: scrollIDs = []
+            result.timelineSelection = nil
+            let scrollIDs = library.trash(search: result.search).map { $0.playlist.id }
+            result.scrollAnchor = result.scrollAnchor?.reconciled(with: scrollIDs)
+            if !result.selection.isEmpty {
+                result.selection.formIntersection(Set(scrollIDs))
+            }
+            return result
+        default:
+            result.timelineSelection = nil
+            result.scrollAnchor = nil
+            result.selection.removeAll()
+            return result
         }
-        result.timelineSelection = nil
-        let ids = Set(scrollIDs)
-        result.scrollAnchor = result.scrollAnchor?.reconciled(with: scrollIDs)
-        result.selection.formIntersection(ids)
-        return result
     }
 }
 

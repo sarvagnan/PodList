@@ -2,11 +2,12 @@
 import AppKit
 import Observation
 import SwiftUI
+import Synchronization
 
 /// AppKit owns the selection background and the cell's accessibility role.
 final class NativeEpisodeRowView: NSTableRowView {
     private var hoverArea: NSTrackingArea?
-    override var isSelected: Bool { didSet { titleCell?.rowSelected = isSelected } }
+    override var isSelected: Bool { didSet { if oldValue != isSelected { titleCell?.rowSelected = isSelected } } }
 
     private var titleCell: NativeEpisodeTitleCell? {
         numberOfColumns > 0 ? view(atColumn: 0) as? NativeEpisodeTitleCell : nil
@@ -14,14 +15,18 @@ final class NativeEpisodeRowView: NSTableRowView {
 
     override func updateTrackingAreas() {
         super.updateTrackingAreas()
-        if let hoverArea { removeTrackingArea(hoverArea) }
-        let area = NSTrackingArea(rect: .zero, options: [.mouseEnteredAndExited, .inVisibleRect, .activeInKeyWindow],
-                                  owner: self, userInfo: nil)
-        addTrackingArea(area)
-        hoverArea = area
-        titleCell?.rowHovered = window.map {
-            $0.isKeyWindow && visibleRect.contains(convert($0.mouseLocationOutsideOfEventStream, from: nil))
-        } ?? false
+        if hoverArea == nil {
+            let area = NSTrackingArea(rect: .zero, options: [.mouseEnteredAndExited, .inVisibleRect, .activeInKeyWindow],
+                                      owner: self, userInfo: nil)
+            addTrackingArea(area)
+            hoverArea = area
+        }
+        if let title = titleCell {
+            let hovered = window.map {
+                $0.isKeyWindow && visibleRect.contains(convert($0.mouseLocationOutsideOfEventStream, from: nil))
+            } ?? false
+            title.rowHovered = hovered
+        }
     }
 
     override func mouseEntered(with event: NSEvent) { titleCell?.rowHovered = true }
@@ -40,10 +45,20 @@ final class NativeEpisodeRowView: NSTableRowView {
 
 class NativeEpisodeCell: NSTableCellView {
     let label = NSTextField(labelWithString: "")
-    private var startObservation: (() -> Task<Void, Never>)?
-    private var observation: Task<Void, Never>?
+    private let managesLabelFrame: Bool
+    private let wrapsLabel: Bool
+    private var observationToken: UInt64 = 0
+    private var observeTick: (@MainActor (UInt64) -> Void)?
+    private var lastText: String = ""
+
+    private static let singleLineHeight: CGFloat = {
+        let field = NSTextField(labelWithString: "Ag")
+        return ceil(field.fittingSize.height)
+    }()
 
     init(column: NativeEpisodeColumn, wraps: Bool = false) {
+        managesLabelFrame = column != .episode
+        wrapsLabel = wraps
         super.init(frame: .zero)
         identifier = column.identifier
         textField = label
@@ -52,20 +67,27 @@ class NativeEpisodeCell: NSTableCellView {
         if column == .length {
             label.font = .monospacedDigitSystemFont(ofSize: NSFont.systemFontSize, weight: .regular)
         }
-        if column != .episode {
+        if managesLabelFrame {
             addSubview(label)
-            label.translatesAutoresizingMaskIntoConstraints = false
-            NSLayoutConstraint.activate([
-                label.leadingAnchor.constraint(equalTo: leadingAnchor),
-                label.trailingAnchor.constraint(equalTo: trailingAnchor),
-                label.centerYAnchor.constraint(equalTo: centerYAnchor)
-            ])
         }
     }
 
     required init?(coder: NSCoder) { nil }
 
-    isolated deinit { observation?.cancel() }
+    isolated deinit { observationToken &+= 1 }
+
+    override func layout() {
+        super.layout()
+        guard managesLabelFrame else { return }
+        let width = bounds.width
+        let height: CGFloat
+        if wrapsLabel, let cell = label.cell {
+            height = min(bounds.height, ceil(cell.cellSize(forBounds: NSRect(x: 0, y: 0, width: max(1, width), height: bounds.height)).height))
+        } else {
+            height = Self.singleLineHeight
+        }
+        label.frame = NSRect(x: 0, y: floor((bounds.height - height) / 2), width: width, height: height)
+    }
 
     override func viewDidMoveToWindow() {
         super.viewDidMoveToWindow()
@@ -73,38 +95,62 @@ class NativeEpisodeCell: NSTableCellView {
     }
 
     func present(_ text: String) {
-        if label.stringValue != text {
+        if lastText != text {
+            lastText = text
             label.stringValue = text
             label.setAccessibilityIdentifier(text)
+            if wrapsLabel { needsLayout = true }
         }
     }
 
     func observeBadge(_ badge: EpisodeBadge) {
-        present(badge.text)
-        let read: @MainActor () -> String = { badge.text }
-        observe(badge.isLive ? read : nil) { cell, text in cell.present(text) }
+        if badge.isLive {
+            let read: @MainActor () -> String = { badge.text }
+            observe(read) { cell, text in cell.present(text) }
+        } else {
+            stopObservation()
+            present(badge.text)
+        }
     }
 
-    /// Only attached cells watch live values. Recycling a cell cancels its old
-    /// observation even if that Episode's playback or download never changes.
+    /// Only attached cells watch live values. Uses synchronous `withObservationTracking`
+    /// with a generation token instead of spawning per-cell `Task` + `Observations` streams
+    /// during scrolling.
     func observe<Value: Sendable>(_ read: (@MainActor () -> Value)?,
                                   update: @escaping @MainActor (NativeEpisodeCell, Value) -> Void) {
-        startObservation = read.map { read in
-            { [weak self] in
+        guard let read else {
+            stopObservation()
+            return
+        }
+        observeTick = { [weak self] token in
+            guard let self, self.observationToken == token, self.window != nil else { return }
+            let value = withObservationTracking {
+                read()
+            } onChange: { [weak self] in
                 Task { @MainActor [weak self] in
-                    for await value in Observations(read) {
-                        guard !Task.isCancelled else { break }
-                        if let self { update(self, value) }
-                    }
+                    guard let self, self.observationToken == token, self.window != nil else { return }
+                    self.observeTick?(token)
                 }
             }
+            update(self, value)
         }
-        restartObservation()
+        observationToken &+= 1
+        if window != nil {
+            observeTick?(observationToken)
+        } else {
+            update(self, read())
+        }
+    }
+
+    func stopObservation() {
+        observationToken &+= 1
+        observeTick = nil
     }
 
     private func restartObservation() {
-        observation?.cancel()
-        observation = window == nil ? nil : startObservation?()
+        observationToken &+= 1
+        guard window != nil, let tick = observeTick else { return }
+        tick(observationToken)
     }
 
     // Static labels must allow normal row selection, drags, and double-click.
@@ -113,68 +159,189 @@ class NativeEpisodeCell: NSTableCellView {
     }
 }
 
+/// Flat manual-layout container replacing 3 nested NSStackViews (title, subtitle, currentEntry)
+/// inside each episode title cell. Eliminates nested AutoLayout constraint solving during scroll.
+private final class NativeTitleTextContainer: NSView {
+    private static let titleHeight: CGFloat = {
+        let field = NSTextField(labelWithString: "Ag")
+        return ceil(field.fittingSize.height)
+    }()
+    private static let captionFont = NSFont.systemFont(ofSize: NSFont.smallSystemFontSize)
+    private static let subtitleHeight: CGFloat = {
+        let field = NSTextField(labelWithString: "Ag")
+        field.font = captionFont
+        return ceil(field.fittingSize.height)
+    }()
+    private static let currentEntryWidth: CGFloat = {
+        let field = NSTextField(labelWithString: "Current Entry")
+        field.font = captionFont
+        return ceil(field.fittingSize.width)
+    }()
+    private static let spacing: CGFloat = 2
+    private static let totalHeight: CGFloat = titleHeight + spacing + subtitleHeight
+
+    let titleLabel: NSTextField
+    let podcastLabel: NSTextField
+    private var currentEntryIcon: NSImageView?
+    private var currentEntryLabel: NSTextField?
+    private var currentAccent: NSColor = .labelColor
+    var showsCurrentEntry = false {
+        didSet {
+            guard oldValue != showsCurrentEntry else { return }
+            if showsCurrentEntry {
+                ensureCurrentEntryViews()
+                currentEntryIcon?.isHidden = false
+                currentEntryLabel?.isHidden = false
+            } else {
+                currentEntryIcon?.isHidden = true
+                currentEntryLabel?.isHidden = true
+            }
+            needsLayout = true
+        }
+    }
+
+    init(titleLabel: NSTextField, podcastLabel: NSTextField) {
+        self.titleLabel = titleLabel
+        self.podcastLabel = podcastLabel
+        super.init(frame: .zero)
+        addSubview(titleLabel)
+        addSubview(podcastLabel)
+    }
+
+    required init?(coder: NSCoder) { nil }
+
+    override var isFlipped: Bool { true }
+
+    override var intrinsicContentSize: NSSize {
+        NSSize(width: NSView.noIntrinsicMetric, height: Self.totalHeight)
+    }
+
+    func setAccentColor(_ color: NSColor) {
+        currentAccent = color
+        currentEntryLabel?.textColor = color
+        currentEntryIcon?.contentTintColor = color
+    }
+
+    private func ensureCurrentEntryViews() {
+        guard currentEntryIcon == nil else { return }
+        let icon = NSImageView()
+        icon.image = NSImage(systemSymbolName: "play.circle.fill", accessibilityDescription: nil)
+        icon.setAccessibilityElement(false)
+        icon.contentTintColor = currentAccent
+        let text = NSTextField(labelWithString: "Current Entry")
+        text.font = Self.captionFont
+        text.textColor = currentAccent
+        addSubview(icon)
+        addSubview(text)
+        currentEntryIcon = icon
+        currentEntryLabel = text
+    }
+
+    override func layout() {
+        super.layout()
+        let width = bounds.width
+        titleLabel.frame = NSRect(x: 0, y: 0, width: width, height: Self.titleHeight)
+        let subY = Self.titleHeight + Self.spacing
+        if showsCurrentEntry, let icon = currentEntryIcon, let entry = currentEntryLabel {
+            let iconSize = Self.subtitleHeight
+            let badgeTotal = 6 + iconSize + 4 + Self.currentEntryWidth
+            let maxPodcastWidth = max(0, width - badgeTotal)
+            let podcastFit = ceil(podcastLabel.cell?.cellSize(forBounds: NSRect(x: 0, y: 0, width: maxPodcastWidth, height: Self.subtitleHeight)).width ?? maxPodcastWidth)
+            let podcastWidth = min(maxPodcastWidth, podcastFit)
+            podcastLabel.frame = NSRect(x: 0, y: subY, width: podcastWidth, height: Self.subtitleHeight)
+            let iconX = podcastWidth + 6
+            icon.frame = NSRect(x: iconX, y: subY, width: iconSize, height: Self.subtitleHeight)
+            entry.frame = NSRect(x: iconX + iconSize + 4, y: subY, width: Self.currentEntryWidth, height: Self.subtitleHeight)
+        } else {
+            podcastLabel.frame = NSRect(x: 0, y: subY, width: width, height: Self.subtitleHeight)
+        }
+    }
+}
+
 final class NativeEpisodeTitleCell: NativeEpisodeCell {
-    private struct Live: Sendable {
+    private enum Symbols {
+        static let downloaded = NSImage(systemSymbolName: "arrow.down.circle.fill", accessibilityDescription: "Downloaded")
+        static let add = NSImage(systemSymbolName: "text.line.last.and.arrowtriangle.forward", accessibilityDescription: nil)
+        static let play = NSImage(systemSymbolName: "play.fill", accessibilityDescription: nil)
+        static let rewind = NSImage(systemSymbolName: "clock.arrow.circlepath", accessibilityDescription: nil)
+        static let played = NSImage(systemSymbolName: EpisodePlaybackMark.played.symbol, accessibilityDescription: nil)
+        static let inProgress = NSImage(systemSymbolName: EpisodePlaybackMark.inProgress.symbol, accessibilityDescription: nil)
+    }
+
+    private struct Live: Equatable, Sendable {
         var mark: EpisodePlaybackMark?
         var downloaded: Bool
     }
 
+    private struct InkState: Equatable {
+        var emphasized: Bool
+        var selected: Bool
+        var hovered: Bool
+    }
+
     private let ordinal = NSTextField(labelWithString: "")
     private let podcast = NSTextField(labelWithString: "")
-    private let currentEntry = NSTextField(labelWithString: "Current Entry")
-    private let currentEntryIcon = NSImageView()
-    private let currentEntryGroup = NSStackView()
+    private var textContainer: NativeTitleTextContainer!
     private let playback = NSImageView()
     private let downloaded = NSImageView()
     private let add = NativeEpisodeActionButton()
     private let play = NativeEpisodeActionButton()
     private var live = Live(mark: nil, downloaded: false)
+    private var liveBadge: EpisodeBadge?
+    private var liveEpisodeID = ""
+    private var liveIsDownloaded: ((String) -> Bool)?
+    private var lastInk: InkState?
+    private var lastPodcast = ""
+    private var lastOrdinal: Int? = -1
+    private var lastTitleForActions = ""
+    private var lastInPlaylistForActions = false
+    private var lastPodcastPageForActions = false
+    private var isRewindAction = false
+    private var lastDisplayedMark: EpisodePlaybackMark?
     var perform: ((NativeEpisodeTable.RowAction) -> Void)?
-    var showsPlaybackMark = false { didSet { if oldValue != showsPlaybackMark { updatePlaybackMark() } } }
+    var showsPlaybackMark = false {
+        didSet {
+            if oldValue != showsPlaybackMark {
+                bindLiveObservation()
+                updatePlaybackMark()
+            }
+        }
+    }
     var rowSelected = false { didSet { if oldValue != rowSelected { updateInk() } } }
-    var rowHovered = false { didSet { if oldValue != rowHovered { updateInk() } } }
+    var rowHovered = false {
+        didSet {
+            if oldValue != rowHovered {
+                if rowHovered {
+                    let tip = label.stringValue
+                    if label.toolTip != tip { label.toolTip = tip }
+                }
+                updateInk()
+            }
+        }
+    }
 
     init() {
         super.init(column: .episode)
+        let container = NativeTitleTextContainer(titleLabel: label, podcastLabel: podcast)
+        textContainer = container
         let caption = NSFont.systemFont(ofSize: NSFont.smallSystemFontSize)
         podcast.font = caption
         podcast.lineBreakMode = .byTruncatingTail
         podcast.maximumNumberOfLines = 1
-        currentEntry.font = caption
-        currentEntryIcon.image = NSImage(systemSymbolName: "play.circle.fill", accessibilityDescription: nil)
-        currentEntryIcon.setAccessibilityElement(false)
-        downloaded.image = NSImage(systemSymbolName: "arrow.down.circle.fill", accessibilityDescription: "Downloaded")
+        downloaded.image = Symbols.downloaded
         downloaded.setAccessibilityLabel("Downloaded")
         downloaded.isHidden = true
         playback.setAccessibilityLabel("Playback State")
         playback.isHidden = true
         ordinal.font = .monospacedDigitSystemFont(ofSize: NSFont.systemFontSize, weight: .regular)
+        ordinal.isHidden = true
 
-        currentEntryGroup.addArrangedSubview(currentEntryIcon)
-        currentEntryGroup.addArrangedSubview(currentEntry)
-        currentEntryGroup.spacing = 4
-        currentEntryGroup.setContentCompressionResistancePriority(.required, for: .horizontal)
-        let subtitle = NSStackView(views: [podcast, currentEntryGroup])
-        subtitle.spacing = 6
-        subtitle.alignment = .centerY
-        subtitle.distribution = .fill
-        subtitle.setHuggingPriority(.defaultLow, for: .horizontal)
+        container.setContentHuggingPriority(.defaultLow, for: .horizontal)
+        container.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
 
-        let title = NSStackView(views: [label, subtitle])
-        title.orientation = .vertical
-        title.alignment = .leading
-        title.spacing = 2
-        label.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
-        podcast.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
-        title.setHuggingPriority(.defaultLow, for: .horizontal)
-        NSLayoutConstraint.activate([
-            label.trailingAnchor.constraint(lessThanOrEqualTo: title.trailingAnchor),
-            subtitle.trailingAnchor.constraint(lessThanOrEqualTo: title.trailingAnchor)
-        ])
-
-        configure(add, symbol: "text.line.last.and.arrowtriangle.forward", help: "Add to a playlist", action: #selector(addEpisode))
-        configure(play, symbol: "play.fill", help: "Play now", action: #selector(playEpisode))
-        let row = NSStackView(views: [ordinal, title, playback, downloaded, add, play])
+        configure(add, image: Symbols.add, help: "Add to a playlist", action: #selector(addEpisode))
+        configure(play, image: Symbols.play, help: "Play now", action: #selector(playEpisode))
+        let row = NSStackView(views: [ordinal, container, playback, downloaded, add, play])
         row.spacing = 8
         row.alignment = .centerY
         row.distribution = .fill
@@ -191,8 +358,8 @@ final class NativeEpisodeTitleCell: NativeEpisodeCell {
 
     required init?(coder: NSCoder) { nil }
 
-    private func configure(_ button: NSButton, symbol: String, help: String, action: Selector) {
-        button.image = NSImage(systemSymbolName: symbol, accessibilityDescription: nil)
+    private func configure(_ button: NSButton, image: NSImage?, help: String, action: Selector) {
+        button.image = image
         button.imagePosition = .imageOnly
         button.isBordered = false
         button.toolTip = help
@@ -203,52 +370,97 @@ final class NativeEpisodeTitleCell: NativeEpisodeCell {
     }
 
     func present(_ row: any NativeEpisodeRow, podcast name: String, podcastPage: Bool, inPlaylist: Bool,
-                 showsPlaybackMark: Bool, isDownloaded: ((String) -> Bool)?) {
-        present(row.title)
-        label.toolTip = row.title
-        podcast.stringValue = name
-        podcast.setAccessibilityIdentifier(name)
-        if let number = row.ordinal { ordinal.stringValue = number.formatted() }
-        ordinal.isHidden = row.ordinal == nil
-        // Hide the arranged stack as a unit, so it takes no space in other rows.
-        currentEntryGroup.isHidden = !row.isCursor
-        add.setAccessibilityLabel("Add \(row.title) to a Playlist")
-        let playLabel = inPlaylist ? "Play from Here: \(row.title)"
-            : podcastPage ? "Play \(row.title) now" : "Play Now: \(row.title)"
-        play.image = NSImage(systemSymbolName: "play.fill", accessibilityDescription: nil)
-        play.setAccessibilityIdentifier(nil)
-        play.setAccessibilityLabel(playLabel)
-        play.toolTip = inPlaylist ? "Play from here" : "Play now"
-        self.showsPlaybackMark = showsPlaybackMark
-
-        let id = row.id
-        let badge = row.badge
-        let read: @MainActor () -> Live = { Live(mark: badge.mark, downloaded: isDownloaded?(id) == true) }
-        presentLive(read())
-        observe(badge.isLive || isDownloaded != nil ? read : nil) { cell, value in
-            (cell as? NativeEpisodeTitleCell)?.presentLive(value)
+                 showsPlaybackMark: Bool, selected: Bool, isDownloaded: ((String) -> Bool)?) {
+        let titleText = row.title
+        present(titleText)
+        if rowHovered && label.toolTip != titleText { label.toolTip = titleText }
+        if lastPodcast != name {
+            lastPodcast = name
+            podcast.stringValue = name
+            podcast.setAccessibilityIdentifier(name)
         }
+        let number = row.ordinal
+        if lastOrdinal != number {
+            lastOrdinal = number
+            if let number {
+                ordinal.stringValue = number < 1000 ? String(number) : number.formatted()
+                if ordinal.isHidden { ordinal.isHidden = false }
+            } else if !ordinal.isHidden {
+                ordinal.isHidden = true
+            }
+        }
+        textContainer.showsCurrentEntry = row.isCursor
+        if isRewindAction || lastTitleForActions != titleText || lastInPlaylistForActions != inPlaylist || lastPodcastPageForActions != podcastPage {
+            isRewindAction = false
+            lastTitleForActions = titleText
+            lastInPlaylistForActions = inPlaylist
+            lastPodcastPageForActions = podcastPage
+            add.setAccessibilityLabel("Add \(titleText) to a Playlist")
+            let playLabel = inPlaylist ? "Play from Here: \(titleText)"
+                : podcastPage ? "Play \(titleText) now" : "Play Now: \(titleText)"
+            if play.image !== Symbols.play { play.image = Symbols.play }
+            play.setAccessibilityIdentifier(nil)
+            play.setAccessibilityLabel(playLabel)
+            let playTip = inPlaylist ? "Play from here" : "Play now"
+            if play.toolTip != playTip { play.toolTip = playTip }
+        }
+        liveEpisodeID = row.id
+        liveBadge = row.badge
+        liveIsDownloaded = isDownloaded
+        if self.showsPlaybackMark != showsPlaybackMark {
+            self.showsPlaybackMark = showsPlaybackMark
+        } else {
+            bindLiveObservation()
+        }
+        rowSelected = selected
         updateInk()
     }
 
+    private func bindLiveObservation() {
+        guard let badge = liveBadge else {
+            stopObservation()
+            return
+        }
+        let id = liveEpisodeID
+        let isDownloaded = liveIsDownloaded
+        let observeMark = showsPlaybackMark && badge.isLive
+        let observeDownload = isDownloaded != nil
+        if observeMark || observeDownload {
+            let read: @MainActor () -> Live = { [showsPlaybackMark] in
+                Live(mark: showsPlaybackMark ? badge.mark : nil, downloaded: isDownloaded?(id) == true)
+            }
+            observe(read) { cell, value in
+                (cell as? NativeEpisodeTitleCell)?.presentLive(value)
+            }
+        } else {
+            stopObservation()
+            presentLive(Live(mark: showsPlaybackMark ? badge.mark : nil, downloaded: false))
+        }
+    }
+
     func presentRewind(_ title: String) {
-        play.image = NSImage(systemSymbolName: "clock.arrow.circlepath", accessibilityDescription: nil)
+        isRewindAction = true
+        if play.image !== Symbols.rewind { play.image = Symbols.rewind }
         play.setAccessibilityIdentifier("timeline.rewind")
         play.setAccessibilityLabel(title)
-        play.toolTip = "Preview rewinding this playlist to this moment"
+        let tip = "Preview rewinding this playlist to this moment"
+        if play.toolTip != tip { play.toolTip = tip }
     }
 
     func setActions(visible: Bool, enabled: Bool, showBorders: Bool, inPlaylist: Bool) {
-        add.isHidden = !visible || inPlaylist
-        play.isHidden = !visible
-        add.isEnabled = enabled
-        play.isEnabled = enabled
-        add.showBorder = showBorders
-        play.showBorder = showBorders
+        let hideAdd = !visible || inPlaylist
+        if add.isHidden != hideAdd { add.isHidden = hideAdd }
+        let hidePlay = !visible
+        if play.isHidden != hidePlay { play.isHidden = hidePlay }
+        if add.isEnabled != enabled { add.isEnabled = enabled }
+        if play.isEnabled != enabled { play.isEnabled = enabled }
+        if add.showBorder != showBorders { add.showBorder = showBorders }
+        if play.showBorder != showBorders { play.showBorder = showBorders }
     }
 
     private func presentLive(_ value: Live) {
         let previous = live
+        guard previous != value else { return }
         live = value
         if previous.downloaded != value.downloaded { downloaded.isHidden = !value.downloaded }
         if previous.mark != value.mark { updatePlaybackMark() }
@@ -256,47 +468,76 @@ final class NativeEpisodeTitleCell: NativeEpisodeCell {
 
     private func updatePlaybackMark() {
         let mark = showsPlaybackMark ? live.mark : nil
-        playback.isHidden = mark == nil
-        playback.image = mark.flatMap { NSImage(systemSymbolName: $0.symbol, accessibilityDescription: nil) }
+        guard mark != lastDisplayedMark else { return }
+        lastDisplayedMark = mark
+        let hide = mark == nil
+        if playback.isHidden != hide { playback.isHidden = hide }
+        playback.image = switch mark {
+        case .played: Symbols.played
+        case .inProgress: Symbols.inProgress
+        case nil: nil
+        }
         playback.setAccessibilityValue(mark?.rawValue)
         playback.toolTip = mark?.rawValue
     }
 
-    override var backgroundStyle: NSView.BackgroundStyle { didSet { updateInk() } }
+    override var backgroundStyle: NSView.BackgroundStyle { didSet { if oldValue != backgroundStyle { updateInk() } } }
 
     private func updateInk() {
-        let emphasized = backgroundStyle == .emphasized
+        let next = InkState(emphasized: backgroundStyle == .emphasized, selected: rowSelected, hovered: rowHovered)
+        guard next != lastInk else { return }
+        lastInk = next
+        let emphasized = next.emphasized
         let primary: NSColor = emphasized ? .alternateSelectedControlTextColor : .labelColor
-        let secondary = rowSelected || emphasized ? primary : Self.secondaryInk
+        let secondary = next.selected || emphasized ? primary : Self.secondaryInk
         let accent = emphasized ? primary : Self.rowAccent
         label.textColor = primary
         ordinal.textColor = secondary
         podcast.textColor = secondary
         playback.contentTintColor = secondary
         downloaded.contentTintColor = primary
-        currentEntry.textColor = accent
-        currentEntryIcon.contentTintColor = accent
-        add.contentTintColor = rowSelected || rowHovered ? accent : secondary
-        play.contentTintColor = add.contentTintColor
+        textContainer.setAccentColor(accent)
+        let actionTint = next.selected || next.hovered ? accent : secondary
+        add.contentTintColor = actionTint
+        play.contentTintColor = actionTint
     }
 
     private static let secondaryInk = NSColor(.podListReadableSecondary)
 
+    private struct RowAccentCacheKey: Equatable {
+        let appearance: NSAppearance.Name?
+        let accentRed: CGFloat
+        let accentGreen: CGFloat
+        let accentBlue: CGFloat
+        let accentAlpha: CGFloat
+        let hasCustomAppleAccent: Bool
+    }
+
+    private static let rowAccentCache = Mutex<[NSAppearance.Name: (key: RowAccentCacheKey, color: NSColor)]>([:])
+
     private static let rowAccent = NSColor(name: "PodList Row Accent") { appearance in
         var ink = NSColor.labelColor
         appearance.performAsCurrentDrawingAppearance {
+            let name = appearance.bestMatch(from: [.accessibilityHighContrastDarkAqua, .accessibilityHighContrastAqua, .darkAqua, .aqua]) ?? .aqua
             let systemColor = NSColor.controlAccentColor.usingColorSpace(.sRGB) ?? .labelColor
-            let systemAccent = Color(nsColor: systemColor).resolve(in: EnvironmentValues())
-            let usesBrand = MacAccentContrast.isBrandSelection(systemAccent)
-                && UserDefaults.standard.object(forKey: "AppleAccentColor") == nil
-            let name = appearance.bestMatch(from: [.accessibilityHighContrastDarkAqua, .accessibilityHighContrastAqua, .darkAqua, .aqua])
+            var r: CGFloat = 0, g: CGFloat = 0, b: CGFloat = 0, a: CGFloat = 0
+            systemColor.getRed(&r, green: &g, blue: &b, alpha: &a)
+            let hasCustomAppleAccent = UserDefaults.standard.object(forKey: "AppleAccentColor") != nil
+            let key = RowAccentCacheKey(appearance: name, accentRed: r, accentGreen: g, accentBlue: b, accentAlpha: a, hasCustomAppleAccent: hasCustomAppleAccent)
+            if let cached = rowAccentCache.withLock({ $0[name] }), cached.key == key {
+                ink = cached.color
+                return
+            }
+            let environment = EnvironmentValues()
+            let systemAccent = Color(nsColor: systemColor).resolve(in: environment)
+            let usesBrand = MacAccentContrast.isBrandSelection(systemAccent) && !hasCustomAppleAccent
             let accent = usesBrand ? MacBrandPalette.color(for: name) : systemColor
             let surfaces: [NSColor] = [.windowBackgroundColor, .underPageBackgroundColor, .unemphasizedSelectedContentBackgroundColor]
-            let environment = EnvironmentValues()
             if !MacAccentContrast.needsPrimary(Color(nsColor: accent).resolve(in: environment),
                     on: surfaces.compactMap { $0.usingColorSpace(.sRGB).map { Color(nsColor: $0).resolve(in: environment) } }) {
                 ink = accent
             }
+            rowAccentCache.withLock { $0[name] = (key, ink) }
         }
         return ink
     }

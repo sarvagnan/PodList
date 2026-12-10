@@ -118,7 +118,7 @@ struct PlaylistSettingsCommandContext: Equatable {
     static func presented(_ presentation: PlaylistPresentation, in library: LibraryModel, busy: Bool?) -> Self? {
         guard case let .settings(id) = presentation.sheet else { return nil }
         let status: Status
-        if library.trash.contains(where: { $0.playlist.id == id }) { status = .trashed }
+        if library.trashedPlaylist(id) != nil { status = .trashed }
         else if let playlist = library.playlist(id) { status = playlist.isDefault ? .protected : .editable }
         else { status = .unavailable }
         return Self(playlistID: id, status: status, busy: busy != false)

@@ -64,9 +64,16 @@ import UniformTypeIdentifiers
         self.storing = storing
     }
 
+    nonisolated private static let unreservedQueryCharacters = CharacterSet(charactersIn: "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789-._~")
+    nonisolated private static let hexDigits: [UInt8] = Array("0123456789abcdef".utf8)
+
+    func cachedImage(_ url: URL, size: Size) -> PlatformImage? {
+        memory.object(forKey: Self.memoryKey(url, size: size))
+    }
+
     func image(_ url: URL, size: Size) async -> PlatformImage? {
-        let key = "\(size.rawValue) \(url.absoluteString)"
-        if let image = memory.object(forKey: key as NSString) { return image }
+        let key = Self.memoryKey(url, size: size)
+        if let image = memory.object(forKey: key) { return image }
         let origin = origin
         let loadKey = Self.loadKey(url, size: size, origin: origin)
         let task: Task<Outcome, Never>
@@ -77,23 +84,61 @@ import UniformTypeIdentifiers
         let outcome = await task.value
         if running[loadKey] == task { running[loadKey] = nil }
         switch outcome {
-        case .image(let data):
-            #if os(macOS)
-            guard let image = NSImage(data: data), let pixels = image.representations.first else { return nil }
-            memory.setObject(image, forKey: key as NSString, cost: pixels.pixelsWide * pixels.pixelsHigh * 4)
-            #else
-            guard let image = UIImage(data: data), let pixels = image.cgImage else { return nil }
-            memory.setObject(image, forKey: key as NSString, cost: pixels.width * pixels.height * 4)
-            #endif
+        case .image(let cgImage):
+            let image = Self.platformImage(from: cgImage)
+            memory.setObject(image, forKey: key, cost: cgImage.width * cgImage.height * 4)
             return image
-        case .standIn(let data):
+        case .standIn(let cgImage):
             // Not kept as the 512 px image, so a later request still makes it.
-            return PlatformImage(data: data)
+            return Self.platformImage(from: cgImage)
         case .unavailable:
             // Not remembered here: the server remembers a publisher's failure, and standalone keeps
             // it on disk. A view asks once while it shows.
             return nil
         }
+    }
+
+    /// Downsampled, memory-cached loader for images outside the Library (e.g. search results,
+    /// unsubscribed podcast previews). Decodes off the main actor without writing to disk.
+    func directImage(_ url: URL, size: Size) async -> PlatformImage? {
+        let key = Self.memoryKey(url, size: size)
+        if let image = memory.object(forKey: key) { return image }
+        let loadKey = "direct \(size.rawValue) \(url.absoluteString)"
+        let task: Task<Outcome, Never>
+        if let existing = running[loadKey] { task = existing } else {
+            let publisher = publisher
+            task = Task.detached(priority: .utility) {
+                guard let data = try? await publisher.read(url),
+                      let cgImage = Self.decodeImage(data, maxShortSide: size.rawValue) else {
+                    return .unavailable
+                }
+                return .image(cgImage)
+            }
+            running[loadKey] = task
+        }
+        let outcome = await task.value
+        if running[loadKey] == task { running[loadKey] = nil }
+        if case let .image(cgImage) = outcome {
+            let image = Self.platformImage(from: cgImage)
+            memory.setObject(image, forKey: key, cost: cgImage.width * cgImage.height * 4)
+            return image
+        }
+        return nil
+    }
+
+    nonisolated private static func memoryKey(_ url: URL, size: Size) -> NSString {
+        "\(size.rawValue) \(url.absoluteString)" as NSString
+    }
+
+    private static func platformImage(from cgImage: CGImage) -> PlatformImage {
+        #if os(macOS)
+        let rep = NSBitmapImageRep(cgImage: cgImage)
+        let image = NSImage(size: NSSize(width: cgImage.width, height: cgImage.height))
+        image.addRepresentation(rep)
+        return image
+        #else
+        return UIImage(cgImage: cgImage)
+        #endif
     }
 
     /// A load started before the server changed is not shared with one after it.
@@ -115,9 +160,9 @@ import UniformTypeIdentifiers
     private func loading(_ url: URL, size: Size) -> Bool { running[Self.loadKey(url, size: size, origin: nil)] != nil }
 
     enum Outcome: Sendable {
-        case image(Data)
+        case image(CGImage)
         /// The stored 256 px version, shown by Now Playing while its 512 px one can't be made.
-        case standIn(Data)
+        case standIn(CGImage)
         /// Refused, offline or interrupted: asked for again when a view next appears.
         case unavailable
     }
@@ -125,26 +170,34 @@ import UniformTypeIdentifiers
     nonisolated static func serverURL(_ origin: URL, image: URL, size: Size) -> URL? {
         var components = URLComponents(url: origin.appendingPathComponent("api/artwork"), resolvingAgainstBaseURL: false)
         // Strictly encoded: an image URL's own query, or a "+", must survive the server's decoding.
-        let unreserved = CharacterSet(charactersIn: "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789-._~")
-        guard let encoded = image.absoluteString.addingPercentEncoding(withAllowedCharacters: unreserved) else { return nil }
+        guard let encoded = image.absoluteString.addingPercentEncoding(withAllowedCharacters: unreservedQueryCharacters) else { return nil }
         components?.percentEncodedQueryItems = [URLQueryItem(name: "url", value: encoded), URLQueryItem(name: "size", value: String(size.rawValue))]
         return components?.url
     }
 
     nonisolated static func file(_ directory: URL, image: URL, suffix: String) -> URL {
-        let digest = SHA256.hash(data: Data(image.absoluteString.utf8)).map { String(format: "%02x", $0) }.joined()
-        return directory.appendingPathComponent("\(digest.prefix(32))-\(suffix)")
+        let digest = SHA256.hash(data: Data(image.absoluteString.utf8))
+        var hex = [UInt8]()
+        hex.reserveCapacity(32)
+        for byte in digest.prefix(16) {
+            hex.append(hexDigits[Int(byte >> 4)])
+            hex.append(hexDigits[Int(byte & 0x0F)])
+        }
+        return directory.appendingPathComponent("\(String(decoding: hex, as: UTF8.self))-\(suffix)")
     }
 
     /// The stored file for `size`, else the server's, else one downscaled from the publisher's original.
     nonisolated private func load(_ url: URL, size: Size, origin: URL?) async -> Outcome {
-        if let directory, let stored = try? Data(contentsOf: Self.file(directory, image: url, suffix: "\(size.rawValue)")) {
-            return .image(stored)
+        if let directory, let stored = try? Data(contentsOf: Self.file(directory, image: url, suffix: "\(size.rawValue)")),
+           let decoded = Self.decodeImage(stored, maxShortSide: size.rawValue) {
+            return .image(decoded)
         }
         guard let origin else { return await standalone(url, size: size) }
-        guard let address = Self.serverURL(origin, image: url, size: size), let image = try? await server(address) else { return .unavailable }
-        await store([size: image], for: url)
-        return .image(image)
+        guard let address = Self.serverURL(origin, image: url, size: size),
+              let data = try? await server(address),
+              let decoded = Self.decodeImage(data, maxShortSide: size.rawValue) else { return .unavailable }
+        await store([size: data], for: url)
+        return .image(decoded)
     }
 
     /// Standalone stores only the size asked for, and the 256 px version with a 512 px one when it is
@@ -152,23 +205,32 @@ import UniformTypeIdentifiers
     /// so a second size asked for meanwhile reuses the original instead of downloading it again.
     nonisolated private func standalone(_ url: URL, size: Size) async -> Outcome {
         let (download, owned) = await download(url)
-        var images: [Size: Data] = [:]
+        var encoded: [Size: Data] = [:]
+        var decodedRequested: CGImage?
         if let original = await download.value {
             var sizes = [size]
             if size == .large, await !loading(url, size: .standard), let directory,
                !FileManager.default.fileExists(atPath: Self.file(directory, image: url, suffix: "\(Size.standard.rawValue)").path) {
                 sizes.append(.standard)
             }
-            for size in sizes { images[size] = Self.downscale(original, to: size.rawValue) }
-            if images.count == sizes.count { await store(images, for: url) } else {
-                images = [:]
+            for targetSize in sizes {
+                if let result = Self.downscaleWithImage(original, to: targetSize.rawValue) {
+                    encoded[targetSize] = result.data
+                    if targetSize == size { decodedRequested = result.image }
+                }
+            }
+            if encoded.count == sizes.count { await store(encoded, for: url) } else {
+                encoded = [:]
+                decodedRequested = nil
                 if let directory { Self.markFailed(directory, image: url) }
             }
         }
         if owned { await release(url, download) }
-        if let image = images[size] { return .image(image) }
-        if size == .large, let directory, let small = try? Data(contentsOf: Self.file(directory, image: url, suffix: "\(Size.standard.rawValue)")) {
-            return .standIn(small)
+        if let image = decodedRequested { return .image(image) }
+        if size == .large, let directory,
+           let small = try? Data(contentsOf: Self.file(directory, image: url, suffix: "\(Size.standard.rawValue)")),
+           let decoded = Self.decodeImage(small, maxShortSide: Size.standard.rawValue) {
+            return .standIn(decoded)
         }
         return .unavailable
     }
@@ -203,27 +265,58 @@ import UniformTypeIdentifiers
 
     private struct ArtworkFailure: Error {}
 
+    /// Decodes and downsamples image bytes off the main actor into an eagerly decoded CGImage
+    /// capped to `maxShortSide` pixels on the shorter edge (preserving cover-fit aspect ratio).
+    nonisolated static func decodeImage(_ data: Data, maxShortSide: Int) -> CGImage? {
+        let sourceOptions: [CFString: Any] = [kCGImageSourceShouldCache: false]
+        guard let source = CGImageSourceCreateWithData(data as CFData, sourceOptions as CFDictionary),
+              let properties = CGImageSourceCopyPropertiesAtIndex(source, 0, nil) as? [CFString: Any],
+              let width = properties[kCGImagePropertyPixelWidth] as? Int,
+              let height = properties[kCGImagePropertyPixelHeight] as? Int,
+              width > 0, height > 0 else { return nil }
+        let longest = max(width, height), shortest = min(width, height)
+        if shortest <= maxShortSide {
+            let decodeOptions: [CFString: Any] = [
+                kCGImageSourceShouldCacheImmediately: true,
+                kCGImageSourceShouldCache: true
+            ]
+            if let orientation = properties[kCGImagePropertyOrientation] as? UInt32, orientation != 1 {
+                let options: [CFString: Any] = [
+                    kCGImageSourceCreateThumbnailFromImageAlways: true,
+                    kCGImageSourceCreateThumbnailWithTransform: true,
+                    kCGImageSourceShouldCacheImmediately: true,
+                    kCGImageSourceThumbnailMaxPixelSize: longest
+                ]
+                return CGImageSourceCreateThumbnailAtIndex(source, 0, options as CFDictionary)
+            }
+            return CGImageSourceCreateImageAtIndex(source, 0, decodeOptions as CFDictionary)
+        }
+        let maxPixel = min(longest, (maxShortSide * longest + shortest - 1) / shortest)
+        let options: [CFString: Any] = [
+            kCGImageSourceCreateThumbnailFromImageAlways: true,
+            kCGImageSourceCreateThumbnailWithTransform: true,
+            kCGImageSourceShouldCacheImmediately: true,
+            kCGImageSourceThumbnailMaxPixelSize: maxPixel
+        ]
+        return CGImageSourceCreateThumbnailAtIndex(source, 0, options as CFDictionary)
+    }
+
     /// A square-filling version no larger than `size` pixels on its short side, as the server's cover fit:
     /// JPEG at quality 0.8, or PNG when the image has transparent pixels. Files stored as PNG before
     /// keep working, since a stored file is read whatever its format.
     nonisolated static func downscale(_ data: Data, to size: Int) -> Data? {
-        guard let source = CGImageSourceCreateWithData(data as CFData, nil),
-              let properties = CGImageSourceCopyPropertiesAtIndex(source, 0, nil) as? [CFString: Any],
-              let width = properties[kCGImagePropertyPixelWidth] as? Int, let height = properties[kCGImagePropertyPixelHeight] as? Int,
-              width > 0, height > 0 else { return nil }
-        let longest = max(width, height), shortest = min(width, height)
-        let options: [CFString: Any] = [
-            kCGImageSourceCreateThumbnailFromImageAlways: true,
-            kCGImageSourceCreateThumbnailWithTransform: true,
-            kCGImageSourceThumbnailMaxPixelSize: min(longest, (size * longest + shortest - 1) / shortest)
-        ]
-        guard let image = CGImageSourceCreateThumbnailAtIndex(source, 0, options as CFDictionary) else { return nil }
+        downscaleWithImage(data, to: size)?.data
+    }
+
+    nonisolated private static func downscaleWithImage(_ data: Data, to size: Int) -> (data: Data, image: CGImage)? {
+        guard let image = decodeImage(data, maxShortSide: size) else { return nil }
         let transparent = isTransparent(image)
         let output = NSMutableData()
         guard let destination = CGImageDestinationCreateWithData(output, (transparent ? UTType.png : UTType.jpeg).identifier as CFString, 1, nil)
         else { return nil }
         CGImageDestinationAddImage(destination, image, transparent ? nil : [kCGImageDestinationLossyCompressionQuality: 0.8] as CFDictionary)
-        return CGImageDestinationFinalize(destination) ? output as Data : nil
+        guard CGImageDestinationFinalize(destination) else { return nil }
+        return (output as Data, image)
     }
 
     /// Whether any pixel is less than opaque, not only whether the image has an alpha channel.
@@ -233,7 +326,8 @@ import UniformTypeIdentifiers
         default: break
         }
         let width = image.width, height = image.height
-        var pixels = [UInt8](repeating: 0, count: width * height * 4)
+        let byteCount = width * height * 4
+        var pixels = [UInt8](repeating: 0, count: byteCount)
         let drawn = pixels.withUnsafeMutableBytes { buffer in
             guard let context = CGContext(data: buffer.baseAddress, width: width, height: height, bitsPerComponent: 8, bytesPerRow: width * 4,
                                           space: CGColorSpaceCreateDeviceRGB(), bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue)
@@ -241,7 +335,15 @@ import UniformTypeIdentifiers
             context.draw(image, in: CGRect(x: 0, y: 0, width: width, height: height))
             return true
         }
-        return !drawn || stride(from: 3, to: pixels.count, by: 4).contains { pixels[$0] < 255 }
+        guard drawn else { return true }
+        return pixels.withUnsafeBufferPointer { buf in
+            var i = 3
+            while i < byteCount {
+                if buf[i] < 255 { return true }
+                i &+= 4
+            }
+            return false
+        }
     }
 
     nonisolated static let acceptHeader = "image/avif, image/webp, image/*;q=0.8"

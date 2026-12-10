@@ -127,8 +127,65 @@ public final class ApplicationModel {
     #if DEBUG || PODLIST_STATE_BENCH
     func installPlaybackForTesting(_ controller: PlaybackController) { playback = controller }
     #endif
+    private final class EpisodeDownloadCell {
+        let status: LibraryValue<DownloadStatus?>
+        let isStored: LibraryValue<Bool>
+
+        init(_ value: DownloadStatus?) {
+            status = LibraryValue(value)
+            isStored = LibraryValue(value?.phase == .stored)
+        }
+
+        @MainActor func set(_ value: DownloadStatus?) {
+            status.set(value)
+            isStored.set(value?.phase == .stored)
+        }
+    }
+
     public private(set) var downloadStatuses: [String: DownloadStatus] = [:]
-    public private(set) var downloadError: String? { didSet { announcements.error(downloadError) } }
+    @ObservationIgnored private var rawDownloadStatuses: [String: DownloadStatus] = [:]
+    @ObservationIgnored private var downloadCells: [String: EpisodeDownloadCell] = [:]
+
+    /// Fine-grained per-episode download status observation. Progress ticks on one
+    /// episode never invalidate views observing a different episode.
+    func downloadStatus(for id: String) -> DownloadStatus? {
+        downloadCell(for: id).status.value
+    }
+
+    /// Fine-grained per-episode stored-download observation. Only invalidates when
+    /// this specific episode transitions to or from `.stored`.
+    func isDownloaded(_ id: String) -> Bool {
+        downloadCell(for: id).isStored.value
+    }
+
+    private func downloadCell(for id: String) -> EpisodeDownloadCell {
+        if let existing = downloadCells[id] { return existing }
+        let cell = EpisodeDownloadCell(rawDownloadStatuses[id])
+        downloadCells[id] = cell
+        return cell
+    }
+
+    private func updateDownloadStatuses(_ next: [String: DownloadStatus]) {
+        let previous = rawDownloadStatuses
+        guard previous != next else { return }
+        rawDownloadStatuses = next
+        downloadStatuses = next
+        for (id, status) in next where previous[id] != status {
+            downloadCells[id]?.set(status)
+        }
+        for id in previous.keys where next[id] == nil {
+            downloadCells[id]?.set(nil)
+        }
+    }
+
+    private func clearDownloadStatuses() {
+        rawDownloadStatuses = [:]
+        if !downloadStatuses.isEmpty { downloadStatuses = [:] }
+        for cell in downloadCells.values { cell.set(nil) }
+        downloadCells.removeAll()
+    }
+
+    public private(set) var downloadError: String? { didSet { if downloadError != oldValue { announcements.error(downloadError) } } }
     @ObservationIgnored var announcements = FeedbackAnnouncements()
     private enum DownloadRetry { case rules, request(String), remove(String) }
     @ObservationIgnored private var downloadRetry: DownloadRetry?
@@ -261,7 +318,7 @@ public final class ApplicationModel {
                 }
                 syncTask?.cancel(); monitor?.cancel(); ruleTask?.cancel()
                 pauseEpisodeSearchIndexing()
-                downloads = nil; downloadStatuses = [:]
+                downloads = nil; clearDownloadStatuses()
             }
             try await install(db: db, address: address, token: token, checkedClient: client)
             guard generation == token else { return }
@@ -398,7 +455,7 @@ public final class ApplicationModel {
     }
 
     private func refreshPodcastTitle(_ id: String) -> String? {
-        library?.snapshot.subscriptions.first { $0.id == id }?.title
+        library?.subscription(id)?.title
     }
 
     func feedRefreshAction(_ target: FeedRefreshTarget) -> (() -> Void)? {
@@ -415,7 +472,7 @@ public final class ApplicationModel {
     private func canRefresh(_ target: FeedRefreshTarget) -> Bool {
         guard canRefreshFeeds else { return false }
         if case let .subscription(id) = target {
-            return library?.subscriptions.contains { $0.id == id } == true
+            return library?.activeSubscription(id) != nil
         }
         return true
     }
@@ -886,13 +943,14 @@ public final class ApplicationModel {
     /// Only transitions from a running download are completion announcements;
     /// loading stored downloads at launch must stay silent.
     func receiveDownloadStatuses(_ statuses: [String: DownloadStatus]) async {
+        let previousStatuses = rawDownloadStatuses
         let completed = statuses.keys.sorted().compactMap { id -> (String, Bool)? in
-            guard let next = statuses[id], let previous = downloadStatuses[id] else { return nil }
+            guard let next = statuses[id], let previous = previousStatuses[id] else { return nil }
             if next.phase == .stored, previous.phase != .stored { return (id, true) }
             if next.phase == .failed, previous.phase != .failed || previous.error == nil { return (id, false) }
             return nil
         }
-        downloadStatuses = statuses.mapValues { status in
+        let sanitized = statuses.mapValues { status in
             var safe = status
             if status.phase == .failed {
                 if let details = status.error { LibraryMessages.logDetails(details, operation: "Download Episode") }
@@ -900,6 +958,7 @@ public final class ApplicationModel {
             }
             return safe
         }
+        updateDownloadStatuses(sanitized)
         guard !completed.isEmpty else { return }
         resolveDownloadedChapters(completed.compactMap { $0.1 ? $0.0 : nil })
         let token = generation
@@ -952,7 +1011,7 @@ public final class ApplicationModel {
         pauseEpisodeSearchIndexing()
         let oldPlayback = playback, oldDownloads = downloads, oldBringOver = bringOver
         cleanupTask = Task { await oldBringOver?.suspend(); await oldPlayback?.shutdown(); await oldDownloads?.suspend() }
-        editing = nil; playback = nil; downloads = nil; downloadStatuses = [:]; downloadError = nil; downloadRetry = nil; ruleTask?.cancel()
+        editing = nil; playback = nil; downloads = nil; clearDownloadStatuses(); if downloadError != nil { downloadError = nil }; downloadRetry = nil; ruleTask?.cancel()
         generation = UUID()
         syncTask?.cancel(); monitor?.cancel()
         syncTask = nil; syncSchedule = SyncSchedule(); monitor = nil; lastLibraryPageReload = nil
