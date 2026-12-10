@@ -109,9 +109,6 @@ export const clientWithRetry = (databaseName: string) =>
       // hold it while every retry finds it locked.
       const attempt = Effect.gen(function* () {
         const scope = yield* Scope.make()
-        let workerReady = false
-        let workerClosed = false
-        let onWorkerClosed: (() => void) | null = null
         const client = yield* Effect.gen(function* () {
           const opened = yield* SqliteClient.make({
             worker: Effect.acquireRelease(
@@ -120,38 +117,50 @@ export const clientWithRetry = (databaseName: string) =>
                   type: "module",
                   name: databaseName
                 })
-                const onClosedMessage = (event: MessageEvent) => {
-                  if (Array.isArray(event.data) && event.data[0] === "closed") {
-                    worker.removeEventListener("message", onClosedMessage)
+                let workerReady = false
+                let workerClosed = false
+                let onWorkerClosed: (() => void) | null = null
+                const onWorkerMessage = (event: MessageEvent) => {
+                  if (!Array.isArray(event.data)) return
+                  if (event.data[0] === "ready") {
+                    workerReady = true
+                  } else if (event.data[0] === "closed") {
+                    worker.removeEventListener("message", onWorkerMessage)
                     workerClosed = true
                     onWorkerClosed?.()
                   }
                 }
-                worker.addEventListener("message", onClosedMessage)
-                return worker
+                worker.addEventListener("message", onWorkerMessage)
+                return {
+                  worker,
+                  isReady: () => workerReady,
+                  isClosed: () => workerClosed,
+                  setOnClosed: (cb: (() => void) | null) => {
+                    onWorkerClosed = cb
+                  }
+                }
               }),
-              (worker) =>
-                workerReady && !workerClosed
+              (handle) =>
+                handle.isReady() && !handle.isClosed()
                   ? Effect.callback<void>((resume) => {
                       let finished = false
                       const finish = () => {
                         if (finished) return
                         finished = true
-                        onWorkerClosed = null
+                        handle.setOnClosed(null)
                         clearTimeout(timer)
-                        worker.terminate()
+                        handle.worker.terminate()
                         resume(Effect.void)
                       }
-                      onWorkerClosed = finish
+                      handle.setOnClosed(finish)
                       const timer = setTimeout(finish, 500)
                     })
-                  : Effect.sync(() => worker.terminate())
-            )
+                  : Effect.sync(() => handle.worker.terminate())
+            ).pipe(Effect.map((handle) => handle.worker))
           })
           // Opened is not usable: a worker still waiting for the database answers nothing.
           // The first query is part of the attempt, so a stuck one is timed out and retried.
           yield* opened`SELECT 1`
-          workerReady = true
           return opened
         }).pipe(
           Scope.provide(scope),

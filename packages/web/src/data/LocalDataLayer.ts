@@ -194,10 +194,19 @@ export const LocalDataLayer = Layer.effect(
         Effect.gen(function* () {
           if (ids.length === 0) return new Map<string, EpisodeSummary>()
           const generation = catalogueGeneration
+          const hits = new Map<string, EpisodeSummary>()
           const missingSet = new Set<string>()
           for (let i = 0; i < ids.length; i++) {
             const id = ids[i]!
-            if (!summaryCache.has(id)) missingSet.add(id)
+            if (hits.has(id) || missingSet.has(id)) continue
+            const hit = summaryCache.get(id)
+            if (hit !== undefined) {
+              summaryCache.delete(id)
+              summaryCache.set(id, hit)
+              hits.set(id, hit)
+            } else {
+              missingSet.add(id)
+            }
           }
           const fetched = new Map<string, EpisodeSummary>()
           if (missingSet.size > 0) {
@@ -234,8 +243,8 @@ export const LocalDataLayer = Layer.effect(
           const result = new Map<string, EpisodeSummary>()
           for (let i = 0; i < ids.length; i++) {
             const id = ids[i]!
-            const cached = summaryCache.get(id) ?? fetched.get(id)
-            if (cached !== undefined) result.set(id, cached)
+            const summary = hits.get(id) ?? fetched.get(id)
+            if (summary !== undefined) result.set(id, summary)
           }
           return result
         }),
@@ -364,45 +373,53 @@ export const LocalDataLayer = Layer.effect(
         const state = yield* SubscriptionRef.get(engine.state)
         const counts = new Map<string, number>()
         if (state.views.length === 0) return counts
-        const [unsubRow] = yield* sql<{ hasUnsub: number }>`
-          SELECT EXISTS (SELECT 1 FROM subscription WHERE unsubscribed_at IS NOT NULL) AS hasUnsub`
-        const allSubscribed = (unsubRow?.hasUnsub ?? 0) === 0
-        const now = Units.EpochMillis.make(Date.now())
-        const options = { allSubscribed }
+        return yield* Effect.gen(function* () {
+          const [unsubRow] = yield* sql<{ hasUnsub: number }>`
+            SELECT EXISTS (SELECT 1 FROM subscription WHERE unsubscribed_at IS NOT NULL) AS hasUnsub`
+          const allSubscribed = (unsubRow?.hasUnsub ?? 0) === 0
+          const now = Units.EpochMillis.make(Date.now())
+          const options = { allSubscribed }
 
-        let parts: Array<string> = []
-        let params: Array<string | number> = []
-        const flushBatch = () =>
-          Effect.gen(function* () {
-            if (parts.length === 0) return
-            const rows = yield* sql.unsafe<{ id: string; n: number }>(
-              parts.join("\nUNION ALL\n"),
-              params
-            )
-            for (let i = 0; i < rows.length; i++) {
-              const r = rows[i]!
-              counts.set(r.id, r.n ?? 0)
+          let parts: Array<string> = []
+          let params: Array<string | number> = []
+          const flushBatch = () =>
+            Effect.gen(function* () {
+              if (parts.length === 0) return
+              const rows = yield* sql.unsafe<{ id: string; n: number }>(
+                parts.join("\nUNION ALL\n"),
+                params
+              )
+              for (let i = 0; i < rows.length; i++) {
+                const r = rows[i]!
+                counts.set(r.id, r.n ?? 0)
+              }
+              parts = []
+              params = []
+            })
+
+          for (let i = 0; i < state.views.length; i++) {
+            const view = state.views[i]!
+            const query = ViewQuery.compileCount(view, now, options)
+            const neededParams = 1 + query.params.length
+            if (neededParams > VIEW_COUNT_MAX_PARAMS_PER_BATCH) {
+              yield* flushBatch()
+              const [row] = yield* sql.unsafe<{ total: number }>(query.sql, [...query.params])
+              counts.set(view.id, row?.total ?? 0)
+              continue
             }
-            parts = []
-            params = []
-          })
-
-        for (let i = 0; i < state.views.length; i++) {
-          const view = state.views[i]!
-          const query = ViewQuery.compileCount(view, now, options)
-          const neededParams = 1 + query.params.length
-          if (
-            parts.length > 0 &&
-            (parts.length >= VIEW_COUNT_MAX_VIEWS_PER_BATCH ||
-              params.length + neededParams > VIEW_COUNT_MAX_PARAMS_PER_BATCH)
-          ) {
-            yield* flushBatch()
+            if (
+              parts.length > 0 &&
+              (parts.length >= VIEW_COUNT_MAX_VIEWS_PER_BATCH ||
+                params.length + neededParams > VIEW_COUNT_MAX_PARAMS_PER_BATCH)
+            ) {
+              yield* flushBatch()
+            }
+            parts.push(`SELECT ? AS id, (${query.sql}) AS n`)
+            params.push(view.id, ...query.params)
           }
-          parts.push(`SELECT ? AS id, (${query.sql}) AS n`)
-          params.push(view.id, ...query.params)
-        }
-        yield* flushBatch()
-        return counts
+          yield* flushBatch()
+          return counts
+        }).pipe(sql.withTransaction)
       }),
       episodeDetail: (episodeId) =>
         Effect.gen(function* () {

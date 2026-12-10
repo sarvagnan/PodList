@@ -144,7 +144,17 @@ export const restoreStateClasses = (state: State.State) =>
     const episodeStates: Record<string, Library.EpisodeState> = {}
     for (let i = 0; i < keys.length; i++) {
       const key = keys[i]!
-      episodeStates[key] = restoreEpisodeState(srcStates[key]!)
+      const restoredState = restoreEpisodeState(srcStates[key]!)
+      if (key === "__proto__") {
+        Object.defineProperty(episodeStates, key, {
+          value: restoredState,
+          enumerable: true,
+          writable: true,
+          configurable: true
+        })
+      } else {
+        episodeStates[key] = restoredState
+      }
       if ((i & (YIELD_BATCH - 1)) === YIELD_BATCH - 1) yield* Effect.yieldNow
     }
 

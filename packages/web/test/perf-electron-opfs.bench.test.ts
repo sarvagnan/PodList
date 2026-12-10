@@ -450,12 +450,22 @@ describe("PR #13 Performance Benchmarks (Web / OPFS / Sync / Standalone)", () =>
       ...State.initial(defaults),
       episodeStates
     })
-    const serverLog: Operation.Operation[] = []
-    let serverState = State.apply(
-      baseState,
-      change({ _tag: "AddEntry", playlistId: "default", episodeId: "ep-00001", placement: "last" }),
-      { at: Units.EpochMillis.make(1_700_000_000_000) }
-    )
+    const seedOp = Schema.decodeUnknownSync(Operation.Operation)({
+      id: "bench-seed-op-1",
+      deviceId: "seed-device",
+      sequence: 1,
+      recordedAt: 1_700_000_000_000,
+      change: {
+        _tag: "AddEntry",
+        playlistId: "default",
+        episodeId: "ep-00001",
+        placement: "last"
+      }
+    })
+    const serverLog: Operation.Operation[] = [seedOp]
+    let serverState = State.applyOperations(baseState, serverLog).state
+    let assertIdlePull = false
+    let idlePullCount = 0
 
     const transport = Transport.of({
       registerDevice: () => Effect.void,
@@ -467,19 +477,27 @@ describe("PR #13 Performance Benchmarks (Web / OPFS / Sync / Standalone)", () =>
           return new Sync.PushResponse({ cursor: serverLog.length, accepted: fresh.length })
         }),
       pull: (since) =>
-        Effect.sync(() =>
-          since === 0
-            ? new Sync.PullResponse({
-                cursor: serverLog.length,
-                snapshot: serverState,
-                operations: []
-              })
-            : new Sync.PullResponse({
-                cursor: serverLog.length,
-                snapshot: null,
-                operations: serverLog.slice(since)
-              })
-        ),
+        Effect.sync(() => {
+          const response =
+            since === 0
+              ? new Sync.PullResponse({
+                  cursor: serverLog.length,
+                  snapshot: serverState,
+                  operations: []
+                })
+              : new Sync.PullResponse({
+                  cursor: serverLog.length,
+                  snapshot: null,
+                  operations: serverLog.slice(since)
+                })
+          if (assertIdlePull) {
+            expect(since).toBeGreaterThan(0)
+            expect(response.snapshot).toBeNull()
+            expect(response.operations).toHaveLength(0)
+            idlePullCount++
+          }
+          return response
+        }),
       catalogue: (since) =>
         Effect.sync(
           () =>
@@ -503,15 +521,18 @@ describe("PR #13 Performance Benchmarks (Web / OPFS / Sync / Standalone)", () =>
     await Effect.runPromise(
       Effect.gen(function* () {
         const engine = yield* SyncEngine
-        // Initial snapshot pull (10k episodeStates)
+        // Initial snapshot pull (10k episodeStates, cursor = 1)
         yield* engine.sync
 
-        // 50x idle pulls
+        // 50x idle pulls with positive cursor
+        assertIdlePull = true
         const tIdle0 = performance.now()
         for (let i = 0; i < 50; i++) {
           yield* engine.sync
         }
         const idleMs = performance.now() - tIdle0
+        assertIdlePull = false
+        expect(idlePullCount).toBe(50)
 
         // 50x 1-op ReportPosition record + sync
         const tPos0 = performance.now()

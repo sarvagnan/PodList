@@ -2,7 +2,7 @@ import { describe, expect, it } from "@effect/vitest"
 import { backoffMillis, feedPollDecision } from "@podlist/feeds/polling"
 import { type FeedRead, publisherFeeds } from "@podlist/feeds/publisher"
 import { Operation, PlaybackSettings, State, StateStore, Units } from "@podlist/domain"
-import { Effect, Layer, Schema } from "effect"
+import { Effect, Fiber, Layer, Schema } from "effect"
 import * as Reactivity from "effect/reactivity/Reactivity"
 import { SqlClient } from "effect/sql"
 import directory from "../../../domain/protocol/directory-search.json" with { type: "json" }
@@ -462,5 +462,79 @@ describe("Standalone Library feed read cache", () => {
         expect(afterSecond?.rowid).toBe(beforeRow?.rowid)
         expect(afterFirst?.title).toBe("first-renamed")
       }).pipe(Effect.provide(memory))
+  )
+
+  it.effect("discards a slow refresh response superseded by a newer bringEpisode", () =>
+    Effect.gen(function* () {
+      const sql = yield* SqlClient.SqlClient
+      let now = 0
+      let releaseRefresh!: () => void
+      const refreshStarted = new Promise<void>((resolve) => {
+        // resolved when refresh invokes publisher.read
+        releaseRefresh = resolve
+      })
+      let allowRefreshToFinish!: () => void
+      const refreshGate = new Promise<void>((resolve) => {
+        allowRefreshToFinish = resolve
+      })
+      let call = 0
+      const publisher = {
+        ...publisherFeeds(unexpectedFetch),
+        read: async (): Promise<FeedRead> => {
+          call++
+          if (call === 1) {
+            return feed(["ep-1"])
+          }
+          if (call === 2) {
+            // Slow refresh response with stale title for ep-2
+            releaseRefresh()
+            await refreshGate
+            const stale = feed(["ep-1", "ep-2"])
+            if (stale.kind === "updated") {
+              return {
+                ...stale,
+                feed: {
+                  ...stale.feed,
+                  episodes: stale.feed.episodes.map((e) =>
+                    e.guid === "ep-2" ? { ...e, title: "Stale From Refresh" } : e
+                  )
+                }
+              }
+            }
+            return stale
+          }
+          // Newer bringEpisode response with fresh title for ep-2
+          const fresh = feed(["ep-1", "ep-2"])
+          if (fresh.kind === "updated") {
+            return {
+              ...fresh,
+              feed: {
+                ...fresh.feed,
+                episodes: fresh.feed.episodes.map((e) =>
+                  e.guid === "ep-2" ? { ...e, title: "Fresh From BringEpisode" } : e
+                )
+              }
+            }
+          }
+          return fresh
+        }
+      }
+      const library = yield* makeStandaloneLibrary(publisher, () => now)
+      const sub = yield* library.subscribe(feedUrl)
+
+      // Advance past both poll interval and feed cache TTL so refresh & bringEpisode both fetch.
+      now = 60 * 60_000
+      const refreshFiber = yield* library.refresh({ subscriptionId: sub.id }).pipe(Effect.forkChild)
+      yield* Effect.promise(() => refreshStarted)
+
+      // While refresh is in flight, bringEpisode fetches and stores newer metadata for ep-2.
+      yield* library.bringEpisode(feedUrl, "ep-2")
+      allowRefreshToFinish()
+      yield* Fiber.await(refreshFiber)
+
+      const [row] = yield* sql<{ title: string }>`
+        SELECT title FROM episode WHERE guid = 'ep-2'`
+      expect(row?.title).toBe("Fresh From BringEpisode")
+    }).pipe(Effect.provide(memory))
   )
 })

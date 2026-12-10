@@ -909,4 +909,151 @@ describe("SyncEngine", () => {
       )
     })
   )
+
+  it.effect("restoreStateClasses preserves __proto__ episode ID without dropping it", () =>
+    Effect.gen(function* () {
+      const base = State.initial(defaults)
+      const withProto = State.applyOperations(base, [
+        Schema.decodeUnknownSync(Operation.Operation)({
+          id: "op-proto",
+          deviceId: "dev-1",
+          sequence: 0,
+          recordedAt: 1000,
+          change: { _tag: "SetStar", episodeId: "__proto__", starred: true }
+        })
+      ]).state
+      const cloned = structuredClone(withProto) as State.State
+      const restored = yield* restoreStateClasses(cloned)
+      expect(Object.hasOwn(restored.episodeStates, "__proto__")).toBe(true)
+      expect(restored.episodeStates["__proto__"]).toBeInstanceOf(Library.EpisodeState)
+      expect(restored.episodeStates["__proto__"]?.starred).toBe(true)
+    })
+  )
+
+  it.effect("does not treat same-ID remapped operation from pull as a pure echo", () =>
+    Effect.gen(function* () {
+      let pushedOp: Operation.Operation | undefined
+      const customTransport = Transport.of({
+        registerDevice: () => Effect.void,
+        push: (ops) =>
+          Effect.sync(() => {
+            pushedOp = ops[0]
+            return new Sync.PushResponse({ cursor: 1, accepted: ops.length })
+          }),
+        pull: (since) =>
+          Effect.sync(() => {
+            if (since === 0 && pushedOp === undefined) {
+              return new Sync.PullResponse({
+                cursor: 1,
+                snapshot: State.initial(defaults),
+                operations: []
+              })
+            }
+            // Return the SAME operation ID, but with a remapped episodeId target!
+            const remapped = Schema.decodeUnknownSync(Operation.Operation)({
+              ...Schema.encodeSync(Operation.Operation)(pushedOp!),
+              change: {
+                _tag: "SetStar",
+                episodeId: "ep-remapped",
+                starred: true
+              }
+            })
+            return new Sync.PullResponse({
+              cursor: 2,
+              snapshot: null,
+              operations: [remapped]
+            })
+          }),
+        catalogue: (since) =>
+          Effect.succeed(
+            new LibraryApi.CatalogueChanges({
+              cursor: since,
+              subscriptions: [],
+              episodes: [],
+              referencedSubscriptions: [],
+              more: false
+            })
+          ),
+        chapters: () => Effect.succeed([])
+      })
+      yield* Effect.gen(function* () {
+        const engine = yield* SyncEngine
+        const sql = yield* SqlClient.SqlClient
+        yield* engine.sync
+        yield* engine.record(change({ _tag: "SetStar", episodeId: "ep-original", starred: true }))
+        yield* engine.sync
+        const current = yield* SubscriptionRef.get(engine.state)
+        expect(current.episodeStates["ep-original"]).toBeUndefined()
+        expect(current.episodeStates["ep-remapped"]?.starred).toBe(true)
+        const rows = yield* sql<{ episode_id: string }>`
+          SELECT episode_id FROM episode_state ORDER BY episode_id`
+        expect(rows).toEqual([{ episode_id: "ep-remapped" }])
+      }).pipe(
+        Effect.provide(
+          SyncEngine.layer({ defaults, deviceName: "test" }).pipe(
+            Layer.provideMerge(LocalDb.layerMemory),
+            Layer.provideMerge(Reactivity.layer),
+            Layer.provide(Layer.succeed(Transport, customTransport))
+          )
+        )
+      )
+    })
+  )
+
+  it.effect("removes stale episode_state row on disk when server deduplicates a push", () =>
+    Effect.gen(function* () {
+      const customTransport = Transport.of({
+        registerDevice: () => Effect.void,
+        // Server reports deduplicated (accepted: 0) and subsequent pull returns no ops.
+        push: () => Effect.succeed(new Sync.PushResponse({ cursor: 1, accepted: 0 })),
+        pull: (since) =>
+          Effect.succeed(
+            since === 0
+              ? new Sync.PullResponse({
+                  cursor: 1,
+                  snapshot: State.initial(defaults),
+                  operations: []
+                })
+              : new Sync.PullResponse({
+                  cursor: 1,
+                  snapshot: null,
+                  operations: []
+                })
+          ),
+        catalogue: (since) =>
+          Effect.succeed(
+            new LibraryApi.CatalogueChanges({
+              cursor: since,
+              subscriptions: [],
+              episodes: [],
+              referencedSubscriptions: [],
+              more: false
+            })
+          ),
+        chapters: () => Effect.succeed([])
+      })
+      yield* Effect.gen(function* () {
+        const engine = yield* SyncEngine
+        const sql = yield* SqlClient.SqlClient
+        yield* engine.sync
+        yield* engine.record(change({ _tag: "SetStar", episodeId: "ep-dedup", starred: true }))
+        const beforeRows = yield* sql<{ episode_id: string }>`SELECT episode_id FROM episode_state`
+        expect(beforeRows).toEqual([{ episode_id: "ep-dedup" }])
+
+        yield* engine.sync
+        const current = yield* SubscriptionRef.get(engine.state)
+        expect(current.episodeStates["ep-dedup"]).toBeUndefined()
+        const afterRows = yield* sql<{ episode_id: string }>`SELECT episode_id FROM episode_state`
+        expect(afterRows).toEqual([])
+      }).pipe(
+        Effect.provide(
+          SyncEngine.layer({ defaults, deviceName: "test" }).pipe(
+            Layer.provideMerge(LocalDb.layerMemory),
+            Layer.provideMerge(Reactivity.layer),
+            Layer.provide(Layer.succeed(Transport, customTransport))
+          )
+        )
+      )
+    })
+  )
 })

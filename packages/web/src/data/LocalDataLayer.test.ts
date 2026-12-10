@@ -419,3 +419,48 @@ describe("Chapters from a download", () => {
     }).pipe(Effect.provide(downloaded))
   )
 })
+
+describe("LocalDataLayer query edge cases", () => {
+  it.effect("episodePage works with empty filter when all podcasts are subscribed", () =>
+    Effect.gen(function* () {
+      yield* upsertSubscriptions([subscription])
+      yield* upsertEpisodes(episodes.slice(0, 2))
+      const data = yield* DataLayer
+      const page = yield* data.episodePage!(
+        { filter: {}, sort: "publishedDesc", limit: null },
+        0,
+        50
+      )
+      expect(page.total).toBe(2)
+      expect(page.items).toHaveLength(2)
+    }).pipe(Effect.provide(layer))
+  )
+
+  it.effect("entryEpisodes never drops an already-cached hit on LRU eviction", () =>
+    Effect.gen(function* () {
+      yield* upsertSubscriptions([subscription])
+      const bulk = Array.from({ length: 2060 }, (_, i) =>
+        Schema.decodeUnknownSync(Library.Episode)({
+          ...Schema.encodeSync(Library.Episode)(episodes[0]!),
+          id: `bulk-ep-${i}`,
+          guid: `bulk-guid-${i}`,
+          title: `Bulk Episode ${i}`,
+          published: 1_700_000_000_000 + i * 1000
+        })
+      )
+      yield* upsertEpisodes(bulk)
+      const data = yield* DataLayer
+
+      // Warm cache with bulk-ep-0.
+      const warm = yield* data.entryEpisodes(["bulk-ep-0"])
+      expect(warm.get("bulk-ep-0")?.title).toBe("Bulk Episode 0")
+
+      // Request bulk-ep-0 together with 2059 misses (> 2048 LRU capacity): bulk-ep-0 must NOT be dropped!
+      const allIds = bulk.map((e) => e.id)
+      const fetched = yield* data.entryEpisodes(allIds)
+      expect(fetched.size).toBe(bulk.length)
+      expect(fetched.get("bulk-ep-0")?.title).toBe("Bulk Episode 0")
+      expect(fetched.get("bulk-ep-2059")?.title).toBe("Bulk Episode 2059")
+    }).pipe(Effect.provide(layer))
+  )
+})

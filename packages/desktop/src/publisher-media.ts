@@ -50,6 +50,7 @@ export interface ArtworkCacheOptions {
   readonly cacheDir?: string
   readonly maxDiskEntries?: number
   readonly maxDiskBytes?: number
+  readonly maxPendingWriteBytes?: number
 }
 
 export interface PublisherMediaOptions {
@@ -150,6 +151,7 @@ const decodeDiskEntry = (raw: Buffer): CachedArtwork | null => {
 
 const PRUNE_IO_BATCH_SIZE = 32
 const DISK_WRITE_CONCURRENCY = 2
+const DEFAULT_MAX_PENDING_WRITE_BYTES = 16 * 1024 * 1024
 
 export const createArtworkCache = (options: ArtworkCacheOptions = {}): ArtworkCache => {
   const maxEntries = options.maxEntries ?? 128
@@ -157,6 +159,7 @@ export const createArtworkCache = (options: ArtworkCacheOptions = {}): ArtworkCa
   const cacheDir = options.cacheDir
   const maxDiskEntries = options.maxDiskEntries ?? 512
   const maxDiskBytes = options.maxDiskBytes ?? 128 * 1024 * 1024
+  const maxPendingWriteBytes = options.maxPendingWriteBytes ?? DEFAULT_MAX_PENDING_WRITE_BYTES
 
   const memory = new Map<string, CachedArtwork>()
   let memoryBytes = 0
@@ -166,7 +169,13 @@ export const createArtworkCache = (options: ArtworkCacheOptions = {}): ArtworkCa
   let prunePromise: Promise<void> | null = null
   let pruneQueued = false
   let pruneTimer: ReturnType<typeof setTimeout> | null = null
-  const writeQueue: Array<{ readonly key: string; readonly entry: CachedArtwork }> = []
+  const pendingWrites = new Map<
+    string,
+    { readonly entry: CachedArtwork; readonly bytes: number; readonly generation: number }
+  >()
+  let pendingWriteBytes = 0
+  const inFlightKeys = new Set<string>()
+  const keyGenerations = new Map<string, number>()
   let activeWrites = 0
   let drainScheduled = false
   const drainWaiters: Array<() => void> = []
@@ -282,38 +291,81 @@ export const createArtworkCache = (options: ArtworkCacheOptions = {}): ArtworkCa
   }
 
   const notifyDrained = () => {
-    if (activeWrites === 0 && writeQueue.length === 0 && drainWaiters.length > 0) {
-      const waiters = drainWaiters.splice(0)
-      for (let i = 0; i < waiters.length; i++) waiters[i]!()
+    if (activeWrites === 0 && pendingWrites.size === 0) {
+      keyGenerations.clear()
+      if (drainWaiters.length > 0) {
+        const waiters = drainWaiters.splice(0)
+        for (let i = 0; i < waiters.length; i++) waiters[i]!()
+      }
     }
   }
 
+  const pickNextWrite = () => {
+    for (const [key, item] of pendingWrites) {
+      if (inFlightKeys.has(key)) continue
+      pendingWrites.delete(key)
+      pendingWriteBytes -= item.bytes
+      return { key, ...item }
+    }
+    return undefined
+  }
+
   const pumpWrites = () => {
-    while (activeWrites < DISK_WRITE_CONCURRENCY && writeQueue.length > 0) {
-      const next = writeQueue.shift()!
+    while (activeWrites < DISK_WRITE_CONCURRENCY && pendingWrites.size > 0) {
+      const next = pickNextWrite()
+      if (!next) break
       activeWrites++
+      inFlightKeys.add(next.key)
       void (async () => {
+        let partial: string | null = null
         try {
           await ensureDir()
           const target = fileFor(next.key)
-          const partial = `${target}.${process.pid}.${++partSeq}.part`
+          partial = `${target}.${process.pid}.${++partSeq}.part`
           await writeFile(partial, encodeDiskEntry(next.entry))
+          if (keyGenerations.get(next.key) !== next.generation) {
+            await unlink(partial).catch(() => undefined)
+            partial = null
+            return
+          }
           await rename(partial, target)
+          partial = null
           diskWrites++
           if (diskWrites > maxDiskEntries || diskWrites % 16 === 0) schedulePrune()
         } catch {
+          if (partial !== null) await unlink(partial).catch(() => undefined)
           // Cache write errors never fail image delivery.
         } finally {
+          inFlightKeys.delete(next.key)
           activeWrites--
-          if (writeQueue.length > 0) pumpWrites()
-          else notifyDrained()
+          if (pendingWrites.size > 0) pumpWrites()
+          notifyDrained()
         }
       })()
     }
   }
 
   const enqueueDiskWrite = (key: string, entry: CachedArtwork) => {
-    writeQueue.push({ key, entry })
+    const generation = (keyGenerations.get(key) ?? 0) + 1
+    keyGenerations.set(key, generation)
+    const bytes = entry.bytes.byteLength
+    const existing = pendingWrites.get(key)
+    if (existing !== undefined) {
+      pendingWrites.delete(key)
+      pendingWriteBytes -= existing.bytes
+    }
+    if (bytes > maxPendingWriteBytes) {
+      // Best-effort disk write exceeds total pending budget; skip without unbounded queueing.
+      notifyDrained()
+      return
+    }
+    if (pendingWriteBytes + bytes > maxPendingWriteBytes) {
+      // Over pending-write byte budget: drop this best-effort disk persistence write.
+      notifyDrained()
+      return
+    }
+    pendingWrites.set(key, { entry, bytes, generation })
+    pendingWriteBytes += bytes
     if (!drainScheduled) {
       drainScheduled = true
       setImmediate(() => {
@@ -324,9 +376,9 @@ export const createArtworkCache = (options: ArtworkCacheOptions = {}): ArtworkCa
   }
 
   const flush = async () => {
-    if (writeQueue.length > 0 || activeWrites > 0) {
+    if (pendingWrites.size > 0 || activeWrites > 0) {
       pumpWrites()
-      if (writeQueue.length > 0 || activeWrites > 0) {
+      if (pendingWrites.size > 0 || activeWrites > 0) {
         await new Promise<void>((resolve) => {
           drainWaiters.push(resolve)
         })

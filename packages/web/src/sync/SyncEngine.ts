@@ -36,7 +36,38 @@ export { catalogueKey } from "../data/DataLayer.ts"
 // Network calls happen outside the lock, so editing never waits on a slow connection.
 
 const OperationJson = Schema.fromJsonString(Operation.Operation)
+const encodeOperationRaw = Schema.encodeSync(Operation.Operation)
 const OperationsJson = Schema.fromJsonString(Schema.Array(Operation.Operation))
+
+const deepEqual = (a: unknown, b: unknown): boolean => {
+  if (Object.is(a, b)) return true
+  if (a === null || b === null || typeof a !== "object" || typeof b !== "object") return false
+  if (Array.isArray(a) || Array.isArray(b)) {
+    if (!Array.isArray(a) || !Array.isArray(b) || a.length !== b.length) return false
+    for (let i = 0; i < a.length; i++) {
+      if (!deepEqual(a[i], b[i])) return false
+    }
+    return true
+  }
+  const aObj = a as Record<string, unknown>
+  const bObj = b as Record<string, unknown>
+  const aKeys = Object.keys(aObj)
+  const bKeys = Object.keys(bObj)
+  if (aKeys.length !== bKeys.length) return false
+  for (let i = 0; i < aKeys.length; i++) {
+    const key = aKeys[i]!
+    if (!Object.hasOwn(bObj, key) || !deepEqual(aObj[key], bObj[key])) return false
+  }
+  return true
+}
+
+const sameOperation = (a: Operation.Operation, b: Operation.Operation): boolean =>
+  a.id === b.id &&
+  a.deviceId === b.deviceId &&
+  a.sequence === b.sequence &&
+  a.recordedAt === b.recordedAt &&
+  a.change._tag === b.change._tag &&
+  deepEqual(encodeOperationRaw(a), encodeOperationRaw(b))
 const StateJson = Schema.fromJsonString(State.State)
 const InFlightPushJson = Schema.fromJsonString(
   Schema.Struct({
@@ -700,7 +731,9 @@ export class SyncEngine extends Context.Service<
                   sentUpTo > 0 &&
                   pulled.snapshot === null &&
                   pulled.operations.length === pushedOps.length &&
-                  pulled.operations.every((op, i) => op.id === pushedOps[i]?.id)
+                  pulled.operations.every(
+                    (op, i) => pushedOps[i] !== undefined && sameOperation(op, pushedOps[i]!)
+                  )
 
                 const snapshotChanged =
                   pulled.snapshot !== null && (pulled.snapshot !== confirmed || !hasConfirmedBase)
@@ -759,7 +792,9 @@ export class SyncEngine extends Context.Service<
                             StateStore.saveChanges(
                               before,
                               after,
-                              pulled.snapshot === null && stillPending.length === 0
+                              sentUpTo === 0 &&
+                                pulled.snapshot === null &&
+                                stillPending.length === 0
                                 ? pulled.operations.map((o) => o.change)
                                 : undefined
                             )

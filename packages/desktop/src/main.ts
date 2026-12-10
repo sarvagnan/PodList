@@ -1159,6 +1159,7 @@ if (!app.requestSingleInstanceLock()) {
       sidebar: string
       inspector: string
     } | null = null
+    let menuInstalled = false
     const updateMenu = () => {
       const nextLabels = {
         undo: undoLabels.undo ? `Undo “${inner(undoLabels.undo)}”` : "Undo",
@@ -1174,11 +1175,12 @@ if (!app.requestSingleInstanceLock()) {
         nextLabels.sidebar !== lastMenuLabels.sidebar ||
         nextLabels.inspector !== lastMenuLabels.inspector
 
-      // On macOS, enabled/checked mutate in-place cleanly while dynamic label changes
-      // rebuild the menu cleanly. Avoid full Menu.setApplicationMenu rebuilds when only
-      // enabled flags change.
-      if (existing === null || (process.platform === "darwin" && labelsChanged)) {
+      // Always install PodList's application menu on the first call (Windows/Linux start
+      // with Electron's default non-null menu). On macOS, rebuild when dynamic labels change;
+      // otherwise mutate enabled/label flags in-place.
+      if (!menuInstalled || existing === null || (process.platform === "darwin" && labelsChanged)) {
         Menu.setApplicationMenu(Menu.buildFromTemplate(hiddenWindow ? hiddenMenu(menu()) : menu()))
+        menuInstalled = true
         lastMenuLabels = nextLabels
         return
       }

@@ -228,12 +228,19 @@ export const makeStandaloneLibrary = (publisher: Publisher, now = Date.now) =>
             )
           )
         }
+        yield* sql.afterCommit(Effect.sync(() => bumpFeedGeneration(feedUrl)))
         return {
           subscription: sub,
           episodeId: lastEpisodeId,
           changed: subChanged || episodes.length > 0
         }
       })
+
+    const feedGenerations = new Map<string, number>()
+    const feedGeneration = (feedUrl: string): number => feedGenerations.get(feedUrl) ?? 0
+    const bumpFeedGeneration = (feedUrl: string): void => {
+      feedGenerations.set(feedUrl, feedGeneration(feedUrl) + 1)
+    }
 
     const feedCache = new Map<
       string,
@@ -278,6 +285,7 @@ export const makeStandaloneLibrary = (publisher: Publisher, now = Date.now) =>
 
     const refreshOne = (sub: Domain.Subscription, state: PollState | undefined) =>
       Effect.gen(function* () {
+        const startGeneration = feedGeneration(sub.feedUrl)
         // Fetch and XML-parse concurrently outside the SQLite mutation lock.
         const fetched = yield* Effect.tryPromise({
           try: (signal) =>
@@ -290,6 +298,10 @@ export const makeStandaloneLibrary = (publisher: Publisher, now = Date.now) =>
         }).pipe(Effect.result)
 
         return yield* Effect.gen(function* () {
+          // Discard superseded responses if store()/bringEpisode()/subscribe() ran for this feed.
+          if (feedGeneration(sub.feedUrl) !== startGeneration) {
+            return "notModified" as const
+          }
           if (fetched._tag === "Failure") {
             yield* sql`INSERT INTO feed_state (subscription_id, checked_at, failures)
               VALUES (${sub.id}, ${now()}, 1)

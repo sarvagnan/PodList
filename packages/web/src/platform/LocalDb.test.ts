@@ -1,3 +1,4 @@
+import * as SqliteClient from "@effect/sql-sqlite-wasm/SqliteClient"
 import { describe, expect, it } from "@effect/vitest"
 import { Operation, PlaybackSettings, State, StateStore, Units } from "@podlist/domain"
 import { Effect, Layer, Schema } from "effect"
@@ -43,7 +44,7 @@ describe("LocalDb (SQLite WASM on OPFS)", () => {
           const [cache] = yield* sql<{ cache_size: number }>`PRAGMA cache_size`
           expect(locking?.locking_mode.toLowerCase()).toBe("exclusive")
           expect(["wal", "persist"]).toContain(journal?.journal_mode.toLowerCase())
-          expect(sync?.synchronous).toBe(1)
+          expect(sync?.synchronous).toBe(2)
           expect(temp?.temp_store).toBe(2)
           expect(cache?.cache_size).toBe(-32000)
 
@@ -74,8 +75,52 @@ describe("LocalDb (SQLite WASM on OPFS)", () => {
             { key: "k1", value: '"v1"' },
             { key: "k2", value: '"v2"' }
           ])
+
+          // Multi-statement SQL executes sequentially without pre-preparing later statements,
+          // and errors clean up statement handles without leaking.
+          yield* sql.unsafe(
+            "BEGIN; CREATE TEMP TABLE t_seq (x INTEGER); INSERT INTO t_seq VALUES (42); COMMIT;"
+          )
+          const seqRows = yield* sql.unsafe<{ x: number }>("SELECT x FROM t_seq")
+          expect(seqRows).toEqual([{ x: 42 }])
+
+          const multiFail = yield* Effect.exit(
+            sql.unsafe("SELECT 1; SELECT * FROM does_not_exist_table;")
+          )
+          expect(multiFail._tag).toBe("Failure")
+          const afterFail = yield* sql<{ ok: number }>`SELECT 1 AS ok`
+          expect(afterFail).toEqual([{ ok: 1 }])
         }).pipe(Effect.provide(LocalDb.layerWeb(name).pipe(Layer.provide(Reactivity.layer))))
       })
+  )
+
+  it.effect("exports WAL OPFS databases as deserialize-compatible bytes", () =>
+    Effect.gen(function* () {
+      const name = `test-export-${crypto.randomUUID()}.db`
+      const exported = yield* Effect.gen(function* () {
+        const sqlite = yield* SqliteClient.SqliteClient
+        yield* sqlite`INSERT INTO setting (key, value) VALUES ('exported', '"wal-ok"')`
+        const bytes = yield* sqlite.export
+        // Still usable in WAL mode after export.
+        yield* sqlite`INSERT INTO setting (key, value) VALUES ('after-export', '"still-ok"')`
+        const [after] = yield* sqlite<{ value: string }>`
+          SELECT value FROM setting WHERE key = 'after-export'`
+        expect(after?.value).toBe('"still-ok"')
+        return bytes
+      }).pipe(Effect.provide(LocalDb.layerWeb(name).pipe(Layer.provide(Reactivity.layer))))
+
+      expect(exported[18]).toBe(1)
+      expect(exported[19]).toBe(1)
+
+      const imported = yield* Effect.gen(function* () {
+        const mem = yield* SqliteClient.SqliteClient
+        yield* mem.import(exported)
+        const [row] = yield* mem<{ value: string }>`
+          SELECT value FROM setting WHERE key = 'exported'`
+        return row?.value
+      }).pipe(Effect.provide(SqliteClient.layerMemory({}).pipe(Layer.provide(Reactivity.layer))))
+      expect(imported).toBe('"wal-ok"')
+    })
   )
 })
 
