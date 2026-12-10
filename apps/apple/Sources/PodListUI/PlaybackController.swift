@@ -47,36 +47,49 @@ struct PlaybackSleepValue: Equatable {
 public final class PlaybackController {
     public private(set) var display: PlaybackDisplay? {
         didSet {
-            hasDisplay = display != nil
-            displayedEpisodeID = display?.episodeID
-            queueTarget = display.map { PlaybackQueueTarget(playlistID: $0.playlistID, episodeID: $0.episodeID) }
-            metadata = display?.metadata
+            let nextHasDisplay = display != nil
+            if hasDisplay != nextHasDisplay { hasDisplay = nextHasDisplay }
+            let nextEpisodeID = display?.episodeID
+            if displayedEpisodeID != nextEpisodeID { displayedEpisodeID = nextEpisodeID }
+            let nextQueueTarget = display.map { PlaybackQueueTarget(playlistID: $0.playlistID, episodeID: $0.episodeID) }
+            if queueTarget != nextQueueTarget { queueTarget = nextQueueTarget }
+            let nextMetadata = display?.metadata
+            if metadata != nextMetadata { metadata = nextMetadata }
             if oldValue?.podcast != display?.podcast {
-                artworkInitials = display.map { Presentation.initials($0.podcast) } ?? ""
+                let nextInitials = display.map { Presentation.initials($0.podcast) } ?? ""
+                if artworkInitials != nextInitials { artworkInitials = nextInitials }
             }
-            seekDuration = display?.duration
-            displaySpeed = display?.speed ?? 1
-            if oldValue?.speed != display?.speed { speedTitle = "\(displaySpeed.formatted())×" }
+            let nextSeekDuration = display?.duration
+            if seekDuration != nextSeekDuration { seekDuration = nextSeekDuration }
+            let nextDisplaySpeed = display?.speed ?? 1
+            if displaySpeed != nextDisplaySpeed { displaySpeed = nextDisplaySpeed }
+            if oldValue?.speed != display?.speed {
+                let nextSpeedTitle = "\(displaySpeed.formatted())×"
+                if speedTitle != nextSpeedTitle { speedTitle = nextSpeedTitle }
+            }
             if oldValue?.chapters != display?.chapters {
                 chapterRows = ChapterRow.rows(display?.chapters ?? [])
                 chapterSelection = chapterRows.map { LibraryValue($0.index == chapterIndex) }
             }
             if let display {
-                chapterNavigation = PlaybackChapterNavigation(
+                let nextNav = PlaybackChapterNavigation(
                     title: chapterIndex.map { chapterRows[$0].title } ?? "Chapters",
                     canGoBack: PlayerControlPolicy.chapterTarget(display.chapters, index: chapterIndex, position: display.position, next: false) != nil,
                     canGoForward: PlayerControlPolicy.chapterTarget(display.chapters, index: chapterIndex, position: display.position, next: true) != nil)
+                if chapterNavigation != nextNav { chapterNavigation = nextNav }
                 let elapsedChanged = oldValue?.position.rounded(.down) != display.position.rounded(.down)
                 let remaining = display.duration.map { max(0, $0 - display.position).rounded(.down) }
                 let previousRemaining = oldValue.flatMap { previous in
                     previous.duration.map { max(0, $0 - previous.position).rounded(.down) }
                 }
                 if elapsedChanged || previousRemaining != remaining {
-                    positionText = PlaybackPositionText(position: display.position, duration: display.duration)
+                    let nextPositionText = PlaybackPositionText(position: display.position, duration: display.duration)
+                    if positionText != nextPositionText { positionText = nextPositionText }
                 }
             } else {
-                chapterIndex = nil
-                chapterNavigation = PlaybackChapterNavigation()
+                if chapterIndex != nil { chapterIndex = nil }
+                let emptyNav = PlaybackChapterNavigation()
+                if chapterNavigation != emptyNav { chapterNavigation = emptyNav }
             }
         }
     }
@@ -102,10 +115,13 @@ public final class PlaybackController {
     private(set) var displaySpeed = 1.0
     private(set) var speedTitle = "1×"
     private(set) var sleepValue = PlaybackSleepValue()
+    private(set) var sleepTimer: SleepTimer?
     @ObservationIgnored private var sleepDisplaySeconds: Double?
     public private(set) var error: String? { didSet { announcements.error(error) } }
     @ObservationIgnored let announcements = FeedbackAnnouncements()
-    public private(set) var wantsPlayback = false
+    public private(set) var wantsPlayback = false {
+        didSet { updateClockTimer() }
+    }
     public private(set) var userPlaybackRevision = 0
     @ObservationIgnored private let donate: @MainActor (ActionDonation) -> Void
     @ObservationIgnored private let db: LocalDatabase
@@ -146,7 +162,12 @@ public final class PlaybackController {
     @ObservationIgnored private var position = 0.0
     @ObservationIgnored private var duration: Double?
     @ObservationIgnored private var settings = PlaybackSettings(speed: 1, skipIntro: 0, skipOutro: 0, volumeBoost: false)
-    @ObservationIgnored private var sleep: SleepTimer?
+    @ObservationIgnored private var sleep: SleepTimer? {
+        didSet {
+            if sleepTimer != sleep { sleepTimer = sleep }
+            updateClockTimer()
+        }
+    }
     @ObservationIgnored private var ended = false
     @ObservationIgnored private var sources: [URL] = []
     @ObservationIgnored private var sourceIndex = 0
@@ -169,11 +190,30 @@ public final class PlaybackController {
         }
         audio.event = { [weak self] event in self?.enqueue { try await $0.audioEvent(event) } }
         if systemIntegration { system = SystemPlayback(controller: self) }
-        timerTask = Task { [weak self] in
-            while !Task.isCancelled {
-                do { try await Task.sleep(for: .seconds(0.5)) } catch { return }
-                self?.pollPlaybackClock()
+    }
+
+    private var needsClockTimer: Bool {
+        guard !closed else { return false }
+        if wantsPlayback { return true }
+        if case .until = sleep { return true }
+        return false
+    }
+
+    var isClockTimerActive: Bool { timerTask != nil }
+
+    private func updateClockTimer() {
+        if needsClockTimer {
+            guard timerTask == nil else { return }
+            timerTask = Task { [weak self] in
+                while !Task.isCancelled {
+                    do { try await Task.sleep(for: .seconds(0.5)) } catch { return }
+                    guard let self else { return }
+                    self.pollPlaybackClock()
+                }
             }
+        } else {
+            timerTask?.cancel()
+            timerTask = nil
         }
     }
 
@@ -328,7 +368,7 @@ public final class PlaybackController {
     public func shutdown() async {
         enqueue { try await $0.sample(); try await $0.event(.pause) }
         await settle()
-        closed = true; timerTask?.cancel(); chaptersTask?.cancel(); audio.stop(); audio.event = nil
+        closed = true; timerTask?.cancel(); timerTask = nil; chaptersTask?.cancel(); audio.stop(); audio.event = nil
         system?.close(); system = nil
     }
     private func triggerImmediateSync(at: Int64? = nil) {
@@ -588,7 +628,7 @@ public final class PlaybackController {
         let chapters = episode?.chapters ?? []
         let index = PlaybackPolicy.chapterIndex(chapters, position: position)
         let artwork = index.flatMap { chapters[$0].artwork } ?? episode?.artwork ?? subscription?.artwork
-        chapterIndex = index
+        if chapterIndex != index { chapterIndex = index }
         let next = PlaybackDisplay(episodeID: episodeID, playlistID: playlistID, title: episode?.title ?? "Episode details pending sync",
             podcast: subscription?.title ?? "Podcast details pending sync", position: position, duration: duration, speed: settings.speed,
             playing: wantsPlayback, buffering: wantsPlayback && loadingAt != nil, chapters: chapters,
@@ -599,22 +639,24 @@ public final class PlaybackController {
     }
 
     private func publishSleep() {
+        let next: PlaybackSleepValue
         switch sleep {
         case let .until(deadline):
             let seconds = ceil(max(0, deadline - clock.uptime()))
             guard seconds != sleepDisplaySeconds else { return }
             sleepDisplaySeconds = seconds
             let countdown = Presentation.time(seconds)
-            sleepValue = PlaybackSleepValue(title: countdown, description: "\(countdown) remaining", active: true)
+            next = PlaybackSleepValue(title: countdown, description: "\(countdown) remaining", active: true)
         case .chapterEnd:
             sleepDisplaySeconds = nil
-            sleepValue = PlaybackSleepValue(title: "End of Chapter", description: "End of Chapter", active: true)
+            next = PlaybackSleepValue(title: "End of Chapter", description: "End of Chapter", active: true)
         case .episodeEnd:
             sleepDisplaySeconds = nil
-            sleepValue = PlaybackSleepValue(title: "End of Episode", description: "End of Episode", active: true)
+            next = PlaybackSleepValue(title: "End of Episode", description: "End of Episode", active: true)
         case nil:
             sleepDisplaySeconds = nil
-            sleepValue = PlaybackSleepValue()
+            next = PlaybackSleepValue()
         }
+        if sleepValue != next { sleepValue = next }
     }
 }

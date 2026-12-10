@@ -345,16 +345,16 @@ struct SleepMenu: SwiftUI.View {
                 choice("\(minutes) minutes", selected: timerSelected(minutes)) { controller?.sleepAfter(minutes: Double(minutes)) }
             }
             choice("End of Chapter", selected: chapterSelected) { controller?.sleepAtChapterEnd() }
-                .disabled(controller?.display?.chapters.isEmpty != false)
-            choice("End of Episode", selected: controller?.display?.sleep == .episodeEnd) { controller?.setSleep(.episodeEnd) }
-            choice("Sleep Off", selected: controller?.display?.sleep == nil) { controller?.setSleep(nil) }
+                .disabled(controller?.chapterRows.isEmpty != false)
+            choice("End of Episode", selected: controller?.sleepTimer == .episodeEnd) { controller?.setSleep(.episodeEnd) }
+            choice("Sleep Off", selected: controller?.sleepTimer == nil) { controller?.setSleep(nil) }
         }.menuStyle(.borderlessButton).fixedSize()
     }
     private func timerSelected(_ minutes: Int) -> Bool {
-        guard case .until = controller?.display?.sleep else { return false }
+        guard case .until = controller?.sleepTimer else { return false }
         return controller?.sleepMinutes == Double(minutes)
     }
-    private var chapterSelected: Bool { if case .chapterEnd = controller?.display?.sleep { true } else { false } }
+    private var chapterSelected: Bool { if case .chapterEnd = controller?.sleepTimer { true } else { false } }
 }
 /// Each playback window owns its seek dialog; the focused menu never opens a
 /// sheet in another Library window.

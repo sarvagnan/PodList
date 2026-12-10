@@ -51,7 +51,7 @@ extension SQLite {
             let related = try read("""
                 SELECT DISTINCT i.playlist_id FROM json_each(?) requested
                 JOIN entry_index i ON i.episode_id = requested.value
-                """, [.text(try ProtocolJSON.encode(scope.memberships))]) { $0.text(0)! }
+                """, [.text(try ProtocolJSON.encodeCompact(scope.memberships))]) { $0.text(0)! }
             playlists.formUnion(related)
         }
         if !playlists.isEmpty {
@@ -66,7 +66,7 @@ extension SQLite {
 
     func stateRows(_ table: String, key: String, matching ids: [String]) throws -> [Row] {
         try query("SELECT * FROM \(table) WHERE \(key) IN (SELECT value FROM json_each(?))",
-                  [.text(try ProtocolJSON.encode(ids))])
+                  [.text(try ProtocolJSON.encodeCompact(ids))])
     }
 }
 

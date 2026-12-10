@@ -404,10 +404,18 @@ struct InspectorArtwork: SwiftUI.View {
 
     private var resolvedArtwork: URL? {
         guard let chapters = row.episode?.chapters, !chapters.isEmpty else { return row.artworkURL }
-        let playback = app.playback?.display
-        let position = Self.artworkPosition(for: row, playback: playback)
-        return PlaybackPolicy.chapterIndex(chapters, position: position)
-            .flatMap { chapters[$0].artwork }.flatMap { URL(string: $0.url) } ?? row.artworkURL
+        let index: Int?
+        if let playback = app.playback,
+           let target = playback.queueTarget,
+           target.episodeID == row.id,
+           row.badge.playlistID == nil || row.badge.playlistID == target.playlistID,
+           playback.chapterRows.count == chapters.count {
+            index = playback.chapterIndex
+        } else {
+            index = PlaybackPolicy.chapterIndex(chapters, position: row.position ?? 0)
+        }
+        return index.flatMap { chapters.indices.contains($0) ? chapters[$0].artwork : nil }
+            .flatMap { URL(string: $0.url) } ?? row.artworkURL
     }
 }
 
@@ -450,7 +458,7 @@ struct InspectorActions: SwiftUI.View {
     @Environment(\.libraryEditOrigin) private var origin
     private var starred: Bool { row.badge.starred }
     private var played: Bool { row.badge.played }
-    private var playing: Bool { app.playback?.display?.episodeID == row.id && app.playback?.wantsPlayback == true }
+    private var playing: Bool { app.playback?.displayedEpisodeID == row.id && app.playback?.wantsPlayback == true }
     var body: some SwiftUI.View {
         GlassEffectContainer(spacing: 8) {
             VStack(spacing: 10) {

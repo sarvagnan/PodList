@@ -33,7 +33,7 @@ public enum StateIndex {
             },
             "episode_state": try state.episodeStates.values.sorted { $0.episodeId < $1.episodeId }.map { fact in
                 ["episode_id": .text(fact.episodeId), "played_at": .optional(fact.played?.at),
-                 "played_source": .optional(try fact.played.map { try ProtocolJSON.encode($0) }), "starred": .integer(fact.starred ? 1 : 0)]
+                 "played_source": .optional(try fact.played.map { try ProtocolJSON.encodePlayed($0) }), "starred": .integer(fact.starred ? 1 : 0)]
             },
             "entry_index": state.playlists.flatMap { p in p.entries.enumerated().map { i, e in
                 ["playlist_id": .text(p.id), "episode_id": .text(e.episodeId), "ordinal": .integer(Int64(i)), "position": .real(e.position)]
@@ -65,7 +65,7 @@ public enum StateIndex {
         }
         let facts: [(String, EpisodeState)] = try (rows["episode_state"] ?? []).map { row in
             let id = try text(row, "episode_id")
-            let played = try row["played_source"]?.string.map { try ProtocolJSON.decode(Played.self, from: $0) }
+            let played = try row["played_source"]?.string.map { try ProtocolJSON.decodePlayed(from: $0) }
             return (id, EpisodeState(episodeId: id, played: played, starred: row["starred"]?.int == 1))
         }
         let rules: [DownloadRule] = try ordered("download_rule").map { row in

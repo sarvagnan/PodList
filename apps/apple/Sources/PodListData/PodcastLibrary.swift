@@ -454,37 +454,18 @@ public actor PodcastLibrary {
         return RefreshSummary(checked: 1, updated: updated ? 1 : 0, notModified: updated ? 0 : 1, failed: 0)
     }
 
-    /// Checks every active feed that is due under the Library's synced interval; the others are skipped.
-    private func pollFeeds(progress: (@Sendable (Int, Int) async -> Void)? = nil) async throws -> RefreshSummary {
-        guard !refreshing else { throw FeedRefreshFailure.inProgress }
-        refreshing = true
-        defer { refreshing = false }
-        var updated = 0, notModified = 0, failed = 0
-        var skipped: [SkippedFeed] = []
-        let subscriptions = try await db.readSubscriptions(activeOnly: true)
-        let intervalMinutes = try await db.feedRefreshMinutes()
-        await progress?(0, subscriptions.count)
-        for sub in subscriptions {
-            try Task.checkCancellation()
-            let state = try await db.feedPollState(sub.id)
-            if let checkedAt = state.checkedAt, !state.isDue(now: now(), intervalMinutes: intervalMinutes) {
-                skipped.append(SkippedFeed(subscriptionId: sub.id, checkedAt: checkedAt))
-                await progress?(updated + notModified + failed + skipped.count, subscriptions.count)
-                continue
-            }
-            do {
-                if try await poll(sub, state: state) { updated += 1 } else { notModified += 1 }
-            } catch FeedRefreshFailure.publisherFailed {
-                failed += 1
-            }
-            await progress?(updated + notModified + failed + skipped.count, subscriptions.count)
-        }
-        return RefreshSummary(checked: updated + notModified + failed, updated: updated, notModified: notModified,
-                              failed: failed, skipped: skipped)
+    private static let maxConcurrentFeedPolls = 6
+
+    private enum FeedFetchOutcome: Sendable {
+        case fetched(Subscription, FeedPollState, ParsedFeed?, etag: String?, lastModified: String?, unchanged: Bool)
+        case failed(Subscription, errorDescription: String)
     }
 
-    /// Fetches one feed; true when it changed, false for 304 Not Modified.
-    private func poll(_ sub: Subscription, state: FeedPollState) async throws -> Bool {
+    private nonisolated static func fetchFeed(
+        _ sub: Subscription,
+        state: FeedPollState,
+        publisher: any PublisherReader
+    ) async throws -> FeedFetchOutcome {
         try Task.checkCancellation()
         do {
             guard let url = URL(string: sub.feedUrl) else { throw SyncResponseFailure("Invalid feed address") }
@@ -499,13 +480,82 @@ public actor PodcastLibrary {
                 parsed = try FeedParser.parse(xml)
             }
             try Task.checkCancellation()
-            try await db.commitFeedPoll(sub, parsed: parsed, etag: unchanged ? state.etag : result.etag,
-                                        lastModified: unchanged ? state.lastModified : result.lastModified, at: now())
-            return !unchanged
+            return .fetched(sub, state, parsed, etag: unchanged ? state.etag : result.etag,
+                            lastModified: unchanged ? state.lastModified : result.lastModified, unchanged: unchanged)
         } catch {
             try Task.checkCancellation()
             if error is CancellationError { throw error }
-            try await db.failFeedPoll(sub.id, at: now(), error: String(describing: error))
+            return .failed(sub, errorDescription: String(describing: error))
+        }
+    }
+
+    /// Checks every active feed that is due under the Library's synced interval; the others are skipped.
+    private func pollFeeds(progress: (@Sendable (Int, Int) async -> Void)? = nil) async throws -> RefreshSummary {
+        guard !refreshing else { throw FeedRefreshFailure.inProgress }
+        refreshing = true
+        defer { refreshing = false }
+        var updated = 0, notModified = 0, failed = 0
+        var skipped: [SkippedFeed] = []
+        let subscriptions = try await db.readSubscriptions(activeOnly: true)
+        let intervalMinutes = try await db.feedRefreshMinutes()
+        await progress?(0, subscriptions.count)
+
+        var due: [(Subscription, FeedPollState)] = []
+        due.reserveCapacity(subscriptions.count)
+        for sub in subscriptions {
+            try Task.checkCancellation()
+            let state = try await db.feedPollState(sub.id)
+            if let checkedAt = state.checkedAt, !state.isDue(now: now(), intervalMinutes: intervalMinutes) {
+                skipped.append(SkippedFeed(subscriptionId: sub.id, checkedAt: checkedAt))
+                await progress?(updated + notModified + failed + skipped.count, subscriptions.count)
+                continue
+            }
+            due.append((sub, state))
+        }
+
+        if !due.isEmpty {
+            let publisher = self.publisher
+            let concurrency = min(Self.maxConcurrentFeedPolls, due.count)
+            try await withThrowingTaskGroup(of: FeedFetchOutcome.self) { group in
+                var nextIndex = 0
+                for _ in 0..<concurrency {
+                    let (sub, state) = due[nextIndex]
+                    nextIndex += 1
+                    group.addTask { try await Self.fetchFeed(sub, state: state, publisher: publisher) }
+                }
+                while let outcome = try await group.next() {
+                    try Task.checkCancellation()
+                    switch outcome {
+                    case let .fetched(sub, _, parsed, etag, lastModified, unchanged):
+                        try await db.commitFeedPoll(sub, parsed: parsed, etag: etag, lastModified: lastModified, at: now())
+                        if unchanged { notModified += 1 } else { updated += 1 }
+                    case let .failed(sub, errorDescription):
+                        try await db.failFeedPoll(sub.id, at: now(), error: errorDescription)
+                        failed += 1
+                    }
+                    await progress?(updated + notModified + failed + skipped.count, subscriptions.count)
+                    if nextIndex < due.count {
+                        let (sub, state) = due[nextIndex]
+                        nextIndex += 1
+                        group.addTask { try await Self.fetchFeed(sub, state: state, publisher: publisher) }
+                    }
+                }
+            }
+        }
+
+        return RefreshSummary(checked: updated + notModified + failed, updated: updated, notModified: notModified,
+                              failed: failed, skipped: skipped)
+    }
+
+    /// Fetches one feed; true when it changed, false for 304 Not Modified.
+    private func poll(_ sub: Subscription, state: FeedPollState) async throws -> Bool {
+        let outcome = try await Self.fetchFeed(sub, state: state, publisher: publisher)
+        switch outcome {
+        case let .fetched(sub, _, parsed, etag, lastModified, unchanged):
+            try await db.commitFeedPoll(sub, parsed: parsed, etag: etag, lastModified: lastModified, at: now())
+            return !unchanged
+        case let .failed(sub, errorDescription):
+            try await db.failFeedPoll(sub.id, at: now(), error: errorDescription)
             throw FeedRefreshFailure.publisherFailed
         }
     }
@@ -514,16 +564,19 @@ public actor PodcastLibrary {
 extension LocalDatabase {
     func cachePublisherLinks(_ feed: String, parsed: ParsedFeed, preserveMissing: Bool = false) throws {
         try storage.transaction {
+            let subIDs = try storage.read("SELECT id FROM subscription WHERE feed_url = ?", [.text(feed)]) { $0.text(0)! }
+            guard !subIDs.isEmpty else { return }
             if !preserveMissing || parsed.link != nil {
                 try storage.execute("UPDATE subscription SET website_url = ?1 WHERE feed_url = ?2 AND website_url IS NOT ?1",
                                     [.optional(parsed.link), .text(feed)])
             }
-            for episode in parsed.episodes where !preserveMissing || episode.link != nil {
-                try storage.execute("""
-                    UPDATE episode SET website_url = ?1
-                    WHERE subscription_id IN (SELECT id FROM subscription WHERE feed_url = ?2)
-                        AND guid = ?3 AND website_url IS NOT ?1
-                    """, [.optional(episode.link), .text(feed), .text(episode.guid)])
+            for subID in subIDs {
+                for episode in parsed.episodes where !preserveMissing || episode.link != nil {
+                    try storage.execute("""
+                        UPDATE episode SET website_url = ?1
+                        WHERE subscription_id = ?2 AND guid = ?3 AND website_url IS NOT ?1
+                        """, [.optional(episode.link), .text(subID), .text(episode.guid)])
+                }
             }
         }
     }
@@ -532,8 +585,9 @@ extension LocalDatabase {
         try storage.transaction {
             let now = Int64(Date().timeIntervalSince1970 * 1000)
             let existing = try readSubscription(feedURL: feed)
-            var sub = existing ?? Subscription(id: UUID().uuidString, feedUrl: feed, title: parsed.title, author: parsed.author, description: parsed.description, artwork: parsed.artworkUrl.map(Artwork.init), subscribedAt: now, unsubscribedAt: subscribe ? nil : now, playedThreshold: nil, playbackSettings: .init())
+            var sub = existing ?? Subscription(id: UUID().uuidString, feedUrl: feed, title: parsed.title, author: parsed.author, description: parsed.description, artwork: parsed.artworkUrl.map(Artwork.init), subscribedAt: now, unsubscribedAt: subscribe ? nil : now, playedThreshold: nil, playbackSettings: .init(), websiteUrl: .some(parsed.link))
             sub.title = parsed.title; sub.author = parsed.author; sub.description = parsed.description; sub.artwork = parsed.artworkUrl.map(Artwork.init)
+            sub.websiteUrl = .some(parsed.link)
             if subscribe { sub.unsubscribedAt = nil }
             let stored = try episodeRecords(where: guid == nil ? "e.subscription_id = ?" : "e.subscription_id = ? AND e.guid = ?",
                                             params: [.text(sub.id)] + (guid.map { [.text($0)] } ?? []), includeNotes: false)
@@ -560,7 +614,7 @@ extension LocalDatabase {
                 result[e.guid] = Episode(id: old?.id ?? UUID().uuidString, subscriptionId: sub.id, guid: e.guid,
                     title: e.title, description: e.description, published: e.published, duration: e.duration, audioUrl: e.audioUrl,
                     artwork: e.artworkUrl.map(Artwork.init), chapters: replaced || previous?.chaptersURL != e.chaptersUrl ? [] : old?.chapters ?? [],
-                    audioUpdatedAt: replaced ? now : old?.audioUpdatedAt)
+                    audioUpdatedAt: replaced ? now : old?.audioUpdatedAt, websiteUrl: .some(e.link))
             }
             try upsertLibrary(subscriptions: [sub], episodes: Array(episodes.values))
             for e in parsed.episodes where guid == nil || e.guid == guid {
@@ -571,7 +625,6 @@ extension LocalDatabase {
                     try storage.execute("UPDATE episode SET chapters_url = ?, chapters_fetched_at = CASE WHEN ? THEN NULL ELSE chapters_fetched_at END WHERE id = ? AND (chapters_url IS NOT ?1 OR (?2 AND chapters_fetched_at IS NOT NULL))", [.optional(e.chaptersUrl), .integer(reset ? 1 : 0), .text(episode.id)])
                 }
             }
-            try cachePublisherLinks(feed, parsed: parsed)
             if guid == nil { try setMeta("feedComplete:" + sub.id, "true") }
             return sub
         }

@@ -1336,3 +1336,71 @@ func nowPlayingAddPreservesTheCurrentEpisodeAndDetails(placement: Placement) asy
 
     await player.shutdown()
 }
+
+@MainActor @Test func clockTimerRunsOnlyWhilePlayingOrTimedSleepIsActive() async throws {
+    let (_, player, _, _) = try await playbackFixture()
+    // Idle / paused without sleep timer: no 500ms timer running.
+    #expect(!player.isClockTimerActive)
+
+    // Playing starts the clock timer.
+    player.play(); await player.settle()
+    #expect(player.wantsPlayback && player.isClockTimerActive)
+
+    // Pausing stops the clock timer.
+    player.pause(); await player.settle()
+    #expect(!player.wantsPlayback && !player.isClockTimerActive)
+
+    // Timed sleep timer while paused starts the clock timer.
+    player.sleepAfter(minutes: 5); await player.settle()
+    #expect(!player.wantsPlayback && player.isClockTimerActive)
+
+    // Clearing sleep timer while paused stops the clock timer again.
+    player.setSleep(nil); await player.settle()
+    #expect(!player.isClockTimerActive)
+
+    // End-of-episode sleep while paused does not need a 500ms polling timer.
+    player.setSleep(.episodeEnd); await player.settle()
+    #expect(!player.isClockTimerActive)
+
+    await player.shutdown()
+    #expect(!player.isClockTimerActive)
+}
+
+@MainActor @Test func inspectorAndSleepMenuProjectionsIgnorePositionTicks() async throws {
+    let chapters = [
+        Chapter(start: 0, title: "Intro", artwork: nil, url: nil),
+        Chapter(start: 60, title: "Main", artwork: nil, url: nil),
+    ]
+    let (_, player, audio, clock) = try await playbackFixture(chapters: chapters)
+    player.play(); await player.settle()
+
+    let observedChanged = Mutex(false)
+    withObservationTracking {
+        _ = player.displayedEpisodeID
+        _ = player.queueTarget
+        _ = player.chapterIndex
+        _ = player.chapterRows
+        _ = player.sleepTimer
+        _ = player.wantsPlayback
+    } onChange: {
+        observedChanged.withLock { $0 = true }
+    }
+
+    // Multiple position ticks within the same chapter must not invalidate Inspector or SleepMenu projections.
+    for sec in [5.0, 10.0, 15.0, 20.0] {
+        clock.advance(5)
+        audio.tick(sec)
+        await player.settle()
+    }
+    #expect(player.display?.position == 20)
+    #expect(!observedChanged.withLock { $0 })
+
+    // Crossing a chapter boundary updates chapterIndex as expected.
+    clock.advance(45)
+    audio.tick(65)
+    await player.settle()
+    #expect(player.chapterIndex == 1)
+    #expect(observedChanged.withLock { $0 })
+
+    await player.shutdown()
+}

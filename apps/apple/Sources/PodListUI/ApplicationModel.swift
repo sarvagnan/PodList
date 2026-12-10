@@ -150,6 +150,8 @@ public final class ApplicationModel {
     func settleDownloadPlanForTesting() async { await ruleTask?.value }
     #endif
     @ObservationIgnored private var episodeSearchTask: Task<Void, Never>?
+    @ObservationIgnored private var lastLibraryPageReload: ContinuousClock.Instant?
+    private static let libraryPageReloadInterval: Duration = .milliseconds(400)
 
     @ObservationIgnored private let store: any ConnectionStore
     @ObservationIgnored private let databaseFactory: @Sendable (String) throws -> LocalDatabase
@@ -291,6 +293,7 @@ public final class ApplicationModel {
         ArtworkImages.shared.origin = address?.origin
         let source = PodcastLibrary(database: db, transport: address.map { transportFactory($0) })
         libraryRevision = initial.revision
+        lastLibraryPageReload = nil
         library = prepared
         #if PODLIST_STATE_BENCH
         StateBenchmarkTrace.current?.visible()
@@ -544,7 +547,13 @@ public final class ApplicationModel {
         guard let client, let database else { return nil }
         let token = generation
         syncing = true
-        defer { if generation == token { syncing = false } }
+        lastLibraryPageReload = nil
+        defer {
+            if generation == token {
+                syncing = false
+                lastLibraryPageReload = nil
+            }
+        }
         if forceRefresh {
             compatibilityFailure = nil
             await client.retry()
@@ -657,6 +666,11 @@ public final class ApplicationModel {
         let interval = PerformanceSignposts.begin("LibraryPageCommitted")
         defer { PerformanceSignposts.end("LibraryPageCommitted", interval) }
         guard generation == token else { return }
+        let now = ContinuousClock.now
+        if let last = lastLibraryPageReload, last.duration(to: now) < Self.libraryPageReloadInterval {
+            return
+        }
+        lastLibraryPageReload = now
         await reloadLocal()
         guard generation == token else { return }
         playback?.refresh()
@@ -699,15 +713,28 @@ public final class ApplicationModel {
             } catch {
                 LibraryMessages.log(error, operation: "Analyze Episode catalogue")
             }
-            await Self.indexPendingEpisodes(in: database)
+            await Self.indexPendingEpisodes(in: database, isPlaying: { @MainActor [weak self] in
+                self?.playback?.wantsPlayback == true
+            })
             if !Task.isCancelled, self?.generation == token { self?.episodeSearchTask = nil }
         }
     }
 
-    @concurrent private nonisolated static func indexPendingEpisodes(in database: LocalDatabase) async {
+    @concurrent private nonisolated static func indexPendingEpisodes(
+        in database: LocalDatabase,
+        isPlaying: @escaping @Sendable () async -> Bool
+    ) async {
         do {
-            while try await database.indexPendingEpisodes() != 0 {
-                try await Task.sleep(for: .milliseconds(20))
+            while true {
+                let playing = await isPlaying()
+                let batchLimit: Int64 = playing ? 64 : 256
+                let indexed = try await database.indexPendingEpisodes(limit: batchLimit)
+                if indexed == 0 { break }
+                if playing {
+                    try await Task.sleep(for: .milliseconds(15))
+                } else {
+                    await Task.yield()
+                }
             }
         } catch is CancellationError {
         } catch {
@@ -927,7 +954,7 @@ public final class ApplicationModel {
         editing = nil; playback = nil; downloads = nil; downloadStatuses = [:]; downloadError = nil; downloadRetry = nil; ruleTask?.cancel()
         generation = UUID()
         syncTask?.cancel(); monitor?.cancel()
-        syncTask = nil; syncSchedule = SyncSchedule(); monitor = nil
+        syncTask = nil; syncSchedule = SyncSchedule(); monitor = nil; lastLibraryPageReload = nil
         store.currentOrigin = nil
         database = nil; client = nil; library = nil; libraryEditing = nil; origin = nil; ArtworkImages.shared.origin = nil
         bringOver = nil; bringOverSource = nil; acceptingBringOver = false; bringOverPreview = nil; bringOverJob = nil; bringOverError = nil; bringOverAvailable = false
