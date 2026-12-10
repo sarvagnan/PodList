@@ -5,14 +5,17 @@ object Rewind {
         val playlist = state.playlists.find { it.id == playlistId } ?: return state
         val point = TimelineRules.pointAt(playlist, to) ?: return state
         val finished = playlist.history.filter { it.finishedAt > to }.reversed()
-        var episodeStates = state.episodeStates
+        var episodeStatesDraft: LinkedHashMap<String, EpisodeState>? = null
         for (history in finished) {
-            val fact = episodeStates[history.episodeId]
+            val fact = (episodeStatesDraft ?: state.episodeStates)[history.episodeId]
             val played = fact?.played
             if (played != null && (played.source as? PlayedSource.Playback)?.playlistId == playlistId && played.at > to) {
-                episodeStates = StateRules.episodeFacts(state.copy(episodeStates = episodeStates), history.episodeId, null, fact?.starred ?: false)
+                val draft = episodeStatesDraft ?: LinkedHashMap(state.episodeStates).also { episodeStatesDraft = it }
+                if (!fact.starred) draft.remove(history.episodeId)
+                else draft[history.episodeId] = EpisodeState(history.episodeId, null, true)
             }
         }
+        val episodeStates: Map<String, EpisodeState> = episodeStatesDraft ?: state.episodeStates
         val entries = playlist.entries.toMutableList()
         fun restore(episodeId: String, followedBy: String?) {
             if (entries.any { it.episodeId == episodeId }) return

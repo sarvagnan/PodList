@@ -132,6 +132,7 @@ private fun readDraftCheckpoint(bundle: Bundle): DraftCheckpoint? {
 }
 
 // The subscribed state follows the selected app appearance too, rather than resource night mode.
+@Immutable
 internal data class SubscribedColors(val background: Color, val foreground: Color)
 internal val LocalSubscribedColors = staticCompositionLocalOf { SubscribedColors(Color(0xff176b39), Color.White) }
 

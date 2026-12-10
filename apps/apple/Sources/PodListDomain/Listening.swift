@@ -50,4 +50,19 @@ public enum Listening {
         for amount in amounts { next[amount.day, default: [:]][amount.subscriptionId, default: 0] += amount.seconds }
         return next
     }
+
+    /// Coalesces entries sharing the same `(day, subscriptionId)` by summing their `seconds`,
+    /// preserving first-seen order.
+    public static func coalesce(_ amounts: [ListeningAmount]) -> [ListeningAmount] {
+        var result: [ListeningAmount] = []
+        result.reserveCapacity(min(amounts.count, 4))
+        for amount in amounts {
+            if let index = result.firstIndex(where: { $0.day == amount.day && $0.subscriptionId == amount.subscriptionId }) {
+                result[index].seconds += amount.seconds
+            } else {
+                result.append(amount)
+            }
+        }
+        return result
+    }
 }

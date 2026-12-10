@@ -39,8 +39,8 @@ export const execute = (request: Request) => {
     case "fold":
       return request.text.map(Mentions.fold)
     case "encodeState":
-      // Schema classes across a Worker boundary arrive as plain objects.
-      return Schema.encodeSync(StateJson)(Schema.decodeUnknownSync(State.State)(request.state))
+      // State is already validated in-memory and all fields have identity JSON encoding.
+      return JSON.stringify(request.state)
     case "decodeState":
       return Schema.decodeSync(StateJson)(request.json)
     case "decodeRows":

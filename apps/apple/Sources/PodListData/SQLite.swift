@@ -242,6 +242,10 @@ final class SQLite {
         }
     }
 
+    func currentDataVersion() throws -> Int64 {
+        try dataVersion()
+    }
+
     private func dataVersion() throws -> Int64 {
         try read("PRAGMA data_version") { $0.int(0)! }.first!
     }
@@ -299,6 +303,25 @@ final class SQLite {
     private typealias ScalarFunction = @convention(c) (OpaquePointer?, Int32, UnsafeMutablePointer<OpaquePointer?>?) -> Void
     private static let transient = unsafeBitCast(-1, to: sqlite3_destructor_type.self)
 
+    static func packFoldedNotes(description: String, folded: String) -> SQLValue {
+        // Keep short notes plain. Pack the folded copy when both values
+        // together would likely spill out of a 4 KiB SQLite page.
+        if description.utf8.count + folded.utf8.count >= 3_800 {
+            let bytes = Data(folded.utf8) as NSData
+            if let packed = try? bytes.compressed(using: .lzfse), packed.length < bytes.length {
+                return .blob(packed as Data)
+            }
+        }
+        return .text(folded)
+    }
+
+    static func unpackFoldedNotes(_ data: Data) throws -> String {
+        guard let plain = try? (data as NSData).decompressed(using: .lzfse) else {
+            throw DatabaseFailure(description: "Invalid packed Episode notes")
+        }
+        return String(decoding: plain as Data, as: UTF8.self)
+    }
+
     private func registerSearchFunctions() throws {
         try register("podlist_fold") { context, _, values in
             guard let input = SQLite.textArgument(values) else { sqlite3_result_null(context); return }
@@ -314,28 +337,28 @@ final class SQLite {
         try register("podlist_store_folded_notes") { context, _, values in
             guard let input = SQLite.textArgument(values) else { sqlite3_result_null(context); return }
             let folded = Mentions.fold(input)
-            // Keep short notes plain. Pack the folded copy when both values
-            // together would likely spill out of a 4 KiB SQLite page.
-            if input.utf8.count + folded.utf8.count >= 3_800 {
-                let bytes = Data(folded.utf8) as NSData
-                if let packed = try? bytes.compressed(using: .lzfse), packed.length < bytes.length {
-                    sqlite3_result_blob(context, packed.bytes, Int32(packed.length), SQLite.transient)
-                    return
+            switch SQLite.packFoldedNotes(description: input, folded: folded) {
+            case let .blob(packed):
+                packed.withUnsafeBytes {
+                    sqlite3_result_blob(context, $0.baseAddress, Int32(packed.count), SQLite.transient)
                 }
+            case let .text(text):
+                SQLite.resultText(text, context: context)
+            default:
+                sqlite3_result_null(context)
             }
-            SQLite.resultText(folded, context: context)
         }
         try register("podlist_unpack_folded_notes") { context, _, values in
             guard let value = values?[0], let bytes = sqlite3_value_blob(value) else {
                 sqlite3_result_null(context)
                 return
             }
-            let packed = NSData(bytes: bytes, length: Int(sqlite3_value_bytes(value)))
-            guard let plain = try? packed.decompressed(using: .lzfse) else {
+            let packed = Data(bytes: bytes, count: Int(sqlite3_value_bytes(value)))
+            guard let plain = try? SQLite.unpackFoldedNotes(packed) else {
                 sqlite3_result_error(context, "Invalid packed Episode notes", -1)
                 return
             }
-            SQLite.resultText(String(decoding: plain as Data, as: UTF8.self), context: context)
+            SQLite.resultText(plain, context: context)
         }
     }
 
@@ -626,12 +649,30 @@ struct SQLiteColumns {
         return String(decoding: UnsafeBufferPointer(start: bytes, count: Int(sqlite3_column_bytes(statement, index))), as: UTF8.self)
     }
 
+    func withTextBytes<T>(_ index: Int32, _ body: (UnsafeBufferPointer<UInt8>) throws -> T) rethrows -> T? {
+        guard let bytes = sqlite3_column_text(statement, index) else { return nil }
+        let buffer = UnsafeBufferPointer(start: bytes, count: Int(sqlite3_column_bytes(statement, index)))
+        return try body(buffer)
+    }
+
     func int(_ index: Int32) -> Int64? {
         sqlite3_column_type(statement, index) == SQLITE_NULL ? nil : sqlite3_column_int64(statement, index)
     }
 
     func double(_ index: Int32) -> Double? {
         sqlite3_column_type(statement, index) == SQLITE_NULL ? nil : sqlite3_column_double(statement, index)
+    }
+
+    func value(_ index: Int32) -> SQLValue {
+        switch sqlite3_column_type(statement, index) {
+        case SQLITE_INTEGER: return .integer(sqlite3_column_int64(statement, index))
+        case SQLITE_FLOAT: return .real(sqlite3_column_double(statement, index))
+        case SQLITE_TEXT: return .text(text(index)!)
+        case SQLITE_BLOB:
+            guard let bytes = sqlite3_column_blob(statement, index) else { return .blob(Data()) }
+            return .blob(Data(bytes: bytes, count: Int(sqlite3_column_bytes(statement, index))))
+        default: return .null
+        }
     }
 }
 

@@ -42,8 +42,13 @@ public struct ListeningSession: Sendable {
         case let .position(seconds, newDuration):
             let after = Listening.Sample(at: Double(at), position: seconds)
             if playing, let subscriptionId {
-                pending += Listening.sample(before: before, after: after, speed: speed, offsetMinutes: offsetMinutes)
-                    .map { ListeningAmount(day: $0.day, subscriptionId: subscriptionId, seconds: $0.seconds) }
+                for measured in Listening.sample(before: before, after: after, speed: speed, offsetMinutes: offsetMinutes) {
+                    if let index = pending.firstIndex(where: { $0.day == measured.day && $0.subscriptionId == subscriptionId }) {
+                        pending[index].seconds += measured.seconds
+                    } else {
+                        pending.append(ListeningAmount(day: measured.day, subscriptionId: subscriptionId, seconds: measured.seconds))
+                    }
+                }
             }
             before = playing ? after : nil
             position = seconds; duration = newDuration ?? duration

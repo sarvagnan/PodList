@@ -30,4 +30,29 @@ describe("browser profile identity and sequences", () => {
       indexedDB.deleteDatabase(name)
     }
   })
+
+  it("persists device registration keyed by device id and origin across reopens", async () => {
+    const name = `profile-reg-${crypto.randomUUID()}`
+    const first = await BrowserDevice.open(name)
+    try {
+      const identity = await first.allocate(false)
+      expect(await first.isRegistered(identity.id, "https://a.test")).toBe(false)
+      await first.markRegistered(identity.id, "https://a.test")
+      expect(await first.isRegistered(identity.id, "https://a.test")).toBe(true)
+      expect(await first.isRegistered(identity.id, "https://b.test")).toBe(false)
+      first.close()
+
+      const reopened = await BrowserDevice.open(name)
+      try {
+        expect(await reopened.isRegistered(identity.id, "https://a.test")).toBe(true)
+        await reopened.clearRegistered(identity.id, "https://a.test")
+        expect(await reopened.isRegistered(identity.id, "https://a.test")).toBe(false)
+      } finally {
+        reopened.close()
+      }
+    } finally {
+      first.close()
+      indexedDB.deleteDatabase(name)
+    }
+  })
 })

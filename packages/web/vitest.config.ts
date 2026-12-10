@@ -23,7 +23,15 @@ export default defineProject({
   },
   worker: { format: "es" },
   optimizeDeps: {
-    include: ["react/jsx-dev-runtime", "@podlist/domain > saxes"],
+    include: [
+      "react/jsx-dev-runtime",
+      "@podlist/domain > saxes",
+      "@base-ui/react/alert-dialog",
+      "@base-ui/react/drawer",
+      "@dnd-kit/core",
+      "@dnd-kit/sortable",
+      "@dnd-kit/utilities"
+    ],
     exclude: ["@effect/wa-sqlite", "@effect/sql-sqlite-wasm"]
   }
 })

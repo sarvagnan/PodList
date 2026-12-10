@@ -1,10 +1,12 @@
 import { createHash } from "node:crypto"
 import { EpisodeIdentity, Mentions } from "@podlist/domain"
+import { feedSizeLimit } from "@podlist/feeds"
 import { conditionalFeedHeaders } from "@podlist/feeds/polling"
-import { Context, Data, Duration, Effect, Layer, Semaphore } from "effect"
-import { HttpClient, HttpClientRequest } from "effect/http"
+import { Context, Data, Duration, Effect, Layer, Option, Pull, Semaphore, Stream } from "effect"
+import { FetchHttpClient, HttpClient, HttpClientRequest, HttpClientResponse } from "effect/http"
 import { SqlClient } from "effect/sql"
 import { type ParsedFeed, parseFeed } from "./FeedParser.ts"
+import * as LibraryCursor from "./LibraryCursor.ts"
 
 // Fetching and storing podcast feeds into the Library catalogue (the shared
 // subscription and episode tables). Episodes are never deleted because a feed stopped
@@ -29,6 +31,10 @@ export const migrations = {
     yield* sql`ALTER TABLE episode ADD COLUMN website_url TEXT`
     // Re-read unchanged feeds once to fill in metadata the previous parser ignored.
     yield* sql`UPDATE feed_state SET etag = NULL, last_modified = NULL`
+  }),
+  "0007_feed_state_resolved_url": Effect.gen(function* () {
+    const sql = yield* SqlClient.SqlClient
+    yield* sql`ALTER TABLE feed_state ADD COLUMN resolved_url TEXT`
   })
 } satisfies Record<string, Effect.Effect<void, unknown, SqlClient.SqlClient>>
 
@@ -37,20 +43,121 @@ export class FeedError extends Data.TaggedError("FeedError")<{
   readonly message: string
 }> {}
 
-/** The same address checks and generic publisher identity for Subscribe and Podcast pages. */
-const feedRequest = (feedUrl: string, subscriptionId: string) =>
+const maxRedirects = 5
+const redirectStatuses = new Set([301, 302, 303, 307, 308])
+const permanentRedirectStatuses = new Set([301, 308])
+const feedCacheTtlMs = 5 * 60_000
+const feedCacheMaxEntries = 16
+
+/** Validates that a feed or redirect address uses HTTP(S) without embedded credentials. */
+const parseFeedUrl = (feedUrl: string, subscriptionId: string) =>
   Effect.try({
     try: () => {
       const url = new URL(feedUrl)
       if (!["http:", "https:"].includes(url.protocol) || url.username || url.password)
         throw new Error("Invalid feed address")
-      return HttpClientRequest.get(feedUrl).pipe(
-        HttpClientRequest.setHeader("accept", "application/rss+xml, application/xml, text/xml"),
-        HttpClientRequest.setHeader("user-agent", "PodList")
-      )
+      url.hash = ""
+      return url
     },
     catch: () => new FeedError({ subscriptionId, message: "Invalid feed address" })
   })
+
+/** The same address checks and generic publisher identity for Subscribe and Podcast pages. */
+const feedRequest = (url: URL, headers: Record<string, string>) =>
+  HttpClientRequest.get(url.href).pipe(
+    HttpClientRequest.setHeader("accept", "application/rss+xml, application/xml, text/xml"),
+    HttpClientRequest.setHeader("user-agent", "PodList"),
+    HttpClientRequest.setHeaders(headers)
+  )
+
+const cancelBody = (response: HttpClientResponse.HttpClientResponse) => {
+  const web = HttpClientResponse.toWeb(response)
+  if (Option.isSome(web)) void web.value.body?.cancel().catch(() => undefined)
+}
+
+const readWebBoundedText = async (
+  body: ReadableStream<Uint8Array>,
+  limit: number,
+  signal: AbortSignal
+): Promise<string> => {
+  const reader = body.getReader()
+  const onAbort = () => {
+    void reader.cancel().catch(() => undefined)
+  }
+  signal.addEventListener("abort", onAbort, { once: true })
+  const decoder = new TextDecoder("utf-8")
+  const chunks: Array<string> = []
+  let size = 0
+  let complete = false
+  try {
+    for (;;) {
+      const { done, value } = await reader.read()
+      if (done) break
+      size += value.byteLength
+      if (size > limit) throw new Error("Feed is too large")
+      chunks.push(decoder.decode(value, { stream: true }))
+    }
+    chunks.push(decoder.decode())
+    complete = true
+    return chunks.join("")
+  } finally {
+    signal.removeEventListener("abort", onAbort)
+    if (!complete) await reader.cancel().catch(() => undefined)
+    reader.releaseLock()
+  }
+}
+
+const readBoundedText = (
+  response: HttpClientResponse.HttpClientResponse,
+  limit: number,
+  subscriptionId: string
+): Effect.Effect<string, FeedError> => {
+  const fail = (message: string) => new FeedError({ subscriptionId, message })
+  const contentLength = Number(response.headers["content-length"])
+  if (Number.isFinite(contentLength) && contentLength > limit) {
+    cancelBody(response)
+    return Effect.fail(fail("Feed is too large"))
+  }
+  const web = HttpClientResponse.toWeb(response)
+  if (Option.isSome(web)) {
+    const body = web.value.body
+    if (body === null) return Effect.succeed("")
+    return Effect.tryPromise({
+      try: (signal) => readWebBoundedText(body, limit, signal),
+      catch: (e) => fail(e instanceof Error ? e.message : String(e))
+    })
+  }
+  return Effect.scoped(
+    Effect.gen(function* () {
+      const pull = yield* Stream.toPull(response.stream)
+      const decoder = new TextDecoder("utf-8")
+      const chunks: Array<string> = []
+      let size = 0
+      for (;;) {
+        const batch = yield* Pull.catchDone(pull, () => Effect.succeed(undefined)).pipe(
+          Effect.mapError((e) => (e.reason._tag === "EmptyBodyError" ? null : fail(e.message))),
+          Effect.catch((e) => (e === null ? Effect.succeed(undefined) : Effect.fail(e)))
+        )
+        if (batch === undefined) break
+        for (const chunk of batch) {
+          size += chunk.byteLength
+          if (size > limit) return yield* fail("Feed is too large")
+          chunks.push(decoder.decode(chunk, { stream: true }))
+        }
+      }
+      chunks.push(decoder.decode())
+      return chunks.join("")
+    })
+  )
+}
+
+interface CachedFeed {
+  readonly feed: ParsedFeed
+  readonly etag: string | null
+  readonly lastModified: string | null
+  readonly resolvedUrl: string | null
+  readonly cachedAt: number
+}
 
 export class SubscriptionNotFound extends Data.TaggedError("SubscriptionNotFound")<{
   readonly subscriptionId: string
@@ -59,6 +166,11 @@ export class SubscriptionNotFound extends Data.TaggedError("SubscriptionNotFound
 export type RefreshResult =
   | { readonly _tag: "NotModified" }
   | { readonly _tag: "Updated"; readonly added: number; readonly changed: number }
+
+export interface RefreshOptions {
+  /** When true, allows reusing a recently cached parsed feed (used by initial Subscribe). */
+  readonly useCache?: boolean
+}
 
 /** A stable Episode id: the same feed item always maps to the same id. */
 export const episodeId = (subscriptionId: string, guid: string) =>
@@ -90,7 +202,8 @@ export class Library extends Context.Service<
     readonly readFeed: (feedUrl: string) => Effect.Effect<ParsedFeed, FeedError>
     /** Fetches one Subscription's feed (conditionally) and stores what changed. */
     readonly refresh: (
-      subscriptionId: string
+      subscriptionId: string,
+      options?: RefreshOptions
     ) => Effect.Effect<RefreshResult, FeedError | SubscriptionNotFound>
     /**
      * Runs `effect` as the only check of this Subscription's feed: another check of the
@@ -111,6 +224,76 @@ export class Library extends Context.Service<
     Effect.gen(function* () {
       const sql = yield* SqlClient.SqlClient
       const http = yield* HttpClient.HttpClient
+      const feedCache = new Map<string, CachedFeed>()
+
+      const getCachedFeed = (feedUrl: string): CachedFeed | undefined => {
+        const entry = feedCache.get(feedUrl)
+        if (entry === undefined) return undefined
+        const now = Date.now()
+        if (now < entry.cachedAt || now - entry.cachedAt >= feedCacheTtlMs) {
+          feedCache.delete(feedUrl)
+          return undefined
+        }
+        // Refresh LRU position.
+        feedCache.delete(feedUrl)
+        feedCache.set(feedUrl, entry)
+        return entry
+      }
+
+      const putCachedFeed = (feedUrl: string, entry: CachedFeed) => {
+        feedCache.delete(feedUrl)
+        if (feedCache.size >= feedCacheMaxEntries) {
+          const oldest = feedCache.keys().next().value
+          if (oldest !== undefined) feedCache.delete(oldest)
+        }
+        feedCache.set(feedUrl, entry)
+      }
+
+      const executeWithRedirects = (
+        address: string,
+        subscriptionId: string,
+        initialHeaders: Record<string, string>
+      ) =>
+        Effect.gen(function* () {
+          const fail = (message: string) => new FeedError({ subscriptionId, message })
+          let currentUrl = yield* parseFeedUrl(address, subscriptionId)
+          const initialHref = currentUrl.href
+          let headers = initialHeaders
+          let allPermanent = true
+          let permanentUrl: string | null = null
+          for (let redirects = 0; ; redirects++) {
+            const response = yield* http.execute(feedRequest(currentUrl, headers)).pipe(
+              Effect.provideService(FetchHttpClient.RequestInit, { redirect: "manual" }),
+              Effect.mapError((e) => fail(`Fetch failed: ${e.message}`))
+            )
+            if (!redirectStatuses.has(response.status)) {
+              return {
+                response,
+                permanentUrl:
+                  permanentUrl !== null && permanentUrl !== initialHref ? permanentUrl : null
+              }
+            }
+            const location = response.headers.location
+            cancelBody(response)
+            if (!location || redirects >= maxRedirects)
+              return yield* fail("Feed redirected too many times")
+            const next = yield* parseFeedUrl(new URL(location, currentUrl).href, subscriptionId)
+            if (allPermanent && permanentRedirectStatuses.has(response.status)) {
+              permanentUrl = next.href
+            } else {
+              allPermanent = false
+            }
+            if (next.origin !== currentUrl.origin) headers = {}
+            currentUrl = next
+          }
+        }).pipe(
+          Effect.timeout(feedTimeout),
+          Effect.mapError((e) =>
+            e._tag === "FeedError"
+              ? e
+              : new FeedError({ subscriptionId, message: `Fetch failed: ${e.message}` })
+          )
+        )
 
       const store = (subscriptionId: string, feed: ParsedFeed) =>
         Effect.gen(function* () {
@@ -125,25 +308,126 @@ export class Library extends Context.Service<
               title IS NOT ${feed.title} OR author IS NOT ${feed.author} OR
               description IS NOT ${feed.description} OR artwork_url IS NOT ${feed.artworkUrl} OR
               website_url IS NOT ${feed.link})`
+
+          if (feed.episodes.length === 0) {
+            return { added: 0, changed: 0 }
+          }
+
+          // Load only matching episodes by guid first (indexed), then fetch lightweight
+          // fallback candidates (without description) only for unmatched feed entries.
+          type MutableStoredEpisode = {
+            -readonly [K in keyof StoredEpisode]: StoredEpisode[K]
+          }
+          type StoredEpisodeMeta = Omit<StoredEpisode, "description">
+          type MutableFallbackEpisode = {
+            -readonly [K in keyof StoredEpisodeMeta]: StoredEpisodeMeta[K]
+          } & { description?: string }
+
+          const guidsInFeed = new Set(feed.episodes.map((e) => e.guid))
+          const uniqueGuids = [...guidsInFeed]
+          const byGuid = new Map<string, MutableStoredEpisode>()
+          for (let offset = 0; offset < uniqueGuids.length; offset += 500) {
+            const chunk = uniqueGuids.slice(offset, offset + 500)
+            const rows = yield* sql<StoredEpisode>`
+              SELECT id, guid, title, description, published, duration,
+                audio_url AS audioUrl, artwork_url, website_url,
+                audio_updated_at, chapters_url, chapters_fetched_at
+              FROM episode
+              WHERE subscription_id = ${subscriptionId} AND ${sql.in("guid", chunk)}`
+            for (const row of rows) {
+              byGuid.set(row.guid, { ...row })
+            }
+          }
+
+          const unmatched = feed.episodes.filter((e) => !byGuid.has(e.guid))
+          let fallbackCandidatesFor:
+            | ((episode: EpisodeIdentity.EpisodeIdentity) => Iterable<MutableFallbackEpisode>)
+            | undefined
+          if (unmatched.length > 0) {
+            const fallbackById = new Map<string, MutableFallbackEpisode>()
+            const audioUrls = [...new Set(unmatched.map((e) => e.audioUrl))]
+            for (let offset = 0; offset < audioUrls.length; offset += 500) {
+              const chunk = audioUrls.slice(offset, offset + 500)
+              const rows = yield* sql<StoredEpisodeMeta>`
+                SELECT id, guid, title, published, duration,
+                  audio_url AS audioUrl, artwork_url, website_url,
+                  audio_updated_at, chapters_url, chapters_fetched_at
+                FROM episode
+                WHERE subscription_id = ${subscriptionId} AND ${sql.in("audio_url", chunk)}`
+              for (const row of rows) {
+                if (!guidsInFeed.has(row.guid) && !fallbackById.has(row.id)) {
+                  fallbackById.set(row.id, { ...row })
+                }
+              }
+            }
+            const publishedTimes = [...new Set(unmatched.map((e) => e.published))]
+            for (let offset = 0; offset < publishedTimes.length; offset += 500) {
+              const chunk = publishedTimes.slice(offset, offset + 500)
+              const rows = yield* sql<StoredEpisodeMeta>`
+                SELECT id, guid, title, published, duration,
+                  audio_url AS audioUrl, artwork_url, website_url,
+                  audio_updated_at, chapters_url, chapters_fetched_at
+                FROM episode
+                WHERE subscription_id = ${subscriptionId} AND ${sql.in("published", chunk)}`
+              for (const row of rows) {
+                if (!guidsInFeed.has(row.guid) && !fallbackById.has(row.id)) {
+                  fallbackById.set(row.id, { ...row })
+                }
+              }
+            }
+            if (fallbackById.size > 0) {
+              fallbackCandidatesFor = EpisodeIdentity.indexEpisodeCandidates([
+                ...fallbackById.values()
+              ])
+            }
+          }
+
+          const stagedByGuid = new Map<string, MutableStoredEpisode>()
+
           let added = 0
           let changed = 0
-          const guidsInFeed = new Set(feed.episodes.map((e) => e.guid))
+          const inserts: Array<Record<string, unknown>> = []
+          const updates: Array<{
+            readonly id: string
+            readonly guid: string
+            readonly title: string
+            readonly titleFolded: string | null
+            readonly description: string
+            readonly descriptionFolded: string | null
+            readonly published: number
+            readonly duration: number | null
+            readonly audioUrl: string
+            readonly artworkUrl: string | null
+            readonly websiteUrl: string | null
+            readonly audioUpdatedAt: number | null
+            readonly chaptersUrl: string | null
+            readonly chaptersFetchedAt: number | null
+          }> = []
+
+          const now = Date.now()
           for (const e of feed.episodes) {
-            // SQLite narrows the candidates. The shared matcher resolves GUID priority and ambiguity.
-            const exact = yield* sql<StoredEpisode>`
-              SELECT *, audio_url AS audioUrl FROM episode
-              WHERE subscription_id = ${subscriptionId} AND guid = ${e.guid}`
-            const candidates = exact.length
-              ? exact
-              : yield* sql<StoredEpisode>`
-                  SELECT *, audio_url AS audioUrl FROM episode
-                  WHERE subscription_id = ${subscriptionId}
-                    AND (audio_url = ${e.audioUrl} OR (title = ${e.title} AND published = ${e.published}))`
-            const existing = EpisodeIdentity.matchEpisode(e, candidates, guidsInFeed)
+            let existing: MutableStoredEpisode | undefined =
+              stagedByGuid.get(e.guid) ?? byGuid.get(e.guid)
+            if (existing === undefined && fallbackCandidatesFor !== undefined) {
+              const matchedFallback = EpisodeIdentity.matchEpisode(
+                e,
+                fallbackCandidatesFor(e),
+                guidsInFeed
+              )
+              if (matchedFallback !== undefined) {
+                if (matchedFallback.description === undefined) {
+                  const [descRow] = yield* sql<{ description: string }>`
+                    SELECT description FROM episode WHERE id = ${matchedFallback.id}`
+                  matchedFallback.description = descRow?.description ?? ""
+                }
+                existing = matchedFallback as MutableStoredEpisode
+              }
+            }
             if (existing === undefined) {
               added++
-              yield* sql`INSERT INTO episode ${sql.insert({
-                id: episodeId(subscriptionId, e.guid),
+              const id = episodeId(subscriptionId, e.guid)
+              inserts.push({
+                id,
                 subscription_id: subscriptionId,
                 guid: e.guid,
                 title: e.title,
@@ -156,7 +440,21 @@ export class Library extends Context.Service<
                 artwork_url: e.artworkUrl,
                 website_url: e.link,
                 chapters_url: e.chaptersUrl
-              })}`
+              })
+              stagedByGuid.set(e.guid, {
+                id,
+                guid: e.guid,
+                title: e.title,
+                description: e.description,
+                published: e.published,
+                duration: e.duration,
+                audioUrl: e.audioUrl,
+                artwork_url: e.artworkUrl,
+                website_url: e.link,
+                audio_updated_at: null,
+                chapters_url: e.chaptersUrl,
+                chapters_fetched_at: null
+              })
               continue
             }
             const same =
@@ -176,94 +474,212 @@ export class Library extends Context.Service<
               existing.duration !== null &&
               e.duration !== null &&
               Math.abs(existing.duration - e.duration) > audioChangeThreshold
-            yield* sql`UPDATE episode SET
-                guid = ${e.guid},
-                title = ${e.title},
-                title_folded = ${Mentions.fold(e.title)},
-                description_folded = ${Mentions.fold(e.description)},
-                description = ${e.description},
-                published = ${e.published},
-                duration = ${e.duration},
-                audio_url = ${e.audioUrl},
-                artwork_url = ${e.artworkUrl},
-                website_url = ${e.link},
-                audio_updated_at = ${audioReplaced ? Date.now() : existing.audio_updated_at},
-                chapters_url = ${e.chaptersUrl},
-                chapters_fetched_at = ${
-                  audioReplaced || existing.chapters_url !== e.chaptersUrl
-                    ? null
-                    : existing.chapters_fetched_at
-                }
-              WHERE id = ${existing.id}`
+            const nextAudioUpdatedAt = audioReplaced ? now : existing.audio_updated_at
+            const nextChaptersFetchedAt =
+              audioReplaced || existing.chapters_url !== e.chaptersUrl
+                ? null
+                : existing.chapters_fetched_at
+            const titleChanged = existing.title !== e.title
+            const descriptionChanged = existing.description !== e.description
+            updates.push({
+              id: existing.id,
+              guid: e.guid,
+              title: e.title,
+              titleFolded: titleChanged ? Mentions.fold(e.title) : null,
+              description: e.description,
+              descriptionFolded: descriptionChanged ? Mentions.fold(e.description) : null,
+              published: e.published,
+              duration: e.duration,
+              audioUrl: e.audioUrl,
+              artworkUrl: e.artworkUrl,
+              websiteUrl: e.link,
+              audioUpdatedAt: nextAudioUpdatedAt,
+              chaptersUrl: e.chaptersUrl,
+              chaptersFetchedAt: nextChaptersFetchedAt
+            })
+            // Mutate in place so subsequent items in this feed see the claimed guid/fields.
+            if (existing.guid !== e.guid) stagedByGuid.delete(existing.guid)
+            existing.guid = e.guid
+            existing.title = e.title
+            existing.description = e.description
+            existing.published = e.published
+            existing.duration = e.duration
+            existing.audioUrl = e.audioUrl
+            existing.artwork_url = e.artworkUrl
+            existing.website_url = e.link
+            existing.audio_updated_at = nextAudioUpdatedAt
+            existing.chapters_url = e.chaptersUrl
+            existing.chapters_fetched_at = nextChaptersFetchedAt
+            stagedByGuid.set(e.guid, existing)
           }
+
+          for (let offset = 0; offset < inserts.length; offset += 128) {
+            const [first, ...rest] = inserts.slice(offset, offset + 128)
+            if (first !== undefined) {
+              yield* sql`INSERT INTO episode ${sql.insert([first, ...rest])}`
+            }
+          }
+
+          for (const u of updates) {
+            if (u.titleFolded !== null || u.descriptionFolded !== null) {
+              yield* sql`UPDATE episode SET
+                  guid = ${u.guid},
+                  title = ${u.title},
+                  title_folded = ${u.titleFolded ?? Mentions.fold(u.title)},
+                  description_folded = ${u.descriptionFolded ?? Mentions.fold(u.description)},
+                  description = ${u.description},
+                  published = ${u.published},
+                  duration = ${u.duration},
+                  audio_url = ${u.audioUrl},
+                  artwork_url = ${u.artworkUrl},
+                  website_url = ${u.websiteUrl},
+                  audio_updated_at = ${u.audioUpdatedAt},
+                  chapters_url = ${u.chaptersUrl},
+                  chapters_fetched_at = ${u.chaptersFetchedAt}
+                WHERE id = ${u.id}`
+            } else {
+              yield* sql`UPDATE episode SET
+                  guid = ${u.guid},
+                  published = ${u.published},
+                  duration = ${u.duration},
+                  audio_url = ${u.audioUrl},
+                  artwork_url = ${u.artworkUrl},
+                  website_url = ${u.websiteUrl},
+                  audio_updated_at = ${u.audioUpdatedAt},
+                  chapters_url = ${u.chaptersUrl},
+                  chapters_fetched_at = ${u.chaptersFetchedAt}
+                WHERE id = ${u.id}`
+            }
+          }
+
           return { added, changed }
-        }).pipe(sql.withTransaction, Effect.orDie)
+        }).pipe(
+          sql.withTransaction,
+          Effect.tap(({ added, changed }) =>
+            added > 0 || changed > 0 ? Effect.sync(() => LibraryCursor.notify(sql)) : Effect.void
+          ),
+          Effect.orDie
+        )
 
       const readFeed = (feedUrl: string) =>
         Effect.gen(function* () {
+          const cached = getCachedFeed(feedUrl)
+          if (cached !== undefined) return cached.feed
           const fail = (message: string) => new FeedError({ subscriptionId: feedUrl, message })
-          const response = yield* http.execute(yield* feedRequest(feedUrl, feedUrl)).pipe(
-            Effect.timeout(feedTimeout),
-            Effect.mapError((e) => fail(`Fetch failed: ${e.message}`))
-          )
-          if (response.status < 200 || response.status >= 300)
+          const { response, permanentUrl } = yield* executeWithRedirects(feedUrl, feedUrl, {})
+          if (response.status < 200 || response.status >= 300) {
+            cancelBody(response)
             return yield* fail(`Feed answered HTTP ${response.status}`)
-          const body = yield* response.text.pipe(Effect.mapError((e) => fail(e.message)))
-          return yield* Effect.try({
+          }
+          const body = yield* readBoundedText(response, feedSizeLimit, feedUrl)
+          const feed = yield* Effect.try({
             try: () => parseFeed(body),
             catch: (e) => fail(e instanceof Error ? e.message : String(e))
           })
+          putCachedFeed(feedUrl, {
+            feed,
+            etag: response.headers.etag ?? null,
+            lastModified: response.headers["last-modified"] ?? null,
+            resolvedUrl: permanentUrl,
+            cachedAt: Date.now()
+          })
+          return feed
         })
 
-      const refresh = (subscriptionId: string) =>
+      const refresh = (subscriptionId: string, options?: RefreshOptions) =>
         Effect.gen(function* () {
           const fail = (message: string) => new FeedError({ subscriptionId, message })
           const [subscription] = yield* sql<{ feed_url: string }>`
             SELECT feed_url FROM subscription WHERE id = ${subscriptionId}`.pipe(Effect.orDie)
           if (subscription === undefined) return yield* new SubscriptionNotFound({ subscriptionId })
-          const [state] = yield* sql<{ etag: string | null; last_modified: string | null }>`
-            SELECT etag, last_modified FROM feed_state WHERE subscription_id = ${subscriptionId}`.pipe(
+          const [state] = yield* sql<{
+            etag: string | null
+            last_modified: string | null
+            resolved_url: string | null
+          }>`
+            SELECT etag, last_modified, resolved_url FROM feed_state WHERE subscription_id = ${subscriptionId}`.pipe(
             Effect.orDie
           )
 
-          const request = HttpClientRequest.setHeaders(
-            yield* feedRequest(subscription.feed_url, subscriptionId),
-            conditionalFeedHeaders(state && { etag: state.etag, lastModified: state.last_modified })
-          )
-
-          const response = yield* http.execute(request).pipe(
-            Effect.timeout(feedTimeout),
-            Effect.mapError((e) => fail(`Fetch failed: ${e.message}`))
-          )
-          const now = Date.now()
-          const remember = (etag: string | null, lastModified: string | null) =>
+          const remember = (
+            etag: string | null,
+            lastModified: string | null,
+            resolvedUrl: string | null,
+            now: number
+          ) =>
             sql`INSERT INTO feed_state ${sql.insert({
               subscription_id: subscriptionId,
               etag,
               last_modified: lastModified,
+              resolved_url: resolvedUrl,
               checked_at: now,
               failures: 0,
               last_error: null
             })} ON CONFLICT (subscription_id) DO UPDATE SET
                 etag = excluded.etag, last_modified = excluded.last_modified,
+                resolved_url = excluded.resolved_url,
                 checked_at = excluded.checked_at, failures = 0, last_error = NULL`.pipe(
               Effect.orDie
             )
 
+          if (options?.useCache === true) {
+            const cached = getCachedFeed(subscription.feed_url)
+            if (cached !== undefined) {
+              const counts = yield* store(subscriptionId, cached.feed)
+              const resolvedUrl =
+                cached.resolvedUrl !== null && cached.resolvedUrl !== subscription.feed_url
+                  ? cached.resolvedUrl
+                  : (state?.resolved_url ?? null)
+              yield* remember(cached.etag, cached.lastModified, resolvedUrl, Date.now())
+              return { _tag: "Updated", ...counts } as const
+            }
+          }
+
+          const targetUrl = state?.resolved_url ?? subscription.feed_url
+          const conditional = conditionalFeedHeaders(
+            state && { etag: state.etag, lastModified: state.last_modified }
+          )
+          const { response, permanentUrl } = yield* executeWithRedirects(
+            targetUrl,
+            subscriptionId,
+            conditional
+          )
+          const nextResolvedUrl =
+            permanentUrl !== null
+              ? permanentUrl === subscription.feed_url
+                ? null
+                : permanentUrl
+              : (state?.resolved_url ?? null)
+          const now = Date.now()
+
           if (response.status === 304) {
-            yield* remember(state?.etag ?? null, state?.last_modified ?? null)
+            cancelBody(response)
+            const nextEtag = response.headers.etag ?? state?.etag ?? null
+            const nextLastModified =
+              response.headers["last-modified"] ?? state?.last_modified ?? null
+            yield* remember(nextEtag, nextLastModified, nextResolvedUrl, now)
             return { _tag: "NotModified" } as const
           }
           if (response.status < 200 || response.status >= 300) {
+            cancelBody(response)
             return yield* fail(`Feed answered HTTP ${response.status}`)
           }
-          const body = yield* response.text.pipe(Effect.mapError((e) => fail(e.message)))
+          const body = yield* readBoundedText(response, feedSizeLimit, subscriptionId)
           const feed = yield* Effect.try({
             try: () => parseFeed(body),
             catch: (e) => fail(e instanceof Error ? e.message : String(e))
           })
           const counts = yield* store(subscriptionId, feed)
-          yield* remember(response.headers.etag ?? null, response.headers["last-modified"] ?? null)
+          const etag = response.headers.etag ?? null
+          const lastModified = response.headers["last-modified"] ?? null
+          yield* remember(etag, lastModified, nextResolvedUrl, now)
+          putCachedFeed(subscription.feed_url, {
+            feed,
+            etag,
+            lastModified,
+            resolvedUrl: nextResolvedUrl,
+            cachedAt: now
+          })
           return { _tag: "Updated", ...counts } as const
         }).pipe(
           Effect.tapError((e) =>

@@ -16,6 +16,7 @@ import app.podlist.domain.*
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 
+@Immutable
 private data class TimelineRow(val key: String, val event: TimelineEvent, val canRewind: Boolean)
 
 @Composable
@@ -34,7 +35,7 @@ internal fun TimelineScreen(playlist: Playlist, data: ScreenData, session: Sessi
         }
     }
     var target by remember { mutableStateOf<Long?>(null) }
-    val byId = remember(data.episodes) { data.episodes.associateBy { it["id"] } }
+    val byId = data.episodesById
     val events = rows
     if (events == null) {
         Loading()
@@ -42,11 +43,11 @@ internal fun TimelineScreen(playlist: Playlist, data: ScreenData, session: Sessi
     }
     val canRewind = remember(events) { events.any { it.canRewind } }
     LazyColumn(Modifier.fillMaxSize(), state = rememberBrowsingListState()) {
-        if (events.isEmpty()) item { EmptyState(R.string.no_timeline, R.string.show_entries, onAction = rewound) }
-        if (canRewind) item {
+        if (events.isEmpty()) item(key = "empty", contentType = "empty") { EmptyState(R.string.no_timeline, R.string.show_entries, onAction = rewound) }
+        if (canRewind) item(key = "hint", contentType = "hint") {
             Hint(stringResource(R.string.timeline_rewind_hint))
         }
-        items(events, key = { it.key }) { row ->
+        items(events, key = { it.key }, contentType = { "event" }) { row ->
             val event = row.event
             ListItem(colors = ListItemDefaults.colors(containerColor = androidx.compose.ui.graphics.Color.Transparent), modifier = Modifier.clickable(onClickLabel = stringResource(if (row.canRewind) R.string.m4_rewind_here else R.string.episode)) { if (row.canRewind) target = event.moment else open("episode:${event.episodeId}") }, headlineContent = { Text(byId[event.episodeId]?.get("title") as? String ?: stringResource(R.string.metadata_pending), style = MaterialTheme.typography.titleMedium, maxLines = 3, overflow = androidx.compose.ui.text.style.TextOverflow.Ellipsis) }, supportingContent = {
                 Column { Text(dateTime(event.at), style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurfaceVariant); Text(when(event.kind) {
@@ -77,11 +78,11 @@ internal fun TimelineScreen(playlist: Playlist, data: ScreenData, session: Sessi
                     item { Section(stringResource(R.string.m4_goes_back)) }
                     preview.cursor?.let { id -> item { RewindEpisode(byId[id], session, stringResource(R.string.m4_position, duration(preview.position))) } }
                     item { Section(stringResource(R.string.m4_unplayed_again)) }
-                    if (preview.unplayed.isEmpty()) item { Hint(stringResource(R.string.m4_none)) }
-                    items(preview.unplayed, key = { "unplayed:$it" }) { RewindEpisode(byId[it], session) }
-                    item { Section(stringResource(R.string.m4_back_in_playlist)) }
-                    if (preview.restored.isEmpty()) item { Hint(stringResource(R.string.m4_none)) }
-                    items(preview.restored, key = { "restored:$it" }) { RewindEpisode(byId[it], session) }
+                    if (preview.unplayed.isEmpty()) item(key = "unplayed-none", contentType = "hint") { Hint(stringResource(R.string.m4_none)) }
+                    items(preview.unplayed, key = { "unplayed:$it" }, contentType = { "rewind-episode" }) { RewindEpisode(byId[it], session) }
+                    item(key = "restored-header", contentType = "section") { Section(stringResource(R.string.m4_back_in_playlist)) }
+                    if (preview.restored.isEmpty()) item(key = "restored-none", contentType = "hint") { Hint(stringResource(R.string.m4_none)) }
+                    items(preview.restored, key = { "restored:$it" }, contentType = { "rewind-episode" }) { RewindEpisode(byId[it], session) }
                     item { Section(stringResource(R.string.m4_kept)); Hint(stringResource(R.string.m4_rewind_kept)) }
                 }
                 CommitActions(Modifier.padding(16.dp)) {

@@ -49,7 +49,13 @@ vi.mock("../../app/episodeActions.ts", () => ({
     })
   )
 }))
-vi.mock("../../app/data.ts", () => ({ episodeDetailAtom: () => Atom.make(null) }))
+const prefetchedEpisodes: string[] = []
+vi.mock("../../app/data.ts", () => ({
+  episodeDetailAtom: (id: string) => {
+    prefetchedEpisodes.push(id)
+    return Atom.make(null)
+  }
+}))
 vi.mock("@tanstack/react-router", () => {
   const navigate = vi.fn()
   const router = { navigate }
@@ -66,6 +72,7 @@ vi.mock("@tanstack/react-router", () => {
   }
 })
 vi.mock("../../lib/scrollMemory.ts", () => ({ useScrollMemory: () => {} }))
+vi.mock("../../lib/useWide.ts", () => ({ useMinWidth: () => true }))
 vi.mock("../shell/DesktopPanes.tsx", () => ({ desktopBuild: false }))
 vi.mock("./AddToPlaylist.tsx", () => ({ AddToPlaylist: () => null }))
 vi.mock("../../lib/time.ts", async (importOriginal) => {
@@ -138,6 +145,7 @@ beforeEach(async () => {
     )
   )
   renderFacts.mockClear()
+  prefetchedEpisodes.length = 0
   await act(async () => renderList(episodes))
   expect(renderedEpisodes()).toEqual(new Set(episodes.map((episode) => episode.published)))
   renderFacts.mockClear()
@@ -171,4 +179,36 @@ it("renders only the Episode whose download progresses", async () => {
   await act(async () => registry.set(downloadsAtom, AsyncResult.success(downloads)))
   expect(renderedEpisodes()).toEqual(new Set([second.published]))
   expect(host.querySelector('[aria-label="Stop download (80%)"]')).not.toBeNull()
+})
+
+it("waits 200 ms on pointer hover before prefetching episode detail and cancels on leave", async () => {
+  vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] })
+  try {
+    const row = host
+      .querySelector(`[data-episode-title="${first.id}"]`)
+      ?.closest<HTMLElement>(".episode-row")
+    expect(row).toBeInstanceOf(HTMLElement)
+    // Brief sweep across the row (< 200 ms) must not prefetch.
+    await act(async () => {
+      row?.dispatchEvent(new PointerEvent("pointerover", { bubbles: true }))
+    })
+    await act(async () => vi.advanceTimersByTime(150))
+    expect(prefetchedEpisodes).toEqual([])
+    await act(async () => {
+      row?.dispatchEvent(new PointerEvent("pointerout", { bubbles: true }))
+    })
+    await act(async () => vi.advanceTimersByTime(100))
+    expect(prefetchedEpisodes).toEqual([])
+
+    // Resting for 200 ms prefetches the episode detail once.
+    await act(async () => {
+      row?.dispatchEvent(new PointerEvent("pointerover", { bubbles: true }))
+    })
+    await act(async () => vi.advanceTimersByTime(199))
+    expect(prefetchedEpisodes).toEqual([])
+    await act(async () => vi.advanceTimersByTime(1))
+    expect(prefetchedEpisodes).toEqual([first.id])
+  } finally {
+    vi.useRealTimers()
+  }
 })

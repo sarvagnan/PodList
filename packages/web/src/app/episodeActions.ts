@@ -1,6 +1,6 @@
 import { Operation } from "@podlist/domain"
 import { Effect, Schema, Semaphore, SubscriptionRef } from "effect"
-import { Atom } from "effect/reactivity"
+import { AsyncResult, Atom } from "effect/reactivity"
 import { desktopBuild } from "../components/shell/DesktopPanes.tsx"
 import { DataLayer, recordBatch } from "../data/DataLayer.ts"
 import {
@@ -12,14 +12,21 @@ import {
 } from "../lib/episodeActions.ts"
 import { nextLastTarget } from "../lib/remembered.ts"
 import { Playback } from "../playback/Playback.ts"
+import { entryEpisodesAtom } from "./data.ts"
 import { restoredBetween } from "./restoredEntries.ts"
 import { runtime } from "./runtime.ts"
 
 /** Runs an action from an Episode row; answers with its confirmation and undo. */
 export const episodeActionAtom = runtime.fn(
-  (action: EpisodeAction) =>
+  (action: EpisodeAction, get) =>
     Effect.gen(function* () {
       const engine = yield* DataLayer
+      // Read the cached summary title before Remove removes the Entry from entryEpisodesAtom.
+      const cachedTitle =
+        action._tag === "Remove"
+          ? AsyncResult.getOrElse(get(entryEpisodesAtom), () => undefined)?.get(action.episodeId)
+              ?.title
+          : undefined
       const before = yield* SubscriptionRef.get(engine.state)
       for (const c of changesFor(action, before)) yield* engine.record(c)
       if (action._tag === "PlayNow") {
@@ -37,9 +44,9 @@ export const episodeActionAtom = runtime.fn(
           : confirmation(action, before)
       // A removal names what went, as a move does (one message form).
       if (action._tag === "Remove" && undo.length > 0) {
-        const title = yield* engine
-          .episodeTitle(action.episodeId)
-          .pipe(Effect.orElseSucceed(() => undefined))
+        const title =
+          cachedTitle ??
+          (yield* engine.episodeTitle(action.episodeId).pipe(Effect.orElseSucceed(() => undefined)))
         if (title)
           return {
             message: `Removed “${title}” from ${message.replace(/^Removed from /, "")}`,

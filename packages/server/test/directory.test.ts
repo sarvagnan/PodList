@@ -1,4 +1,4 @@
-import { assert, describe, expect, it } from "@effect/vitest"
+import { assert, describe, expect, it, vi } from "@effect/vitest"
 import { ConfigProvider, Effect, Layer, Ref } from "effect"
 import { HttpClient, HttpClientResponse } from "effect/http"
 import vectors from "../../domain/protocol/directory-search.json" with { type: "json" }
@@ -108,6 +108,65 @@ describe("directory search", () => {
         )
       )
       assert.strictEqual(results[0]?.source, "itunes")
+    })
+  )
+
+  it.effect("caches repeated directory searches for 5 minutes and expires after TTL", () =>
+    Effect.gen(function* () {
+      const clock = vi.spyOn(Date, "now").mockReturnValue(1_000_000)
+      const calls = yield* Ref.make<Array<{ url: string; headers: Record<string, string> }>>([])
+      yield* Effect.gen(function* () {
+        const directory = yield* Directory
+        const first = yield* directory.search("Deep Field")
+        const second = yield* directory.search("  deep field  ")
+        assert.deepStrictEqual(first, second)
+        assert.strictEqual((yield* Ref.get(calls)).length, 1)
+
+        // Advance past the 5-minute TTL -> refetches upstream.
+        clock.mockReturnValue(1_000_000 + 5 * 60_000)
+        yield* directory.search("deep field")
+        assert.strictEqual((yield* Ref.get(calls)).length, 2)
+      }).pipe(
+        Effect.provide(
+          Directory.layer.pipe(Layer.provide(fakeNetwork(calls)), Layer.provide(withEnv({})))
+        ),
+        Effect.ensuring(Effect.sync(() => clock.mockRestore()))
+      )
+    })
+  )
+
+  it.effect("enforces a streaming byte limit on direct feed URL lookups", () =>
+    Effect.gen(function* () {
+      const cancelled = vi.fn()
+      const oneMiB = new Uint8Array(1024 * 1024).fill(0x20)
+      let chunksSent = 0
+      const oversizedNetwork = Layer.succeed(
+        HttpClient.HttpClient,
+        HttpClient.make((request) => {
+          const stream = new ReadableStream<Uint8Array>({
+            pull(controller) {
+              if (chunksSent >= 100) {
+                controller.close()
+                return
+              }
+              chunksSent++
+              controller.enqueue(oneMiB)
+            },
+            cancel: cancelled
+          })
+          return Effect.succeed(HttpClientResponse.fromWeb(request, new Response(stream)))
+        })
+      )
+      const results = yield* Effect.gen(function* () {
+        return yield* (yield* Directory).search("https://huge.example.test/feed.xml")
+      }).pipe(
+        Effect.provide(
+          Directory.layer.pipe(Layer.provide(oversizedNetwork), Layer.provide(withEnv({})))
+        )
+      )
+      expect(results).toEqual([])
+      expect(cancelled).toHaveBeenCalledOnce()
+      expect(chunksSent).toBeLessThanOrEqual(34)
     })
   )
 })

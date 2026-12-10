@@ -15,8 +15,15 @@ public actor LocalDatabase {
     #if os(macOS)
     nonisolated let pasteboardLookup: EpisodePasteboardLookup?
     #endif
+    private static let launchRepairVersion = "1"
+    private static let confirmedDeltaCompactionThreshold = 256
     private var externalChangeObserver: Task<Void, Never>?
     private var lastPlaybackReport: ContinuousClock.Instant?
+    private var cachedConfirmedState: State?
+    private var cachedConfirmedDelta: [Operation]?
+    private var cachedSeenOperations: Set<String>?
+    private var cachedDataVersion: Int64?
+    private var tablesSyncedWithConfirmed = true
     var activeCataloguePasses = 0
     #if DEBUG
     /// Replaces the measured hold of each successful catalogue page commit, in order, so
@@ -40,9 +47,18 @@ public actor LocalDatabase {
         // Keep catalogue statistics cheap even on SQLite versions that do
         // not apply a temporary analysis limit for PRAGMA optimize.
         try storage.execute("PRAGMA analysis_limit = 400")
-        try storage.execute("CREATE TABLE IF NOT EXISTS apple_migration (scope TEXT NOT NULL, id INTEGER NOT NULL, name TEXT NOT NULL, PRIMARY KEY (scope, id))")
+        let hasMigrationTable = try !storage.read("SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'apple_migration'") { _ in true }.isEmpty
+        var appliedMigrations: Set<String>
+        if hasMigrationTable {
+            appliedMigrations = Set(try storage.read("SELECT scope, id FROM apple_migration") { "\($0.text(0)!):\($0.int(1)!)" })
+        } else {
+            try storage.execute("CREATE TABLE IF NOT EXISTS apple_migration (scope TEXT NOT NULL, id INTEGER NOT NULL, name TEXT NOT NULL, PRIMARY KEY (scope, id))")
+            appliedMigrations = []
+        }
         for (scope, migrations) in [("shared", SharedSchema.migrations), ("client", SharedSchema.clientMigrations), ("device", SharedSchema.deviceMigrations), ("apple", SharedSchema.appleMigrations)] {
             for migration in migrations {
+                let key = "\(scope):\(migration.id)"
+                guard !appliedMigrations.contains(key) else { continue }
                 try storage.transaction {
                     if try storage.query("SELECT id FROM apple_migration WHERE scope = ? AND id = ?", [.text(scope), .integer(Int64(migration.id))]).isEmpty {
                         for sql in migration.statements { try storage.execute(sql) }
@@ -51,6 +67,7 @@ public actor LocalDatabase {
                         try storage.execute("INSERT INTO apple_migration (scope, id, name) VALUES (?, ?, ?)", [.text(scope), .integer(Int64(migration.id)), .text(migration.name)])
                     }
                 }
+                appliedMigrations.insert(key)
             }
         }
         self.storage = storage
@@ -71,35 +88,147 @@ public actor LocalDatabase {
         #if os(macOS)
         pasteboardLookup = reader == nil ? nil : try? EpisodePasteboardLookup(path: path)
         #endif
-        try storage.transaction {
-            // Pre-validation clients offered zero. Preserve All New intent by removing the cap.
-            try storage.execute("UPDATE download_rule SET keep_at_most = NULL WHERE keep_at_most < 1 OR keep_at_most > 9007199254740991")
-            try storage.execute("DELETE FROM download_rule WHERE subscription_id = '' OR device_id = '' OR mode NOT IN ('never', 'onEntry', 'allNew') OR since < 0 OR since > 9007199254740991")
-            for table in ["outbox", "local_operation"] {
-                for row in try storage.query("SELECT id, operation FROM \(table) ORDER BY seq") {
-                    guard var operation = try? ProtocolJSON.decode(Operation.self, from: row["operation"]!.string!) else {
-                        try storage.execute("DELETE FROM \(table) WHERE id = ?", [row["id"]!]); continue
+        let repairVersion = try storage.read("SELECT value FROM sync_meta WHERE key = 'launchRepairVersion'") { $0.text(0)! }.first
+        if repairVersion != Self.launchRepairVersion {
+            try storage.transaction {
+                try Self.repairDownloadRules(storage)
+                try Self.repairOperationsTable("outbox", in: storage)
+                try Self.repairOperationsTable("local_operation", in: storage)
+                let confirmedRaw = try storage.read("SELECT value FROM sync_meta WHERE key = 'confirmedState'", map: { $0.text(0)! }).first
+                if let raw = confirmedRaw,
+                   var confirmed = try? ProtocolJSON.decode(State.self, from: raw) {
+                    var changed = false
+                    confirmed.downloadRules = confirmed.downloadRules.compactMap { original in
+                        var rule = original
+                        if let cap = rule.keepAtMost, cap < 1 || cap > 9_007_199_254_740_991 {
+                            rule.keepAtMost = nil
+                            changed = true
+                        }
+                        if (try? ProtocolValidation.validate(rule)) != nil {
+                            return rule
+                        }
+                        changed = true
+                        return nil
                     }
-                    if case var .setDownloadRule(rule) = operation.change, let cap = rule.keepAtMost, cap < 1 || cap > 9_007_199_254_740_991 {
-                        rule.keepAtMost = nil; operation.change = .setDownloadRule(rule: rule)
+                    if changed {
+                        try storage.execute("UPDATE sync_meta SET value = ? WHERE key = 'confirmedState'", [.text(try ProtocolJSON.encodeCompact(confirmed))])
                     }
-                    if (try? ProtocolValidation.validate(operation)) != nil {
-                        try storage.execute("UPDATE \(table) SET operation = ? WHERE id = ?", [.text(try ProtocolJSON.encode(operation)), row["id"]!])
-                    } else { try storage.execute("DELETE FROM \(table) WHERE id = ?", [row["id"]!]) }
+                }
+                let maxLocalSeq = try storage.read("SELECT COALESCE(MAX(seq), 0) FROM local_operation") { $0.int(0)! }.first ?? 0
+                try storage.execute("INSERT INTO sync_meta (key, value) VALUES ('launchRepairMaxLocalSeq', ?) ON CONFLICT (key) DO UPDATE SET value = excluded.value", [.text(String(maxLocalSeq))])
+                try storage.execute("INSERT INTO sync_meta (key, value) VALUES ('launchRepairVersion', ?) ON CONFLICT (key) DO UPDATE SET value = excluded.value", [.text(Self.launchRepairVersion)])
+            }
+        } else {
+            // Fast path on steady-state launch: skip confirmedState; check download_rule, pending
+            // outbox rows, and any local_operation rows written after launchRepairMaxLocalSeq.
+            let hasBadRule = try !storage.read("""
+                SELECT 1 FROM download_rule
+                WHERE keep_at_most < 1 OR keep_at_most > 9007199254740991
+                   OR subscription_id = '' OR device_id = ''
+                   OR mode NOT IN ('never', 'onEntry', 'allNew')
+                   OR since < 0 OR since > 9007199254740991
+                LIMIT 1
+                """) { _ in true }.isEmpty
+            let pendingOutbox = try storage.read("SELECT id, operation FROM outbox ORDER BY seq") { ($0.text(0)!, $0.text(1)!) }
+            var outboxRepairs: [(id: String, replacement: String?)] = []
+            for (id, raw) in pendingOutbox {
+                guard var operation = try? ProtocolJSON.decode(Operation.self, from: raw) else {
+                    outboxRepairs.append((id, nil)); continue
+                }
+                var modified = false
+                if case var .setDownloadRule(rule) = operation.change, let cap = rule.keepAtMost, cap < 1 || cap > 9_007_199_254_740_991 {
+                    rule.keepAtMost = nil; operation.change = .setDownloadRule(rule: rule); modified = true
+                }
+                if (try? ProtocolValidation.validate(operation)) != nil {
+                    if modified { outboxRepairs.append((id, try ProtocolJSON.encode(operation))) }
+                } else {
+                    outboxRepairs.append((id, nil))
                 }
             }
-            if let raw = try storage.query("SELECT value FROM sync_meta WHERE key = 'confirmedState'").first?["value"]?.string,
-               var confirmed = try? ProtocolJSON.decode(State.self, from: raw) {
-                confirmed.downloadRules = confirmed.downloadRules.compactMap { original in
-                    var rule = original
-                    if let cap = rule.keepAtMost, cap < 1 || cap > 9_007_199_254_740_991 { rule.keepAtMost = nil }
-                    return (try? ProtocolValidation.validate(rule)) != nil ? rule : nil
+            let repairedLocalSeq = try storage.read("SELECT value FROM sync_meta WHERE key = 'launchRepairMaxLocalSeq'") { $0.text(0)! }.first.flatMap(Int64.init) ?? 0
+            let newLocalOps = try storage.read("SELECT seq, id, operation FROM local_operation WHERE seq > ? ORDER BY seq", [.integer(repairedLocalSeq)]) {
+                ($0.int(0)!, $0.text(1)!, $0.text(2)!)
+            }
+            var localRepairs: [(id: String, replacement: String?)] = []
+            for (_, id, raw) in newLocalOps {
+                guard var operation = try? ProtocolJSON.decode(Operation.self, from: raw) else {
+                    localRepairs.append((id, nil)); continue
                 }
-                try storage.execute("UPDATE sync_meta SET value = ? WHERE key = 'confirmedState'", [.text(try ProtocolJSON.encode(confirmed))])
+                var modified = false
+                if case var .setDownloadRule(rule) = operation.change, let cap = rule.keepAtMost, cap < 1 || cap > 9_007_199_254_740_991 {
+                    rule.keepAtMost = nil; operation.change = .setDownloadRule(rule: rule); modified = true
+                }
+                if (try? ProtocolValidation.validate(operation)) != nil {
+                    if modified { localRepairs.append((id, try ProtocolJSON.encode(operation))) }
+                } else {
+                    localRepairs.append((id, nil))
+                }
+            }
+            if hasBadRule || !outboxRepairs.isEmpty || !localRepairs.isEmpty || !newLocalOps.isEmpty {
+                try storage.transaction {
+                    if hasBadRule { try Self.repairDownloadRules(storage) }
+                    for repair in outboxRepairs {
+                        if let replacement = repair.replacement {
+                            try storage.execute("UPDATE outbox SET operation = ? WHERE id = ?", [.text(replacement), .text(repair.id)])
+                        } else {
+                            try storage.execute("DELETE FROM outbox WHERE id = ?", [.text(repair.id)])
+                        }
+                    }
+                    for repair in localRepairs {
+                        if let replacement = repair.replacement {
+                            try storage.execute("UPDATE local_operation SET operation = ? WHERE id = ?", [.text(replacement), .text(repair.id)])
+                        } else {
+                            try storage.execute("DELETE FROM local_operation WHERE id = ?", [.text(repair.id)])
+                        }
+                    }
+                    if let maxSeenSeq = newLocalOps.last?.0 {
+                        try storage.execute("INSERT INTO sync_meta (key, value) VALUES ('launchRepairMaxLocalSeq', ?) ON CONFLICT (key) DO UPDATE SET value = excluded.value", [.text(String(maxSeenSeq))])
+                    }
+                }
             }
         }
+        let syncMeta = try Dictionary(storage.read(
+            "SELECT key, value FROM sync_meta WHERE key IN ('userCursor', 'compactedCursor', 'confirmedDelta', 'userCursorDelta', 'stateTablesUnsynced', 'outboxCoalescedPending')"
+        ) { ($0.text(0)!, $0.text(1)!) }, uniquingKeysWith: { _, latest in latest })
+        let baseCursor = syncMeta["userCursor"].flatMap(Int64.init)
+        let compactedCursor = syncMeta["compactedCursor"].flatMap(Int64.init)
+        let hasDeltaKeys = syncMeta["confirmedDelta"] != nil || syncMeta["userCursorDelta"] != nil || syncMeta["compactedCursor"] != nil
+        let hasStaleDelta = hasDeltaKeys && (compactedCursor == nil || baseCursor != compactedCursor)
+        if hasStaleDelta {
+            try storage.transaction {
+                try storage.execute("DELETE FROM sync_meta WHERE key IN ('confirmedDelta', 'userCursorDelta', 'compactedCursor')")
+            }
+        }
+        self.tablesSyncedWithConfirmed = syncMeta["stateTablesUnsynced"] != "true" && syncMeta["outboxCoalescedPending"] != "true" && !hasStaleDelta
+        self.cachedDataVersion = try? storage.currentDataVersion()
         try storage.startLibraryJournal(publishedRevision: publishedRevision)
         if path != ":memory:", !path.isEmpty { storage.usePassiveCheckpoints(path: path) }
+    }
+
+    private static func repairDownloadRules(_ storage: SQLite) throws {
+        // Pre-validation clients offered zero. Preserve All New intent by removing the cap.
+        try storage.execute("UPDATE download_rule SET keep_at_most = NULL WHERE keep_at_most < 1 OR keep_at_most > 9007199254740991")
+        try storage.execute("DELETE FROM download_rule WHERE subscription_id = '' OR device_id = '' OR mode NOT IN ('never', 'onEntry', 'allNew') OR since < 0 OR since > 9007199254740991")
+    }
+
+    private static func repairOperationsTable(_ table: String, in storage: SQLite) throws {
+        let rows = try storage.read("SELECT id, operation FROM \(table) ORDER BY seq") { ($0.text(0)!, $0.text(1)!) }
+        for (id, raw) in rows {
+            guard var operation = try? ProtocolJSON.decode(Operation.self, from: raw) else {
+                try storage.execute("DELETE FROM \(table) WHERE id = ?", [.text(id)]); continue
+            }
+            var modified = false
+            if case var .setDownloadRule(rule) = operation.change, let cap = rule.keepAtMost, cap < 1 || cap > 9_007_199_254_740_991 {
+                rule.keepAtMost = nil; operation.change = .setDownloadRule(rule: rule); modified = true
+            }
+            if (try? ProtocolValidation.validate(operation)) != nil {
+                if modified {
+                    try storage.execute("UPDATE \(table) SET operation = ? WHERE id = ?", [.text(try ProtocolJSON.encode(operation)), .text(id)])
+                }
+            } else {
+                try storage.execute("DELETE FROM \(table) WHERE id = ?", [.text(id)])
+            }
+        }
     }
 
     private static func backfillMentions(_ storage: SQLite) throws {
@@ -153,6 +282,7 @@ public actor LocalDatabase {
 
     public func execute(_ sql: String, _ params: [SQLValue] = []) throws {
         try storage.withJournal(sql, params) { try storage.execute(sql, params) }
+        invalidateSyncCaches(markUnsynced: true)
     }
 
     public func query(_ sql: String, _ params: [SQLValue] = []) throws -> [Row] {
@@ -270,7 +400,15 @@ public actor LocalDatabase {
             for row in rows[table] ?? [] { try storage.insert(table, row) }
         }
     }
-    public func saveState(_ state: State) throws { try storage.transaction { try replaceState(state) } }
+    public func saveState(_ state: State) throws {
+        let version: Int64 = try storage.transaction {
+            try replaceState(state)
+            try setMeta("stateTablesUnsynced", "true")
+            return try storage.currentDataVersion()
+        }
+        tablesSyncedWithConfirmed = false
+        cachedDataVersion = version
+    }
     private func readStateRows(includingEntryIndex: Bool = true) throws -> StateRows {
         try storage.stateRows(includingEntryIndex: includingEntryIndex)
     }
@@ -509,29 +647,33 @@ public actor LocalDatabase {
             let before = try scope.map { try storage.scopedStateRows($0) } ?? readStateRows()
             var state = try StateIndex.rowsToState(before)
             let operations = try appendOperations(changes, at: at, ids: ids) { operation in
-                let change = operation.change
-                if standalone {
-                    switch change {
-                    case .setSubscriptionOverrides: try applySubscriptionMetadata(change)
-                    case let .markSubscriptionPlayed(id):
-                        for row in try storage.query("SELECT id FROM episode WHERE subscription_id = ? ORDER BY published ASC", [.text(id)]) {
-                            let episodeId = row["id"]!.string!
-                            if state.episodeStates[episodeId]?.played == nil {
-                                var concrete = operation
-                                concrete.id += ":\(episodeId)"; concrete.change = .markPlayed(episodeId: episodeId, source: .user)
-                                try storage.execute("INSERT INTO local_operation (id, operation) VALUES (?, ?)", [.text(concrete.id), .text(try ProtocolJSON.encode(concrete))])
-                                state = StateRules.apply(state, change: concrete.change, at: at)
-                            }
-                        }
-                    default: break
-                    }
-                }
-                state = StateRules.apply(state, change: change, at: at)
+                try applyLocalOperation(operation, to: &state, at: at)
             }
             if scope != nil { try writeScopedState(state, from: before) }
             else { try writeStateChanges(state, from: before) }
             return operations
         }
+    }
+
+    private func applyLocalOperation(_ operation: Operation, to state: inout State, at: Int64) throws {
+        let change = operation.change
+        if standalone {
+            switch change {
+            case .setSubscriptionOverrides: try applySubscriptionMetadata(change)
+            case let .markSubscriptionPlayed(id):
+                for row in try storage.query("SELECT id FROM episode WHERE subscription_id = ? ORDER BY published ASC", [.text(id)]) {
+                    let episodeId = row["id"]!.string!
+                    if state.episodeStates[episodeId]?.played == nil {
+                        var concrete = operation
+                        concrete.id += ":\(episodeId)"; concrete.change = .markPlayed(episodeId: episodeId, source: .user)
+                        try storage.execute("INSERT INTO local_operation (id, operation) VALUES (?, ?)", [.text(concrete.id), .text(try ProtocolJSON.encode(concrete))])
+                        state = StateRules.apply(state, change: concrete.change, at: at)
+                    }
+                }
+            default: break
+            }
+        }
+        state = StateRules.apply(state, change: change, at: at)
     }
 
     /// Append Operations in the original sequence under the caller's write transaction.
@@ -657,30 +799,32 @@ public actor LocalDatabase {
                 return (result.inverse, [], [], result.restored)
             }
 
-            let original = try loadState()
+            let beforeRows = try readStateRows()
+            let original = try StateIndex.rowsToState(beforeRows)
             let changes = try build(original)
+            var state = original
             var inverse: [Change] = []
             var restoredIDs = Set<String>()
             var alreadyRestored: [Playlist] = []
+            var appendedAny = false
             for (index, requested) in changes.enumerated() {
                 #if PODLIST_STATE_BENCH
                 try StateBenchmarkTrace.current?.checkBudget()
                 #endif
-                let before = try loadState()
                 let expanded: [Change]
                 if case let .restorePlaylist(id) = requested {
-                    if reversing, let playlist = before.playlists.first(where: { $0.id == id }) {
+                    if reversing, let playlist = state.playlists.first(where: { $0.id == id }) {
                         // The requested restoration is already reflected in State. The
                         // opposite history step still needs to be able to delete it.
                         inverse.insert(.deletePlaylist(playlistId: id), at: 0)
                         alreadyRestored.append(playlist)
                         continue
                     }
-                    guard PlaylistRules.availableTrash(before, at: at).contains(where: { $0.playlist.id == id }) else {
+                    guard PlaylistRules.availableTrash(state, at: at).contains(where: { $0.playlist.id == id }) else {
                         if reversing { throw RestoreFailure.noLongerInTrash }
                         throw DatabaseFailure(description: "This Playlist is no longer in Trash.")
                     }
-                    expanded = PlaylistNames.restoreChanges(before, id: id, at: at)
+                    expanded = PlaylistNames.restoreChanges(state, id: id, at: at)
                     if reversing { restoredIDs.insert(id) }
                 } else if case let .reportPosition(id, episode, position, _, listening) = requested {
                     expanded = [.reportPosition(playlistId: id, episodeId: episode, position: position, listenedAt: at, listening: listening)]
@@ -693,9 +837,9 @@ public actor LocalDatabase {
                 if validateNames && !deletedLater {
                     switch requested {
                     case let .createPlaylist(_, name, _):
-                        if let problem = PlaylistNames.problem(name, playlists: before.playlists) { throw DatabaseFailure(description: problem) }
+                        if let problem = PlaylistNames.problem(name, playlists: state.playlists) { throw DatabaseFailure(description: problem) }
                     case let .renamePlaylist(id, name):
-                        guard let playlist = before.playlists.first(where: { $0.id == id }), !playlist.isDefault else {
+                        guard let playlist = state.playlists.first(where: { $0.id == id }), !playlist.isDefault else {
                             throw DatabaseFailure(description: "This Playlist cannot be renamed.")
                         }
                         if reversing, playlist.name == name {
@@ -703,22 +847,28 @@ public actor LocalDatabase {
                             inverse.insert(requested, at: 0)
                             continue
                         }
-                        if let problem = PlaylistNames.problem(name, playlists: before.playlists, excluding: id) { throw DatabaseFailure(description: problem) }
+                        if let problem = PlaylistNames.problem(name, playlists: state.playlists, excluding: id) { throw DatabaseFailure(description: problem) }
                     default: break
                     }
                 }
                 if case let .setSubscriptionOverrides(id, _, _) = requested,
                    let sub = try readSubscription(id: id) {
                     inverse.insert(.setSubscriptionOverrides(subscriptionId: id, playbackSettings: sub.playbackSettings, playedThreshold: sub.playedThreshold), at: 0)
-                } else if !deletedLater { inverse = EditUndo.inverse(before, change: requested, at: at) + inverse }
-                try recordAll(expanded, at: at)
+                } else if !deletedLater { inverse = EditUndo.inverse(state, change: requested, at: at) + inverse }
+                if !expanded.isEmpty {
+                    _ = try appendOperations(expanded, at: at, ids: expanded.map { _ in UUID().uuidString }) { operation in
+                        try applyLocalOperation(operation, to: &state, at: at)
+                    }
+                    appendedAny = true
+                }
             }
-            let final = try collectRestoredEntries || !restoredIDs.isEmpty ? loadState() : nil
-            let restoredNames = final?.playlists.filter { restoredIDs.contains($0.id) }.map(\.name) ?? []
+            if appendedAny {
+                try writeStateChanges(state, from: beforeRows)
+            }
+            let restoredNames = !restoredIDs.isEmpty ? state.playlists.filter { restoredIDs.contains($0.id) }.map(\.name) : []
             let alreadyRestoredIDs = Set(alreadyRestored.map(\.id))
-            let entries = collectRestoredEntries ? final.map {
-                RestoredPlaylistEntries.between(original, and: $0).filter { !alreadyRestoredIDs.contains($0.playlistID) }
-            } ?? [] : []
+            let entries = collectRestoredEntries ?
+                RestoredPlaylistEntries.between(original, and: state).filter { !alreadyRestoredIDs.contains($0.playlistID) } : []
             return (inverse, restoredNames, alreadyRestored, entries)
         }
     }
@@ -735,27 +885,420 @@ public actor LocalDatabase {
     public func outbox() throws -> [Operation] {
         try storage.query("SELECT operation FROM outbox ORDER BY seq").map { try ProtocolJSON.decode(Operation.self, from: $0["operation"]!.string!) }
     }
-    public func confirmedState() throws -> State? { try getMeta("confirmedState").map { try ProtocolJSON.decode(State.self, from: $0) } }
+
+    /// Coalesces consecutive `ReportPosition` operations for the same `(deviceId, playlistId, episodeId)`
+    /// (keeping the latest position and merging listening amounts by `(day, subscriptionId)`) and
+    /// consecutive `RecordListening` operations for the same `deviceId`, without reordering across other
+    /// operation types.
+    public static func coalesceOperations(_ operations: [Operation]) -> [Operation] {
+        var result: [Operation] = []
+        result.reserveCapacity(operations.count)
+        for operation in operations {
+            if let last = result.last, let merged = coalescePair(last, operation) {
+                result[result.count - 1] = merged
+            } else {
+                result.append(operation)
+            }
+        }
+        return result
+    }
+
+    private static func coalescePair(_ previous: Operation, _ next: Operation) -> Operation? {
+        guard previous.deviceId == next.deviceId else { return nil }
+        switch (previous.change, next.change) {
+        case let (.reportPosition(p1, e1, pos1, listenedAt1, l1), .reportPosition(p2, e2, pos2, listenedAt2, l2))
+            where p1 == p2 && e1 == e2:
+            let combined = Listening.coalesce((l1 ?? []) + (l2 ?? []))
+            let (position, listenedAt) = listenedAt2 >= listenedAt1 ? (pos2, listenedAt2) : (pos1, listenedAt1)
+            var merged = next
+            merged.change = .reportPosition(
+                playlistId: p2, episodeId: e2, position: position, listenedAt: listenedAt,
+                listening: combined.isEmpty ? nil : combined
+            )
+            return merged
+        case let (.recordListening(a1), .recordListening(a2)):
+            var merged = next
+            merged.change = .recordListening(amounts: Listening.coalesce(a1 + a2))
+            return merged
+        default:
+            return nil
+        }
+    }
+
+    /// Coalesces consecutive unpushed `ReportPosition` and `RecordListening` operations in the outbox
+    /// table and returns the resulting ordered batch to push. Operations at or below `pushedOutboxSeq`
+    /// are never merged with newer operations so retries after a failed pull cannot double-count listening.
+    public func coalesceOutbox() throws -> [Operation] {
+        let outcome: (ops: [Operation], coalesced: Bool) = try storage.transaction {
+            let pushedSeq = try getMeta("pushedOutboxSeq").flatMap(Int64.init) ?? 0
+            let rows = try storage.query("SELECT seq, id, operation FROM outbox ORDER BY seq")
+            struct OutboxRow { let seq: Int64; let id: String; var op: Operation }
+            let entries: [OutboxRow] = try rows.map { row in
+                OutboxRow(seq: row["seq"]!.int!, id: row["id"]!.string!,
+                          op: try ProtocolJSON.decode(Operation.self, from: row["operation"]!.string!))
+            }
+            var result: [OutboxRow] = []
+            var deletedIDs: [String] = []
+            var updatedSeqs = Set<Int64>()
+            for entry in entries {
+                if entry.seq <= pushedSeq {
+                    result.append(entry)
+                    continue
+                }
+                if let last = result.last, last.seq > pushedSeq,
+                   let merged = Self.coalescePair(last.op, entry.op) {
+                    deletedIDs.append(last.id)
+                    result[result.count - 1] = OutboxRow(seq: entry.seq, id: entry.id, op: merged)
+                    updatedSeqs.insert(entry.seq)
+                } else {
+                    result.append(entry)
+                }
+            }
+            for id in deletedIDs {
+                try storage.execute("DELETE FROM outbox WHERE id = ?", [.text(id)])
+            }
+            for entry in result where updatedSeqs.contains(entry.seq) {
+                try storage.execute("UPDATE outbox SET operation = ? WHERE seq = ?",
+                                    [.text(try ProtocolJSON.encode(entry.op)), .integer(entry.seq)])
+            }
+            let coalesced = !deletedIDs.isEmpty
+            if coalesced {
+                try setMeta("outboxCoalescedPending", "true")
+            }
+            return (result.map(\.op), coalesced)
+        }
+        if outcome.coalesced {
+            tablesSyncedWithConfirmed = false
+        }
+        return outcome.ops
+    }
+
+    /// Marks the given outbox snapshot as having been attempted in a push so subsequent retries
+    /// preserve exact Operation IDs and never coalesce already-sent listening amounts into a new ID.
+    func markOutboxPushAttempted(_ sent: [Operation]) throws {
+        guard !sent.isEmpty else { return }
+        try storage.transaction {
+            let current = try getMeta("pushedOutboxSeq").flatMap(Int64.init) ?? 0
+            var maxSeq = current
+            for operation in sent {
+                if let seq = try storage.query("SELECT seq FROM outbox WHERE id = ?", [.text(operation.id)]).first?["seq"]?.int,
+                   seq > maxSeq {
+                    maxSeq = seq
+                }
+            }
+            if maxSeq > current {
+                try setMeta("pushedOutboxSeq", String(maxSeq))
+            }
+        }
+    }
+    private func invalidateSyncCaches(markUnsynced: Bool) {
+        cachedConfirmedState = nil
+        cachedConfirmedDelta = nil
+        cachedSeenOperations = nil
+        if markUnsynced { tablesSyncedWithConfirmed = false }
+    }
+
+    /// Returns the effective state sync cursor (`max(userCursor, userCursorDelta)` when an
+    /// uncompacted delta is active and consistent with `compactedCursor`, otherwise `userCursor`).
+    public func userCursor() throws -> Int64? {
+        try storage.transaction(readOnly: true) {
+            let baseCursor = try getMeta("userCursor").flatMap(Int64.init)
+            let compactedCursor = try getMeta("compactedCursor").flatMap(Int64.init)
+            let deltaCursor = try getMeta("userCursorDelta").flatMap(Int64.init)
+            if let deltaCursor, let compactedCursor, baseCursor == compactedCursor {
+                return max(baseCursor ?? 0, deltaCursor)
+            }
+            return baseCursor
+        }
+    }
+
+    private func readConfirmedStateInTransaction(deltaIsValid: Bool, cachedDelta: [Operation]?) throws -> (state: State?, delta: [Operation]) {
+        let baseRaw = try getMeta("confirmedState")
+        let delta: [Operation]
+        if deltaIsValid {
+            if let cachedDelta {
+                delta = cachedDelta
+            } else if let raw = try getMeta("confirmedDelta") {
+                delta = try ProtocolJSON.decode([Operation].self, from: raw)
+            } else {
+                delta = []
+            }
+        } else {
+            delta = []
+        }
+        if baseRaw == nil && delta.isEmpty { return (nil, []) }
+        let base = try baseRaw.map { try ProtocolJSON.decode(State.self, from: $0) } ?? .initial()
+        let state = delta.isEmpty ? base : StateRules.replay(base, operations: delta).state
+        return (state, delta)
+    }
+
+    public func confirmedState() throws -> State? {
+        try storage.transaction(readOnly: true) {
+            let version = try storage.currentDataVersion()
+            if let cachedDataVersion, version != cachedDataVersion {
+                invalidateSyncCaches(markUnsynced: true)
+            }
+            let baseCursor = try getMeta("userCursor").flatMap(Int64.init)
+            let compactedCursor = try getMeta("compactedCursor").flatMap(Int64.init)
+            let deltaIsValid = compactedCursor != nil && baseCursor == compactedCursor
+            if !deltaIsValid && cachedConfirmedDelta?.isEmpty == false {
+                invalidateSyncCaches(markUnsynced: true)
+            }
+            if let cachedConfirmedState {
+                cachedDataVersion = version
+                return cachedConfirmedState
+            }
+            let loaded = try readConfirmedStateInTransaction(deltaIsValid: deltaIsValid, cachedDelta: cachedConfirmedDelta)
+            cachedConfirmedState = loaded.state
+            cachedConfirmedDelta = loaded.delta
+            cachedDataVersion = version
+            return loaded.state
+        }
+    }
+
     public func saveConfirmed(_ state: State, cursor: Int64) throws {
         try ProtocolValidation.validateDownloadRules(state)
-        try storage.transaction { try setMeta("confirmedState", ProtocolJSON.encode(state)); try setMeta("userCursor", String(cursor)) }
+        let version: Int64 = try storage.transaction {
+            let version = try storage.currentDataVersion()
+            try setMeta("confirmedState", ProtocolJSON.encodeCompact(state))
+            try storage.execute("DELETE FROM sync_meta WHERE key IN ('confirmedDelta', 'userCursorDelta', 'compactedCursor')")
+            try setMeta("userCursor", String(cursor))
+            try setMeta("stateTablesUnsynced", "true")
+            return version
+        }
+        cachedConfirmedState = state
+        cachedConfirmedDelta = []
+        tablesSyncedWithConfirmed = false
+        cachedDataVersion = version
     }
+
     /// Only the outbox snapshot actually sent is acknowledged; edits made during HTTP are replayed.
     public func commitPull(_ page: PullPage, sent: [Operation]) throws {
-        try storage.transaction {
-            let seen: Set<String> = page.snapshot != nil ? [] : try getMeta("seenOperations").map { try ProtocolJSON.decode(Set<String>.self, from: $0) } ?? []
-            let base = try page.snapshot ?? confirmedState() ?? .initial()
-            let replayed = StateRules.replay(base, operations: page.operations, applied: seen)
+        // Zero-write idle fast path: verify data_version, baseline, and sync consistency in one read snapshot.
+        if page.snapshot == nil && page.operations.isEmpty && sent.isEmpty {
+            let canSkipWrite: Bool = try storage.transaction(readOnly: true) {
+                let version = try storage.currentDataVersion()
+                guard let cachedDataVersion, version == cachedDataVersion, tablesSyncedWithConfirmed else {
+                    return false
+                }
+                guard try getMeta("stateTablesUnsynced") != "true",
+                      try getMeta("outboxCoalescedPending") != "true",
+                      try getMeta("confirmedState") != nil,
+                      let baseCursor = try getMeta("userCursor").flatMap(Int64.init) else {
+                    return false
+                }
+                let compactedCursor = try getMeta("compactedCursor").flatMap(Int64.init)
+                let deltaCursor = try getMeta("userCursorDelta").flatMap(Int64.init)
+                let hasDeltaRow = try getMeta("confirmedDelta") != nil
+                if hasDeltaRow {
+                    guard compactedCursor == baseCursor else { return false }
+                    return deltaCursor == page.cursor
+                } else {
+                    guard deltaCursor == nil && compactedCursor == nil else { return false }
+                    return baseCursor == page.cursor
+                }
+            }
+            if canSkipWrite { return }
+        }
+
+        struct PullCacheUpdate {
+            var confirmedState: State?
+            var confirmedDelta: [Operation]?
+            var seenOperations: Set<String>?
+            var tablesSynced: Bool
+            var dataVersion: Int64
+        }
+
+        let cacheUpdate: PullCacheUpdate = try storage.transaction {
+            let version = try storage.currentDataVersion()
+            var inMemorySynced = tablesSyncedWithConfirmed
+            var localCachedConfirmedState = cachedConfirmedState
+            var localCachedConfirmedDelta = cachedConfirmedDelta
+            var localCachedSeenOperations = cachedSeenOperations
+            if let cachedDataVersion, version != cachedDataVersion {
+                invalidateSyncCaches(markUnsynced: true)
+                localCachedConfirmedState = nil
+                localCachedConfirmedDelta = nil
+                localCachedSeenOperations = nil
+                inMemorySynced = false
+            }
+
+            let baseCursor = try getMeta("userCursor").flatMap(Int64.init)
+            let compactedCursor = try getMeta("compactedCursor").flatMap(Int64.init)
+            let hasDeltaRow = try getMeta("confirmedDelta") != nil
+            let hasDeltaCursor = try getMeta("userCursorDelta") != nil
+            let hasDeltaKeys = hasDeltaRow || hasDeltaCursor || compactedCursor != nil
+            let deltaStale = hasDeltaKeys && (compactedCursor == nil || baseCursor != compactedCursor)
+            let deltaIsValid = hasDeltaRow && !deltaStale
+            if deltaStale {
+                localCachedConfirmedState = nil
+                localCachedConfirmedDelta = nil
+                inMemorySynced = false
+            }
+            let hasConfirmedState = try localCachedConfirmedState != nil || getMeta("confirmedState") != nil
+            let hasBaseline = hasConfirmedState && baseCursor != nil
+            let unsyncedFlag = try getMeta("stateTablesUnsynced") == "true"
+            let coalescedPending = try getMeta("outboxCoalescedPending") == "true"
+            let canUseFastPath = inMemorySynced && !unsyncedFlag && !coalescedPending && !deltaStale && hasBaseline
+
+            // Idle cursor-only advance when tables are already reconciled with an established baseline.
+            if page.snapshot == nil && page.operations.isEmpty && sent.isEmpty && canUseFastPath {
+                if deltaIsValid {
+                    try setMeta("userCursorDelta", String(page.cursor))
+                } else {
+                    try setMeta("userCursor", String(page.cursor))
+                }
+                return PullCacheUpdate(
+                    confirmedState: localCachedConfirmedState,
+                    confirmedDelta: localCachedConfirmedDelta,
+                    seenOperations: localCachedSeenOperations,
+                    tablesSynced: true,
+                    dataVersion: version
+                )
+            }
+
+            let seen: Set<String>
+            if page.snapshot != nil {
+                seen = []
+            } else if let cached = localCachedSeenOperations {
+                seen = cached
+            } else {
+                seen = try getMeta("seenOperations").map { try ProtocolJSON.decode(Set<String>.self, from: $0) } ?? []
+            }
+
+            var seenAfter = seen
+            var newOps: [Operation] = []
+            newOps.reserveCapacity(page.operations.count)
+            for op in page.operations {
+                if seenAfter.insert(op.id).inserted { newOps.append(op) }
+            }
+
             // Accepted metadata intentions must survive a later catalogue-pull failure too.
             let returnedIDs = Set(page.operations.map(\.id))
             for operation in sent where !returnedIDs.contains(operation.id) { try applySubscriptionMetadata(operation.change) }
             for operation in page.operations { try applySubscriptionMetadata(operation.change) }
             for operation in sent { try storage.execute("DELETE FROM outbox WHERE id = ?", [.text(operation.id)]) }
-            try setMeta("confirmedState", ProtocolJSON.encode(replayed.state))
-            try setMeta("seenOperations", ProtocolJSON.encode(replayed.applied.sorted()))
+
+            let remainingOutbox = try outbox()
+
+            func persistIncrementalDelta(_ ops: [Operation], cursor: Int64) throws -> (state: State?, delta: [Operation]) {
+                var nextDelta: [Operation]
+                if deltaIsValid {
+                    if let cached = localCachedConfirmedDelta {
+                        nextDelta = cached
+                    } else if let raw = try getMeta("confirmedDelta") {
+                        nextDelta = try ProtocolJSON.decode([Operation].self, from: raw)
+                    } else {
+                        nextDelta = []
+                    }
+                } else {
+                    nextDelta = []
+                }
+                nextDelta.append(contentsOf: ops)
+                var nextCachedState = localCachedConfirmedState
+                if let existing = nextCachedState {
+                    nextCachedState = StateRules.replay(existing, operations: ops).state
+                }
+                if nextDelta.count >= Self.confirmedDeltaCompactionThreshold {
+                    let compacted: State
+                    if let existing = nextCachedState {
+                        compacted = existing
+                    } else {
+                        let base = try getMeta("confirmedState").map { try ProtocolJSON.decode(State.self, from: $0) } ?? .initial()
+                        compacted = StateRules.replay(base, operations: nextDelta).state
+                    }
+                    try setMeta("confirmedState", ProtocolJSON.encodeCompact(compacted))
+                    try storage.execute("DELETE FROM sync_meta WHERE key IN ('confirmedDelta', 'userCursorDelta', 'compactedCursor')")
+                    try setMeta("userCursor", String(cursor))
+                    return (compacted, [])
+                } else {
+                    try setMeta("compactedCursor", String(baseCursor!))
+                    try setMeta("confirmedDelta", ProtocolJSON.encodeCompact(nextDelta))
+                    try setMeta("userCursorDelta", String(cursor))
+                    return (nextCachedState, nextDelta)
+                }
+            }
+
+            if page.snapshot == nil && remainingOutbox.isEmpty && canUseFastPath {
+                // Sub-case A: Duplicate pull with nothing sent and no unseen operations.
+                if sent.isEmpty && newOps.isEmpty {
+                    if deltaIsValid {
+                        try setMeta("userCursorDelta", String(page.cursor))
+                    } else {
+                        try setMeta("userCursor", String(page.cursor))
+                    }
+                    return PullCacheUpdate(
+                        confirmedState: localCachedConfirmedState,
+                        confirmedDelta: localCachedConfirmedDelta,
+                        seenOperations: seenAfter,
+                        tablesSynced: true,
+                        dataVersion: version
+                    )
+                }
+
+                // Sub-case B: Exact echo of uncoalesced `sent` — local tables already reflect these operations.
+                if !sent.isEmpty && newOps.count == sent.count && newOps == sent {
+                    let updated = try persistIncrementalDelta(newOps, cursor: page.cursor)
+                    try setMeta("seenOperations", ProtocolJSON.encodeCompact(seenAfter.sorted()))
+                    return PullCacheUpdate(
+                        confirmedState: updated.state,
+                        confirmedDelta: updated.delta,
+                        seenOperations: seenAfter,
+                        tablesSynced: true,
+                        dataVersion: version
+                    )
+                }
+
+                // Sub-case C: Pure remote scoped operations — read and diff only touched rows.
+                if sent.isEmpty, let scope = StateWriteScope(newOps.map(\.change), capturingInverse: false) {
+                    let before = try storage.scopedStateRows(scope)
+                    let settingKeys = Set((before["setting"] ?? []).compactMap { $0["key"]?.string })
+                    if settingKeys.contains("activePlaylistId") && settingKeys.contains("playbackSettings") {
+                        let scopedBase = try StateIndex.rowsToState(before)
+                        let replayed = StateRules.replay(scopedBase, operations: newOps, applied: seen)
+                        try writeScopedState(replayed.state, from: before)
+                        let updated = try persistIncrementalDelta(newOps, cursor: page.cursor)
+                        try setMeta("seenOperations", ProtocolJSON.encodeCompact(seenAfter.sorted()))
+                        return PullCacheUpdate(
+                            confirmedState: updated.state,
+                            confirmedDelta: updated.delta,
+                            seenOperations: seenAfter,
+                            tablesSynced: true,
+                            dataVersion: version
+                        )
+                    }
+                }
+            }
+
+            // Full path: snapshot replacement, unscoped/coalesced changes, unsynced tables, or concurrent edits.
+            let base: State
+            if let snapshot = page.snapshot {
+                base = snapshot
+            } else if let cached = localCachedConfirmedState {
+                base = cached
+            } else {
+                base = try readConfirmedStateInTransaction(deltaIsValid: deltaIsValid, cachedDelta: localCachedConfirmedDelta).state ?? .initial()
+            }
+            let replayed = StateRules.replay(base, operations: page.operations, applied: seen)
+            try setMeta("confirmedState", ProtocolJSON.encodeCompact(replayed.state))
+            try storage.execute("DELETE FROM sync_meta WHERE key IN ('confirmedDelta', 'userCursorDelta', 'compactedCursor', 'outboxCoalescedPending', 'stateTablesUnsynced')")
+            try setMeta("seenOperations", ProtocolJSON.encodeCompact(replayed.applied.sorted()))
             try setMeta("userCursor", String(page.cursor))
-            try writeStateChanges(StateRules.replay(replayed.state, operations: outbox()).state, from: readStateRows())
+            let localState = remainingOutbox.isEmpty ? replayed.state : StateRules.replay(replayed.state, operations: remainingOutbox).state
+            try writeStateChanges(localState, from: readStateRows())
+            return PullCacheUpdate(
+                confirmedState: replayed.state,
+                confirmedDelta: [],
+                seenOperations: replayed.applied,
+                tablesSynced: true,
+                dataVersion: version
+            )
         }
+        cachedConfirmedState = cacheUpdate.confirmedState
+        cachedConfirmedDelta = cacheUpdate.confirmedDelta
+        cachedSeenOperations = cacheUpdate.seenOperations
+        tablesSyncedWithConfirmed = cacheUpdate.tablesSynced
+        cachedDataVersion = cacheUpdate.dataVersion
     }
 }
 

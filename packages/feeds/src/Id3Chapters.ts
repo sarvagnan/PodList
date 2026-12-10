@@ -5,8 +5,15 @@ export interface ChapterData {
   readonly url: string | null
 }
 
+/** Initial bytes probed from the start of an MP3 to inspect its ID3v2 header. */
+export const initialProbeBytes = 16 * 1024
+/** Maximum bytes read from the start of an MP3 when looking for ID3 chapters. */
+export const maxProbeBytes = 512 * 1024
 /** Bytes read from the start of an MP3 when looking for ID3 chapters. */
-export const id3ProbeBytes = 512 * 1024
+export const id3ProbeBytes = maxProbeBytes
+/** Alias for {@link maxProbeBytes}. */
+export const probeBytes = maxProbeBytes
+
 const syncsafe = (b: Uint8Array, at: number) =>
   (((b[at] ?? 0) & 127) << 21) |
   (((b[at + 1] ?? 0) & 127) << 14) |
@@ -17,6 +24,17 @@ const uint32 = (b: Uint8Array, at: number) =>
   0
 const ascii = (b: Uint8Array, at: number, length: number) =>
   String.fromCharCode(...b.subarray(at, at + length))
+
+/** Total byte length of an ID3v2.3/2.4 tag (10-byte header + size + optional 10-byte footer), or null. */
+export const id3TagByteLength = (bytes: Uint8Array): number | null => {
+  const version = bytes[3]
+  if (bytes.length < 10 || ascii(bytes, 0, 3) !== "ID3" || (version !== 3 && version !== 4))
+    return null
+  if ((((bytes[6] ?? 0) | (bytes[7] ?? 0) | (bytes[8] ?? 0) | (bytes[9] ?? 0)) & 0x80) !== 0)
+    return null
+  const footer = ((bytes[5] ?? 0) & 0x10) !== 0 ? 10 : 0
+  return 10 + syncsafe(bytes, 6) + footer
+}
 
 /** Decodes an ID3 text frame body: one encoding byte, then the text. */
 const decodeText = (body: Uint8Array): string => {

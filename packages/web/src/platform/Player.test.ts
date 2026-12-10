@@ -29,23 +29,38 @@ const fixture = (fails: (url: string) => boolean) => {
 
 describe("Player source fallback", () => {
   it.live(
-    "plays directly without a CORS requirement and preserves Position and speed on fallback",
+    "defers attaching audio until play, uses preload=none, and preserves Position and speed on fallback",
     () => {
       const fake = fixture((url) => url.startsWith("https:"))
       return Effect.gen(function* () {
         const player = yield* Player
         yield* player.load(track)
-        expect(fake.elements.at(-1)?.src).toBe(track.url)
-        expect(fake.elements.at(-1)?.crossOrigin).toBeNull()
+        // Loading while paused must not eagerly attach a media src or download audio bytes.
+        expect(fake.elements.filter((e) => e.src)).toHaveLength(0)
         yield* player.setRate(1.5)
         yield* player.play
         yield* Effect.sleep("10 millis")
-        expect(fake.elements.at(-1)?.src).toBe("/proxy")
+        expect(fake.elements.filter((e) => e.src).map((e) => e.src)).toEqual([track.url, "/proxy"])
+        expect(fake.elements.at(-1)?.preload).toBe("none")
+        expect(fake.elements.at(-1)?.crossOrigin).toBeNull()
         expect(fake.elements.at(-1)?.currentTime).toBe(24)
         expect(fake.elements.at(-1)?.playbackRate).toBe(1.5)
       }).pipe(Effect.provide(fake.layer))
     }
   )
+  it.live("applies seek-before-play without eagerly fetching audio", () => {
+    const fake = fixture(() => false)
+    return Effect.gen(function* () {
+      const player = yield* Player
+      yield* player.load(track)
+      yield* player.seek(77)
+      expect(fake.elements.filter((e) => e.src)).toHaveLength(0)
+      yield* player.play
+      expect(fake.elements.at(-1)?.src).toBe(track.url)
+      expect(fake.elements.at(-1)?.preload).toBe("none")
+      expect(fake.elements.at(-1)?.currentTime).toBe(77)
+    }).pipe(Effect.provide(fake.layer))
+  })
   it.live("uses the proxy for boost, then a fresh unconnected element for direct playback", () => {
     const fake = fixture((url) => url === "/proxy")
     return Effect.gen(function* () {
@@ -60,14 +75,16 @@ describe("Player source fallback", () => {
         Effect.forkScoped
       )
       yield* player.load({ ...track, volumeBoost: true })
-      const boosted = fake.elements.at(-1)
-      expect(boosted?.src).toBe("/proxy")
-      expect(boosted?.crossOrigin).toBe("anonymous")
+      expect(fake.elements.filter((e) => e.src)).toHaveLength(0)
       yield* player.play
       yield* Effect.sleep("10 millis")
-      expect(fake.elements.at(-1)).not.toBe(boosted)
-      expect(fake.elements.at(-1)?.src).toBe(track.url)
-      expect(fake.elements.at(-1)?.crossOrigin).toBeNull()
+      const withSrc = fake.elements.filter((e) => e.src)
+      expect(withSrc).toHaveLength(2)
+      expect(withSrc[0]?.src).toBe("/proxy")
+      expect(withSrc[0]?.crossOrigin).toBe("anonymous")
+      expect(withSrc[1]).not.toBe(withSrc[0])
+      expect(withSrc[1]?.src).toBe(track.url)
+      expect(withSrc[1]?.crossOrigin).toBeNull()
       expect(events).toContainEqual({
         _tag: "Notice",
         message: "Playing directly without Volume Boost."

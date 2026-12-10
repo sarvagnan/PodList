@@ -15,7 +15,7 @@ let package = Package(
     ],
     targets: [
         .target(name: "PodListDomain", resources: [.copy("Resources/operation.schema.json")]),
-        .target(name: "PodListData", dependencies: ["PodListDomain"], linkerSettings: [.linkedLibrary("sqlite3")]),
+        .target(name: "PodListData", dependencies: ["PodListDomain"], linkerSettings: [.linkedLibrary("sqlite3"), .linkedLibrary("z")]),
         .target(name: "PodListAutomation"),
         .target(name: "PodListUI", dependencies: ["PodListDomain", "PodListData", "PodListAutomation"], resources: [.process("Resources")]),
         .executableTarget(name: "PodListMCPBridge", dependencies: ["PodListAutomation"]),

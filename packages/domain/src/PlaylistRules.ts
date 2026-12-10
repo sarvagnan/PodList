@@ -1,5 +1,5 @@
 import type { EpisodeId } from "./Ids.ts"
-import { Entry, Playlist } from "./Playlist.ts"
+import { clonePlaylist, type Entry, makeEntry, type Playlist } from "./Playlist.ts"
 import { type EpochMillis, Seconds } from "./Units.ts"
 
 // Pure rules over a single Playlist. Each returns the Playlist unchanged when the
@@ -21,7 +21,7 @@ const insertAt = (entries: ReadonlyArray<Entry>, index: number, entry: Entry) =>
 ]
 
 const update = (playlist: Playlist, entries: ReadonlyArray<Entry>, cursor: EpisodeId | null) =>
-  new Playlist({ ...playlist, entries, cursor })
+  clonePlaylist(playlist, { entries, cursor })
 
 /**
  * Play Now / Play Next / Play Last. An Episode already in the Playlist is moved and
@@ -46,7 +46,7 @@ export const addEntry = (
 
   const entry =
     playlist.entries[oldIndex] ??
-    new Entry({ episodeId, position: Seconds.make(0), positionAt: at })
+    makeEntry({ episodeId, position: Seconds.make(0), positionAt: at })
   let cursor = playlist.cursor
   if (cursor === episodeId) {
     // Moving the current Entry away: whatever followed it becomes current.

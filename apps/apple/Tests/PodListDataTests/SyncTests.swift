@@ -639,3 +639,95 @@ private func episode() -> Episode {
     #expect(try await db.initialCatalogueComplete() == false)
     #expect(try await db.hasEpisode(id: "e") == false)
 }
+
+@Test func syncCoalescesConsecutiveReportPositionAndRecordListeningWithoutReordering() async throws {
+    let db = try LocalDatabase(path: ":memory:")
+    try await db.ensureState()
+    try await db.setMeta("registered", "true")
+    try await db.record(.addEntry(playlistId: defaultPlaylistId, episodeId: "e1", placement: .last), at: 1, id: "add-1")
+    try await db.record(.reportPosition(playlistId: defaultPlaylistId, episodeId: "e1", position: 15, listenedAt: 15_000,
+                                        listening: [ListeningAmount(day: "2026-12-09", subscriptionId: "s1", seconds: 15)]), at: 15_000, id: "rp-1")
+    try await db.record(.reportPosition(playlistId: defaultPlaylistId, episodeId: "e1", position: 30, listenedAt: 30_000,
+                                        listening: [ListeningAmount(day: "2026-12-09", subscriptionId: "s1", seconds: 15)]), at: 30_000, id: "rp-2")
+    try await db.record(.reportPosition(playlistId: defaultPlaylistId, episodeId: "e1", position: 45, listenedAt: 45_000,
+                                        listening: [ListeningAmount(day: "2026-12-09", subscriptionId: "s1", seconds: 10),
+                                                    ListeningAmount(day: "2026-12-10", subscriptionId: "s1", seconds: 5)]), at: 45_000, id: "rp-3")
+    // Different episode must not coalesce with e1.
+    try await db.record(.reportPosition(playlistId: defaultPlaylistId, episodeId: "e2", position: 10, listenedAt: 50_000,
+                                        listening: [ListeningAmount(day: "2026-12-10", subscriptionId: "s2", seconds: 10)]), at: 50_000, id: "rp-e2")
+    // Intervening SetStar prevents reordering e1 reports across it.
+    try await db.record(.setStar(episodeId: "e1", starred: true), at: 55_000, id: "star-1")
+    try await db.record(.reportPosition(playlistId: defaultPlaylistId, episodeId: "e1", position: 60, listenedAt: 60_000,
+                                        listening: [ListeningAmount(day: "2026-12-10", subscriptionId: "s1", seconds: 15)]), at: 60_000, id: "rp-4")
+    // Consecutive RecordListening ops coalesce safely.
+    try await db.record(.recordListening(amounts: [ListeningAmount(day: "2026-12-10", subscriptionId: "s1", seconds: 7)]), at: 65_000, id: "rl-1")
+    try await db.record(.recordListening(amounts: [ListeningAmount(day: "2026-12-10", subscriptionId: "s1", seconds: 8)]), at: 70_000, id: "rl-2")
+
+    let transport = try ScriptedTransport([
+        Step("/api/sync/push", .text(#"{"cursor":10,"accepted":6}"#)),
+        Step("/api/sync/pull?since=0", pull(10, snapshot: try await db.loadState())),
+        Step("/api/library/changes?since=0", library())
+    ])
+    try await SyncClient(db: db, transport: transport).sync()
+    await transport.assertFinished()
+
+    struct PushPayload: Decodable { let operations: [Operation] }
+    let pushRequest = try #require(await transport.requests.first { $0.path == "/api/sync/push" })
+    let pushed = try ProtocolJSON.decode(PushPayload.self, from: try #require(pushRequest.body)).operations
+    #expect(pushed.map(\.id) == ["add-1", "rp-3", "rp-e2", "star-1", "rp-4", "rl-2"])
+    #expect(pushed[1].change == .reportPosition(
+        playlistId: defaultPlaylistId, episodeId: "e1", position: 45, listenedAt: 45_000,
+        listening: [
+            ListeningAmount(day: "2026-12-09", subscriptionId: "s1", seconds: 40),
+            ListeningAmount(day: "2026-12-10", subscriptionId: "s1", seconds: 5)
+        ]
+    ))
+    #expect(pushed[5].change == .recordListening(amounts: [
+        ListeningAmount(day: "2026-12-10", subscriptionId: "s1", seconds: 15)
+    ]))
+    #expect(try await db.outbox().isEmpty)
+}
+
+@Test func outboxCoalescingDoesNotMergeAlreadyPushedOpsAfterFailedPull() async throws {
+    let db = try LocalDatabase(path: ":memory:")
+    try await db.ensureState()
+    try await db.setMeta("registered", "true")
+    try await db.record(.addEntry(playlistId: defaultPlaylistId, episodeId: "e1", placement: .last), at: 1, id: "add-1")
+    try await db.record(.reportPosition(playlistId: defaultPlaylistId, episodeId: "e1", position: 15, listenedAt: 15_000,
+                                        listening: [ListeningAmount(day: "2026-12-09", subscriptionId: "s1", seconds: 15)]), at: 15_000, id: "rp-1")
+    try await db.record(.reportPosition(playlistId: defaultPlaylistId, episodeId: "e1", position: 30, listenedAt: 30_000,
+                                        listening: [ListeningAmount(day: "2026-12-09", subscriptionId: "s1", seconds: 15)]), at: 30_000, id: "rp-2")
+    let transport = try ScriptedTransport([
+        Step("/api/sync/push", .text(#"{"cursor":2,"accepted":2}"#)),
+        Step("/api/sync/pull?since=0", .offline),
+        Step("/api/library/changes?since=0", library()),
+        Step("/api/sync/push", .text(#"{"cursor":3,"accepted":1}"#)),
+        Step("/api/sync/pull?since=0", pull(3, snapshot: .initial())),
+        Step("/api/library/changes?since=0", library())
+    ])
+    let sync = SyncClient(db: db, transport: transport)
+    await #expect(throws: Offline.self) { try await sync.sync() }
+    // New ReportPosition arrives after push succeeded but pull failed.
+    try await db.record(.reportPosition(playlistId: defaultPlaylistId, episodeId: "e1", position: 45, listenedAt: 45_000,
+                                        listening: [ListeningAmount(day: "2026-12-09", subscriptionId: "s1", seconds: 15)]), at: 45_000, id: "rp-3")
+    try await db.record(.reportPosition(playlistId: defaultPlaylistId, episodeId: "e1", position: 60, listenedAt: 60_000,
+                                        listening: [ListeningAmount(day: "2026-12-09", subscriptionId: "s1", seconds: 15)]), at: 60_000, id: "rp-4")
+    try await sync.sync()
+    await transport.assertFinished()
+
+    struct PushPayload: Decodable { let operations: [Operation] }
+    let pushes = await transport.requests.filter { $0.path == "/api/sync/push" }
+    let first = try ProtocolJSON.decode(PushPayload.self, from: try #require(pushes[0].body)).operations
+    let second = try ProtocolJSON.decode(PushPayload.self, from: try #require(pushes[1].body)).operations
+    #expect(first.map(\.id) == ["add-1", "rp-2"])
+    // rp-2 stays intact (already sent); rp-3 and rp-4 coalesce into rp-4 (30s) without absorbing rp-2's 30s.
+    #expect(second.map(\.id) == ["add-1", "rp-2", "rp-4"])
+    #expect(second[1].change == first[1].change)
+    #expect(second[2].change == .reportPosition(
+        playlistId: defaultPlaylistId, episodeId: "e1", position: 60, listenedAt: 60_000,
+        listening: [ListeningAmount(day: "2026-12-09", subscriptionId: "s1", seconds: 30)]
+    ))
+    // Replaying both pushes on a server deduplicates rp-2 and sums to exact 60s.
+    let replayed = StateRules.replay(.initial(), operations: first + second)
+    #expect(replayed.state.listeningLog?["2026-12-09"]?["s1"] == 60)
+}

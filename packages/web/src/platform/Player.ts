@@ -71,10 +71,12 @@ export class Player extends Context.Service<
         let wanted = false
         let rate = 1
         let stoppedAt: number | null = null
+        let pendingStart: number | null = null
         let timeout: ReturnType<typeof setTimeout> | undefined
         const clearTimer = () => clearTimeout(timeout)
         const dispose = () => {
           clearTimer()
+          pendingStart = null
           cleanup()
           audio.pause()
           audio.removeAttribute("src")
@@ -89,7 +91,7 @@ export class Player extends Context.Service<
         }
         const fallback = () => {
           if (source + 1 >= candidates.length) return false
-          const position = audio.currentTime
+          const position = pendingStart ?? audio.currentTime
           source++
           select(position)
           if (wanted) void start().catch((error: Error) => failed(error.message))
@@ -109,7 +111,7 @@ export class Player extends Context.Service<
           const element = audio
           const candidate = candidates[source]
           if (!candidate) return
-          audio.preload = "auto"
+          audio.preload = "none"
           audio.playbackRate = rate
           if (candidate.boost) {
             audio.crossOrigin = "anonymous"
@@ -128,6 +130,15 @@ export class Player extends Context.Service<
             void context.resume()
           }
           const listeners: Array<[string, () => void]> = [
+            [
+              "loadedmetadata",
+              () => {
+                if (pendingStart === null) return
+                const target = pendingStart
+                pendingStart = null
+                if (Math.abs(element.currentTime - target) >= 0.5) element.currentTime = target
+              }
+            ],
             [
               "playing",
               () => {
@@ -168,6 +179,7 @@ export class Player extends Context.Service<
           cleanup = () => {
             for (const [name, listener] of listeners) element.removeEventListener(name, listener)
           }
+          pendingStart = position > 0 ? position : null
           audio.src = candidate.url
           audio.currentTime = position
           offer(
@@ -222,6 +234,7 @@ export class Player extends Context.Service<
             }
             session?.setActionHandler("seekto", (details) => {
               if (details.seekTime === undefined) return
+              pendingStart = null
               if (stoppedAt === null) audio.currentTime = details.seekTime
               else stoppedAt = details.seekTime
             })
@@ -240,7 +253,7 @@ export class Player extends Context.Service<
                 title: info.title,
                 artist: info.podcast,
                 artwork:
-                  info.artworkUrl === null ? [] : [{ src: info.artworkUrl, sizes: "512x512" }]
+                  info.artworkUrl === null ? [] : [{ src: info.artworkUrl, sizes: "256x256" }]
               })
             }
           })
@@ -257,9 +270,12 @@ export class Player extends Context.Service<
         const load = (next: Track) =>
           Effect.gen(function* () {
             wanted = false
-            stoppedAt = null
             prepare(next)
-            select(next.startAt)
+            // Defer attaching the audio source until play() so startup and cursor
+            // changes while paused never speculatively download audio bytes.
+            dispose()
+            stoppedAt = next.startAt
+            offer(PlayerEvent.Notice({ message: null }))
             yield* showInfo(next)
           })
         const setVolumeBoost = (on: boolean) =>
@@ -297,6 +313,7 @@ export class Player extends Context.Service<
             }),
           seek: (seconds) =>
             Effect.sync(() => {
+              pendingStart = null
               if (stoppedAt === null) audio.currentTime = seconds
               else stoppedAt = seconds
             }),

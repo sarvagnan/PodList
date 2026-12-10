@@ -123,9 +123,11 @@ private fun ConnectedNavigation(model: AppModel, session: Session, browsing: Bro
     val chrome = remember { ContextualChrome() }
     val navigation = androidx.compose.material3.adaptive.navigationsuite.rememberNavigationSuiteScaffoldState()
     LaunchedEffect(chrome.hidden) { if (chrome.hidden) navigation.hide() else navigation.show() }
+    val openPlaylistAction = remember { { id: String -> requestedPlaylist = id; destination = Destination.Playlists } }
+    val selectDestination = remember { { target: Destination -> if (destination == target) requestedRoot = target; destination = target; collapseNavigation++; Unit } }
     CompositionLocalProvider(LocalContextualChrome provides chrome) {
-        PodListNavigationSuite(destination, select = { target -> if (destination == target) requestedRoot = target; destination = target; collapseNavigation++ }, state = navigation) {
-            PlayerContainer(model, session, openPlaylist = { requestedPlaylist = it; destination = Destination.Playlists }, collapseNavigation = collapseNavigation) {
+        PodListNavigationSuite(destination, select = selectDestination, state = navigation) {
+            PlayerContainer(model, session, openPlaylist = openPlaylistAction, collapseNavigation = collapseNavigation) {
                 tabs.SaveableStateProvider(destination.name) {
                     DestinationStack(destination, model, session, cache, incomingRoute.takeIf { destination == Destination.Library }, { incomingRoute = null }, revealRoute?.let { Reveal(it, revealEpisode, revealToken) }, { revealRoute = null }, requestedPlaylist.takeIf { destination == Destination.Playlists }, consumed = { requestedPlaylist = null }, resetRoot = requestedRoot == destination, rootConsumed = { requestedRoot = null }, rootBack = { destination = Destination.Views })
                 }
@@ -153,10 +155,10 @@ private fun DestinationStack(destination: Destination, model: AppModel, session:
         val loaded = withContext(Dispatchers.IO) { readScreen(session.db, route, addFlowOpen = adding) }
         val id = route?.substringAfter(':')
         val available = when (route?.substringBefore(':')) {
-            "view", "view-edit" -> loaded.state.views.any { it.id == id }
-            "playlist", "playlist-settings" -> loaded.state.playlists.any { it.id == id }
-            "subscription" -> loaded.subscriptions.any { it["id"] == id }
-            "subscription-settings" -> loaded.subscriptions.any { it["id"] == id && it["unsubscribed_at"] == null }
+            "view", "view-edit" -> id != null && id in loaded.viewsById
+            "playlist", "playlist-settings" -> id != null && id in loaded.playlistsById
+            "subscription" -> id != null && id in loaded.subscriptionsById
+            "subscription-settings" -> id != null && loaded.subscriptionsById[id]?.get("unsubscribed_at") == null && id in loaded.subscriptionsById
             "episode" -> loaded.episodes.isNotEmpty()
             else -> true
         }
@@ -217,18 +219,18 @@ private fun DestinationStack(destination: Destination, model: AppModel, session:
                             route == "listening-stats" -> stringResource(R.string.m4_listening_stats)
                             route?.startsWith("new-view:") == true -> stringResource(R.string.m4_new_view)
                             route?.startsWith("view-edit:") == true -> stringResource(R.string.m4_edit_view)
-                            route?.startsWith("playlist-settings:") == true -> stringResource(R.string.playlist_settings_for, loaded?.state?.playlists?.find { it.id == route.substringAfter(':') }?.name.orEmpty())
-                            route?.startsWith("subscription-settings:") == true -> stringResource(R.string.playlist_settings_for, loaded?.subscriptions?.find { it["id"] == route.substringAfter(':') }?.get("title") as? String ?: "")
+                            route?.startsWith("playlist-settings:") == true -> stringResource(R.string.playlist_settings_for, loaded?.playlistsById?.get(route.substringAfter(':'))?.name.orEmpty())
+                            route?.startsWith("subscription-settings:") == true -> stringResource(R.string.playlist_settings_for, loaded?.subscriptionsById?.get(route.substringAfter(':'))?.get("title") as? String ?: "")
                             route == "server" -> stringResource(R.string.server)
                             route == "add-podcasts" -> stringResource(R.string.add_podcasts)
                             route == "trash" -> stringResource(R.string.trash)
-                            route?.startsWith("view:") == true -> loaded?.state?.views?.find { it.id == route.substringAfter(':') }?.name.orEmpty()
-                            route?.startsWith("playlist:") == true -> loaded?.state?.playlists?.find { it.id == route.substringAfter(':') }?.name.orEmpty()
-                            route?.startsWith("subscription:") == true -> loaded?.subscriptions?.find { it["id"] == route.substringAfter(':') }?.get("title") as? String ?: ""
+                            route?.startsWith("view:") == true -> loaded?.viewsById?.get(route.substringAfter(':'))?.name.orEmpty()
+                            route?.startsWith("playlist:") == true -> loaded?.playlistsById?.get(route.substringAfter(':'))?.name.orEmpty()
+                            route?.startsWith("subscription:") == true -> loaded?.subscriptionsById?.get(route.substringAfter(':'))?.get("title") as? String ?: ""
                             else -> loaded?.episodes?.firstOrNull()?.get("title") as? String ?: stringResource(R.string.episode)
                         }
                         if (route?.startsWith("podcast:") == true || route?.startsWith("subscription:") == true) {
-                            val result = if (route.startsWith("podcast:")) remember(route) { podcastFromRoute(route) } else loaded?.subscriptions?.find { it["id"] == route.substringAfter(':') }?.let { row ->
+                            val result = if (route.startsWith("podcast:")) remember(route) { podcastFromRoute(route) } else loaded?.subscriptionsById?.get(route.substringAfter(':'))?.let { row ->
                                 app.podlist.data.DirectoryResult(title = row["title"] as String, author = row["author"] as? String, feedUrl = row["feed_url"] as String, artworkUrl = row["artwork_url"] as? String, source = "library")
                             }
                             if (result == null || loaded == null) Loading() else pages.SaveableStateProvider(route) {
@@ -356,86 +358,96 @@ private fun RefreshableFeedList(isRefreshing: Boolean, enabled: Boolean, onRefre
 @Composable
 private fun Directory(destination: Destination, data: ScreenData, session: Session, open: (String) -> Unit) {
     val opml by LocalAppModel.current.opml(session).state.collectAsState()
-    val subscriptions = data.subscriptions.filter { it["unsubscribed_at"] == null }
-    fun group(mode: DownloadMode) = subscriptions.filter { subscription ->
-        (data.state.downloadRules.find { it.deviceId == session.deviceId && it.subscriptionId == subscription["id"] }?.mode ?: DownloadMode.Never) == mode
-    }
-    val keys = buildList {
-        when (destination) {
-            Destination.Views -> {
-                add("getting-started")
-                if (data.state.views.isEmpty()) add("no-views")
-                addAll(data.state.views.map { "view:${it.id}" })
-            }
-            Destination.Playlists -> {
-                if (data.state.playlists.isEmpty()) add("no-playlists")
-                addAll(data.state.playlists.map { "playlist:${it.id}" })
-                add("trash")
-            }
-            Destination.Library -> {
-                if (opml.progress != null) add("opml-progress")
-                if (subscriptions.isNotEmpty()) add("subscriptions")
-                if (subscriptions.isEmpty()) add("no-subscriptions")
-                for (mode in DownloadMode.entries) {
-                    val rows = group(mode)
-                    if (rows.isNotEmpty()) add("rule:$mode")
-                    addAll(rows.map { "subscription:${it["id"]}" })
+    val subscriptions = data.activeSubscriptions
+    val groupedSubscriptions = remember(data, session.deviceId) { data.subscriptionsByDownloadMode(session.deviceId) }
+    val hasOpmlProgress = opml.progress != null
+    val keys = remember(destination, data, session.deviceId, hasOpmlProgress) {
+        buildList {
+            when (destination) {
+                Destination.Views -> {
+                    add("getting-started")
+                    if (data.state.views.isEmpty()) add("no-views")
+                    for (view in data.state.views) add("view:${view.id}")
                 }
-                if (subscriptions.isNotEmpty()) {
-                    add("select-subscriptions")
+                Destination.Playlists -> {
+                    if (data.state.playlists.isEmpty()) add("no-playlists")
+                    for (playlist in data.state.playlists) add("playlist:${playlist.id}")
+                    add("trash")
+                }
+                Destination.Library -> {
+                    if (hasOpmlProgress) add("opml-progress")
+                    if (subscriptions.isNotEmpty()) add("subscriptions")
+                    if (subscriptions.isEmpty()) add("no-subscriptions")
+                    for (mode in DownloadMode.entries) {
+                        val rows = groupedSubscriptions[mode].orEmpty()
+                        if (rows.isNotEmpty()) add("rule:$mode")
+                        for (sub in rows) add("subscription:${sub["id"]}")
+                    }
+                    if (subscriptions.isNotEmpty()) add("select-subscriptions")
                 }
             }
+            add("end")
         }
-        add("end")
     }
+    val trashCount = rememberAvailableTrash(data.state).size
     LazyColumn(state = rememberBrowsingListState(keys = keys), modifier = Modifier.fillMaxSize()) {
         when (destination) {
             Destination.Views -> {
-                item(key = "getting-started") { GettingStarted(data, session, open) }
-                if (data.state.views.isEmpty()) item(key = "no-views") { EmptyState(R.string.no_views, R.string.m4_new_view) { open("new-view") } }
-                items(data.state.views, key = { "view:${it.id}" }) { view -> NameRow(view.name, ViewSummary.distinctSummary(view.name, viewDescription(view, data))) { open("view:${view.id}") } }
+                item(key = "getting-started", contentType = "getting-started") { GettingStarted(data, session, open) }
+                if (data.state.views.isEmpty()) item(key = "no-views", contentType = "empty") { EmptyState(R.string.no_views, R.string.m4_new_view) { open("new-view") } }
+                items(data.state.views, key = { "view:${it.id}" }, contentType = { "view" }) { view ->
+                    NameRow(view.name, ViewSummary.distinctSummary(view.name, viewDescription(view, data))) { open("view:${view.id}") }
+                }
             }
             Destination.Playlists -> {
-                if (data.state.playlists.isEmpty()) item(key = "no-playlists") { EmptyState(R.string.no_playlists, R.string.new_playlist) { open("new-playlist") } }
-                items(data.state.playlists, key = { "playlist:${it.id}" }) { playlist ->
+                if (data.state.playlists.isEmpty()) item(key = "no-playlists", contentType = "empty") { EmptyState(R.string.no_playlists, R.string.new_playlist) { open("new-playlist") } }
+                items(data.state.playlists, key = { "playlist:${it.id}" }, contentType = { "playlist" }) { playlist ->
                     val details = listOfNotNull(if (playlist.id == data.state.activePlaylistId) stringResource(R.string.active) else null,
                         pluralStringResource(R.plurals.entry_count, playlist.entries.size, playlist.entries.size), stringResource(if (playlist.clearOnPlayed) R.string.clear_on_played else R.string.keeps_entries))
                     NameRow(playlist.name, details.joinToString(" · ")) { open("playlist:${playlist.id}") }
                 }
-                item(key = "trash") { NameRow(stringResource(R.string.trash), pluralStringResource(R.plurals.playlist_count, PlaylistRules.availableTrash(data.state, System.currentTimeMillis()).size, PlaylistRules.availableTrash(data.state, System.currentTimeMillis()).size)) { open("trash") } }
+                item(key = "trash", contentType = "trash") { NameRow(stringResource(R.string.trash), pluralStringResource(R.plurals.playlist_count, trashCount, trashCount)) { open("trash") } }
             }
             Destination.Library -> {
-                opml.progress?.let { progress -> item(key = "opml-progress") {
+                opml.progress?.let { progress -> item(key = "opml-progress", contentType = "opml") {
                     ValueRow(stringResource(if (opml.busy) R.string.opml_library_progress else R.string.opml_library_finished, progress.processed, progress.total), stringResource(R.string.opml_lifecycle)) { open("settings") }
                 } }
-                if (subscriptions.isNotEmpty()) item(key = "subscriptions") {
+                if (subscriptions.isNotEmpty()) item(key = "subscriptions", contentType = "header") {
                     Text(stringResource(R.string.subscriptions), Modifier.padding(start = 16.dp, end = 16.dp, top = 20.dp, bottom = 8.dp).semantics { heading() },
                         style = MaterialTheme.typography.titleMedium, color = MaterialTheme.colorScheme.onSurface)
                     Text(stringResource(R.string.library_grouped_by_rule), Modifier.padding(horizontal = 16.dp),
                         style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
                 }
-                if (subscriptions.isEmpty()) item(key = "no-subscriptions") {
+                if (subscriptions.isEmpty()) item(key = "no-subscriptions", contentType = "empty") {
                     EmptyState(R.string.no_subscriptions, R.string.add_podcasts) { open("add-podcasts") }
                 }
-                for ((mode, title) in listOf(DownloadMode.Never to R.string.stream, DownloadMode.OnEntry to R.string.on_entry, DownloadMode.AllNew to R.string.all_new)) {
-                    val group = group(mode)
-                    if (group.isNotEmpty()) item(key = "rule:$mode") {
+                for ((mode, title) in DownloadModeTitles) {
+                    val group = groupedSubscriptions[mode].orEmpty()
+                    if (group.isNotEmpty()) item(key = "rule:$mode", contentType = "rule-header") {
                         Column(Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 12.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
                             Text(stringResource(title), Modifier.semantics { heading() }, style = MaterialTheme.typography.titleSmall, color = MaterialTheme.colorScheme.onSurface)
                         }
                     }
-                    items(group, key = { "subscription:${it["id"]}" }) { subscription ->
-                        NameRow(subscription["title"] as String, pluralStringResource(R.plurals.episode_count, (subscription["episode_count"] as Number).toInt(), (subscription["episode_count"] as Number).toInt()),
-                            artwork = subscription["artwork_url"] as? String, session = session) { open("subscription:${subscription["id"]}") }
+                    items(group, key = { "subscription:${it["id"]}" }, contentType = { "subscription" }) { subscription ->
+                        val subId = subscription["id"] as String
+                        val count = (subscription["episode_count"] as Number).toInt()
+                        NameRow(subscription["title"] as String, pluralStringResource(R.plurals.episode_count, count, count),
+                            artwork = subscription["artwork_url"] as? String, session = session) { open("subscription:$subId") }
                         SubscriptionRefreshStatus(subscription, session)
                     }
                 }
-                if (subscriptions.isNotEmpty()) item(key = "select-subscriptions") { NameRow(stringResource(R.string.m4_select_subscriptions), stringResource(R.string.m4_select_subscriptions_help), icon = R.drawable.ic_checklist) { open("select-subscriptions") } }
+                if (subscriptions.isNotEmpty()) item(key = "select-subscriptions", contentType = "action") { NameRow(stringResource(R.string.m4_select_subscriptions), stringResource(R.string.m4_select_subscriptions_help), icon = R.drawable.ic_checklist) { open("select-subscriptions") } }
             }
         }
-        item(key = "end") { Spacer(Modifier.height(16.dp)) }
+        item(key = "end", contentType = "spacer") { Spacer(Modifier.height(16.dp)) }
     }
 }
+
+private val DownloadModeTitles = listOf(
+    DownloadMode.Never to R.string.stream,
+    DownloadMode.OnEntry to R.string.on_entry,
+    DownloadMode.AllNew to R.string.all_new,
+)
 
 @Composable
 private fun Detail(route: String?, data: ScreenData, session: Session, open: (String) -> Unit, back: () -> Unit) {
@@ -448,21 +460,21 @@ private fun Detail(route: String?, data: ScreenData, session: Session, open: (St
         route == "listening-stats" -> ListeningStatsScreen(data, session) { model.requestReveal(Reveal("views-root")) }
         route == "select-subscriptions" -> SelectSubscriptionsScreen(data, session) { open("add-podcasts") }
         route?.startsWith("view-edit:") == true || route?.startsWith("new-view:") == true -> {
-            val view = data.state.views.find { it.id == id } ?: if (route.startsWith("new-view:")) View(id!!, stringResource(R.string.m4_new_view), ViewFilter(), ViewSort.PublishedDesc, null) else null
+            val view = id?.let { data.viewsById[it] } ?: if (route.startsWith("new-view:")) View(id!!, stringResource(R.string.m4_new_view), ViewFilter(), ViewSort.PublishedDesc, null) else null
             if (view == null) EmptyState(R.string.missing_view) else key(LocalFormDrafts.current.restoreRevision) { ViewEditor(view, data, session, done = back, deleted = { open("directory") }) }
         }
         route?.startsWith("playlist-settings:") == true -> {
-            val playlist = data.state.playlists.find { it.id == id }
+            val playlist = id?.let { data.playlistsById[it] }
             if (playlist == null) EmptyState(R.string.missing_playlist) else PlaylistSettingsScreen(playlist, data) { open("directory") }
         }
         route?.startsWith("subscription-settings:") == true -> {
-            val subscription = data.subscriptions.find { it["id"] == id }
+            val subscription = id?.let { data.subscriptionsById[it] }
             if (subscription == null) EmptyState(R.string.missing_subscription) else SubscriptionSettingsScreen(subscription, data, session)
         }
         route?.startsWith("view:") == true -> {
-            val view = data.state.views.find { it.id == id }
+            val view = id?.let { data.viewsById[it] }
             if (view == null) EmptyState(R.string.missing_view, R.string.views) { open("directory") }
-            else if (data.episodes.isEmpty() && data.subscriptions.none { it["unsubscribed_at"] == null }) EmptyState(R.string.no_subscriptions, R.string.add_podcasts) { open("add-podcasts") }
+            else if (data.episodes.isEmpty() && data.activeSubscriptions.isEmpty()) EmptyState(R.string.no_subscriptions, R.string.add_podcasts) { open("add-podcasts") }
             else if (data.episodes.isEmpty()) EmptyState(R.string.no_matches, R.string.edit_conditions) { open("view-edit:$id") }
             else EpisodeList(data.episodes, data, session, open, empty = R.string.no_matches, summary = {
                 Text(pluralStringResource(R.plurals.episode_count, data.episodes.size, data.episodes.size), style = MaterialTheme.typography.titleSmall)
@@ -470,7 +482,7 @@ private fun Detail(route: String?, data: ScreenData, session: Session, open: (St
             })
         }
         route?.startsWith("playlist:") == true -> {
-            val playlist = data.state.playlists.find { it.id == id }
+            val playlist = id?.let { data.playlistsById[it] }
             if (playlist == null) EmptyState(R.string.missing_playlist)
             else PlaylistPage(playlist, data, session, open)
         }
@@ -484,25 +496,42 @@ internal val ListHeaderGap = 8.dp
 @Composable
 internal fun EpisodeList(rows: List<Row>, data: ScreenData, session: Session, open: (String) -> Unit, empty: Int, summary: (@Composable () -> Unit)? = null) {
     val selection = LocalEpisodeSelection.current
-    SideEffect { selection?.order = rows.map { it["id"] as String }; if (selection != null) selection.ids = selection.ids.intersect(selection.order.toSet()) }
-    LazyColumn(state = rememberBrowsingListState(keys = (if (summary != null) listOf("summary") else emptyList()) + rows.map { it["id"] as String }), modifier = Modifier.fillMaxSize().listSelectionKeys(selection)) {
-        if (summary != null) item(key = "summary") { Column(Modifier.padding(start = 16.dp, end = 16.dp, top = 16.dp, bottom = ListHeaderGap), verticalArrangement = Arrangement.spacedBy(8.dp)) { summary() } }
-        if (rows.isEmpty()) item { EmptyState(empty) }
-        items(rows, key = { it["id"] as String }) { row -> EpisodeRow(row, data, session) { open("episode:${row["id"]}") } }
+    val rowIds = remember(rows) { rows.map { it["id"] as String } }
+    val rowIdSet = remember(rowIds) { rowIds.toHashSet() }
+    val hasSummary = summary != null
+    val listKeys = remember(rowIds, hasSummary) { if (hasSummary) listOf("summary") + rowIds else rowIds }
+    SideEffect {
+        if (selection != null) {
+            if (selection.order != rowIds) selection.order = rowIds
+            val pruned = selection.ids.intersect(rowIdSet)
+            if (pruned != selection.ids) selection.ids = pruned
+        }
+    }
+    LazyColumn(state = rememberBrowsingListState(keys = listKeys), modifier = Modifier.fillMaxSize().listSelectionKeys(selection)) {
+        if (summary != null) item(key = "summary", contentType = "summary") { Column(Modifier.padding(start = 16.dp, end = 16.dp, top = 16.dp, bottom = ListHeaderGap), verticalArrangement = Arrangement.spacedBy(8.dp)) { summary() } }
+        if (rows.isEmpty()) item(key = "empty", contentType = "empty") { EmptyState(empty) }
+        items(rows, key = { it["id"] as String }, contentType = { "episode" }) { row ->
+            val episodeId = row["id"] as String
+            val onClick = remember(open, episodeId) { { open("episode:$episodeId") } }
+            EpisodeRow(row, data, session, onClick = onClick)
+        }
     }
 }
 
 @Composable
-internal fun EpisodeRow(row: Row, data: ScreenData, session: Session, position: Double? = null, entryPlaylist: String? = null, entryLabel: String? = null, showActions: Boolean = true, showArtwork: Boolean = true, showPodcast: Boolean = true, detail: Boolean = false, actionsEnabled: Boolean = true, actionBusy: Boolean = false, reserveBusySlot: Boolean = false, rowModifier: Modifier = Modifier, addAction: (() -> Unit)? = null, playAction: (() -> Unit)? = null, actionError: @Composable () -> Unit = {}, onClick: (() -> Unit)? = null) {
+internal fun EpisodeRow(row: Row, data: ScreenData, session: Session, position: Double? = null, entryPlaylist: String? = null, entryLabel: String? = null, showActions: Boolean = true, showArtwork: Boolean = true, showPodcast: Boolean = true, detail: Boolean = false, actionsEnabled: Boolean = true, actionBusy: Boolean = false, reserveBusySlot: Boolean = false, rowModifier: Modifier = Modifier, addAction: (() -> Unit)? = null, playAction: (() -> Unit)? = null, actionError: @Composable () -> Unit = {}, entryIndex: Int = -1, entryPlaylistObj: Playlist? = null, onClick: (() -> Unit)? = null) {
     val model = LocalAppModel.current
     val add = LocalAddEpisode.current
     val started = LocalPlaybackStarted.current
     val selection = LocalEpisodeSelection.current.takeIf { onClick != null }
-    val selecting = selection?.ids?.isNotEmpty() == true
     val id = row["id"] as String
+    val selecting by remember(selection) { derivedStateOf { selection != null && selection.ids.isNotEmpty() } }
+    val isSelected by remember(selection, id) { derivedStateOf { selection != null && id in selection.ids } }
     val progress = position ?: data.episodePositions[id] ?: 0.0
     val duration = (row["duration"] as? Number)?.toDouble()
-    val stacked = LocalDensity.current.fontScale >= 1.5f && entryPlaylist == null
+    val fontScale = LocalDensity.current.fontScale
+    val stacked = fontScale >= 1.5f && entryPlaylist == null
+    val resolvedPlaylist = entryPlaylistObj ?: entryPlaylist?.let { pid -> data.playlistsById[pid] }
     val actions: @Composable () -> Unit = {
         if (entryPlaylist == null) ActionIcon(R.drawable.ic_playlist_add, stringResource(R.string.add_to_playlist), enabled = actionsEnabled) { if (addAction != null) addAction() else add(id) }
         ActionIcon(R.drawable.ic_play, stringResource(if (entryPlaylist == null) R.string.play_now else R.string.play_from_here), enabled = actionsEnabled) {
@@ -511,33 +540,58 @@ internal fun EpisodeRow(row: Row, data: ScreenData, session: Session, position: 
                 started()
             }
         }
-        if (entryPlaylist != null) EntryMenu(data.state.playlists.first { it.id == entryPlaylist }, id)
+        if (resolvedPlaylist != null) EntryMenu(resolvedPlaylist, id, entryIndex = entryIndex)
     }
     val progressLabel = stringResource(R.string.playback_position)
-    val downloads by model.downloads(session).status.collectAsState()
+    val downloadsState = model.downloads(session).status.collectAsState()
+    val isDownloaded by remember(downloadsState, id) { derivedStateOf { downloadsState.value[id]?.phase == DownloadPhase.Stored } }
     val played = row["played_at"] != null
+    val starred = (row["starred"] as? Number)?.toInt() == 1
     val playState = when {
         played -> stringResource(R.string.played)
         progress > 0 -> stringResource(R.string.in_progress, if (duration != null) "${duration(progress)} / ${duration(duration)}" else duration(progress))
         else -> null
     }
-    val stateLabels = listOfNotNull(playState,
-        stringResource(R.string.starred).takeIf { (row["starred"] as? Number)?.toInt() == 1 },
-        stringResource(R.string.download_stored).takeIf { downloads[id]?.phase == DownloadPhase.Stored })
+    val starredLabel = if (starred) stringResource(R.string.starred) else null
+    val downloadedLabel = if (isDownloaded) stringResource(R.string.download_stored) else null
     val progressStateLabel = stringResource(R.string.in_progress_condition)
-    val visibleStateLabels = stateLabels.map { it.replace(progressStateLabel, progressStateLabel.replace(' ', '\u00a0')) }
-    val accessibleState = (listOfNotNull(playState ?: stringResource(R.string.unplayed)) + stateLabels.drop(if (playState != null) 1 else 0)).joinToString(" · ")
-    Column(Modifier.background(if (selecting && id in selection.ids) MaterialTheme.colorScheme.secondaryContainer else androidx.compose.ui.graphics.Color.Transparent)) {
-        Row(rowModifier.fillMaxWidth().semantics { stateDescription = accessibleState }.then(if (selecting) Modifier.toggleable(id in selection.ids, role = Role.Checkbox) { selection.toggle(id) }.semantics(mergeDescendants = true) {} else if (onClick != null && selection != null) Modifier.combinedClickable(onClick = onClick, onLongClickLabel = stringResource(R.string.select_episode), onLongClick = { selection.toggle(id) }) else if (onClick != null) Modifier.clickable(onClick = onClick) else Modifier).padding(horizontal = 16.dp, vertical = if (entryPlaylist != null || stacked) 8.dp else 14.dp), horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = androidx.compose.ui.Alignment.CenterVertically) {
-            if (selecting) Checkbox(id in selection.ids, null)
-            else if (entryPlaylist != null) EntryDragHandle(data.state.playlists.first { it.id == entryPlaylist }, id)
+    val unplayedLabel = if (playState == null) stringResource(R.string.unplayed) else null
+    val accessibleState = remember(playState, unplayedLabel, starredLabel, downloadedLabel) {
+        buildString {
+            append(playState ?: unplayedLabel.orEmpty())
+            if (starredLabel != null) { append(" · "); append(starredLabel) }
+            if (downloadedLabel != null) { append(" · "); append(downloadedLabel) }
+        }
+    }
+    val publishedMillis = (row["published"] as Number).toLong()
+    val published = shortDate(publishedMillis)
+    val podcastName = (row["podcast"] as? String).takeIf { showPodcast }
+    val lengthText = duration?.let { lengthLabel(it) }
+    val subtitleLine = remember(podcastName, published, lengthText, playState, progressStateLabel, starredLabel, downloadedLabel) {
+        val nbspProgress = progressStateLabel.replace(' ', '\u00a0')
+        buildString {
+            fun addPart(part: String?) {
+                if (part == null) return
+                if (isNotEmpty()) append(" · ")
+                append(part)
+            }
+            addPart(podcastName)
+            addPart(published)
+            addPart(lengthText)
+            addPart(playState?.replace(progressStateLabel, nbspProgress))
+            addPart(starredLabel?.replace(progressStateLabel, nbspProgress))
+            addPart(downloadedLabel?.replace(progressStateLabel, nbspProgress))
+        }
+    }
+    Column(Modifier.background(if (selecting && isSelected) MaterialTheme.colorScheme.secondaryContainer else androidx.compose.ui.graphics.Color.Transparent)) {
+        Row(rowModifier.fillMaxWidth().semantics { stateDescription = accessibleState }.then(if (selecting) Modifier.toggleable(isSelected, role = Role.Checkbox) { selection?.toggle(id) }.semantics(mergeDescendants = true) {} else if (onClick != null && selection != null) Modifier.combinedClickable(onClick = onClick, onLongClickLabel = stringResource(R.string.select_episode), onLongClick = { selection.toggle(id) }) else if (onClick != null) Modifier.clickable(onClick = onClick) else Modifier).padding(horizontal = 16.dp, vertical = if (entryPlaylist != null || stacked) 8.dp else 14.dp), horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = androidx.compose.ui.Alignment.CenterVertically) {
+            if (selecting) Checkbox(isSelected, null)
+            else if (resolvedPlaylist != null) EntryDragHandle(resolvedPlaylist, id, entryIndex = entryIndex)
             else if (showArtwork) ArtworkImage(session, row["artwork_url"] as? String ?: row["podcast_artwork_url"] as? String, placeholderTitle = row["podcast"] as? String)
             Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(4.dp)) {
                 entryLabel?.let { Text(it, color = MaterialTheme.colorScheme.onSurfaceVariant, style = MaterialTheme.typography.labelLarge) }
-                Text(row["title"] as String, modifier = if (detail) headlineVisibility(LocalCollapsingTitle.current) else Modifier, style = if (detail) MaterialTheme.typography.headlineSmall else MaterialTheme.typography.titleMedium, maxLines = if (detail || (entryPlaylist != null && LocalDensity.current.fontScale >= 1.5f)) Int.MAX_VALUE else 3, overflow = TextOverflow.Ellipsis)
-                val published = shortDate((row["published"] as Number).toLong())
-                val metadata = listOfNotNull((row["podcast"] as? String).takeIf { showPodcast }, published, duration?.let { lengthLabel(it) })
-                Text((metadata + visibleStateLabels).joinToString(" · "), style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                Text(row["title"] as String, modifier = if (detail) headlineVisibility(LocalCollapsingTitle.current) else Modifier, style = if (detail) MaterialTheme.typography.headlineSmall else MaterialTheme.typography.titleMedium, maxLines = if (detail || (entryPlaylist != null && fontScale >= 1.5f)) Int.MAX_VALUE else 3, overflow = TextOverflow.Ellipsis)
+                Text(subtitleLine, style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
                 if (reserveBusySlot) LoadingLine(actionBusy, R.string.podcast_bringing_episode)
                 if (progress > 0 && duration != null && duration > 0) LinearProgressIndicator(progress = { (progress / duration).toFloat().coerceIn(0f, 1f) }, modifier = Modifier.fillMaxWidth().padding(top = 4.dp).semantics { contentDescription = progressLabel; stateDescription = duration(progress) })
             }
@@ -616,19 +670,19 @@ internal fun EpisodeDetail(data: ScreenData, session: Session,
 
         }
         if (notes.isNotBlank()) {
-            item { Section(stringResource(R.string.show_notes)) }
-            item { SelectionContainer { Text(notes, Modifier.padding(16.dp), style = MaterialTheme.typography.bodyLarge) } }
+            item(key = "notes-header", contentType = "section") { Section(stringResource(R.string.show_notes)) }
+            item(key = "notes-body", contentType = "notes") { SelectionContainer { Text(notes, Modifier.padding(16.dp), style = MaterialTheme.typography.bodyLarge) } }
         }
-        val entries = data.state.playlists.mapNotNull { playlist -> playlist.entries.find { it.episodeId == id }?.let { playlist to it } }
-        item { Section(stringResource(R.string.in_playlists)) }
-        if (entries.isEmpty()) item { Hint(stringResource(R.string.not_in_playlist)) }
-        items(entries, key = { it.first.id }) { (playlist, entry) ->
+        val entries = data.playlistEntriesByEpisodeId[id].orEmpty()
+        item(key = "playlists-header", contentType = "section") { Section(stringResource(R.string.in_playlists)) }
+        if (entries.isEmpty()) item(key = "no-playlists", contentType = "hint") { Hint(stringResource(R.string.not_in_playlist)) }
+        items(entries, key = { it.first.id }, contentType = { "playlist-entry" }) { (playlist, entry) ->
             ListItem(colors = ListItemDefaults.colors(containerColor = androidx.compose.ui.graphics.Color.Transparent), headlineContent = { Text(playlist.name, style = MaterialTheme.typography.titleMedium, maxLines = 3, overflow = TextOverflow.Ellipsis) }, supportingContent = { Text(stringResource(R.string.playlist_position, duration(entry.position))) }, trailingContent = {
                 ContentTextButton(onClick = { model.playEntry(playlist.id, id); started() }) { Text(stringResource(if (entry.position > 0) R.string.resume else R.string.play)) }
             })
         }
-        if (chapters.isNotEmpty()) item { Section(stringResource(R.string.chapters)) }
-        items(chapters, key = { it.start }) { chapter ->
+        if (chapters.isNotEmpty()) item(key = "chapters-header", contentType = "section") { Section(stringResource(R.string.chapters)) }
+        items(chapters, key = { it.start }, contentType = { "chapter" }) { chapter ->
             ListItem(colors = ListItemDefaults.colors(containerColor = androidx.compose.ui.graphics.Color.Transparent), headlineContent = { Text(chapter.title, style = MaterialTheme.typography.titleMedium, maxLines = 3, overflow = TextOverflow.Ellipsis) }, supportingContent = { Text(duration(chapter.start)) }, leadingContent = { ArtworkImage(session, chapter.artwork?.url ?: row["artwork_url"] as? String ?: row["podcast_artwork_url"] as? String, placeholderTitle = row["podcast"] as? String) }, trailingContent = {
                 ContentTextButton(onClick = { model.playNow(id); model.seek(chapter.start); started() }) { Text(stringResource(R.string.play)) }
             })
@@ -657,7 +711,51 @@ internal fun EmptyState(resource: Int, actionLabel: Int? = null, actionEnabled: 
 }
 @Composable internal fun Loading() { Column(Modifier.fillMaxSize().safeDrawingPadding().padding(24.dp), verticalArrangement = Arrangement.spacedBy(16.dp)) { CircularProgressIndicator(Modifier.then(ProgressModifier(R.string.loading))); Text(stringResource(R.string.loading)) } }
 
-internal fun date(millis: Long): String = DateTimeFormatter.ofLocalizedDate(FormatStyle.MEDIUM).withZone(ZoneId.systemDefault()).format(Instant.ofEpochMilli(millis))
+private val localizedDateFormatters = java.util.concurrent.ConcurrentHashMap<Pair<java.util.Locale, ZoneId>, DateTimeFormatter>()
+private val shortDateFormatters = java.util.concurrent.ConcurrentHashMap<Pair<java.util.Locale, String>, DateTimeFormatter>()
+
+private data class DateCacheKey(val locale: java.util.Locale, val zone: ZoneId, val localEpochDay: Long)
+private data class ShortDateCacheKey(val locale: java.util.Locale, val zone: ZoneId, val currentYear: Int, val localEpochDay: Long)
+
+private val dateCache = android.util.LruCache<DateCacheKey, String>(1024)
+private val shortDateCache = android.util.LruCache<ShortDateCacheKey, String>(1024)
+
+@Volatile private var cachedYearMinute = -1L
+@Volatile private var cachedYearZone: ZoneId? = null
+@Volatile private var cachedYearValue = 0
+
+internal fun currentYearFor(zone: ZoneId): Int {
+    val minute = System.currentTimeMillis() / 60_000L
+    if (minute == cachedYearMinute && zone == cachedYearZone) return cachedYearValue
+    val year = java.time.Year.now(zone).value
+    cachedYearZone = zone
+    cachedYearValue = year
+    cachedYearMinute = minute
+    return year
+}
+
+private val zoneOffsetCache = android.util.LruCache<Pair<ZoneId, Long>, Int>(1024)
+
+private fun localEpochDay(millis: Long, zone: ZoneId): Long {
+    val epochSeconds = Math.floorDiv(millis, 1000L)
+    val halfHour = Math.floorDiv(epochSeconds, 1800L)
+    val offsetSeconds = zoneOffsetCache.get(zone to halfHour) ?: zone.rules
+        .getOffset(Instant.ofEpochSecond(epochSeconds)).totalSeconds
+        .also { zoneOffsetCache.put(zone to halfHour, it) }
+    return Math.floorDiv(epochSeconds + offsetSeconds, 86_400L)
+}
+
+internal fun date(millis: Long): String {
+    val locale = java.util.Locale.getDefault()
+    val zone = ZoneId.systemDefault()
+    val day = localEpochDay(millis, zone)
+    val cacheKey = DateCacheKey(locale, zone, day)
+    dateCache.get(cacheKey)?.let { return it }
+    val formatter = localizedDateFormatters.computeIfAbsent(locale to zone) { (loc, z) ->
+        DateTimeFormatter.ofLocalizedDate(FormatStyle.MEDIUM).withLocale(loc).withZone(z)
+    }
+    return formatter.format(Instant.ofEpochMilli(millis)).also { dateCache.put(cacheKey, it) }
+}
 @Composable internal fun lengthLabel(seconds: Double): String {
     val minutes = ((seconds + 30) / 60).toLong()
     return if (minutes >= 60) stringResource(R.string.length_hours, minutes / 60, minutes % 60) else stringResource(R.string.length_minutes, minutes)
@@ -665,13 +763,59 @@ internal fun date(millis: Long): String = DateTimeFormatter.ofLocalizedDate(Form
 
 internal fun shortDate(millis: Long): String {
     val zone = ZoneId.systemDefault()
-    val at = Instant.ofEpochMilli(millis).atZone(zone)
-    val skeleton = if (at.year == java.time.Year.now(zone).value) "MMMd" else "yMMMd"
-    val pattern = android.text.format.DateFormat.getBestDateTimePattern(java.util.Locale.getDefault(), skeleton)
-    return DateTimeFormatter.ofPattern(pattern).format(at).replace(' ', '\u00a0')
+    return shortDate(millis, currentYearFor(zone))
 }
 
-internal fun duration(seconds: Double): String { val s = seconds.toLong(); return if (s >= 3600) "%d:%02d:%02d".format(s / 3600, s / 60 % 60, s % 60) else "%d:%02d".format(s / 60, s % 60) }
+internal fun shortDate(millis: Long, currentYear: Int): String {
+    val zone = ZoneId.systemDefault()
+    val locale = java.util.Locale.getDefault()
+    val day = localEpochDay(millis, zone)
+    val cacheKey = ShortDateCacheKey(locale, zone, currentYear, day)
+    shortDateCache.get(cacheKey)?.let { return it }
+    val at = Instant.ofEpochMilli(millis).atZone(zone)
+    val skeleton = if (at.year == currentYear) "MMMd" else "yMMMd"
+    val formatter = shortDateFormatters.computeIfAbsent(locale to skeleton) { (loc, skel) ->
+        val pattern = android.text.format.DateFormat.getBestDateTimePattern(loc, skel)
+        DateTimeFormatter.ofPattern(pattern, loc)
+    }
+    return formatter.format(at).replace(' ', '\u00a0').also { shortDateCache.put(cacheKey, it) }
+}
+
+private val asciiDigitsByLocale = java.util.concurrent.ConcurrentHashMap<java.util.Locale, Boolean>()
+@Volatile private var lastDurationLocale: java.util.Locale? = null
+@Volatile private var lastDurationAscii = true
+
+internal fun duration(seconds: Double): String {
+    val s = seconds.toLong()
+    val locale = java.util.Locale.getDefault()
+    val ascii = if (locale === lastDurationLocale) {
+        lastDurationAscii
+    } else {
+        asciiDigitsByLocale.computeIfAbsent(locale) {
+            java.text.DecimalFormatSymbols.getInstance(it).zeroDigit == '0'
+        }.also {
+            lastDurationLocale = locale
+            lastDurationAscii = it
+        }
+    }
+    if (!ascii || s < 0L) {
+        return if (s >= 3600) "%d:%02d:%02d".format(s / 3600, s / 60 % 60, s % 60) else "%d:%02d".format(s / 60, s % 60)
+    }
+    val hours = s / 3600L
+    val mins = (s / 60L) % 60L
+    val secs = s % 60L
+    val sb = StringBuilder(8)
+    if (hours > 0L) {
+        sb.append(hours).append(':')
+        if (mins < 10L) sb.append('0')
+        sb.append(mins).append(':')
+    } else {
+        sb.append(mins).append(':')
+    }
+    if (secs < 10L) sb.append('0')
+    sb.append(secs)
+    return sb.toString()
+}
 
 @Composable internal fun sortLabel(sort: ViewSort): String = stringResource(when (sort) {
     ViewSort.PublishedDesc -> R.string.newest_first; ViewSort.PublishedAsc -> R.string.oldest_first
@@ -687,7 +831,7 @@ private fun viewDescription(view: View, data: ScreenData, compact: Boolean = tru
         null -> Unit
     }
     view.filter.podcasts?.let { filter ->
-        val names = filter.subscriptionIds.map { id -> data.subscriptions.find { it["id"] == id }?.get("title") as? String ?: stringResource(R.string.unavailable) }
+        val names = filter.subscriptionIds.map { id -> data.subscriptionsById[id]?.get("title") as? String ?: stringResource(R.string.unavailable) }
         conditions += stringResource(if (filter.mode == PodcastMode.Include) R.string.podcasts_include else R.string.podcasts_exclude, names.joinToString(", "))
     }
     view.filter.text?.let { conditions += stringResource(R.string.mentions, it) }

@@ -5,7 +5,7 @@ import { createFileRoute, Link } from "@tanstack/react-router"
 import { Schema } from "effect"
 import { AsyncResult } from "effect/reactivity"
 import { ChevronRight } from "lucide-react"
-import { useEffect, useId, useState } from "react"
+import { useEffect, useId, useMemo, useState } from "react"
 import { localClient } from "#client"
 import { filterEpisodesAtom, subscriptionAtom } from "../../app/data.ts"
 import { bulkActionAtom } from "../../app/episodeActions.ts"
@@ -64,9 +64,10 @@ function SubscriptionScreen() {
   )
   const paging = usePagedItems(AsyncResult.getOrElse(episodesResult, () => []))
   const search = useEpisodeListSearch(subscriptionId)
-  const episodes = search.query
-    ? paging.items.filter((e) => search.matches.has(e.id))
-    : paging.items
+  const episodes = useMemo(
+    () => (search.query ? paging.items.filter((e) => search.matches.has(e.id)) : paging.items),
+    [paging.items, search.query, search.matches]
+  )
   const {
     selected,
     invalid: invalidSelection,
@@ -128,9 +129,12 @@ function SubscriptionScreen() {
     setShowSettingsState(open)
   }
   const [checked, setChecked] = useState<ReadonlySet<string>>(new Set())
-  const checkedEpisodes = desktopBuild
-    ? new Set(episodes.filter((episode) => checked.has(episode.id)).map((episode) => episode.id))
-    : checked
+  const checkedEpisodes = useMemo(() => {
+    if (!desktopBuild || checked.size === 0) return checked
+    const next = new Set<string>()
+    for (const episode of episodes) if (checked.has(episode.id)) next.add(episode.id)
+    return next
+  }, [episodes, checked])
   const clearSelection = () => {
     forget()
     setChecked(new Set())

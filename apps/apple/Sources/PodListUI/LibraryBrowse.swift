@@ -98,7 +98,7 @@ public enum LibraryBrowse {
         var parts: [String] = []
         if let podcast, !podcast.isEmpty { parts.append(podcast) }
         if let published, published > 0 {
-            parts.append(Date(timeIntervalSince1970: Double(published) / 1000).formatted(date: .abbreviated, time: .omitted))
+            parts.append(Presentation.shortDate(published))
         }
         if let duration, duration.isFinite, duration > 0 { parts.append(Presentation.time(duration)) }
         return parts.joined(separator: " · ")

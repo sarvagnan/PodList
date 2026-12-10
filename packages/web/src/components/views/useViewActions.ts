@@ -1,9 +1,9 @@
-import { useAtomSet } from "@effect/atom-react"
+import { RegistryContext, useAtomSet } from "@effect/atom-react"
 import type { View } from "@podlist/domain"
 import { useNavigate } from "@tanstack/react-router"
-import { useCallback } from "react"
-import { useAppState } from "../../app/hooks.ts"
-import { recordAtom } from "../../app/runtime.ts"
+import { AsyncResult } from "effect/reactivity"
+import { useCallback, useContext } from "react"
+import { recordAtom, stateAtom } from "../../app/runtime.ts"
 import { readDialogDraft, renameDraftKey } from "../../lib/dialogDraft.ts"
 import { blankView, deleteViewChange, saveViewChange, viewData } from "../../lib/viewEdit.ts"
 import { useConfirm } from "../feedback/useConfirm.ts"
@@ -36,15 +36,15 @@ const freshName = (taken: ReadonlyArray<string>) => {
 
 /** New View (opens its editor), Delete View (with Undo), and discarding an untouched one. */
 export function useViewActions() {
+  const registry = useContext(RegistryContext)
   const record = useAtomSet(recordAtom, { mode: "promise" })
   const navigate = useNavigate()
   const confirm = useConfirm()
-  const state = useAppState()
-  // An untouched new View is about to go as this one opens: its name is free again.
-  const names = state?.views.filter((v) => !untouched(v)).map((v) => v.name) ?? []
-  const namesKey = names.join("\u0000")
-  // oxlint-disable react/memo-dependencies, react-hooks/exhaustive-deps -- names is read through its key.
   const create = useCallback(async () => {
+    // Read state on-demand so Sidebar and NewPlaylistSlot never subscribe to full stateAtom.
+    const state = AsyncResult.getOrElse(registry.get(stateAtom), () => null)
+    // An untouched new View is about to go as this one opens: its name is free again.
+    const names = state?.views.filter((v) => !untouched(v)).map((v) => v.name) ?? []
     const view = blankView(crypto.randomUUID(), freshName(names))
     fresh.add(view.id)
     await record(saveViewChange(view))
@@ -56,8 +56,7 @@ export function useViewActions() {
         document.querySelector<HTMLButtonElement>("main [data-rename]")?.focus()
       })
     )
-  }, [record, navigate, namesKey])
-  // oxlint-enable react/memo-dependencies, react-hooks/exhaustive-deps
+  }, [registry, record, navigate])
   /** Leaving a new View untouched: it goes, and the toast can bring it back. */
   const discard = useCallback(
     async (view: View.View) => {

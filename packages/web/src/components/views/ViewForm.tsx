@@ -3,7 +3,7 @@ import { View } from "@podlist/domain"
 import { Schema } from "effect"
 import { AsyncResult } from "effect/reactivity"
 import { Trash2 } from "lucide-react"
-import { type ReactNode, useEffect, useId, useRef, useState } from "react"
+import { memo, type ReactNode, useEffect, useId, useMemo, useRef, useState } from "react"
 import { subscriptionsAtom } from "../../app/data.ts"
 import { useAppState } from "../../app/hooks.ts"
 import { useJournaledRecord } from "../../app/journal.ts"
@@ -39,6 +39,7 @@ const sorts: ReadonlyArray<readonly [View.ViewSort, string]> = [
 
 const control = fieldControl
 const sameFilter = Schema.toEquivalence(View.ViewFilter)
+const emptyIds: ReadonlyArray<string> = []
 
 function Row({
   label,
@@ -131,7 +132,7 @@ export function ViewForm({
  * saved View (above), or an unsaved one: Search, which has its words in its own field and
  * no name until it is saved.
  */
-export function ViewFormFields({
+export const ViewFormFields = memo(function ViewFormFields({
   data,
   onChange,
   onDelete,
@@ -211,7 +212,8 @@ export function ViewFormFields({
     setFilter(withCondition(f, "text", value.trim() || undefined))
   )
 
-  const podcastIds: ReadonlyArray<string> = f.podcasts?.subscriptionIds ?? []
+  const podcastIds: ReadonlyArray<string> = f.podcasts?.subscriptionIds ?? emptyIds
+  const podcastIdSet = useMemo(() => new Set(podcastIds), [podcastIds])
   const togglePodcast = (subscriptionId: string, on: boolean) => {
     const ids = on
       ? [...podcastIds, subscriptionId]
@@ -341,7 +343,7 @@ export function ViewFormFields({
                   <label key={s.id} className="flex min-h-10 items-center gap-2.5 text-row">
                     <input
                       type="checkbox"
-                      checked={podcastIds.includes(s.id)}
+                      checked={podcastIdSet.has(s.id)}
                       onChange={(event) => togglePodcast(s.id, event.target.checked)}
                       className="size-4 accent-primary"
                     />
@@ -568,4 +570,4 @@ export function ViewFormFields({
       )}
     </div>
   )
-}
+})

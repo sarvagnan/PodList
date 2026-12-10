@@ -8,6 +8,8 @@ import android.content.Context
 import android.content.pm.ServiceInfo
 import android.net.NetworkCapabilities
 import android.net.NetworkRequest
+import androidx.compose.runtime.Immutable
+import androidx.compose.runtime.Stable
 import androidx.core.app.NotificationCompat
 import androidx.work.*
 import androidx.lifecycle.viewModelScope
@@ -27,11 +29,13 @@ import android.net.Uri
 import java.security.MessageDigest
 
 internal enum class DownloadPhase { Queued, Transferring, Stored, Failed }
+@Immutable
 internal data class DownloadUi(val phase: DownloadPhase, val received: Long = 0, val total: Long = 0, val storageFull: Boolean = false)
 
 /** WorkManager persists transfer requests across process death; failures await explicit retry.
  * The same one-second rule trigger receives State, Library AND download invalidations.
  */
+@Stable
 class AndroidDownloads(private val context: Context, private val model: AppModel, val session: Session) {
     @Volatile internal var rulesSuspended = session.source.server == null && model.session.value?.source?.server != null
     private val scope = CoroutineScope(SupervisorJob(model.viewModelScope.coroutineContext[Job]) + Dispatchers.Main.immediate)
@@ -295,4 +299,4 @@ class AudioDownloadWorker(context: Context, params: WorkerParameters) : Coroutin
     }
 }
 
-internal fun digest(value: String) = MessageDigest.getInstance("SHA-256").digest(value.toByteArray()).joinToString("") { "%02x".format(it) }
+internal fun digest(value: String): String = sha256Hex(value)

@@ -133,3 +133,48 @@ private func bytes(_ count: Int) -> Data { Data((0..<count).map { UInt8(truncati
         do { _ = try await read.value } catch { #expect((error as? URLError)?.code == .cancelled) }
     }
 }
+
+@Test func publisherHTTPReusesSingleSharedURLSessionAndSupportsRangeReads() async throws {
+    #expect(PublisherHTTP.sharedSession === PublisherHTTP.sharedSession)
+    let first = PublisherHTTP(), second = PublisherHTTP()
+    let body = bytes(40_000)
+    let publisher = try LoopbackPublisher { head in
+        if let range = header("Range", in: head), range.hasPrefix("bytes=") {
+            let parts = range.dropFirst("bytes=".count).split(separator: "-").compactMap { Int($0) }
+            if parts.count == 2, parts[0] < body.count {
+                let slice = Data(body[parts[0]...min(parts[1], body.count - 1)])
+                return (206, ["Content-Range": "bytes \(parts[0])-\(parts[0] + slice.count - 1)/\(body.count)"], slice)
+            }
+            return (416, [:], Data())
+        }
+        return (200, [:], body)
+    }
+    defer { withExtendedLifetime(publisher) {} }
+    let stage1 = try await first.readPrefix(publisher.url("ep.mp3"), bytes: 16_384)
+    let stage2 = try await second.readRange(publisher.url("ep.mp3"), offset: 16_384, length: 10_000)
+    #expect(stage1 == Data(body.prefix(16_384)))
+    #expect(stage2 == Data(body[16_384..<(16_384 + 10_000)]))
+    #expect(header("Range", in: publisher.requests[0]) == "bytes=0-16383")
+    #expect(header("Range", in: publisher.requests[1]) == "bytes=16384-26383")
+
+    // Range-ignoring server returning 200 OK still slices cleanly without reading past end.
+    let noRangePublisher = try LoopbackPublisher { _ in (200, [:], body) }
+    defer { withExtendedLifetime(noRangePublisher) {} }
+    let fallback = try await first.readRange(noRangePublisher.url("ep.mp3"), offset: 16_384, length: 4_000)
+    #expect(fallback == Data(body[16_384..<(16_384 + 4_000)]))
+}
+
+@Test func publisherHTTPFollowsValidRedirectAndRejectsUnsafeRedirect() async throws {
+    let target = try LoopbackPublisher { _ in (200, [:], Data("<rss/>".utf8)) }
+    let redirector = try LoopbackPublisher { head in
+        if head.contains("GET /good ") {
+            return (302, ["Location": target.url("final.xml").absoluteString], Data())
+        }
+        return (302, ["Location": "http://user:pass@127.0.0.1:\(target.port)/secret.xml"], Data())
+    }
+    defer { withExtendedLifetime((target, redirector)) {} }
+    #expect(try await PublisherHTTP().read(redirector.url("good")) == Data("<rss/>".utf8))
+    await #expect(throws: SyncResponseFailure.self) {
+        _ = try await PublisherHTTP().read(redirector.url("bad"))
+    }
+}

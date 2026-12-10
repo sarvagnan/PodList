@@ -55,36 +55,81 @@ export const add = (log: Log, amounts: ReadonlyArray<Amount>): Log => {
 export const localDay = (date: Date): string =>
   `${date.getFullYear()}-${String(date.getMonth() + 1).padStart(2, "0")}-${String(date.getDate()).padStart(2, "0")}`
 
+const allTimeMinDate = (() => {
+  const d = new Date(0)
+  d.setFullYear(0, 0, 1)
+  d.setHours(0, 0, 0, 0)
+  return d.getTime()
+})()
+
 export const stats = (
   log: Log,
   played: ReadonlyArray<{ readonly at: number; readonly source: { readonly _tag: string } }>,
   now: Date
 ) => {
+  const year = now.getFullYear()
+  const monthIndex = now.getMonth()
+  const dayOfMonth = now.getDate()
   const today = localDay(now)
-  const week = new Date(now.getFullYear(), now.getMonth(), now.getDate() - ((now.getDay() + 6) % 7))
-  const month = localDay(new Date(now.getFullYear(), now.getMonth(), 1))
-  const periods = [localDay(week), month, "0000-01-01"]
-  const totals = periods.map((start) => ({
-    seconds: Object.entries(log)
-      .filter(([day]) => start === "0000-01-01" || (day >= start && day <= today))
-      .reduce((sum, [, podcasts]) => sum + Object.values(podcasts).reduce((a, b) => a + b, 0), 0),
-    finished: played.filter(
-      (p) =>
-        p.source._tag === "Playback" && p.at <= now.getTime() && localDay(new Date(p.at)) >= start
-    ).length
-  }))
-  const days = Array.from({ length: 30 }, (_, i) => {
-    const day = localDay(new Date(now.getFullYear(), now.getMonth(), now.getDate() - 29 + i))
-    return { day, seconds: Object.values(log[day] ?? {}).reduce((a, b) => a + b, 0) }
-  })
+  const weekDate = new Date(year, monthIndex, dayOfMonth - ((now.getDay() + 6) % 7))
+  const monthDate = new Date(year, monthIndex, 1)
+  const weekDay = localDay(weekDate)
+  const monthDay = localDay(monthDate)
+
+  let weekSeconds = 0
+  let monthSeconds = 0
+  let allTimeSeconds = 0
+  const dayTotals = new Map<string, number>()
+  const dayHasPositive = new Set<string>()
   const podcasts = new Map<string, number>()
+
+  // Single pass over the listening log for period totals, per-day cache, and podcast totals.
   // Another Device can already be on tomorrow’s date; all-time still includes its listen.
-  for (const amounts of Object.values(log)) {
-    for (const [id, seconds] of Object.entries(amounts))
+  for (const [day, amounts] of Object.entries(log)) {
+    let daySum = 0
+    let positive = false
+    for (const [id, seconds] of Object.entries(amounts)) {
+      daySum += seconds
+      if (seconds > 0) positive = true
       podcasts.set(id, (podcasts.get(id) ?? 0) + seconds)
+    }
+    dayTotals.set(day, daySum)
+    if (positive) dayHasPositive.add(day)
+    allTimeSeconds += daySum
+    if (day <= today) {
+      if (day >= weekDay) weekSeconds += daySum
+      if (day >= monthDay) monthSeconds += daySum
+    }
   }
-  const cursor = new Date(now.getFullYear(), now.getMonth(), now.getDate())
-  const heard = () => Object.values(log[localDay(cursor)] ?? {}).some((s) => s > 0)
+
+  // Single pass over played facts using numeric local-midnight thresholds (no per-item Date/string).
+  const nowMs = now.getTime()
+  const weekMs = weekDate.getTime()
+  const monthMs = monthDate.getTime()
+  let weekFinished = 0
+  let monthFinished = 0
+  let allTimeFinished = 0
+  for (let i = 0; i < played.length; i++) {
+    const p = played[i]!
+    if (p.source._tag !== "Playback" || p.at > nowMs) continue
+    if (p.at >= allTimeMinDate) allTimeFinished++
+    if (p.at >= monthMs) monthFinished++
+    if (p.at >= weekMs) weekFinished++
+  }
+
+  const totals = [
+    { seconds: weekSeconds, finished: weekFinished },
+    { seconds: monthSeconds, finished: monthFinished },
+    { seconds: allTimeSeconds, finished: allTimeFinished }
+  ]
+
+  const days = Array.from({ length: 30 }, (_, i) => {
+    const day = localDay(new Date(year, monthIndex, dayOfMonth - 29 + i))
+    return { day, seconds: dayTotals.get(day) ?? 0 }
+  })
+
+  const cursor = new Date(year, monthIndex, dayOfMonth)
+  const heard = () => dayHasPositive.has(localDay(cursor))
   // Yesterday keeps the current streak alive until the user has had today to listen.
   if (!heard()) cursor.setDate(cursor.getDate() - 1)
   let streak = 0

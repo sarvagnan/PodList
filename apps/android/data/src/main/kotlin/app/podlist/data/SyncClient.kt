@@ -30,6 +30,10 @@ class SyncCompatibilityFailure(val _tag: String, val minimumProtocolVersion: Int
 
 class SyncClient(private val db: LocalDatabase, private val transport: SyncTransport, private val onFailure: (Exception) -> Unit = {}) {
     private var blocked: SyncCompatibilityFailure? = null
+    private var inFlightIds: Set<String> = emptySet()
+    @Volatile internal var lastHealthRefreshed: Boolean = false
+        private set
+
     fun health(): Health {
         db.setMeta("serverProtocolVersion", SyncProtocol.LegacyVersion.toString())
         return checkHealth(transport).also { db.setMeta("serverProtocolVersion", it.protocolVersion.toString()) }
@@ -39,7 +43,11 @@ class SyncClient(private val db: LocalDatabase, private val transport: SyncTrans
     @Synchronized
     fun sync(refreshHealth: Boolean = false) {
         blocked?.let { throw it }
-        if (refreshHealth) runCatching { health() }
+        var checkedVersion: Int? = null
+        if (refreshHealth) {
+            checkedVersion = runCatching { health().protocolVersion }.getOrNull()
+            lastHealthRefreshed = checkedVersion != null
+        }
         if (db.getMeta("registered") != "true") {
             val device = db.installation()
             val registered = ProtocolJson.decodeFromString<Device>(transport.request("POST", "/api/devices", ProtocolJson.encodeToString(device)))
@@ -47,7 +55,7 @@ class SyncClient(private val db: LocalDatabase, private val transport: SyncTrans
             db.setMeta("registered", "true")
         }
         var stateFailure: Exception? = null
-        try { syncState() } catch (error: Exception) { if (error is SyncCompatibilityFailure) blocked = error; stateFailure = error; onFailure(error) }
+        try { syncState(checkedVersion) } catch (error: Exception) { if (error is SyncCompatibilityFailure) blocked = error; stateFailure = error; onFailure(error) }
         try { syncLibrary() } catch (error: Exception) {
             if (stateFailure is SyncCompatibilityFailure) throw stateFailure
             stateFailure?.let { error.addSuppressed(it) }
@@ -56,27 +64,36 @@ class SyncClient(private val db: LocalDatabase, private val transport: SyncTrans
         stateFailure?.let { throw it }
     }
 
-    private fun syncState() {
-        val sent = db.outbox()
+    private fun syncState(checkedVersion: Int?) {
+        val sent = db.coalesceOutbox(inFlightIds)
         val minimum = sent.maxOfOrNull { SyncProtocol.minimumVersion(it.change) } ?: SyncProtocol.LegacyVersion
         if (minimum > SyncProtocol.LegacyVersion) {
-            val version = health().protocolVersion
+            val version = checkedVersion ?: health().protocolVersion
             if (version < minimum) throw SyncCompatibilityFailure("UnsupportedOperation", serverProtocolVersion = version)
         }
         if (sent.isNotEmpty()) {
+            inFlightIds = inFlightIds + sent.map { it.id }
             // accepted=0 is normal on retries; the push cursor must never become the pull cursor.
             ProtocolJson.decodeFromString<PushResult>(transport.request("POST", "/api/sync/push", ProtocolJson.encodeToString(PushBody(sent))))
         }
         val since = db.getMeta("userCursor")?.toLong() ?: 0
         val text = transport.request("GET", "/api/sync/pull?since=$since", null)
-        val operations = ProtocolJson.parseToJsonElement(text).jsonObject["operations"] as? JsonArray
-        if (operations.orEmpty().any { operation ->
-            val tag = (operation as? JsonObject)?.get("change")?.let { it as? JsonObject }?.get("_tag")?.jsonPrimitive?.content
-            tag != null && tag !in SyncProtocol.minimumVersions
-        }) throw SyncCompatibilityFailure("UpdateRequired", minimumProtocolVersion = SyncProtocol.Version + 1)
-        val pull = ProtocolJson.decodeFromString<PullPage>(text)
+        val pull = try {
+            ProtocolJson.decodeFromString<PullPage>(text)
+        } catch (error: kotlinx.serialization.SerializationException) {
+            val hasUnknownTag = runCatching {
+                val operations = ProtocolJson.parseToJsonElement(text).jsonObject["operations"] as? JsonArray
+                operations.orEmpty().any { operation ->
+                    val tag = (operation as? JsonObject)?.get("change")?.let { it as? JsonObject }?.get("_tag")?.jsonPrimitive?.content
+                    tag != null && tag !in SyncProtocol.minimumVersions
+                }
+            }.getOrDefault(false)
+            if (hasUnknownTag) throw SyncCompatibilityFailure("UpdateRequired", minimumProtocolVersion = SyncProtocol.Version + 1)
+            throw error
+        }
         require(pull.cursor >= since) { "State cursor moved backwards" }
         db.commitPull(pull, sent)
+        inFlightIds = emptySet()
     }
 
     private fun syncLibrary() {

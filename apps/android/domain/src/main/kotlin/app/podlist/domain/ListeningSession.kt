@@ -38,7 +38,7 @@ class ListeningSession(
     var finished = false
         private set
     private var before: Listening.Sample? = null
-    private var pending = emptyList<ListeningAmount>()
+    private val pending = LinkedHashMap<Pair<String, String>, Double>()
     private var lastReportAt = initialAt
     private var lastReportPosition = initialPosition
 
@@ -49,10 +49,11 @@ class ListeningSession(
             if (abs(position - lastReportPosition) < 1 && pending.isEmpty()) return
             lastReportAt = at
             lastReportPosition = position
-            changes += if (finished) Change.RecordListening(pending) else Change.ReportPosition(
-                playlistId, episodeId, maxOf(0.0, position), at, pending.takeIf { it.isNotEmpty() }
+            val amounts = pending.map { (key, seconds) -> ListeningAmount(key.first, key.second, seconds) }
+            changes += if (finished) Change.RecordListening(amounts) else Change.ReportPosition(
+                playlistId, episodeId, maxOf(0.0, position), at, amounts.takeIf { it.isNotEmpty() }
             )
-            pending = emptyList()
+            pending.clear()
         }
         fun finish() {
             if (finished) return
@@ -69,8 +70,9 @@ class ListeningSession(
                 val after = Listening.Sample(at.toDouble(), event.seconds)
                 val subscription = subscriptionId
                 if (playing && subscription != null) {
-                    pending = pending + Listening.sample(before, after, speed, offsetMinutes).map {
-                        ListeningAmount(it.day, subscription, it.seconds)
+                    for (measured in Listening.sample(before, after, speed, offsetMinutes)) {
+                        val key = measured.day to subscription
+                        pending[key] = (pending[key] ?: 0.0) + measured.seconds
                     }
                 }
                 before = if (playing) after else null

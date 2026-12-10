@@ -26,6 +26,10 @@ final class PodcastDiscoveryModel {
     var searchTask: Task<Void, Never>?
     var initialized = false
     var selectedResult: DirectoryPodcast? { selectedFeed.flatMap { resultsByFeed[$0] } }
+    func result(for feeds: Set<String>) -> DirectoryPodcast? {
+        if feeds.count == 1, let feed = feeds.first { return resultsByFeed[feed] }
+        return results.first { feeds.contains($0.feedUrl) }
+    }
 
     func restoreDraft(from editor: LibraryEditingModel) {
         guard !initialized else { return }
@@ -89,7 +93,7 @@ struct AddPodcastsScreen: SwiftUI.View {
                             HStack {
                                 Button { openResult(result) } label: {
                                     HStack {
-                                        ArtworkView(url: result.artworkUrl.flatMap(URL.init(string:)), title: result.title, size: 48, direct: true)
+                                        ArtworkView(url: result.thumbnailArtworkUrl.flatMap(URL.init(string:)), title: result.title, size: 48, direct: true)
                                         VStack(alignment: .leading) { Text(result.title); Text(result.author ?? "").foregroundStyle(MacReadableSecondaryStyle()) }
                                     }
                                 }.buttonStyle(.plain).accessibilityLabel("Open Podcast page for \(result.title)")
@@ -103,7 +107,7 @@ struct AddPodcastsScreen: SwiftUI.View {
                             }.padding(.vertical, 5).tag(result.feedUrl)
                         }
                         .contextMenu(forSelectionType: String.self) { feeds in
-                            if let result = state.results.first(where: { feeds.contains($0.feedUrl) }) {
+                            if let result = state.result(for: feeds) {
                                 Button(PodcastCommandContext.openPodcastPageTitle) { openResult(result) }
                                 if canSubscribe(result) {
                                     Button("Subscribe") { subscribe(result) }
@@ -151,7 +155,7 @@ struct AddPodcastsScreen: SwiftUI.View {
             && !state.subscribing.contains(result.feedUrl) && !editor.busy && !editor.edits.busy
     }
     private func activateResult(_ feeds: Set<String>) {
-        if let result = state.results.first(where: { feeds.contains($0.feedUrl) }) { openResult(result) }
+        if let result = state.result(for: feeds) { openResult(result) }
     }
     private func openResult(_ result: DirectoryPodcast) { open(result.feedUrl) }
     private func subscribe(_ result: DirectoryPodcast) {

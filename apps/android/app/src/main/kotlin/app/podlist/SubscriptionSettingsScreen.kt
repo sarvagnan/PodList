@@ -22,7 +22,7 @@ internal fun SubscriptionSettingsScreen(subscription: Row, data: ScreenData, ses
     var sheet by rememberSaveable { mutableStateOf<Int?>(null) }
     val global = data.state.playbackSettings
     fun update(next: PlaybackSettingsOverride = overrides, played: Double? = threshold) { model.edit(Change.SetSubscriptionOverrides(id, next, played)) }
-    val rule = data.state.downloadRules.find { it.subscriptionId == id && it.deviceId == session.deviceId } ?: DownloadRule(id, session.deviceId, DownloadMode.Never, null)
+    val rule = data.downloadRuleFor(id, session.deviceId) ?: DownloadRule(id, session.deviceId, DownloadMode.Never, null)
     val ruleLabels = listOf(R.string.stream, R.string.on_entry, R.string.all_new)
     val ruleHelp = listOf(R.string.m4_stream_help, R.string.m4_entry_help, R.string.m4_published_help)
     val modeIndex = when (rule.mode) { DownloadMode.Never -> 0; DownloadMode.OnEntry -> 1; DownloadMode.AllNew -> 2 }

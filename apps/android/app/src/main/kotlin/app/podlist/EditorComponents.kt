@@ -185,9 +185,20 @@ internal fun NumberField(label: String, value: Double?, integer: Boolean = false
         keyboardOptions = KeyboardOptions(keyboardType = if (integer) KeyboardType.Number else KeyboardType.Decimal), modifier = Modifier.fillMaxWidth().then(if (autofocus) FocusedInputModifier() else Modifier))
 }
 
+private val speedNumberFormat = ThreadLocal<Pair<java.util.Locale, java.text.NumberFormat>>()
+
 @Composable
 internal fun speedSetting(value: Double): String {
-    val number = java.text.NumberFormat.getNumberInstance().apply { minimumFractionDigits = 1; maximumFractionDigits = 2; isGroupingUsed = false }.format(value)
+    val locale = java.util.Locale.getDefault()
+    val number = remember(value, locale) {
+        val cached = speedNumberFormat.get()
+        val formatter = if (cached != null && cached.first == locale) cached.second else {
+            java.text.NumberFormat.getNumberInstance(locale).apply {
+                minimumFractionDigits = 1; maximumFractionDigits = 2; isGroupingUsed = false
+            }.also { speedNumberFormat.set(locale to it) }
+        }
+        formatter.format(value)
+    }
     return stringResource(R.string.speed_value, number)
 }
 
@@ -260,7 +271,7 @@ internal fun Modifier.iconControlSemantics(label: String, enabled: Boolean = tru
 internal fun ActionTooltip(label: String, content: @Composable () -> Unit) {
     val state = rememberTooltipState()
     val scope = rememberCoroutineScope()
-    val showTooltip: () -> Unit = { scope.launch { state.show() } }
+    val showTooltip = remember(scope, state) { { scope.launch { state.show() }; Unit } }
     TooltipBox(positionProvider = TooltipDefaults.rememberTooltipPositionProvider(TooltipAnchorPosition.Above), tooltip = { PlainTooltip { Text(label) } }, state = state) {
         CompositionLocalProvider(LocalActionTooltip provides showTooltip) { content() }
     }

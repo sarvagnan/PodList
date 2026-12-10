@@ -107,7 +107,7 @@ export class Subscriptions extends Context.Service<
               )
             if (existing.unsubscribed_at !== null && state === undefined) {
               // The first fetch holds the feed's lock, so an overlapping check waits and skips it.
-              yield* library.refresh(existing.id).pipe(
+              yield* library.refresh(existing.id, { useCache: true }).pipe(
                 library.exclusive(existing.id),
                 Effect.catchTag("SubscriptionNotFound", Effect.die),
                 // A failed first Subscribe must still fetch the Back Catalogue on Retry.
@@ -132,7 +132,7 @@ export class Subscriptions extends Context.Service<
             title_folded: Mentions.fold(feedUrl),
             subscribed_at: Date.now()
           })}`.pipe(Effect.orDie)
-          yield* library.refresh(id).pipe(
+          yield* library.refresh(id, { useCache: true }).pipe(
             library.exclusive(id),
             Effect.catchTag("SubscriptionNotFound", () => Effect.die("subscription vanished")),
             Effect.tapError(() =>
@@ -234,17 +234,27 @@ export class Subscriptions extends Context.Service<
               playback_settings: JSON.stringify(s.playbackSettings)
             })} ON CONFLICT (feed_url) DO NOTHING`
           }
+          if (metadata.episodes.length === 0) return
+          // Pre-fetch feedUrl -> subscriptionId once instead of N+1 queries inside the loop.
+          const uniqueFeedUrls = [...new Set(metadata.episodes.map((e) => e.feedUrl))]
+          const subByFeedUrl = new Map<string, string>()
+          for (let offset = 0; offset < uniqueFeedUrls.length; offset += 500) {
+            const chunk = uniqueFeedUrls.slice(offset, offset + 500)
+            const rows = yield* sql<{ id: string; feed_url: string }>`
+              SELECT id, feed_url FROM subscription WHERE ${sql.in("feed_url", chunk)}`
+            for (const row of rows) subByFeedUrl.set(row.feed_url, row.id)
+          }
+          const episodeRows: Array<Record<string, unknown>> = []
           for (const e of metadata.episodes) {
-            const [subscription] = yield* sql<{ id: string }>`
-              SELECT id FROM subscription WHERE feed_url = ${e.feedUrl}`
-            if (subscription === undefined) {
+            const subscriptionId = subByFeedUrl.get(e.feedUrl)
+            if (subscriptionId === undefined) {
               return yield* new Api.MissingSubscription({ feedUrl: e.feedUrl })
             }
             // Refresh may have changed a guid while retaining its old hashed id.
             // A fresh id avoids colliding with that different, existing identity.
-            yield* sql`INSERT INTO episode ${sql.insert({
+            episodeRows.push({
               id: `ep_${randomUUID()}`,
-              subscription_id: subscription.id,
+              subscription_id: subscriptionId,
               guid: e.guid,
               title: e.title,
               title_folded: Mentions.fold(e.title),
@@ -256,7 +266,13 @@ export class Subscriptions extends Context.Service<
               artwork_url: e.artwork?.url ?? null,
               chapters: JSON.stringify(e.chapters),
               audio_updated_at: e.audioUpdatedAt
-            })} ON CONFLICT (subscription_id, guid) DO NOTHING`
+            })
+          }
+          for (let offset = 0; offset < episodeRows.length; offset += 128) {
+            const [first, ...rest] = episodeRows.slice(offset, offset + 128)
+            if (first !== undefined) {
+              yield* sql`INSERT INTO episode ${sql.insert([first, ...rest])} ON CONFLICT (subscription_id, guid) DO NOTHING`
+            }
           }
         }).pipe(sql.withTransaction, Effect.catchTag("SqlError", Effect.die))
 

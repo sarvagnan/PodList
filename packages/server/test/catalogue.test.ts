@@ -2,6 +2,7 @@ import { readFileSync } from "node:fs"
 import { assert, describe, it } from "@effect/vitest"
 import { Effect, Layer } from "effect"
 import { HttpClient, HttpClientResponse } from "effect/http"
+import { SqlClient } from "effect/sql"
 import { Catalogue } from "../src/Catalogue.ts"
 import * as Database from "../src/Database.ts"
 import { parseFeed } from "../src/FeedParser.ts"
@@ -107,5 +108,90 @@ describe("catalogue changes", () => {
           first.episodes.find((e) => e.guid === episode.guid)?.id
         )
       }).pipe(Effect.provide(services))
+  )
+
+  it.effect("bumps catalogue_change.seq on INSERT OR IGNORE after a delete tombstone", () =>
+    Effect.gen(function* () {
+      const sql = yield* SqlClient.SqlClient
+      yield* sql`INSERT INTO subscription (id, feed_url, title, subscribed_at)
+        VALUES ('sub-tomb', 'https://example.test/tomb.xml', 'Tomb', 0)`
+      yield* sql`DELETE FROM subscription WHERE id = 'sub-tomb'`
+      const [before] = yield* sql<{ seq: number }>`
+        SELECT seq FROM catalogue_change WHERE kind = 'subscription' AND row_id = 'sub-tomb'`
+      yield* sql`INSERT OR IGNORE INTO subscription (id, feed_url, title, subscribed_at)
+        VALUES ('sub-tomb', 'https://example.test/tomb.xml', 'Tomb Again', 1)`
+      const [after] = yield* sql<{ seq: number }>`
+        SELECT seq FROM catalogue_change WHERE kind = 'subscription' AND row_id = 'sub-tomb'`
+      assert.isAbove(after!.seq, before!.seq)
+    }).pipe(Effect.provide(services))
+  )
+
+  it.effect("handles empty feeds and fallback matching without scanning archive descriptions", () =>
+    Effect.gen(function* () {
+      const library = yield* Library
+      const sql = yield* SqlClient.SqlClient
+      yield* sql`INSERT INTO subscription (id, feed_url, title, subscribed_at)
+        VALUES ('sub-small', 'https://example.test/small.xml', 'Small', 0)`
+
+      assert.deepStrictEqual(
+        yield* library.store("sub-small", {
+          title: "Small",
+          author: null,
+          description: "",
+          artworkUrl: null,
+          link: null,
+          episodes: []
+        }),
+        { added: 0, changed: 0 }
+      )
+
+      const first = yield* library.store("sub-small", {
+        title: "Small",
+        author: null,
+        description: "",
+        artworkUrl: null,
+        link: null,
+        episodes: [
+          {
+            guid: "g-1",
+            title: "Ep 1",
+            description: "Original notes",
+            published: 1000,
+            duration: 600,
+            audioUrl: "https://example.test/1.mp3",
+            link: null,
+            artworkUrl: null,
+            chaptersUrl: null
+          }
+        ]
+      })
+      assert.deepStrictEqual(first, { added: 1, changed: 0 })
+
+      // Fallback match by audioUrl when guid changes, preserving row identity & updating description.
+      const renamed = yield* library.store("sub-small", {
+        title: "Small",
+        author: null,
+        description: "",
+        artworkUrl: null,
+        link: null,
+        episodes: [
+          {
+            guid: "g-1-renamed",
+            title: "Ep 1",
+            description: "Updated notes",
+            published: 1000,
+            duration: 600,
+            audioUrl: "https://example.test/1.mp3",
+            link: null,
+            artworkUrl: null,
+            chaptersUrl: null
+          }
+        ]
+      })
+      assert.deepStrictEqual(renamed, { added: 0, changed: 1 })
+      const rows = yield* sql<{ guid: string; description: string }>`
+        SELECT guid, description FROM episode WHERE subscription_id = 'sub-small'`
+      assert.deepStrictEqual(rows, [{ guid: "g-1-renamed", description: "Updated notes" }])
+    }).pipe(Effect.provide(services))
   )
 })

@@ -21,7 +21,14 @@ import {
   SubscriptionRef
 } from "effect"
 import * as Reactivity from "effect/reactivity/Reactivity"
-import { catalogueKey, chaptersKey, DataLayer, storedChaptersKey } from "../data/DataLayer.ts"
+import {
+  catalogueKey,
+  chaptersKey,
+  DataLayer,
+  type EpisodeSummary,
+  recordBatch,
+  storedChaptersKey
+} from "../data/DataLayer.ts"
 import { nextChapterStart, type PlayerChapter, toPlayerChapter } from "../lib/chapters.ts"
 import { effectiveSettings } from "../lib/playbackSettings.ts"
 import { Player } from "../platform/Player.ts"
@@ -66,6 +73,14 @@ export const backSeconds = 15
 export const forwardSeconds = 30
 
 const decodeChange = Schema.decodeUnknownSync(Operation.Change)
+
+// Optimistic episode metadata seeded from already-loaded list summaries so NowPlaying
+// renders immediately on playEntry without waiting for a playbackEpisode round-trip.
+let episodeSummarySeed: ReadonlyMap<string, EpisodeSummary> = new Map()
+
+export function seedEpisodeSummaries(episodes: ReadonlyMap<string, EpisodeSummary>) {
+  episodeSummarySeed = new Map(episodes)
+}
 
 export class Playback extends Context.Service<
   Playback,
@@ -123,19 +138,27 @@ export class Playback extends Context.Service<
             return { url: downloaded ?? host ?? fallback, proxyUrl: fallback }
           })
         let sample: Listening.Sample | null = null
-        let pending: Array<Listening.Amount> = []
+        let pending: Array<{ day: string; subscriptionId: string; seconds: number }> = []
         let lastReport = { at: 0, position: -1 }
-        // The loaded Entry's Played threshold, and whether it has been finished (marked
-        // Played) and has reached the end of its audio.
-        let loaded = {
-          threshold: null as number | null,
-          finished: false,
-          ended: false,
-          subscriptionId: null as string | null,
-          override: {} as PlaybackSettings.PlaybackSettingsOverride,
-          skipOutro: 0,
-          audioUrl: null as string | null
+        // Monotonic generation separating optimistic display metadata in `now` from the
+        // audio track actually attached to `player`. Events from an earlier generation
+        // (or while a new track is still loading) are ignored.
+        let loadGeneration = 0
+        type LoadedTrack = {
+          readonly generation: number
+          readonly playlistId: string
+          readonly episodeId: string
+          threshold: number | null
+          finished: boolean
+          ended: boolean
+          subscriptionId: string | null
+          override: PlaybackSettings.PlaybackSettingsOverride
+          skipOutro: number
+          audioUrl: string | null
         }
+        let loaded: LoadedTrack | null = null
+        const isAttached = (track: LoadedTrack | null): track is LoadedTrack =>
+          track !== null && track.generation === loadGeneration
 
         const target = (state: State.State) => {
           const playlist = state.playlists.find((p) => p.id === state.activePlaylistId)
@@ -153,6 +176,9 @@ export class Playback extends Context.Service<
             const next = target(state)
             const current = yield* SubscriptionRef.get(now)
             if (next === undefined) {
+              loadGeneration += 1
+              loaded = null
+              sample = null
               if (current !== null) {
                 yield* player.pause
                 yield* SubscriptionRef.set(now, null)
@@ -160,8 +186,11 @@ export class Playback extends Context.Service<
               return
             }
             if (
+              isAttached(loaded) &&
               current?.playlistId === next.playlist.id &&
               current.episodeId === next.entry.episodeId &&
+              loaded.playlistId === next.playlist.id &&
+              loaded.episodeId === next.entry.episodeId &&
               !loaded.finished
             ) {
               // Another Device listened to this Entry since this one last reported: the
@@ -179,20 +208,33 @@ export class Playback extends Context.Service<
               return
             }
             // Leaving an Entry: keep where it got to.
-            if (current !== null) yield* report(current.position)
+            if (current !== null && isAttached(loaded)) yield* report(current.position)
+            const generation = ++loadGeneration
+            loaded = null
             sample = null
+            pending = []
+            const previousSleep = current?.sleep ?? null
+            const seeded = episodeSummarySeed.get(next.entry.episodeId)
+            if (seeded !== undefined) {
+              yield* SubscriptionRef.set(now, {
+                playlistId: next.playlist.id,
+                episodeId: next.entry.episodeId,
+                title: seeded.title,
+                podcast: seeded.podcast,
+                artworkUrl: seeded.artworkUrl,
+                duration: seeded.duration,
+                chapters: [],
+                playing: false,
+                position: next.entry.position,
+                error: null,
+                note: null,
+                speed: state.playbackSettings.speed,
+                sleep: previousSleep?._tag === "At" ? previousSleep : null
+              })
+            }
             const { threshold, subscriptionId, override, audioUrl, ...info } =
               yield* engine.playbackEpisode(next.entry.episodeId)
             const settings = effectiveSettings(state.playbackSettings, override)
-            loaded = {
-              threshold,
-              finished: false,
-              ended: false,
-              subscriptionId,
-              override,
-              skipOutro: settings.skipOutro,
-              audioUrl
-            }
             // Skip intro: an Episode started from (near) the beginning starts after it.
             const startAt =
               settings.skipIntro > 0 &&
@@ -200,7 +242,6 @@ export class Playback extends Context.Service<
               (info.duration === null || info.duration > settings.skipIntro)
                 ? settings.skipIntro
                 : next.entry.position
-            const previousSleep = current?.sleep ?? null
             const track: NowPlaying = {
               playlistId: next.playlist.id,
               episodeId: next.entry.episodeId,
@@ -213,8 +254,6 @@ export class Playback extends Context.Service<
               // A timer in minutes carries on to the next Episode; the others were for this one.
               sleep: previousSleep?._tag === "At" ? previousSleep : null
             }
-            lastReport = { at: yield* Clock.currentTimeMillis, position: next.entry.position }
-            yield* SubscriptionRef.set(now, track)
             yield* player.load({
               ...(yield* sources(track.episodeId, audioUrl)),
               volumeBoost: settings.volumeBoost,
@@ -225,6 +264,31 @@ export class Playback extends Context.Service<
             })
             yield* player.setRate(settings.speed)
             yield* player.setVolumeBoost(settings.volumeBoost)
+            loaded = {
+              generation,
+              playlistId: track.playlistId,
+              episodeId: track.episodeId,
+              threshold,
+              finished: false,
+              ended: false,
+              subscriptionId,
+              override,
+              skipOutro: settings.skipOutro,
+              audioUrl
+            }
+            lastReport = { at: yield* Clock.currentTimeMillis, position: next.entry.position }
+            if (
+              seeded === undefined ||
+              track.title !== seeded.title ||
+              track.podcast !== seeded.podcast ||
+              track.artworkUrl !== seeded.artworkUrl ||
+              track.duration !== seeded.duration ||
+              track.position !== next.entry.position ||
+              track.speed !== state.playbackSettings.speed ||
+              track.chapters.length > 0
+            ) {
+              yield* SubscriptionRef.set(now, track)
+            }
             // Stored Chapters show now; looking for others waits until it plays.
             chaptersLookup = null
           }).pipe(loading.withPermits(1))
@@ -232,13 +296,17 @@ export class Playback extends Context.Service<
         const report = (position: number) =>
           Effect.gen(function* () {
             const current = yield* SubscriptionRef.get(now)
+            const active = loaded
             // A finished Entry has been reset or removed; later Positions would undo that.
             if (
               current === null ||
+              !isAttached(active) ||
+              current.playlistId !== active.playlistId ||
+              current.episodeId !== active.episodeId ||
               !PlaybackSession.shouldReport(
                 position,
                 lastReport.position,
-                loaded.finished,
+                active.finished,
                 pending.length > 0
               )
             )
@@ -247,15 +315,15 @@ export class Playback extends Context.Service<
             lastReport = { at, position }
             const listening = pending
             pending = []
-            if (loaded.finished) {
+            if (active.finished) {
               yield* engine.record(decodeChange({ _tag: "RecordListening", amounts: listening }))
               return
             }
             yield* engine.record(
               decodeChange({
                 _tag: "ReportPosition",
-                playlistId: current.playlistId,
-                episodeId: current.episodeId,
+                playlistId: active.playlistId,
+                episodeId: active.episodeId,
                 position: Units.Seconds.make(Math.max(0, position)),
                 listenedAt: at,
                 ...(listening.length === 0 ? {} : { listening })
@@ -301,21 +369,32 @@ export class Playback extends Context.Service<
          * Cursor on, records History and applies Clear on Played. */
         const finish = Effect.gen(function* () {
           const current = yield* SubscriptionRef.get(now)
-          if (current === null || loaded.finished) return
+          const active = loaded
+          if (
+            current === null ||
+            !isAttached(active) ||
+            current.playlistId !== active.playlistId ||
+            current.episodeId !== active.episodeId ||
+            active.finished
+          )
+            return
           yield* report(current.position)
-          loaded = { ...loaded, finished: true }
+          if (!isAttached(loaded) || loaded !== active) return
+          active.finished = true
           yield* engine.record(
             decodeChange({
               _tag: "MarkPlayed",
-              episodeId: current.episodeId,
-              source: { _tag: "Playback", playlistId: current.playlistId }
+              episodeId: active.episodeId,
+              source: { _tag: "Playback", playlistId: active.playlistId }
             })
           )
         })
 
         /** Finished but not at the end yet: stay on it rather than jumping to the next Entry. */
         const holding = (n: NowPlaying | null) =>
-          n !== null && PlaybackSession.holdLoaded(n.playing, loaded.finished, loaded.ended)
+          n !== null &&
+          isAttached(loaded) &&
+          PlaybackSession.holdLoaded(n.playing, loaded.finished, loaded.ended)
 
         const start = player.play.pipe(
           Effect.catch((e) => update((n) => ({ ...n, playing: false, error: e.message })))
@@ -360,7 +439,9 @@ export class Playback extends Context.Service<
             const current = yield* SubscriptionRef.get(now)
             if (current === null) return
             const position = Math.max(0, Math.min(seconds, current.duration ?? seconds))
-            yield* report(current.position)
+            // Flush accrued listening at the pre-seek boundary before jumping; when no
+            // listening is pending, emit a single report for the target position.
+            if (pending.length > 0) yield* report(current.position)
             sample = null
             yield* player.seek(position)
             yield* update((n) => ({ ...n, position }))
@@ -379,12 +460,19 @@ export class Playback extends Context.Service<
         const playEntry = (playlistId: string, episodeId: string) =>
           Effect.gen(function* () {
             const state = yield* SubscriptionRef.get(engine.state)
-            if (state.activePlaylistId !== playlistId) {
-              yield* engine.record(decodeChange({ _tag: "SetActivePlaylist", playlistId }))
-            }
             const playlist = state.playlists.find((p) => p.id === playlistId)
-            if (playlist?.cursor !== episodeId) {
-              yield* engine.record(decodeChange({ _tag: "SetCursor", playlistId, episodeId }))
+            if (state.activePlaylistId !== playlistId || playlist?.cursor !== episodeId) {
+              // Batch SetActivePlaylist + SetCursor so subscribers never observe a
+              // transient cursor === null state that unmounts NowPlaying and reflows.
+              yield* recordBatch(engine, function* (current) {
+                if (current.activePlaylistId !== playlistId) {
+                  current = yield decodeChange({ _tag: "SetActivePlaylist", playlistId })
+                }
+                const targetPlaylist = current.playlists.find((p) => p.id === playlistId)
+                if (targetPlaylist?.cursor !== episodeId) {
+                  yield decodeChange({ _tag: "SetCursor", playlistId, episodeId })
+                }
+              })
             }
             yield* follow(yield* SubscriptionRef.get(engine.state))
             if ((yield* SubscriptionRef.get(now)) !== null) yield* start
@@ -393,10 +481,13 @@ export class Playback extends Context.Service<
         /** The Episode is over (its audio ended, or skip outro reached): finish it, then go on
          * to the Playlist's next Entry, unless the sleep timer said to stop here. */
         const endOfEpisode: Effect.Effect<void> = Effect.gen(function* () {
+          const active = loaded
+          if (!isAttached(active)) return
           const current = yield* SubscriptionRef.get(now)
           if (current !== null) yield* report(current.position)
           yield* finish
-          loaded = { ...loaded, ended: true }
+          if (!isAttached(loaded) || loaded !== active) return
+          active.ended = true
           const ended = yield* SubscriptionRef.get(now)
           yield* update((n) => ({ ...n, playing: false }))
           yield* follow(yield* SubscriptionRef.get(engine.state))
@@ -413,101 +504,128 @@ export class Playback extends Context.Service<
         yield* player.events.pipe(
           Stream.runForEach((event) =>
             Effect.gen(function* () {
+              const active = loaded
+              if (!isAttached(active)) return
+              const generation = active.generation
+              const stillCurrent = () =>
+                loaded === active &&
+                loaded.generation === generation &&
+                generation === loadGeneration
               switch (event._tag) {
                 case "Discontinuity":
                   sample = null
                   return
                 case "Playing": {
                   const current = yield* SubscriptionRef.get(now)
+                  if (!stillCurrent()) return
                   sample =
                     current === null
                       ? null
                       : { at: yield* Clock.currentTimeMillis, position: current.position }
-                  if (current !== null) yield* lookUpChapters(current.episodeId)
-                  return yield* update((n) => ({ ...n, playing: true, error: null }))
+                  if (current !== null) yield* lookUpChapters(active.episodeId)
+                  if (!stillCurrent()) return
+                  return yield* update((n) =>
+                    n.episodeId === active.episodeId ? { ...n, playing: true, error: null } : n
+                  )
                 }
                 case "Paused": {
                   sample = null
-                  yield* update((n) => ({ ...n, playing: false }))
+                  yield* update((n) =>
+                    n.episodeId === active.episodeId ? { ...n, playing: false } : n
+                  )
+                  if (!stillCurrent()) return
                   const current = yield* SubscriptionRef.get(now)
                   if (current !== null) yield* report(current.position)
                   return
                 }
                 case "Position": {
                   const previous = yield* SubscriptionRef.get(now)
+                  if (!stillCurrent() || previous?.episodeId !== active.episodeId) return
                   const point = { at: yield* Clock.currentTimeMillis, position: event.seconds }
-                  if (previous?.playing && loaded.subscriptionId !== null) {
+                  if (!stillCurrent()) return
+                  if (previous.playing && active.subscriptionId !== null) {
+                    const subscriptionId = active.subscriptionId
                     for (const amount of Listening.sample(
                       sample,
                       point,
                       previous.speed,
                       new Date(point.at).getTimezoneOffset()
                     )) {
-                      const index = pending.findIndex(
-                        (a) => a.day === amount.day && a.subscriptionId === loaded.subscriptionId
+                      const existing = pending.find(
+                        (a) => a.day === amount.day && a.subscriptionId === subscriptionId
                       )
-                      const value = {
-                        ...amount,
-                        subscriptionId: loaded.subscriptionId,
-                        seconds: amount.seconds + (index < 0 ? 0 : (pending[index]?.seconds ?? 0))
+                      if (existing === undefined) {
+                        pending.push({
+                          day: amount.day,
+                          subscriptionId,
+                          seconds: amount.seconds
+                        })
+                      } else {
+                        existing.seconds += amount.seconds
                       }
-                      const decoded = Schema.decodeUnknownSync(Listening.Amount)(value)
-                      if (index < 0) pending.push(decoded)
-                      else pending[index] = decoded
                     }
                   }
-                  sample = previous?.playing ? point : null
-                  yield* update((n) => ({
-                    ...n,
-                    position: event.seconds,
-                    duration: event.duration ?? n.duration
-                  }))
+                  sample = previous.playing ? point : null
+                  yield* update((n) =>
+                    n.episodeId === active.episodeId
+                      ? {
+                          ...n,
+                          position: event.seconds,
+                          duration: event.duration ?? n.duration
+                        }
+                      : n
+                  )
+                  if (!stillCurrent()) return
                   const current = yield* SubscriptionRef.get(now)
+                  if (!stillCurrent() || current === null || current.episodeId !== active.episodeId)
+                    return
                   if (
-                    current !== null &&
                     PlayedRules.isFinished(
                       Units.Seconds.make(event.seconds),
                       current.duration === null ? null : Units.Seconds.make(current.duration),
-                      loaded.threshold === null ? null : Units.Seconds.make(loaded.threshold)
+                      active.threshold === null ? null : Units.Seconds.make(active.threshold)
                     )
                   ) {
                     yield* finish
+                    if (!stillCurrent()) return
                   }
                   // Skip outro: the last seconds count as the end of the Episode.
                   if (
-                    current?.playing &&
-                    loaded.skipOutro > 0 &&
+                    current.playing &&
+                    active.skipOutro > 0 &&
                     current.duration !== null &&
-                    !loaded.ended &&
-                    event.seconds >= current.duration - loaded.skipOutro
+                    !active.ended &&
+                    event.seconds >= current.duration - active.skipOutro
                   ) {
                     yield* player.pause
                     return yield* endOfEpisode
                   }
-                  if (
-                    current?.sleep?._tag === "EndOfChapter" &&
-                    event.seconds >= current.sleep.at
-                  ) {
+                  if (current.sleep?._tag === "EndOfChapter" && event.seconds >= current.sleep.at) {
                     yield* clearSleep
                     yield* player.pause
                   }
-                  const at = yield* Clock.currentTimeMillis
                   if (
-                    current?.playing &&
-                    at - lastReport.at >= (options.reportEveryMillis ?? reportEveryMillis)
+                    current.playing &&
+                    point.at - lastReport.at >= (options.reportEveryMillis ?? reportEveryMillis)
                   ) {
                     yield* report(event.seconds)
                   }
                   return
                 }
                 case "Ended":
-                  if (loaded.ended) return
+                  if (active.ended) return
                   return yield* endOfEpisode
                 case "Notice":
-                  return yield* update((n) => ({ ...n, note: event.message }))
+                  return yield* update((n) =>
+                    n.episodeId === active.episodeId ? { ...n, note: event.message } : n
+                  )
                 case "Failed":
                   sample = null
-                  return yield* update((n) => ({ ...n, playing: false, error: event.message }))
+                  return yield* update((n) =>
+                    n.episodeId === active.episodeId
+                      ? { ...n, playing: false, error: event.message }
+                      : n
+                  )
               }
             })
           ),
@@ -579,56 +697,74 @@ export class Playback extends Context.Service<
 
         // A fresh Device can receive its State before the catalogue: fill in the loaded
         // Entry's details once the Episode arrives, and Chapters stored once its download lands.
+        const refreshLoaded = (onlyWhenMissing: boolean) =>
+          Effect.gen(function* () {
+            const current = yield* SubscriptionRef.get(now)
+            const active = loaded
+            if (current === null || !isAttached(active)) return
+            if (onlyWhenMissing && active.audioUrl !== null && current.title !== "") return
+            const { threshold, audioUrl, ...info } = yield* engine.playbackEpisode(
+              current.episodeId
+            )
+            if (audioUrl !== null && active.audioUrl !== audioUrl) {
+              active.audioUrl = audioUrl
+              const settings = effectiveSettings(
+                (yield* SubscriptionRef.get(engine.state)).playbackSettings,
+                info.override
+              )
+              yield* player.load({
+                ...(yield* sources(current.episodeId, audioUrl)),
+                volumeBoost: settings.volumeBoost,
+                title: info.title,
+                podcast: info.podcast,
+                artworkUrl: lockScreenArt(info.artworkUrl),
+                startAt: current.position
+              })
+              yield* player.setRate(current.speed)
+              if (current.playing) yield* start
+            }
+            active.threshold = threshold
+            active.subscriptionId = info.subscriptionId
+            if (
+              info.title === current.title &&
+              info.artworkUrl === current.artworkUrl &&
+              info.chapters.length <= current.chapters.length
+            ) {
+              return
+            }
+            yield* update((n) =>
+              n.episodeId === current.episodeId
+                ? {
+                    ...n,
+                    ...info,
+                    duration: n.duration ?? info.duration,
+                    chapters: info.chapters.length > 0 ? info.chapters : n.chapters
+                  }
+                : n
+            )
+            yield* player.describe({ ...info, artworkUrl: lockScreenArt(info.artworkUrl) })
+          }).pipe(loading.withPermits(1))
+
+        yield* reactivity
+          .stream([catalogueKey], refreshLoaded(true))
+          .pipe(Stream.runDrain, Effect.forkScoped)
+        let chaptersStreamReady = false
         yield* reactivity
           .stream(
-            [catalogueKey, chaptersKey],
-            Effect.gen(function* () {
-              const current = yield* SubscriptionRef.get(now)
-              if (current === null) return
-              const { threshold, audioUrl, ...info } = yield* engine.playbackEpisode(
-                current.episodeId
-              )
-              if (audioUrl !== null && loaded.audioUrl !== audioUrl) {
-                loaded = { ...loaded, audioUrl }
-                const settings = effectiveSettings(
-                  (yield* SubscriptionRef.get(engine.state)).playbackSettings,
-                  info.override
-                )
-                yield* player.load({
-                  ...(yield* sources(current.episodeId, audioUrl)),
-                  volumeBoost: settings.volumeBoost,
-                  title: info.title,
-                  podcast: info.podcast,
-                  artworkUrl: lockScreenArt(info.artworkUrl),
-                  startAt: current.position
-                })
-                yield* player.setRate(current.speed)
-                if (current.playing) yield* start
+            [chaptersKey],
+            Effect.suspend(() => {
+              if (!chaptersStreamReady) {
+                chaptersStreamReady = true
+                return Effect.void
               }
-              loaded = { ...loaded, threshold, subscriptionId: info.subscriptionId }
-              if (
-                info.title === current.title &&
-                info.artworkUrl === current.artworkUrl &&
-                info.chapters.length <= current.chapters.length
-              ) {
-                return
-              }
-              yield* update((n) =>
-                n.episodeId === current.episodeId
-                  ? {
-                      ...n,
-                      ...info,
-                      duration: n.duration ?? info.duration,
-                      chapters: info.chapters.length > 0 ? info.chapters : n.chapters
-                    }
-                  : n
-              )
-              yield* player.describe({ ...info, artworkUrl: lockScreenArt(info.artworkUrl) })
-            }).pipe(loading.withPermits(1))
+              return refreshLoaded(false)
+            })
           )
           .pipe(Stream.runDrain, Effect.forkScoped)
 
         const retry = Effect.gen(function* () {
+          loadGeneration += 1
+          loaded = null
           yield* SubscriptionRef.set(now, null)
           yield* follow(yield* SubscriptionRef.get(engine.state))
           if ((yield* SubscriptionRef.get(now)) !== null) yield* start

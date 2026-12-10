@@ -18,6 +18,7 @@ tasks.test {
     useJUnitPlatform()
     systemProperty("podlist.protocol", rootProject.file("../../packages/domain/protocol").absolutePath)
     systemProperty("podlist.repo", rootProject.file("../..").absolutePath)
+    System.getProperty("podlist.bench.full")?.let { systemProperty("podlist.bench.full", it) }
     inputs.dir(rootProject.file("../../packages/domain/protocol"))
     inputs.files(rootProject.file("../../packages/domain/src/Sql.ts"), rootProject.file("../../packages/web/src/platform/LocalDb.ts"))
     inputs.files(rootProject.file("app/src/main/res/values/strings.xml"), rootProject.file("app/src/main/kotlin/app/podlist/MainActivity.kt"), rootProject.file("../../packages/web/ui-flows/demo.mjs"))

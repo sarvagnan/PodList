@@ -7,6 +7,7 @@ import android.content.Intent
 import android.media.audiofx.LoudnessEnhancer
 import android.net.Uri
 import android.os.SystemClock
+import androidx.compose.runtime.Immutable
 import androidx.media3.common.*
 import androidx.media3.datasource.DefaultDataSource
 import androidx.media3.datasource.DefaultHttpDataSource
@@ -24,15 +25,22 @@ import kotlinx.coroutines.flow.collectLatest
 import kotlinx.coroutines.flow.first
 import java.util.TimeZone
 
+@Immutable
+internal data class PlaybackProgress(
+    val episodeId: String? = null,
+    val position: Double = 0.0,
+    val duration: Double? = null,
+)
+
+@Immutable
 internal data class PlaybackUi(
     val playlistId: String, val playlistName: String, val metadata: PlaybackMetadata,
     val position: Double, val duration: Double?, val playing: Boolean, val speed: Float,
     val nextCount: Int, val sleep: SleepTimer?, val error: Boolean = false, val buffering: Boolean = false,
-    val activePlaylistName: String = playlistName, val activeNextCount: Int = nextCount
-) {
-    val chapterIndex get() = PlaybackPolicy.chapterIndex(metadata.chapters, position)
-    val artwork get() = PlaybackPolicy.artwork(metadata.chapters, position, metadata.episodeArtwork, metadata.podcastArtwork)
-}
+    val activePlaylistName: String = playlistName, val activeNextCount: Int = nextCount,
+    val chapterIndex: Int = PlaybackPolicy.chapterIndex(metadata.chapters, position),
+    val artwork: String? = PlaybackPolicy.artwork(metadata.chapters, position, metadata.episodeArtwork, metadata.podcastArtwork),
+)
 internal interface PlaybackHost {
     fun playNow(episode: String)
     fun playEntry(playlist: String, episode: String)
@@ -186,7 +194,7 @@ class PlaybackService : MediaLibraryService(), PlaybackHost {
 
     private fun tick() {
         if (!audio.playWhenReady && timer !is SleepTimer.Until) return
-        if (audio.isPlaying) recordEvent(ListeningSession.Event.Position(position(), knownDuration()))
+        if (audio.isPlaying) recordEvent(ListeningSession.Event.Position(position(), knownDuration()), periodic = true)
         val now = SystemClock.elapsedRealtime()
         val atBoundary = info != null && !ended &&
             PlaybackPolicy.boundary(position(), knownDuration(), settings.skipOutro, false, timer, now) != PlaybackBoundary.Continue
@@ -202,7 +210,7 @@ class PlaybackService : MediaLibraryService(), PlaybackHost {
                     SystemClock.elapsedRealtime() - loadingAt >= 10_000) fallback()
             }
         }
-        publish()
+        publishTick()
     }
 
     private fun enqueue(action: suspend () -> Unit) = events.command(action)
@@ -228,13 +236,36 @@ class PlaybackService : MediaLibraryService(), PlaybackHost {
         }
     }
 
-    private fun recordEvent(event: ListeningSession.Event) {
+    private fun isImmediateSyncEvent(event: ListeningSession.Event): Boolean = when (event) {
+        ListeningSession.Event.Pause,
+        is ListeningSession.Event.Seek,
+        is ListeningSession.Event.Speed,
+        ListeningSession.Event.Failure,
+        ListeningSession.Event.ExternalPlayed,
+        ListeningSession.Event.Ended,
+        ListeningSession.Event.Flush -> true
+        ListeningSession.Event.Play,
+        is ListeningSession.Event.Position,
+        is ListeningSession.Event.Metadata,
+        is ListeningSession.Event.RemotePosition,
+        ListeningSession.Event.Discontinuity -> false
+    }
+
+    private fun recordEvent(event: ListeningSession.Event, periodic: Boolean = false) {
         val at = System.currentTimeMillis()
         val offset = -TimeZone.getDefault().getOffset(at) / 60_000
         val changes = accounting?.accept(event, at, offset).orEmpty()
         changes.filterIsInstance<Change.ReportPosition>().lastOrNull()?.let { reportAt = it.listenedAt }
         val session = loadedSession ?: return
-        if (changes.isNotEmpty()) lastAccountingWrite = writes.submit { session.db.recordAll(changes, at) }
+        if (changes.isNotEmpty()) {
+            val deferSync = periodic && changes.all { it is Change.ReportPosition || it is Change.RecordListening }
+            lastAccountingWrite = writes.submit {
+                session.db.recordAll(changes, at, triggerSync = !deferSync)
+                if (deferSync) model.requestDeferredSync()
+            }
+        } else if (!periodic && isImmediateSyncEvent(event)) {
+            lastAccountingWrite = writes.submit { model.flushDeferredSync() }
+        }
     }
     private suspend fun follow(force: Boolean = false, play: Boolean = false) {
         if (!force && PlaybackPolicy.holdLoaded(audio.playWhenReady, accounting?.finished == true, ended)) return
@@ -248,7 +279,7 @@ class PlaybackService : MediaLibraryService(), PlaybackHost {
             internalChange = true
             audio.stop(); audio.clearMediaItems()
             internalChange = false
-            info = null; accounting = null; model.playback.value = null
+            info = null; accounting = null; model.clearPlayback()
             return
         }
         val playlist = target.playlist
@@ -419,7 +450,7 @@ class PlaybackService : MediaLibraryService(), PlaybackHost {
         pauseAudio(); event(ListeningSession.Event.Flush)
         internalChange = true; audio.stop(); audio.clearMediaItems(); internalChange = false
         info = null; accounting = null; timer = null; loadedSession = null
-        model.playback.value = null
+        model.clearPlayback()
     }
     private fun boost() {
         enhancer?.release(); enhancer = null
@@ -470,19 +501,73 @@ class PlaybackService : MediaLibraryService(), PlaybackHost {
         queueSummary = withContext(Dispatchers.IO) { session.db.playbackQueueSummary(playlist, episode) }
     }
 
-    private fun publish() {
+    private fun publishTick() {
         val metadata = info ?: return
+        val pos = position()
+        val dur = knownDuration()
+        val chapterIndex = PlaybackPolicy.chapterIndex(metadata.chapters, pos)
+        val artwork = PlaybackPolicy.artwork(metadata.chapters, pos, metadata.episodeArtwork, metadata.podcastArtwork)
+        val prevArtwork = model.playback.value?.artwork
+        val stateChanged = model.updatePlaybackTick(
+            episodeId = metadata.episodeId,
+            position = pos,
+            duration = dur,
+            chapterIndex = chapterIndex,
+            artwork = artwork,
+            playing = audio.isPlaying,
+            speed = audio.playbackParameters.speed,
+            buffering = audio.playbackState == Player.STATE_BUFFERING,
+            error = error,
+            sleep = timer,
+        )
+        if (stateChanged && artwork != prevArtwork) {
+            syncSystemMediaMetadata()
+        }
+    }
+
+    private fun syncSystemMediaMetadata() {
         val systemMetadata = item().mediaMetadata
         if (audio.mediaItemCount > 0 && audio.currentMediaItem?.mediaMetadata != systemMetadata) {
             internalChange = true
             audio.replaceMediaItem(0, audio.getMediaItemAt(0).buildUpon().setMediaMetadata(systemMetadata).build())
             internalChange = false
         }
+    }
+
+    private fun publish() {
+        val metadata = info ?: return
+        syncSystemMediaMetadata()
         val unavailable = getString(R.string.unavailable)
-        model.playback.value = PlaybackUi(playlistId!!, queueSummary.playlistName ?: unavailable, metadata,
-            position(), knownDuration(), audio.isPlaying, audio.playbackParameters.speed, queueSummary.nextCount,
+        val pos = position()
+        val dur = knownDuration()
+        val chapterIndex = PlaybackPolicy.chapterIndex(metadata.chapters, pos)
+        val artwork = PlaybackPolicy.artwork(metadata.chapters, pos, metadata.episodeArtwork, metadata.podcastArtwork)
+        model.playbackProgress.value = PlaybackProgress(metadata.episodeId, pos, dur)
+        val next = PlaybackUi(
+            playlistId!!, queueSummary.playlistName ?: unavailable, metadata,
+            pos, dur, audio.isPlaying, audio.playbackParameters.speed, queueSummary.nextCount,
             timer, error, audio.playbackState == Player.STATE_BUFFERING, queueSummary.activePlaylistName ?: unavailable,
-            queueSummary.activeNextCount)
+            queueSummary.activeNextCount, chapterIndex, artwork
+        )
+        val current = model.playback.value
+        if (current == null ||
+            current.playlistId != next.playlistId ||
+            current.playlistName != next.playlistName ||
+            current.metadata != next.metadata ||
+            current.duration != next.duration ||
+            current.playing != next.playing ||
+            current.speed != next.speed ||
+            current.nextCount != next.nextCount ||
+            current.sleep != next.sleep ||
+            current.error != next.error ||
+            current.buffering != next.buffering ||
+            current.activePlaylistName != next.activePlaylistName ||
+            current.activeNextCount != next.activeNextCount ||
+            current.chapterIndex != next.chapterIndex ||
+            current.artwork != next.artwork
+        ) {
+            model.playback.value = next
+        }
     }
 
     private val carLabels get() = CarBrowse.Labels(getString(R.string.app_name), getString(R.string.playlists), getString(R.string.views), getString(R.string.metadata_pending))
@@ -518,7 +603,7 @@ class PlaybackService : MediaLibraryService(), PlaybackHost {
         recordEvent(ListeningSession.Event.Flush)
         scope.cancel()
         model.playbackHost = null
-        model.playback.value = null
+        model.clearPlayback()
         enhancer?.release(); library.release(); audio.release()
         super.onDestroy()
     }

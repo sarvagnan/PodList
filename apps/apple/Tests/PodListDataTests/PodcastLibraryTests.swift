@@ -241,3 +241,41 @@ func sharedAppleDirectoryResults(_ vector: JSON) async throws {
     let library = PodcastLibrary(database: db, publisher: publisher)
     #expect(try await library.search("podcasts") == vector["standalone"].decode([DirectoryPodcast].self))
 }
+
+@Test func serverRefreshAllFeedsWithProgressUsesBatchEndpoint() async throws {
+    let db = try LocalDatabase(path: ":memory:")
+    try await db.ensureState()
+    let http = LibraryHTTPFixture()
+    let sub1 = Subscription(id: "s1", feedUrl: "https://example.com/1", title: "One", author: nil, description: nil, artwork: nil, subscribedAt: 1, unsubscribedAt: nil, playedThreshold: nil, playbackSettings: .init())
+    let sub2 = Subscription(id: "s2", feedUrl: "https://example.com/2", title: "Two", author: nil, description: nil, artwork: nil, subscribedAt: 1, unsubscribedAt: nil, playedThreshold: nil, playbackSettings: .init())
+    try await db.upsertLibrary(subscriptions: [sub1, sub2], episodes: [])
+    let source = PodcastLibrary(database: db, transport: http)
+    actor ProgressRecorder { var calls: [(Int, Int)] = []; func record(_ a: Int, _ b: Int) { calls.append((a, b)) } }
+    let recorder = ProgressRecorder()
+    let summary = try await source.refreshAllFeeds { completed, total in await recorder.record(completed, total) }
+    #expect(summary == RefreshSummary(checked: 4, updated: 2, notModified: 1, failed: 1))
+    #expect(await http.paths == ["POST /api/library/refresh"])
+    let recorded = await recorder.calls
+    #expect(recorded.count == 1 && recorded[0] == (4, 4))
+}
+
+@Test func directorySearchThumbnailRewritesLargeAppleCDNVariantsOnly() {
+    let apple600 = DirectoryPodcast(
+        title: "Show", author: "Host", feedUrl: "https://example.test/rss",
+        artworkUrl: "https://is1-ssl.mzstatic.com/image/thumb/Podcasts126/v4/ab/cd/ef/mza_1.png/600x600bb.jpg"
+    )
+    #expect(apple600.thumbnailArtworkUrl == "https://is1-ssl.mzstatic.com/image/thumb/Podcasts126/v4/ab/cd/ef/mza_1.png/200x200bb.jpg")
+    #expect(apple600.artworkUrl?.hasSuffix("/600x600bb.jpg") == true)
+
+    let apple100 = DirectoryPodcast(
+        title: "Small", author: nil, feedUrl: "https://example.test/small",
+        artworkUrl: "https://is1-ssl.mzstatic.com/image/thumb/x/100x100bb.jpg"
+    )
+    #expect(apple100.thumbnailArtworkUrl == apple100.artworkUrl)
+
+    let nonApple = DirectoryPodcast(
+        title: "Other", author: nil, feedUrl: "https://example.test/other",
+        artworkUrl: "https://cdn.example.com/600x600bb.jpg"
+    )
+    #expect(nonApple.thumbnailArtworkUrl == "https://cdn.example.com/600x600bb.jpg")
+}

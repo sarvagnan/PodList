@@ -98,8 +98,10 @@ internal fun RowScope.LabelledAction(icon: Int, label: String, enabled: Boolean 
 internal fun SelectionActionBar(selection: EpisodeSelection, data: ScreenData, session: Session, route: String?) {
     val model = LocalAppModel.current
     var adding by remember { mutableStateOf(false) }
-    val playlist = data.state.playlists.find { route == "playlist:${it.id}" }
-    val ordered = (playlist?.entries?.map { it.episodeId } ?: selection.order).filter { it in selection.ids }
+    val playlist = route?.takeIf { it.startsWith("playlist:") }?.substringAfter(':')?.let { data.playlistsById[it] }
+    val ordered = remember(playlist, selection.order, selection.ids) {
+        (playlist?.entries?.map { it.episodeId } ?: selection.order).filter { it in selection.ids }
+    }
     val allPlayed = ordered.isNotEmpty() && ordered.all { data.state.episodeStates[it]?.played != null }
     val allStarred = ordered.isNotEmpty() && ordered.all { data.state.episodeStates[it]?.starred == true }
     Surface(color = MaterialTheme.colorScheme.secondaryContainer, tonalElevation = 3.dp) {
@@ -128,15 +130,21 @@ internal fun SelectionActionBar(selection: EpisodeSelection, data: ScreenData, s
 @Composable
 internal fun SelectSubscriptionsScreen(data: ScreenData, session: Session, addPodcasts: () -> Unit) {
     val selection = LocalEpisodeSelection.current ?: return
-    val subscriptions = data.subscriptions.filter { it["unsubscribed_at"] == null }
-    SideEffect { selection.order = subscriptions.map { it["id"] as String }; selection.ids = selection.ids.intersect(selection.order.toSet()) }
+    val subscriptions = data.activeSubscriptions
+    val subIds = remember(subscriptions) { subscriptions.map { it["id"] as String } }
+    val subIdSet = remember(subIds) { subIds.toHashSet() }
+    SideEffect {
+        if (selection.order != subIds) selection.order = subIds
+        val pruned = selection.ids.intersect(subIdSet)
+        if (pruned != selection.ids) selection.ids = pruned
+    }
     if (subscriptions.isEmpty()) {
         EmptyState(R.string.no_subscriptions, R.string.add_podcasts, onAction = addPodcasts)
         return
     }
     LazyColumn(state = rememberBrowsingListState(), modifier = Modifier.listSelectionKeys(selection)) {
-        item { Hint(stringResource(R.string.m4_select_subscriptions_help)) }
-        items(subscriptions, key = { it["id"] as String }) { subscription ->
+        item(key = "hint", contentType = "hint") { Hint(stringResource(R.string.m4_select_subscriptions_help)) }
+        items(subscriptions, key = { it["id"] as String }, contentType = { "subscription" }) { subscription ->
             val id = subscription["id"] as String
             CheckRow(subscription["title"] as String, id in selection.ids, inset = true) { selection.toggle(id) }
         }
@@ -156,7 +164,7 @@ internal fun SubscriptionSelectionActionBar(selection: EpisodeSelection, data: S
     if (choosing) EditorSheet(stringResource(R.string.download_rule), { choosing = false }, doneEnabled = chosenMode != null, doneLabel = R.string.change_download_rule, done = {
         chosenMode?.let { mode ->
             val selected = selection.order.filter { it in selection.ids }
-            model.changeWithUndo(selected.map { id -> Change.SetDownloadRule(data.state.downloadRules.find { it.subscriptionId == id && it.deviceId == session.deviceId }?.copy(mode = mode) ?: DownloadRule(id, session.deviceId, mode, null)) }, R.plurals.download_rules_changed, formatArgs = listOf(selected.size), quantity = selected.size) { before -> selected.map { id -> Change.SetDownloadRule(before.downloadRules.find { it.subscriptionId == id && it.deviceId == session.deviceId } ?: DownloadRule(id, session.deviceId, DownloadMode.Never, null)) } }
+            model.changeWithUndo(selected.map { id -> Change.SetDownloadRule(data.downloadRuleFor(id, session.deviceId)?.copy(mode = mode) ?: DownloadRule(id, session.deviceId, mode, null)) }, R.plurals.download_rules_changed, formatArgs = listOf(selected.size), quantity = selected.size) { before -> selected.map { id -> Change.SetDownloadRule(before.downloadRules.find { it.subscriptionId == id && it.deviceId == session.deviceId } ?: DownloadRule(id, session.deviceId, DownloadMode.Never, null)) } }
             choosing = false
             selection.ids = emptySet()
         }

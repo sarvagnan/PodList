@@ -54,13 +54,17 @@ extension SQLite {
             """) { _ in true }.first == true
     }
 
-    private func episodeFacts() throws -> [String: EpisodeState] {
+    func episodeFacts() throws -> [String: EpisodeState] {
         var facts: [String: EpisodeState] = [:]
-        let decoder = JSONDecoder()
-        try scan("SELECT episode_id, played_source, starred FROM episode_state", []) { row in
+        let count = try read("SELECT count(*) FROM episode_state", map: { $0.int(0) }).first ?? nil
+        if let count, count > 0 {
+            facts.reserveCapacity(Int(count))
+        }
+        try scan("SELECT episode_id, played_at, played_source, starred FROM episode_state", []) { row in
             let id = row.text(0)!
-            let played = try row.text(1).map { try decoder.decode(Played.self, from: Data($0.utf8)) }
-            facts[id] = EpisodeState(episodeId: id, played: played, starred: row.int(2) == 1)
+            let playedAt = row.int(1)
+            let played = try row.withTextBytes(2) { try ProtocolJSON.decodePlayed(from: $0, playedAt: playedAt) }
+            facts[id] = EpisodeState(episodeId: id, played: played, starred: row.int(3) == 1)
         }
         return facts
     }

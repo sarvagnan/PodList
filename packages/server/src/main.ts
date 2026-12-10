@@ -4,22 +4,19 @@ import { dirname, join } from "node:path"
 import { NodeHttpServer, NodeRuntime } from "@effect/platform-node"
 import { Effect, Layer, Option } from "effect"
 import { FetchHttpClient, HttpRouter } from "effect/http"
-import { ArtworkRoute } from "./Artwork.ts"
 import * as Backup from "./Backup.ts"
 import { Catalogue } from "./Catalogue.ts"
 import { Chapters } from "./Chapters.ts"
+import { wireCompressionMiddleware } from "./Compression.ts"
 import { ServerConfig } from "./Config.ts"
 import * as Database from "./Database.ts"
 import { Directory } from "./Directory.ts"
-import { ApiRoutes } from "./Http.ts"
+import { serverRoutes } from "./Http.ts"
 import { Library } from "./Library.ts"
-import { LiveRoute } from "./Live.ts"
 import { liveWebSocketOptions } from "./LiveSocket.ts"
-import { AudioRoute } from "./Media.ts"
 import { Poller } from "./Poller.ts"
 import { Subscriptions } from "./Subscriptions.ts"
 import { SyncStore } from "./SyncStore.ts"
-import * as WebApp from "./WebApp.ts"
 
 const Main = Layer.unwrap(
   Effect.gen(function* () {
@@ -41,14 +38,12 @@ const Main = Layer.unwrap(
     const artworkDir = Option.getOrElse(config.artworkDir, () =>
       join(dirname(config.databasePath), "artwork")
     )
-    const Routes = Layer.mergeAll(ApiRoutes, LiveRoute, AudioRoute, ArtworkRoute(artworkDir))
+    const Routes = serverRoutes({
+      artworkDir,
+      webRoot: Option.getOrUndefined(config.webRoot)
+    })
     return Layer.mergeAll(
-      HttpRouter.serve(
-        Option.match(config.webRoot, {
-          onNone: () => Routes,
-          onSome: (root) => Layer.mergeAll(Routes, WebApp.route(root))
-        })
-      ),
+      HttpRouter.serve(Routes, { middleware: wireCompressionMiddleware }),
       Poller.background,
       Backup.background
     ).pipe(

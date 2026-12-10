@@ -23,9 +23,8 @@ class CarArtworkProvider : ContentProvider() {
         // Only a running app serves Artwork; a provider read never starts the app model.
         val app = context.applicationContext as PodListApplication
         val session = (if (app.modelInitialized) app.model.session.value else null) ?: throw FileNotFoundException(uri.toString())
-        val file = artworkCacheFile(context, session.source, url, pixels)
-        if (!file.exists()) fetchArtwork(context, session.source, url, pixels)
-        if (!file.exists()) throw FileNotFoundException(uri.toString())
+        val file = ensureArtworkCacheFile(context, session.source, url, pixels)
+            ?: throw FileNotFoundException(uri.toString())
         return ParcelFileDescriptor.open(file, ParcelFileDescriptor.MODE_READ_ONLY)
     }
 

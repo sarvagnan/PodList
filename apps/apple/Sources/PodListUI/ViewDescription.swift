@@ -27,9 +27,8 @@ public enum ViewDescription {
         switch filter.published {
         case let .lastDays(days): parts.append("Published in the last \(CountText.format(days, .day))")
         case let .between(from, to):
-            func date(_ value: Int64) -> String { Date(timeIntervalSince1970: Double(value) / 1000).formatted(date: .abbreviated, time: .omitted) }
-            if let from { parts.append("Published from \(date(from))") }
-            if let to { parts.append("Published through \(date(to))") }
+            if let from { parts.append("Published from \(Presentation.shortDate(from))") }
+            if let to { parts.append("Published through \(Presentation.shortDate(to))") }
         case nil: break
         }
         if let podcasts = filter.podcasts {
