@@ -727,8 +727,9 @@ public final class ApplicationModel {
         do {
             while true {
                 let playing = await isPlaying()
-                let batchLimit: Int64 = playing ? 64 : 256
-                let indexed = try await database.indexPendingEpisodes(limit: batchLimit)
+                let batchLimit: Int64 = playing ? 16 : 32
+                let byteBudget = playing ? 256 * 1024 : 2 * 1024 * 1024
+                let indexed = try await database.indexPendingEpisodes(limit: batchLimit, maxBytes: byteBudget)
                 if indexed == 0 { break }
                 if playing {
                     try await Task.sleep(for: .milliseconds(15))

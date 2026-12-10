@@ -117,17 +117,23 @@ public enum FeedParser {
             return nil
         }
         var i = start + 19
-        var fracMillis: Double = 0
+        var fracMillis: Int64 = 0
         if i < end && (bytes[i] == 0x2E || bytes[i] == 0x2C) { // '.' or ','
             i += 1
             let fracStart = i
-            var scale = 100.0
+            var digitsParsed = 0
             while i < end && isDigit(bytes[i]) {
-                fracMillis += Double(bytes[i] - 0x30) * scale
-                scale *= 0.1
+                if digitsParsed < 3 {
+                    fracMillis = fracMillis * 10 + Int64(bytes[i] - 0x30)
+                    digitsParsed += 1
+                }
                 i += 1
             }
             guard i > fracStart else { return nil }
+            while digitsParsed < 3 {
+                fracMillis *= 10
+                digitsParsed += 1
+            }
         }
         guard i < end else { return nil }
         let tzOffsetSeconds: Int64
@@ -155,10 +161,7 @@ public enum FeedParser {
             return nil
         }
         let epochSeconds = days * 86_400 + Int64(hour * 3600 + minute * 60 + second) - tzOffsetSeconds
-        if fracMillis == 0 {
-            return epochSeconds * 1_000
-        }
-        return Int64((Double(epochSeconds) * 1_000.0) + fracMillis)
+        return epochSeconds * 1_000 + fracMillis
     }
 
     private static func parseRFC2822(_ bytes: UnsafeBufferPointer<UInt8>, start: Int, end: Int) -> Int64? {

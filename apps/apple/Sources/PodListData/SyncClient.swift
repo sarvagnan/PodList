@@ -178,7 +178,7 @@ public actor SyncClient {
             try await db.markOutboxPushAttempted(sent)
             let _: PushResult = try ProtocolJSON.decode(from: await transport.request(method: "POST", path: "/api/sync/push", body: ProtocolJSON.encode(PushBody(operations: sent))))
         }
-        let since = try await db.getMeta("userCursor").flatMap(Int64.init) ?? 0
+        let since = try await db.userCursor() ?? 0
         let text = try await transport.request(method: "GET", path: "/api/sync/pull?since=\(since)", body: nil)
         let page: PullPage
         do {

@@ -48,7 +48,7 @@ public enum StateIndex {
     }
 
     public static func rowsToState(_ rows: StateRows) throws -> State {
-        let settings = try Dictionary(uniqueKeysWithValues: (rows["setting"] ?? []).map { (try text($0, "key"), try text($0, "value")) })
+        let settings = try Dictionary((rows["setting"] ?? []).map { (try text($0, "key"), try text($0, "value")) }, uniquingKeysWith: { _, latest in latest })
         func setting<T: Decodable>(_ key: String, as: T.Type = T.self) throws -> T? {
             try settings[key].map { try ProtocolJSON.decode(T.self, from: $0) }
         }
@@ -74,7 +74,7 @@ public enum StateIndex {
                                 mode: mode, keepAtMost: row["keep_at_most"]?.int, since: row["since"]?.int)
         }
         return State(playlists: try documents("playlist", as: Playlist.self), activePlaylistId: active,
-                     episodeStates: Dictionary(uniqueKeysWithValues: facts), views: try documents("view", as: View.self),
+                     episodeStates: Dictionary(facts, uniquingKeysWith: { _, latest in latest }), views: try documents("view", as: View.self),
                      downloadRules: rules, playbackSettings: playback, trash: try setting("trash"),
                      trashDays: try setting("trashDays"), listeningLog: try setting("listeningLog"),
                      feedRefreshMinutes: try setting("feedRefreshMinutes"))

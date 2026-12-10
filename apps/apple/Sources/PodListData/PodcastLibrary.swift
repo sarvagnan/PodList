@@ -527,8 +527,15 @@ public actor PodcastLibrary {
                     try Task.checkCancellation()
                     switch outcome {
                     case let .fetched(sub, _, parsed, etag, lastModified, unchanged):
-                        try await db.commitFeedPoll(sub, parsed: parsed, etag: etag, lastModified: lastModified, at: now())
-                        if unchanged { notModified += 1 } else { updated += 1 }
+                        do {
+                            try await db.commitFeedPoll(sub, parsed: parsed, etag: etag, lastModified: lastModified, at: now())
+                            if unchanged { notModified += 1 } else { updated += 1 }
+                        } catch {
+                            try Task.checkCancellation()
+                            if error is CancellationError { throw error }
+                            try await db.failFeedPoll(sub.id, at: now(), error: String(describing: error))
+                            failed += 1
+                        }
                     case let .failed(sub, errorDescription):
                         try await db.failFeedPoll(sub.id, at: now(), error: errorDescription)
                         failed += 1
@@ -552,8 +559,15 @@ public actor PodcastLibrary {
         let outcome = try await Self.fetchFeed(sub, state: state, publisher: publisher)
         switch outcome {
         case let .fetched(sub, _, parsed, etag, lastModified, unchanged):
-            try await db.commitFeedPoll(sub, parsed: parsed, etag: etag, lastModified: lastModified, at: now())
-            return !unchanged
+            do {
+                try await db.commitFeedPoll(sub, parsed: parsed, etag: etag, lastModified: lastModified, at: now())
+                return !unchanged
+            } catch {
+                try Task.checkCancellation()
+                if error is CancellationError { throw error }
+                try await db.failFeedPoll(sub.id, at: now(), error: String(describing: error))
+                throw error
+            }
         case let .failed(sub, errorDescription):
             try await db.failFeedPoll(sub.id, at: now(), error: errorDescription)
             throw FeedRefreshFailure.publisherFailed

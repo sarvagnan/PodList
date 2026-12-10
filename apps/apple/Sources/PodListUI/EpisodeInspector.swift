@@ -402,20 +402,30 @@ struct InspectorArtwork: SwiftUI.View {
         return row.position ?? 0
     }
 
-    private var resolvedArtwork: URL? {
+    @MainActor
+    static func resolvedArtworkURL(for row: EpisodeRow, playback: PlaybackController?) -> URL? {
         guard let chapters = row.episode?.chapters, !chapters.isEmpty else { return row.artworkURL }
         let index: Int?
-        if let playback = app.playback,
+        if let playback,
            let target = playback.queueTarget,
            target.episodeID == row.id,
-           row.badge.playlistID == nil || row.badge.playlistID == target.playlistID,
-           playback.chapterRows.count == chapters.count {
-            index = playback.chapterIndex
+           row.badge.playlistID == nil || row.badge.playlistID == target.playlistID {
+            let matchesChapters = playback.chapterRows.count == chapters.count &&
+                zip(playback.chapterRows, chapters).allSatisfy { $0.chapter.start == $1.start }
+            if matchesChapters {
+                index = playback.chapterIndex
+            } else {
+                index = PlaybackPolicy.chapterIndex(chapters, position: Self.artworkPosition(for: row, playback: playback.display))
+            }
         } else {
             index = PlaybackPolicy.chapterIndex(chapters, position: row.position ?? 0)
         }
         return index.flatMap { chapters.indices.contains($0) ? chapters[$0].artwork : nil }
             .flatMap { URL(string: $0.url) } ?? row.artworkURL
+    }
+
+    private var resolvedArtwork: URL? {
+        Self.resolvedArtworkURL(for: row, playback: app.playback)
     }
 }
 

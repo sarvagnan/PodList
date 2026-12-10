@@ -1404,3 +1404,41 @@ func nowPlayingAddPreservesTheCurrentEpisodeAndDetails(placement: Placement) asy
 
     await player.shutdown()
 }
+
+@MainActor @Test func inspectorChapterArtworkVerifiesChapterStartsBeforeReusingPlaybackIndex() async throws {
+    let playbackChapters = [
+        Chapter(start: 0, title: "Intro", artwork: Artwork(url: "https://example.test/p0.jpg"), url: nil),
+        Chapter(start: 60, title: "Main", artwork: Artwork(url: "https://example.test/p1.jpg"), url: nil),
+    ]
+    let (_, player, audio, clock) = try await playbackFixture(chapters: playbackChapters)
+    player.play(); await player.settle()
+    clock.advance(30)
+    audio.tick(30)
+    await player.settle()
+    #expect(player.chapterIndex == 0)
+
+    // Inspector row has the same chapter count (2), but DIFFERENT start times (0 and 20):
+    // at live position 30s, inspector must pick chapter 1 (start 20s), not playback's chapterIndex 0.
+    let mismatchedChapters = [
+        Chapter(start: 0, title: "A", artwork: Artwork(url: "https://example.test/m0.jpg"), url: nil),
+        Chapter(start: 20, title: "B", artwork: Artwork(url: "https://example.test/m1.jpg"), url: nil),
+    ]
+    let episode = Episode(
+        id: "a", subscriptionId: "s1", guid: "a", title: "Episode",
+        description: "", published: 0, duration: 100,
+        audioUrl: "https://example.test/ep.mp3",
+        artwork: Artwork(url: "https://example.test/show.jpg"),
+        chapters: mismatchedChapters,
+        audioUpdatedAt: nil
+    )
+    let row = EpisodeRow(
+        id: "a", episode: episode, shareURL: nil, title: "Episode", podcast: "Podcast",
+        artworkURL: URL(string: "https://example.test/show.jpg"), published: 0, length: 100,
+        badge: EpisodeBadge(playlistID: defaultPlaylistId), positionSource: nil, initialPosition: 0,
+        isCursor: true, ordinal: 1, available: true, hasChapters: true
+    )
+    let resolved = InspectorArtwork.resolvedArtworkURL(for: row, playback: player)
+    #expect(resolved == URL(string: "https://example.test/m1.jpg"))
+
+    await player.shutdown()
+}
