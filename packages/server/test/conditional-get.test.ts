@@ -24,6 +24,7 @@ const createServer = (options?: {
   readonly seed?: boolean
 }) => {
   let chapterFetches = 0
+  let audioReplaced = false
   const network = Layer.succeed(
     HttpClient.HttpClient,
     HttpClient.make((request) => {
@@ -33,11 +34,31 @@ const createServer = (options?: {
           HttpClientResponse.fromWeb(
             request,
             Response.json({
-              chapters: [
-                { startTime: 0, title: "Intro" },
-                { startTime: 120, title: "Deep Dive" }
-              ]
+              chapters: audioReplaced
+                ? [{ startTime: 0, title: "Replacement audio" }]
+                : [
+                    { startTime: 0, title: "Intro" },
+                    { startTime: 120, title: "Deep Dive" }
+                  ]
             })
+          )
+        )
+      }
+      if (request.url === "https://feeds.example.test/show.xml") {
+        audioReplaced = true
+        return Effect.succeed(
+          HttpClientResponse.fromWeb(
+            request,
+            new Response(`
+<rss version="2.0" xmlns:itunes="http://www.itunes.com/dtds/podcast-1.0.dtd"
+    xmlns:podcast="https://podcastindex.org/namespace/1.0">
+  <channel><title>Science Hour</title><item>
+    <guid>guid-1</guid><title>Quantum Mechanics</title>
+    <enclosure url="https://cdn.example.test/replacement.mp3" type="audio/mpeg"/>
+    <itunes:duration>2400</itunes:duration>
+    <podcast:chapters url="https://cdn.example.test/chapters.json" type="application/json+chapters"/>
+  </item></channel>
+</rss>`)
           )
         )
       }
@@ -295,7 +316,7 @@ describe("ConditionalGet API middleware", () => {
     }
   })
 
-  it("supports chapters caching (private, max-age=3600, must-revalidate) and invalidates episode detail when chapters load", async () => {
+  it("revalidates cached chapters and returns the new list after a feed replaces the audio", async () => {
     const server = createServer()
     try {
       // Read episode before chapters are fetched.
@@ -307,7 +328,7 @@ describe("ConditionalGet API middleware", () => {
       // First chapters request fetches and caches chapters, returning 200 + ETag.
       const chFirst = await server.request("/api/episodes/ep-1/chapters")
       expect(chFirst.status).toBe(200)
-      expect(chFirst.headers.get("cache-control")).toBe("private, max-age=3600, must-revalidate")
+      expect(chFirst.headers.get("cache-control")).toBe("private, no-cache")
       const chEtag = chFirst.headers.get("etag")!
       expect(chEtag).toMatch(/^W\/"[0-9a-f]{16}"$/)
       expect(await chFirst.json()).toHaveLength(2)
@@ -319,7 +340,7 @@ describe("ConditionalGet API middleware", () => {
       })
       expect(chHit.status).toBe(304)
       expect(chHit.headers.get("etag")).toBe(chEtag)
-      expect(chHit.headers.get("cache-control")).toBe("private, max-age=3600, must-revalidate")
+      expect(chHit.headers.get("cache-control")).toBe("private, no-cache")
       expect(server.getChapterFetches()).toBe(1)
 
       // Episode detail ETag changed because chapters were populated -> returns 200 with chapters!
@@ -331,6 +352,17 @@ describe("ConditionalGet API middleware", () => {
       expect(
         ((await epAfter.json()) as { chapters: ReadonlyArray<unknown> }).chapters
       ).toHaveLength(2)
+
+      const refresh = await server.request("/api/subscriptions/sub-1/refresh", { method: "POST" })
+      expect(refresh.status).toBe(200)
+      const chAfter = await server.request("/api/episodes/ep-1/chapters", {
+        headers: { "if-none-match": chEtag }
+      })
+      expect(chAfter.status).toBe(200)
+      expect(chAfter.headers.get("etag")).not.toBe(chEtag)
+      expect(await chAfter.json()).toEqual([
+        expect.objectContaining({ title: "Replacement audio" })
+      ])
     } finally {
       await server.dispose()
     }

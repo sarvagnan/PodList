@@ -177,7 +177,7 @@ const classifyRoute = (pathname: string): RouteSpec | undefined => {
   if (chaptersMatch?.[1] !== undefined) {
     const id = safeDecode(chaptersMatch[1])
     if (id !== undefined) {
-      return { kind: "chapters", id, cacheControl: "private, max-age=3600, must-revalidate" }
+      return { kind: "chapters", id, cacheControl: "private, no-cache" }
     }
   }
 
