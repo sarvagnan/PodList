@@ -421,6 +421,30 @@ class SyncTest {
     }
 
     @Test
+    fun `an hour of unsent position reports preserves one point per minute and all listening`() {
+        LocalDatabase(":memory:").use { db ->
+            db.ensureState()
+            val day = "2026-12-09"
+            db.record(Change.AddEntry(DefaultPlaylistId, "e1", Placement.Last), 0, "add")
+            repeat(240) { tick ->
+                val time = tick * 15_000L
+                val position = (tick + 1) * 15.0
+                db.record(Change.ReportPosition(DefaultPlaylistId, "e1", position, time,
+                    listOf(ListeningAmount(day, "s1", 15.0))), time, "rp$tick")
+            }
+
+            val coalesced = db.coalesceOutbox()
+            assertEquals(listOf("add") + (3 until 240 step 4).map { "rp$it" }, coalesced.map { it.id })
+            val reports = coalesced.drop(1).map { it.change as Change.ReportPosition }
+            assertEquals((0L until 60L).toList(), reports.map { it.listenedAt / 60_000L })
+            assertEquals(3_600.0, reports.sumOf { it.listening!!.single().seconds })
+            assertEquals(3_600.0, reports.last().position)
+            assertEquals(coalesced, db.coalesceOutbox())
+            assertEquals(coalesced, db.outbox())
+        }
+    }
+
+    @Test
     fun `lost push response never re-coalesces in-flight ReportPosition with later edits`() {
         LocalDatabase(":memory:").use { db ->
             db.ensureState()
@@ -448,7 +472,7 @@ class SyncTest {
             assertFailsWith<IOException> { sync.sync() }
             // Record two new periodic ticks before retry.
             db.record(Change.ReportPosition(DefaultPlaylistId, "e1", 45.0, 45_000, listOf(ListeningAmount("2026-12-09", "s1", 15.0))), 45_000, "rp3")
-            db.record(Change.ReportPosition(DefaultPlaylistId, "e1", 60.0, 60_000, listOf(ListeningAmount("2026-12-09", "s1", 15.0))), 60_000, "rp4")
+            db.record(Change.ReportPosition(DefaultPlaylistId, "e1", 60.0, 59_000, listOf(ListeningAmount("2026-12-09", "s1", 15.0))), 59_000, "rp4")
             sync.sync()
 
             assertEquals(2, batches.size)

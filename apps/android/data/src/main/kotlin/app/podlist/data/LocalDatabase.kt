@@ -900,7 +900,7 @@ class LocalDatabase(path: String, private val standalone: Boolean = false) : Aut
         }
     }
 
-    /** Coalesces consecutive ReportPosition operations for the same (playlistId, episodeId) and
+    /** Coalesces consecutive ReportPosition operations for the same playlist, episode and minute, and
      * consecutive RecordListening operations without reordering across other operation types.
      * Rows already attempted in a push stay untouched so retries preserve their IDs and payloads.
      */
@@ -922,10 +922,12 @@ class LocalDatabase(path: String, private val standalone: Boolean = false) : Aut
             val first = current[i]
             when (val change = first.change) {
                 is Change.ReportPosition -> {
+                    val minute = Math.floorDiv(change.listenedAt, 60_000L)
                     var j = i + 1
                     while (j < current.size) {
                         val next = current[j].change
-                        if (next is Change.ReportPosition && next.playlistId == change.playlistId && next.episodeId == change.episodeId) j++
+                        if (next is Change.ReportPosition && next.playlistId == change.playlistId &&
+                            next.episodeId == change.episodeId && Math.floorDiv(next.listenedAt, 60_000L) == minute) j++
                         else break
                     }
                     if (j - i == 1) {
