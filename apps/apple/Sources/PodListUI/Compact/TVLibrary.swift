@@ -14,7 +14,10 @@ public struct PodListTVRoot: View {
             else if app.starting { ProgressView() }
             else { NavigationStack { CompactConnectForm(app: app, offersStandalone: false) } }
         }
-        .task { await app.start() }
+        .task {
+            HttpTransport.scheduleLegacyCacheCleanup()
+            await app.start()
+        }
     }
 }
 

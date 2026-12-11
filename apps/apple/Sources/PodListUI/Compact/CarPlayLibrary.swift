@@ -18,6 +18,7 @@ import PodListData
     }
 
     public func connect() {
+        HttpTransport.scheduleLegacyCacheCleanup()
         connected = true
         interface.setRootTemplate(root, animated: false, completion: nil)
         observeLibrary()

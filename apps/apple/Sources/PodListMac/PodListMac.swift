@@ -1,6 +1,7 @@
 import SwiftUI
 import PodListUI
 import PodListAutomation
+import PodListData
 import AppIntents
 import CoreSpotlight
 import OSLog
@@ -200,6 +201,7 @@ final class MacApplicationDelegate: NSObject, NSApplicationDelegate {
         appearance = MacAppearanceController()
     }
     func applicationDidFinishLaunching(_ notification: Notification) {
+        HttpTransport.scheduleLegacyCacheCleanup()
         #if PODLIST_UI_TOUR
         TourMainThreadWatchdog.start()
         #endif

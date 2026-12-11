@@ -14,7 +14,10 @@ public struct PodListPhoneRoot: View {
             else if app.starting { ProgressView() }
             else { NavigationStack { CompactConnectForm(app: app, offersStandalone: true) } }
         }
-        .task { await app.start() }
+        .task {
+            HttpTransport.scheduleLegacyCacheCleanup()
+            await app.start()
+        }
     }
 }
 

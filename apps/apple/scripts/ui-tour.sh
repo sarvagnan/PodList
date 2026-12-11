@@ -207,7 +207,7 @@ print(" ".join(vm["Name"] for vm in json.load(sys.stdin) if vm.get("Running")))'
     tart clone "$vm" "$clone_name"
     vm_clone="$clone_name"
     developer="$(xcode-select -p)"
-    vm_options=(--no-graphics)
+    vm_options=(--no-graphics --no-clipboard)
     # The Playwright suite checks that audio playback advances.
     if [ "$mode" != electron-tests ]; then vm_options+=(--no-audio); fi
     tart run "${vm_options[@]}" --dir="run:$run" --dir="repo:$repo:ro" --dir="xcode:${developer%/Contents/Developer}:ro" "$vm_clone" > "$out/vm.log" 2>&1 &

@@ -19,7 +19,7 @@ tart clone "$base" "$vm"
 # Large enough that the 1180x760 pt window and Settings stay clear of notification banners
 # (top right) and the Dock; pt makes the guest display HiDPI (2x), like a Retina Mac.
 tart set "$vm" --cpu 4 --memory 8192 --display 1920x1200pt
-tart run --no-graphics --dir="xcode:$xcode:ro" "$vm" > /dev/null 2>&1 &
+tart run --no-graphics --no-clipboard --dir="xcode:$xcode:ro" "$vm" > /dev/null 2>&1 &
 vm_pid=$!
 trap 'tart stop "$vm" > /dev/null 2>&1 || true; wait "$vm_pid" 2> /dev/null || true' EXIT
 for ((i = 0; i < 300; i++)); do
