@@ -319,4 +319,60 @@ class DatabaseTest {
             assertTrue(db.loadState().episodeStates.isEmpty())
         }
     }
+
+    @Test
+    fun `saveState snapshots caller-owned mutable collections so in-place mutations persist across reopen`() {
+        val path = Files.createTempFile("podlist-mutable-save-", ".sqlite")
+        try {
+            val entries = mutableListOf(Entry("e1", 10.0, 100L))
+            val playlists = mutableListOf(
+                Playlist(DefaultPlaylistId, "Default", true, true, entries, "e1", mutableListOf(), mutableListOf(), mutableListOf())
+            )
+            val episodeStates = mutableMapOf("e1" to EpisodeState("e1", null, starred = false))
+            val subIds = mutableListOf("sub-1")
+            val views = mutableListOf(
+                View("v1", "Filtered", ViewFilter(podcasts = PodcastFilter(PodcastMode.Include, subIds)), ViewSort.PublishedDesc, null)
+            )
+            val rules = mutableListOf(DownloadRule("sub-1", "dev-1", DownloadMode.OnEntry, null))
+            val dayLog = mutableMapOf("sub-1" to 30.0)
+            val listeningLog = mutableMapOf("2026-12-10" to dayLog)
+            val state = State(
+                playlists = playlists,
+                activePlaylistId = DefaultPlaylistId,
+                episodeStates = episodeStates,
+                views = views,
+                downloadRules = rules,
+                playbackSettings = PlaybackSettings(1.0, 0.0, 0.0, false),
+                listeningLog = listeningLog,
+            )
+
+            LocalDatabase(path.toString()).use { db ->
+                db.saveState(state)
+                // Mutate caller-owned collections in place and re-save the same State reference
+                entries.add(Entry("e2", 42.5, 200L))
+                episodeStates["e1"] = EpisodeState("e1", Played(300L, PlayedSource.User), starred = true)
+                subIds.add("sub-2")
+                rules.add(DownloadRule("sub-2", "dev-1", DownloadMode.AllNew, 5L, 1000L))
+                dayLog["sub-1"] = 90.0
+                listeningLog["2026-12-11"] = mutableMapOf("sub-2" to 15.0)
+                db.saveState(state)
+                assertEquals(listOf("e1", "e2"), db.loadState().playlists.single().entries.map { it.episodeId })
+            }
+
+            LocalDatabase(path.toString()).use { reopened ->
+                val loaded = reopened.loadState()
+                assertEquals(listOf("e1", "e2"), loaded.playlists.single().entries.map { it.episodeId })
+                assertEquals(42.5, reopened.query("SELECT position FROM entry_index WHERE episode_id = 'e2'").single()["position"])
+                assertTrue(loaded.episodeStates.getValue("e1").starred)
+                assertEquals(listOf("sub-1", "sub-2"), loaded.views.single().filter.podcasts!!.subscriptionIds)
+                assertEquals(2, loaded.downloadRules.size)
+                assertEquals(90.0, loaded.listeningLog!!["2026-12-10"]!!["sub-1"])
+                assertEquals(15.0, loaded.listeningLog!!["2026-12-11"]!!["sub-2"])
+            }
+        } finally {
+            Files.deleteIfExists(path)
+            Files.deleteIfExists(Path.of("$path-wal"))
+            Files.deleteIfExists(Path.of("$path-shm"))
+        }
+    }
 }
