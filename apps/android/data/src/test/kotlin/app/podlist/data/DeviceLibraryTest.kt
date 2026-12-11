@@ -3,6 +3,11 @@ package app.podlist.data
 import app.podlist.domain.*
 import kotlinx.serialization.json.*
 import java.nio.file.Path
+import java.util.concurrent.CountDownLatch
+import java.util.concurrent.Executors
+import java.util.concurrent.TimeUnit.SECONDS
+import java.util.concurrent.atomic.AtomicInteger
+import java.util.concurrent.atomic.AtomicReference
 import org.junit.jupiter.api.Test
 import java.nio.file.Files
 import kotlin.test.*
@@ -304,6 +309,51 @@ class DeviceLibraryTest {
             assertEquals(0, summary.failed)
             assertTrue(maxConcurrent.get() in 2..3, "Expected bounded concurrency in 2..3, saw ${maxConcurrent.get()}")
             assertEquals(8, subs.sumOf { db.podcastEpisodes(it.id).size })
+        }
+    }
+
+    @Test fun `Refresh All includes the result of an in-flight scheduled check`() {
+        LocalDatabase(":memory:", standalone = true).use { db ->
+            db.ensureState()
+            val fetchStarted = CountDownLatch(1)
+            val releaseFetch = CountDownLatch(1)
+            val refreshAllScanned = CountDownLatch(1)
+            val refreshAllThread = AtomicReference<Thread>()
+            val requests = AtomicInteger(0)
+            val library = DeviceLibrary(db, PublisherTransport { _, _ ->
+                if (requests.incrementAndGet() == 1) {
+                    PublisherResponse(200, xml(), "etag-v1", null)
+                } else {
+                    fetchStarted.countDown()
+                    check(releaseFetch.await(5, SECONDS))
+                    PublisherResponse(304, "", null, null)
+                }
+            }) {
+                if (Thread.currentThread() === refreshAllThread.get()) refreshAllScanned.countDown()
+                1_800_000_000_000L
+            }
+            library.subscribe(feedUrl)
+            db.feedsDue()
+
+            val executor = Executors.newFixedThreadPool(2)
+            try {
+                val scheduled = executor.submit { library.refresh() }
+                assertTrue(fetchStarted.await(5, SECONDS))
+                val manual = executor.submit<RefreshSummary> {
+                    refreshAllThread.set(Thread.currentThread())
+                    library.refreshAllFeeds()
+                }
+                // The manual pass holds the feed lock while reading the clock, before it joins the check.
+                assertTrue(refreshAllScanned.await(5, SECONDS))
+                releaseFetch.countDown()
+
+                assertEquals(RefreshSummary(1, 0, 1, 0), manual.get(5, SECONDS))
+                scheduled.get(5, SECONDS)
+                assertEquals(2, requests.get())
+            } finally {
+                releaseFetch.countDown()
+                executor.shutdownNow()
+            }
         }
     }
 

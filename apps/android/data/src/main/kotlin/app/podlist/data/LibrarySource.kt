@@ -12,6 +12,7 @@ import java.util.concurrent.CancellationException
 import java.util.concurrent.CompletableFuture
 import java.util.concurrent.ExecutionException
 import java.util.concurrent.Executors
+import java.util.concurrent.Future
 import java.util.concurrent.ThreadFactory
 
 /** One boundary for everything a server ordinarily supplies. State edits always use the local DB. */
@@ -225,7 +226,7 @@ class DeviceLibrary(
         pollFeeds()
     }
 
-    override fun refreshAllFeeds() = pollFeeds()
+    override fun refreshAllFeeds() = pollFeeds(awaitInFlight = true)
 
     override fun refreshSubscription(id: String): RefreshSummary {
         val skipped = mutableListOf<SkippedFeed>()
@@ -385,10 +386,11 @@ class DeviceLibrary(
         }
     }
 
-    private fun pollFeeds(): RefreshSummary {
+    private fun pollFeeds(awaitInFlight: Boolean = false): RefreshSummary {
         val interval = intervalMinutes()
         val skipped = mutableListOf<SkippedFeed>()
         val claimed = mutableListOf<ClaimedFeed>()
+        val inProgress = mutableListOf<CompletableFuture<FeedOutcome>>()
         synchronized(lock) {
             val rows = db.query("""SELECT s.id, s.feed_url, f.etag, f.last_modified, f.checked_at, COALESCE(f.failures, 0) AS failures, f.last_error
                 FROM subscription s LEFT JOIN feed_state f ON f.subscription_id = s.id
@@ -398,9 +400,12 @@ class DeviceLibrary(
                 val id = row["id"] as String
                 val checked = (row["checked_at"] as? Number)?.toLong()
                 val failures = (row["failures"] as Number).toInt()
+                val existing = inFlightFeeds[id]
                 if (!FeedPolling.decide(checked, failures, currentTime, interval).due) {
                     skipped += SkippedFeed(id, checkNotNull(checked))
-                } else if (id !in inFlightFeeds) {
+                } else if (existing != null) {
+                    if (awaitInFlight) inProgress += existing
+                } else {
                     val future = CompletableFuture<FeedOutcome>()
                     inFlightFeeds[id] = future
                     val snapshot = FeedStateSnapshot(
@@ -417,10 +422,10 @@ class DeviceLibrary(
                 }
             }
         }
-        if (claimed.isEmpty()) return RefreshSummary(0, 0, 0, 0, skipped)
-
         val outcomes: List<FeedOutcome> = try {
-            if (claimed.size == 1) {
+            if (claimed.isEmpty()) {
+                emptyList()
+            } else if (claimed.size == 1) {
                 val item = claimed[0]
                 listOf(executeClaimedTarget(item.target, item.future))
             } else {
@@ -433,13 +438,7 @@ class DeviceLibrary(
                         executor.submit(Callable { executeClaimedTarget(item.target, item.future) })
                     }
                     try {
-                        futures.map { future ->
-                            try {
-                                future.get()
-                            } catch (e: ExecutionException) {
-                                throw (e.cause ?: e)
-                            }
-                        }
+                        futures.map { it.awaitOutcome() }
                     } catch (error: Throwable) {
                         futures.forEach { it.cancel(true) }
                         throw error
@@ -463,7 +462,7 @@ class DeviceLibrary(
         var updated = 0
         var notModified = 0
         var failed = 0
-        for (outcome in outcomes) {
+        for (outcome in outcomes + inProgress.map { it.awaitOutcome() }) {
             when (outcome) {
                 FeedOutcome.Updated -> updated++
                 FeedOutcome.NotModified -> notModified++
@@ -472,6 +471,12 @@ class DeviceLibrary(
             }
         }
         return RefreshSummary(updated + notModified + failed, updated, notModified, failed, skipped)
+    }
+
+    private fun Future<FeedOutcome>.awaitOutcome(): FeedOutcome = try {
+        get()
+    } catch (e: ExecutionException) {
+        throw (e.cause ?: e)
     }
 
     /** True when the feed changed, false when it didn't, null when it wasn't due (reported to [notDue]). */
@@ -509,11 +514,7 @@ class DeviceLibrary(
         }
 
         val outcome = if (existingFuture != null) {
-            try {
-                existingFuture.get()
-            } catch (e: ExecutionException) {
-                throw (e.cause ?: e)
-            }
+            existingFuture.awaitOutcome()
         } else {
             val item = checkNotNull(claimed)
             executeClaimedTarget(item.target, item.future)
