@@ -95,11 +95,10 @@ export const announceTo = (last: { readonly state: number; readonly library: num
 type Listener = (snapshot: CursorSnapshot) => void
 
 interface Broadcaster {
-  readonly listeners: Set<Listener>
+  readonly listeners: Map<Listener, CursorSnapshot | undefined>
   timer: ReturnType<typeof setInterval> | null
   inFlight: boolean
   pending: boolean
-  lastSnapshot: CursorSnapshot | undefined
 }
 
 const sameSnapshot = (a: CursorSnapshot, b: CursorSnapshot): boolean =>
@@ -120,9 +119,11 @@ const flushBroadcaster = (sql: SqlClient.SqlClient, b: Broadcaster): void => {
   b.pending = false
   void readSnapshot(sql)
     .then((current) => {
-      if (b.lastSnapshot !== undefined && sameSnapshot(b.lastSnapshot, current)) return
-      b.lastSnapshot = current
-      for (const listener of b.listeners) listener(current)
+      for (const [listener, previous] of b.listeners) {
+        if (previous !== undefined && sameSnapshot(previous, current)) continue
+        b.listeners.set(listener, current)
+        listener(current)
+      }
     })
     .catch(() => undefined)
     .finally(() => {
@@ -138,30 +139,27 @@ export const notify = (sql: SqlClient.SqlClient): void => {
 }
 
 /**
- * Subscribes a live connection to the shared per-database cursor broadcaster.
+ * Subscribes a live connection and sends its first snapshot through the same broadcaster.
  * Writes push immediately via `notify(sql)`; a single shared fallback check catches
  * out-of-band SQLite writes while at least one socket is open.
  */
 export const subscribe = (
   sql: SqlClient.SqlClient,
   listener: Listener,
-  fallbackIntervalMs = 500,
-  initialSnapshot?: CursorSnapshot
+  fallbackIntervalMs = 500
 ): (() => void) => {
   let b = broadcasters.get(sql)
   if (b === undefined) {
     b = {
-      listeners: new Set(),
+      listeners: new Map(),
       timer: null,
       inFlight: false,
-      pending: false,
-      lastSnapshot: initialSnapshot
+      pending: false
     }
     broadcasters.set(sql, b)
-  } else if (b.lastSnapshot === undefined && initialSnapshot !== undefined) {
-    b.lastSnapshot = initialSnapshot
   }
-  b.listeners.add(listener)
+  b.listeners.set(listener, undefined)
+  flushBroadcaster(sql, b)
   if (b.timer === null) {
     const ref = b
     b.timer = setInterval(() => flushBroadcaster(sql, ref), fallbackIntervalMs)
@@ -170,7 +168,6 @@ export const subscribe = (
   return () => {
     b.listeners.delete(listener)
     if (b.listeners.size === 0) {
-      b.lastSnapshot = undefined
       if (b.timer !== null) {
         clearInterval(b.timer)
         b.timer = null

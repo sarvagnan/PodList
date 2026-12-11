@@ -18,6 +18,48 @@ import { make } from "../src/Reads.ts"
 import { Subscriptions } from "../src/Subscriptions.ts"
 import { SyncStore } from "../src/SyncStore.ts"
 
+it.live(
+  "seeds a new live listener even when existing listeners already saw the current cursor",
+  () =>
+    Effect.gen(function* () {
+      const sql = yield* SqlClient.SqlClient
+      const first = yield* Deferred.make<LibraryCursor.CursorSnapshot>()
+      const changed = yield* Deferred.make<LibraryCursor.CursorSnapshot>()
+      const unsubscribe = LibraryCursor.subscribe(
+        sql,
+        (snapshot) => {
+          if (snapshot.real.library === 0) Deferred.doneUnsafe(first, Effect.succeed(snapshot))
+          else Deferred.doneUnsafe(changed, Effect.succeed(snapshot))
+        },
+        60_000
+      )
+      try {
+        const old = yield* Deferred.await(first).pipe(Effect.timeout("2 seconds"))
+        yield* sql`INSERT INTO subscription (id, feed_url, title, subscribed_at)
+        VALUES ('sub-new', 'https://example.test/new.xml', 'New', 0)`
+        LibraryCursor.notify(sql)
+        const current = yield* Deferred.await(changed).pipe(Effect.timeout("2 seconds"))
+        expect(current.real.library).toBeGreaterThan(old.real.library)
+
+        const joined = yield* Deferred.make<LibraryCursor.CursorSnapshot>()
+        const unsubscribeJoined = LibraryCursor.subscribe(
+          sql,
+          (snapshot) => {
+            Deferred.doneUnsafe(joined, Effect.succeed(snapshot))
+          },
+          60_000
+        )
+        try {
+          expect(yield* Deferred.await(joined).pipe(Effect.timeout("2 seconds"))).toEqual(current)
+        } finally {
+          unsubscribeJoined()
+        }
+      } finally {
+        unsubscribe()
+      }
+    }).pipe(Effect.provide(Database.layer(":memory:")))
+)
+
 const xml = readFileSync(new URL("fixtures/night-shift.xml", import.meta.url), "utf8")
 
 // Feeds "a" and "c" answer at once. Feed "b" waits for the gate, then answers with
