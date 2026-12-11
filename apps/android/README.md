@@ -589,16 +589,12 @@ belong to that Device; this new Android Device therefore starts with Stream grou
 Stop the demo server to check offline browsing, then restart/reconnect to exercise
 retry. A fresh demo invocation uses a new origin and a fresh local Library.
 
-## Instrumented UI flow run (pod-apx.4.33)
+## Instrumented playback smoke test
 
-`FlowRunSmokeTest` drives the real Compose UI through Welcome → Connect, then
-flows A–E (View/Episode/Add/Undo; Default/Play/Now Playing/reorder/Undo;
-feed lookup/Podcast/Subscribe/Undo with typing during completion; create/rename
-Playlist/Undo; Library search/inline Create View). It clears the connection
-preferences, Library databases and device properties **before** launching the
-Activity, so run it only against a disposable demo installation and fresh demo
-server. It does not clear external evidence from earlier runs. No model or database
-shortcuts complete the flows. The bead remains open for device verification.
+`FlowRunSmokeTest` connects to a disposable demo server, plays an Episode from the
+Default Playlist, opens and collapses the Now Playing drawer, and pauses playback.
+Use a disposable installation. `PodListTestRunner` clears app storage before launch,
+and the test clears app data left by earlier component tests.
 
 Start the default demo seed from the repository root:
 
@@ -606,70 +602,19 @@ Start the default demo seed from the repository root:
 node packages/web/ui-flows/demo.mjs
 ```
 
-Use the printed server PORT and the actual fixture FPORT (not necessarily PORT−1:
-`demo.mjs` currently allocates both independently). Find FPORT in the demo feed URLs
-or from `GET /api/library/changes?since=0&limit=1000`; the fixture URL is
-`http://127.0.0.1:FPORT/feeds/long-list.xml`. Do not use the `large:true` seed: this
-flow needs Long listening initially unsubscribed. Fixture Episodes have fixed
-publication dates around **6 November 2026**; run with the device date within seven
-days of that date so New this week contains Episodes. A missing Episode is an
-explicit flow failure, not a skipped check.
-
-From `apps/android`, with the demo running and emulator ready, install both APKs
-and invoke instrumentation directly so the evidence survives the run. Close any
-other automation tool/session holding the device's UiAutomation connection first;
-otherwise UI Automator can fail with “UiAutomationService … already registered”.
-Runner 1.7 / Espresso 3.7 are required on Android 16 (older Espresso calls the removed
-`InputManager.getInstance`).
-
-```sh
-export JAVA_HOME="/Applications/Android Studio.app/Contents/jbr/Contents/Home"
-export PODLIST_JAVA_HOME="$JAVA_HOME" ANDROID_HOME="$HOME/Library/Android/sdk"
-export GRADLE_RO_DEP_CACHE="$HOME/.gradle/caches" GRADLE_USER_HOME="$PWD/.gradle-worktree"
-./gradlew --offline :app:installDebug :app:installDebugAndroidTest
-adb reverse tcp:FPORT tcp:FPORT
-adb shell am instrument -w \
-  -e server http://10.0.2.2:PORT \
-  -e feed http://127.0.0.1:FPORT/feeds/long-list.xml \
-  -e class app.podlist.FlowRunSmokeTest \
-  app.podlist.test/app.podlist.PodListTestRunner
-adb pull /sdcard/Android/data/app.podlist/files/flow-run ./flow-run
-```
-
-Replace PORT and FPORT. `adb reverse tcp:FPORT tcp:FPORT` makes the fixture feed's
-`127.0.0.1:FPORT` reachable from the device as well as the Mac demo server. The test converts `feed`'s `10.0.2.2` host to `127.0.0.1`
-when `server` uses `10.0.2.2`: **the Mac demo server performs feed lookups**, so it
-needs its own loopback address. The original and typed URLs are reported. Other
-feed hosts are typed unchanged.
-
-`PodListTestRunner` clears internal app storage (including device-protected storage)
-before Application and provider initialisation. Use this runner for direct invocations;
-the FlowRun rule also removes app data left by preceding component tests and rejects
-an already initialised Application model. Component tests own and dispose their models
-instead. External flow-run reports remain available for collection across runs.
-
-Alternatively, Gradle can run instrumentation, but `connectedDebugAndroidTest`
-uninstalls the app afterwards and deletes its external files, including evidence.
-Use the direct invocation above when collecting reports; a pull after the Gradle
-task returns cannot recover the deleted folder.
+Use the printed server port. If the fixture audio uses a separate loopback port,
+reverse that port for the test device with `adb reverse tcp:FPORT tcp:FPORT`.
+From `apps/android`, with the test device connected, run:
 
 ```sh
 ./gradlew --offline :app:connectedDebugAndroidTest \
   -Pandroid.testInstrumentationRunnerArguments.class=app.podlist.FlowRunSmokeTest \
-  -Pandroid.testInstrumentationRunnerArguments.server=http://10.0.2.2:PORT \
-  -Pandroid.testInstrumentationRunnerArguments.feed=http://127.0.0.1:FPORT/feeds/long-list.xml
+  -Pandroid.testInstrumentationRunnerArguments.server=http://10.0.2.2:PORT
 ```
 
-Each appearance is selected via Settings → Appearance and verified with the
-Activity's night qualifier. There is one delayed pass plus **five undelayed passes
-per appearance**, at the current phone width. Allow several minutes. The debug-only
-`DebugNetworkDelay` wraps real HTTP responses after IO, adding 2000 ms per request.
-For FLOW-03, Subscribe completion is additionally held until Search Episodes has
-been typed, then released through the same 2000 ms delay. Local database commits
-are not artificially delayed. Both controls reset in `finally`; release transports
-are plain `HttpTransport`, with no test-control state or delay.
+## Historical UI flow evidence
 
-Evidence is under the target app's external files directory:
+The former timing and capture harness wrote evidence under the target app's external files directory:
 
 ```text
 /sdcard/Android/data/app.podlist/files/flow-run/<yyyyMMdd-HHmmss-SSS>/
@@ -680,8 +625,7 @@ Evidence is under the target app's external files directory:
   summary.md
 ```
 
-`Log.i("FlowRun", "Output: …")` prints the actual path. The `adb pull` above copies
-all retained runs; you can also pull that individual directory. Each delayed step records float semantics bounds in
+Each delayed step recorded float semantics bounds in
 root/window physical px and dp, changes, input age/person-caused status, focused
 label, semantic scroll axis and visible-first-item text, typed values, and follow-up
 visibility against window/IME/navigation/player/snackbar geometry. The flow captures
@@ -747,7 +691,7 @@ and the explicit held Subscribe probe, marking unresolved onset N/O. JVM tests u
 a small fixture of original measurement rows, including all 17 original text-change
 candidates and both delayed Subscribe completion pairs. Guideline violations do
 not fail JUnit; missing arguments, incomplete UI flows, wrong fixtures or evidence
-write failures do. Device execution is still required to verify the new capture path.
+write failures do. The playback smoke test generates no capture files.
 
 Offline build check (no emulator needed):
 
@@ -755,9 +699,9 @@ Offline build check (no emulator needed):
 ./gradlew --offline :domain:test :data:test :app:assembleDebug :app:assembleDebugAndroidTest --console=plain
 ```
 
-`UiStabilityTest` covers idle → loading → idle row geometry in Light/Dark at
-100%/200% text, plus end-of-text restoration and deliberate caret movement.
-Run it alongside the flow and `SheetFeedbackTest` device checks after UI changes:
+`UiStabilityTest` checks independent Episode row, mini-player, and Now Playing
+controls at 100% and 200% text in Compose and platform accessibility.
+Run it with `SheetFeedbackTest` for the instrumented component checks:
 
 ```sh
 ./gradlew --offline :app:connectedDebugAndroidTest \

@@ -21,6 +21,7 @@ import androidx.compose.runtime.*
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.unit.dp
@@ -189,7 +190,7 @@ private val speedNumberFormat = ThreadLocal<Pair<java.util.Locale, java.text.Num
 
 @Composable
 internal fun speedSetting(value: Double): String {
-    val locale = java.util.Locale.getDefault()
+    val locale = LocalConfiguration.current.locales[0]
     val number = remember(value, locale) {
         val cached = speedNumberFormat.get()
         val formatter = if (cached != null && cached.first == locale) cached.second else {

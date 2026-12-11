@@ -140,13 +140,13 @@ class UiPerfReviewFixesTest {
             val chapter2Url = "http://127.0.0.1:${server.address.port}/missing.jpg"
             val bmp = Bitmap.createBitmap(128, 128, Bitmap.Config.ARGB_8888)
             val chapter1Entry = ArtworkEntry(bmp)
-            // Cache chapter 1 at a different bucket (64) so rememberArtworkEntry renders via produceState fallback (not immediate)
-            putArtworkMemory("${source.key}#$chapter1Url", 64, chapter1Entry)
+            // Cache the browse size so the large view shows it while looking up 512 px artwork.
+            putArtworkMemory("${source.key}#$chapter1Url", 256, chapter1Entry)
 
             var currentUrl by mutableStateOf(chapter1Url)
             var observed: ArtworkEntry? = null
             compose.setContent {
-                observed = rememberArtworkEntry(source, currentUrl, pixels = 256, direct = true)
+                observed = rememberArtworkEntry(source, currentUrl, pixels = 512, direct = true)
             }
             compose.waitForIdle()
             assertSame("Chapter 1 should display its cached fallback", chapter1Entry, observed)

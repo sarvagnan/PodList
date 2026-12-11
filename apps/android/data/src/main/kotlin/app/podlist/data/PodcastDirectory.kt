@@ -27,7 +27,7 @@ class PodcastDirectory(private val http: PublisherTransport = PublisherHttp()) {
             val uri = try { URI(feed) } catch (_: java.net.URISyntaxException) { return@mapNotNull null }
             if (!uri.isPublisherAddress() || !seen.add(feed)) return@mapNotNull null
             DirectoryResult(text("collectionName") ?: feed, text("artistName"), feed,
-                text("artworkUrl100") ?: text("artworkUrl600"), "itunes")
+                text("artworkUrl600") ?: text("artworkUrl100"), "itunes")
         }
     }
 }

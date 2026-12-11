@@ -30,7 +30,6 @@ class SyncCompatibilityFailure(val _tag: String, val minimumProtocolVersion: Int
 
 class SyncClient(private val db: LocalDatabase, private val transport: SyncTransport, private val onFailure: (Exception) -> Unit = {}) {
     private var blocked: SyncCompatibilityFailure? = null
-    private var inFlightIds: Set<String> = emptySet()
     @Volatile internal var lastHealthRefreshed: Boolean = false
         private set
 
@@ -38,10 +37,9 @@ class SyncClient(private val db: LocalDatabase, private val transport: SyncTrans
         db.setMeta("serverProtocolVersion", SyncProtocol.LegacyVersion.toString())
         return checkHealth(transport).also { db.setMeta("serverProtocolVersion", it.protocolVersion.toString()) }
     }
-    @Synchronized fun retry() { blocked = null }
+    fun retry() = synchronized(db.syncLock) { blocked = null }
 
-    @Synchronized
-    fun sync(refreshHealth: Boolean = false) {
+    fun sync(refreshHealth: Boolean = false): Unit = synchronized(db.syncLock) {
         blocked?.let { throw it }
         var checkedVersion: Int? = null
         if (refreshHealth) {
@@ -65,14 +63,14 @@ class SyncClient(private val db: LocalDatabase, private val transport: SyncTrans
     }
 
     private fun syncState(checkedVersion: Int?) {
-        val sent = db.coalesceOutbox(inFlightIds)
+        val sent = db.coalesceOutbox()
         val minimum = sent.maxOfOrNull { SyncProtocol.minimumVersion(it.change) } ?: SyncProtocol.LegacyVersion
         if (minimum > SyncProtocol.LegacyVersion) {
             val version = checkedVersion ?: health().protocolVersion
             if (version < minimum) throw SyncCompatibilityFailure("UnsupportedOperation", serverProtocolVersion = version)
         }
         if (sent.isNotEmpty()) {
-            inFlightIds = inFlightIds + sent.map { it.id }
+            db.markOutboxPushAttempted(sent.last().id)
             // accepted=0 is normal on retries; the push cursor must never become the pull cursor.
             ProtocolJson.decodeFromString<PushResult>(transport.request("POST", "/api/sync/push", ProtocolJson.encodeToString(PushBody(sent))))
         }
@@ -93,7 +91,6 @@ class SyncClient(private val db: LocalDatabase, private val transport: SyncTrans
         }
         require(pull.cursor >= since) { "State cursor moved backwards" }
         db.commitPull(pull, sent)
-        inFlightIds = emptySet()
     }
 
     private fun syncLibrary() {

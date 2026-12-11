@@ -4,7 +4,12 @@ package app.podlist.domain
 data class Replayed(val state: State, val applied: Set<String>)
 
 object StateRules {
-    fun replay(state: State, operations: Iterable<Operation>, applied: Set<String> = emptySet()): Replayed {
+    fun replay(
+        state: State,
+        operations: Iterable<Operation>,
+        applied: Set<String> = emptySet(),
+        onTimelinePoint: ((Operation) -> Unit)? = null,
+    ): Replayed {
         val seen = LinkedHashSet<String>(applied)
         var current = state
         var episodeStatesDraft: LinkedHashMap<String, EpisodeState>? = null
@@ -83,6 +88,11 @@ object StateRules {
                     val beforePlaylists = current.playlists
                     current = apply(current, change, at)
                     if (current.playlists !== beforePlaylists) playlistEpisodesValid = false
+                    if (onTimelinePoint != null && change is Change.ReportPosition) {
+                        val before = beforePlaylists.find { it.id == change.playlistId }?.timeline
+                        val after = current.playlists.find { it.id == change.playlistId }?.timeline
+                        if (before !== after) onTimelinePoint(operation)
+                    }
                 }
             }
         }

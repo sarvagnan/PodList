@@ -69,4 +69,22 @@ class FeedVectorsTest {
         assertEquals("Show notes", ep.description)
         assertEquals("https://test/ep.mp3", ep.audioUrl)
     }
+
+    @Test fun `RFC 2822 offsets beyond plus-minus 18 hours are rejected`() {
+        fun pubDate(raw: String): Long {
+            val xml = "<rss><channel><title>T</title><item><guid>g</guid><pubDate>$raw</pubDate><enclosure url=\"https://test/a.mp3\"/></item></channel></rss>"
+            return parseFeed(xml).episodes.single().published
+        }
+        assertEquals(0L, pubDate("Mon, 09 Nov 2026 12:00:00 +1830"))
+        assertEquals(0L, pubDate("Mon, 09 Nov 2026 12:00:00 -1830"))
+        assertEquals(0L, pubDate("Mon, 09 Nov 2026 12:00:00 +18:30"))
+        assertEquals(0L, pubDate("Mon, 09 Nov 2026 12:00:00 -18:30"))
+        assertEquals(0L, pubDate("Mon, 09 Nov 2026 12:00:00 +1801"))
+        val expectedPlus18 = java.time.ZonedDateTime.parse("2026-11-09T12:00:00+18:00").toInstant().toEpochMilli()
+        val expectedMinus18 = java.time.ZonedDateTime.parse("2026-11-09T12:00:00-18:00").toInstant().toEpochMilli()
+        assertEquals(expectedPlus18, pubDate("Mon, 09 Nov 2026 12:00:00 +1800"))
+        assertEquals(expectedPlus18, pubDate("Mon, 09 Nov 2026 12:00:00 +18:00"))
+        assertEquals(expectedMinus18, pubDate("Mon, 09 Nov 2026 12:00:00 -1800"))
+        assertEquals(expectedMinus18, pubDate("Mon, 09 Nov 2026 12:00:00 -18:00"))
+    }
 }

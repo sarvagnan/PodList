@@ -54,9 +54,10 @@ class StandaloneDatabaseTest {
                 assertEquals("123", db.getMeta("catalogueCursor"))
                 assertEquals("321", db.getMeta("userCursor"))
                 assertEquals("opaque preserved bytes", db.query("SELECT operation FROM outbox").single()["operation"])
+                assertEquals("1", db.getMeta("pushedOutboxSeq"))
                 assertTrue(db.query("SELECT * FROM feed_state").isEmpty())
                 assertTrue(db.query("SELECT * FROM local_operation").isEmpty())
-                assertEquals(9L, db.query("SELECT count(*) AS n FROM android_migration").single()["n"])
+                assertEquals(10L, db.query("SELECT count(*) AS n FROM android_migration").single()["n"])
             }
         } finally { Files.deleteIfExists(path) }
     }
