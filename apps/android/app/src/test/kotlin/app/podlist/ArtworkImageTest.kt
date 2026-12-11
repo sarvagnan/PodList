@@ -1,5 +1,8 @@
 package app.podlist
 
+import android.content.Context
+import android.graphics.Bitmap
+import androidx.test.core.app.ApplicationProvider
 import app.podlist.data.DirectoryResult
 import app.podlist.data.ImportSummary
 import app.podlist.data.LibrarySource
@@ -9,8 +12,12 @@ import app.podlist.data.ServerAddress
 import app.podlist.domain.Chapter
 import app.podlist.domain.Subscription
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertNotNull
+import org.junit.Assert.assertSame
 import org.junit.Assert.assertTrue
 import org.junit.Test
+import org.junit.runner.RunWith
+import org.robolectric.RobolectricTestRunner
 import java.io.File
 import java.util.concurrent.CompletableFuture
 import java.util.concurrent.ConcurrentHashMap
@@ -35,19 +42,44 @@ private class FakeLibrarySource(override val server: ServerAddress?) : LibrarySo
     override fun audioFallback(episodeId: String): String? = null
 }
 
+@RunWith(RobolectricTestRunner::class)
 class ArtworkImageTest {
     @Test fun `server mode caps proxy size at 512 instead of falling back to raw publisher URL`() {
         val publisherUrl = "https://cdn.publisher.test/cover-3000.jpg"
         val server = ServerAddress.parse("https://podlist.test", false)
         val serverSource = FakeLibrarySource(server)
-        assertEquals(server.artwork(publisherUrl, 128), artworkEndpoint(serverSource, publisherUrl, 105, direct = false))
-        assertEquals(server.artwork(publisherUrl, 128), artworkEndpoint(serverSource, publisherUrl, 126, direct = false))
-        assertEquals(server.artwork(publisherUrl, 384), artworkEndpoint(serverSource, publisherUrl, 336, direct = false))
+        assertEquals(server.artwork(publisherUrl, 256), artworkEndpoint(serverSource, publisherUrl, 105, direct = false))
+        assertEquals(server.artwork(publisherUrl, 256), artworkEndpoint(serverSource, publisherUrl, 256, direct = false))
+        assertEquals(server.artwork(publisherUrl, 512), artworkEndpoint(serverSource, publisherUrl, 257, direct = false))
         assertEquals(server.artwork(publisherUrl, 512), artworkEndpoint(serverSource, publisherUrl, 1080, direct = false))
         assertEquals(publisherUrl, artworkEndpoint(serverSource, publisherUrl, 128, direct = true))
 
         val standaloneSource = FakeLibrarySource(null)
         assertEquals(publisherUrl, artworkEndpoint(standaloneSource, publisherUrl, 128, direct = false))
+    }
+
+    @Test fun `a smaller view reuses larger artwork from memory and disk`() {
+        val context = ApplicationProvider.getApplicationContext<Context>()
+        val source = FakeLibrarySource(null)
+        val url = "https://cdn.publisher.test/already-held.webp"
+        val large = ArtworkEntry(Bitmap.createBitmap(512, 512, Bitmap.Config.ARGB_8888))
+        val largeFile = artworkCacheFile(context, source, url, 512)
+        val smallFile = artworkCacheFile(context, source, url, 256)
+        clearArtworkMemoryCache()
+        try {
+            putArtworkMemory("${source.key}#$url", 512, large)
+            assertSame(large, fetchArtworkEntry(context, source, url, 256))
+            assertEquals(largeFile, ensureArtworkCacheFile(context, source, url, 512))
+            clearArtworkMemoryCache()
+
+            assertNotNull(fetchArtworkEntry(context, source, url, 256))
+            assertEquals(largeFile, ensureArtworkCacheFile(context, source, url, 256))
+            assertTrue(!smallFile.exists())
+        } finally {
+            clearArtworkMemoryCache()
+            largeFile.delete()
+            smallFile.delete()
+        }
     }
 
     @Test fun `singleFlight deduplicates fifteen concurrent callers into one fetch`() {
@@ -61,7 +93,7 @@ class ArtworkImageTest {
             val futures = (1..15).map {
                 pool.submit<String> {
                     start.await()
-                    singleFlight(inFlight, "same-podcast#128") {
+                    singleFlight(inFlight, "same-podcast#256") {
                         calls.incrementAndGet()
                         entered.countDown()
                         release.await()

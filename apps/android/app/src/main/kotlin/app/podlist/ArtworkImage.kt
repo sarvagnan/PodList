@@ -55,36 +55,15 @@ internal class ArtworkEntry(
     constructor(bitmap: Bitmap) : this(bitmap, bitmap.asImageBitmap(), bitmap.allocationByteCount.coerceAtLeast(1))
 }
 
-private val artworkCacheLock = Any()
-private val artworkByIdentity = HashMap<String, HashMap<Int, ArtworkEntry>>()
-
 private val artworkMemory = object : LruCache<String, ArtworkEntry>(16 * 1024 * 1024) {
     override fun sizeOf(key: String, value: ArtworkEntry): Int = value.byteCount
-    override fun entryRemoved(evicted: Boolean, key: String, oldValue: ArtworkEntry, newValue: ArtworkEntry?) {
-        // Always invoked while artworkCacheLock is held.
-        val sep = key.lastIndexOf('#')
-        if (sep > 0) {
-            val identity = key.substring(0, sep)
-            val bucket = key.substring(sep + 1).toIntOrNull()
-            if (bucket != null) {
-                if (newValue == null) {
-                    val map = artworkByIdentity[identity]
-                    if (map != null && map[bucket] === oldValue) {
-                        map.remove(bucket)
-                        if (map.isEmpty()) artworkByIdentity.remove(identity)
-                    }
-                } else {
-                    artworkByIdentity.getOrPut(identity) { HashMap(2) }[bucket] = newValue
-                }
-            }
-        }
-    }
 }
 
 private val inFlightArtwork = ConcurrentHashMap<String, CompletableFuture<ArtworkEntry?>>()
 private val diskPruneCounter = AtomicInteger(0)
 
-private val ArtworkSizeBuckets = intArrayOf(64, 96, 128, 192, 256, 384, 512)
+private const val BrowseArtworkPixels = 256
+private const val LargeArtworkPixels = 512
 private val HexChars = "0123456789abcdef".toCharArray()
 private val sha256Local = ThreadLocal.withInitial { MessageDigest.getInstance("SHA-256") }
 
@@ -99,60 +78,26 @@ internal fun sha256Hex(value: String): String {
     return String(chars)
 }
 
-internal fun bucketArtworkPixels(pixels: Int): Int {
-    val clamped = pixels.coerceAtLeast(1)
-    for (bucket in ArtworkSizeBuckets) {
-        if (bucket >= clamped) return bucket
-    }
-    return ArtworkSizeBuckets[ArtworkSizeBuckets.lastIndex]
-}
+internal fun bucketArtworkPixels(pixels: Int): Int =
+    if (pixels <= BrowseArtworkPixels) BrowseArtworkPixels else LargeArtworkPixels
 
 internal fun putArtworkMemory(identity: String, bucket: Int, entry: ArtworkEntry) {
     val memoryKey = "$identity#$bucket"
-    synchronized(artworkCacheLock) {
-        if (entry.byteCount > artworkMemory.maxSize()) {
-            artworkMemory.remove(memoryKey)
-            return
-        }
-        artworkByIdentity.getOrPut(identity) { HashMap(2) }[bucket] = entry
+    if (entry.byteCount > artworkMemory.maxSize()) {
+        artworkMemory.remove(memoryKey)
+    } else {
         artworkMemory.put(memoryKey, entry)
     }
 }
 
 internal fun cachedArtwork(identity: String, pixels: Int): ArtworkEntry? {
     val bucket = bucketArtworkPixels(pixels)
-    synchronized(artworkCacheLock) {
-        return artworkMemory.get("$identity#$bucket")
-    }
-}
-
-internal fun availableArtworkEntry(identity: String): ArtworkEntry? {
-    synchronized(artworkCacheLock) {
-        val sizes = artworkByIdentity[identity] ?: return null
-        var bestBucket = -1
-        var bestEntry: ArtworkEntry? = null
-        for ((bucket, entry) in sizes) {
-            if (bucket > bestBucket) {
-                bestBucket = bucket
-                bestEntry = entry
-            }
-        }
-        return bestEntry
-    }
+    return artworkMemory.get("$identity#$bucket")
+        ?: if (bucket == BrowseArtworkPixels) artworkMemory.get("$identity#$LargeArtworkPixels") else null
 }
 
 internal fun clearArtworkMemoryCache() {
-    synchronized(artworkCacheLock) {
-        artworkMemory.evictAll()
-        artworkByIdentity.clear()
-    }
-}
-
-internal fun artworkMemoryCacheStats(): Pair<Int, Int> = synchronized(artworkCacheLock) {
-    val lruCount = artworkMemory.snapshot().size
-    var indexedCount = 0
-    for (map in artworkByIdentity.values) indexedCount += map.size
-    lruCount to indexedCount
+    artworkMemory.evictAll()
 }
 
 private const val ArtworkByteLimit = 16 * 1024 * 1024
@@ -426,6 +371,12 @@ internal fun fetchArtworkEntry(
                 }
             }
             runCatching {
+                if (bucket == BrowseArtworkPixels && !requireDiskFile && !file.exists()) {
+                    val larger = artworkCacheFile(context, source, url, LargeArtworkPixels, direct)
+                    if (larger.exists()) decodeArtworkFile(larger, LargeArtworkPixels)?.let { bitmap ->
+                        return@singleFlight ArtworkEntry(bitmap).also { putArtworkMemory(identity, LargeArtworkPixels, it) }
+                    }
+                }
                 val cached = if (file.exists()) decodeArtworkFile(file, bucket) else null
                 val bitmap = cached ?: run {
                     val connection = URI(endpoint).toURL().openConnection() as HttpURLConnection
@@ -469,6 +420,10 @@ internal fun ensureArtworkCacheFile(
     val bucket = bucketArtworkPixels(pixels)
     val file = artworkCacheFile(context, source, url, bucket, direct)
     if (file.exists()) return file
+    if (bucket == BrowseArtworkPixels) {
+        val larger = artworkCacheFile(context, source, url, LargeArtworkPixels, direct)
+        if (larger.exists()) return larger
+    }
     fetchArtworkEntry(context, source, url, bucket, direct, requireDiskFile = true)
     return file.takeIf { it.exists() }
 }
@@ -503,7 +458,7 @@ internal fun rememberArtworkEntry(source: LibrarySource, url: String?, pixels: I
     if (immediate != null || url == null) return immediate
     val context = LocalContext.current
     return key(identity) {
-        val fallback = remember(identity) { availableArtworkEntry(identity!!) }
+        val fallback = remember(identity) { cachedArtwork(identity!!, BrowseArtworkPixels) }
         val loaded by produceState<ArtworkEntry?>(
             initialValue = fallback,
             identity, direct, pixels
