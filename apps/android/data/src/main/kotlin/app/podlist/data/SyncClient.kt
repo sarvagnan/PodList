@@ -37,10 +37,9 @@ class SyncClient(private val db: LocalDatabase, private val transport: SyncTrans
         db.setMeta("serverProtocolVersion", SyncProtocol.LegacyVersion.toString())
         return checkHealth(transport).also { db.setMeta("serverProtocolVersion", it.protocolVersion.toString()) }
     }
-    @Synchronized fun retry() { blocked = null }
+    fun retry() = synchronized(db.syncLock) { blocked = null }
 
-    @Synchronized
-    fun sync(refreshHealth: Boolean = false) {
+    fun sync(refreshHealth: Boolean = false): Unit = synchronized(db.syncLock) {
         blocked?.let { throw it }
         var checkedVersion: Int? = null
         if (refreshHealth) {

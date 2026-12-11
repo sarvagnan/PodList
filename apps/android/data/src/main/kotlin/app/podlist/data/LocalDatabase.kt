@@ -57,6 +57,8 @@ private const val MaxCachedStatements = 128
  * HTTP runs outside transactions; readers and durable commits share this lock.
  */
 class LocalDatabase(path: String, private val standalone: Boolean = false) : AutoCloseable {
+    // Regular sync and bring-over can create separate clients over this connection.
+    internal val syncLock = Any()
     private var transactionDepth = 0
     private val connection: SQLiteConnection = BundledSQLiteDriver().open(path)
     private val statementCache = LinkedHashMap<String, SQLiteStatement>(MaxCachedStatements, 0.75f, true)
