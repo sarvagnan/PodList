@@ -300,6 +300,9 @@ export const makeStandaloneLibrary = (publisher: Publisher, now = Date.now) =>
         return yield* Effect.gen(function* () {
           // Discard superseded responses if store()/bringEpisode()/subscribe() ran for this feed.
           if (feedGeneration(sub.feedUrl) !== startGeneration) {
+            yield* sql`INSERT INTO feed_state (subscription_id, checked_at, failures)
+              VALUES (${sub.id}, ${now()}, 0)
+              ON CONFLICT(subscription_id) DO UPDATE SET checked_at = excluded.checked_at`
             return "notModified" as const
           }
           if (fetched._tag === "Failure") {
