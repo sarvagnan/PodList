@@ -90,6 +90,10 @@ object SharedSchema {
         Migration(1, "publisher_links", listOf(
             "ALTER TABLE subscription ADD COLUMN website_url TEXT",
             "ALTER TABLE episode ADD COLUMN website_url TEXT"
+        )),
+        // The old client did not record attempts. Preserve every row already queued on upgrade.
+        Migration(3, "outbox_push_high_water_mark", listOf(
+            "INSERT INTO sync_meta (key, value) SELECT 'pushedOutboxSeq', CAST(COALESCE(MAX(seq), 0) AS TEXT) FROM outbox"
         ))
     )
     val deviceMigrations = listOf(

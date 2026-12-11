@@ -902,28 +902,28 @@ class LocalDatabase(path: String, private val standalone: Boolean = false) : Aut
 
     /** Coalesces consecutive ReportPosition operations for the same (playlistId, episodeId) and
      * consecutive RecordListening operations without reordering across other operation types.
-     * Operations in [excludeIds] (already attempted in an unconfirmed push) stay untouched so
-     * retries preserve exact IDs and never double-count listening amounts.
+     * Rows already attempted in a push stay untouched so retries preserve their IDs and payloads.
      */
     @Synchronized
-    fun coalesceOutbox(excludeIds: Set<String> = emptySet()): List<Operation> = transaction {
+    fun coalesceOutbox(): List<Operation> = transaction {
         val current = outbox()
         if (current.size < 2) return@transaction current
-        val merged = mutableListOf<Operation>()
+        val pushedSeq = getMeta("pushedOutboxSeq")?.toLong() ?: 0L
+        val attempted = withStatement("SELECT COUNT(*) FROM outbox WHERE seq <= ?") { stmt ->
+            stmt.bindLong(1, pushedSeq)
+            check(stmt.step())
+            stmt.getLong(0).toInt()
+        }
+        val merged = current.take(attempted).toMutableList()
         val deletedIds = mutableListOf<String>()
         val updated = mutableListOf<Operation>()
-        var i = 0
+        var i = attempted
         while (i < current.size) {
             val first = current[i]
-            if (first.id in excludeIds) {
-                merged += first
-                i++
-                continue
-            }
             when (val change = first.change) {
                 is Change.ReportPosition -> {
                     var j = i + 1
-                    while (j < current.size && current[j].id !in excludeIds) {
+                    while (j < current.size) {
                         val next = current[j].change
                         if (next is Change.ReportPosition && next.playlistId == change.playlistId && next.episodeId == change.episodeId) j++
                         else break
@@ -948,7 +948,7 @@ class LocalDatabase(path: String, private val standalone: Boolean = false) : Aut
                 }
                 is Change.RecordListening -> {
                     var j = i + 1
-                    while (j < current.size && current[j].id !in excludeIds && current[j].change is Change.RecordListening) j++
+                    while (j < current.size && current[j].change is Change.RecordListening) j++
                     if (j - i == 1) {
                         merged += first
                     } else {
@@ -973,6 +973,13 @@ class LocalDatabase(path: String, private val standalone: Boolean = false) : Aut
             for (op in updated) execSql("UPDATE outbox SET operation = ? WHERE id = ?", listOf(op.encode(), op.id))
         }
         merged
+    }
+
+    /** The batch is an ordered prefix. Edits recorded after it was read have higher row sequences. */
+    internal fun markOutboxPushAttempted(lastId: String) = transaction {
+        val seq = query("SELECT seq FROM outbox WHERE id = ?", listOf(lastId)).single()["seq"] as Long
+        val previous = getMeta("pushedOutboxSeq")?.toLong() ?: 0L
+        if (seq > previous) setMeta("pushedOutboxSeq", seq.toString())
     }
 
     @Synchronized

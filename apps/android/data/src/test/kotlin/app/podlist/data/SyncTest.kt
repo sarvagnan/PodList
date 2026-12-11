@@ -464,6 +464,58 @@ class SyncTest {
     }
 
     @Test
+    fun `restart retries an accepted push without counting its listening twice`() {
+        val file = Files.createTempFile("podlist-outbox", ".sqlite")
+        try {
+            val accepted = linkedMapOf<String, Operation>()
+            val batches = mutableListOf<List<Operation>>()
+            val transport = SyncTransport { _, path, body ->
+                when {
+                    path == "/api/sync/push" -> {
+                        val batch = ProtocolJson.decodeFromJsonElement<List<Operation>>(
+                            ProtocolJson.parseToJsonElement(body!!).jsonObject.getValue("operations")
+                        )
+                        batches += batch
+                        val previousCount = accepted.size
+                        batch.forEach { accepted.putIfAbsent(it.id, it) }
+                        if (batches.size == 1) throw IOException("response lost after server accepted")
+                        """{"cursor":${accepted.size},"accepted":${accepted.size - previousCount}}"""
+                    }
+                    path.startsWith("/api/sync/pull") -> {
+                        ProtocolJson.encodeToString(PullPage(accepted.size.toLong(), null, accepted.values.toList()))
+                    }
+                    else -> """{"cursor":0,"subscriptions":[],"episodes":[],"more":false}"""
+                }
+            }
+            val day = "2026-12-09"
+            fun report(db: LocalDatabase, tick: Int) {
+                val time = tick * 10_000L
+                db.record(Change.ReportPosition(DefaultPlaylistId, "e1", tick * 15.0, time,
+                    listOf(ListeningAmount(day, "s1", 15.0))), time, "rp$tick")
+            }
+            LocalDatabase(file.toString()).use { db ->
+                db.ensureState()
+                db.setMeta("registered", "true")
+                report(db, 1)
+                report(db, 2)
+                assertFailsWith<IOException> { SyncClient(db, transport).sync() }
+            }
+            LocalDatabase(file.toString()).use { db ->
+                report(db, 3)
+                report(db, 4)
+                SyncClient(db, transport).sync()
+
+                assertEquals(listOf("rp2", "rp4"), batches[1].map { it.id })
+                assertEquals(batches[0].single(), batches[1].first())
+                assertEquals(60.0, db.confirmedState()!!.listeningLog!!.getValue(day).getValue("s1"))
+                assertTrue(db.outbox().isEmpty())
+            }
+        } finally {
+            Files.deleteIfExists(file)
+        }
+    }
+
+    @Test
     fun `health checks run on connect reconnect and retry but skip routine polls and never double-probe`() {
         LocalDatabase(":memory:").use { db ->
             db.ensureState()
