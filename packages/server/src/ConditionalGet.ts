@@ -1,10 +1,10 @@
 import { createHash } from "node:crypto"
 import { Protocol, StateStore } from "@podlist/domain"
-import { Effect, Option } from "effect"
+import { Effect, Layer, Option } from "effect"
 import { type HttpBody, HttpRouter, HttpServerRequest, HttpServerResponse } from "effect/http"
 import { SqlClient } from "effect/sql"
 import * as LibraryCursor from "./LibraryCursor.ts"
-import { ReadTime } from "./Reads.ts"
+import * as Reads from "./Reads.ts"
 
 // Conditional GET (ETag / If-None-Match -> 304 Not Modified) and Cache-Control
 // for read-only API endpoints. Only clients that send a matching If-None-Match
@@ -116,6 +116,7 @@ type RouteSpec =
   | { readonly kind: "view"; readonly id: string; readonly cacheControl: string }
   | { readonly kind: "subscription"; readonly id: string; readonly cacheControl: string }
   | { readonly kind: "reads"; readonly cacheControl: string }
+  | { readonly kind: "pagedReads"; readonly cacheControl: string }
   | { readonly kind: "syncPull"; readonly cacheControl: string; readonly vary: string }
   | { readonly kind: "libraryChanges"; readonly cacheControl: string; readonly vary: string }
   | { readonly kind: "subscriptions"; readonly cacheControl: string; readonly vary: string }
@@ -156,14 +157,14 @@ const classifyRoute = (pathname: string): RouteSpec | undefined => {
       vary: Protocol.versionHeader
     }
   }
-  if (pathname === "/api/reads/subscriptions" || pathname === "/api/live/cursors") {
+  if (pathname === "/api/live/cursors") {
     return { kind: "reads", cacheControl: "private, no-cache" }
   }
   if (pathname === "/api/reads/views/counts") {
     return { kind: "viewCounts", cacheControl: "private, no-cache" }
   }
-  if (statsPattern.test(pathname)) {
-    return { kind: "reads", cacheControl: "private, no-cache" }
+  if (pathname === "/api/reads/subscriptions" || statsPattern.test(pathname)) {
+    return { kind: "pagedReads", cacheControl: "private, no-cache" }
   }
 
   const episodeMatch = episodePattern.exec(pathname)
@@ -238,7 +239,8 @@ const minuteBucket = (now: () => number) => String(Math.floor(now() / 60_000))
 
 const makeConditionalGet = Effect.gen(function* () {
   const sql = yield* SqlClient.SqlClient
-  const now = yield* ReadTime
+  const now = yield* Reads.ReadTime
+  const { continuationKeyId } = yield* Reads.Reader
   const provideSql = Effect.provideService(SqlClient.SqlClient, sql)
   let openApiEtag: string | undefined
   let lastDaysCache:
@@ -392,6 +394,7 @@ const makeConditionalGet = Effect.gen(function* () {
           return {
             etag: weakHash([
               "view",
+              continuationKeyId,
               spec.id,
               row.doc,
               String(stamp.state),
@@ -435,9 +438,11 @@ const makeConditionalGet = Effect.gen(function* () {
           }
         })
       case "reads":
+      case "pagedReads":
         return Effect.map(readStamp(false, now), (stamp) => ({
           etag: weakHash([
             "reads",
+            spec.kind === "pagedReads" ? continuationKeyId : "",
             String(stamp.state),
             String(stamp.library),
             String(stamp.announcedLibrary),
@@ -560,4 +565,6 @@ const makeConditionalGet = Effect.gen(function* () {
 export const ConditionalGetMiddleware = HttpRouter.middleware(makeConditionalGet)
 
 /** Global middleware layer: merge directly with `Routes` in `HttpRouter.serve(...)`. */
-export const ConditionalGetLayer = HttpRouter.middleware(makeConditionalGet, { global: true })
+export const ConditionalGetLayer = HttpRouter.middleware(makeConditionalGet, { global: true }).pipe(
+  Layer.provide(Reads.layer)
+)

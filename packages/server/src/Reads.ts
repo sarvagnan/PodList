@@ -8,7 +8,7 @@ import {
   View,
   ViewQuery
 } from "@podlist/domain"
-import { Context, Effect, Option, Schema } from "effect"
+import { Context, Effect, Layer, Option, Schema } from "effect"
 import { SqlClient } from "effect/sql"
 import * as LibraryCursor from "./LibraryCursor.ts"
 
@@ -150,6 +150,7 @@ export const make = Effect.gen(function* () {
   const sql = yield* SqlClient.SqlClient
   const now = yield* ReadTime
   const secret = randomBytes(32)
+  const continuationKeyId = createHash("sha256").update(secret).digest("hex")
   let countsCache: CountsCacheEntry | undefined
   const sign = (s: string) => createHmac("sha256", secret).update(s).digest()
   const encode = (token: Token) => {
@@ -181,7 +182,8 @@ export const make = Effect.gen(function* () {
   const page = <R extends object>(
     scope: unknown,
     paging: Paging,
-    query: (at: number) => Effect.Effect<PageQueries, Api.InvalidReadQuery>
+    query: (at: number) => Effect.Effect<PageQueries, Api.InvalidReadQuery>,
+    usesTime = false
   ) =>
     Effect.gen(function* () {
       const size = paging.pageSize ?? 100
@@ -195,7 +197,7 @@ export const make = Effect.gen(function* () {
       if (token && (token.state !== revision.state || token.library !== revision.library))
         return yield* new Api.ReadChanged()
       if (token && token.key !== key) return yield* new Api.InvalidContinuation()
-      const at = token?.now ?? now()
+      const at = token?.now ?? (usesTime ? now() : 0)
       const offset = token?.offset ?? 0
       const compiled = yield* query(at)
       const [count] = yield* sql
@@ -253,9 +255,12 @@ export const make = Effect.gen(function* () {
     )
 
   const filter = (input: ViewQuery.ViewQueryInput, paging: Paging, scope: unknown = input) =>
-    page<EpisodeRow>(scope, paging, (at) => compilePair(input, at)).pipe(
-      Effect.map((p) => new Api.EpisodePage({ ...p, items: p.items.map(viewEpisode) }))
-    )
+    page<EpisodeRow>(
+      scope,
+      paging,
+      (at) => compilePair(input, at),
+      input.filter.published?._tag === "LastDays"
+    ).pipe(Effect.map((p) => new Api.EpisodePage({ ...p, items: p.items.map(viewEpisode) })))
   const savedView = (id: string) =>
     Effect.gen(function* () {
       const [row] = yield* sql<{ doc: string }>`SELECT doc FROM view WHERE id = ${id}`.pipe(
@@ -265,6 +270,7 @@ export const make = Effect.gen(function* () {
       return decodeViewJson(row.doc)
     })
   return {
+    continuationKeyId,
     cursors: current,
     filter: (payload: Api.FilterRequest) =>
       filter(payload, payload, [
@@ -473,3 +479,6 @@ export const make = Effect.gen(function* () {
       ).pipe(Effect.map((p) => new Api.StatsPage(p)))
   }
 })
+
+export const Reader = Context.Service<Effect.Success<typeof make>>("@podlist/server/Reader")
+export const layer = Layer.effect(Reader, make)

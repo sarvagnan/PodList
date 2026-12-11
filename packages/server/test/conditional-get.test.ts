@@ -1,3 +1,6 @@
+import { mkdtemp, rm } from "node:fs/promises"
+import { tmpdir } from "node:os"
+import { join } from "node:path"
 import { describe, expect, it } from "@effect/vitest"
 import { Mentions, Operation, Protocol, State, StateStore, View } from "@podlist/domain"
 import { Effect, Layer, Schema } from "effect"
@@ -15,7 +18,11 @@ import { ReadTime } from "../src/Reads.ts"
 import { Subscriptions } from "../src/Subscriptions.ts"
 import { defaultPlaybackSettings, SyncStore } from "../src/SyncStore.ts"
 
-const createServer = (options?: { readonly now?: () => number }) => {
+const createServer = (options?: {
+  readonly now?: () => number
+  readonly database?: string
+  readonly seed?: boolean
+}) => {
   let chapterFetches = 0
   const network = Layer.succeed(
     HttpClient.HttpClient,
@@ -74,7 +81,7 @@ const createServer = (options?: { readonly now?: () => number }) => {
     })
   )
 
-  const db = Database.layer(":memory:")
+  const db = Database.layer(options?.database ?? ":memory:")
   const seeded = Layer.effectDiscard(
     Effect.gen(function* () {
       const sql = yield* SqlClient.SqlClient
@@ -133,7 +140,7 @@ const createServer = (options?: { readonly now?: () => number }) => {
     Catalogue.layer,
     directoryLayer,
     Chapters.layer,
-    seeded
+    options?.seed === false ? Layer.empty : seeded
   ).pipe(
     Layer.provideMerge(Library.layer),
     Layer.provide(network),
@@ -175,6 +182,60 @@ const createServer = (options?: { readonly now?: () => number }) => {
 }
 
 describe("ConditionalGet API middleware", () => {
+  it("revalidates cached first pages across a restart and serves their new continuations", async () => {
+    const directory = await mkdtemp(join(tmpdir(), "podlist-read-restart-"))
+    const database = join(directory, "library.sqlite")
+    const paths = [
+      "/api/reads/views/view-all",
+      "/api/reads/subscriptions",
+      "/api/reads/stats/podcasts",
+      "/api/reads/stats/episodes"
+    ]
+    const firstPages: Array<{ etag: string; id: string }> = []
+    type Page = { items: Array<{ id: string }>; continuation: string | null }
+    let server = createServer({ database })
+    try {
+      expect(
+        (
+          await server.request("/api/subscriptions", {
+            body: {
+              feedUrl: "https://feeds.example.test/new.xml"
+            }
+          })
+        ).status
+      ).toBe(200)
+      for (const path of paths) {
+        const response = await server.request(`${path}?pageSize=1`)
+        expect(response.status).toBe(200)
+        const page = (await response.json()) as Page
+        expect(page.continuation).toEqual(expect.any(String))
+        firstPages.push({ etag: response.headers.get("etag")!, id: page.items[0]!.id })
+      }
+
+      await server.dispose()
+      server = createServer({ database, seed: false })
+      for (const [index, path] of paths.entries()) {
+        const { etag, id } = firstPages[index]!
+        const response = await server.request(`${path}?pageSize=1`, {
+          headers: { "if-none-match": etag }
+        })
+        expect(response.status).toBe(200)
+        expect(response.headers.get("etag")).not.toBe(etag)
+        const page = (await response.json()) as Page
+        expect(page.items[0]?.id).toBe(id)
+        const next = await server.request(`${path}?pageSize=1&continuation=${page.continuation}`)
+        expect(next.status).toBe(200)
+        const nextPage = (await next.json()) as Page
+        expect(nextPage.items).toHaveLength(1)
+        expect(nextPage.items[0]?.id).not.toBe(id)
+        expect(nextPage.continuation).toBeNull()
+      }
+    } finally {
+      await server.dispose()
+      await rm(directory, { recursive: true, force: true })
+    }
+  })
+
   it("adds weak ETags and returns 304 on matching If-None-Match across read, sync, and library routes", async () => {
     const server = createServer()
     try {
