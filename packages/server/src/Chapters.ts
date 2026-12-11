@@ -238,12 +238,12 @@ export class Chapters extends Context.Service<
         Effect.gen(function* () {
           const [row] = yield* sql<{
             audio_url: string
+            audio_updated_at: number | null
             chapters: string
             chapters_url: string | null
             chapters_fetched_at: number | null
-          }>`SELECT audio_url, chapters, chapters_url, chapters_fetched_at FROM episode WHERE id = ${episodeId}`.pipe(
-            Effect.orDie
-          )
+          }>`SELECT audio_url, audio_updated_at, chapters, chapters_url, chapters_fetched_at
+            FROM episode WHERE id = ${episodeId}`.pipe(Effect.orDie)
           if (row === undefined) return yield* new EpisodeNotFound({ id: episodeId })
           if (row.chapters_fetched_at !== null) {
             return Schema.decodeUnknownSync(Schema.Array(Domain.Chapter))(JSON.parse(row.chapters))
@@ -265,7 +265,10 @@ export class Chapters extends Context.Service<
           yield* sql`UPDATE episode SET
               chapters = ${JSON.stringify(Schema.encodeSync(Schema.Array(Domain.Chapter))(chapters))},
               chapters_fetched_at = ${Date.now()}
-            WHERE id = ${episodeId}`.pipe(Effect.orDie)
+            WHERE id = ${episodeId} AND audio_url = ${row.audio_url}
+              AND chapters_url IS ${row.chapters_url} AND audio_updated_at IS ${row.audio_updated_at}`.pipe(
+            Effect.orDie
+          )
           return chapters
         })
 

@@ -12,6 +12,8 @@ import {
   initialProbeBytes
 } from "../src/Chapters.ts"
 import * as Database from "../src/Database.ts"
+import { parseFeed } from "../src/FeedParser.ts"
+import { episodeId, Library } from "../src/Library.ts"
 import { cursors } from "../src/Reads.ts"
 
 /** An ID3v2.4 tag with CHAP frames and optional padding before or between them. */
@@ -410,6 +412,83 @@ describe("two-stage adaptive ID3 probe and in-flight dedup", () => {
       }).pipe(
         Effect.provide(
           Chapters.layer.pipe(Layer.provide(client), Layer.provideMerge(Database.layer(":memory:")))
+        )
+      )
+    })
+  )
+
+  it.effect("discards chapters from a disconnected probe after the feed replaces the audio", () =>
+    Effect.gen(function* () {
+      const started = yield* Deferred.make<void>()
+      const release = yield* Deferred.make<void>()
+      const oldChapters = "https://cdn.test/old.json"
+      const newChapters = "https://cdn.test/new.json"
+      const client = Layer.succeed(
+        HttpClient.HttpClient,
+        HttpClient.make((request) =>
+          Effect.gen(function* () {
+            if (request.url === oldChapters) {
+              yield* Deferred.succeed(started, undefined)
+              yield* Deferred.await(release)
+            } else {
+              expect(request.url).toBe(newChapters)
+            }
+            return HttpClientResponse.fromWeb(
+              request,
+              Response.json({
+                chapters: [
+                  { startTime: 0, title: request.url === oldChapters ? "Old" : "Replacement" }
+                ]
+              })
+            )
+          })
+        )
+      )
+      const feed = (audio: string, chapters: string, duration: number) =>
+        parseFeed(`
+        <rss version="2.0" xmlns:itunes="http://www.itunes.com/dtds/podcast-1.0.dtd"
+            xmlns:podcast="https://podcastindex.org/namespace/1.0">
+          <channel><title>Show</title><item><guid>episode</guid><title>Episode</title>
+            <enclosure url="https://cdn.test/${audio}.mp3" type="audio/mpeg"/>
+            <itunes:duration>${duration}</itunes:duration>
+            <podcast:chapters url="${chapters}" type="application/json+chapters"/>
+          </item></channel>
+        </rss>`)
+      yield* Effect.gen(function* () {
+        const sql = yield* SqlClient.SqlClient
+        yield* sql`INSERT INTO subscription (id, feed_url, title, subscribed_at)
+          VALUES ('s', 'https://feed.test/rss', 'Show', 0)`
+        const library = yield* Library
+        const chapters = yield* Chapters
+        const id = episodeId("s", "episode")
+        yield* library.store("s", feed("old", oldChapters, 300))
+
+        const first = yield* chapters.forEpisode(id).pipe(Effect.forkChild)
+        yield* Deferred.await(started)
+        yield* Fiber.interrupt(first)
+        expect(yield* library.store("s", feed("new", newChapters, 500))).toEqual({
+          added: 0,
+          changed: 1
+        })
+
+        // Join the old probe so the next play happens after its attempt to store chapters.
+        const pending = yield* chapters
+          .forEpisode(id)
+          .pipe(Effect.forkChild({ startImmediately: true }))
+        yield* Deferred.succeed(release, undefined)
+        yield* Fiber.join(pending)
+        expect(yield* sql`SELECT chapters_fetched_at FROM episode WHERE id = ${id}`).toEqual([
+          { chapters_fetched_at: null }
+        ])
+        expect((yield* chapters.forEpisode(id)).map((chapter) => chapter.title)).toEqual([
+          "Replacement"
+        ])
+      }).pipe(
+        Effect.provide(
+          Layer.mergeAll(Library.layer, Chapters.layer).pipe(
+            Layer.provide(client),
+            Layer.provideMerge(Database.layer(":memory:"))
+          )
         )
       )
     })
