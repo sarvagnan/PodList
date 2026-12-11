@@ -113,6 +113,32 @@ private func episode() -> Episode {
     await transport.assertFinished()
 }
 
+@Test func queuedPurgeWaitsForASupportingServerWithoutSendingAnInvalidBatch() async throws {
+    let db = try LocalDatabase(path: ":memory:")
+    try await db.ensureState(); try await db.setMeta("registered", "true")
+    try await db.setMeta("serverProtocolVersion", "5")
+    let pending = try await db.recordAll([.purgePlaylist(playlistId: "p"), .setStar(episodeId: "a", starred: true)], at: 1)
+    let transport = try ScriptedTransport([
+        Step("/api/health", .text(#"{"status":"ok","protocolVersion":4}"#)),
+        Step("/api/library/changes?since=0", library(5)),
+        Step("/api/health", .text(#"{"status":"ok","protocolVersion":5}"#)),
+        Step("/api/sync/push", .text(#"{"cursor":2,"accepted":2}"#)),
+        Step("/api/sync/pull?since=0", pull(2, snapshot: StateRules.replay(.initial(), operations: pending).state)),
+        Step("/api/library/changes?since=5", library(5))
+    ])
+    let client = SyncClient(db: db, transport: transport)
+    await #expect(throws: SyncCompatibilityFailure.self) { try await client.sync() }
+    #expect(try await db.outbox() == pending)
+    #expect(try await db.getMeta("userCursor") == nil)
+    #expect(try await db.getMeta("catalogueCursor") == "5")
+    #expect(await transport.requests.allSatisfy { $0.path != "/api/sync/push" })
+    await client.retry()
+    try await client.sync()
+    #expect(try await db.outbox().isEmpty)
+    #expect(try await db.loadState().episodeStates["a"]?.starred == true)
+    await transport.assertFinished()
+}
+
 @Test func standalonePurgeNeedsNoServerAndNeverQueuesAnOutboxOperation() async throws {
     let db = try LocalDatabase(path: ":memory:", standalone: true)
     try await db.ensureState()

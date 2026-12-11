@@ -1,3 +1,7 @@
+#if os(macOS)
+import AppKit
+import class SwiftUI.NSHostingController
+#endif
 import Foundation
 import Testing
 import PodListData
@@ -206,6 +210,56 @@ private actor FakeTransport: SyncTransport {
     #expect(app.syncError == nil)
     app.disconnect()
     #expect(app.feedRefreshIssue == nil)
+}
+
+@MainActor @Test func manualFeedRefreshSaysWhenFeedsThatWerentDueWereChecked() async throws {
+    let db = try LocalDatabase(path: ":memory:")
+    let transport = FakeTransport()
+    let app = ApplicationModel(store: MemoryConnectionStore(), automaticSync: false, databaseFactory: { _ in db }, transportFactory: { _ in transport })
+    app.serverInput = "https://example.com"
+    await app.connect()
+    let now = Int64(Date().timeIntervalSince1970 * 1000)
+    await transport.setNotDue(["t": now - 27 * 60_000 - 1])
+    await app.refreshFeeds(.all)
+    #expect(app.feedRefreshIssue == nil)
+    #expect(app.feedRefreshStatus == "Refreshed 1 feed. The other 1 was checked within the last 28 minutes.")
+    #expect(app.libraryEditing?.notice == app.feedRefreshStatus)
+    await transport.setNotDue(["s": now - 12 * 60_000 - 1_000, "t": now])
+    await app.refreshFeeds(.subscription("s"))
+    #expect(app.feedRefreshStatus == "Checked 12 minutes ago.")
+    await app.refreshFeeds(.all)
+    #expect(app.feedRefreshStatus == "All feeds were checked within the last 13 minutes.")
+    await transport.setNotDue([:])
+    await app.refreshFeeds(.all)
+    #expect(app.feedRefreshStatus == "Feeds refreshed.")
+    app.disconnect()
+    #expect(app.feedRefreshStatus == nil)
+}
+
+@MainActor @Test func pairedFeedIntervalEditRechecksTheServerBeforeRefusing() async throws {
+    let db = try LocalDatabase(path: ":memory:")
+    let transport = FakeTransport()
+    await transport.setHealth(#"{"status":"ok","protocolVersion":7}"#)
+    let app = ApplicationModel(store: MemoryConnectionStore(), automaticSync: false,
+                               databaseFactory: { _ in db }, transportFactory: { _ in transport })
+    app.serverInput = "https://example.com"
+    await app.connect()
+    defer { app.disconnect() }
+    let editing = try #require(app.editing)
+    let initialRequests = await transport.paths.count
+    let change = Change.setFeedRefreshInterval(minutes: 60)
+
+    #expect(try await db.getMeta("serverProtocolVersion") == "7")
+    #expect(await editing.edit([change], name: "Feed Check Interval") == false)
+    #expect(try await db.outbox().isEmpty)
+    #expect(try await db.feedRefreshMinutes() == FeedRefreshInterval.defaultMinutes)
+
+    await transport.setHealth(#"{"status":"ok","protocolVersion":8}"#)
+    #expect(await editing.edit([change], name: "Feed Check Interval"))
+    #expect(try await db.outbox().map(\.change) == [change])
+    #expect(try await db.feedRefreshMinutes() == 60)
+    #expect(try await db.getMeta("serverProtocolVersion") == "8")
+    #expect(Array(await transport.paths.dropFirst(initialRequests)) == ["/api/health", "/api/health"])
 }
 
 @MainActor @Test func disconnectIgnoresAnEarlierSessionsDelayedSync() async throws {
@@ -523,6 +577,69 @@ func factOnlyEditsWakeTheDownloadPlanner(protectedInCatalogue: Bool) async throw
     #expect(library.snapshotIdentity === identity)
     app.disconnect()
 }
+
+@MainActor @Test func cancelledServerFeedRefreshReportsCancellationBeforeFollowUpSyncFinishes() async throws {
+    let db = try LocalDatabase(path: ":memory:")
+    let transport = FakeTransport()
+    let app = ApplicationModel(store: MemoryConnectionStore(), automaticSync: false,
+                               databaseFactory: { _ in db }, transportFactory: { _ in transport })
+    app.serverInput = "https://\(UUID().uuidString.lowercased()).example"
+    await app.connect()
+    let editing = try #require(app.libraryEditing)
+    let importKey = "PodList.\(editing.scope).opmlImport"
+    let journal = #"{"name":"Paused.opml","feeds":["https://example.com/rss"],"results":{},"failures":{},"paused":true}"#
+    UserDefaults.standard.set(Data(journal.utf8), forKey: importKey)
+    defer { UserDefaults.standard.removeObject(forKey: importKey) }
+    var announcements: [String] = []
+    app.announcements.post = { text, _ in announcements.append(text) }
+    let notice = "Feed refresh cancelled. The server may finish the current feed."
+
+    await transport.holdNextRefresh()
+    await transport.holdNextPull()
+    let refresh = Task { await app.refreshFeeds(.all) }
+    await transport.waitForPausedRefresh()
+    app.cancelFeedRefresh()
+    await transport.releaseRefresh()
+
+    await transport.waitForPausedPull()
+    #expect(app.syncing)
+    #expect(app.feedRefreshProgress == nil)
+    #expect(editing.notice == notice)
+    #expect(announcements == ["Refreshing All Feeds…", notice])
+    await transport.releasePull()
+    await refresh.value
+
+    #expect(!app.syncing)
+    #expect(app.feedRefreshIssue == nil)
+    #expect(editing.importPaused)
+    #expect(editing.notice == notice)
+    #expect(announcements == ["Refreshing All Feeds…", notice])
+}
+
+#if os(macOS)
+/// The Episode's website link comes from feed refresh. Showing an Episode without one does not read its feed.
+@MainActor @Test func inspectingAnEpisodeWithoutAWebsiteFetchesNoFeed() async throws {
+    let db = try LocalDatabase(path: ":memory:")
+    let transport = FakeTransport()
+    let app = ApplicationModel(store: MemoryConnectionStore(), automaticSync: false,
+                               databaseFactory: { _ in db }, transportFactory: { _ in transport })
+    app.serverInput = "https://example.com"
+    await app.connect()
+    let library = try #require(app.library)
+    try #require(try await db.query("SELECT website_url FROM episode WHERE id = 'a'").first?["website_url"] == .null)
+    let window = NSWindow(contentViewController: NSHostingController(rootView:
+        EpisodeInspector(row: library.row("a", detail: nil), library: library, app: app,
+                         playlistPresentation: PlaylistPresentation(), selectedIDs: ["a"])))
+    window.isReleasedWhenClosed = false
+    window.setContentSize(NSSize(width: 300, height: 700))
+    HiddenTestWindows.orderIn(window)
+    defer { HiddenTestWindows.close(window) }
+    window.contentView?.layoutSubtreeIfNeeded()
+    try await Task.sleep(for: .milliseconds(300))
+    #expect(await !transport.paths.contains("/api/podcasts/read"))
+    app.disconnect()
+}
+#endif
 
 /// pod-i18: Chapters are read from a download when it lands, so panes and menus can show them
 /// without a request of their own.
