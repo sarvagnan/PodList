@@ -1,3 +1,4 @@
+import { episodeCatalogueColumns } from "../src/Catalogue.ts"
 import { assert, describe, expect, it, vi } from "@effect/vitest"
 import { Deferred, Effect, Fiber, Layer, Ref } from "effect"
 import { HttpClient, HttpClientResponse } from "effect/http"
@@ -178,6 +179,17 @@ describe("chapters cache", () => {
       // A catalogue edit still advances it.
       yield* sql`UPDATE episode SET title = 'Renamed' WHERE id = ${episodeId}`
       assert.isAbove((yield* cursors).library, before.library)
+    }).pipe(Effect.provide(services))
+  )
+
+  it.effect("every other episode column still records a catalogue change", () =>
+    Effect.gen(function* () {
+      const sql = yield* SqlClient.SqlClient
+      const columns = yield* sql<{ name: string }>`SELECT name FROM pragma_table_info('episode')`
+      assert.sameMembers(
+        [...episodeCatalogueColumns, "chapters", "chapters_fetched_at"],
+        columns.map((c) => c.name)
+      )
     }).pipe(Effect.provide(services))
   )
 })

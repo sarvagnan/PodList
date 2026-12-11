@@ -1,3 +1,7 @@
+import { mkdtempSync, rmSync } from "node:fs"
+import { tmpdir } from "node:os"
+import { join } from "node:path"
+import { DatabaseSync } from "node:sqlite"
 import { describe, expect, it } from "@effect/vitest"
 import { PodListApi, Reads } from "@podlist/api"
 import {
@@ -356,3 +360,105 @@ it.effect("resolves catalogue artwork for the shared cases without playback posi
     }
   }).pipe(Effect.provide(services))
 )
+
+it.effect("does not poison Reads.counts cache on transaction rollback", () =>
+  Effect.gen(function* () {
+    yield* seed()
+    const sql = yield* SqlClient.SqlClient
+    const reads = yield* make
+    const view = Schema.decodeUnknownSync(View.View)({
+      id: "v-all",
+      name: "All",
+      filter: {},
+      sort: "publishedDesc",
+      limit: null
+    })
+    const initial = Schema.decodeUnknownSync(State.State)(vectors.state)
+    yield* StateStore.save(null, new State.State({ ...initial, views: [view] }))
+
+    const before = yield* reads.counts
+    expect(before.counts).toHaveLength(1)
+
+    const extraView = Schema.decodeUnknownSync(View.View)({
+      id: "v-temp",
+      name: "Temp",
+      filter: { starred: true },
+      sort: "publishedDesc",
+      limit: null
+    })
+    yield* Effect.exit(
+      sql.withTransaction(
+        Effect.gen(function* () {
+          yield* StateStore.save(
+            new State.State({ ...initial, views: [view] }),
+            new State.State({ ...initial, views: [view, extraView] })
+          )
+          const inTx = yield* reads.counts
+          expect(inTx.counts.map((c) => c.id)).toEqual(["v-all", "v-temp"])
+          return yield* Effect.fail("rollback")
+        })
+      )
+    )
+
+    const after = yield* reads.counts
+    expect(after.counts.map((c) => c.id)).toEqual(["v-all"])
+  }).pipe(Effect.provide(services))
+)
+
+it.effect("invalidates Reads.counts cache when a second connection writes", () => {
+  const directory = mkdtempSync(join(tmpdir(), "podlist-reads-multi-"))
+  const file = join(directory, "reads.db")
+  return Effect.gen(function* () {
+    yield* seed()
+    const reads = yield* make
+    const view = Schema.decodeUnknownSync(View.View)({
+      id: "v-starred",
+      name: "Starred",
+      filter: { starred: true },
+      sort: "publishedDesc",
+      limit: null
+    })
+    const initial = Schema.decodeUnknownSync(State.State)(vectors.state)
+    yield* StateStore.save(null, new State.State({ ...initial, views: [view] }))
+
+    const before = yield* reads.counts
+    const beforeStarred = before.counts.find((c) => c.id === "v-starred")?.count ?? -1
+
+    const other = new DatabaseSync(file)
+    try {
+      other
+        .prepare(
+          "INSERT OR REPLACE INTO episode_state (episode_id, played_at, played_source, starred) VALUES (?, NULL, NULL, 1)"
+        )
+        .run("b")
+    } finally {
+      other.close()
+    }
+
+    const after = yield* reads.counts
+    const afterStarred = after.counts.find((c) => c.id === "v-starred")?.count ?? -1
+    expect(afterStarred).toBe(beforeStarred + 1)
+    // Also verify a brand-new view inserted by the second connection shows up immediately.
+    const other2 = new DatabaseSync(file)
+    try {
+      other2.prepare("INSERT INTO view (id, ordinal, doc) VALUES (?, ?, ?)").run(
+        "v-ext",
+        1,
+        JSON.stringify({
+          id: "v-ext",
+          name: "Ext",
+          filter: {},
+          sort: "publishedDesc",
+          limit: null
+        })
+      )
+    } finally {
+      other2.close()
+    }
+    const afterView = yield* reads.counts
+    expect(afterView.counts.map((c) => c.id)).toEqual(["v-starred", "v-ext"])
+  }).pipe(
+    Effect.provide(Database.layer(file)),
+    Effect.ensuring(Effect.sync(() => rmSync(directory, { recursive: true, force: true })))
+  )
+})

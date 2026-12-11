@@ -431,4 +431,46 @@ describe("server HTTP compression and request decompression", () => {
       })
     )
   )
+
+  it.live("enforces decompressed byte limits (zip-bomb protection) with 413", () =>
+    withTestServer((origin) =>
+      Effect.promise(async () => {
+        // 128 KiB JSON compresses to < 300 bytes on the wire, but exceeds the 64 KiB read cap.
+        const readBombJson = JSON.stringify({
+          filter: {},
+          sort: "publishedDesc",
+          limit: null,
+          padding: "a".repeat(128 * 1024)
+        })
+        const readBombGzip = gzipSync(Buffer.from(readBombJson, "utf8"))
+        expect(readBombGzip.byteLength).toBeLessThan(1024)
+
+        const readRes = await rawRequest(origin, "/api/reads/filter", {
+          method: "POST",
+          headers: {
+            "content-type": "application/json",
+            "content-encoding": "gzip",
+            "content-length": String(readBombGzip.byteLength)
+          },
+          body: readBombGzip
+        })
+        expect(readRes.status).toBe(413)
+
+        // 17 MiB payload compresses to ~17 KiB on the wire, but exceeds the 16 MiB server cap.
+        const serverBombGzip = gzipSync(Buffer.alloc(17 * 1024 * 1024, 0x20))
+        expect(serverBombGzip.byteLength).toBeLessThan(64 * 1024)
+
+        const syncRes = await rawRequest(origin, "/api/sync/push", {
+          method: "POST",
+          headers: {
+            "content-type": "application/json",
+            "content-encoding": "gzip",
+            "content-length": String(serverBombGzip.byteLength)
+          },
+          body: serverBombGzip
+        })
+        expect(syncRes.status).toBe(413)
+      })
+    )
+  )
 })

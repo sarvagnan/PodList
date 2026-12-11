@@ -38,6 +38,71 @@ const createAPI = (network: Layer.Layer<HttpClient.HttpClient> = FetchHttpClient
   )
 }
 
+it("serves Library and preview links only to readers declaring protocol v6 or later", async () => {
+  const xml = readFileSync(new URL("fixtures/night-shift.xml", import.meta.url), "utf8")
+  const network = Layer.succeed(
+    HttpClient.HttpClient,
+    HttpClient.make((request) =>
+      Effect.succeed(HttpClientResponse.fromWeb(request, new Response(xml)))
+    )
+  )
+  const { handler, dispose } = createAPI(network)
+  const feed = { feedUrl: "https://example.test/night.xml" }
+  const request = (path: string, version?: string, payload?: unknown) =>
+    handler(
+      new Request(`http://podlist.test/api/${path}`, {
+        method: payload === undefined ? "GET" : "POST",
+        headers: {
+          "content-type": "application/json",
+          ...(version === undefined ? {} : { [Protocol.versionHeader]: version })
+        },
+        ...(payload === undefined ? {} : { body: JSON.stringify(payload) })
+      })
+    )
+  try {
+    const podcast = "https://example.test/night-shift"
+    const episode = "https://example.test/episodes/0212?from=rss&lang=en"
+    const followed = await request("subscriptions", "6", feed)
+    expect(followed.status).toBe(200)
+    expect(await followed.json()).toMatchObject({ websiteUrl: podcast })
+    type WireRow = Record<string, unknown>
+    const linked = (await request("library/changes?since=0", "6").then((r) => r.json())) as {
+      subscriptions: WireRow[]
+      episodes: WireRow[]
+    }
+    expect(linked).toMatchObject({
+      subscriptions: [{ websiteUrl: podcast }]
+    })
+    expect(linked.episodes).toHaveLength(2)
+    expect(linked.episodes.map((row) => row.websiteUrl)).toEqual(
+      expect.arrayContaining([episode, null])
+    )
+    expect(await request("podcasts/read", "7", feed).then((r) => r.json())).toMatchObject({
+      link: podcast,
+      episodes: [{ link: episode }, { link: null }]
+    })
+    for (const version of [undefined, "4", "5", "invalid"]) {
+      const page = await request("library/changes?since=0", version).then((r) => r.json())
+      expect(page).toEqual({
+        ...linked,
+        subscriptions: linked.subscriptions.map(({ websiteUrl: _, ...row }) => row),
+        episodes: linked.episodes.map(({ websiteUrl: _, ...row }) => row)
+      })
+      const [subscription] = (await request("subscriptions", version).then((r) =>
+        r.json()
+      )) as WireRow[]
+      expect(subscription).not.toHaveProperty("websiteUrl")
+      const preview = (await request("podcasts/read", version, feed).then((r) => r.json())) as {
+        episodes: WireRow[]
+      }
+      expect(preview).not.toHaveProperty("link")
+      for (const item of preview.episodes) expect(item).not.toHaveProperty("link")
+    }
+  } finally {
+    await dispose()
+  }
+})
+
 it("reports feeds a refresh skipped only to readers declaring protocol v8 or later", async () => {
   const xml = readFileSync(new URL("fixtures/night-shift.xml", import.meta.url), "utf8")
   let fetches = 0
