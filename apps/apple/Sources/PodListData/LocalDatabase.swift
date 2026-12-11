@@ -886,10 +886,9 @@ public actor LocalDatabase {
         try storage.query("SELECT operation FROM outbox ORDER BY seq").map { try ProtocolJSON.decode(Operation.self, from: $0["operation"]!.string!) }
     }
 
-    /// Coalesces consecutive `ReportPosition` operations for the same `(deviceId, playlistId, episodeId)`
-    /// (keeping the latest position and merging listening amounts by `(day, subscriptionId)`) and
-    /// consecutive `RecordListening` operations for the same `deviceId`, without reordering across other
-    /// operation types.
+    /// Coalesces consecutive `ReportPosition` operations for the same device, playlist, episode and
+    /// minute, and consecutive `RecordListening` operations for the same device. The surviving
+    /// operations keep their original IDs and sequence positions.
     public static func coalesceOperations(_ operations: [Operation]) -> [Operation] {
         var result: [Operation] = []
         result.reserveCapacity(operations.count)
@@ -907,7 +906,8 @@ public actor LocalDatabase {
         guard previous.deviceId == next.deviceId else { return nil }
         switch (previous.change, next.change) {
         case let (.reportPosition(p1, e1, pos1, listenedAt1, l1), .reportPosition(p2, e2, pos2, listenedAt2, l2))
-            where p1 == p2 && e1 == e2:
+            where p1 == p2 && e1 == e2 &&
+                listenedAt1 / TimelineRules.spacingMillis == listenedAt2 / TimelineRules.spacingMillis:
             let combined = Listening.coalesce((l1 ?? []) + (l2 ?? []))
             let (position, listenedAt) = listenedAt2 >= listenedAt1 ? (pos2, listenedAt2) : (pos1, listenedAt1)
             var merged = next

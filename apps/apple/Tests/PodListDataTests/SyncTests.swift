@@ -536,8 +536,8 @@ private func episode() -> Episode {
     // New ReportPosition arrives after push succeeded but pull failed.
     try await db.record(.reportPosition(playlistId: defaultPlaylistId, episodeId: "e1", position: 45, listenedAt: 45_000,
                                         listening: [ListeningAmount(day: "2026-12-09", subscriptionId: "s1", seconds: 15)]), at: 45_000, id: "rp-3")
-    try await db.record(.reportPosition(playlistId: defaultPlaylistId, episodeId: "e1", position: 60, listenedAt: 60_000,
-                                        listening: [ListeningAmount(day: "2026-12-09", subscriptionId: "s1", seconds: 15)]), at: 60_000, id: "rp-4")
+    try await db.record(.reportPosition(playlistId: defaultPlaylistId, episodeId: "e1", position: 55, listenedAt: 55_000,
+                                        listening: [ListeningAmount(day: "2026-12-09", subscriptionId: "s1", seconds: 15)]), at: 55_000, id: "rp-4")
     try await sync.sync()
     await transport.assertFinished()
 
@@ -550,7 +550,7 @@ private func episode() -> Episode {
     #expect(second.map(\.id) == ["add-1", "rp-2", "rp-4"])
     #expect(second[1].change == first[1].change)
     #expect(second[2].change == .reportPosition(
-        playlistId: defaultPlaylistId, episodeId: "e1", position: 60, listenedAt: 60_000,
+        playlistId: defaultPlaylistId, episodeId: "e1", position: 55, listenedAt: 55_000,
         listening: [ListeningAmount(day: "2026-12-09", subscriptionId: "s1", seconds: 30)]
     ))
     // Replaying both pushes on a server deduplicates rp-2 and sums to exact 60s.
@@ -558,13 +558,13 @@ private func episode() -> Episode {
     #expect(replayed.state.listeningLog?["2026-12-09"]?["s1"] == 60)
 }
 
-@Test func coalescedOutboxEchoReconcilesRewindTimelineAcrossRestart() async throws {
+@Test func coalescedOutboxPreservesMinuteSpacedTimelineAcrossRestart() async throws {
     let dir = FileManager.default.temporaryDirectory.appendingPathComponent("podlist-coalesce-\(UUID())")
     try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
     defer { try? FileManager.default.removeItem(at: dir) }
     let path = dir.appendingPathComponent("library.sqlite").path
 
-    let baseTime: Int64 = 1_700_000_000_000
+    let baseTime: Int64 = 1_700_000_040_000
     var initial = State.initial()
     initial = StateRules.apply(initial, change: .addEntry(playlistId: defaultPlaylistId, episodeId: "ep-1", placement: .last), at: baseTime)
     initial = StateRules.apply(initial, change: .setCursor(playlistId: defaultPlaylistId, episodeId: "ep-1"), at: baseTime)
@@ -574,7 +574,13 @@ private func episode() -> Episode {
         let db = try LocalDatabase(path: path)
         try await db.commitPull(PullPage(cursor: 10, snapshot: initial, operations: []), sent: [])
 
-        // Two ReportPosition ops 75s apart: local state records two distinct rewind points.
+        // A second report in the first minute merges. The next minute retains its own report.
+        try await db.record(
+            .reportPosition(playlistId: defaultPlaylistId, episodeId: "ep-1", position: 95, listenedAt: baseTime + 5_000,
+                            listening: [ListeningAmount(day: "2026-12-10", subscriptionId: "sub-1", seconds: 5)]),
+            at: baseTime + 5_000,
+            id: "rp-0"
+        )
         try await db.record(
             .reportPosition(playlistId: defaultPlaylistId, episodeId: "ep-1", position: 100, listenedAt: baseTime + 10_000,
                             listening: [ListeningAmount(day: "2026-12-10", subscriptionId: "sub-1", seconds: 15)]),
@@ -592,9 +598,9 @@ private func episode() -> Episode {
         let beforeTimeline = try #require(localBeforeCoalesce.playlists.first(where: { $0.id == defaultPlaylistId })).timeline
         #expect(beforeTimeline.count >= 2)
 
-        // Coalesce collapses both into a single ReportPosition op, then simulate a failed pull & restart.
         coalescedBatch = try await db.coalesceOutbox()
-        #expect(coalescedBatch.count == 1)
+        #expect(coalescedBatch.map(\.id) == ["rp-1", "rp-2"])
+        try await db.markOutboxPushAttempted(coalescedBatch)
     }
 
     // Reopen after simulated restart: outbox is already coalesced, but marker persists.
@@ -602,7 +608,7 @@ private func episode() -> Episode {
     let resent = try await reopened.coalesceOutbox()
     #expect(resent == coalescedBatch)
 
-    // Server echoes the coalesced single operation back.
+    // Server echoes the preserved reports back.
     try await reopened.commitPull(PullPage(cursor: 11, snapshot: nil, operations: resent), sent: resent)
 
     let confirmed = try #require(try await reopened.confirmedState())
@@ -611,4 +617,6 @@ private func episode() -> Episode {
     let confirmedTimeline = try #require(confirmed.playlists.first(where: { $0.id == defaultPlaylistId })).timeline
     let localTimeline = try #require(local.playlists.first(where: { $0.id == defaultPlaylistId })).timeline
     #expect(localTimeline == confirmedTimeline)
+    #expect(confirmedTimeline.map(\.at) == [baseTime + 10_000, baseTime + 85_000])
+    #expect(confirmed.listeningLog?["2026-12-10"]?["sub-1"] == 35)
 }
