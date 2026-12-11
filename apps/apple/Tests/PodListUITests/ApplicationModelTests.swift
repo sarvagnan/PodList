@@ -512,7 +512,8 @@ private actor FakeTransport: SyncTransport {
     await transport.holdNextRefresh()
     let refresh = Task { await app.refreshFeeds(.all) }
     await transport.waitForPausedRefresh()
-    #expect(app.feedRefreshProgress == "Refreshing All Feeds…")
+    #expect(app.feedRefreshCount == FeedRefreshCount(completed: 0, total: 2))
+    #expect(app.feedRefreshProgress == "Refreshing 1 of 2…")
     #expect(app.canCancelFeedRefresh)
     app.cancelFeedRefresh()
     #expect(app.feedRefreshProgress == "Cancelling Feed Refresh…")
