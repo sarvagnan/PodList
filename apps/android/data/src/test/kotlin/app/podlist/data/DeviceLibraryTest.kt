@@ -312,9 +312,16 @@ class DeviceLibraryTest {
         }
     }
 
-    @Test fun `Refresh All includes the result of an in-flight scheduled check`() {
+    @Test fun `Refresh All includes the result of an in-flight scheduled check`() =
+        assertRefreshAllJoinsScheduledCheck()
+
+    @Test fun `Refresh All joins an in-flight check after increasing the interval`() =
+        assertRefreshAllJoinsScheduledCheck(newInterval = 60)
+
+    private fun assertRefreshAllJoinsScheduledCheck(newInterval: Long? = null) {
         LocalDatabase(":memory:", standalone = true).use { db ->
             db.ensureState()
+            var now = 1_800_000_000_000L
             val fetchStarted = CountDownLatch(1)
             val releaseFetch = CountDownLatch(1)
             val refreshAllScanned = CountDownLatch(1)
@@ -330,15 +337,17 @@ class DeviceLibraryTest {
                 }
             }) {
                 if (Thread.currentThread() === refreshAllThread.get()) refreshAllScanned.countDown()
-                1_800_000_000_000L
+                now
             }
+            db.record(Change.SetFeedRefreshInterval(30), now)
             library.subscribe(feedUrl)
-            db.feedsDue()
+            now += 31 * 60_000L
 
             val executor = Executors.newFixedThreadPool(2)
             try {
                 val scheduled = executor.submit { library.refresh() }
                 assertTrue(fetchStarted.await(5, SECONDS))
+                newInterval?.let { db.record(Change.SetFeedRefreshInterval(it), now) }
                 val manual = executor.submit<RefreshSummary> {
                     refreshAllThread.set(Thread.currentThread())
                     library.refreshAllFeeds()

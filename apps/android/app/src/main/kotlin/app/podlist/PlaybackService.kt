@@ -3,6 +3,7 @@
 package app.podlist
 
 import android.app.PendingIntent
+import android.content.Context
 import android.content.Intent
 import android.media.audiofx.LoudnessEnhancer
 import android.net.Uri
@@ -53,6 +54,12 @@ internal interface PlaybackHost {
     fun flush()
     fun playlistAction(affected: String?, action: suspend () -> Unit)
     fun close()
+}
+
+internal fun nowPlayingArtworkUri(context: Context, source: LibrarySource, url: String): Uri {
+    val file = artworkCacheFile(context, source, url, LargeArtworkPixels)
+    return if (file.isFile) CarArtworkProvider.cachedUri(context, file)
+    else Uri.parse(source.artwork(url, LargeArtworkPixels))
 }
 
 /** The platform adapter owns audio and serializes events. ListeningSession and PlaybackPolicy
@@ -320,7 +327,7 @@ class PlaybackService : MediaLibraryService(), PlaybackHost {
         return MediaItem.Builder().setMediaId(CarBrowse.id(CarBrowse.Node.Entry(playlistId!!, metadata.episodeId)))
             .setUri(candidates.getOrElse(candidate) { candidates.last() }).setMediaMetadata(MediaMetadata.Builder()
                 .setTitle(metadata.title ?: getString(R.string.metadata_pending)).setArtist(metadata.podcast ?: getString(R.string.app_name))
-                .setAlbumTitle(metadata.podcast).setArtworkUri(artwork?.let { Uri.parse(loadedSession!!.source.artwork(it, 512)) })
+                .setAlbumTitle(metadata.podcast).setArtworkUri(artwork?.let { nowPlayingArtworkUri(this, loadedSession!!.source, it) })
                 .setIsBrowsable(false).setIsPlayable(true).setMediaType(MediaMetadata.MEDIA_TYPE_PODCAST_EPISODE).build()).build()
     }
     private fun loadSource(position: Double, speed: Float, play: Boolean) {
