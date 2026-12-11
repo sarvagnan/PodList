@@ -63,7 +63,7 @@ private val inFlightArtwork = ConcurrentHashMap<String, CompletableFuture<Artwor
 private val diskPruneCounter = AtomicInteger(0)
 
 private const val BrowseArtworkPixels = 256
-private const val LargeArtworkPixels = 512
+internal const val LargeArtworkPixels = 512
 private val HexChars = "0123456789abcdef".toCharArray()
 private val sha256Local = ThreadLocal.withInitial { MessageDigest.getInstance("SHA-256") }
 
@@ -296,9 +296,11 @@ internal fun artworkEndpoint(source: LibrarySource, url: String, pixels: Int, di
 internal fun artworkCacheFile(context: Context, source: LibrarySource, url: String, pixels: Int, direct: Boolean = false): File =
     artworkCacheFileForBucket(context, source, url, bucketArtworkPixels(pixels), direct)
 
+internal fun artworkCacheDirectory(context: Context): File = File(context.cacheDir, "artwork")
+
 private fun artworkCacheFileForBucket(context: Context, source: LibrarySource, url: String, bucket: Int, direct: Boolean): File {
     val cacheKey = "${artworkEndpointForBucket(source, url, bucket, direct)}#$bucket"
-    return File(File(context.cacheDir, "artwork"), sha256Hex(cacheKey))
+    return File(artworkCacheDirectory(context), sha256Hex(cacheKey))
 }
 
 private fun largerCachedArtworkFiles(context: Context, source: LibrarySource, url: String, bucket: Int, direct: Boolean): Sequence<File> {

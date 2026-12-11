@@ -401,10 +401,10 @@ class DeviceLibrary(
                 val checked = (row["checked_at"] as? Number)?.toLong()
                 val failures = (row["failures"] as Number).toInt()
                 val existing = inFlightFeeds[id]
-                if (!FeedPolling.decide(checked, failures, currentTime, interval).due) {
-                    skipped += SkippedFeed(id, checkNotNull(checked))
-                } else if (existing != null) {
+                if (existing != null) {
                     if (awaitInFlight) inProgress += existing
+                } else if (!FeedPolling.decide(checked, failures, currentTime, interval).due) {
+                    skipped += SkippedFeed(id, checkNotNull(checked))
                 } else {
                     val future = CompletableFuture<FeedOutcome>()
                     inFlightFeeds[id] = future

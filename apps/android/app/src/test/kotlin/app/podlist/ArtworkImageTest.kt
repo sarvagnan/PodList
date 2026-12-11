@@ -2,6 +2,8 @@ package app.podlist
 
 import android.content.Context
 import android.graphics.Bitmap
+import android.graphics.BitmapFactory
+import android.net.Uri
 import androidx.test.core.app.ApplicationProvider
 import app.podlist.data.DirectoryResult
 import app.podlist.data.ImportSummary
@@ -107,6 +109,32 @@ class ArtworkImageTest {
         } finally {
             clearArtworkMemoryCache()
             legacyFile.delete()
+            smallFile.delete()
+        }
+    }
+
+    @Test fun `system Now Playing prefers readable cached 512 pixel artwork`() {
+        val context = ApplicationProvider.getApplicationContext<Context>()
+        val server = ServerAddress.parse("https://podlist.test", false)
+        val source = FakeLibrarySource(server)
+        val url = "https://cdn.publisher.test/now-playing.webp"
+        val largeFile = artworkCacheFile(context, source, url, 512)
+        val smallFile = artworkCacheFile(context, source, url, 256)
+        try {
+            smallFile.parentFile!!.mkdirs()
+            val small = Bitmap.createBitmap(256, 256, Bitmap.Config.ARGB_8888)
+            smallFile.outputStream().use { assertTrue(small.compress(Bitmap.CompressFormat.WEBP_LOSSY, 85, it)) }
+            assertEquals(Uri.parse(server.artwork(url, 512)), nowPlayingArtworkUri(context, source, url))
+
+            val large = Bitmap.createBitmap(512, 512, Bitmap.Config.ARGB_8888)
+            largeFile.outputStream().use { assertTrue(large.compress(Bitmap.CompressFormat.WEBP_LOSSY, 85, it)) }
+            val local = nowPlayingArtworkUri(context, source, url)
+            assertEquals("content", local.scheme)
+            val decoded = context.contentResolver.openInputStream(local).use { BitmapFactory.decodeStream(it) }
+            assertEquals(512, decoded.width)
+            assertEquals(512, decoded.height)
+        } finally {
+            largeFile.delete()
             smallFile.delete()
         }
     }
