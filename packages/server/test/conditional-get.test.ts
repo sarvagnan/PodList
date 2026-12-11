@@ -22,6 +22,7 @@ const createServer = (options?: {
   readonly now?: () => number
   readonly database?: string
   readonly seed?: boolean
+  readonly published?: number
 }) => {
   let chapterFetches = 0
   let audioReplaced = false
@@ -123,7 +124,7 @@ const createServer = (options?: {
         title_folded: Mentions.fold("Quantum Mechanics"),
         description: "All about qubits",
         description_folded: Mentions.fold("All about qubits"),
-        published: now - 3_600_000,
+        published: options?.published ?? now - 3_600_000,
         duration: 1800,
         audio_url: "https://cdn.example.test/ep-1.mp3",
         chapters_url: "https://cdn.example.test/chapters.json",
@@ -208,13 +209,16 @@ describe("ConditionalGet API middleware", () => {
     const database = join(directory, "library.sqlite")
     const paths = [
       "/api/reads/views/view-all",
+      "/api/reads/views/view-recent",
       "/api/reads/subscriptions",
       "/api/reads/stats/podcasts",
       "/api/reads/stats/episodes"
     ]
     const firstPages: Array<{ etag: string; id: string }> = []
     type Page = { items: Array<{ id: string }>; continuation: string | null }
-    let server = createServer({ database })
+    let clock = 1_700_000_000_000
+    const now = () => clock
+    let server = createServer({ database, now })
     try {
       expect(
         (
@@ -233,8 +237,14 @@ describe("ConditionalGet API middleware", () => {
         firstPages.push({ etag: response.headers.get("etag")!, id: page.items[0]!.id })
       }
 
+      clock++
+      const unchanged = await server.request("/api/reads/views/view-recent?pageSize=1", {
+        headers: { "if-none-match": firstPages[1]!.etag }
+      })
+      expect(unchanged.status).toBe(304)
+
       await server.dispose()
-      server = createServer({ database, seed: false })
+      server = createServer({ database, seed: false, now })
       for (const [index, path] of paths.entries()) {
         const { etag, id } = firstPages[index]!
         const response = await server.request(`${path}?pageSize=1`, {
@@ -429,45 +439,33 @@ describe("ConditionalGet API middleware", () => {
     }
   })
 
-  it("rolls LastDays view ETags on UTC minute boundaries so rolling windows never go stale", async () => {
-    let clock = 1_700_000_040_000 // mid-minute
-    const server = createServer({ now: () => clock })
+  it("revalidates LastDays views and counts as an episode ages out within the same minute", async () => {
+    let clock = 1_700_000_045_000
+    const server = createServer({ now: () => clock, published: clock - 7 * 86_400_000 })
     try {
-      const first = await server.request("/api/reads/views/view-recent")
-      expect(first.status).toBe(200)
-      const etag1 = first.headers.get("etag")!
-
-      // Within the same UTC minute -> 304.
-      clock += 10_000
-      const sameMinute = await server.request("/api/reads/views/view-recent", {
-        headers: { "if-none-match": etag1 }
+      const view = "/api/reads/views/view-recent"
+      const counts = "/api/reads/views/counts"
+      const firstView = await server.request(view)
+      const firstCounts = await server.request(counts)
+      expect(await firstView.json()).toMatchObject({ total: 1 })
+      expect(await firstCounts.json()).toMatchObject({
+        counts: expect.arrayContaining([{ id: "view-recent", count: 1 }])
       })
-      expect(sameMinute.status).toBe(304)
 
-      // Crossing into the next UTC minute -> 200 with a new ETag!
-      clock += 60_000
-      const nextMinute = await server.request("/api/reads/views/view-recent", {
-        headers: { "if-none-match": etag1 }
-      })
-      expect(nextMinute.status).toBe(200)
-      expect(nextMinute.headers.get("etag")).not.toBe(etag1)
+      const viewHeaders = { "if-none-match": firstView.headers.get("etag")! }
+      const countHeaders = { "if-none-match": firstCounts.headers.get("etag")! }
+      expect((await server.request(view, { headers: viewHeaders })).status).toBe(304)
+      expect((await server.request(counts, { headers: countHeaders })).status).toBe(304)
 
-      // /api/reads/views/counts also respects UTC minute rollover when a LastDays view exists.
-      const counts1 = await server.request("/api/reads/views/counts")
-      const countsEtag1 = counts1.headers.get("etag")!
-      expect(
-        (
-          await server.request("/api/reads/views/counts", {
-            headers: { "if-none-match": countsEtag1 }
-          })
-        ).status
-      ).toBe(304)
-      clock += 60_000
-      const counts2 = await server.request("/api/reads/views/counts", {
-        headers: { "if-none-match": countsEtag1 }
+      clock++
+      const nextView = await server.request(view, { headers: viewHeaders })
+      expect(nextView.status).toBe(200)
+      expect(await nextView.json()).toMatchObject({ total: 0 })
+      const nextCounts = await server.request(counts, { headers: countHeaders })
+      expect(nextCounts.status).toBe(200)
+      expect(await nextCounts.json()).toMatchObject({
+        counts: expect.arrayContaining([{ id: "view-recent", count: 0 }])
       })
-      expect(counts2.status).toBe(200)
-      expect(counts2.headers.get("etag")).not.toBe(countsEtag1)
     } finally {
       await server.dispose()
     }

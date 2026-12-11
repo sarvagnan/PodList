@@ -183,7 +183,7 @@ export const make = Effect.gen(function* () {
     scope: unknown,
     paging: Paging,
     query: (at: number) => Effect.Effect<PageQueries, Api.InvalidReadQuery>,
-    usesTime = false
+    lastDays?: number
   ) =>
     Effect.gen(function* () {
       const size = paging.pageSize ?? 100
@@ -197,7 +197,7 @@ export const make = Effect.gen(function* () {
       if (token && (token.state !== revision.state || token.library !== revision.library))
         return yield* new Api.ReadChanged()
       if (token && token.key !== key) return yield* new Api.InvalidContinuation()
-      const at = token?.now ?? (usesTime ? now() : 0)
+      const at = token?.now ?? (lastDays === undefined ? 0 : now())
       const offset = token?.offset ?? 0
       const compiled = yield* query(at)
       const [count] = yield* sql
@@ -210,14 +210,27 @@ export const make = Effect.gen(function* () {
       const items = yield* sql
         .unsafe<R>(itemsSql, [...compiled.items.params, size, offset])
         .pipe(Effect.orDie)
+      const nextOffset = offset + items.length
+      let continuation: string | null = null
+      if (nextOffset < total) {
+        let pinnedAt = at
+        if (token === undefined && lastDays !== undefined) {
+          // Use the start of the current membership window so a clock tick alone doesn't
+          // change the signed continuation. The cursor check guards against catalogue changes.
+          const window = lastDays * dayMs
+          const [row] = yield* sql<{ expired: number | null }>`
+            SELECT max(published) AS expired FROM episode WHERE published < ${at - window}`.pipe(
+            Effect.orDie
+          )
+          pinnedAt = row?.expired == null ? 0 : row.expired + window + 1
+        }
+        continuation = encode({ key, offset: nextOffset, now: pinnedAt, ...revision })
+      }
       return {
         items,
         total,
         cursors: yield* LibraryCursor.announce(revision).pipe(provideSql),
-        continuation:
-          offset + items.length < total
-            ? encode({ key, offset: offset + items.length, now: at, ...revision })
-            : null
+        continuation
       }
     }).pipe(sql.withTransaction, Effect.catchTag("SqlError", Effect.die))
 
@@ -259,7 +272,7 @@ export const make = Effect.gen(function* () {
       scope,
       paging,
       (at) => compilePair(input, at),
-      input.filter.published?._tag === "LastDays"
+      input.filter.published?._tag === "LastDays" ? input.filter.published.days : undefined
     ).pipe(Effect.map((p) => new Api.EpisodePage({ ...p, items: p.items.map(viewEpisode) })))
   const savedView = (id: string) =>
     Effect.gen(function* () {
