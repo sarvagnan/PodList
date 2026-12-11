@@ -229,7 +229,76 @@ describe("online State adapter", () => {
     }).pipe(Effect.provide(server.layer), Effect.scoped)
   })
 
-  it.effect("keeps one minute of offline web position reports and their listening totals", () => {
+  it.effect.each([
+    ["large prefix and one more star", 265, 1, 266],
+    ["first batch fits and later batch exceeds the budget", 265, 30, 265],
+    ["first batch alone exceeds the budget", 300, 1, 0]
+  ] as const)("bounds the pagehide replay when %s", ([, inFlight, later, expectedCount]) => {
+    const server = setup()
+    return Effect.gen(function* () {
+      const data = yield* DataLayer
+      yield* data.sync
+      const started = yield* Deferred.make<void>()
+      const release = yield* Deferred.make<void>()
+      server.delay(
+        Deferred.succeed(started, undefined).pipe(Effect.andThen(Deferred.await(release)))
+      )
+      const starBatch = (start: number, count: number) =>
+        recordBatch(data, function* () {
+          for (let i = start; i < start + count; i++) {
+            yield change({
+              _tag: "SetStar",
+              episodeId: `ep_00000000-0000-4000-8000-${i.toString(16).padStart(12, "0")}`,
+              starred: true
+            })
+          }
+        })
+      yield* starBatch(0, inFlight)
+      const syncing = yield* Effect.forkChild(data.sync)
+      yield* Deferred.await(started)
+      yield* starBatch(inFlight, later)
+      const fetch = vi.spyOn(window, "fetch").mockResolvedValue(new Response())
+      yield* Effect.addFinalizer(() => Effect.sync(() => fetch.mockRestore()))
+      yield* Effect.forkScoped(data.runInBackground)
+      yield* Effect.yieldNow
+      window.dispatchEvent(new Event("pagehide"))
+      if (expectedCount === 0) {
+        expect(fetch).not.toHaveBeenCalled()
+      } else {
+        expect(fetch).toHaveBeenCalledExactlyOnceWith(
+          `${location.origin}/api/sync/push`,
+          expect.objectContaining({ method: "POST", keepalive: true })
+        )
+        const body = String(fetch.mock.calls[0]?.[1]?.body)
+        const bytes = new TextEncoder().encode(body).byteLength
+        expect(bytes).toBeGreaterThan(60_000)
+        expect(bytes).toBeLessThanOrEqual(64 * 1024)
+        const sent = Schema.decodeUnknownSync(Schema.Array(Operations.Operation))(
+          JSON.parse(body).operations
+        )
+        expect(sent).toHaveLength(expectedCount)
+        expect(sent.slice(0, inFlight)).toEqual(server.submitted[0])
+        if (expectedCount > inFlight) {
+          expect(sent[inFlight]?.change).toMatchObject({
+            _tag: "SetStar",
+            episodeId: "ep_00000000-0000-4000-8000-000000000109"
+          })
+          expect(sent[inFlight]?.sequence).toBeGreaterThan(sent[inFlight - 1]!.sequence)
+        }
+      }
+      yield* Deferred.succeed(release, undefined)
+      yield* Fiber.join(syncing)
+      // If the tab survives (including a return from the back/forward cache), normal
+      // sync can still send everything that didn't fit in the keepalive request.
+      yield* data.sync
+      expect(Object.keys(server.confirmed().episodeStates)).toHaveLength(inFlight + later)
+    }).pipe(Effect.provide(server.layer), Effect.scoped)
+  })
+
+  it.effect.each([
+    ["15.2 s", [15_200]],
+    ["jitter", [15_000, 16_200, 15_010, 15_400, 15_080]]
+  ] as const)("keeps the unmerged web Timeline offline at %s intervals", ([, intervals]) => {
     const server = setup()
     return Effect.gen(function* () {
       const data = yield* DataLayer
@@ -245,26 +314,31 @@ describe("online State adapter", () => {
       yield* data.sync
       server.offline(true)
       yield* Effect.ignore(data.sync)
-      const start = Math.ceil(Date.now() / 60_000) * 60_000
+      let expected = server.confirmed()
+      let at = Units.EpochMillis.make(Date.now() + 10_000)
       for (let i = 0; i < 240; i++) {
-        yield* data.record(
-          change({
-            _tag: "ReportPosition",
-            playlistId: "default",
-            episodeId: "e1",
-            position: 15 * (i + 1),
-            listenedAt: start + 15_000 * i,
-            listening: [{ day: "2026-04-01", subscriptionId: "s", seconds: 15 }]
-          })
-        )
+        const report = change({
+          _tag: "ReportPosition",
+          playlistId: "default",
+          episodeId: "e1",
+          position: 15 * (i + 1),
+          listenedAt: at,
+          listening: [{ day: "2026-04-01", subscriptionId: "s", seconds: 15 }]
+        })
+        expected = State.apply(expected, report, { at })
+        yield* data.record(report)
+        at = Units.EpochMillis.make(at + intervals[i % intervals.length]!)
       }
-      expect((yield* SubscriptionRef.get(data.status)).pending).toBe(60)
+      const timeline = expected.playlists[0]!.timeline
+      expect(timeline.length).toBeGreaterThanOrEqual(59)
+      expect((yield* SubscriptionRef.get(data.status)).pending).toBeLessThanOrEqual(
+        timeline.length + 1
+      )
       server.offline(false)
       yield* data.sync
       const state = server.confirmed()
-      expect(state.playlists[0]?.timeline.map(({ position }) => position)).toEqual(
-        Array.from({ length: 60 }, (_, i) => 60 * (i + 1))
-      )
+      expect(state.playlists[0]?.timeline).toEqual(timeline)
+      expect(state.playlists[0]?.entries[0]?.position).toBe(3600)
       expect(state.listeningLog?.["2026-04-01"]?.s).toBe(3600)
     }).pipe(Effect.provide(server.layer))
   })
@@ -538,6 +612,15 @@ it.effect(
           _tag: "ReportPosition",
           playlistId,
           episodeId: ep,
+          position: 1,
+          listenedAt: now - 1
+        })
+      )
+      yield* data.record(
+        change({
+          _tag: "ReportPosition",
+          playlistId,
+          episodeId: ep,
           position: 22,
           listenedAt: now,
           listening: [{ day: "2026-12-09", subscriptionId: "pod", seconds: 2 }]
@@ -553,10 +636,15 @@ it.effect(
           listening: [{ day: "2026-12-09", subscriptionId: "pod", seconds: 3 }]
         })
       )
-      expect((yield* SubscriptionRef.get(data.status)).pending).toBe(1)
+      expect((yield* SubscriptionRef.get(data.status)).pending).toBe(2)
       yield* data.sync
-      expect(server.submitted[1]).toHaveLength(1)
+      expect(server.submitted[1]).toHaveLength(2)
       expect(server.submitted[1]?.[0]?.change).toMatchObject({
+        _tag: "ReportPosition",
+        position: 1,
+        listenedAt: now - 1
+      })
+      expect(server.submitted[1]?.[1]?.change).toMatchObject({
         _tag: "ReportPosition",
         position: 52,
         listening: [{ day: "2026-12-09", subscriptionId: "pod", seconds: 5 }]
