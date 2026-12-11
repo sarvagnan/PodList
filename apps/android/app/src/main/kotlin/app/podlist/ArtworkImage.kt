@@ -244,17 +244,7 @@ internal fun decodeArtwork(bytes: ByteArray, pixels: Int): Bitmap? {
             inPreferredConfig = if (isJpeg) Bitmap.Config.RGB_565 else Bitmap.Config.ARGB_8888
         }
         val decoded = BitmapFactory.decodeByteArray(bytes, 0, bytes.size, options) ?: return@runCatching null
-        val decodedMin = minOf(decoded.width, decoded.height)
-        val scaled = if (decodedMin > pixels) {
-            val scale = pixels.toDouble() / decodedMin.toDouble()
-            val targetW = (decoded.width * scale).toInt().coerceAtLeast(1)
-            val targetH = (decoded.height * scale).toInt().coerceAtLeast(1)
-            val next = Bitmap.createScaledBitmap(decoded, targetW, targetH, true)
-            if (next !== decoded) decoded.recycle()
-            next
-        } else {
-            decoded
-        }
+        val scaled = scaleDecodedArtwork(decoded, pixels)
         if (orientation in 2..8) applyExifOrientation(scaled, orientation) else scaled
     }.getOrNull()
     if (fast != null) return fast
@@ -277,6 +267,15 @@ internal fun decodeArtwork(bytes: ByteArray, pixels: Int): Bitmap? {
     }.getOrNull()
 }
 
+private fun scaleDecodedArtwork(decoded: Bitmap, pixels: Int): Bitmap {
+    val minDim = minOf(decoded.width, decoded.height)
+    if (minDim <= pixels) return decoded
+    val scale = pixels.toDouble() / minDim.toDouble()
+    val width = (decoded.width * scale).toInt().coerceAtLeast(1)
+    val height = (decoded.height * scale).toInt().coerceAtLeast(1)
+    return Bitmap.createScaledBitmap(decoded, width, height, true).also { if (it !== decoded) decoded.recycle() }
+}
+
 private fun decodeArtworkFile(file: File, pixels: Int): Bitmap? = runCatching {
     val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
     BitmapFactory.decodeFile(file.path, bounds)
@@ -284,19 +283,30 @@ private fun decodeArtworkFile(file: File, pixels: Int): Bitmap? = runCatching {
     val options = BitmapFactory.Options().apply {
         inSampleSize = computeSampleSize(bounds.outWidth, bounds.outHeight, pixels)
     }
-    BitmapFactory.decodeFile(file.path, options)
+    BitmapFactory.decodeFile(file.path, options)?.let { scaleDecodedArtwork(it, pixels) }
 }.getOrNull()
 
-internal fun artworkEndpoint(source: LibrarySource, url: String, pixels: Int, direct: Boolean): String {
-    val bucket = bucketArtworkPixels(pixels)
-    return if (direct || source.server == null) url else source.artwork(url, bucket)
-}
+private fun artworkEndpointForBucket(source: LibrarySource, url: String, bucket: Int, direct: Boolean): String =
+    if (direct || source.server == null) url else source.artwork(url, bucket)
+
+internal fun artworkEndpoint(source: LibrarySource, url: String, pixels: Int, direct: Boolean): String =
+    artworkEndpointForBucket(source, url, bucketArtworkPixels(pixels), direct)
 
 /** The disk cache file for Artwork at bucketed [pixels]. */
-internal fun artworkCacheFile(context: Context, source: LibrarySource, url: String, pixels: Int, direct: Boolean = false): File {
-    val bucket = bucketArtworkPixels(pixels)
-    val cacheKey = "${artworkEndpoint(source, url, bucket, direct)}#$bucket"
+internal fun artworkCacheFile(context: Context, source: LibrarySource, url: String, pixels: Int, direct: Boolean = false): File =
+    artworkCacheFileForBucket(context, source, url, bucketArtworkPixels(pixels), direct)
+
+private fun artworkCacheFileForBucket(context: Context, source: LibrarySource, url: String, bucket: Int, direct: Boolean): File {
+    val cacheKey = "${artworkEndpointForBucket(source, url, bucket, direct)}#$bucket"
     return File(File(context.cacheDir, "artwork"), sha256Hex(cacheKey))
+}
+
+private fun largerCachedArtworkFiles(context: Context, source: LibrarySource, url: String, bucket: Int, direct: Boolean): Sequence<File> {
+    if (bucket == LargeArtworkPixels) return emptySequence()
+    // 384 px was written by older versions. Probe the original hash without normalizing the bucket.
+    return sequenceOf(384, LargeArtworkPixels)
+        .map { artworkCacheFileForBucket(context, source, url, it, direct) }
+        .filter { it.exists() }
 }
 
 internal fun <T> singleFlight(inFlight: ConcurrentHashMap<String, CompletableFuture<T>>, key: String, block: () -> T): T {
@@ -371,14 +381,10 @@ internal fun fetchArtworkEntry(
                 }
             }
             runCatching {
-                if (bucket == BrowseArtworkPixels && !requireDiskFile && !file.exists()) {
-                    val larger = artworkCacheFile(context, source, url, LargeArtworkPixels, direct)
-                    if (larger.exists()) decodeArtworkFile(larger, LargeArtworkPixels)?.let { bitmap ->
-                        return@singleFlight ArtworkEntry(bitmap).also { putArtworkMemory(identity, LargeArtworkPixels, it) }
-                    }
-                }
-                val cached = if (file.exists()) decodeArtworkFile(file, bucket) else null
-                val bitmap = cached ?: run {
+                val fromDisk = (if (file.exists()) decodeArtworkFile(file, bucket) else null)
+                    ?: largerCachedArtworkFiles(context, source, url, bucket, direct)
+                        .firstNotNullOfOrNull { decodeArtworkFile(it, bucket) }
+                val bitmap = fromDisk ?: run {
                     val connection = URI(endpoint).toURL().openConnection() as HttpURLConnection
                     var keepAlive = false
                     try {
@@ -420,12 +426,9 @@ internal fun ensureArtworkCacheFile(
     val bucket = bucketArtworkPixels(pixels)
     val file = artworkCacheFile(context, source, url, bucket, direct)
     if (file.exists()) return file
-    if (bucket == BrowseArtworkPixels) {
-        val larger = artworkCacheFile(context, source, url, LargeArtworkPixels, direct)
-        if (larger.exists()) return larger
-    }
+    largerCachedArtworkFiles(context, source, url, bucket, direct).firstOrNull()?.let { return it }
     fetchArtworkEntry(context, source, url, bucket, direct, requireDiskFile = true)
-    return file.takeIf { it.exists() }
+    return file.takeIf { it.exists() } ?: largerCachedArtworkFiles(context, source, url, bucket, direct).firstOrNull()
 }
 
 /** Blocking: the cached Artwork, else fetched (deduplicated across concurrent callers), decoded at bucketed [pixels] and stored as WebP. Null when unavailable. */

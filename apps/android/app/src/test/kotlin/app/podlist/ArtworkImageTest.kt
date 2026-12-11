@@ -12,7 +12,7 @@ import app.podlist.data.ServerAddress
 import app.podlist.domain.Chapter
 import app.podlist.domain.Subscription
 import org.junit.Assert.assertEquals
-import org.junit.Assert.assertNotNull
+import org.junit.Assert.assertNull
 import org.junit.Assert.assertSame
 import org.junit.Assert.assertTrue
 import org.junit.Test
@@ -58,7 +58,7 @@ class ArtworkImageTest {
         assertEquals(publisherUrl, artworkEndpoint(standaloneSource, publisherUrl, 128, direct = false))
     }
 
-    @Test fun `a smaller view reuses larger artwork from memory and disk`() {
+    @Test fun `browse artwork reuses a warm image and decodes a cold 512 file at 256 pixels`() {
         val context = ApplicationProvider.getApplicationContext<Context>()
         val source = FakeLibrarySource(null)
         val url = "https://cdn.publisher.test/already-held.webp"
@@ -72,12 +72,41 @@ class ArtworkImageTest {
             assertEquals(largeFile, ensureArtworkCacheFile(context, source, url, 512))
             clearArtworkMemoryCache()
 
-            assertNotNull(fetchArtworkEntry(context, source, url, 256))
+            val browse = checkNotNull(fetchArtworkEntry(context, source, url, 256))
+            assertEquals(256, browse.bitmap.width)
+            assertEquals(256, browse.bitmap.height)
+            assertSame(browse, cachedArtwork("${source.key}#$url", 256))
+            assertNull(cachedArtwork("${source.key}#$url", 512))
             assertEquals(largeFile, ensureArtworkCacheFile(context, source, url, 256))
             assertTrue(!smallFile.exists())
         } finally {
             clearArtworkMemoryCache()
             largeFile.delete()
+            smallFile.delete()
+        }
+    }
+
+    @Test fun `browse artwork reuses a legacy 384 pixel proxy file without a new disk copy`() {
+        val context = ApplicationProvider.getApplicationContext<Context>()
+        val server = ServerAddress.parse("https://podlist.test", false)
+        val source = FakeLibrarySource(server)
+        val url = "https://cdn.publisher.test/legacy-cover.webp"
+        val smallFile = artworkCacheFile(context, source, url, 256)
+        val legacyFile = File(smallFile.parentFile, sha256Hex("${server.artwork(url, 384)}#384"))
+        clearArtworkMemoryCache()
+        try {
+            legacyFile.parentFile!!.mkdirs()
+            val legacy = Bitmap.createBitmap(384, 384, Bitmap.Config.ARGB_8888)
+            legacyFile.outputStream().use { assertTrue(legacy.compress(Bitmap.CompressFormat.WEBP_LOSSY, 85, it)) }
+
+            val browse = checkNotNull(fetchArtworkEntry(context, source, url, 256))
+            assertEquals(256, browse.bitmap.width)
+            assertEquals(256, browse.bitmap.height)
+            assertEquals(legacyFile, ensureArtworkCacheFile(context, source, url, 256))
+            assertTrue(!smallFile.exists())
+        } finally {
+            clearArtworkMemoryCache()
+            legacyFile.delete()
             smallFile.delete()
         }
     }
