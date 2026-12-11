@@ -902,8 +902,8 @@ class LocalDatabase(path: String, private val standalone: Boolean = false) : Aut
         }
     }
 
-    /** Coalesces consecutive ReportPosition operations for the same playlist, episode and minute, and
-     * consecutive RecordListening operations without reordering across other operation types.
+    /** Coalesces consecutive reports while preserving Timeline points and the final position in each run.
+     * Consecutive RecordListening operations are merged without reordering across other operation types.
      * Rows already attempted in a push stay untouched so retries preserve their IDs and payloads.
      */
     @Synchronized
@@ -919,34 +919,43 @@ class LocalDatabase(path: String, private val standalone: Boolean = false) : Aut
         val merged = current.take(attempted).toMutableList()
         val deletedIds = mutableListOf<String>()
         val updated = mutableListOf<Operation>()
+        val timelinePointIds by lazy(LazyThreadSafetyMode.NONE) { outboxTimelinePointIds(current) }
         var i = attempted
         while (i < current.size) {
             val first = current[i]
             when (val change = first.change) {
                 is Change.ReportPosition -> {
-                    val minute = Math.floorDiv(change.listenedAt, 60_000L)
                     var j = i + 1
                     while (j < current.size) {
                         val next = current[j].change
-                        if (next is Change.ReportPosition && next.playlistId == change.playlistId &&
-                            next.episodeId == change.episodeId && Math.floorDiv(next.listenedAt, 60_000L) == minute) j++
-                        else break
+                        val previous = current[j - 1]
+                        if (next !is Change.ReportPosition || next.playlistId != change.playlistId ||
+                            next.episodeId != change.episodeId || next.listenedAt < (previous.change as Change.ReportPosition).listenedAt ||
+                            current[j].recordedAt < previous.recordedAt) break
+                        j++
                     }
                     if (j - i == 1) {
                         merged += first
                     } else {
-                        val run = current.subList(i, j)
-                        val last = run.last()
-                        var latest: Change.ReportPosition = change
-                        for (k in 1 until run.size) {
-                            val candidate = run[k].change as Change.ReportPosition
-                            if (candidate.listenedAt >= latest.listenedAt) latest = candidate
+                        val keptIndices = (i until j - 1).filter { current[it].id in timelinePointIds } + (j - 1)
+                        var start = i
+                        for ((index, kept) in keptIndices.withIndex()) {
+                            val end = keptIndices.getOrElse(index + 1) { j }
+                            val operation = current[kept]
+                            if (end - start == 1) {
+                                merged += operation
+                            } else {
+                                val listening = Listening.coalesce((start until end).flatMap {
+                                    (current[it].change as Change.ReportPosition).listening.orEmpty()
+                                })
+                                val position = operation.change as Change.ReportPosition
+                                val coalesced = operation.copy(change = position.copy(listening = listening.takeIf { it.isNotEmpty() }))
+                                for (k in start until end) if (k != kept) deletedIds += current[k].id
+                                updated += coalesced
+                                merged += coalesced
+                            }
+                            start = end
                         }
-                        val combined = Listening.coalesce(run.flatMap { (it.change as Change.ReportPosition).listening.orEmpty() })
-                        val coalesced = last.copy(change = latest.copy(listening = combined.takeIf { it.isNotEmpty() }))
-                        for (k in 0 until run.size - 1) deletedIds += run[k].id
-                        updated += coalesced
-                        merged += coalesced
                     }
                     i = j
                 }
@@ -977,6 +986,20 @@ class LocalDatabase(path: String, private val standalone: Boolean = false) : Aut
             for (op in updated) execSql("UPDATE outbox SET operation = ? WHERE id = ?", listOf(op.encode(), op.id))
         }
         merged
+    }
+
+    private fun outboxTimelinePointIds(outbox: List<Operation>): Set<String> = buildSet {
+        // Use the same reducer as sync, including the confirmed Timeline and earlier pending edits.
+        // Listening totals don't affect which reports become points.
+        val state = (confirmedState() ?: State.initial()).copy(listeningLog = null)
+        val changes = outbox.asSequence().map { operation ->
+            when (val change = operation.change) {
+                is Change.ReportPosition -> operation.copy(change = change.copy(listening = null))
+                is Change.RecordListening -> operation.copy(change = Change.RecordListening(emptyList()))
+                else -> operation
+            }
+        }
+        StateRules.replay(state, changes.asIterable(), onTimelinePoint = { add(it.id) })
     }
 
     /** The batch is an ordered prefix. Edits recorded after it was read have higher row sequences. */

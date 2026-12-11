@@ -396,16 +396,13 @@ class SyncTest {
             })
             sync.sync()
 
-            // 10 recorded ops coalesced down to 7 ops in exact barrier-preserving order.
-            assertEquals(listOf("add1", "add2", "rp3", "rp-e2", "star", "rp4", "rl2"), pushedOps.map { it.id })
+            // Keep rp1's Timeline point and rp3's current position, in order with the barriers.
+            assertEquals(listOf("add1", "add2", "rp1", "rp3", "rp-e2", "star", "rp4", "rl2"), pushedOps.map { it.id })
             val mergedPos = pushedOps[2].change as Change.ReportPosition
-            assertEquals(45.0, mergedPos.position)
-            assertEquals(45_000L, mergedPos.listenedAt)
-            assertEquals(
-                listOf(ListeningAmount("2026-12-09", "s1", 40.0), ListeningAmount("2026-12-10", "s1", 5.0)),
-                mergedPos.listening
-            )
-            val mergedListen = pushedOps[6].change as Change.RecordListening
+            assertEquals(15.0, mergedPos.position)
+            assertEquals(15_000L, mergedPos.listenedAt)
+            assertEquals(listOf(ListeningAmount("2026-12-09", "s1", 30.0)), mergedPos.listening)
+            val mergedListen = pushedOps.last().change as Change.RecordListening
             assertEquals(
                 listOf(ListeningAmount("2026-12-10", "s1", 12.0), ListeningAmount("2026-12-10", "s2", 3.0)),
                 mergedListen.amounts
@@ -422,30 +419,62 @@ class SyncTest {
 
     @Test
     fun `an hour of unsent position reports preserves one point per minute and all listening`() {
-        LocalDatabase(":memory:").use { db ->
-            db.ensureState()
-            val day = "2026-12-09"
-            db.record(Change.AddEntry(DefaultPlaylistId, "e1", Placement.Last), 0, "add")
-            repeat(240) { tick ->
-                val time = tick * 15_000L
-                val position = (tick + 1) * 15.0
-                db.record(Change.ReportPosition(DefaultPlaylistId, "e1", position, time,
-                    listOf(ListeningAmount(day, "s1", 15.0))), time, "rp$tick")
-            }
+        for (intervals in listOf(listOf(15_000L), listOf(15_200L), listOf(14_800L, 15_450L, 15_500L, 15_120L))) {
+            LocalDatabase(":memory:").use { db ->
+                db.ensureState()
+                val day = "2026-12-09"
+                db.record(Change.AddEntry(DefaultPlaylistId, "e1", Placement.Last), 0, "add")
+                var time = 0L
+                var tick = 0
+                while (time < 3_600_000) {
+                    val interval = minOf(intervals[tick % intervals.size], 3_600_000 - time)
+                    time += interval
+                    db.record(Change.ReportPosition(DefaultPlaylistId, "e1", time / 1_000.0, time,
+                        listOf(ListeningAmount(day, "s1", interval / 1_000.0))), time, "rp${tick++}")
+                }
 
+                val original = db.outbox()
+                val coalesced = db.coalesceOutbox()
+                val unmerged = StateRules.replay(State.initial(), original).state
+                val replayed = StateRules.replay(State.initial(), coalesced).state
+                val timeline = replayed.playlists.single().timeline
+                assertEquals(unmerged.playlists.single().timeline, timeline, "intervals=$intervals")
+                assertEquals(unmerged.playlists.single().entries, replayed.playlists.single().entries)
+                assertEquals(3_600.0, replayed.listeningLog!!.getValue(day).getValue("s1"), 1e-8)
+                assertTrue(timeline.size in 58..60, "intervals=$intervals, points=${timeline.size}")
+                // The last report updates the resume position after the final Timeline point.
+                assertEquals(timeline.size + 1, coalesced.size - 1)
+                val keptIds = coalesced.map { it.id }.toSet()
+                assertEquals(original.filter { it.id in keptIds }.map { it.id to it.sequence },
+                    coalesced.map { it.id to it.sequence })
+                assertEquals(coalesced, db.coalesceOutbox())
+            }
+        }
+    }
+
+    @Test
+    fun `outbox Timeline spacing includes confirmed points and the attempted prefix`() {
+        LocalDatabase(":memory:").use { db ->
+            val base = StateRules.apply(State.initial(), Change.AddEntry(DefaultPlaylistId, "e1", Placement.Last), 0)
+            val confirmed = StateRules.apply(base, Change.ReportPosition(DefaultPlaylistId, "e1", 15.0, 15_000), 15_000)
+            db.saveState(confirmed)
+            db.saveConfirmed(confirmed, 1)
+            fun report(at: Long) = db.record(Change.ReportPosition(DefaultPlaylistId, "e1", at / 1_000.0, at), at, "rp$at")
+            val attempted = report(30_000)
+            db.markOutboxPushAttempted(attempted.id)
+            listOf(45_000L, 60_000L, 75_000L, 90_000L).forEach { report(it) }
+
+            val original = db.outbox()
             val coalesced = db.coalesceOutbox()
-            assertEquals(listOf("add") + (3 until 240 step 4).map { "rp$it" }, coalesced.map { it.id })
-            val reports = coalesced.drop(1).map { it.change as Change.ReportPosition }
-            assertEquals((0L until 60L).toList(), reports.map { it.listenedAt / 60_000L })
-            assertEquals(3_600.0, reports.sumOf { it.listening!!.single().seconds })
-            assertEquals(3_600.0, reports.last().position)
-            assertEquals(coalesced, db.coalesceOutbox())
-            assertEquals(coalesced, db.outbox())
+            assertEquals(listOf("rp30000", "rp75000", "rp90000"), coalesced.map { it.id })
+            assertEquals(attempted, coalesced.first())
+            assertEquals(StateRules.replay(confirmed, original).state, StateRules.replay(confirmed, coalesced).state)
         }
     }
 
     @Test
     fun `lost push response never re-coalesces in-flight ReportPosition with later edits`() {
+        // This exercises retry on the same client. The file-backed test below guards persistence.
         LocalDatabase(":memory:").use { db ->
             db.ensureState()
             db.setMeta("registered", "true")
@@ -481,7 +510,7 @@ class SyncTest {
             assertEquals(30.0, (batches[0].single().change as Change.ReportPosition).listening!!.single().seconds)
             // Retry kept rp2 unchanged (server deduplicates it) and coalesced rp3+rp4 into rp4 (30s).
             assertEquals(listOf("rp2", "rp4"), batches[1].map { it.id })
-            assertEquals(30.0, (batches[1][0].change as Change.ReportPosition).listening!!.single().seconds)
+            assertEquals(batches[0].single(), batches[1].first())
             assertEquals(30.0, (batches[1][1].change as Change.ReportPosition).listening!!.single().seconds)
             assertTrue(db.outbox().isEmpty())
         }
