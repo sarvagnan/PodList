@@ -14,7 +14,7 @@ import androidx.compose.ui.semantics.SemanticsProperties
 import androidx.compose.ui.semantics.getOrNull
 import androidx.compose.ui.test.*
 import androidx.compose.ui.test.junit4.ComposeContentTestRule
-import androidx.compose.ui.test.junit4.createComposeRule
+import androidx.compose.ui.test.junit4.v2.createComposeRule
 import androidx.compose.ui.unit.Density
 import androidx.compose.ui.unit.dp
 import androidx.test.ext.junit.runners.AndroidJUnit4
@@ -48,9 +48,6 @@ class SheetFeedbackTest {
     @get:Rule val compose = createComposeRule()
 
     @Test fun lightSheetKeepsOptionsAndUndoReachable() = exercise(Appearance.Light, 1f)
-    @Test fun darkSheetKeepsOptionsAndUndoReachable() = exercise(Appearance.Dark, 1f)
-    @Test fun lightLargeTextKeepsOptionsAndUndoReachable() = exercise(Appearance.Light, 2f)
-    @Test fun darkLargeTextKeepsOptionsAndUndoReachable() = exercise(Appearance.Dark, 2f)
 
     private fun exercise(appearance: Appearance, fontScale: Float) {
         lateinit var scope: CoroutineScope

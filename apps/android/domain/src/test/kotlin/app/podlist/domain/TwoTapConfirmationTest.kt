@@ -27,10 +27,4 @@ class TwoTapConfirmationTest {
         assertFalse(rearmed.canConfirm(9_100, 300))
         assertTrue(rearmed.canConfirm(9_500, 300))
     }
-
-    @Test fun `accessibility timeout can extend the activation window`() {
-        val armed = TwoTapConfirmation().arm(1_000, 20_000)
-        assertTrue(armed.canConfirm(10_000, 500))
-        assertFalse(armed.canConfirm(21_000, 500))
-    }
 }

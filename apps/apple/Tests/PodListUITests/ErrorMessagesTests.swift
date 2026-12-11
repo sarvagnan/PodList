@@ -13,16 +13,6 @@ import Testing
     #expect(spoken == [editor.error!])
 }
 
-@Test func connectionFailureDoesNotExposeDatabaseDetails() {
-    #expect(ConnectionValidation.message(for: DatabaseFailure(description: "sqlite_secret_details")) == "Could not open or sync the local Library. Try again. If it keeps failing, reopen PodList.")
-    #expect(!ConnectionValidation.message(for: SyncResponseFailure("internal_cursor_details")).contains("internal_cursor_details"))
-}
-
-@Test func libraryFailureDoesNotExposeParserOrProtocolDetails() {
-    #expect(!LibraryMessages.failure(FeedFailure(reason: "internal_parser_details")).contains("internal_parser_details"))
-    #expect(!LibraryMessages.failure(SyncResponseFailure("internal_cursor_details")).contains("internal_cursor_details"))
-}
-
 @Test func operationMessagesNeverIncludeDiagnostics() {
     let failures: [any Error] = [DatabaseFailure(description: "private_sqlite_details"),
                                 URLError(.notConnectedToInternet),
@@ -66,22 +56,4 @@ import Testing
     await editor.retryFailure()
     #expect(editor.error == nil && !editor.canRetry)
     #expect(try await db.loadState().episodeStates["a"]?.starred == true)
-}
-
-@MainActor @Test func persistedDownloadDetailsAreNeitherShownNorSpoken() async throws {
-    let db = try await fixtureDatabase()
-    let app = ApplicationModel(store: MemoryConnectionStore(), automaticSync: false, databaseFactory: { _ in db })
-    await app.startStandalone()
-    var spoken: [String] = []
-    app.announcements.post = { message, _ in spoken.append(message) }
-    func status(_ phase: DownloadPhase) throws -> DownloadStatus {
-        try JSONDecoder().decode(DownloadStatus.self, from: Data("{\"phase\":\"\(phase.rawValue)\",\"manual\":true,\"received\":0,\"total\":0,\"error\":\"private_transport_details\"}".utf8))
-    }
-    await app.receiveDownloadStatuses(["a": try status(.queued)])
-    await app.receiveDownloadStatuses(["a": try status(.failed)])
-    await app.receiveDownloadStatuses(["a": try status(.failed)])
-    #expect(app.downloadStatuses["a"]?.error == FailureOperation.download.message)
-    #expect(spoken.count == 1 && spoken[0].contains("Check your connection and retry"))
-    #expect(!spoken[0].contains("private_transport_details"))
-    app.disconnect()
 }

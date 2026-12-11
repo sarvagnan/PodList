@@ -18,3 +18,6 @@ internal fun flowNavigation(text: String) = flowLabel(text) and hasClickAction()
         it.config.getOrNull(SemanticsProperties.Selected) != null &&
             it.config.getOrNull(SemanticsProperties.Role) == Role.Tab
     }
+
+internal fun androidx.compose.ui.semantics.SemanticsNode.flatten(): List<androidx.compose.ui.semantics.SemanticsNode> =
+    listOf(this) + children.flatMap { it.flatten() }

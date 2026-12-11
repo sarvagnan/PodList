@@ -7,12 +7,12 @@ import kotlin.coroutines.*
 
 class ReversibleEditsTest {
     private fun runImmediate(block: suspend () -> Unit) {
-        var result: Result<Unit>? = null
+        var outcome: Result<Unit>? = null
         block.startCoroutine(object : Continuation<Unit> {
             override val context = EmptyCoroutineContext
-            override fun resumeWith(value: Result<Unit>) { result = value }
+            override fun resumeWith(result: Result<Unit>) { outcome = result }
         })
-        checkNotNull(result).getOrThrow()
+        checkNotNull(outcome).getOrThrow()
     }
 
     @Test fun `explicit View rename and live Mentions burst each undo and redo as one durable edit`() {

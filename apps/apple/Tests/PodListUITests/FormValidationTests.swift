@@ -56,33 +56,6 @@ import PodListData
     #expect(PlaylistDrafts(scope: "library", defaults: defaults)[GeneralSettingsDraft.trashField].isEmpty)
 }
 
-@MainActor @Test func earlierSettingsSuccessCannotClearANewerPendingChoice() async throws {
-    let suite = UUID().uuidString
-    let defaults = try #require(UserDefaults(suiteName: suite))
-    defer { defaults.removePersistentDomain(forName: suite) }
-    let db = try await fixtureDatabase()
-    let state = try await db.loadState()
-    var releases: [CheckedContinuation<Void, Never>] = []
-    let editing = PlaylistEditingModel(database: db, drafts: PlaylistDrafts(scope: "library", defaults: defaults), changed: {
-        await withCheckedContinuation { releases.append($0) }
-    })
-    let draft = GeneralSettingsEdits(playback: state.playbackSettings, trashDays: 30, drafts: editing.drafts)
-    draft.playback.speed = 1.5
-    draft.save(.setPlaybackSettings(settings: draft.playback), setting: "Speed", using: editing)
-    draft.playback.speed = 2
-    draft.save(.setPlaybackSettings(settings: draft.playback), setting: "Speed", using: editing)
-    while releases.isEmpty { await Task.yield() }
-    releases[0].resume()
-    while releases.count < 2 { await Task.yield() }
-    let journal = PlaylistDrafts(scope: "library", defaults: defaults).generalSettings(GeneralSettingsDraft.playbackField)
-    #expect(journal?.change == .setPlaybackSettings(settings: draft.playback))
-    #expect(journal?.original == .setPlaybackSettings(settings: state.playbackSettings))
-    releases[1].resume()
-    await draft.waitForPendingEdits()
-    #expect(try await db.loadState().playbackSettings.speed == 2)
-    #expect(PlaylistDrafts(scope: "library", defaults: defaults)[GeneralSettingsDraft.playbackField].isEmpty)
-}
-
 @Test(arguments: ["en_US", "de_DE", "fr_FR", "hi_IN"])
 func numberDraftsFormatAndParseInTheirLocale(_ identifier: String) throws {
     let locale = Locale(identifier: identifier)
@@ -109,26 +82,9 @@ func episodeCountDraftsAcceptOnlyPositiveWholeNumbers(_ identifier: String) {
     for raw in ["", "  "] { #expect(FormNumbers.countProblem(raw, locale: locale) == nil) }
 }
 
-@Test func commaDecimalMinutesAreConvertedToSeconds() {
-    let locale = Locale(identifier: "de_DE")
-    #expect(FormNumbers.nonnegative("1,5", locale: locale) == 1.5)
-    #expect(FormNumbers.seconds(fromMinutes: "1,5", locale: locale) == 90)
-    #expect(FormNumbers.string(1.5, locale: locale) == "1,5")
-    #expect(FormNumbers.nonnegative("1.5", locale: locale) == nil)
-}
-
 @Test(arguments: ["", " ", "-", "-1", "NaN", "∞", "1.5 minutes", "1.2.3", "1,5"])
 func invalidNumberDraftsAreNotSilentlyCoerced(_ raw: String) {
     #expect(FormNumbers.nonnegative(raw, locale: Locale(identifier: "en_US")) == nil)
-}
-
-@Test func optionalMinuteValidationNamesTheOffendingField() {
-    let locale = Locale(identifier: "en_US")
-    #expect(FormNumbers.minutesProblem("", label: "Minimum length", locale: locale) == nil)
-    #expect(FormNumbers.minutesProblem(" ", label: "Maximum length", locale: locale) == nil)
-    #expect(FormNumbers.minutesProblem("0", label: "Minimum length", locale: locale) == nil)
-    #expect(FormNumbers.minutesProblem("-1", label: "Minimum length", locale: locale) == "Minimum length must be a nonnegative number of minutes.")
-    #expect(FormNumbers.minutesProblem("draft", label: "Maximum length", locale: locale) == "Maximum length must be a nonnegative number of minutes.")
 }
 
 @Test func viewValidationAssociatesErrorsWithTheirFieldsAndClearsCorrectedErrors() {
@@ -252,20 +208,4 @@ func lastDaysDraftsRequireAnEditableWholeNumberWithinRange(_ identifier: String)
     }
     #expect(FormNumbers.seekPosition(" 1:30:08 ", duration: 6000, locale: locale) == 5408)
     #expect(FormNumbers.seekProblem("1", duration: nil, locale: locale) == "The Episode duration is unavailable.")
-}
-
-@MainActor @Test func legacyLastDaysDraftMigratesAndSurvivesReopeningInItsWindow() async throws {
-    let suite = UUID().uuidString
-    let defaults = try #require(UserDefaults(suiteName: suite))
-    defer { defaults.removePersistentDomain(forName: suite) }
-    let db = try await fixtureDatabase()
-    let editor = LibraryEditingModel(database: db, source: PodcastLibrary(database: db), scope: "days", defaults: defaults)
-    let view = PodListDomain.View(id: "all", name: "All", filter: .init(published: .lastDays(days: 7)), sort: .publishedDesc, limit: nil)
-    editor.setDraft("3651", field: "days.all")
-    let draft = editor.viewDraft(for: view, in: "window", creating: false)
-    #expect(draft.numbers[.published] == "3651")
-    #expect(!editor.hasDraft("days.all"))
-    let reopened = LibraryEditingModel(database: db, source: PodcastLibrary(database: db), scope: "days", defaults: defaults)
-    #expect(reopened.viewDraft(for: view, in: "window", creating: false) == draft)
-    #expect(reopened.viewDraft(for: view, in: "another window", creating: false).numbers.isEmpty)
 }

@@ -6,12 +6,12 @@ import kotlin.coroutines.*
 
 class EditHistoryTest {
     private fun runImmediate(block: suspend () -> Unit) {
-        var result: Result<Unit>? = null
+        var outcome: Result<Unit>? = null
         block.startCoroutine(object : Continuation<Unit> {
             override val context = EmptyCoroutineContext
-            override fun resumeWith(value: Result<Unit>) { result = value }
+            override fun resumeWith(result: Result<Unit>) { outcome = result }
         })
-        checkNotNull(result).getOrThrow()
+        checkNotNull(outcome).getOrThrow()
     }
     private fun <T> EditHistory<T>.completeUndo(inverse: T) = runImmediate { reverse { inverse } }
     private fun <T> EditHistory<T>.completeRedo(inverse: T) = runImmediate { reverse(redo = true) { inverse } }

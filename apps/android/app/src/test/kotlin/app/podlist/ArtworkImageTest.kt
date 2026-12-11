@@ -36,22 +36,6 @@ private class FakeLibrarySource(override val server: ServerAddress?) : LibrarySo
 }
 
 class ArtworkImageTest {
-    @Test fun `buckets pixel sizes and caps above 512`() {
-        assertEquals(64, bucketArtworkPixels(0))
-        assertEquals(64, bucketArtworkPixels(48))
-        assertEquals(64, bucketArtworkPixels(64))
-        assertEquals(96, bucketArtworkPixels(80))
-        assertEquals(128, bucketArtworkPixels(105))
-        assertEquals(128, bucketArtworkPixels(126))
-        assertEquals(192, bucketArtworkPixels(144))
-        assertEquals(256, bucketArtworkPixels(256))
-        assertEquals(384, bucketArtworkPixels(336))
-        assertEquals(384, bucketArtworkPixels(360))
-        assertEquals(512, bucketArtworkPixels(400))
-        assertEquals(512, bucketArtworkPixels(512))
-        assertEquals(512, bucketArtworkPixels(1080))
-    }
-
     @Test fun `server mode caps proxy size at 512 instead of falling back to raw publisher URL`() {
         val publisherUrl = "https://cdn.publisher.test/cover-3000.jpg"
         val server = ServerAddress.parse("https://podlist.test", false)

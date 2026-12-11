@@ -70,15 +70,11 @@ describe("Rewind", () => {
     expect(def(after).entries.map((e) => e.episodeId)).toEqual(["A", "B", "C", "X"])
     expect(def(after).cursor).toBe("A")
     expect(def(after).entries[0]?.position).toBe(400)
+    expect(def(after).entries.find((e) => e.episodeId === "C")?.position).toBe(0)
     expect(after.episodeStates.A).toBeUndefined()
     expect(after.episodeStates.B).toBeUndefined()
     expect(after.episodeStates.D?.played?.source._tag).toBe("User")
     expect(def(after).history).toEqual([])
-  })
-
-  it("resets what playback moved since then: C, started after the moment, is back at 0:00", () => {
-    const after = replay(...asleep(), rewind(70, 6))
-    expect(def(after).entries.find((e) => e.episodeId === "C")?.position).toBe(0)
   })
 
   it("puts restored Entries back where they were, before the Entry that followed them", () => {

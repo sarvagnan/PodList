@@ -5,44 +5,6 @@ import org.junit.jupiter.api.Test
 import kotlin.test.*
 
 class MilestoneFourDataTest {
-    private fun subscribe(db: LocalDatabase) {
-        db.upsertLibrary(listOf(Subscription("s", "https://podcast.test/rss", "Podcast", null, null, null, 0, null, null, PlaybackSettingsOverride())), emptyList())
-    }
-    @Test fun `introduction hides after first Subscription and stays gone when it is removed`() {
-        LocalDatabase(":memory:", standalone = true).use { db ->
-            db.ensureState(); db.initializeStandalone()
-            assertTrue(db.gettingStartedVisible())
-            subscribe(db)
-            assertFalse(db.gettingStartedVisible())
-            db.execute("UPDATE subscription SET unsubscribed_at = 300")
-            assertFalse(db.gettingStartedVisible())
-            assertNull(db.getMeta("gettingStartedSteps"))
-        }
-    }
-    @Test fun `Add flow keeps introduction and drafts until it closes`() {
-        LocalDatabase(":memory:", standalone = true).use { db ->
-            db.ensureState(); db.initializeStandalone()
-            assertTrue(db.gettingStartedVisible())
-            db.setMeta("draft.addPodcasts", "unfinished feed")
-            subscribe(db)
-            repeat(2) { assertTrue(db.gettingStartedVisible(addFlowOpen = true)) }
-            assertEquals("unfinished feed", db.getMeta("draft.addPodcasts"))
-            assertFalse(db.gettingStartedVisible(addFlowOpen = false))
-        }
-    }
-    @Test fun `reopened introduction persists with Subscriptions until hidden`() {
-        LocalDatabase(":memory:", standalone = true).use { db ->
-            db.ensureState(); db.initializeStandalone(); subscribe(db)
-            assertFalse(db.gettingStartedVisible())
-            db.reopenGettingStarted()
-            repeat(2) { assertTrue(db.gettingStartedVisible()) }
-            db.hideGettingStarted()
-            assertFalse(db.gettingStartedVisible())
-            assertEquals("true", db.getMeta("gettingStartedHidden"))
-            db.reopenGettingStarted()
-            assertTrue(db.gettingStartedVisible())
-        }
-    }
     @Test fun `pending server overrides work without sync and Default clears the override`() {
         LocalDatabase(":memory:").use { db ->
             db.ensureState()

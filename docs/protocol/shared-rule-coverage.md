@@ -19,6 +19,6 @@ Web/Electron includes the offline rules run by Standalone Electron.
 | Episode identity and Bring Over | Server, Web/Electron, Swift, Kotlin | [episode-identity.json](../../packages/domain/protocol/episode-identity.json) | BringOverTests | BringOverTest, DeviceLibraryTest |
 | Feed polling | Server, Web/Electron, Swift, Kotlin | [feed-polling.json](../../packages/domain/protocol/feed-polling.json) | FeedPollingTests | DeviceLibraryTest |
 | ID3 chapters | Server, Web/Electron, Swift, Kotlin | [id3-chapters.json](../../packages/domain/protocol/id3-chapters.json) | ChapterTests | Id3ChaptersTest |
-| OPML import | Server, Web/Electron, Swift, Kotlin | [opml.json](../../packages/domain/protocol/opml.json) | PodcastLibraryTests | UiWordingTest |
+| OPML import | Server, Web/Electron, Swift, Kotlin | [opml.json](../../packages/domain/protocol/opml.json) | PodcastLibraryTests | UiImportRulesTest |
 | Directory search | Server, Web/Electron, Swift, Kotlin | [directory-search.json](../../packages/domain/protocol/directory-search.json) | PodcastLibraryTests | PodcastDirectoryTest |
 | Artwork resolution | Server, Web/Electron, Swift, Kotlin | [artwork.json](../../packages/domain/protocol/artwork.json) | PlaybackPolicyTests | PlaybackPolicyTest |

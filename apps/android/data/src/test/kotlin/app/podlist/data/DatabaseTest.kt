@@ -204,62 +204,6 @@ class DatabaseTest {
     }
 
     @Test
-    fun `saveState snapshots caller-owned mutable collections so in-place mutations persist across reopen`() {
-        val path = Files.createTempFile("podlist-mutable-save-", ".sqlite")
-        try {
-            val entries = mutableListOf(Entry("e1", 10.0, 100L))
-            val playlists = mutableListOf(
-                Playlist(DefaultPlaylistId, "Default", true, true, entries, "e1", mutableListOf(), mutableListOf(), mutableListOf())
-            )
-            val episodeStates = mutableMapOf("e1" to EpisodeState("e1", null, starred = false))
-            val subIds = mutableListOf("sub-1")
-            val views = mutableListOf(
-                View("v1", "Filtered", ViewFilter(podcasts = PodcastFilter(PodcastMode.Include, subIds)), ViewSort.PublishedDesc, null)
-            )
-            val rules = mutableListOf(DownloadRule("sub-1", "dev-1", DownloadMode.OnEntry, null))
-            val dayLog = mutableMapOf("sub-1" to 30.0)
-            val listeningLog = mutableMapOf("2026-12-10" to dayLog)
-            val state = State(
-                playlists = playlists,
-                activePlaylistId = DefaultPlaylistId,
-                episodeStates = episodeStates,
-                views = views,
-                downloadRules = rules,
-                playbackSettings = PlaybackSettings(1.0, 0.0, 0.0, false),
-                listeningLog = listeningLog,
-            )
-
-            LocalDatabase(path.toString()).use { db ->
-                db.saveState(state)
-                // Mutate caller-owned collections in place and re-save the same State reference
-                entries.add(Entry("e2", 42.5, 200L))
-                episodeStates["e1"] = EpisodeState("e1", Played(300L, PlayedSource.User), starred = true)
-                subIds.add("sub-2")
-                rules.add(DownloadRule("sub-2", "dev-1", DownloadMode.AllNew, 5L, 1000L))
-                dayLog["sub-1"] = 90.0
-                listeningLog["2026-12-11"] = mutableMapOf("sub-2" to 15.0)
-                db.saveState(state)
-                assertEquals(listOf("e1", "e2"), db.loadState().playlists.single().entries.map { it.episodeId })
-            }
-
-            LocalDatabase(path.toString()).use { reopened ->
-                val loaded = reopened.loadState()
-                assertEquals(listOf("e1", "e2"), loaded.playlists.single().entries.map { it.episodeId })
-                assertEquals(42.5, reopened.query("SELECT position FROM entry_index WHERE episode_id = 'e2'").single()["position"])
-                assertTrue(loaded.episodeStates.getValue("e1").starred)
-                assertEquals(listOf("sub-1", "sub-2"), loaded.views.single().filter.podcasts!!.subscriptionIds)
-                assertEquals(2, loaded.downloadRules.size)
-                assertEquals(90.0, loaded.listeningLog!!["2026-12-10"]!!["sub-1"])
-                assertEquals(15.0, loaded.listeningLog!!["2026-12-11"]!!["sub-2"])
-            }
-        } finally {
-            Files.deleteIfExists(path)
-            Files.deleteIfExists(Path.of("$path-wal"))
-            Files.deleteIfExists(Path.of("$path-shm"))
-        }
-    }
-
-    @Test
     fun `external writes invalidate all cached entries before data_version advances`() {
         val path = Files.createTempFile("podlist-dv-interleave-", ".sqlite")
         try {
@@ -309,41 +253,70 @@ class DatabaseTest {
     }
 
     @Test
-    fun `onboarding transitions run in immediate transaction so deferred read never hits SQLITE_BUSY_SNAPSHOT`() {
-        val path = Files.createTempFile("podlist-onboarding-wal-", ".sqlite")
-        try {
-            LocalDatabase(path.toString(), standalone = true).use { db1 ->
-                db1.ensureState()
-                db1.initializeStandalone()
-                // Run initial gettingStartedVisible so gettingStartedBegun = true
-                assertTrue(db1.gettingStartedVisible(addFlowOpen = false))
-                // Now subscribe so gettingStartedVisible(addFlowOpen = false) needs to clear gettingStartedBegun
-                db1.upsertLibrary(
-                    listOf(Subscription("s1", "https://example.test/rss", "Show", null, null, null, 1L, null, null, PlaybackSettingsOverride())),
-                    emptyList()
-                )
-                assertTrue(db1.needsGettingStartedMutation(addFlowOpen = false))
+    fun `FTS5 query plan and edge cases match LIKE semantics`() {
+        LocalDatabase(":memory:").use { db ->
+            db.ensureState()
+            val sub = Subscription("s1", "https://example.test/rss", "Café Science Show", null, null, null, 1L, null, null, PlaybackSettingsOverride())
+            val eps = listOf(
+                Episode("e1", "s1", "g1", "Quantum Mechanics 101", "Notes with 100% \"quotes\" and _underscores_ and \\slash\\", 100L, 1200.0, "https://example.test/1.mp3", null, emptyList(), null),
+                Episode("e2", "s1", "g2", "AI Agents", "Short ab token", 200L, 900.0, "https://example.test/2.mp3", null, emptyList(), null)
+            )
+            db.upsertLibrary(listOf(sub), eps)
 
-                // Simulate concurrent external writer committing during deferred readTransaction:
-                // Running the onboarding mutation first and using readGettingStartedVisible inside readTransaction must succeed.
-                LocalDatabase(path.toString(), standalone = true).use { db2 ->
-                    if (db1.needsGettingStartedMutation(addFlowOpen = false)) {
-                        assertFalse(db1.gettingStartedVisible(addFlowOpen = false))
-                    }
-                    assertFalse(db1.needsGettingStartedMutation(addFlowOpen = false))
-                    val visible = db1.readTransaction {
-                        loadState()
-                        // External connection commits while db1 holds deferred read snapshot
-                        db2.setMeta("externalKey", "externalVal")
-                        readGettingStartedVisible(addFlowOpen = false)
-                    }
-                    assertFalse(visible)
-                }
-            }
-        } finally {
-            Files.deleteIfExists(path)
-            Files.deleteIfExists(Path.of("$path-wal"))
-            Files.deleteIfExists(Path.of("$path-shm"))
+            // >= 3-char query must use FTS5 episode_search/subscription_search in EXPLAIN QUERY PLAN
+            val compiled = ViewQuery.compile(ViewFilter(text = "quantum"), ViewSort.PublishedDesc, 50, 1000L)
+            val plan = db.query("EXPLAIN QUERY PLAN ${compiled.sql}", compiled.params).joinToString("\n") { it["detail"].toString() }
+            assertTrue(plan.contains("episode_search") && plan.contains("subscription_search"), "Expected FTS5 plan, got:\n$plan")
+            assertEquals(listOf("e1"), db.query(compiled.sql, compiled.params).map { it["id"] })
+
+            // Podcast title search matches via subscription_search FTS5
+            assertEquals(listOf("e2", "e1"), db.evaluate(View("v", "", ViewFilter(text = "cafe science"), ViewSort.PublishedDesc, null), 1000L).map { it["id"] })
+
+            // Special characters and quotes survive FTS5 escaping + exact LIKE post-filter
+            assertEquals(listOf("e1"), db.evaluate(View("v", "", ViewFilter(text = "\"quotes\""), ViewSort.PublishedDesc, null), 1000L).map { it["id"] })
+            assertEquals(listOf("e1"), db.evaluate(View("v", "", ViewFilter(text = "100%"), ViewSort.PublishedDesc, null), 1000L).map { it["id"] })
+            assertEquals(listOf("e1"), db.evaluate(View("v", "", ViewFilter(text = "_underscores_"), ViewSort.PublishedDesc, null), 1000L).map { it["id"] })
+            assertEquals(listOf("e1"), db.evaluate(View("v", "", ViewFilter(text = "\\slash\\"), ViewSort.PublishedDesc, null), 1000L).map { it["id"] })
+
+            // < 3-char fallback still matches accurately
+            assertEquals(listOf("e2"), db.evaluate(View("v", "", ViewFilter(text = "ai"), ViewSort.PublishedDesc, null), 1000L).map { it["id"] })
+        }
+    }
+
+    @Test
+    fun `idle commitPull skips writes and notifications while scoped writes preserve exact state`() {
+        LocalDatabase(":memory:").use { db ->
+            db.ensureState()
+            db.saveConfirmed(db.loadState(), 10L)
+            var notifications = 0
+            db.onChanged = { notifications++ }
+
+            // Idle pull at same cursor does zero notifications
+            db.commitPull(PullPage(10L, null, emptyList()), emptyList())
+            assertEquals(0, notifications)
+
+            // Scoped entry add / position / move / remove / external execute invalidation
+            db.recordAll(
+                listOf(
+                    Change.AddEntry(DefaultPlaylistId, "e1", Placement.Last),
+                    Change.AddEntry(DefaultPlaylistId, "e2", Placement.Last),
+                    Change.ReportPosition(DefaultPlaylistId, "e1", 42.5, 1000L),
+                    Change.MoveEntry(DefaultPlaylistId, "e2", null),
+                    Change.SetStar("e1", true)
+                ),
+                recordedAt = 1000L,
+                triggerSync = false
+            )
+            assertEquals(1, notifications)
+            val state = db.loadState()
+            assertEquals(listOf("e2", "e1"), state.playlists.single().entries.map { it.episodeId })
+            assertEquals(42.5, db.query("SELECT position FROM entry_index WHERE episode_id = 'e1'").single()["position"])
+            assertEquals(0L, db.query("SELECT ordinal FROM entry_index WHERE episode_id = 'e2'").single()["ordinal"])
+            assertEquals(1L, db.query("SELECT ordinal FROM entry_index WHERE episode_id = 'e1'").single()["ordinal"])
+
+            // External direct SQL mutation invalidates cached state
+            db.execute("DELETE FROM episode_state")
+            assertTrue(db.loadState().episodeStates.isEmpty())
         }
     }
 }

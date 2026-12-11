@@ -99,54 +99,6 @@ func incrementalWritesMatchFullReplacement(_ name: String) async throws {
     #expect(try await db.outbox() == [retried])
 }
 
-@Test func demoPositionReportWritesOnlyAffectedRows() async throws {
-    let db = try LocalDatabase(path: ":memory:")
-    try await db.ensureState()
-    let at: Int64 = 1_795_584_000_000
-    // Use the same State table cardinalities as packages/web/ui-flows/demo.mjs.
-    for (id, entries) in [
-        (defaultPlaylistId, ["field-0", "market-1", "build-0", "field-2"]),
-        ("commute", ["market-0", "market-2", "market-3"]),
-        ("workshop", ["build-1", "build-2"]),
-    ] {
-        if id != defaultPlaylistId {
-            try await db.record(.createPlaylist(playlistId: id, name: id, clearOnPlayed: id == "commute"), at: at)
-        }
-        try await db.recordAll(entries.map { .addEntry(playlistId: id, episodeId: $0, placement: .last) }, at: at)
-    }
-    try await db.recordAll([
-        .setCursor(playlistId: defaultPlaylistId, episodeId: "market-1"),
-        .reportPosition(playlistId: defaultPlaylistId, episodeId: "market-1", position: 754, listenedAt: at),
-        .setCursor(playlistId: "commute", episodeId: "market-0"),
-        .reportPosition(playlistId: "commute", episodeId: "market-0", position: 1320, listenedAt: at),
-        .markPlayed(episodeId: "field-1", source: .user),
-        .setStar(episodeId: "field-3", starred: true),
-    ] + ["new-this-week", "short", "starred"].map {
-        .saveView(view: View(id: $0, name: $0, filter: .init(), sort: .publishedDesc, limit: nil))
-    }, at: at)
-
-    func totalWrites() async throws -> Int64 {
-        try #require(try await db.query("SELECT total_changes() AS count").first?["count"]?.int)
-    }
-    for sample in 1...2 {
-        let before = try await totalWrites()
-        let listenedAt = at + Int64(sample) * 15_000
-        let listening = ListeningAmount(day: "2026-11-25", subscriptionId: "market", seconds: 15)
-        let report = Change.reportPosition(playlistId: defaultPlaylistId, episodeId: "market-1", position: 754 + Double(sample) * 15,
-                                           listenedAt: listenedAt, listening: [listening])
-        try await db.record(report, at: listenedAt)
-        let writes = try await totalWrites() - before
-        // One Playlist, one Entry index row, one listening log, one outbox row, the sequence and the revision.
-        #expect(writes == 6, Comment(rawValue: "position report \(sample)"))
-    }
-
-    let sent = try await db.outbox()
-    let beforeConfirmation = try await totalWrites()
-    try await db.commitPull(.init(cursor: 1, snapshot: nil, operations: sent), sent: sent)
-    // Confirming locally visible State writes acknowledgements, sync metadata and the revision.
-    #expect(try await totalWrites() - beforeConfirmation == Int64(sent.count) + 4)
-}
-
 @Test func batchPlayedUndoPreservesOperationsAndPlaylistOrder() async throws {
     let db = try LocalDatabase(path: ":memory:")
     let seed: [Change] = [

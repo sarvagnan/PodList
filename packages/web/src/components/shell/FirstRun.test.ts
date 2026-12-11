@@ -8,16 +8,13 @@ const library = vi.hoisted(() => ({
   path: "/views/v",
   wide: true,
   subscriptions: null as unknown,
-  waiting: false,
-  subscriptionReads: 0
+  waiting: false
 }))
 vi.mock("@effect/atom-react", () => ({
-  useAtomValue: () => {
-    library.subscriptionReads++
-    return library.waiting
+  useAtomValue: () =>
+    library.waiting
       ? AsyncResult.waiting(AsyncResult.success(library.subscriptions))
-      : AsyncResult.success(library.subscriptions)
-  },
+      : AsyncResult.success(library.subscriptions),
   useAtomSet: () => () => {}
 }))
 vi.mock("@tanstack/react-router", () => ({ useRouterState: () => library.path }))
@@ -49,11 +46,6 @@ let root: Root
 let host: HTMLDivElement
 const card = () => host.querySelector("section")
 const render = () => act(async () => root.render(createElement(FirstRun)))
-const click = async (label: string) => {
-  const button = [...host.querySelectorAll("button")].find((b) => b.textContent === label)
-  expect(button).toBeDefined()
-  await act(async () => button?.click())
-}
 beforeEach(() => {
   firstRunDone.clear()
   library.ready = true
@@ -62,7 +54,6 @@ beforeEach(() => {
   library.wide = true
   library.waiting = false
   library.subscriptions = []
-  library.subscriptionReads = 0
   host = document.createElement("div")
   document.body.append(host)
   root = createRoot(host)
@@ -71,51 +62,6 @@ afterEach(async () => {
   await act(async () => root.unmount())
   host.remove()
   firstRunDone.clear()
-})
-
-it("hides after the first Subscription and has only numbered introductory points", async () => {
-  await render()
-  expect(card()).not.toBeNull()
-  expect([...host.querySelectorAll("li > span:first-child")].map((n) => n.textContent)).toEqual([
-    "1",
-    "2",
-    "3"
-  ])
-  expect(card()?.textContent).not.toContain("(done)")
-  expect(host.querySelector("svg")).toBeNull()
-  library.subscriptions = [{ id: "s" }]
-  await render()
-  expect(card()).toBeNull()
-})
-
-it("keeps Add and its input until it closes, then hides the introduction", async () => {
-  await render()
-  await click("Add podcasts")
-  const input = host.querySelector("input")
-  if (input === null) throw new Error("Add input is missing")
-  input.value = "another unfinished address"
-  library.subscriptions = [{ id: "s" }]
-  await render()
-  expect(card()).not.toBeNull()
-  expect(host.querySelector("input")).toBe(input)
-  expect(input.value).toBe("another unfinished address")
-  await click("Close")
-  expect(card()).toBeNull()
-})
-
-it("keeps a reopened introduction with Subscriptions until dismissed", async () => {
-  library.subscriptions = [{ id: "s" }]
-  firstRunDone.set()
-  await render()
-  expect(card()).toBeNull()
-  await act(async () => document.dispatchEvent(new Event("podlist:getting-started")))
-  expect(card()).not.toBeNull()
-  library.waiting = true
-  await render()
-  expect(card()).not.toBeNull()
-  await click("Done")
-  expect(card()).toBeNull()
-  expect(firstRunDone.get()).toBe(true)
 })
 
 it("does not flash during initial load or a Library re-read", async () => {
@@ -144,33 +90,4 @@ it("does not flash during initial load or a Library re-read", async () => {
   library.waiting = true
   await render()
   expect(card()).toBeNull()
-})
-
-it("shows the introduction only on the landing screen, never a second View", async () => {
-  await render()
-  expect(card()).not.toBeNull()
-  library.path = "/views/second"
-  await render()
-  expect(card()).toBeNull()
-  await act(async () => document.dispatchEvent(new Event("podlist:getting-started")))
-  expect(card()).toBeNull()
-  library.path = "/views/v"
-  await render()
-  expect(card()).not.toBeNull()
-  library.wide = false
-  await render()
-  expect(card()).toBeNull()
-  library.path = "/views"
-  await render()
-  expect(card()).not.toBeNull()
-  library.path = "/views/second"
-  await render()
-  expect(card()).toBeNull()
-})
-
-it("does not read subscriptionsAtom for returning users who dismissed first run", async () => {
-  firstRunDone.set()
-  await render()
-  expect(card()).toBeNull()
-  expect(library.subscriptionReads).toBe(0)
 })

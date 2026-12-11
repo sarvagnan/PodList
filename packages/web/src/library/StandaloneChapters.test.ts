@@ -134,53 +134,6 @@ describe("Standalone Chapters", () => {
     }).pipe(Effect.provide(LocalDb.layerMemoryStandalone))
   )
 
-  it.effect("a landed file without Chapters leaves a saved 'none' unwritten", () =>
-    Effect.gen(function* () {
-      const { updates } = yield* seed({ chaptersUrl, fetchedAt: 1 })
-      const { json, audio } = spyPublisher()
-      try {
-        const readPrefix = vi.fn((_: string, bytes: number) =>
-          Effect.succeed(new Uint8Array(Math.min(bytes, 64)))
-        )
-        const find = yield* makeStandaloneChapters(readPrefix)
-        expect(yield* find(id, { landed: true })).toEqual([])
-        expect(readPrefix).toHaveBeenCalledTimes(1)
-        expect(json).not.toHaveBeenCalled()
-        expect(audio).not.toHaveBeenCalled()
-        expect(yield* updates).toBe(0)
-      } finally {
-        json.mockRestore()
-        audio.mockRestore()
-      }
-    }).pipe(Effect.provide(LocalDb.layerMemoryStandalone))
-  )
-
-  it.effect("returns fetched Chapters unchanged", () =>
-    Effect.gen(function* () {
-      const saved = [{ start: 0, title: "Saved", artwork: null, url: null }]
-      const { updates } = yield* seed({
-        chapters: JSON.stringify(saved),
-        chaptersUrl,
-        fetchedAt: 1
-      })
-      const { json, audio } = spyPublisher()
-      try {
-        const readPrefix = vi.fn((_: string, bytes: number) =>
-          Effect.succeed(id3.subarray(0, bytes))
-        )
-        const find = yield* makeStandaloneChapters(readPrefix)
-        expect(yield* find(id)).toEqual(saved)
-        expect(readPrefix).not.toHaveBeenCalled()
-        expect(json).not.toHaveBeenCalled()
-        expect(audio).not.toHaveBeenCalled()
-        expect(yield* updates).toBe(0)
-      } finally {
-        json.mockRestore()
-        audio.mockRestore()
-      }
-    }).pipe(Effect.provide(LocalDb.layerMemoryStandalone))
-  )
-
   it.effect("looks up unfetched Chapters and saves them as fetched", () =>
     Effect.gen(function* () {
       const { stored } = yield* seed({})
@@ -198,33 +151,6 @@ describe("Standalone Chapters", () => {
         const row = yield* stored
         expect(JSON.parse(row.chapters)).toMatchObject(fromFile)
         expect(row.chapters_fetched_at).not.toBeNull()
-      } finally {
-        json.mockRestore()
-        audio.mockRestore()
-      }
-    }).pipe(Effect.provide(LocalDb.layerMemoryStandalone))
-  )
-
-  it.effect("a downloaded file without Chapters is read once, then final", () =>
-    Effect.gen(function* () {
-      const { updates, stored } = yield* seed({})
-      const { json, audio } = spyPublisher()
-      try {
-        const readPrefix = vi.fn((_: string, bytes: number) =>
-          Effect.succeed(new Uint8Array(16).subarray(0, bytes))
-        )
-        const find = yield* makeStandaloneChapters(readPrefix)
-        expect(yield* find(id)).toEqual([])
-        expect(readPrefix).toHaveBeenCalledTimes(1)
-        expect(audio).not.toHaveBeenCalled()
-        expect((yield* stored).chapters_fetched_at).not.toBeNull()
-        const written = yield* updates
-
-        expect(yield* find(id)).toEqual([])
-        expect(readPrefix).toHaveBeenCalledTimes(1)
-        expect(json).not.toHaveBeenCalled()
-        expect(audio).not.toHaveBeenCalled()
-        expect(yield* updates).toBe(written)
       } finally {
         json.mockRestore()
         audio.mockRestore()

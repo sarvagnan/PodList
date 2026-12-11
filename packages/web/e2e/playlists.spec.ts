@@ -163,50 +163,82 @@ test("on the phone, Entries move without a drag, from their More menu (AX-04)", 
   await expect(more.first()).toHaveAttribute("aria-label", `More actions for ${lastName}`)
 })
 
-test("a Playlist's name field keeps what's typed, an empty field included (WDATA-03)", async ({
-  page
-}) => {
-  await page.setViewportSize({ width: 1440, height: 900 })
-  await page.goto(`${demo.base}/playlists/commute/settings`)
-  await page.getByRole("button", { name: "Rename", exact: true }).click()
-  const name = page.getByRole("textbox", { name: "Name" })
-  await expect(name).toHaveValue("Commute")
-  await name.fill("")
-  await page.waitForTimeout(400)
-  await expect(name).toHaveValue("")
-  await name.pressSequentially("Bus")
-  await expect(name).toHaveValue("Bus")
-  await page.getByRole("button", { name: "Save", exact: true }).click()
-  await expect(page.getByRole("heading", { name: /Playlist settings/, level: 1 })).toBeVisible()
-  await expect(
-    page.getByRole("navigation", { name: "Library and lists" }).getByRole("link", { name: /^Bus/ })
-  ).toBeVisible()
-})
+for (const kind of ["View", "Playlist"] as const) {
+  const route = kind === "View" ? "/views/short?edit=true" : "/playlists/commute/settings"
+  const original = kind === "View" ? "Under 30 minutes" : "Commute"
+  const taken = kind === "View" ? "Starred" : "Default"
 
-test("a name typed just before the page closes or reloads is kept (DATA-01)", async ({
-  page,
-  context
-}) => {
+  test(`${kind} renames require Save, validate, discard with Cancel or Escape and offer named Undo`, async ({
+    page
+  }) => {
+    await page.setViewportSize({ width: 1440, height: 900 })
+    await page.goto(`${demo.base}${route}`)
+    const rename = page.getByRole("button", { name: "Rename", exact: true })
+    const field = page.getByRole("textbox", { name: "Name", exact: true })
+    const save = page.getByRole("button", { name: "Save", exact: true })
+    const sidebar = page.getByRole("navigation", { name: "Library and lists" })
+    const savedLink = sidebar.getByRole("link", { name: new RegExp(`^${original}`) })
+    await expect(field).toHaveCount(0)
+    await rename.click()
+    await expect(field).toBeFocused()
+    await expect(save).toBeDisabled()
+    await field.fill(`  ${original}  `)
+    await expect(save).toBeDisabled()
+    await field.fill("")
+    await expect(save).toBeDisabled()
+    await expect(page.getByText(`A ${kind} needs a name.`, { exact: true })).toBeVisible()
+    await field.fill(`  ${taken.toUpperCase()}  `)
+    await expect(save).toBeDisabled()
+    await expect(
+      page.getByText(`There’s already a ${kind} called “${taken}”.`, { exact: true })
+    ).toBeVisible()
+    await field.press("Enter")
+    await expect(field).toBeVisible()
+    await expect(savedLink).toBeVisible()
+    await field.fill("Discard this")
+    await page.getByRole("button", { name: "Cancel", exact: true }).click()
+    await expect(rename).toBeFocused()
+    await expect(savedLink).toBeVisible()
+    await rename.click()
+    await expect(field).toHaveValue(original)
+    await field.fill("Discard with Escape")
+    await field.press("Escape")
+    await expect(rename).toBeFocused()
+    await expect(savedLink).toBeVisible()
+    await rename.click()
+    await expect(field).toHaveValue(original)
+    await field.fill("  Weekend listening  ")
+    await field.press("Enter")
+    await expect(field).toHaveCount(0)
+    await expect(sidebar.getByRole("link", { name: /^Weekend listening/ })).toBeVisible()
+    const toast = page.getByRole("dialog", {
+      name: `Renamed ${kind} “${original}” to “Weekend listening”`,
+      exact: true
+    })
+    await toast.getByRole("button", { name: "Undo", exact: true }).click()
+    await expect(savedLink).toBeVisible()
+    await rename.click()
+    await expect(field).toHaveValue(original)
+    await field.fill("Save with button")
+    await save.click()
+    await expect(sidebar.getByRole("link", { name: /^Save with button/ })).toBeVisible()
+    await page.reload()
+    await expect(field).toHaveCount(0)
+    await rename.click()
+    await expect(field).toHaveValue("Save with button")
+  })
+}
+
+test("known offline disables new edits", async ({ page, context }) => {
   await page.setViewportSize({ width: 1440, height: 900 })
-  await page.goto(`${demo.base}/playlists/commute/settings`)
-  await page.getByRole("button", { name: "Rename", exact: true }).click()
-  const name = page.getByRole("textbox", { name: "Name" })
-  await expect(name).toHaveValue("Commute")
-  // Reloaded 100 ms after typing.
-  await name.focus()
-  await page.keyboard.press("End")
-  await name.pressSequentially(" evenings")
-  await page.waitForTimeout(100)
-  await page.reload()
-  await expect(page.getByRole("textbox", { name: "Name" })).toHaveValue("Commute evenings")
-  // Closed 100 ms after typing; the next page has it.
-  await page.getByRole("textbox", { name: "Name" }).focus()
-  await page.keyboard.press("End")
-  await page.getByRole("textbox", { name: "Name" }).pressSequentially("!")
-  await page.waitForTimeout(100)
-  await page.close({ runBeforeUnload: true })
-  const next = await context.newPage()
-  await next.setViewportSize({ width: 1440, height: 900 })
-  await next.goto(`${demo.base}/playlists/commute/settings`)
-  await expect(next.getByRole("textbox", { name: "Name" })).toHaveValue("Commute evenings!")
+  await page.goto(`${demo.base}/playlists/commute`)
+  const remove = page.getByRole("button", { name: /^Remove .* from Commute$/ }).first()
+  await expect(remove).toBeEnabled()
+  await context.setOffline(true)
+  await expect(remove).toBeDisabled()
+  await expect(page.getByRole("status").filter({ hasText: "Offline" }).first()).toContainText(
+    "New edits need a connection"
+  )
+  await context.setOffline(false)
+  await expect(remove).toBeEnabled()
 })

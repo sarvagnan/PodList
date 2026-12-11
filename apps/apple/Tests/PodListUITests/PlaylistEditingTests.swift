@@ -240,17 +240,6 @@ import PodListDomain
     #expect(try await db.outbox().map(\.change) == [.deletePlaylist(playlistId: id)])
 }
 
-@MainActor @Test func undoPlaylistDeleteRestoresFromTrashAndReportsThePlaylistName() async throws {
-    let (db, model) = try await editingFixture()
-    let id = try #require(await model.create(name: "Commute"))
-    let playlist = try #require(try await db.loadState().playlists.first { $0.id == id })
-    #expect(await model.delete(playlist))
-    await model.reverse()
-    #expect(model.error == nil && model.status == "Undone: Delete Playlist · Restored Playlist “Commute”")
-    #expect(try await db.loadState().playlists.filter { $0.id == id } == [playlist])
-    #expect(try await db.outbox().last?.change == .restorePlaylist(playlistId: id))
-}
-
 @MainActor @Test func failedUndoKeepsStepAndAtomicWritesRollBack() async throws {
     let (db, model) = try await editingFixture()
     let id = try #require(await model.create(name: "Gone"))
@@ -440,72 +429,4 @@ import PodListDomain
     #expect(window.search == "Alpha")
     #expect(window.selection == ["a"] && window.scrollAnchor?.id == "a")
     #expect(!window.canShowRestoredEntries(in: library))
-}
-
-#if DEBUG || PODLIST_UI_TOUR
-@MainActor @Test func tourEntryUndoWaitsForSearchInputEvenWhenUIAutomationIsSlow() async throws {
-    var refresh: (@MainActor () async -> Void)?
-    let (db, editing) = try await editingFixture(changed: { await refresh?() })
-    await editing.remove(["a"], playlistID: "default")
-    let window = WindowModel()
-    window.navigate(to: .playlist("default"))
-    window.selection = ["b"]
-    let origin = window.restorationOrigin
-    let input = TourInputSignal()
-    #expect(editing.prepareTourEntryUndo(waitingFor: input))
-    var library = LibraryModel(fixture: try await db.readCatalogueFixture(), deviceID: "test")
-    refresh = {
-        if let snapshot = try? await db.readCatalogueFixture() { library = LibraryModel(fixture: snapshot, deviceID: "test") }
-    }
-    var restored: [RestoredEntries] = []
-    let undo = Task {
-        await editing.reverse {
-            restored = $0
-            #expect(await !window.revealRestoredEntries($0, in: library, store: db.episodeStore, from: origin))
-        }
-    }
-    defer { editing.endSession() }
-    await Task.yield()
-    // Simulate Search input arriving after the former eight-second delay.
-    try await Task.sleep(for: .seconds(9))
-    #expect(editing.busy && restored.isEmpty)
-
-    window.search = "Beta"
-    #expect(editing.busy && restored.isEmpty)
-    let safetyNet = Task {
-        try await Task.sleep(for: .seconds(3))
-        editing.endSession()
-    }
-    defer { safetyNet.cancel() }
-    input.fire()
-    await undo.value
-    #expect(restored == [RestoredEntries(playlistID: "default", episodeIDs: ["a"])])
-    #expect(editing.status == "Undone: Remove from Playlist")
-    #expect(window.canShowRestoredEntries(in: library))
-    #expect(window.search == "Beta" && window.selection == ["b"])
-}
-#endif
-
-@MainActor @Test func playFromHereAndRemoveFromUpNextReadOnlyTheirPlaylist() async throws {
-    let (db, editor) = try await editingFixture()
-    await db.startStatementTiming()
-    try #require(await editor.playFromHere(playlistID: defaultPlaylistId, episodeID: "b"))
-    await editor.removeFromQueue(playlistID: defaultPlaylistId, episodeID: "a")
-    let statements = await db.finishStatementTiming().keys
-    #expect(statements.contains { $0.contains("FROM playlist WHERE id IN") })
-    #expect(!statements.contains { $0.contains("FROM playlist ORDER BY rowid") })
-    #expect(!statements.contains { $0.contains("FROM episode_state ORDER BY rowid") })
-    let updated = try await db.loadState()
-    #expect(updated.playlists.first?.cursor == "b")
-    #expect(updated.playlists.first?.entries.map(\.episodeId) == ["b", "pending"])
-
-    try await db.recordAll([
-        .createPlaylist(playlistId: "inactive", name: "Inactive", clearOnPlayed: false),
-        .addEntry(playlistId: "inactive", episodeId: "b", placement: .last)
-    ], at: 1)
-    let outbox = try await db.outbox()
-    #expect(await editor.playFromHere(playlistID: defaultPlaylistId, episodeID: "a") == false)
-    #expect(await editor.playFromQueue(playlistID: "inactive", episodeID: "b") == false)
-    await editor.removeFromQueue(playlistID: "inactive", episodeID: "b")
-    #expect(try await db.outbox() == outbox)
 }

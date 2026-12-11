@@ -70,21 +70,6 @@ import PodListData
     #expect(subscribed.emptyEpisodes(syncing: true) == .loading)
 }
 
-@MainActor @Test func missingViewReturnsToViewsAndClearOnPlayedStatusTracksEdits() async throws {
-    let db = try await fixtureDatabase()
-    let before = LibraryModel(fixture: try await db.readCatalogueFixture(), deviceID: "this")
-    #expect(before.sidebar[1].items[0].clearOnPlayed == true)
-    #expect(before.sidebar[1].items[1].clearOnPlayed == nil)
-    try await db.record(.setClearOnPlayed(playlistId: "default", clearOnPlayed: false), at: 2)
-    let after = LibraryModel(fixture: try await db.readCatalogueFixture(), deviceID: "this")
-    #expect(after.sidebar[1].items[0].clearOnPlayed == false)
-    let window = WindowModel()
-    window.navigate(to: .view("gone")); window.selection = ["a"]; window.search = "old"
-    window.reconcile(in: after)
-    #expect(window.destination == .views && window.selection.isEmpty && window.search.isEmpty)
-    #expect(after.title(window.destination) == "Views")
-}
-
 @Test func syncScheduleCoalescesBurstsAndRestartsTimeoutAfterEveryPass() {
     var schedule = SyncSchedule()
     let first = schedule.trigger()

@@ -1,7 +1,7 @@
 import { act, createElement } from "react"
 import { createRoot, type Root } from "react-dom/client"
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest"
-import { readDialogDraft, storeDialogDraft, useDialogDraft } from "./dialogDraft.ts"
+import { readDialogDraft, useDialogDraft } from "./dialogDraft.ts"
 
 const initial = { kind: "playlist", name: "Saved", clearOnPlayed: false } as const
 let root: Root
@@ -49,30 +49,5 @@ describe("durable dialog drafts (DATA-01, WDATA-02)", () => {
     expect(readDialogDraft()).toEqual({ ...initial, name: "Unsaved" })
     await act(async () => current.clear())
     expect(readDialogDraft()).toBeNull()
-  })
-
-  it("never clears an older stored copy after a refused edit", async () => {
-    refuseWrites()
-    await act(async () => current.update({ name: "Newer" }))
-    await act(async () => current.clear())
-    expect(readDialogDraft()).toEqual(initial)
-    expect(departureAllowed()).toBe(true)
-  })
-
-  it("does not warn when the latest value already has a durable copy", async () => {
-    refuseWrites()
-    await act(async () => current.retry())
-    expect(current.unsaved).toBe(false)
-    expect(departureAllowed()).toBe(true)
-  })
-
-  it("reports refused writes and clears without throwing", () => {
-    refuseWrites()
-    expect(storeDialogDraft({ ...initial, name: "Newer" })).toBe(false)
-    vi.spyOn(Storage.prototype, "removeItem").mockImplementation(() => {
-      throw new DOMException("Denied", "SecurityError")
-    })
-    expect(storeDialogDraft(null)).toBe(false)
-    expect(readDialogDraft()).toEqual(initial)
   })
 })

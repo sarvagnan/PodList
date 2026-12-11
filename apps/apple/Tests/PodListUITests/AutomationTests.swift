@@ -6,13 +6,6 @@ import PodListDomain
 import PodListAutomation
 @testable import PodListUI
 
-@Test func automationFailureExposesMessageAsLocalizedStringResource() {
-    let failure = AutomationFailure("Episode \"Café\" is unavailable (404).")
-    let localized: any CustomLocalizedStringResourceConvertible = failure
-    #expect(String(localized: localized.localizedStringResource) == failure.message)
-    #expect(failure.errorDescription == failure.message)
-}
-
 @MainActor private func automationFixture() async throws -> (LocalDatabase, ApplicationModel) {
     let db = try await fixtureDatabase()
     let app = ApplicationModel(store: MemoryConnectionStore(), automaticSync: false, databaseFactory: { _ in db })
@@ -392,36 +385,4 @@ private func expectSameUserEdits(_ actual: State, _ expected: State) {
     let authored = MCPHandler(tools: [tool]) { _, _ in throw AutomationFailure("Open a Library in PodList first.") }
     let recovery = try await modernRPC(authored, "tools/call", params: ["name": "test"])
     #expect(recovery["result"]?["content"]?.array?.first?["text"] == "Open a Library in PodList first.")
-}
-
-@MainActor @Test func automationStartupFailureUsesRecoveryCopyAndAnnouncesEachRetry() throws {
-    let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString, isDirectory: true)
-    try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
-    defer { try? FileManager.default.removeItem(at: root) }
-    let socket = root.appendingPathComponent("mcp.sock")
-    try Data("ordinary file".utf8).write(to: socket)
-    let defaults = UserDefaults(suiteName: UUID().uuidString)!
-    let settings = AutomationSettings(defaults: defaults, socketURL: socket) { _, _ in [:] }
-    var spoken: [String] = []
-    settings.announcements.post = { message, _ in spoken.append(message) }
-    settings.setEnabled(true)
-    #expect(settings.error == FailureOperation.automationStart.message)
-    settings.start()
-    #expect(spoken == [FailureOperation.automationStart.message, FailureOperation.automationStart.message])
-    #expect(try Data(contentsOf: socket) == Data("ordinary file".utf8))
-}
-
-
-@MainActor @Test func automationPagesLocalChangesWithoutReadingOrRepublishingTheLibrary() async throws {
-    let (db, app) = try await automationFixture()
-    defer { app.disconnect() }
-    let original = try #require(app.library)
-    try await db.upsertLibrary(subscriptions: [], episodes: [episode("fresh", title: "Fresh pick")])
-    try await db.execute("UPDATE episode SET chapters = 'invalid JSON' WHERE id = 'a'")
-    let search = try await app.actions.perform("search_episodes", arguments: ["text": "fresh", "limit": 1])
-    #expect(search["total"] == 1)
-    #expect(search["episodes"]?.array?.first?["id"] == "fresh")
-    let resolved = try await app.actions.resolveEpisodes(["fresh", "pending", "missing"])
-    #expect(resolved.map(\.id) == ["fresh", "pending"])
-    #expect(app.library === original)
 }

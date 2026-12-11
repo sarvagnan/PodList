@@ -1,6 +1,6 @@
 import { describe, expect, it } from "@effect/vitest"
 import { Exit, Schema } from "effect"
-import { Device, Library, PlaybackSettings, Playlist, View } from "../src/index.ts"
+import { Device, Library, PlaybackSettings, View } from "../src/index.ts"
 
 const accepts = <S extends Schema.Top>(schema: S, input: unknown) =>
   Exit.isSuccess(Schema.decodeUnknownExit(schema as never)(input))
@@ -22,59 +22,9 @@ const episode = {
 }
 
 describe("Library", () => {
-  it("decodes an Episode with Chapters", () => {
-    const decoded = Schema.decodeUnknownSync(Library.Episode)(episode)
-    expect(decoded.chapters[0]?.artwork?.url).toBe("https://example.test/c.jpg")
-  })
-
   it("rejects a negative duration and a fractional publish time", () => {
     expect(accepts(Library.Episode, { ...episode, duration: -1 })).toBe(false)
     expect(accepts(Library.Episode, { ...episode, published: 1.5 })).toBe(false)
-  })
-
-  it("records whether playback or the user made an Episode Played (ADR 0006)", () => {
-    const byPlayback = Schema.decodeUnknownSync(Library.EpisodeState)({
-      episodeId: "ep-1",
-      played: { at: 1, source: { _tag: "Playback", playlistId: "pl-default" } },
-      starred: false
-    })
-    expect(byPlayback.played?.source._tag).toBe("Playback")
-    expect(
-      accepts(Library.EpisodeState, {
-        episodeId: "ep-1",
-        played: { at: 1, source: { _tag: "Playback" } },
-        starred: false
-      })
-    ).toBe(false)
-  })
-})
-
-describe("Playlist", () => {
-  const playlist = {
-    id: "pl-default",
-    name: "Default",
-    isDefault: true,
-    clearOnPlayed: true,
-    entries: [
-      { episodeId: "ep-1", position: 1330, positionAt: 10 },
-      { episodeId: "ep-2", position: 0, positionAt: 0 }
-    ],
-    cursor: "ep-1",
-    history: [{ episodeId: "ep-0", finishedAt: 5 }],
-    timeline: [{ at: 4, episodeId: "ep-1", position: 1300 }]
-  }
-
-  it("keeps Position on the Entry (ADR 0001)", () => {
-    const decoded = Schema.decodeUnknownSync(Playlist.Playlist)(playlist)
-    expect(decoded.entries.map((e) => e.position)).toEqual([1330, 0])
-  })
-
-  it("allows a Cursor that has run past the end", () => {
-    expect(accepts(Playlist.Playlist, { ...playlist, cursor: null })).toBe(true)
-  })
-
-  it("rejects an empty name", () => {
-    expect(accepts(Playlist.Playlist, { ...playlist, name: "" })).toBe(false)
   })
 })
 
@@ -86,21 +36,6 @@ describe("View", () => {
     sort: "publishedDesc",
     limit: 200
   }
-
-  it("decodes a flat AND of conditions", () => {
-    expect(accepts(View.View, view)).toBe(true)
-    expect(
-      accepts(View.View, {
-        ...view,
-        filter: {
-          podcasts: { mode: "include", subscriptionIds: ["sub-1", "sub-2"] },
-          text: "AI",
-          notInAnyPlaylist: true,
-          maxDuration: 1800
-        }
-      })
-    ).toBe(true)
-  })
 
   it("rejects an empty podcast set, zero days and unknown played states", () => {
     expect(

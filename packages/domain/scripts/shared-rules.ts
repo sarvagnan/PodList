@@ -117,7 +117,7 @@ export const sharedRules: Rule[] = [
     clients: all,
     fixtures: ["opml.json"],
     swift: "PodcastLibraryTests",
-    kotlin: "UiWordingTest"
+    kotlin: "UiImportRulesTest"
   },
   {
     name: "Directory search",

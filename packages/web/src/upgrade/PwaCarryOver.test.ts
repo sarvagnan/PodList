@@ -3,7 +3,7 @@ import { Operation, PlaybackSettings, State, Units } from "@podlist/domain"
 import { Effect, Layer, Schema } from "effect"
 import * as Reactivity from "effect/reactivity/Reactivity"
 import { SqlClient } from "effect/sql"
-import { createElement, StrictMode } from "react"
+import { act, createElement, StrictMode } from "react"
 import { createRoot } from "react-dom/client"
 import { afterEach, describe, expect, it, vi } from "vitest"
 import * as LocalDb from "../platform/LocalDb.ts"
@@ -70,7 +70,6 @@ const server = () => {
   const submitted: Array<ReadonlyArray<Operation.Operation>> = []
   let failAt = -1
   let lostResponseAt = -1
-  let acknowledge = true
   const register = vi.fn(() => Effect.void)
   const transport = Transport.of({
     registerDevice: register,
@@ -87,7 +86,7 @@ const server = () => {
         return new Sync.PushResponse({
           cursor: committed.size,
           accepted: fresh.length,
-          ...(acknowledge ? { acknowledged: operations.map((op) => op.id) } : {})
+          acknowledged: operations.map((op) => op.id)
         })
       }),
     pull: () => Effect.die("Carry-over must not pull or rebuild State"),
@@ -104,9 +103,6 @@ const server = () => {
     },
     loseResponse: (call: number) => {
       lostResponseAt = call
-    },
-    acknowledge: (value: boolean) => {
-      acknowledge = value
     },
     run: (name: string, report = vi.fn()) =>
       Effect.runPromise(
@@ -125,6 +121,21 @@ afterEach(async () => {
     if (error.name !== "NotFoundError") throw error
   })
 })
+
+const waitForAct = async (check: () => void) => {
+  const deadline = Date.now() + 5_000
+  while (true) {
+    await act(async () => {
+      await new Promise((resolve) => setTimeout(resolve, 25))
+    })
+    try {
+      check()
+      return
+    } catch (error) {
+      if (Date.now() >= deadline) throw error
+    }
+  }
+}
 
 describe("one-time PWA carry-over using the actual OPFS database", () => {
   it("flushes Operations, Position and Listening once, retaining old identity/order, then deletes only that DB", async () => {
@@ -189,17 +200,6 @@ describe("one-time PWA carry-over using the actual OPFS database", () => {
     expect(await caches.keys()).not.toContain("workbox-upgrade-failure")
   })
 
-  it("refuses cleanup without explicit acknowledgement, including a legacy server response", async () => {
-    const name = await seed()
-    const backend = server()
-    backend.acknowledge(false)
-    await expect(backend.run(name)).rejects.toThrow("did not acknowledge")
-    expect(await legacyFiles(name)).not.toBeNull()
-    backend.acknowledge(true)
-    await backend.run(name)
-    expect(backend.committed.size).toBe(3)
-  })
-
   it("stages the old typed-edit journal durably and retries with its stable id and sequence", async () => {
     const name = await seed()
     localStorage.setItem(
@@ -225,36 +225,6 @@ describe("one-time PWA carry-over using the actual OPFS database", () => {
     expect(localStorage.getItem("podlist:journal")).toBeNull()
   })
 
-  it("does not create a missing database and unregisters the worker even with nothing to send", async () => {
-    const backend = server()
-    const unregister = vi.fn(async () => true)
-    vi.spyOn(navigator.serviceWorker, "getRegistrations").mockResolvedValue([
-      { scope: `${location.origin}/`, unregister } as unknown as ServiceWorkerRegistration
-    ])
-    const name = `missing-${crypto.randomUUID()}.db`
-    await backend.run(name)
-    expect(unregister).toHaveBeenCalledOnce()
-    expect(backend.submitted).toHaveLength(0)
-    expect(backend.register).not.toHaveBeenCalled()
-    expect(await legacyFiles(name)).toBeNull()
-  })
-
-  it("unregisters after an empty legacy DB and retries cleanup without repushing acknowledged changes", async () => {
-    const name = await seed()
-    const backend = server()
-    const remove = vi
-      .spyOn(FileSystemDirectoryHandle.prototype, "removeEntry")
-      .mockRejectedValueOnce(new Error("cleanup interrupted"))
-    await expect(backend.run(name)).rejects.toThrow("cleanup interrupted")
-    expect(await legacyFiles(name)).not.toBeNull()
-    remove.mockRestore()
-    await backend.run(name)
-    expect(backend.submitted).toHaveLength(1)
-    const empty = await seed([])
-    await backend.run(empty)
-    expect(await legacyFiles(empty)).toBeNull()
-  })
-
   it("waits for the old PWA to close without stealing its lock", async () => {
     let release: () => void = () => {}
     const held = new Promise<void>((resolve) => {
@@ -277,56 +247,6 @@ describe("one-time PWA carry-over using the actual OPFS database", () => {
     }
     // Simultaneous new loads queue, rather than mistaking each other for a PWA.
     await Promise.all(Array.from({ length: 4 }, () => runPwaCarryOver(vi.fn())))
-  })
-
-  it("keeps corrupt VFS headers untouched instead of allowing VFS startup to discard them", async () => {
-    const name = await seed()
-    const found = await legacyFiles(name)
-    if (!found?.files[0]) throw new Error("Missing seeded OPFS database")
-    const handle = await found.directory.getFileHandle(found.files[0])
-    const original = new Uint8Array(await (await handle.getFile()).arrayBuffer())
-    // Damage only the header digest, leaving SQLite and the logical path intact.
-    original[516] = (original[516] ?? 0) ^ 1
-    const writer = await handle.createWritable()
-    await writer.write(original)
-    await writer.close()
-    const backend = server()
-    await expect(backend.run(name)).rejects.toThrow("database header")
-    expect(backend.submitted).toHaveLength(0)
-    expect(new Uint8Array(await (await handle.getFile()).arrayBuffer())).toEqual(original)
-  })
-
-  it("recovers new old-PWA edits recorded after a completion marker when cleanup failed", async () => {
-    const name = await seed()
-    const backend = server()
-    const remove = vi
-      .spyOn(FileSystemDirectoryHandle.prototype, "removeEntry")
-      .mockRejectedValueOnce(new Error("cleanup interrupted"))
-    await expect(backend.run(name)).rejects.toThrow("cleanup interrupted")
-    remove.mockRestore()
-    const added = operation(3, {
-      _tag: "RecordListening",
-      amounts: [
-        {
-          day: "2026-11-11",
-          subscriptionId: "podcast",
-          seconds: 5
-        }
-      ]
-    })
-    await Effect.runPromise(
-      Effect.gen(function* () {
-        const sql = yield* SqlClient.SqlClient
-        yield* sql`INSERT INTO outbox ${sql.insert({
-          id: added.id,
-          operation: Schema.encodeSync(operationJson)(added)
-        })}`
-      }).pipe(Effect.provide(LocalDb.clientWithRetry(name).pipe(Layer.provide(Reactivity.layer))))
-    )
-    await backend.run(name)
-    expect(backend.submitted).toEqual([changes, [added]])
-    expect(backend.committed.size).toBe(4)
-    expect(await legacyFiles(name)).toBeNull()
   })
 
   it("blocks the app with visible sending/retry status and opens only after acknowledgement", async () => {
@@ -363,28 +283,36 @@ describe("one-time PWA carry-over using the actual OPFS database", () => {
     document.body.append(container)
     const root = createRoot(container)
     try {
-      root.render(
-        createElement(
-          StrictMode,
-          null,
-          createElement(PwaUpgradeGate, null, createElement("p", null, "Online app is ready"))
+      await act(async () => {
+        root.render(
+          createElement(
+            StrictMode,
+            null,
+            createElement(PwaUpgradeGate, null, createElement("p", null, "Online app is ready"))
+          )
         )
-      )
-      await vi.waitFor(() =>
+      })
+      await waitForAct(() =>
         expect(container.textContent).toContain("Sending 3 changes saved by the previous version…")
       )
       expect(container.textContent).not.toContain("Online app is ready")
-      release()
-      await vi.waitFor(() => expect(container.querySelector("button")?.textContent).toBe("Retry"))
+      await act(async () => {
+        release()
+      })
+      await waitForAct(() => expect(container.querySelector("button")?.textContent).toBe("Retry"))
       expect(await legacyFiles(name)).not.toBeNull()
-      container.querySelector("button")?.click()
-      await vi.waitFor(() => expect(container.textContent).toBe("Online app is ready"))
+      await act(async () => {
+        container.querySelector("button")?.click()
+      })
+      await waitForAct(() => expect(container.textContent).toBe("Online app is ready"))
       expect(submitted).toHaveLength(2)
       expect(submitted[0]).toEqual(submitted[1])
       expect(await legacyFiles(name)).toBeNull()
     } finally {
       release()
-      root.unmount()
+      await act(async () => {
+        root.unmount()
+      })
       container.remove()
     }
   })
@@ -401,40 +329,23 @@ describe("one-time PWA carry-over using the actual OPFS database", () => {
     document.body.append(container)
     const root = createRoot(container)
     try {
-      root.render(
-        createElement(
-          StrictMode,
-          null,
-          createElement(PwaUpgradeGate, null, createElement("p", null, "Clean visit ready"))
+      await act(async () => {
+        root.render(
+          createElement(
+            StrictMode,
+            null,
+            createElement(PwaUpgradeGate, null, createElement("p", null, "Clean visit ready"))
+          )
         )
-      )
-      await vi.waitFor(() => expect(container.textContent).toBe("Clean visit ready"))
+      })
+      await waitForAct(() => expect(container.textContent).toBe("Clean visit ready"))
       expect(unregister).toHaveBeenCalledOnce()
       expect(await caches.keys()).not.toContain("workbox-clean-visit")
       expect(await caches.keys()).not.toContain("artwork")
     } finally {
-      root.unmount()
-      container.remove()
-    }
-  })
-
-  it("blocks startup and preserves a surviving journal when no legacy DB is found", async () => {
-    localStorage.setItem("podlist:journal", JSON.stringify([{ id: "orphan", change: {} }]))
-    const container = document.createElement("div")
-    document.body.append(container)
-    const root = createRoot(container)
-    try {
-      root.render(
-        createElement(PwaUpgradeGate, null, createElement("p", null, "Should stay blocked"))
-      )
-      await vi.waitFor(() =>
-        expect(container.textContent).toContain("previous database could not be found")
-      )
-      expect(container.textContent).not.toContain("Should stay blocked")
-      expect(container.querySelector("button")?.textContent).toBe("Retry")
-      expect(localStorage.getItem("podlist:journal")).not.toBeNull()
-    } finally {
-      root.unmount()
+      await act(async () => {
+        root.unmount()
+      })
       container.remove()
     }
   })

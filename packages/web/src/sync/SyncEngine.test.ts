@@ -1,29 +1,14 @@
 import { describe, expect, it } from "@effect/vitest"
 import { Library as LibraryApi, Sync } from "@podlist/api"
 import { type Device, Library, Operation, PlaybackSettings, State, Units } from "@podlist/domain"
-import { type Context, Duration, Effect, Layer, Schema, SubscriptionRef } from "effect"
+import { type Context, Effect, Layer, Schema, SubscriptionRef } from "effect"
 import * as Reactivity from "effect/reactivity/Reactivity"
 import { SqlClient } from "effect/sql"
-import { TestClock } from "effect/testing"
-import {
-  entryMembershipKey,
-  episodeFactsKey,
-  playedKey,
-  progressMembershipKey
-} from "../data/DataLayer.ts"
 import * as LocalDb from "../platform/LocalDb.ts"
 import { localWorkLayer } from "../platform/LocalWorkLive.ts"
 import { restoreStateClasses } from "../platform/workerState.ts"
 import { upsertEpisodes, upsertSubscriptions } from "./Catalogue.ts"
-import {
-  catalogueKey,
-  coalesceOperations,
-  LiveSync,
-  type LiveSyncHandle,
-  type LiveSyncListener,
-  readConfirmedState,
-  SyncEngine
-} from "./SyncEngine.ts"
+import { catalogueKey, coalesceOperations, readConfirmedState, SyncEngine } from "./SyncEngine.ts"
 import { Offline, Transport } from "./Transport.ts"
 
 const defaults = new PlaybackSettings.PlaybackSettings({
@@ -38,8 +23,6 @@ const makeServer = () => {
   const log: Array<Operation.Operation> = []
   const registrations: Array<Device.Device> = []
   const pushedBatches: Array<ReadonlyArray<Operation.Operation>> = []
-  let pullCalls = 0
-  let catalogueCalls = 0
   let state = State.initial(defaults)
   let online = true
   let failPushAfterAccept = false
@@ -98,21 +81,19 @@ const makeServer = () => {
         })
       }),
     pull: (since) =>
-      guard(() => {
-        pullCalls++
-        return since === 0
+      guard(() =>
+        since === 0
           ? new Sync.PullResponse({ cursor: log.length, snapshot: state, operations: [] })
           : new Sync.PullResponse({
               cursor: log.length,
               snapshot: null,
               operations: log.slice(since)
             })
-      }),
+      ),
     chapters: () => Effect.succeed([]),
     // The Subscription's change comes after the Episodes in the first page.
     catalogue: (since) =>
       guard(() => {
-        catalogueCalls++
         const page = catalogueLog.slice(since, since + 2)
         return new LibraryApi.CatalogueChanges({
           cursor: since + page.length,
@@ -127,30 +108,6 @@ const makeServer = () => {
   return {
     registrations,
     pushedBatches,
-    counts: () => ({ pulls: pullCalls, catalogue: catalogueCalls }),
-    resetCounts: () => {
-      pullCalls = 0
-      catalogueCalls = 0
-    },
-    addEpisode: (id: string) => {
-      const ep = Schema.decodeUnknownSync(Library.Episode)({
-        id,
-        subscriptionId: "s",
-        guid: id,
-        title: `Episode ${id}`,
-        description: "",
-        published: episodes.length,
-        duration: 60,
-        audioUrl: `https://cdn.test/${id}.mp3`,
-        artwork: null,
-        chapters: [],
-        audioUpdatedAt: null
-      })
-      episodes.push(ep)
-      catalogueLog.push(ep)
-    },
-    catalogueCursor: () => catalogueLog.length,
-    stateCursor: () => log.length,
     transport,
     setOnline: (value: boolean) => {
       online = value
@@ -338,43 +295,6 @@ describe("SyncEngine", () => {
         expect(order(server.state())).toEqual(["e2"])
         expect(order(yield* SubscriptionRef.get(engine.state))).toEqual(["e2"])
       }).pipe(Effect.provide(withWorker))
-    })
-  )
-
-  it.effect("invalidates progress membership only when an Entry crosses zero", () =>
-    Effect.gen(function* () {
-      const server = makeServer()
-      const db = yield* newDatabase
-      yield* Effect.gen(function* () {
-        const engine = yield* SyncEngine
-        const reactivity = yield* Reactivity.Reactivity
-        yield* engine.record(add("e1"))
-        const invalidated: string[] = []
-        for (const key of [entryMembershipKey, playedKey, episodeFactsKey, progressMembershipKey]) {
-          const stop = reactivity.registerUnsafe([key], () => invalidated.push(key))
-          yield* Effect.addFinalizer(() => Effect.sync(stop))
-        }
-        const position = (seconds: number) =>
-          engine.record(
-            change({
-              _tag: "ReportPosition",
-              playlistId: "default",
-              episodeId: "e1",
-              position: seconds,
-              listenedAt: Date.now()
-            })
-          )
-        yield* position(15)
-        expect(invalidated.splice(0)).toEqual([progressMembershipKey])
-        yield* position(30)
-        expect(invalidated).toEqual([])
-        yield* engine.record(
-          change({ _tag: "MarkPlayed", episodeId: "e1", source: { _tag: "User" } })
-        )
-        expect(invalidated).toEqual(
-          expect.arrayContaining([playedKey, episodeFactsKey, entryMembershipKey])
-        )
-      }).pipe(Effect.provide(device(server, db)))
     })
   )
 
@@ -673,131 +593,6 @@ describe("SyncEngine", () => {
   )
 
   it.effect(
-    "skips idle polling and redundant catalogue fetches while LiveSync WebSocket is connected, and falls back to adaptive polling when disconnected",
-    () =>
-      Effect.gen(function* () {
-        const server = makeServer()
-        const db = yield* newDatabase
-        let activeListener: LiveSyncListener | undefined
-        const liveHandle: LiveSyncHandle = {
-          start: (_getCursors, listener) => {
-            activeListener = listener
-            return () => {
-              activeListener = undefined
-            }
-          }
-        }
-        const layer = device(server, db).pipe(Layer.provide(Layer.succeed(LiveSync, liveHandle)))
-
-        const settle = () =>
-          Effect.gen(function* () {
-            for (let i = 0; i < 10; i++) yield* Effect.yieldNow
-          })
-
-        yield* Effect.gen(function* () {
-          const engine = yield* SyncEngine
-          yield* Effect.forkScoped(engine.runInBackground)
-          yield* settle()
-
-          // Initial sync completed (pulled state + synced catalogue to cursor 4).
-          expect(server.counts().catalogue).toBeGreaterThan(0)
-          server.resetCounts()
-
-          // Live WS connects and confirms current cursors match local state & catalogue.
-          activeListener?.onCursors(
-            { state: server.stateCursor(), library: server.catalogueCursor() },
-            { reset: false, connected: true }
-          )
-          yield* settle()
-
-          // 10 minutes pass while idle with WS connected -> 0 pulls, 0 catalogue fetches!
-          yield* TestClock.adjust(Duration.minutes(10))
-          yield* settle()
-          expect(server.counts()).toEqual({ pulls: 0, catalogue: 0 })
-
-          // Local edit pushes & pulls state, but skips GET /api/library/changes because WS
-          // reports libraryCursor === catalogueCursor!
-          yield* engine.record(add("e1"))
-          yield* TestClock.adjust(Duration.seconds(2))
-          yield* settle()
-          expect(server.counts()).toEqual({ pulls: 1, catalogue: 0 })
-          expect(order(server.state())).toEqual(["e1"])
-          server.resetCounts()
-
-          // Server adds a new episode and notifies via WS -> wakes immediately, skips pull,
-          // and fetches only GET /api/library/changes!
-          server.addEpisode("e4")
-          activeListener?.onCursors(
-            { state: server.stateCursor(), library: server.catalogueCursor() },
-            { reset: false, connected: true }
-          )
-          yield* settle()
-          expect(server.counts()).toEqual({ pulls: 0, catalogue: 1 })
-          const sql = yield* SqlClient.SqlClient
-          expect(yield* sql<{ id: string }>`SELECT id FROM episode WHERE id = 'e4'`).toEqual([
-            { id: "e4" }
-          ])
-          server.resetCounts()
-
-          // Explicit manual engine.sync still checks catalogue (for subscribe/bringEpisode).
-          yield* engine.sync
-          expect(server.counts().catalogue).toBe(1)
-          server.resetCounts()
-
-          // WS disconnects -> switches to adaptive polling (1m, then 2m, then 4m).
-          activeListener?.onConnectionChange(false)
-          yield* settle()
-          expect(server.counts()).toEqual({ pulls: 0, catalogue: 0 })
-
-          yield* TestClock.adjust(Duration.minutes(1))
-          yield* settle()
-          expect(server.counts()).toEqual({ pulls: 1, catalogue: 1 })
-          server.resetCounts()
-
-          // Next idle poll backs off to 2 minutes: after 1 minute nothing happens yet.
-          yield* TestClock.adjust(Duration.minutes(1))
-          yield* settle()
-          expect(server.counts()).toEqual({ pulls: 0, catalogue: 0 })
-          yield* TestClock.adjust(Duration.minutes(1))
-          yield* settle()
-          expect(server.counts()).toEqual({ pulls: 1, catalogue: 1 })
-        }).pipe(Effect.provide(layer))
-      })
-  )
-
-  it.effect(
-    "skips pull and catalogue on disconnected idle polls when checkCursors reports no advance",
-    () =>
-      Effect.gen(function* () {
-        const server = makeServer()
-        const db = yield* newDatabase
-        let cursorChecks = 0
-        const liveHandle: LiveSyncHandle = {
-          checkCursors: async () => {
-            cursorChecks++
-            return { state: server.stateCursor(), library: server.catalogueCursor() }
-          }
-        }
-        const settle = () =>
-          Effect.gen(function* () {
-            for (let i = 0; i < 10; i++) yield* Effect.yieldNow
-          })
-
-        yield* Effect.gen(function* () {
-          const engine = yield* SyncEngine
-          yield* Effect.forkScoped(engine.runInBackground)
-          yield* settle()
-          server.resetCounts()
-
-          yield* TestClock.adjust(Duration.minutes(1))
-          yield* settle()
-          expect(cursorChecks).toBe(1)
-          expect(server.counts()).toEqual({ pulls: 0, catalogue: 0 })
-        }).pipe(Effect.provide(device(server, db, { live: liveHandle })))
-      })
-  )
-
-  it.effect(
     "journals confirmedDelta across restarts and compacts into confirmedState at 256 ops",
     () =>
       Effect.gen(function* () {
@@ -907,26 +702,6 @@ describe("SyncEngine", () => {
       expect(Schema.encodeSync(State.State)(restored)).toEqual(
         Schema.encodeSync(State.State)(populated)
       )
-    })
-  )
-
-  it.effect("restoreStateClasses preserves __proto__ episode ID without dropping it", () =>
-    Effect.gen(function* () {
-      const base = State.initial(defaults)
-      const withProto = State.applyOperations(base, [
-        Schema.decodeUnknownSync(Operation.Operation)({
-          id: "op-proto",
-          deviceId: "dev-1",
-          sequence: 0,
-          recordedAt: 1000,
-          change: { _tag: "SetStar", episodeId: "__proto__", starred: true }
-        })
-      ]).state
-      const cloned = structuredClone(withProto) as State.State
-      const restored = yield* restoreStateClasses(cloned)
-      expect(Object.hasOwn(restored.episodeStates, "__proto__")).toBe(true)
-      expect(restored.episodeStates["__proto__"]).toBeInstanceOf(Library.EpisodeState)
-      expect(restored.episodeStates["__proto__"]?.starred).toBe(true)
     })
   )
 

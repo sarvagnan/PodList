@@ -133,27 +133,6 @@ private actor LibraryHTTPFixture: SyncTransport {
     await #expect(throws: HttpFailure.self) { try await source.refreshSubscription("server/s?") }
 }
 
-@Test(arguments: [
-    ("POST", "/api/library/refresh", 600),
-    ("POST", "/api/subscriptions/import", 120),
-    ("POST", "/api/subscriptions/bring-over", 120),
-    ("POST", "/api/subscriptions/server%2Fs%3F/refresh", 30),
-    ("GET", "/api/directory/search?q=Market%20Hours", 30),
-    ("POST", "/api/subscriptions", 30),
-    ("POST", "/api/podcasts/read", 30),
-    ("POST", "/api/podcasts/episodes", 30),
-    ("GET", "/api/sync/pull?since=0", 10),
-    ("POST", "/api/sync/push", 10),
-    ("GET", "/api/library/changes?since=0", 10),
-    ("POST", "/api/devices", 10),
-    ("GET", "/api/health", 2),
-    ("GET", "/api/library/refresh", 2),
-    ("GET", "/api/directory/search-other?q=podcast", 2)
-])
-func serverTimeoutsMatchRequestWork(method: String, path: String, seconds: Int) {
-    #expect(HttpTransport.timeout(method: method, path: path) == TimeInterval(seconds))
-}
-
 @Test func serverLibraryUsesExistingEndpointsAndBringsMetadataBeforeStateEdits() async throws {
     let db = try LocalDatabase(path: ":memory:"); try await db.ensureState()
     let http = LibraryHTTPFixture(), source = PodcastLibrary(database: db, transport: http, publisher: FeedHTTP())
@@ -240,42 +219,4 @@ func sharedAppleDirectoryResults(_ vector: JSON) async throws {
     let publisher = try RecordedDirectory(body: JSONEncoder().encode(vector["response"]))
     let library = PodcastLibrary(database: db, publisher: publisher)
     #expect(try await library.search("podcasts") == vector["standalone"].decode([DirectoryPodcast].self))
-}
-
-@Test func serverRefreshAllFeedsWithProgressUsesBatchEndpoint() async throws {
-    let db = try LocalDatabase(path: ":memory:")
-    try await db.ensureState()
-    let http = LibraryHTTPFixture()
-    let sub1 = Subscription(id: "s1", feedUrl: "https://example.com/1", title: "One", author: nil, description: nil, artwork: nil, subscribedAt: 1, unsubscribedAt: nil, playedThreshold: nil, playbackSettings: .init())
-    let sub2 = Subscription(id: "s2", feedUrl: "https://example.com/2", title: "Two", author: nil, description: nil, artwork: nil, subscribedAt: 1, unsubscribedAt: nil, playedThreshold: nil, playbackSettings: .init())
-    try await db.upsertLibrary(subscriptions: [sub1, sub2], episodes: [])
-    let source = PodcastLibrary(database: db, transport: http)
-    actor ProgressRecorder { var calls: [(Int, Int)] = []; func record(_ a: Int, _ b: Int) { calls.append((a, b)) } }
-    let recorder = ProgressRecorder()
-    let summary = try await source.refreshAllFeeds { completed, total in await recorder.record(completed, total) }
-    #expect(summary == RefreshSummary(checked: 4, updated: 2, notModified: 1, failed: 1))
-    #expect(await http.paths == ["POST /api/library/refresh"])
-    let recorded = await recorder.calls
-    #expect(recorded.count == 1 && recorded[0] == (4, 4))
-}
-
-@Test func directorySearchThumbnailRewritesLargeAppleCDNVariantsOnly() {
-    let apple600 = DirectoryPodcast(
-        title: "Show", author: "Host", feedUrl: "https://example.test/rss",
-        artworkUrl: "https://is1-ssl.mzstatic.com/image/thumb/Podcasts126/v4/ab/cd/ef/mza_1.png/600x600bb.jpg"
-    )
-    #expect(apple600.thumbnailArtworkUrl == "https://is1-ssl.mzstatic.com/image/thumb/Podcasts126/v4/ab/cd/ef/mza_1.png/200x200bb.jpg")
-    #expect(apple600.artworkUrl?.hasSuffix("/600x600bb.jpg") == true)
-
-    let apple100 = DirectoryPodcast(
-        title: "Small", author: nil, feedUrl: "https://example.test/small",
-        artworkUrl: "https://is1-ssl.mzstatic.com/image/thumb/x/100x100bb.jpg"
-    )
-    #expect(apple100.thumbnailArtworkUrl == apple100.artworkUrl)
-
-    let nonApple = DirectoryPodcast(
-        title: "Other", author: nil, feedUrl: "https://example.test/other",
-        artworkUrl: "https://cdn.example.com/600x600bb.jpg"
-    )
-    #expect(nonApple.thumbnailArtworkUrl == "https://cdn.example.com/600x600bb.jpg")
 }

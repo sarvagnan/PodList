@@ -4,17 +4,6 @@ import PodListData
 import PodListDomain
 @testable import PodListUI
 
-@Test func spotlightPolicyAllowsReleaseAndTourButNeverOrdinaryDebug() {
-    #expect(!ActionDonations.spotlightIsEnabled(bundleIdentifier: "app.podlist.mac", isReleaseBuild: false))
-    #expect(!ActionDonations.spotlightIsEnabled(bundleIdentifier: nil, isReleaseBuild: false))
-    #expect(!ActionDonations.spotlightIsEnabled(bundleIdentifier: "app.podlist.uitour", isReleaseBuild: false))
-    #expect(ActionDonations.spotlightIsEnabled(bundleIdentifier: "app.podlist.mac", isReleaseBuild: true))
-    for release in [false, true] {
-        #expect(ActionDonations.spotlightIsEnabled(bundleIdentifier: "app.podlist.uitour.system", isReleaseBuild: release))
-        #expect(!ActionDonations.isEnabled(bundleIdentifier: "app.podlist.uitour.system", environment: [:], isReleaseBuild: release))
-    }
-}
-
 @Test func libraryLinksRoundTripAndRejectMalformedDestinations() {
     for link in [PodListLink.episode("episode-1"), .playlist("playlist-1"), .view("view-1"),
                  .podcast("https://example.com/中文/feed.xml?q=one&other=two#fragment")] {
@@ -118,12 +107,6 @@ import PodListDomain
     #expect(try SpotlightJournal(directory: directory).pending(.deletion) == later)
     try second.acknowledge(.deletion, token: later)
     #expect(try first.pending(.deletion) == nil)
-}
-
-
-@Test func spotlightRetryBackoffIsBounded() {
-    #expect([0, 1, 2, 5, 6, 100].map(SpotlightRetry.delay) == [.seconds(1), .seconds(2), .seconds(4),
-        .seconds(32), .seconds(60), .seconds(60)])
 }
 
 

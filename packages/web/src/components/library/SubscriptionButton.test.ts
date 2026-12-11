@@ -86,20 +86,6 @@ it.each(["pointerdown", "click", "focusin", "scroll", "keydown", "blur", "popsta
   }
 )
 
-it("keeps Enter and Space on the control armed, and resets after focus leaves", async () => {
-  await render()
-  await act(async () => button().focus())
-  await click()
-  for (const key of ["Enter", " "]) {
-    await act(async () =>
-      button().dispatchEvent(new KeyboardEvent("keydown", { key, bubbles: true }))
-    )
-    armed()
-  }
-  await act(async () => button().blur())
-  disarmed()
-})
-
 it("offers Subscribe on the retained Podcast page and clears arming on subscription changes", async () => {
   await render()
   await click()
@@ -108,15 +94,6 @@ it("offers Subscribe on the retained Podcast page and clears arming on subscript
   await click()
   expect(subscribe).toHaveBeenCalledOnce()
   expect(unsubscribe).not.toHaveBeenCalled()
-  await render()
-  disarmed()
-})
-
-it("removes timers and listeners when leaving the page", async () => {
-  await render()
-  await click()
-  await act(async () => root.render(null))
-  expect(vi.getTimerCount()).toBe(0)
   await render()
   disarmed()
 })

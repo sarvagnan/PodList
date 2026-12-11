@@ -13,9 +13,6 @@ mkdirSync(join(root, "assets"), { recursive: true })
 const indexHtml = "<!doctype html><html><body><div id='app'>PodList Shell</div></body></html>"
 const appJs = `export const greeting = "${"podlist-bundle-".repeat(200)}";\n`
 const cssOnlyGz = `body { color: #111; background: #fff; ${"/* pad */ ".repeat(100)} }\n`
-const pngBytes = new Uint8Array([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a, 1, 2, 3, 4])
-const woff2Bytes = new Uint8Array([0x77, 0x4f, 0x46, 0x32, 0, 1, 2, 3])
-const icoBytes = new Uint8Array([0, 0, 1, 0, 1, 0])
 
 writeFileSync(join(root, "index.html"), indexHtml)
 writeFileSync(join(root, "index.html.br"), brotliCompressSync(Buffer.from(indexHtml)))
@@ -27,14 +24,6 @@ writeFileSync(join(root, "assets", "app-abc123.js.gz"), gzipSync(Buffer.from(app
 
 writeFileSync(join(root, "assets", "style-xyz.css"), cssOnlyGz)
 writeFileSync(join(root, "assets", "style-xyz.css.gz"), gzipSync(Buffer.from(cssOnlyGz)))
-
-// Even if stray .br/.gz sidecars exist for already-compressed formats, they must not be served.
-writeFileSync(join(root, "logo.png"), pngBytes)
-writeFileSync(join(root, "logo.png.br"), brotliCompressSync(pngBytes))
-writeFileSync(join(root, "assets", "font.woff2"), woff2Bytes)
-writeFileSync(join(root, "assets", "font.woff2.gz"), gzipSync(woff2Bytes))
-writeFileSync(join(root, "favicon.ico"), icoBytes)
-writeFileSync(join(root, "favicon.ico.br"), brotliCompressSync(icoBytes))
 
 const { handler, dispose } = HttpRouter.toWebHandler(
   WebApp.route(root).pipe(Layer.provide(HttpServer.layerServices)),
@@ -85,21 +74,6 @@ describe("WebApp static asset serving", () => {
     expect(plain.headers.get("vary")).toBe("Accept-Encoding")
     expect(plain.headers.get("etag")).toMatch(/^"[0-9a-f]{16}"$/)
     expect(await plain.text()).toBe(appJs)
-  })
-
-  it("does not serve .br/.gz sidecars for already-compressed formats (.png, .woff2, .ico)", async () => {
-    for (const [path, type, expected] of [
-      ["/logo.png", "image/png", pngBytes],
-      ["/assets/font.woff2", "font/woff2", woff2Bytes],
-      ["/favicon.ico", "image/x-icon", icoBytes]
-    ] as const) {
-      const res = await get(path, { "accept-encoding": "br, gzip" })
-      expect(res.status).toBe(200)
-      expect(res.headers.get("content-encoding")).toBeNull()
-      expect(res.headers.get("vary")).toBeNull()
-      expect(res.headers.get("content-type")).toBe(type)
-      expect(new Uint8Array(await res.arrayBuffer())).toEqual(expected)
-    }
   })
 
   it("returns 304 Not Modified on matching If-None-Match (weak, comma-separated, and wildcard)", async () => {

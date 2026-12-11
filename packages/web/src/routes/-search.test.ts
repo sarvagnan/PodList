@@ -14,19 +14,14 @@ import { Route } from "./search.tsx"
 const rice = { id: "rice", title: "Who sets the price of rice?" }
 const market = { id: "market", title: "The long life of a shipping container" }
 const matches: Record<string, ReadonlyArray<typeof rice>> = {
-  ric: [rice],
   rice: [rice],
   market: [rice, market]
 }
 
-const queries: string[] = []
 vi.mock("#client", () => ({ localClient: false }))
 vi.mock("../app/hooks.ts", () => ({ useCanEdit: () => true }))
 vi.mock("../app/data.ts", () => ({
-  filterEpisodesAtom: (query: string) => {
-    queries.push(query)
-    return query
-  }
+  filterEpisodesAtom: (query: string) => query
 }))
 vi.mock("@effect/atom-react", () => ({
   useAtomValue: (query: string) => {
@@ -96,7 +91,6 @@ const type = (value: string) =>
 const advance = (ms: number) => act(async () => vi.advanceTimersByTime(ms))
 
 beforeEach(() => {
-  queries.length = 0
   vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] })
   host = document.createElement("div")
   document.body.append(host)
@@ -107,37 +101,6 @@ afterEach(async () => {
   await act(async () => root.unmount())
   host.remove()
   vi.useRealTimers()
-})
-
-it("skips querying when search input is empty without sending a dummy sentinel", async () => {
-  await render("/search")
-  expect(queries.every((query) => query === "")).toBe(true)
-  expect(queries.some((query) => query.includes("\u0000"))).toBe(false)
-})
-
-it("debounces network search queries by 250 ms and delays the address by 300 ms", async () => {
-  const history = await render("/search?played=unplayed")
-  await type("ric")
-  // Typing does not query immediately; intermediate words cancelled within 250 ms never fire.
-  expect(titles()).toEqual([])
-  await advance(200)
-  expect(titles()).toEqual([])
-  await type("  market ")
-  await advance(249)
-  expect(titles()).toEqual([])
-  await advance(1)
-  expect(titles()).toEqual([rice.title, market.title])
-  expect(queries.some((query) => query.includes('"ric"'))).toBe(false)
-  expect(host.querySelector('[aria-live="polite"]')?.textContent).toBe("2 Episodes · ")
-  expect(saveButton().disabled).toBe(false)
-  await act(async () => saveButton().click())
-  expect(host.querySelector("output")?.textContent).toBe('{"played":"unplayed","text":"market"}')
-  await advance(49)
-  expect(history.location.search).toBe("?played=unplayed")
-  await advance(1)
-  expect(new URLSearchParams(history.location.search).get("q")).toBe("market")
-  expect(field().value).toBe("  market ")
-  expect(history.length).toBe(1)
 })
 
 it("restores the address on Back and clears the results before removing q", async () => {

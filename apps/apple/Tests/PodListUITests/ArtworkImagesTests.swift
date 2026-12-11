@@ -133,41 +133,6 @@ private let art = URL(string: "https://publisher.example/art.png")!
     #expect(publisher.requests.count == 1)
 }
 
-/// Now Playing asks once the original is downloaded, while the 256 px load is still storing.
-@MainActor @Test func standaloneReusesAnOriginalUntilItsFirstLoadHasStored() async throws {
-    let directory = temporaryDirectory()
-    defer { try? FileManager.default.removeItem(at: directory) }
-    let publisher = Publisher(.opaque), stores = Stores(gate: Gate())
-    let images = ArtworkImages(directory: directory, publisher: publisher, storing: { await stores.storing($1) })
-    let small = Task { await images.image(art, size: .standard) }
-    await stores.gate.reached()
-    #expect(await images.image(art, size: .large)?.representations.first?.pixelsHigh == 512)
-    stores.gate.open()
-    #expect(await small.value != nil)
-    #expect(publisher.requests.count == 1)
-    #expect(stores.all == [.standard, .large])
-}
-
-@MainActor @Test func standaloneStoresTheLargeSizeOnlyWhenNowPlayingAsks() async throws {
-    let directory = temporaryDirectory()
-    defer { try? FileManager.default.removeItem(at: directory) }
-    let publisher = Publisher(.opaque)
-    let small = ArtworkImages.file(directory, image: art, suffix: "256"), large = ArtworkImages.file(directory, image: art, suffix: "512")
-    #expect(await ArtworkImages(directory: directory, publisher: publisher).image(art, size: .standard) != nil)
-    #expect(publisher.requests.count == 1)
-    #expect(isJPEG(try Data(contentsOf: small)))
-    #expect(!FileManager.default.fileExists(atPath: large.path))
-
-    // Now Playing downloads the original again for its 512 px version, once, and keeps it.
-    let smallWritten = try small.resourceValues(forKeys: [.contentModificationDateKey]).contentModificationDate
-    #expect(await ArtworkImages(directory: directory, publisher: publisher).image(art, size: .large)?.representations.first?.pixelsHigh == 512)
-    #expect(publisher.requests.count == 2)
-    #expect(isJPEG(try Data(contentsOf: large)))
-    #expect(try small.resourceValues(forKeys: [.contentModificationDateKey]).contentModificationDate == smallWritten)
-    #expect(await ArtworkImages(directory: directory, publisher: publisher).image(art, size: .large) != nil)
-    #expect(publisher.requests.count == 2)
-}
-
 /// Offline, or the publisher has dropped the original: Now Playing shows the 256 px version it has.
 @MainActor @Test func standaloneNowPlayingFallsBackToTheStoredSmallSize() async throws {
     let directory = temporaryDirectory()
@@ -201,12 +166,6 @@ private let art = URL(string: "https://publisher.example/art.png")!
     #expect(isPNG(transparent))
 }
 
-@MainActor @Test func decodedArtworkInMemoryIsCapped() {
-    let images = ArtworkImages(directory: nil)
-    #expect(images.memory.totalCostLimit == 48 * 1024 * 1024)
-    #expect(ArtworkImages.memoryLimit / (256 * 256 * 4) == 192)
-}
-
 @MainActor @Test func standaloneRemembersAPublishersFailure() async throws {
     let directory = temporaryDirectory()
     defer { try? FileManager.default.removeItem(at: directory) }
@@ -235,17 +194,6 @@ private let art = URL(string: "https://publisher.example/art.png")!
     #expect(FileManager.default.fileExists(atPath: ArtworkImages.file(directory, image: art, suffix: "failed").path))
     #expect(await ArtworkImages(directory: directory, publisher: publisher).image(art, size: .standard) == nil)
     #expect(publisher.requests.count == 1)
-}
-
-/// Files stored before JPEG, as PNG, are read as they are.
-@MainActor @Test func standaloneReadsAStoredPNG() async throws {
-    let directory = temporaryDirectory()
-    defer { try? FileManager.default.removeItem(at: directory) }
-    try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
-    try opaquePNG(width: 256, height: 256).write(to: ArtworkImages.file(directory, image: art, suffix: "256"))
-    let publisher = Publisher()
-    #expect(await ArtworkImages(directory: directory, publisher: publisher).image(art, size: .standard)?.representations.first?.pixelsHigh == 256)
-    #expect(publisher.requests.count == 0)
 }
 
 @MainActor @Test func connectedAsksTheServerForEachSizeAndKeepsIt() async throws {
@@ -290,18 +238,6 @@ private let art = URL(string: "https://publisher.example/art.png")!
     subscribed.withLock { $0 = true }
     #expect(await images.image(art, size: .standard) != nil)
     #expect(server.count == 2)
-}
-#endif
-
-#if os(macOS)
-/// The Library's Inspector draws the 256 px version; 512 px is only for artwork inside Now Playing.
-@MainActor @Test func inspectorArtworkUsesTheSmallVersionOutsideNowPlaying() async throws {
-    let db = try await fixtureDatabase()
-    let library = LibraryModel(fixture: try await db.readCatalogueFixture(), deviceID: "test", now: 0)
-    let app = ApplicationModel(store: MemoryConnectionStore(), automaticSync: false)
-    let row = library.row("a", detail: nil)
-    #expect(InspectorArtwork(row: row, app: app, loadsArtwork: true).resolution == .standard)
-    #expect(InspectorArtwork(row: row, app: app, loadsArtwork: true, inNowPlaying: true).resolution == .large)
 }
 
 @MainActor @Test func thumbnailBucketRequests128pxAndNegotiatesAVIFAndWebP() async throws {

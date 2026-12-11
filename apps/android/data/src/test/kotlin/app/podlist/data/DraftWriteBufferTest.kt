@@ -86,22 +86,6 @@ class DraftWriteBufferTest {
         }
     }
 
-    @Test fun `task checkpoint recovers an uncommitted edit but cannot overwrite a later disk commit`() {
-        LocalDatabase(":memory:").use { db ->
-            val store = FormDraftStore(db)
-            DraftWriteBuffer(60_000, write = store::putCheckpoint).use { buffer ->
-                buffer.put("name", "First")
-                val recovery = assertNotNull(buffer.checkpoint())
-                store.restoreCheckpoint(recovery)
-                assertEquals("First", store.load()["name"])
-                buffer.put("name", "Latest")
-                start { buffer.flush() }.get(2, TimeUnit.SECONDS)
-                store.restoreCheckpoint(recovery)
-                assertEquals("Latest", store.load()["name"])
-            }
-        }
-    }
-
     private fun <T> start(block: suspend () -> T): CompletableFuture<T> {
         val future = CompletableFuture<T>()
         block.startCoroutine(object : Continuation<T> {

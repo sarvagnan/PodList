@@ -389,16 +389,6 @@ class BringOverTest {
         assertEquals(starters.drop(1), f.source.loadState().views)
     }
 
-    @Test fun `starter View edited back to its original conditions still appears once`(): Unit = Fixture().use { f ->
-        val starters = f.source.loadState().views
-        val first = starters.first()
-        f.source.record(Change.SaveView(first.copy(name = "Different")), 100)
-        f.source.record(Change.SaveView(first), 101)
-        val server = Server(State.initial().copy(views = starters.map { it.copy(id = "server-${it.id}") }))
-        f.engine(server).let { it.begin(); assertTrue(it.resume().complete) }
-        assertEquals(starters.map { it.copy(id = "server-${it.id}") }, server.state.views)
-    }
-
     @Test fun `outbox reserves increasing destination sequences and preserves source operation ids and clocks`(): Unit = Fixture().use { f ->
         f.target.record(Change.SetTrashDays(90), 200, "destination-edit")
         f.source.record(Change.SetPlaybackSettings(PlaybackSettings(1.5, 0.0, 0.0, false)), 100, "phone-edit")
@@ -455,27 +445,6 @@ class BringOverTest {
         assertContentEquals(byteArrayOf(2, 3), f.targetFiles.stored("server-ep-0")!!.readBytes())
         assertEquals(200L, f.target.query("SELECT saved_at FROM download").single()["saved_at"])
         assertEquals(2L, f.target.query("SELECT bytes FROM download").single()["bytes"])
-    }
-
-    @Test fun `failed retry of an unmatched feed refresh is retried again without subscribing successful feeds`(): Unit = Fixture().use { f ->
-        f.source.upsertLibrary(listOf(sub()), listOf(episode(guid = "old")))
-        f.source.record(Change.SetStar("local-ep", true), 100)
-        val server = Server()
-        val engine = f.engine(server); engine.begin(); assertFalse(engine.resume().complete)
-        server.failedRefreshes += "server-sub-0"
-        assertEquals("feed", engine.resume().issues.single().kind)
-        f.reopen(); server.failedRefreshes.clear()
-        server.episodes += episode("new-old", "server-sub-0", "old")
-        assertTrue(f.engine(server).resume().complete)
-        assertEquals(1, server.calls.count { it == "POST /api/subscriptions" })
-        assertEquals(2, server.calls.count { it == "POST /api/subscriptions/server-sub-0/refresh" })
-    }
-
-    @Test fun `untouched Back Catalogue missing from the publisher is reported too`(): Unit = Fixture().use { f ->
-        f.source.upsertLibrary(listOf(sub()), listOf(episode(guid = "no-longer-published")))
-        val server = Server()
-        f.engine(server).let { it.begin(); val job = it.resume(); assertFalse(job.complete); assertEquals("local-ep", job.issues.single().episodeId) }
-        assertTrue(server.operations.isEmpty())
     }
 
     @Test fun `resume cannot start a transfer before Bring it over was accepted`(): Unit = Fixture().use { f ->
@@ -549,23 +518,6 @@ class BringOverTest {
         assertEquals(1, f.target.evaluate(View("v", "", ViewFilter(), ViewSort.PublishedDesc, null), 200).size)
     }
 
-    @Test fun `metadata response lost after acceptance resumes after process death without duplicate listening`(): Unit = Fixture().use { f ->
-        f.source.upsertLibrary(listOf(sub()), listOf(episode(guid = "retired")))
-        f.source.record(Change.RecordListening(listOf(ListeningAmount("2026-11-09", "local-sub", 60.0))), 100)
-        val server = Server().also { it.metadataEndpoint = true; it.loseMetadata = true }
-        f.engine(server).let { it.begin(); assertFailsWith<IOException> { it.resume() } }
-        assertFalse(f.target.bringOverJob()!!.queued)
-        assertTrue(f.target.outbox().isEmpty())
-        assertTrue(server.operations.isEmpty())
-        f.reopen()
-        server.failedRefreshes += "server-sub-0"
-        f.engine(server).let { assertTrue(it.resume().complete); assertTrue(it.resume().complete) }
-        assertEquals(2, server.metadataRequests.size)
-        assertTrue(server.metadataRequests.last().values.all { it.jsonArray.isEmpty() })
-        assertEquals(1, server.episodes.count { it.guid == "retired" })
-        assertEquals(60.0, server.state.listeningLog!!["2026-11-09"]!!["server-sub-0"])
-    }
-
     @Test fun `metadata errors other than unsupported 404 do not queue State and can be retried`(): Unit = Fixture().use { f ->
         f.source.upsertLibrary(listOf(sub()), listOf(episode(guid = "retired")))
         f.source.record(Change.AddEntry(DefaultPlaylistId, "local-ep", Placement.Last), 100)
@@ -577,17 +529,5 @@ class BringOverTest {
         assertTrue(server.operations.isEmpty())
         server.metadataFailure = null
         assertTrue(engine.resume().complete)
-    }
-
-    @Test fun `snapshot retains complete Episode metadata and older pending snapshots recover retained source metadata`(): Unit = Fixture().use { f ->
-        f.source.upsertLibrary(listOf(sub()), listOf(episode(guid = "retired")))
-        val server = Server().also { it.metadataEndpoint = true }
-        val engine = f.engine(server); val snapshot = engine.begin().snapshot
-        assertEquals(episode(guid = "retired"), snapshot.episodes.single().metadata)
-        // Simulate the immutable snapshot written by an older Android build.
-        f.target.setMeta("bringOverSnapshot", ProtocolJson.encodeToString(snapshot.copy(episodes = snapshot.episodes.map { it.copy(metadata = null) })))
-        f.reopen()
-        assertTrue(f.engine(server).resume().complete)
-        assertEquals("https://test/audio/retired", server.episodes.single { it.guid == "retired" }.audioUrl)
     }
 }

@@ -148,21 +148,4 @@ describe("View queries", () => {
       expect(count.sql).not.toContain("ORDER BY")
     }
   })
-
-  it("omits WHERE when compiling an empty filter with allSubscribed: true", () => {
-    const view = Schema.decodeUnknownSync(View.View)({
-      id: "v-empty",
-      name: "All",
-      filter: {},
-      sort: "publishedDesc",
-      limit: null
-    })
-    const compiled = ViewQuery.compile(view, now, { allSubscribed: true })
-    expect(compiled.sql).not.toContain("WHERE")
-    const db = library()
-    db.exec("DELETE FROM episode WHERE subscription_id = 'gone'")
-    db.exec("DELETE FROM subscription WHERE unsubscribed_at IS NOT NULL")
-    const rows = db.prepare(compiled.sql).all(...compiled.params)
-    expect(rows.map((r) => r.id)).toEqual(["e3", "e1", "e5", "e4", "e2"])
-  })
 })

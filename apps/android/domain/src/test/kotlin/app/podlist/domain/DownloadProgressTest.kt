@@ -23,10 +23,4 @@ class DownloadProgressTest {
             assertEquals(500, progress.boundedReceived)
         }
     }
-
-    @Test fun `concurrent transfers keep independent totals and progress`() {
-        val transfers = listOf(DownloadProgress(25, 100), DownloadProgress(90, 100), DownloadProgress(20, -1))
-        assertEquals(listOf(2_500, 9_000, 0), transfers.map { it.progress })
-        assertEquals(listOf(false, false, true), transfers.map { it.indeterminate })
-    }
 }

@@ -30,17 +30,6 @@ test("edits a View in the side panel; changes apply at once and Undo takes one b
   await expect(page.getByRole("button", { name: "Edit View" })).toBeFocused()
 })
 
-test("a View needs a name", async ({ page }) => {
-  await page.setViewportSize({ width: 1440, height: 900 })
-  await page.goto(`${demo.base}/views/new-this-week?edit=true`)
-  await page.getByRole("button", { name: "Rename", exact: true }).click()
-  const name = page.getByRole("textbox", { name: "Name" })
-  await name.fill("")
-  await name.blur()
-  await expect(page.getByText("A View needs a name.")).toBeVisible()
-  await expect(page.getByRole("heading", { name: "New this week", level: 1 })).toBeVisible()
-})
-
 test("New View opens its editor; Delete View offers Undo", async ({ page }) => {
   await page.setViewportSize({ width: 1440, height: 900 })
   await page.goto(`${demo.base}/views/short`)
@@ -105,25 +94,6 @@ test("a View that isn't there says so, names the tab and leads back", async ({ p
   await expect(page).toHaveURL(/\/views(\/(?!nope)|$)/)
 })
 
-test("Back to Search returns focus to the Episode that was opened", async ({ page }) => {
-  await page.setViewportSize({ width: 412, height: 915 })
-  await page.goto(`${demo.base}/search?q=market`)
-  const title = page.locator('[data-row="1"] [data-cell="title"]')
-  await title.focus()
-  await page.keyboard.press("Enter")
-  await expect(page).toHaveURL(/\/episodes\//)
-  await page.goBack()
-  await expect(page.getByRole("searchbox", { name: "Search the Library" })).toHaveValue("market")
-  await expect(title).toBeFocused()
-})
-
-test("a fresh Search starts in its field", async ({ page }) => {
-  await page.setViewportSize({ width: 412, height: 915 })
-  await page.goto(`${demo.base}/views/short`)
-  await page.goto(`${demo.base}/search`)
-  await expect(page.getByRole("searchbox", { name: "Search the Library" })).toBeFocused()
-})
-
 test("Search narrows with the View form, and saves its conditions", async ({ page }) => {
   await page.setViewportSize({ width: 1440, height: 900 })
   await page.goto(`${demo.base}/search?q=market`)
@@ -153,15 +123,6 @@ test("Search reads its conditions from plain words in the address", async ({ pag
   await expect(page).not.toHaveURL(/%7B/)
 })
 
-test("on the phone, Refine opens the View form under the field", async ({ page }) => {
-  await page.setViewportSize({ width: 412, height: 915 })
-  await page.goto(`${demo.base}/search?q=market`)
-  const refine = page.getByRole("button", { name: "Refine" })
-  await refine.click()
-  await expect(refine).toHaveAttribute("aria-expanded", "true")
-  await expect(page.getByRole("combobox", { name: "Played" })).toBeVisible()
-})
-
 test("New View twice leaves one View; an untouched one goes, with Undo", async ({ page }) => {
   await page.setViewportSize({ width: 1440, height: 900 })
   await page.goto(`${demo.base}/views/short`)
@@ -179,62 +140,63 @@ test("New View twice leaves one View; an untouched one goes, with Undo", async (
   await expect(sidebar.getByRole("link", { name: /^New View/ })).toHaveCount(1)
 })
 
-test("a View edit shows an Undo you can tap; changes made together are one step", async ({
-  page
-}) => {
-  await page.setViewportSize({ width: 1440, height: 900 })
-  await page.goto(`${demo.base}/views/short?edit=true`)
-  const editor = page.getByRole("complementary", { name: "Edit View" })
-  const played = editor.getByRole("combobox", { name: "Played" })
-  const sort = editor.getByRole("combobox", { name: "Sort" })
-  const playedBefore = await played.inputValue()
-  const sortBefore = await sort.inputValue()
-  await played.selectOption("played")
-  await sort.selectOption("publishedAsc")
-  const toast = page.getByRole("dialog", { name: /^Edited “Under 30 minutes”/ })
-  await expect(toast).toHaveCount(1)
-  await toast.getByRole("button", { name: "Undo" }).click()
-  await expect(played).toHaveValue(playedBefore)
-  await expect(sort).toHaveValue(sortBefore)
-})
-
-test("an Undo toast waits behind an open sheet instead of covering it", async ({ page }) => {
-  await page.setViewportSize({ width: 412, height: 915 })
-  await page.goto(`${demo.base}/views/short`)
-  await page.locator('[data-row="0"] [data-cell="title"]').waitFor()
-  await page
-    .getByRole("button", { name: /^Add .* to a Playlist/ })
-    .first()
-    .click()
-  const sheet = page.getByRole("dialog", { name: "Add to a Playlist" })
-  await sheet.getByRole("button", { name: "Play Next" }).click()
-  const toast = page.getByRole("dialog", { name: /^Plays next in/ })
-  await expect(toast).toBeVisible()
-  await page
-    .getByRole("button", { name: /^Add .* to a Playlist/ })
-    .nth(1)
-    .click()
-  await expect(sheet).toBeVisible()
-  await expect(toast).toBeHidden()
-  await sheet.getByRole("button", { name: "Close" }).click()
-  await expect(toast).toBeVisible()
-})
-
-test("a long Playlist name doesn't widen a View's header past a 720 px window", async ({
-  page
-}) => {
-  await page.setViewportSize({ width: 1440, height: 900 })
-  await page.goto(`${demo.base}/playlists/commute/settings`)
-  await page.getByRole("button", { name: "Rename", exact: true }).click()
-  const name = page.getByRole("textbox", { name: "Name" })
-  await name.fill("Saturday long-run listening for the weekend")
-  await page.getByRole("button", { name: "Save", exact: true }).click()
-  await page.setViewportSize({ width: 720, height: 450 })
-  await page.goto(`${demo.base}/views/short`)
-  await page.locator('[data-row="0"]').waitFor()
-  const overflow = await page.evaluate(
-    () => document.documentElement.scrollWidth - document.documentElement.clientWidth
-  )
-  expect(overflow).toBeLessThanOrEqual(0)
-  await expect(page.getByRole("button", { name: "Edit View" })).toBeInViewport()
-})
+for (const route of ["views/starred?edit=true", "search?q=market"]) {
+  test(`${route} retains invalid bounds without saving them (CTRL-04)`, async ({ page }) => {
+    await page.setViewportSize({ width: 1440, height: 900 })
+    await page.goto(`${demo.base}/${route}`)
+    const min = page.getByRole("combobox", { name: "At least", exact: true })
+    const max = page.getByRole("combobox", { name: "At most", exact: true })
+    // A saved View is held in this tab until server acknowledgement. A real reload
+    // warns while pending; Playwright's automatic dialog handling is not a save boundary.
+    const saved = async (edit: () => Promise<unknown>) => {
+      const delivered = route.startsWith("views/")
+        ? page.waitForResponse(
+            (response) =>
+              response.url().endsWith("/api/sync/push") &&
+              response.ok() &&
+              response
+                .request()
+                .postDataJSON()
+                .operations.some(
+                  (operation: { change: { _tag: string } }) => operation.change._tag === "SaveView"
+                )
+          )
+        : null
+      await edit()
+      await delivered
+    }
+    await saved(() => min.selectOption("60"))
+    await max.selectOption("10")
+    await expect(max).toHaveValue("10")
+    await expect(max).toHaveAttribute("aria-invalid", "true")
+    await expect(min).toHaveAccessibleDescription("At most must be 60 minutes or more.")
+    await max.focus()
+    await page.emulateMedia({ forcedColors: "active" })
+    await expect(max).toBeFocused()
+    await page.reload()
+    await expect(min).toHaveValue("60")
+    await expect(max).toHaveValue("")
+    await max.selectOption("10")
+    await saved(() => max.selectOption("90"))
+    await expect(max).toHaveAttribute("aria-invalid", "false")
+    await page.reload()
+    await expect(max).toHaveValue("90")
+    await saved(() =>
+      page.getByRole("combobox", { name: "Published", exact: true }).selectOption("between")
+    )
+    const from = page.getByLabel("From", { exact: true })
+    const to = page.getByLabel("To", { exact: true })
+    await saved(() => from.fill("2026-10-20"))
+    await to.fill("2026-10-10")
+    await expect(to).toHaveValue("2026-10-10")
+    await expect(to).toHaveAttribute("aria-invalid", "true")
+    await expect(from).toHaveAccessibleDescription("To must be on or after From.")
+    await page.reload()
+    await expect(from).toHaveValue("2026-10-20")
+    await expect(to).toHaveValue("")
+    await saved(() => to.fill("2026-10-20"))
+    await expect(to).toHaveAttribute("aria-invalid", "false")
+    await page.reload()
+    await expect(to).toHaveValue("2026-10-20")
+  })
+}

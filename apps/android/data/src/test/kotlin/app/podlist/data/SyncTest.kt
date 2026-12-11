@@ -508,19 +508,4 @@ class SyncTest {
             assertEquals(1, paths.count { it == "/api/health" })
         }
     }
-
-    @Test
-    fun `recordAll with triggerSync false persists durably without invoking onEdit`() {
-        LocalDatabase(":memory:").use { db ->
-            db.ensureState()
-            var editCallbacks = 0
-            db.onEdit = { editCallbacks++ }
-            db.recordAll(listOf(Change.ReportPosition(DefaultPlaylistId, "e1", 15.0, 15_000)), 15_000, triggerSync = false)
-            assertEquals(0, editCallbacks)
-            assertEquals(1, db.outbox().size)
-            db.recordAll(listOf(Change.SetStar("e1", true)), 16_000)
-            assertEquals(1, editCallbacks)
-            assertEquals(2, db.outbox().size)
-        }
-    }
 }

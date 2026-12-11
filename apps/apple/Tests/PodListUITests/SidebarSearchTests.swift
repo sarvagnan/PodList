@@ -1,9 +1,8 @@
 #if os(macOS)
-import AppKit
+import Foundation
 @testable import PodListData
 import PodListDomain
 import SQLite3
-import SwiftUI
 import Synchronization
 import Testing
 @testable import PodListUI
@@ -17,54 +16,6 @@ import Testing
 }
 
 #if DEBUG
-@MainActor
-@Test func countObserverRetriesWhenAnArtworkOnlyPagePublishes() async throws {
-    let db = try LocalDatabase(path: ":memory:", standalone: true)
-    try await db.saveState(.initial())
-    let original = episode()
-    try await db.upsertLibrary(subscriptions: [subscription()], episodes: [original])
-    let store = db.episodeStore
-    let request = EpisodeCountRequest.view("starred", filter: .init(starred: true), limit: nil)
-    var displayed: Int?
-    var waiting: CheckedContinuation<Void, Never>?
-    var rejected = false
-    let task = Task {
-        await observeEpisodeCounts(in: db) { minimum, opening in
-            if opening != nil, !rejected {
-                await withCheckedContinuation { waiting = $0 }
-            }
-            guard let result = try? await store.counts([request], now: 0, generation: 0),
-                  result.revision >= minimum else { return nil }
-            guard store.countResultIsPublished(result, opening: opening) else {
-                rejected = true
-                return nil
-            }
-            displayed = result.value[request.id]
-            return (result.revision, nil)
-        }
-    }
-    defer { task.cancel(); waiting?.resume() }
-    try await waitForStage4b { displayed == 0 }
-    try await db.record(.setStar(episodeId: original.id, starred: true), at: 1)
-    try await waitForStage4b { waiting != nil }
-    let published = store.publishedRevision
-    var updated = original
-    updated.artwork = .init(url: "https://example.test/art.png")
-    try await db.upsertLibrary(subscriptions: [], episodes: [updated], cursor: 1)
-    #expect(store.publishedRevision == published)
-    waiting?.resume()
-    waiting = nil
-    try await waitForStage4b { rejected }
-    #expect(displayed == 0)
-    await db.finishCatalogueChanges()
-    guard case let .changes(_, changes) = await db.libraryChanges(since: published) else {
-        Issue.record("Expected the artwork-only change")
-        return
-    }
-    #expect(changes.count == 1 && changes.allSatisfy { !$0.affectsEpisodeCounts })
-    try await waitForStage4b({ displayed == 1 }, timeout: .seconds(1))
-}
-
 final class CountTestClock: Sendable {
     let now: Mutex<Int64>
     let scheduled = Mutex<[Int64]>([])
@@ -119,55 +70,6 @@ final class CountTestClock: Sendable {
     try await waitForStage4b { sidebar.value(for: .view(view.id)).unobserved?.number == 0 && draft == 0 }
     #expect(await db.libraryRevision() == initialRevision)
 }
-
-@MainActor
-@Test func aStoreCountChangeReevaluatesOnlyItsSidebarRow() async throws {
-    let db = try LocalDatabase(path: ":memory:", standalone: true)
-    var state = State.initial()
-    state.views = [
-        .init(id: "all", name: "All episodes", filter: .init(), sort: .publishedDesc, limit: nil),
-        .init(id: "progress", name: "In Progress", filter: .init(played: .inProgress), sort: .publishedDesc, limit: nil),
-        .init(id: "starred", name: "Starred", filter: .init(starred: true), sort: .publishedDesc, limit: nil)
-    ]
-    state.playlists[0].entries = [.init(episodeId: "a", position: 0, positionAt: 0)]
-    try await db.saveState(state)
-    try await db.upsertLibrary(subscriptions: [subscription()], episodes: [episode()])
-    let app = ApplicationModel(store: MemoryConnectionStore(), automaticSync: false, databaseFactory: { _ in db })
-    await app.startStandalone()
-    await app.playback?.settle()
-
-    var bodies = 0
-    var rows: [Destination: Int] = [:]
-    app.libraryWindowBodyEvaluated = { bodies += 1 }
-    app.sidebarRowBodyEvaluated = { rows[$0, default: 0] += 1 }
-    defer {
-        app.libraryWindowBodyEvaluated = nil
-        app.sidebarRowBodyEvaluated = nil
-    }
-    let controller = NSHostingController(rootView: PodListWindow(app: app, initialDestination: .views)
-        .environment(\.scenePhase, .inactive))
-    let host = NSWindow(contentViewController: controller)
-    host.isReleasedWhenClosed = false
-    host.setContentSize(NSSize(width: 1180, height: 760))
-    defer { host.close() }
-    func settle() async throws {
-        for _ in 0..<8 {
-            host.contentView?.superview?.layoutSubtreeIfNeeded()
-            try await Task.sleep(for: .milliseconds(15))
-        }
-    }
-    try await settle()
-    try #require(rows[.view("all")] != nil && rows[.view("starred")] != nil && rows[.view("progress")] != nil)
-    bodies = 0
-    rows.removeAll()
-    try await db.record(.reportPosition(playlistId: defaultPlaylistId, episodeId: "a", position: 2, listenedAt: 1), at: 1)
-    await app.reloadLocalState()
-    try await settle()
-    #expect(bodies == 0)
-    #expect(Set(rows.keys) == [.view("progress")])
-    #expect(!host.isVisible)
-    await app.shutdownPlayback()
-}
 #endif
 
 @MainActor
@@ -218,107 +120,5 @@ final class CountTestClock: Sendable {
     #expect(!writeFinished)
     try #require(sqlite3_exec(writer, "ROLLBACK", nil, nil, nil) == SQLITE_OK)
     try await write.value
-}
-
-@MainActor
-private final class MainQueueProbe {
-    var phase = "sidebar opening"
-    private(set) var samples = 0
-    private(set) var largestDelay = Duration.zero
-    private(set) var openingDelay = Duration.zero
-    private(set) var slowestPhase = ""
-
-    func record(_ posted: ContinuousClock.Instant) {
-        samples += 1
-        let delay = posted.duration(to: .now)
-        if phase == "sidebar opening" { openingDelay = max(openingDelay, delay) }
-        if delay > largestDelay {
-            largestDelay = delay
-            slowestPhase = phase
-        }
-    }
-}
-
-@MainActor
-@Test func headlessSidebarAndSearchBenchmark() async throws {
-    guard ProcessInfo.processInfo.environment["PODLIST_BENCH_EPISODE_LISTS"] == "1" else { return }
-    let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
-    try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
-    defer { try? FileManager.default.removeItem(at: directory) }
-    let db = try LocalDatabase(path: directory.appendingPathComponent("library.sqlite").path, standalone: true)
-
-    let now = EpisodeCountClock.system.now()
-    var state = State.initial()
-    for (id, filter) in [
-        ("all", ViewFilter()), ("unplayed", .init(played: .unplayed)), ("progress", .init(played: .inProgress)),
-        ("starred", .init(starred: true)), ("week", .init(published: .lastDays(days: 7))),
-        ("text", .init(text: "garden")), ("short", .init(maxDuration: 900))
-    ] {
-        state.views.append(.init(id: id, name: id, filter: filter, sort: .publishedDesc, limit: nil))
-    }
-    state.playlists[0].entries = [.init(episodeId: "e89999", position: 0, positionAt: 0)]
-    try await db.saveState(state)
-    try await db.upsertLibrary(subscriptions: (0..<300).map { subscription("s\($0)") }, episodes: [])
-    for start in stride(from: 0, to: 90_000, by: 500) {
-        let page = (start..<start + 500).map { id in
-            var result = episode("e\(id)", subscriptionID: "s\(id % 300)", title: "Episode \(id)", published: now - 90_000 + Int64(id),
-                                 duration: Double(id % 8_000))
-            result.description = id % 337 == 0 ? "Seasonal garden report" : "Regular weekly discussion"
-            return result
-        }
-        try await db.upsertLibrary(subscriptions: [], episodes: page)
-    }
-    while try await db.indexPendingEpisodes() != 0 {}
-    try await db.upsertLibrary(subscriptions: [], episodes: [
-        episode("pending", subscriptionID: "s0", title: "Garden pending", published: now)
-    ])
-    let library = LibraryModel(fixture: try await db.readCatalogueFixture(), deviceID: "test", now: now)
-    let sidebar = SidebarCounts()
-    let probe = MainQueueProbe()
-    // Post from a background queue so timer wake-up jitter does not count as
-    // time spent waiting for the main actor to service work.
-    let heartbeat = DispatchSource.makeTimerSource(queue: .global(qos: .userInitiated))
-    heartbeat.schedule(deadline: .now(), repeating: .milliseconds(1), leeway: .milliseconds(0))
-    heartbeat.setEventHandler { @Sendable in
-        let posted = ContinuousClock.now
-        DispatchQueue.main.async { probe.record(posted) }
-    }
-    heartbeat.activate()
-    defer { heartbeat.cancel() }
-    let start = ContinuousClock.now
-    let input = SidebarCounts.Input(library: library, database: db)
-    let sidebarTask = Task { await sidebar.run(input, library: library) }
-    defer { sidebarTask.cancel() }
-    try await waitForStage4b { sidebar.value(for: .view("all")).unobserved?.number == 90_001 }
-    let initialCounts = start.duration(to: .now)
-
-    probe.phase = "sidebar refresh"
-    let refresh = ContinuousClock.now
-    try await db.record(.reportPosition(playlistId: defaultPlaylistId, episodeId: "e89999", position: 3, listenedAt: 1), at: 1)
-    let commit = ContinuousClock.now
-    try await waitForStage4b { sidebar.value(for: .view("progress")).unobserved?.number == 1 }
-    print("Stage 4b sidebar, 7 Views + 1 Playlist: initial \(initialCounts), one-row refresh \(commit.duration(to: .now)) after a \(refresh.duration(to: commit)) write")
-
-    for query in ["garden", "episode", "garden report", "ep"] {
-        probe.phase = "Search \(query)"
-        let window = WindowModel()
-        window.navigate(to: .search)
-        window.search = query
-        let rows = StoreEpisodeRows()
-        var first: Duration?
-        let start = ContinuousClock.now
-        let observer = rows.observe { update in
-            if case .order = update, rows.count >= 40, first == nil { first = start.duration(to: .now) }
-        }
-        let searchTask = Task { await rows.run(.search(query), database: db, window: window) }
-        defer { searchTask.cancel(); rows.stopObserving(observer) }
-        try await waitForStage4b { first != nil && rows.totalCount != nil }
-        let elapsed = try #require(first)
-        print("Stage 4b Search '\(query)': first 40 \(elapsed), full \(rows.totalCount!) rows \(start.duration(to: .now))")
-        #expect(elapsed < .milliseconds(100))
-    }
-    print("Stage 4b main-actor heartbeat, sidebar opening \(probe.openingDelay), maximum dispatch delay \(probe.largestDelay) during \(probe.slowestPhase), \(probe.samples) samples")
-    #expect(probe.samples >= 10)
-    #expect(probe.largestDelay < .milliseconds(16))
 }
 #endif

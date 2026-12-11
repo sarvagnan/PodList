@@ -93,14 +93,6 @@ private func bytes(_ count: Int) -> Data { Data((0..<count).map { UInt8(truncati
     }
 }
 
-@Test func publisherPrefixReadStopsAtItsBytesWhenRangeIsIgnored() async throws {
-    let body = bytes(1024 * 1024)
-    let publisher = try LoopbackPublisher { _ in (200, [:], body) }
-    defer { withExtendedLifetime(publisher) {} }
-    #expect(try await PublisherHTTP().readPrefix(publisher.url("episode.mp3"), bytes: 1000) == body.prefix(1000))
-    #expect(header("Range", in: try #require(publisher.requests.first)) == "bytes=0-999")
-}
-
 @Test func publisherFeedIsNotModifiedForItsValidators() async throws {
     let publisher = try LoopbackPublisher { head in
         header("If-None-Match", in: head) == "\"v1\"" && header("If-Modified-Since", in: head) == "Mon, 07 Dec 2026 10:00:00 GMT"

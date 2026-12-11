@@ -83,7 +83,7 @@ internal fun BringOverScreen(model: AppModel, ui: BringOverUi) {
                         pluralStringResource(R.plurals.bring_over_starred, counts.starred, counts.starred)))
                 })
                 ListItem(colors = ListItemDefaults.colors(containerColor = androidx.compose.ui.graphics.Color.Transparent), headlineContent = { Text(stringResource(R.string.bring_over_listening_log)) },
-                    supportingContent = { Text(stringResource(R.string.bring_over_time, listened(counts.listeningSeconds.toDouble()))) })
+                    supportingContent = { Text(stringResource(R.string.bring_over_time, listened(counts.listeningSeconds))) })
             }
             if (job != null && job.issues.isNotEmpty()) {
                 item { Section(stringResource(R.string.bring_over_waiting)); Hint(stringResource(R.string.bring_over_waiting_help)) }

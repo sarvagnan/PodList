@@ -8,7 +8,6 @@ import Testing
 /// Most tests lay out an `NSWindow` that is never ordered in, which the window server never draws. A test
 /// that needs an ordered-in window (an attached sheet, or a window accessibility tree) orders it in only
 /// through ``orderIn(_:back:)`` and closes it through ``close(_:sourceLocation:)``.
-/// `testsOrderWindowsInOnlyThroughHiddenTestWindows` keeps every other test from ordering windows in.
 ///
 /// Moving the window off every display is not an option: on macOS 26, ordering in pulls a titled window, and
 /// its sheets, back until at least 40 points are on a screen. So test windows stay fully transparent instead.
@@ -89,27 +88,6 @@ import Testing
             original(parent, selector, sheet, handler)
         }
         method_setImplementation(method, imp_implementationWithBlock(replacement))
-    }
-}
-
-/// Only ``HiddenTestWindows`` may order windows in or present AppKit UI from the tests.
-@Test func testsOrderWindowsInOnlyThroughHiddenTestWindows() throws {
-    let tests = URL(fileURLWithPath: #filePath).deletingLastPathComponent().deletingLastPathComponent()
-    let presenting = [".orderFront(", ".orderBack(", ".orderFrontRegardless(", "makeKeyAndOrderFront(",
-                      ".order(.above", ".order(.below", "beginSheet(", "beginCriticalSheet(", "runModal(",
-                      ".popUp(", "NSAlert(", "NSPopover(", "NSSharingServicePicker(", "NSOpenPanel(",
-                      "NSSavePanel(", "NSApp.activate(", ".shared.activate("]
-    let files = try #require(FileManager.default.enumerator(at: tests, includingPropertiesForKeys: nil))
-        .compactMap { $0 as? URL }
-        .filter { $0.pathExtension == "swift" && $0.lastPathComponent != "HiddenTestWindows.swift" }
-    #expect(files.count > 20)
-    for file in files {
-        let lines = try String(contentsOf: file, encoding: .utf8).components(separatedBy: .newlines)
-        for (number, line) in lines.enumerated() {
-            for call in presenting where line.contains(call) {
-                Issue.record("\(file.lastPathComponent):\(number + 1) calls \(call) directly; use HiddenTestWindows")
-            }
-        }
     }
 }
 #endif

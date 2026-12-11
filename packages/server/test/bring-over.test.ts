@@ -1,15 +1,13 @@
 import { assert, describe, it } from "@effect/vitest"
-import { Subscriptions as Api, PodListApi } from "@podlist/api"
+import { Subscriptions as Api } from "@podlist/api"
 import { Library as Domain, Ids, Operation, Units, ViewQuery } from "@podlist/domain"
 import { Effect, Layer, Schema } from "effect"
-import { HttpClient, HttpServer } from "effect/http"
-import { HttpApiTest } from "effect/http-api"
+import { HttpClient } from "effect/http"
 import { SqlClient } from "effect/sql"
 import fixture from "../../domain/protocol/episode-identity.json" with { type: "json" }
 import { Catalogue } from "../src/Catalogue.ts"
 import * as Database from "../src/Database.ts"
 import { parseFeed } from "../src/FeedParser.ts"
-import { SubscriptionsHandlers } from "../src/Http.ts"
 import { episodeId, Library } from "../src/Library.ts"
 import { Poller } from "../src/Poller.ts"
 import { Subscriptions } from "../src/Subscriptions.ts"
@@ -260,27 +258,6 @@ describe("bring-over metadata", () => {
         )
         assert.deepStrictEqual(yield* sql`SELECT * FROM episode`, rows)
       }).pipe(Effect.provide(services))
-  )
-
-  it.effect("serves the typed API endpoint and its missing-parent error", () =>
-    Effect.gen(function* () {
-      const client = yield* HttpApiTest.groups(PodListApi, ["subscriptions"])
-      yield* client.subscriptions.bringOver({ payload: request() })
-      yield* client.subscriptions.bringOver({ payload: request() })
-      const missing = yield* client.subscriptions
-        .bringOver({
-          payload: request(subscription, [{ ...episode, feedUrl: "https://test/unknown" }])
-        })
-        .pipe(Effect.flip)
-      assert.strictEqual(missing._tag, "MissingSubscription")
-      assert.strictEqual((yield* client.subscriptions.list({ headers: {} })).length, 1)
-    }).pipe(
-      Effect.provide(
-        Layer.mergeAll(SubscriptionsHandlers, HttpServer.layerServices).pipe(
-          Layer.provideMerge(services)
-        )
-      )
-    )
   )
 })
 

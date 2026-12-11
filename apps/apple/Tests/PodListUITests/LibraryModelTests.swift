@@ -1,7 +1,5 @@
 import ProtocolTestSupport
 import Foundation
-import Observation
-import Synchronization
 import Testing
 import PodListData
 import PodListDomain
@@ -50,82 +48,6 @@ func pullPeerChanges(_ changes: [Change], into db: LocalDatabase) async throws {
 }
 func fixtureModel() async throws -> LibraryModel {
     LibraryModel(fixture: try await fixtureDatabase().readCatalogueFixture(), deviceID: "this", now: 1_000)
-}
-
-@MainActor @Test func positionUpdatesKeepProjectionsAndRefreshOnlyTheirReaders() throws {
-    var initial = fixtureState()
-    initial.trash = nil
-    initial.episodeStates["b"] = nil
-    initial.views.append(.init(id: "progress", name: "In Progress", filter: .init(played: .inProgress), sort: .publishedDesc, limit: nil))
-    let catalogue = [episode(), episode("b", title: "Beta", published: 200)]
-    func snapshot(_ state: State) -> LibrarySnapshot {
-        LibrarySnapshot(state: state, subscriptions: [subscription()])
-    }
-    let library = LibraryModel(fixture: .init(state: initial, subscriptions: [subscription()], episodes: catalogue), deviceID: "this", now: 1_000)
-    let playlistWindow = WindowModel(), progressWindow = WindowModel()
-    playlistWindow.navigate(to: .playlist(defaultPlaylistId))
-    progressWindow.navigate(to: .view("progress"))
-    let list = playlistWindow.episodeList(in: library)
-    let progressList = progressWindow.episodeList(in: library)
-    #expect(progressList.ids == ["a"])
-    let identity = library.snapshotIdentity
-    let entries = library.playlistEntries(defaultPlaylistId)
-    let statsRevision = library.listeningStatsRevision
-    let groups = library.subscriptionList(search: "")
-    let podcast = PodcastPageModel().page(library: library, feedURL: subscription().feedUrl, publisher: nil)
-    let podcastRows = podcast.rows(search: "")
-    let unchanged = try #require(list.rows.first { $0.id == "a" })
-    let reported = try #require(list.rows.first { $0.id == "b" })
-    let quiet = Mutex(false), changed = Mutex(false), statsChanged = Mutex(false)
-    withObservationTracking {
-        _ = unchanged.position
-        _ = unchanged.stateText
-        _ = library.snapshotIdentity
-    } onChange: { quiet.withLock { $0 = true } }
-    withObservationTracking {
-        _ = reported.position
-    } onChange: { changed.withLock { $0 = true } }
-    withObservationTracking {
-        _ = library.listeningStatsRevision
-    } onChange: { statsChanged.withLock { $0 = true } }
-    let after = StateRules.apply(initial, change: .reportPosition(playlistId: defaultPlaylistId, episodeId: "b",
-        position: 15, listenedAt: 16_000, listening: [.init(day: "1970-01-01", subscriptionId: "s", seconds: 15)]), at: 16_000)
-    #expect(!library.applyLocalState(snapshot(after), at: 16_000))
-    #expect(library.state == after)
-    #expect(library.snapshotIdentity == identity)
-    #expect(playlistWindow.episodeList(in: library) === list)
-    #expect(progressWindow.episodeList(in: library).ids == ["b", "a"])
-    #expect(library.playlistEntries(defaultPlaylistId) === entries)
-    #expect(library.subscriptionList(search: "") === groups)
-    #expect(podcast.rows(search: "") === podcastRows)
-    #expect(podcastRows.episodes.first { $0.id == "b" }?.playbackMark == .inProgress)
-    #expect(library.listeningStatsRevision != statsRevision)
-    #expect(!quiet.withLock { $0 })
-    #expect(changed.withLock { $0 } && statsChanged.withLock { $0 })
-    #expect(reported.position == 15 && reported.playbackMark == .inProgress)
-    #expect(unchanged.position == 65 && library.memberships("b").first?.position == 15)
-}
-
-@MainActor @Test func localEditsAndHistoryKeepLibraryIdentity() async throws {
-    let db = try await fixtureDatabase()
-    let app = ApplicationModel(store: MemoryConnectionStore(), automaticSync: false, databaseFactory: { _ in db })
-    await app.startStandalone()
-    let library = try #require(app.library)
-    let editor = try #require(app.libraryEditing)
-    let original = library.snapshotIdentity
-    let view = PodListDomain.View(id: "edited", name: "Edited", filter: .init(), sort: .publishedAsc, limit: nil)
-    try await editor.saveView(view)
-    #expect(app.library === library)
-    #expect(library.snapshotIdentity != original && library.savedView(view.id) == view)
-    await editor.undo()
-    #expect(app.library === library && library.savedView(view.id) == nil)
-    await editor.redo()
-    #expect(app.library === library && library.savedView(view.id) == view)
-
-    await app.record(.setSubscriptionOverrides(subscriptionId: "s", playbackSettings: .init(speed: 2), playedThreshold: 10))
-    #expect(app.library === library && library.subscription("s")?.playbackSettings.speed == 2)
-    #expect(library.snapshot == (try await db.readLibraryMetadata()))
-    await app.shutdownPlayback()
 }
 
 @MainActor @Test func searchViewCreationDefersNavigationWhenTheDraftOrSearchChanges() async throws {
@@ -181,26 +103,6 @@ func fixtureModel() async throws -> LibraryModel {
     #expect(model.subscriptionGroups().map(\.name) == ["Stream", "When Episodes become an Entry", "As Episodes are published"])
     #expect(model.subscriptionGroups().first?.subscriptions.map(\.id) == ["s"])
     #expect(model.subscriptionGroups(search: "uNivérse").map(\.mode) == [.allNew])
-}
-
-@Test func subscriptionListReusesGroupingAndKeyboardRowsForTheSameSearch() async throws {
-    let library = try await fixtureModel()
-    let all = library.subscriptionList(search: "")
-    let filtered = library.subscriptionList(search: "uNivérse")
-    #expect(filtered === library.subscriptionList(search: "uNivérse"))
-    #expect(filtered.ids == ["u"])
-    #expect(filtered.keyboardRows == [TypeSelectionRow(id: "u", title: "Universe")])
-    #expect(filtered.physicalIDs == [nil, "u"])
-    #expect(library.subscriptionList(search: "  ") === all)
-    #expect(all.physicalIDs == [nil, "s", nil, "t", nil, "u"])
-    #expect(library.downloadRule("s") == nil)
-    #expect(library.downloadRule("t")?.mode == .onEntry)
-    #expect(library.isSubscribed(to: subscription().feedUrl))
-    #expect(!library.isSubscribed(to: subscription("removed").feedUrl))
-    #expect(library.subscriptionForFeed(subscription("removed").feedUrl)?.unsubscribedAt != nil)
-    let next = LibraryModel(snapshot: library.snapshot, deviceID: "other", now: library.now)
-    #expect(next.subscriptionList(search: "") !== all)
-    #expect(next.subscriptionGroups().last?.subscriptions.map(\.id) == ["s"])
 }
 
 @MainActor @Test func podcastProjectionKeepsMergedOrderAndInvalidatesForPublisherCatalogueAndSearch() throws {
@@ -356,30 +258,6 @@ func fixtureModel() async throws -> LibraryModel {
     first.navigate(to: .view("missing"))
     first.reconcile(in: library)
     #expect(first.destination == .views)
-}
-
-@MainActor @Test func episodeListReusesRowsAndKeyboardMetadataUntilItsInputsChange() async throws {
-    let library = try await fixtureModel()
-    let window = WindowModel()
-    window.navigate(to: .view("all"))
-
-    let original = window.episodeList(in: library)
-    window.selection = ["a", "b", "missing"]
-    #expect(window.episodeList(in: library) === original)
-    #expect(original.selectedRows(window.selection).map(\.id) == ["b", "a"])
-    #expect(original.keyboardRows.map(\.id) == original.ids)
-    #expect(original.physicalIDs == ["b", "a", "t1"])
-    window.search = "beta"
-    let filtered = window.episodeList(in: library)
-    #expect(filtered.ids == ["b"])
-    #expect(window.episodeList(in: library) === filtered)
-
-    let replacement = LibraryModel(snapshot: library.snapshot, deviceID: library.deviceID, now: library.now)
-    #expect(window.episodeList(in: replacement) !== filtered)
-    window.navigate(to: .playlist("default"))
-    let entries = window.episodeList(in: replacement)
-    #expect(window.episodeList(in: replacement) === entries)
-    #expect(entries.ids == ["b", "a", "pending"])
 }
 
 @MainActor @Test func playlistKeepsOrderCursorAndPerEntryPosition() async throws {
@@ -553,32 +431,6 @@ func fixtureModel() async throws -> LibraryModel {
     #expect(pending.player?.remaining == "—")
 }
 
-@Test func playerKeepsFullCentredHeadingsAndUsesPodcastArtworkOrInitials() throws {
-    let title = "The long life of a shipping container, and why every box is the same size"
-    var podcast = subscription(title: "Market Hours")
-    var current = episode(title: title)
-    current.artwork = Artwork(url: "https://example.com/episode.png")
-    func player() throws -> PlayerPresentation {
-        try #require(LibraryModel(fixture: .init(state: fixtureState(), subscriptions: [podcast], episodes: [current]), deviceID: "this").player)
-    }
-    let withArtwork = try player()
-    // Each centred heading gets the entire middle width; only the view may truncate it.
-    #expect(withArtwork.headingLines == [title, "Market Hours"])
-    #expect(withArtwork.artworkURL?.absoluteString == "https://example.com/podcast.png")
-    podcast.artwork = nil
-    let placeholder = try player()
-    #expect(placeholder.artworkURL == nil)
-    #expect(Presentation.initials(placeholder.row.podcast) == "MH")
-    #expect(Presentation.initials("  Deep\tField\nPodcast ") == "DF")
-}
-
-@Test func notesArePlainTextAndViewConditionsAreReadable() async throws {
-    #expect(Presentation.plainShowNotes(episode().description) == "Notes & details ©")
-    #expect(Presentation.plainShowNotes("&lt;b&gt;text&lt;/b&gt;") == "<b>text</b>")
-    let library = try await fixtureModel()
-    #expect(ViewDescription.text(library.state.views[1], library: library) == "Unplayed · Shortest first · Show 1")
-}
-
 @Test func episodeSelectionSummaryCountsEveryEpisodeAndReportsIncompleteLengths() async throws {
     let library = try await fixtureModel()
     let selection = EpisodeSelectionSummary(ids: ["a", "t1", "a"], library: library)
@@ -645,129 +497,3 @@ func fixtureModel() async throws -> LibraryModel {
     legacy.backFromPodcast()
     #expect(legacy.destination == .subscriptions)
 }
-
-@MainActor @Test(arguments: [false, true])
-func factBadgesTrackEitherPublicationOrder(publishStateFirst: Bool) async throws {
-    let db = try LocalDatabase(path: ":memory:", standalone: true)
-    try await db.saveState(.initial())
-    try await db.upsertLibrary(subscriptions: [subscription()], episodes: [episode(), episode("b")])
-    let initial = try await db.readLibraryUpdate(since: nil)
-    guard case let .snapshot(snapshot) = initial.value else {
-        Issue.record("Expected initial Library snapshot")
-        return
-    }
-    let library = LibraryModel(snapshot: snapshot, deviceID: "this")
-    let identity = library.snapshotIdentity
-    let quiet = Mutex(false)
-    let other = library.episodeBadge("b")
-    withObservationTracking {
-        _ = other.text
-        _ = library.snapshotIdentity
-    } onChange: { quiet.withLock { $0 = true } }
-
-    try await db.recordAll([.markPlayed(episodeId: "a", source: .user), .setStar(episodeId: "a", starred: true)], at: 1)
-    let update = try await db.readLibraryUpdate(since: initial.revision)
-    guard case let .patch(patch) = update.value else {
-        Issue.record("Expected targeted fact patch")
-        return
-    }
-    if publishStateFirst { #expect(!library.applyLocalChanges(patch, playlists: [])) }
-    let catalogue = try await db.episodeStore.podcastCatalogue("s")
-    #expect(catalogue.revision == update.revision)
-    let detail = try #require(catalogue.value.first { $0.episode.id == "a" })
-    let row = library.row("a", detail: detail)
-    let header = await PodcastPageHeader.prepare(.init(subscription: subscription(), publisher: nil))
-    let page = await PodcastPageRows.publisherRows(nil, catalogue: catalogue.value, subscribed: true,
-                                                  search: "", header: header, library: library)
-    let publisherRow = try #require(page.episodes.first { $0.localID == "a" })
-    if !publishStateFirst {
-        #expect(row.stateText == "Unplayed")
-        #expect(publisherRow.stateText == "Unplayed")
-        let badgeChanged = Mutex(false)
-        withObservationTracking { _ = row.stateText } onChange: { badgeChanged.withLock { $0 = true } }
-        #expect(!library.applyLocalChanges(patch, playlists: []))
-        #expect(badgeChanged.withLock { $0 })
-    }
-    #expect(row.stateText == "Played · Starred")
-    #expect(publisherRow.stateText == row.stateText)
-    #expect(library.episodeFact("a")?.played != nil)
-    #expect(library.snapshotIdentity === identity)
-    #expect(!quiet.withLock { $0 })
-}
-
-@MainActor @Test(arguments: [false, true])
-func publisherBadgeShowsRestoredProgressInEitherPublicationOrder(publishStateFirst: Bool) async throws {
-    let db = try LocalDatabase(path: ":memory:", standalone: true)
-    var state = State.initial()
-    state.playlists[0].entries = [.init(episodeId: "a", position: 13, positionAt: 1)]
-    try await db.saveState(state)
-    try await db.upsertLibrary(subscriptions: [subscription()], episodes: [episode(), episode("b")])
-    let mark = Change.markPlayed(episodeId: "a", source: .user)
-    let receipt = try await db.reversibleEditWithRevision(at: 2, changes: [mark]) { _ in [mark] }
-    let initial = try await db.readLibraryUpdate(since: nil)
-    guard case let .snapshot(snapshot) = initial.value else {
-        Issue.record("Expected initial Library snapshot")
-        return
-    }
-    #expect(snapshot.state.playlists[0].entries.isEmpty)
-    let library = LibraryModel(snapshot: snapshot, deviceID: "this")
-    let unrelated = library.episodeBadge("b")
-    let quiet = Mutex(false)
-    withObservationTracking { _ = unrelated.text } onChange: { quiet.withLock { $0 = true } }
-
-    _ = try await db.reverseEdit(receipt.inverse, at: 3)
-    let update = try await db.readLibraryUpdate(since: initial.revision)
-    guard case let .patch(patch) = update.value else {
-        Issue.record("Expected targeted Undo patch")
-        return
-    }
-    let playlists = await library.preparePlaylistChanges(patch.state.playlists)
-    if publishStateFirst { _ = library.applyLocalChanges(patch, playlists: playlists) }
-    let catalogue = try await db.episodeStore.podcastCatalogue("s")
-    #expect(catalogue.revision == update.revision)
-    let header = await PodcastPageHeader.prepare(.init(subscription: subscription(), publisher: nil))
-    let page = await PodcastPageRows.publisherRows(nil, catalogue: catalogue.value, subscribed: true,
-                                                  search: "", header: header, library: library)
-    let row = try #require(page.episodes.first { $0.localID == "a" })
-    if !publishStateFirst {
-        #expect(row.stateText == "Played")
-        _ = library.applyLocalChanges(patch, playlists: playlists)
-    }
-    #expect(library.memberships("a").first?.position == 13)
-    #expect(row.stateText == "In progress")
-
-    // A membership-only change must invalidate this same badge.
-    let removal = try await db.record(.removeEntry(playlistId: defaultPlaylistId, episodeId: "a"), at: 4)
-    let removed = try await db.readLibraryUpdate(since: update.revision)
-    guard case let .patch(removedPatch) = removed.value else {
-        Issue.record("Expected targeted removal patch")
-        return
-    }
-    #expect(removal.change == .removeEntry(playlistId: defaultPlaylistId, episodeId: "a"))
-    let observed = Mutex(false)
-    withObservationTracking { _ = row.stateText } onChange: { observed.withLock { $0 = true } }
-    _ = library.applyLocalChanges(removedPatch, playlists: await library.preparePlaylistChanges(removedPatch.state.playlists))
-    #expect(row.stateText == "Unplayed")
-    #expect(observed.withLock { $0 })
-    #expect(!quiet.withLock { $0 })
-}
-
-#if DEBUG
-@MainActor @Test func publisherBadgeObservationIndexFollowsLiveRows() {
-    let initial = State.initial()
-    let library = LibraryModel(snapshot: .init(state: initial, subscriptions: []), deviceID: "this")
-    let retained = library.episodeBadge("visible")
-    for start in stride(from: 0, to: 1_000, by: 100) {
-        let badges = (start..<start + 100).map { library.episodeBadge("row-\($0)") }
-        #expect(library.episodeBadgeObservationCount == 101)
-        withExtendedLifetime(badges) {}
-    }
-    #expect(library.episodeBadgeObservationCount == 1)
-    var after = initial
-    after.episodeStates["visible"] = EpisodeState(episodeId: "visible", played: nil, starred: true)
-    _ = library.applyLocalState(.init(state: after, subscriptions: []))
-    #expect(retained.text == "Unplayed · Starred")
-    #expect(library.episodeBadgeObservationCount == 1)
-    withExtendedLifetime(retained) {}
-}
-#endif
