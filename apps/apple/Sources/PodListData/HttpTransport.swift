@@ -80,6 +80,25 @@ public struct HttpTransport: SyncTransport {
     // Artwork uses its own disk store outside this JSON transport.
     private static let apiCache = URLCache(memoryCapacity: memoryCacheCapacity, diskCapacity: 0)
 
+    // Static initialization schedules the migration once per process, even with multiple scenes.
+    private static let legacyCacheCleanup: Void = {
+        DispatchQueue.global(qos: .utility).async {
+            guard let caches = FileManager.default.urls(for: .cachesDirectory, in: .userDomainMask).first else { return }
+            removeLegacyDiskCache(in: caches)
+        }
+    }()
+
+    package static func scheduleLegacyCacheCleanup() {
+        _ = legacyCacheCleanup
+    }
+
+    static func removeLegacyDiskCache(in caches: URL) {
+        let legacyCache = caches.appendingPathComponent("PodList/HTTP", isDirectory: true)
+        let files = FileManager.default
+        guard files.fileExists(atPath: legacyCache.path) else { return }
+        try? files.removeItem(at: legacyCache)
+    }
+
     private final class State: Sendable {
         let session: URLSession
         let cache: URLCache
@@ -172,9 +191,6 @@ public struct HttpTransport: SyncTransport {
     static func timeout(method: String, path: String) -> TimeInterval {
         let route = path.prefix { $0 != "?" }
         switch route {
-        case "/api/library/refresh" where method == "POST":
-            // An all-feed refresh may wait for several batches of publishers.
-            return 600
         case "/api/subscriptions/import", "/api/subscriptions/bring-over":
             // Bulk transfers can resolve or copy several subscriptions in one request.
             return 120

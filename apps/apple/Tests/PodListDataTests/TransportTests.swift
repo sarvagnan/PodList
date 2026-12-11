@@ -23,6 +23,28 @@ import ProtocolTestSupport
     #expect(throws: SyncResponseFailure.self) { try ServerAddress("http://example.test", allowInsecureLocalhost: true) }
 }
 
+@Test func legacyHTTPDiskCacheCleanupPreservesArtwork() throws {
+    let files = FileManager.default
+    let caches = files.temporaryDirectory.appendingPathComponent(UUID().uuidString, isDirectory: true)
+    let legacyCache = caches.appendingPathComponent("PodList/HTTP", isDirectory: true)
+    let artwork = caches.appendingPathComponent("PodList/Artwork", isDirectory: true)
+    defer { try? files.removeItem(at: caches) }
+    try files.createDirectory(at: legacyCache, withIntermediateDirectories: true)
+    try files.createDirectory(at: artwork, withIntermediateDirectories: true)
+    try Data("old response".utf8).write(to: legacyCache.appendingPathComponent("response"))
+    let cover = artwork.appendingPathComponent("cover")
+    let coverData = Data("artwork".utf8)
+    try coverData.write(to: cover)
+
+    HttpTransport.removeLegacyDiskCache(in: caches)
+    #expect(!files.fileExists(atPath: legacyCache.path))
+    #expect(try Data(contentsOf: cover) == coverData)
+
+    HttpTransport.removeLegacyDiskCache(in: caches)
+    #expect(!files.fileExists(atPath: legacyCache.path))
+    #expect(try Data(contentsOf: cover) == coverData)
+}
+
 private func gunzip(_ data: Data) -> Data? {
     var stream = z_stream()
     guard inflateInit2_(&stream, MAX_WBITS + 16, ZLIB_VERSION, Int32(MemoryLayout<z_stream>.size)) == Z_OK else { return nil }
