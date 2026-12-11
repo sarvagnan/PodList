@@ -492,10 +492,12 @@ describe("Playback", () => {
   )
 
   for (const action of ["retry", "remove"] as const) {
-    it.live(`keeps the unsent listening tail on track ${action}`, () =>
+    it.live(`keeps the unsent listening tail on ${action} after a playback error`, () =>
       Effect.gen(function* () {
-        const start = Date.now() + 86_400_000
-        let at = start
+        const start = new Date()
+        start.setDate(start.getDate() + 1)
+        start.setHours(12, 0, 0, 0)
+        let at = start.getTime()
         const real = yield* Clock.Clock
         yield* withDevice(
           (fake) =>
@@ -515,9 +517,9 @@ describe("Playback", () => {
               yield* eventually(now, (n) => n?.position === 32)
               expect((yield* state).listeningLog ?? {}).toEqual({})
 
+              fake.emit(PlayerEvent.Failed({ message: "Media error" }))
+              yield* eventually(now, (n) => n?.error === "Media error")
               if (action === "retry") {
-                fake.emit(PlayerEvent.Failed({ message: "Media error" }))
-                yield* eventually(now, (n) => n?.error === "Media error")
                 yield* playback.retry
                 yield* eventually(now, (n) => n?.playing === true)
               } else {
