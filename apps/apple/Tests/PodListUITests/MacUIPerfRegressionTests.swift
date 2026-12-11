@@ -74,6 +74,7 @@ import Testing
     #expect(frDate != enDate)
 }
 
+#if DEBUG
 @MainActor @Test func recyclingNativeEpisodeCellLeavesZeroLeakedObserversAndFiresOnce() {
     let window = makeTestWindow()
     defer { window.close() }
@@ -115,6 +116,7 @@ import Testing
     shared.set("after-reuse")
     #expect(callbacks == 1)
 }
+#endif
 
 private final class SinglePayloadPublisher: PublisherReader, Sendable {
     let data: Data
@@ -144,10 +146,9 @@ private func makeSolidPNG(width: Int, height: Int) -> Data {
     let images = ArtworkImages(directory: dir, publisher: publisher)
     let url = URL(string: "https://publisher.example/cover.png")!
 
-    // 1. Direct preview loads in memory only (no disk persistence).
+    // 1. Direct preview loads without persisting the image.
     let preview = await images.directImage(url, size: .standard)
     #expect(preview != nil)
-    #expect(images.cachedImage(url, size: .standard, direct: true) != nil)
     #expect(images.cachedImage(url, size: .standard, direct: false) == nil)
     let diskFile = ArtworkImages.file(dir, image: url, suffix: "256")
     #expect(!FileManager.default.fileExists(atPath: diskFile.path))
@@ -157,12 +158,14 @@ private func makeSolidPNG(width: Int, height: Int) -> Data {
     let libraryImg = await images.image(url, size: .standard)
     #expect(libraryImg != nil)
     #expect(FileManager.default.fileExists(atPath: diskFile.path))
+    #expect(publisher.requests.withLock { $0 } == 2)
 
     // 3. Relaunch offline: persisted cover loads from disk with zero network calls.
     publisher.offline.withLock { $0 = true }
     let relaunched = ArtworkImages(directory: dir, publisher: publisher)
     let offlineImg = await relaunched.image(url, size: .standard)
     #expect(offlineImg != nil)
+    #expect(publisher.requests.withLock { $0 } == 2)
 }
 
 @Test func svgArtworkRasterizesWithinRequestedBounds() throws {

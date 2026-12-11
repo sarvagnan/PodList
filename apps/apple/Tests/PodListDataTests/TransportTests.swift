@@ -1,4 +1,5 @@
 import Foundation
+import Synchronization
 import Testing
 import zlib
 @testable import PodListData
@@ -149,23 +150,48 @@ private final class LoopbackAPI: Sendable {
     }
 }
 
-@Test func httpTransportCachesETagResponsesAndHandles304NotModified() async throws {
-    let payload = #"{"status":"ok","protocolVersion":8}"#
+@Test func privateSyncResponsesRevalidateWithAMemoryOnlyCache() async throws {
+    let revision = Mutex(1)
     let api = try LoopbackAPI { received in
-        if received.header("If-None-Match") == "\"v8\"" {
-            return (304, ["ETag": "\"v8\"", "Cache-Control": "private, no-cache"], Data())
+        let cursor = revision.withLock { $0 }
+        let etag = "\"state-\(cursor)\""
+        if received.header("If-None-Match") == etag {
+            return (304, ["ETag": etag, "Cache-Control": "private, no-cache"], Data())
         }
-        return (200, ["ETag": "\"v8\"", "Cache-Control": "private, no-cache", "Content-Type": "application/json"], Data(payload.utf8))
+        let body = #"{"cursor":\#(cursor),"snapshot":null,"operations":[]}"#
+        return (200, ["ETag": etag, "Cache-Control": "private, no-cache", "Content-Type": "application/json"], Data(body.utf8))
     }
     defer { withExtendedLifetime(api) {} }
-    let cache = URLCache(memoryCapacity: 16 * 1024 * 1024, diskCapacity: 0)
-    let transport = HttpTransport(address: api.address, cache: cache)
+    let transport = HttpTransport(address: api.address)
+    #expect(transport.urlCache.diskCapacity == 0)
+    #expect(transport.urlCache.currentDiskUsage == 0)
+    let path = "/api/sync/pull?since=0"
+    let first = try await transport.request(method: "GET", path: path, body: nil)
+    let second = try await transport.request(method: "GET", path: path, body: nil)
+    #expect(second == first)
+    revision.withLock { $0 = 2 }
+    let third = try await transport.request(method: "GET", path: path, body: nil)
+    #expect(try ProtocolJSON.decode(PullPage.self, from: third).cursor == 2)
+    let requests = api.requests
+    #expect(requests.count == 3)
+    #expect(requests.dropFirst().map { $0.header("If-None-Match") } == ["\"state-1\"", "\"state-1\""])
+    #expect(transport.urlCache.currentDiskUsage == 0)
+}
+
+@Test func httpTransportHealthBypassesCachedServerVersions() async throws {
+    let version = Mutex(7)
+    let api = try LoopbackAPI { _ in
+        let body = #"{"status":"ok","protocolVersion":\#(version.withLock { $0 })}"#
+        return (200, ["Cache-Control": "private, max-age=3600", "Content-Type": "application/json"], Data(body.utf8))
+    }
+    defer { withExtendedLifetime(api) {} }
+    let transport = HttpTransport(address: api.address)
     let first = try await transport.request(method: "GET", path: "/api/health", body: nil)
-    #expect(first == payload)
+    #expect(try ProtocolJSON.decode(Health.self, from: first).protocolVersion == 7)
+    version.withLock { $0 = 8 }
     let second = try await transport.request(method: "GET", path: "/api/health", body: nil)
-    #expect(second == payload)
+    #expect(try ProtocolJSON.decode(Health.self, from: second).protocolVersion == 8)
     #expect(api.requests.count == 2)
-    #expect(api.requests[1].header("If-None-Match") == "\"v8\"")
 }
 
 @Test func httpTransportGzipCompressesLargePostsOnlyAfterServerAdvertisesGzip() async throws {
@@ -176,8 +202,7 @@ private final class LoopbackAPI: Sendable {
         return (200, ["Content-Type": "application/json"], Data(#"{"cursor":1,"accepted":1}"#.utf8))
     }
     defer { withExtendedLifetime(api) {} }
-    let cache = URLCache(memoryCapacity: 16 * 1024 * 1024, diskCapacity: 0)
-    let transport = HttpTransport(address: api.address, cache: cache)
+    let transport = HttpTransport(address: api.address)
     let largeBody = #"{"operations":["# + Array(repeating: #"{"id":"op","text":"repeated-sync-payload-data"}"#, count: 40).joined(separator: ",") + "]}"
     let smallBody = #"{"operations":[]}"#
     #expect(largeBody.utf8.count >= HttpTransport.gzipThresholdBytes)

@@ -113,6 +113,32 @@ private func episode() -> Episode {
     await transport.assertFinished()
 }
 
+@Test func queuedPurgeWaitsForASupportingServerWithoutSendingAnInvalidBatch() async throws {
+    let db = try LocalDatabase(path: ":memory:")
+    try await db.ensureState(); try await db.setMeta("registered", "true")
+    try await db.setMeta("serverProtocolVersion", "5")
+    let pending = try await db.recordAll([.purgePlaylist(playlistId: "p"), .setStar(episodeId: "a", starred: true)], at: 1)
+    let transport = try ScriptedTransport([
+        Step("/api/health", .text(#"{"status":"ok","protocolVersion":4}"#)),
+        Step("/api/library/changes?since=0", library(5)),
+        Step("/api/health", .text(#"{"status":"ok","protocolVersion":5}"#)),
+        Step("/api/sync/push", .text(#"{"cursor":2,"accepted":2}"#)),
+        Step("/api/sync/pull?since=0", pull(2, snapshot: StateRules.replay(.initial(), operations: pending).state)),
+        Step("/api/library/changes?since=5", library(5))
+    ])
+    let client = SyncClient(db: db, transport: transport)
+    await #expect(throws: SyncCompatibilityFailure.self) { try await client.sync() }
+    #expect(try await db.outbox() == pending)
+    #expect(try await db.getMeta("userCursor") == nil)
+    #expect(try await db.getMeta("catalogueCursor") == "5")
+    #expect(await transport.requests.allSatisfy { $0.path != "/api/sync/push" })
+    await client.retry()
+    try await client.sync()
+    #expect(try await db.outbox().isEmpty)
+    #expect(try await db.loadState().episodeStates["a"]?.starred == true)
+    await transport.assertFinished()
+}
+
 @Test func standalonePurgeNeedsNoServerAndNeverQueuesAnOutboxOperation() async throws {
     let db = try LocalDatabase(path: ":memory:", standalone: true)
     try await db.ensureState()
@@ -490,7 +516,7 @@ private func episode() -> Episode {
     try await db.record(.recordListening(amounts: [ListeningAmount(day: "2026-12-10", subscriptionId: "s1", seconds: 8)]), at: 70_000, id: "rl-2")
 
     let transport = try ScriptedTransport([
-        Step("/api/sync/push", .text(#"{"cursor":10,"accepted":6}"#)),
+        Step("/api/sync/push", .text(#"{"cursor":10,"accepted":7}"#)),
         Step("/api/sync/pull?since=0", pull(10, snapshot: try await db.loadState())),
         Step("/api/library/changes?since=0", library())
     ])
@@ -500,15 +526,19 @@ private func episode() -> Episode {
     struct PushPayload: Decodable { let operations: [Operation] }
     let pushRequest = try #require(await transport.requests.first { $0.path == "/api/sync/push" })
     let pushed = try ProtocolJSON.decode(PushPayload.self, from: try #require(pushRequest.body)).operations
-    #expect(pushed.map(\.id) == ["add-1", "rp-3", "rp-e2", "star-1", "rp-4", "rl-2"])
+    #expect(pushed.map(\.id) == ["add-1", "rp-1", "rp-3", "rp-e2", "star-1", "rp-4", "rl-2"])
     #expect(pushed[1].change == .reportPosition(
+        playlistId: defaultPlaylistId, episodeId: "e1", position: 15, listenedAt: 15_000,
+        listening: [ListeningAmount(day: "2026-12-09", subscriptionId: "s1", seconds: 30)]
+    ))
+    #expect(pushed[2].change == .reportPosition(
         playlistId: defaultPlaylistId, episodeId: "e1", position: 45, listenedAt: 45_000,
         listening: [
-            ListeningAmount(day: "2026-12-09", subscriptionId: "s1", seconds: 40),
+            ListeningAmount(day: "2026-12-09", subscriptionId: "s1", seconds: 10),
             ListeningAmount(day: "2026-12-10", subscriptionId: "s1", seconds: 5)
         ]
     ))
-    #expect(pushed[5].change == .recordListening(amounts: [
+    #expect(pushed[6].change == .recordListening(amounts: [
         ListeningAmount(day: "2026-12-10", subscriptionId: "s1", seconds: 15)
     ]))
     #expect(try await db.outbox().isEmpty)
@@ -524,20 +554,22 @@ private func episode() -> Episode {
     try await db.record(.reportPosition(playlistId: defaultPlaylistId, episodeId: "e1", position: 30, listenedAt: 30_000,
                                         listening: [ListeningAmount(day: "2026-12-09", subscriptionId: "s1", seconds: 15)]), at: 30_000, id: "rp-2")
     let transport = try ScriptedTransport([
-        Step("/api/sync/push", .text(#"{"cursor":2,"accepted":2}"#)),
+        Step("/api/sync/push", .text(#"{"cursor":3,"accepted":3}"#)),
         Step("/api/sync/pull?since=0", .offline),
         Step("/api/library/changes?since=0", library()),
-        Step("/api/sync/push", .text(#"{"cursor":3,"accepted":1}"#)),
-        Step("/api/sync/pull?since=0", pull(3, snapshot: .initial())),
+        Step("/api/sync/push", .text(#"{"cursor":5,"accepted":2}"#)),
+        Step("/api/sync/pull?since=0", pull(5, snapshot: .initial())),
         Step("/api/library/changes?since=0", library())
     ])
     let sync = SyncClient(db: db, transport: transport)
     await #expect(throws: Offline.self) { try await sync.sync() }
-    // New ReportPosition arrives after push succeeded but pull failed.
+    // Three reports arrive after the push succeeded but the pull failed.
+    try await db.record(.reportPosition(playlistId: defaultPlaylistId, episodeId: "e1", position: 35, listenedAt: 35_000,
+                                        listening: [ListeningAmount(day: "2026-12-09", subscriptionId: "s1", seconds: 5)]), at: 35_000, id: "rp-3")
     try await db.record(.reportPosition(playlistId: defaultPlaylistId, episodeId: "e1", position: 45, listenedAt: 45_000,
-                                        listening: [ListeningAmount(day: "2026-12-09", subscriptionId: "s1", seconds: 15)]), at: 45_000, id: "rp-3")
-    try await db.record(.reportPosition(playlistId: defaultPlaylistId, episodeId: "e1", position: 60, listenedAt: 60_000,
-                                        listening: [ListeningAmount(day: "2026-12-09", subscriptionId: "s1", seconds: 15)]), at: 60_000, id: "rp-4")
+                                        listening: [ListeningAmount(day: "2026-12-09", subscriptionId: "s1", seconds: 10)]), at: 45_000, id: "rp-4")
+    try await db.record(.reportPosition(playlistId: defaultPlaylistId, episodeId: "e1", position: 55, listenedAt: 55_000,
+                                        listening: [ListeningAmount(day: "2026-12-09", subscriptionId: "s1", seconds: 15)]), at: 55_000, id: "rp-5")
     try await sync.sync()
     await transport.assertFinished()
 
@@ -545,26 +577,25 @@ private func episode() -> Episode {
     let pushes = await transport.requests.filter { $0.path == "/api/sync/push" }
     let first = try ProtocolJSON.decode(PushPayload.self, from: try #require(pushes[0].body)).operations
     let second = try ProtocolJSON.decode(PushPayload.self, from: try #require(pushes[1].body)).operations
-    #expect(first.map(\.id) == ["add-1", "rp-2"])
-    // rp-2 stays intact (already sent); rp-3 and rp-4 coalesce into rp-4 (30s) without absorbing rp-2's 30s.
-    #expect(second.map(\.id) == ["add-1", "rp-2", "rp-4"])
-    #expect(second[1].change == first[1].change)
-    #expect(second[2].change == .reportPosition(
-        playlistId: defaultPlaylistId, episodeId: "e1", position: 60, listenedAt: 60_000,
-        listening: [ListeningAmount(day: "2026-12-09", subscriptionId: "s1", seconds: 30)]
+    #expect(first.map(\.id) == ["add-1", "rp-1", "rp-2"])
+    #expect(second.map(\.id) == ["add-1", "rp-1", "rp-2", "rp-3", "rp-5"])
+    #expect(Array(second.prefix(first.count)) == first)
+    #expect(second[3].change == .reportPosition(
+        playlistId: defaultPlaylistId, episodeId: "e1", position: 35, listenedAt: 35_000,
+        listening: [ListeningAmount(day: "2026-12-09", subscriptionId: "s1", seconds: 15)]
     ))
-    // Replaying both pushes on a server deduplicates rp-2 and sums to exact 60s.
+    // Replaying both pushes deduplicates the attempted operations and sums to 60s.
     let replayed = StateRules.replay(.initial(), operations: first + second)
     #expect(replayed.state.listeningLog?["2026-12-09"]?["s1"] == 60)
 }
 
-@Test func coalescedOutboxEchoReconcilesRewindTimelineAcrossRestart() async throws {
+@Test func coalescedOutboxPreservesMinuteSpacedTimelineAcrossRestart() async throws {
     let dir = FileManager.default.temporaryDirectory.appendingPathComponent("podlist-coalesce-\(UUID())")
     try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
     defer { try? FileManager.default.removeItem(at: dir) }
     let path = dir.appendingPathComponent("library.sqlite").path
 
-    let baseTime: Int64 = 1_700_000_000_000
+    let baseTime: Int64 = 1_700_000_040_000
     var initial = State.initial()
     initial = StateRules.apply(initial, change: .addEntry(playlistId: defaultPlaylistId, episodeId: "ep-1", placement: .last), at: baseTime)
     initial = StateRules.apply(initial, change: .setCursor(playlistId: defaultPlaylistId, episodeId: "ep-1"), at: baseTime)
@@ -574,7 +605,13 @@ private func episode() -> Episode {
         let db = try LocalDatabase(path: path)
         try await db.commitPull(PullPage(cursor: 10, snapshot: initial, operations: []), sent: [])
 
-        // Two ReportPosition ops 75s apart: local state records two distinct rewind points.
+        // The first report is a Timeline point, the second can fold into it, and the third is another point.
+        try await db.record(
+            .reportPosition(playlistId: defaultPlaylistId, episodeId: "ep-1", position: 95, listenedAt: baseTime + 5_000,
+                            listening: [ListeningAmount(day: "2026-12-10", subscriptionId: "sub-1", seconds: 5)]),
+            at: baseTime + 5_000,
+            id: "rp-0"
+        )
         try await db.record(
             .reportPosition(playlistId: defaultPlaylistId, episodeId: "ep-1", position: 100, listenedAt: baseTime + 10_000,
                             listening: [ListeningAmount(day: "2026-12-10", subscriptionId: "sub-1", seconds: 15)]),
@@ -592,9 +629,9 @@ private func episode() -> Episode {
         let beforeTimeline = try #require(localBeforeCoalesce.playlists.first(where: { $0.id == defaultPlaylistId })).timeline
         #expect(beforeTimeline.count >= 2)
 
-        // Coalesce collapses both into a single ReportPosition op, then simulate a failed pull & restart.
         coalescedBatch = try await db.coalesceOutbox()
-        #expect(coalescedBatch.count == 1)
+        #expect(coalescedBatch.map(\.id) == ["rp-0", "rp-2"])
+        try await db.markOutboxPushAttempted(coalescedBatch)
     }
 
     // Reopen after simulated restart: outbox is already coalesced, but marker persists.
@@ -602,7 +639,7 @@ private func episode() -> Episode {
     let resent = try await reopened.coalesceOutbox()
     #expect(resent == coalescedBatch)
 
-    // Server echoes the coalesced single operation back.
+    // Server echoes the preserved reports back.
     try await reopened.commitPull(PullPage(cursor: 11, snapshot: nil, operations: resent), sent: resent)
 
     let confirmed = try #require(try await reopened.confirmedState())
@@ -611,4 +648,39 @@ private func episode() -> Episode {
     let confirmedTimeline = try #require(confirmed.playlists.first(where: { $0.id == defaultPlaylistId })).timeline
     let localTimeline = try #require(local.playlists.first(where: { $0.id == defaultPlaylistId })).timeline
     #expect(localTimeline == confirmedTimeline)
+    #expect(confirmedTimeline.map(\.at) == [baseTime + 5_000, baseTime + 85_000])
+    #expect(confirmed.listeningLog?["2026-12-10"]?["sub-1"] == 35)
+}
+
+@Test(arguments: [[15_200], [14_850, 15_250, 15_700, 15_150, 15_300]] as [[Int64]])
+func coalescingAnHourOfPlaybackKeepsEveryTimelinePoint(intervals: [Int64]) throws {
+    let start: Int64 = 1_700_000_040_000
+    let episodeID = "ep-1"
+    var initial = StateRules.apply(.initial(), change: .addEntry(
+        playlistId: defaultPlaylistId, episodeId: episodeID, placement: .last), at: start - 60_000)
+    // The first offline update is still within a minute of a confirmed checkpoint.
+    initial = StateRules.apply(initial, change: .reportPosition(
+        playlistId: defaultPlaylistId, episodeId: episodeID, position: 30, listenedAt: start - 30_000),
+        at: start - 30_000)
+
+    var reports: [Operation] = []
+    var at = start
+    while at < start + 3_600_000 {
+        let interval = intervals[reports.count % intervals.count]
+        at += interval
+        let sequence = Int64(reports.count)
+        reports.append(Operation(id: "report-\(sequence)", deviceId: "device", sequence: sequence, recordedAt: at,
+                                 change: .reportPosition(playlistId: defaultPlaylistId, episodeId: episodeID,
+                                                         position: 60 + Double(at - start) / 1_000, listenedAt: at,
+                                                         listening: [ListeningAmount(day: "2026-12-10", subscriptionId: "s1", seconds: 15)])))
+    }
+    let compacted = LocalDatabase.coalesceOperations(reports, initialState: initial)
+    let original = StateRules.replay(initial, operations: reports).state
+    let replayed = StateRules.replay(initial, operations: compacted).state
+    #expect(compacted.count < reports.count / 2)
+    let keptIDs = Set(compacted.map(\.id))
+    #expect(compacted.map(\.id) == reports.map(\.id).filter { keptIDs.contains($0) })
+    #expect(replayed.playlists.first?.timeline == original.playlists.first?.timeline)
+    #expect(replayed.playlists.first?.entries == original.playlists.first?.entries)
+    #expect(replayed.listeningLog == original.listeningLog)
 }

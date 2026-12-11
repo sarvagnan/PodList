@@ -103,7 +103,7 @@ struct PlayerBar: SwiftUI.View {
 
     private func transport(_ value: PlaybackDisplay.Metadata) -> some SwiftUI.View {
         HStack(spacing: 10) {
-            Button(action: openNowPlaying) { ArtworkView(url: value.artwork, title: value.podcast, size: 48, initials: controller.artworkInitials, resolution: .thumbnail) }
+            Button(action: openNowPlaying) { ArtworkView(url: value.artwork, title: value.podcast, size: 48, initials: controller.artworkInitials) }
                 .buttonStyle(.plain).modifier(MacButtonShape(cornerRadius: 8))
                 .help("Open Now Playing").accessibilityLabel("Open Now Playing")
                 .modifier(NowPlayingFocusModifier(bindings: focus, target: .artwork))

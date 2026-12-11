@@ -376,23 +376,32 @@ public actor PodcastLibrary {
         if summary.failed > 0 { throw FeedRefreshFailure.feedsFailed(summary.failed) }
     }
 
-    public func refreshAllFeeds() async throws -> RefreshSummary {
+    public func refreshAllFeeds(progress: (@Sendable (Int, Int) async -> Void)? = nil) async throws -> RefreshSummary {
         if let transport {
-            return try ProtocolJSON.decode(from: await transport.request(method: "POST", path: "/api/library/refresh", body: nil))
-        }
-        return try await pollFeeds()
-    }
-
-    public func refreshAllFeeds(progress: @escaping @Sendable (Int, Int) async -> Void) async throws -> RefreshSummary {
-        if let transport {
+            // One request per feed lets the server enforce its interval and lets Cancel
+            // stop the loop before we send a request for the next publisher.
+            let subscriptions = try await db.readSubscriptions(activeOnly: true)
+            await progress?(0, subscriptions.count)
+            var updated = 0, notModified = 0, failed = 0
+            var skipped: [SkippedFeed] = []
+            for (index, subscription) in subscriptions.enumerated() {
+                try Task.checkCancellation()
+                do {
+                    switch try await refreshSubscription(subscription.id, using: transport) {
+                    case .updated: updated += 1
+                    case .notModified: notModified += 1
+                    case let .notDue(checkedAt):
+                        skipped.append(SkippedFeed(subscriptionId: subscription.id, checkedAt: checkedAt))
+                    }
+                } catch FeedRefreshFailure.publisherFailed, FeedRefreshFailure.subscriptionNotFound {
+                    failed += 1
+                }
+                try Task.checkCancellation()
+                await progress?(index + 1, subscriptions.count)
+            }
             try Task.checkCancellation()
-            let summary: RefreshSummary = try ProtocolJSON.decode(
-                from: await transport.request(method: "POST", path: "/api/library/refresh", body: nil)
-            )
-            try Task.checkCancellation()
-            let total = summary.checked + summary.skipped.count
-            if total > 0 { await progress(total, total) }
-            return summary
+            return RefreshSummary(checked: subscriptions.count - skipped.count, updated: updated, notModified: notModified,
+                                  failed: failed, skipped: skipped)
         }
         return try await pollFeeds(progress: progress)
     }
