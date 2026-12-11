@@ -148,6 +148,36 @@ describe("publisher media", () => {
     expect(fetcher).toHaveBeenCalledTimes(1)
   })
 
+  it("shares the publisher original across concurrent and later artwork sizes", async () => {
+    const cache = createArtworkCache()
+    const original = new Uint8Array([1, 2, 3])
+    const fetcher = vi.fn(
+      async () =>
+        new Response(original, {
+          headers: { "content-type": "image/jpeg" }
+        })
+    )
+    const resizeArtwork = vi.fn((bytes: Uint8Array, size: number) => {
+      expect(bytes).toEqual(original)
+      return { bytes: new Uint8Array([size / 64]), contentType: "image/webp" }
+    })
+    const get = async (size: number) => {
+      const { url } = request(undefined, "/publisher/artwork")
+      url.searchParams.set("size", String(size))
+      const response = await publisherMedia(new Request(url), url, "artwork", fetcher, {
+        artworkCache: cache,
+        resizeArtwork
+      })
+      return new Uint8Array(await response.arrayBuffer())
+    }
+    expect(await Promise.all([get(256), get(512)])).toEqual([
+      new Uint8Array([4]),
+      new Uint8Array([8])
+    ])
+    expect(await get(256)).toEqual(new Uint8Array([4]))
+    expect(fetcher).toHaveBeenCalledTimes(1)
+  })
+
   it("persists cached artwork to disk and enforces bounded disk/memory cache limits", async () => {
     const dir = await mkdtemp(join(tmpdir(), "podlist-artwork-test-"))
     try {
