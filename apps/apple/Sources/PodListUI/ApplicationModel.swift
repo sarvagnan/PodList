@@ -535,7 +535,7 @@ public final class ApplicationModel {
         refreshingFeeds = target
         feedRefreshIssue = nil; feedRefreshStatus = nil
         announcements.status(feedRefreshProgress)
-        let request = Task<RefreshSummary, any Error> {
+        let request = Task<RefreshSummary, any Error> { [weak self] in
             switch target {
             case .all:
                 return try await source.refreshAllFeeds { [weak self] completed, total in

@@ -23,8 +23,9 @@ private final class DraftFieldEditor: NSTextView {
     let field = DraftFieldEditor()
     let manager = try #require(field.undoManager)
     manager.groupsByEvent = false
-    var focusedEditor: NSTextView?
-    let menu = MacTextUndo(editor: { focusedEditor })
+    @MainActor final class EditorBox { var editor: NSTextView? }
+    let box = EditorBox()
+    let menu = MacTextUndo(editor: { box.editor })
     func settleMenu() async {
         await withCheckedContinuation { continuation in
             DispatchQueue.main.async { continuation.resume() }
@@ -32,7 +33,7 @@ private final class DraftFieldEditor: NSTextView {
     }
 
     #expect(menu.state == nil)
-    focusedEditor = field
+    box.editor = field
     NotificationCenter.default.post(name: NSControl.textDidBeginEditingNotification, object: nil)
     await settleMenu()
     #expect(menu.state?.canUndo == false)
@@ -50,7 +51,7 @@ private final class DraftFieldEditor: NSTextView {
     #expect(menu.perform(redo: true))
     #expect(field.string == "Tour draft")
 
-    focusedEditor = nil
+    box.editor = nil
     NotificationCenter.default.post(name: NSControl.textDidEndEditingNotification, object: nil)
     await settleMenu()
     #expect(menu.state == nil)

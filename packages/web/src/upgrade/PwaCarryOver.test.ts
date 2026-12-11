@@ -3,7 +3,7 @@ import { Operation, PlaybackSettings, State, Units } from "@podlist/domain"
 import { Effect, Layer, Schema } from "effect"
 import * as Reactivity from "effect/reactivity/Reactivity"
 import { SqlClient } from "effect/sql"
-import { createElement, StrictMode } from "react"
+import { act, createElement, StrictMode } from "react"
 import { createRoot } from "react-dom/client"
 import { afterEach, describe, expect, it, vi } from "vitest"
 import * as LocalDb from "../platform/LocalDb.ts"
@@ -121,6 +121,21 @@ afterEach(async () => {
     if (error.name !== "NotFoundError") throw error
   })
 })
+
+const waitForAct = async (check: () => void) => {
+  const deadline = Date.now() + 5_000
+  while (true) {
+    await act(async () => {
+      await new Promise((resolve) => setTimeout(resolve, 25))
+    })
+    try {
+      check()
+      return
+    } catch (error) {
+      if (Date.now() >= deadline) throw error
+    }
+  }
+}
 
 describe("one-time PWA carry-over using the actual OPFS database", () => {
   it("flushes Operations, Position and Listening once, retaining old identity/order, then deletes only that DB", async () => {
@@ -268,28 +283,36 @@ describe("one-time PWA carry-over using the actual OPFS database", () => {
     document.body.append(container)
     const root = createRoot(container)
     try {
-      root.render(
-        createElement(
-          StrictMode,
-          null,
-          createElement(PwaUpgradeGate, null, createElement("p", null, "Online app is ready"))
+      await act(async () => {
+        root.render(
+          createElement(
+            StrictMode,
+            null,
+            createElement(PwaUpgradeGate, null, createElement("p", null, "Online app is ready"))
+          )
         )
-      )
-      await vi.waitFor(() =>
+      })
+      await waitForAct(() =>
         expect(container.textContent).toContain("Sending 3 changes saved by the previous version…")
       )
       expect(container.textContent).not.toContain("Online app is ready")
-      release()
-      await vi.waitFor(() => expect(container.querySelector("button")?.textContent).toBe("Retry"))
+      await act(async () => {
+        release()
+      })
+      await waitForAct(() => expect(container.querySelector("button")?.textContent).toBe("Retry"))
       expect(await legacyFiles(name)).not.toBeNull()
-      container.querySelector("button")?.click()
-      await vi.waitFor(() => expect(container.textContent).toBe("Online app is ready"))
+      await act(async () => {
+        container.querySelector("button")?.click()
+      })
+      await waitForAct(() => expect(container.textContent).toBe("Online app is ready"))
       expect(submitted).toHaveLength(2)
       expect(submitted[0]).toEqual(submitted[1])
       expect(await legacyFiles(name)).toBeNull()
     } finally {
       release()
-      root.unmount()
+      await act(async () => {
+        root.unmount()
+      })
       container.remove()
     }
   })
@@ -306,19 +329,23 @@ describe("one-time PWA carry-over using the actual OPFS database", () => {
     document.body.append(container)
     const root = createRoot(container)
     try {
-      root.render(
-        createElement(
-          StrictMode,
-          null,
-          createElement(PwaUpgradeGate, null, createElement("p", null, "Clean visit ready"))
+      await act(async () => {
+        root.render(
+          createElement(
+            StrictMode,
+            null,
+            createElement(PwaUpgradeGate, null, createElement("p", null, "Clean visit ready"))
+          )
         )
-      )
-      await vi.waitFor(() => expect(container.textContent).toBe("Clean visit ready"))
+      })
+      await waitForAct(() => expect(container.textContent).toBe("Clean visit ready"))
       expect(unregister).toHaveBeenCalledOnce()
       expect(await caches.keys()).not.toContain("workbox-clean-visit")
       expect(await caches.keys()).not.toContain("artwork")
     } finally {
-      root.unmount()
+      await act(async () => {
+        root.unmount()
+      })
       container.remove()
     }
   })

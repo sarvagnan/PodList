@@ -183,13 +183,17 @@ private struct ShowNotesScroll<Content: SwiftUI.View>: NSViewRepresentable {
     }
 
     final class ScrollView: NSScrollView {
+        private struct HitTestResult: @unchecked Sendable { let value: Any? }
+
         override func accessibilityHitTest(_ point: NSPoint) -> Any? {
-            if let documentView,
-               let window, window.convertToScreen(contentView.convert(contentView.bounds, to: nil)).contains(point),
-               let child = accessibleChild(in: documentView, at: point) {
-                return child
-            }
-            return super.accessibilityHitTest(point)
+            MainActor.assumeIsolated {
+                if let documentView,
+                   let window, window.convertToScreen(contentView.convert(contentView.bounds, to: nil)).contains(point),
+                   let child = accessibleChild(in: documentView, at: point) {
+                    return HitTestResult(value: child)
+                }
+                return HitTestResult(value: super.accessibilityHitTest(point))
+            }.value
         }
 
         private nonisolated func accessibleChild(in parent: AnyObject, at point: NSPoint) -> AnyObject? {

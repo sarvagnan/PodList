@@ -7,6 +7,7 @@ export default defineProject({
   test: {
     name: "web",
     include: ["src/**/*.test.ts"],
+    setupFiles: ["./src/test-setup.ts"],
     // Media playback stalls in a test frame that runs alongside others, so files run one at a time.
     fileParallelism: false,
     browser: {

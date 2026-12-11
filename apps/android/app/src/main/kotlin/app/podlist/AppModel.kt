@@ -317,7 +317,7 @@ class AppModel(application: Application) : AndroidViewModel(application) {
     internal suspend fun discardServerDraft(): (suspend () -> Unit)? = editLock.withLock {
         val before = replaceServerDraft(ServerDraft(null, null))
         val current = session.value
-        if (current == null) return@withLock { replaceServerDraft(before); Unit }
+        if (current == null) return@withLock { replaceServerDraft(before) }
         recordHistory(current, AppMessage(R.string.draft_discarded), serverDraftStep(before))
         null
     }

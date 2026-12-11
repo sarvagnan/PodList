@@ -50,9 +50,6 @@
     "playwright": "1.65.0",
     "tailwindcss": "4.3.5",
     "vite": "8.3.6",
-    "vite-plugin-pwa": "2.0.0",
-    "vitest": "5.1.0",
-    "workbox-build": "7.4.1",
-    "workbox-window": "7.4.1"
+    "vitest": "5.1.0"
   }
 }

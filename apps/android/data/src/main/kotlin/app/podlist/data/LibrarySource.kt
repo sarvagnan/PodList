@@ -510,7 +510,7 @@ class DeviceLibrary(
 
         val outcome = if (existingFuture != null) {
             try {
-                existingFuture!!.get()
+                existingFuture.get()
             } catch (e: ExecutionException) {
                 throw (e.cause ?: e)
             }

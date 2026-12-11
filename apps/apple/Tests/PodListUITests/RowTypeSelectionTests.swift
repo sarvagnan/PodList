@@ -34,9 +34,13 @@ import Testing
     defer { probe.stopObserving() }
     #expect(window.makeFirstResponder(table))
     func key(_ text: String, modifiers: NSEvent.ModifierFlags = [], at time: Double = 1) throws -> NSEvent {
-        try #require(NSEvent.keyEvent(with: .keyDown, location: .zero, modifierFlags: modifiers, timestamp: time,
+        guard let event = NSEvent.keyEvent(with: .keyDown, location: .zero, modifierFlags: modifiers, timestamp: time,
             windowNumber: window.windowNumber, context: nil, characters: text, charactersIgnoringModifiers: text,
-            isARepeat: false, keyCode: 0))
+            isARepeat: false, keyCode: 0) else {
+            Issue.record("Could not construct key event for \(text)")
+            throw CancellationError()
+        }
+        return event
     }
     #expect(probe.handleKey(try key("j")) == nil)
     #expect(probe.handleKey(try key("o", at: 1.1)) == nil)
