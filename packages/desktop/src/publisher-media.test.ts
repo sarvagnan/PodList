@@ -247,6 +247,52 @@ describe("publisher media", () => {
     }
   })
 
+  it("refreshes artwork in memory and on disk after the existing seven-day max-age", async () => {
+    const dir = await mkdtemp(join(tmpdir(), "podlist-artwork-expiry-"))
+    const clock = vi.spyOn(Date, "now")
+    try {
+      const start = clock()
+      const age = 7 * 24 * 60 * 60 * 1000
+      const { url, input } = request(undefined, "/publisher/artwork")
+      const fetcher = vi.fn(
+        async () =>
+          new Response("old", {
+            headers: { "content-type": "image/jpeg" }
+          })
+      )
+      const cache = createArtworkCache({ cacheDir: dir })
+      const get = (artworkCache = cache) =>
+        publisherMedia(input, url, "artwork", fetcher, { artworkCache })
+      clock.mockReturnValue(start)
+      expect(await (await get()).text()).toBe("old")
+      await cache.flush?.()
+
+      const reopened = createArtworkCache({ cacheDir: dir })
+      clock.mockReturnValue(start + age - 1000)
+      expect(await (await get(reopened)).text()).toBe("old")
+      expect(fetcher).toHaveBeenCalledTimes(1)
+
+      clock.mockReturnValue(start + age)
+      fetcher.mockRejectedValueOnce(new Error("Offline"))
+      expect(await (await get()).text()).toBe("old")
+      fetcher.mockImplementation(
+        async () =>
+          new Response("new", {
+            headers: { "content-type": "image/jpeg" }
+          })
+      )
+      const diskOnly = createArtworkCache({ cacheDir: dir })
+      expect(await (await get(diskOnly)).text()).toBe("new")
+      await diskOnly.flush?.()
+      expect(await (await get()).text()).toBe("new")
+      expect(fetcher).toHaveBeenCalledTimes(4)
+      await cache.flush?.()
+    } finally {
+      clock.mockRestore()
+      await rm(dir, { recursive: true, force: true })
+    }
+  })
+
   it("enforces the 16 MiB artwork cap on both Content-Length and streamed bodies", async () => {
     const cache = createArtworkCache()
     const { url, input } = request(undefined, "/publisher/artwork")
