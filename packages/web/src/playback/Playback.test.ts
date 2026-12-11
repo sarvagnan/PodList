@@ -491,6 +491,56 @@ describe("Playback", () => {
     )
   )
 
+  for (const action of ["retry", "remove"] as const) {
+    it.live(`keeps the unsent listening tail on track ${action}`, () =>
+      Effect.gen(function* () {
+        const start = Date.now() + 86_400_000
+        let at = start
+        const real = yield* Clock.Clock
+        yield* withDevice(
+          (fake) =>
+            Effect.gen(function* () {
+              const playback = yield* Playback
+              const engine = yield* SyncEngine
+              if (action === "remove") {
+                yield* engine.record(
+                  change({ _tag: "RemoveEntry", playlistId: "default", episodeId: "e1" })
+                )
+              }
+              yield* eventually(now, (n) => n?.episodeId === "e2" && n.position === 20)
+              yield* playback.play
+              yield* eventually(now, (n) => n?.playing === true)
+              at += 8000
+              fake.emit(PlayerEvent.Position({ seconds: 32, duration: 600 }))
+              yield* eventually(now, (n) => n?.position === 32)
+              expect((yield* state).listeningLog ?? {}).toEqual({})
+
+              if (action === "retry") {
+                fake.emit(PlayerEvent.Failed({ message: "Media error" }))
+                yield* eventually(now, (n) => n?.error === "Media error")
+                yield* playback.retry
+                yield* eventually(now, (n) => n?.playing === true)
+              } else {
+                yield* engine.record(
+                  change({ _tag: "RemoveEntry", playlistId: "default", episodeId: "e2" })
+                )
+                yield* eventually(now, (n) => n === null)
+              }
+
+              const amounts = Object.values((yield* state).listeningLog ?? {})
+              expect(amounts).toEqual([{ s: 8 }])
+            }),
+          { reportEveryMillis: 15_000 }
+        ).pipe(
+          Effect.provideService(
+            Clock.Clock,
+            playbackClock(real, () => at)
+          )
+        )
+      })
+    )
+  }
+
   const chapterLookups = (answers: Array<"offline" | ReadonlyArray<string>>) => {
     const asked: Array<string> = []
     const transport = Transport.of({
