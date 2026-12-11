@@ -4,6 +4,12 @@ import { type Device, Library, Operation, PlaybackSettings, State, Units } from 
 import { type Context, Effect, Layer, Schema, SubscriptionRef } from "effect"
 import * as Reactivity from "effect/reactivity/Reactivity"
 import { SqlClient } from "effect/sql"
+import {
+  entryMembershipKey,
+  episodeFactsKey,
+  playedKey,
+  progressMembershipKey
+} from "../data/DataLayer.ts"
 import * as LocalDb from "../platform/LocalDb.ts"
 import { localWorkLayer } from "../platform/LocalWorkLive.ts"
 import { restoreStateClasses } from "../platform/workerState.ts"
@@ -298,6 +304,51 @@ describe("SyncEngine", () => {
     })
   )
 
+  it.effect("invalidates progress membership only when an Entry crosses zero", () =>
+    Effect.gen(function* () {
+      const server = makeServer()
+      const db = yield* newDatabase
+      yield* Effect.gen(function* () {
+        const engine = yield* SyncEngine
+        const reactivity = yield* Reactivity.Reactivity
+        yield* engine.record(add("e1"))
+        const invalidated: string[] = []
+        for (const key of [entryMembershipKey, playedKey, episodeFactsKey, progressMembershipKey]) {
+          const stop = reactivity.registerUnsafe([key], () => invalidated.push(key))
+          yield* Effect.addFinalizer(() => Effect.sync(stop))
+        }
+        const position = (seconds: number) =>
+          engine.record(
+            change({
+              _tag: "ReportPosition",
+              playlistId: "default",
+              episodeId: "e1",
+              position: seconds,
+              listenedAt: Date.now()
+            })
+          )
+        yield* position(15)
+        expect(invalidated.splice(0)).toEqual([progressMembershipKey])
+        yield* position(30)
+        yield* engine.record(
+          change({
+            _tag: "RecordListening",
+            amounts: [{ day: "2026-04-01", subscriptionId: "s", seconds: 15 }]
+          })
+        )
+        expect(invalidated).toEqual([])
+        yield* position(0)
+        expect(invalidated.splice(0)).toEqual([progressMembershipKey])
+        yield* engine.record(
+          change({ _tag: "MarkPlayed", episodeId: "e1", source: { _tag: "User" } })
+        )
+        expect(invalidated).toEqual(
+          expect.arrayContaining([playedKey, episodeFactsKey, entryMembershipKey])
+        )
+      }).pipe(Effect.provide(device(server, db)))
+    })
+  )
+
   it.effect("queues imported Operations and their checkpoint together", () =>
     Effect.gen(function* () {
       const server = makeServer()
@@ -535,6 +586,40 @@ describe("SyncEngine", () => {
     })
   })
 
+  it.effect("keeps a minute of Timeline history per report across an hour offline", () =>
+    Effect.gen(function* () {
+      const server = makeServer()
+      const db = yield* newDatabase
+      yield* Effect.gen(function* () {
+        const engine = yield* SyncEngine
+        yield* engine.record(add("e1"))
+        yield* engine.sync
+        const start = Math.ceil(Date.now() / 60_000) * 60_000
+        for (let i = 0; i < 240; i++) {
+          yield* engine.record(
+            change({
+              _tag: "ReportPosition",
+              playlistId: "default",
+              episodeId: "e1",
+              position: 15 * (i + 1),
+              listenedAt: start + 15_000 * i,
+              listening: [{ day: "2026-04-01", subscriptionId: "s", seconds: 15 }]
+            })
+          )
+        }
+        yield* engine.sync
+        const reports = server.pushedBatches.at(-1) ?? []
+        expect(reports).toHaveLength(60)
+        expect(new Set(reports.map(({ id }) => id)).size).toBe(60)
+        const state = server.state()
+        expect(state.playlists[0]?.timeline.map(({ position }) => position)).toEqual(
+          Array.from({ length: 60 }, (_, i) => 60 * (i + 1))
+        )
+        expect(state.listeningLog?.["2026-04-01"]?.s).toBe(3600)
+      }).pipe(Effect.provide(device(server, db)))
+    })
+  )
+
   it.effect(
     "coalesces queued ReportPosition/RecordListening ops before push and never double-counts across lost-response retries or restarts",
     () =>
@@ -551,7 +636,7 @@ describe("SyncEngine", () => {
             listening: [{ day: "2026-04-01", subscriptionId: "s", seconds }]
           })
 
-        const baseAt = Date.now() + 10_000
+        const baseAt = Math.ceil(Date.now() / 60_000) * 60_000
         yield* Effect.gen(function* () {
           const engine = yield* SyncEngine
           yield* engine.record(add("e1"))

@@ -5,10 +5,6 @@ import type { Offline } from "../sync/Transport.ts"
 
 /** Invalidated after Library metadata changes, for both local and server-backed readers. */
 export const catalogueKey = "catalogue"
-/** Invalidated by the online adapter when the server's confirmed State changes. Its reads
- * are computed from that State, so an edit only matters to them once the server has it.
- * This tab's own position reports skip it unless a Position crosses 0 (see readsChanged). */
-export const serverStateKey = "server:state"
 export const playedKey = "local:played"
 export const episodeFactsKey = "local:episode-facts"
 /** Invalidated when an Episode's Chapters are found, by playback or from a download: its own

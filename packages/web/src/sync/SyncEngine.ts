@@ -7,6 +7,7 @@ import {
   Protocol,
   State,
   StateStore,
+  TimelineRules,
   Units
 } from "@podlist/domain"
 import { Context, Duration, Effect, Layer, Queue, Schema, Semaphore, SubscriptionRef } from "effect"
@@ -183,8 +184,8 @@ const mergeListeningAmounts = (
 }
 
 /**
- * Coalesces consecutive unpushed ReportPosition ops for the same (playlistId, episodeId)
- * and consecutive RecordListening ops without reordering across any other operation.
+ * Coalesces consecutive unpushed reports for the same Entry within a Timeline minute,
+ * and consecutive RecordListening ops, without crossing intervening operations.
  */
 export const coalesceOperations = (
   operations: ReadonlyArray<Operation.Operation>
@@ -199,7 +200,9 @@ export const coalesceOperations = (
       previous.change._tag === "ReportPosition" &&
       next.change._tag === "ReportPosition" &&
       previous.change.playlistId === next.change.playlistId &&
-      previous.change.episodeId === next.change.episodeId
+      previous.change.episodeId === next.change.episodeId &&
+      Math.floor(previous.change.listenedAt / TimelineRules.spacingMillis) ===
+        Math.floor(next.change.listenedAt / TimelineRules.spacingMillis)
     ) {
       const latest =
         next.change.listenedAt >= previous.change.listenedAt ? next.change : previous.change

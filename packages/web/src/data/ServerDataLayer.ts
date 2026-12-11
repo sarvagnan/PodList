@@ -6,6 +6,7 @@ import {
   type PlaybackSettings,
   Protocol,
   State,
+  TimelineRules,
   Units
 } from "@podlist/domain"
 import { Duration, Effect, Layer, Option, Queue, Schema, Semaphore, SubscriptionRef } from "effect"
@@ -24,7 +25,6 @@ import {
   playedKey,
   progressMembershipKey,
   type RecordBatch,
-  serverStateKey,
   viewsKey
 } from "./DataLayer.ts"
 import { LiveConnection } from "./LiveConnection.ts"
@@ -129,34 +129,6 @@ const mergeListeningAmounts = (
     }
   }
   return merged
-}
-
-/**
- * Whether a pull changed what the server's reads return. This tab's own position and
- * listening reports change Positions, the Timeline and the Listening log, which the tab
- * already shows from its State. The server's reads see Positions only through in-progress
- * Views, Searches and counts, whose membership changes only when a Position crosses 0.
- * Anything else reloads: other Devices' operations, Played, snapshots.
- */
-const readsChanged = (
-  previous: State.State,
-  next: State.State,
-  pulled: {
-    readonly snapshot: State.State | null
-    readonly operations: ReadonlyArray<Operation.Operation>
-  },
-  deviceId: string
-) => {
-  if (next === previous) return false
-  if (pulled.snapshot !== null) return true
-  const ownReports = pulled.operations.every(
-    (o) =>
-      o.deviceId === deviceId &&
-      (o.change._tag === "ReportPosition" || o.change._tag === "RecordListening")
-  )
-  if (!ownReports) return true
-  if (next.playlists === previous.playlists) return false
-  return setsDiffer(startedEpisodes(previous), startedEpisodes(next))
 }
 
 const editSettleMillis = 150
@@ -304,7 +276,9 @@ export const serverDataLayer = (options: {
           tail.change._tag === "ReportPosition" &&
           edit.change._tag === "ReportPosition" &&
           tail.change.playlistId === edit.change.playlistId &&
-          tail.change.episodeId === edit.change.episodeId
+          tail.change.episodeId === edit.change.episodeId &&
+          Math.floor(tail.change.listenedAt / TimelineRules.spacingMillis) ===
+            Math.floor(edit.change.listenedAt / TimelineRules.spacingMillis)
         ) {
           const newer = edit.change.listenedAt >= tail.change.listenedAt ? edit.change : tail.change
           const listening = mergeListeningAmounts(tail.change.listening, edit.change.listening)
@@ -376,19 +350,22 @@ export const serverDataLayer = (options: {
             Effect.ignore
           )
         }
-        const sent: Array<Pending> = []
-        for (const edit of pending) {
-          if (edit.allocating) break
-          sent.push(edit)
-        }
-        const unallocated = sent.filter((edit) => edit.operation === undefined)
-        if (unallocated.length > 0) {
-          const sequences = yield* allocateBatch(unallocated.length)
-          for (const [index, edit] of unallocated.entries()) {
-            edit.operation = encodeOperation(edit, sequences[index]!)
+        const sent = yield* Effect.gen(function* () {
+          const sent: Array<Pending> = []
+          for (const edit of pending) {
+            if (edit.allocating) break
+            sent.push(edit)
           }
-        }
-        for (const edit of sent) edit.pushed = true
+          const unallocated = sent.filter((edit) => edit.operation === undefined)
+          if (unallocated.length > 0) {
+            const sequences = yield* allocateBatch(unallocated.length)
+            for (const [index, edit] of unallocated.entries()) {
+              edit.operation = encodeOperation(edit, sequences[index]!)
+            }
+          }
+          for (const edit of sent) edit.pushed = true
+          return sent
+        }).pipe(edits.withPermits(1))
         const pushed = sent.length
           ? yield* transport.push(sent.map((edit) => edit.operation as Operation.Operation))
           : null
@@ -430,7 +407,6 @@ export const serverDataLayer = (options: {
         }
         const changed = [
           ...(refreshCatalogue ? [catalogueKey] : []),
-          ...(readsChanged(previous, confirmed, pulled, identity.id) ? [serverStateKey] : []),
           ...(dirty.played ? [playedKey] : []),
           ...(dirty.episodeFacts ? [episodeFactsKey] : []),
           ...(dirty.entries ? [entryMembershipKey] : []),
@@ -477,7 +453,10 @@ export const serverDataLayer = (options: {
             step = iterator.next(after)
           }
           nextBatchId += 1
-          for (const edit of staged) appendPending(edit)
+          // A position report can replace the tail of the queue only if it stands alone.
+          // Otherwise that tail could be sent before the rest of this batch is assigned sequences.
+          if (staged.length === 1) appendPending(staged[0]!)
+          else for (const edit of staged) pending.push(edit)
           // Assign sequences atomically for the entire batch from this tab's pre-reserved
           // IndexedDB block so pagehide keepalive never sends a partial prefix on reload.
           const toAllocate = staged.filter(
@@ -587,7 +566,8 @@ export const serverDataLayer = (options: {
             }
             const ready: Array<Pending & { readonly operation: Operation.Operation }> = []
             for (const edit of pending) {
-              if (edit.pushed) continue
+              // The original request may be aborted on unload. Replay its prefix with
+              // the same operation IDs so later edits can safely land with it.
               if (edit.operation === undefined || incompleteBatches.has(edit.batchId)) break
               ready.push(edit as Pending & { readonly operation: Operation.Operation })
             }

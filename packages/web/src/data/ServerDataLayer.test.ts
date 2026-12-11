@@ -1,4 +1,4 @@
-import { describe, expect, it } from "@effect/vitest"
+import { describe, expect, it, vi } from "@effect/vitest"
 import { Sync } from "@podlist/api"
 import {
   type Operation,
@@ -7,11 +7,20 @@ import {
   State,
   Units
 } from "@podlist/domain"
-import { Deferred, Effect, Fiber, Layer, Schema, SubscriptionRef } from "effect"
+import { Deferred, Effect, Fiber, Layer, Schema, Stream, SubscriptionRef } from "effect"
 import { FetchHttpClient } from "effect/http"
 import * as Reactivity from "effect/reactivity/Reactivity"
 import { Offline, SyncBlocked, Transport } from "../sync/Transport.ts"
-import { DataLayer, recordBatch } from "./DataLayer.ts"
+import {
+  catalogueKey,
+  DataLayer,
+  entryMembershipKey,
+  episodeFactsKey,
+  playedKey,
+  progressMembershipKey,
+  recordBatch,
+  viewsKey
+} from "./DataLayer.ts"
 import { serverDataLayer } from "./ServerDataLayer.ts"
 
 const defaults = new PlaybackSettings.PlaybackSettings({
@@ -186,6 +195,80 @@ describe("online State adapter", () => {
       expect((yield* SubscriptionRef.get(data.status)).pending).toBe(0)
     }).pipe(Effect.provide(server.layer))
   })
+  it.effect("pagehide replays the in-flight prefix before later edits", () => {
+    const server = setup()
+    return Effect.gen(function* () {
+      const data = yield* DataLayer
+      yield* data.sync
+      const started = yield* Deferred.make<void>()
+      const release = yield* Deferred.make<void>()
+      server.delay(
+        Deferred.succeed(started, undefined).pipe(Effect.andThen(Deferred.await(release)))
+      )
+      yield* data.record(create("first"))
+      const syncing = yield* Effect.forkChild(data.sync)
+      yield* Deferred.await(started)
+      yield* data.record(change({ _tag: "RenamePlaylist", playlistId: "first", name: "Second" }))
+      const fetch = vi.spyOn(window, "fetch").mockResolvedValue(new Response())
+      yield* Effect.addFinalizer(() => Effect.sync(() => fetch.mockRestore()))
+      yield* Effect.forkScoped(data.runInBackground)
+      yield* Effect.yieldNow
+      window.dispatchEvent(new Event("pagehide"))
+      expect(fetch).toHaveBeenCalledExactlyOnceWith(
+        `${location.origin}/api/sync/push`,
+        expect.objectContaining({ method: "POST", keepalive: true })
+      )
+      const sent = Schema.decodeUnknownSync(Schema.Array(Operations.Operation))(
+        JSON.parse(String(fetch.mock.calls[0]?.[1]?.body)).operations
+      )
+      expect(sent[0]).toEqual(server.submitted[0]?.[0])
+      expect(sent[1]?.change).toMatchObject({ _tag: "RenamePlaylist", name: "Second" })
+      expect(sent[1]?.sequence).toBeGreaterThan(sent[0]!.sequence)
+      yield* Deferred.succeed(release, undefined)
+      yield* Fiber.join(syncing)
+    }).pipe(Effect.provide(server.layer), Effect.scoped)
+  })
+
+  it.effect("keeps one minute of offline web position reports and their listening totals", () => {
+    const server = setup()
+    return Effect.gen(function* () {
+      const data = yield* DataLayer
+      yield* data.sync
+      yield* data.record(
+        change({
+          _tag: "AddEntry",
+          playlistId: "default",
+          episodeId: "e1",
+          placement: "now"
+        })
+      )
+      yield* data.sync
+      server.offline(true)
+      yield* Effect.ignore(data.sync)
+      const start = Math.ceil(Date.now() / 60_000) * 60_000
+      for (let i = 0; i < 240; i++) {
+        yield* data.record(
+          change({
+            _tag: "ReportPosition",
+            playlistId: "default",
+            episodeId: "e1",
+            position: 15 * (i + 1),
+            listenedAt: start + 15_000 * i,
+            listening: [{ day: "2026-04-01", subscriptionId: "s", seconds: 15 }]
+          })
+        )
+      }
+      expect((yield* SubscriptionRef.get(data.status)).pending).toBe(60)
+      server.offline(false)
+      yield* data.sync
+      const state = server.confirmed()
+      expect(state.playlists[0]?.timeline.map(({ position }) => position)).toEqual(
+        Array.from({ length: 60 }, (_, i) => 60 * (i + 1))
+      )
+      expect(state.listeningLog?.["2026-04-01"]?.s).toBe(3600)
+    }).pipe(Effect.provide(server.layer))
+  })
+
   it.effect("a lost response does not count Listening twice on retry", () => {
     const server = setup()
     return Effect.gen(function* () {
@@ -276,6 +359,122 @@ it.effect("pauses background sync, retains pending edits and only resumes on man
     ).toBe(true)
     yield* Fiber.interrupt(background)
   }).pipe(Effect.provide(server.layer), Effect.scoped)
+})
+
+it.effect("each sync publishes State only when it changed and invalidates reads once", () => {
+  const server = setup()
+  return Effect.gen(function* () {
+    const data = yield* DataLayer
+    const reactivity = yield* Reactivity.Reactivity
+    const calls = { catalogue: 0, entries: 0, both: 0 }
+    reactivity.registerUnsafe([catalogueKey], () => calls.catalogue++)
+    reactivity.registerUnsafe([entryMembershipKey], () => calls.entries++)
+    reactivity.registerUnsafe([catalogueKey, entryMembershipKey], () => calls.both++)
+    let published = 0
+    yield* SubscriptionRef.changes(data.state).pipe(
+      Stream.drop(1),
+      Stream.runForEach(() => Effect.sync(() => published++)),
+      Effect.forkScoped
+    )
+    yield* Effect.yieldNow
+
+    yield* data.sync
+    yield* Effect.yieldNow
+    expect(calls).toEqual({ catalogue: 1, entries: 1, both: 1 })
+    expect(published).toBe(1)
+
+    yield* data.sync
+    yield* Effect.yieldNow
+    expect(calls).toEqual({ catalogue: 1, entries: 1, both: 1 })
+    expect(published).toBe(1)
+
+    yield* data.record(
+      change({
+        _tag: "AddEntry",
+        playlistId: "default",
+        episodeId: "e1",
+        placement: "now"
+      })
+    )
+    yield* Effect.yieldNow
+    expect(published).toBe(2)
+    expect(calls.both).toBe(1)
+    yield* data.sync
+    expect(calls).toEqual({ catalogue: 1, entries: 2, both: 2 })
+  }).pipe(Effect.provide(server.layer), Effect.scoped)
+})
+
+it.effect(
+  "invalidates web reads for position reports only when progress membership changes",
+  () => {
+    const server = setup()
+    return Effect.gen(function* () {
+      const data = yield* DataLayer
+      yield* data.sync
+      const playlistId = (yield* SubscriptionRef.get(data.state)).activePlaylistId
+      yield* data.record(
+        change({ _tag: "AddEntry", playlistId, episodeId: "e1", placement: "now" })
+      )
+      yield* data.sync
+
+      const reactivity = yield* Reactivity.Reactivity
+      const invalidated: Array<string> = []
+      for (const key of [
+        catalogueKey,
+        playedKey,
+        episodeFactsKey,
+        entryMembershipKey,
+        progressMembershipKey,
+        viewsKey
+      ]) {
+        reactivity.registerUnsafe([key], () => invalidated.push(key))
+      }
+      let listenedAt = Date.now()
+      const report = (position: number) =>
+        data.record(
+          change({
+            _tag: "ReportPosition",
+            playlistId,
+            episodeId: "e1",
+            position,
+            listenedAt: ++listenedAt
+          })
+        )
+      yield* report(10)
+      yield* data.sync
+      expect(invalidated.splice(0)).toEqual([progressMembershipKey])
+
+      yield* report(20)
+      yield* report(30)
+      yield* data.record(
+        change({
+          _tag: "RecordListening",
+          amounts: [{ day: "2026-04-01", subscriptionId: "s", seconds: 15 }]
+        })
+      )
+      yield* data.sync
+      expect(invalidated).toEqual([])
+
+      yield* report(0)
+      yield* data.sync
+      expect(invalidated).toEqual([progressMembershipKey])
+    }).pipe(Effect.provide(server.layer))
+  }
+)
+
+it.effect("publishes an unrelated edit without invalidating the former catch-all read key", () => {
+  const server = setup()
+  return Effect.gen(function* () {
+    const data = yield* DataLayer
+    yield* data.sync
+    const reactivity = yield* Reactivity.Reactivity
+    const invalidated = vi.fn()
+    reactivity.registerUnsafe(["server:state"], invalidated)
+    yield* data.record(create("new-playlist"))
+    yield* data.sync
+    expect(server.confirmed().playlists.some(({ id }) => id === "new-playlist")).toBe(true)
+    expect(invalidated).not.toHaveBeenCalled()
+  }).pipe(Effect.provide(server.layer))
 })
 
 it.effect("the Episode read returns without asking for chapters", () => {
