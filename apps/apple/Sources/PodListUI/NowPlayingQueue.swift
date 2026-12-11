@@ -211,7 +211,7 @@ struct NowPlayingQueue: SwiftUI.View {
             Table(contents.rows, selection: $selected) {
                 TableColumn("Upcoming Entries") { row in
                     HStack(spacing: 8) {
-                        ArtworkView(url: row.artwork, title: row.podcast, size: 28, initials: row.initials, resolution: .thumbnail)
+                        ArtworkView(url: row.artwork, title: row.podcast, size: 28, initials: row.initials)
                         VStack(alignment: .leading, spacing: 2) {
                             Text(row.title).fontWeight(.medium).lineLimit(1)
                             Text(row.subtitle).macContentFont(.caption)

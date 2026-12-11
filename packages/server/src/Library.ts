@@ -41,6 +41,7 @@ export const migrations = {
 export class FeedError extends Data.TaggedError("FeedError")<{
   readonly subscriptionId: string
   readonly message: string
+  readonly forgetRedirect?: boolean
 }> {}
 
 const maxRedirects = 5
@@ -662,7 +663,13 @@ export class Library extends Context.Service<
           }
           if (response.status < 200 || response.status >= 300) {
             cancelBody(response)
-            return yield* fail(`Feed answered HTTP ${response.status}`)
+            return yield* new FeedError({
+              subscriptionId,
+              message: `Feed answered HTTP ${response.status}`,
+              // Retry at the canonical address on the next due check after a definitive loss.
+              forgetRedirect:
+                state?.resolved_url != null && (response.status === 404 || response.status === 410)
+            })
           }
           const body = yield* readBoundedText(response, feedSizeLimit, subscriptionId)
           const feed = yield* Effect.try({
@@ -682,19 +689,24 @@ export class Library extends Context.Service<
           })
           return { _tag: "Updated", ...counts } as const
         }).pipe(
-          Effect.tapError((e) =>
-            e._tag === "SubscriptionNotFound"
-              ? Effect.void
-              : sql`INSERT INTO feed_state ${sql.insert({
-                  subscription_id: subscriptionId,
-                  checked_at: Date.now(),
-                  failures: 1,
-                  last_error: e.message
-                })} ON CONFLICT (subscription_id) DO UPDATE SET
+          Effect.tapError((e) => {
+            if (e._tag === "SubscriptionNotFound") return Effect.void
+            const forgetRedirect = e.forgetRedirect === true ? 1 : 0
+            return sql`INSERT INTO feed_state ${sql.insert({
+              subscription_id: subscriptionId,
+              checked_at: Date.now(),
+              failures: 1,
+              last_error: e.message
+            })} ON CONFLICT (subscription_id) DO UPDATE SET
                 checked_at = excluded.checked_at,
                 failures = feed_state.failures + 1,
-                last_error = excluded.last_error`.pipe(Effect.orDie)
-          )
+                last_error = excluded.last_error,
+                resolved_url = CASE WHEN ${forgetRedirect} THEN NULL ELSE feed_state.resolved_url END,
+                etag = CASE WHEN ${forgetRedirect} THEN NULL ELSE feed_state.etag END,
+                last_modified = CASE WHEN ${forgetRedirect} THEN NULL ELSE feed_state.last_modified END`.pipe(
+              Effect.orDie
+            )
+          })
         )
 
       const locks = new Map<string, Semaphore.Semaphore>()

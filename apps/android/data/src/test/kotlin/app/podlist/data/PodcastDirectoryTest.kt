@@ -14,9 +14,7 @@ class PodcastDirectoryTest {
         for (value in ProtocolJson.parseToJsonElement(Files.readString(file)).jsonObject.getValue("cases").jsonArray) {
             val row = value.jsonObject
             val directory = PodcastDirectory { _, _ -> PublisherResponse(200, row.getValue("response").toString()) }
-            val expected = ProtocolJson.decodeFromJsonElement<List<DirectoryResult>>(row.getValue("standalone")).map {
-                it.copy(artworkUrl = it.artworkUrl?.replace("/600x600bb.", "/100x100bb."))
-            }
+            val expected = ProtocolJson.decodeFromJsonElement<List<DirectoryResult>>(row.getValue("standalone"))
             assertEquals(expected, directory.search("podcasts"), row.getValue("name").jsonPrimitive.content)
         }
     }
@@ -30,11 +28,21 @@ class PodcastDirectoryTest {
         val results = directory.search("fish & chips")
         assertEquals("https://itunes.apple.com/search?media=podcast&entity=podcast&limit=30&term=fish+%26+chips", requested)
         assertEquals(3, results.size)
-        assertEquals(DirectoryResult("Show", "Author", "https://test/rss", "https://test/100", "itunes"), results[0])
+        assertEquals(DirectoryResult("Show", "Author", "https://test/rss", "https://test/600", "itunes"), results[0])
         assertEquals("https://test/fallback", results[1].title)
         assertNull(results[1].author)
         assertEquals("https://test/small", results[1].artworkUrl)
         assertEquals("https://test/only600", results[2].artworkUrl)
+    }
+
+    @Test fun `directory artwork prefers 600 pixels and falls back when it is blank`() {
+        val directory = PodcastDirectory { _, _ ->
+            PublisherResponse(200, """{"results":[
+                {"feedUrl":"https://test/large","artworkUrl600":"https://test/large.jpg","artworkUrl100":"https://test/small.jpg"},
+                {"feedUrl":"https://test/small","artworkUrl600":" ","artworkUrl100":"https://test/small.jpg"}
+            ]}""")
+        }
+        assertEquals(listOf("https://test/large.jpg", "https://test/small.jpg"), directory.search("show").map { it.artworkUrl })
     }
     @Test fun `pasted address resolves directly without searching a directory`() {
         var requested = ""

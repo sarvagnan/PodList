@@ -239,7 +239,7 @@ export const ReadHandlers = HttpApiBuilder.group(
   PodListApi,
   "reads",
   Effect.fn(function* (handlers) {
-    const reads = yield* Reads.make
+    const reads = yield* Reads.Reader
     return handlers.handleAll({
       view: ({ params, query }) => reads.view(params.id, query),
       filter: ({ payload }) => reads.filter(payload),
@@ -253,7 +253,7 @@ export const ReadHandlers = HttpApiBuilder.group(
       cursors: () => reads.cursors
     })
   })
-)
+).pipe(Layer.provide(Reads.layer))
 
 // Buffer read JSON bodies once under a byte budget, before the API JSON codec.
 // The request caches this bounded read; chunked and decompressed bodies get the same limit on

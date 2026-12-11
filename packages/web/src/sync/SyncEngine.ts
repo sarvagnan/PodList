@@ -24,6 +24,7 @@ import {
 import { LocalWork } from "../platform/LocalWork.ts"
 import { restoreStateClasses } from "../platform/workerState.ts"
 import { episodeRow, insertCatalogueRows, subscriptionRow } from "./Catalogue.ts"
+import { hasEarlierTimelinePoint } from "./positionReports.ts"
 import { Offline, SyncBlocked, Transport } from "./Transport.ts"
 
 export type { DataStatus as SyncStatus } from "../data/DataLayer.ts"
@@ -183,15 +184,27 @@ const mergeListeningAmounts = (
 }
 
 /**
- * Coalesces consecutive unpushed ReportPosition ops for the same (playlistId, episodeId)
- * and consecutive RecordListening ops without reordering across any other operation.
+ * Coalesces consecutive unpushed reports when the earlier one didn't add a Timeline
+ * point and the later one supersedes its Position. Keeps intervening edits in order.
  */
 export const coalesceOperations = (
-  operations: ReadonlyArray<Operation.Operation>
+  operations: ReadonlyArray<Operation.Operation>,
+  confirmed: State.State,
+  sentPrefix: ReadonlyArray<Operation.Operation> = []
 ): ReadonlyArray<Operation.Operation> => {
   if (operations.length <= 1) return operations
   const coalesced: Array<Operation.Operation> = []
-  for (const next of operations) {
+  let projected: State.State | undefined
+  let projectedThrough = 0
+  // Replay only when a pair could merge. The original operations determine which
+  // reports the Timeline keeps, including points from the confirmed or sent prefix.
+  const timelineAt = (end: number) => {
+    projected ??= State.applyOperations(confirmed, sentPrefix).state
+    projected = State.applyOperations(projected, operations.slice(projectedThrough, end)).state
+    projectedThrough = end
+    return projected
+  }
+  for (const [index, next] of operations.entries()) {
     const previous = coalesced.at(-1)
     if (
       previous &&
@@ -199,10 +212,10 @@ export const coalesceOperations = (
       previous.change._tag === "ReportPosition" &&
       next.change._tag === "ReportPosition" &&
       previous.change.playlistId === next.change.playlistId &&
-      previous.change.episodeId === next.change.episodeId
+      previous.change.episodeId === next.change.episodeId &&
+      next.change.listenedAt >= previous.change.listenedAt &&
+      hasEarlierTimelinePoint(timelineAt(index), previous.change)
     ) {
-      const latest =
-        next.change.listenedAt >= previous.change.listenedAt ? next.change : previous.change
       const listening = mergeListeningAmounts(previous.change.listening, next.change.listening)
       coalesced[coalesced.length - 1] = new Operation.Operation({
         id: next.id,
@@ -210,11 +223,7 @@ export const coalesceOperations = (
         sequence: next.sequence,
         recordedAt: next.recordedAt,
         change: {
-          _tag: "ReportPosition",
-          playlistId: next.change.playlistId,
-          episodeId: next.change.episodeId,
-          position: latest.position,
-          listenedAt: latest.listenedAt,
+          ...next.change,
           ...(listening ? { listening } : {})
         }
       })
@@ -652,7 +661,11 @@ export class SyncEngine extends Context.Service<
                 activeInFlight === null
                   ? toSend
                   : toSend.filter((row) => row.seq > activeInFlight.sentUpToSeq)
-              const freshCoalesced = coalesceOperations(freshRows.map((row) => row.operation))
+              const freshCoalesced = coalesceOperations(
+                freshRows.map((row) => row.operation),
+                confirmed,
+                activeInFlight?.operations
+              )
               const pushOperations =
                 activeInFlight === null
                   ? freshCoalesced

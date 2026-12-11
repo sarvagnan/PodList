@@ -170,6 +170,13 @@ export class Playback extends Context.Service<
         // and a second load would interrupt the first one's play.
         const loading = yield* Semaphore.make(1)
 
+        const flushListening = Effect.suspend(() => {
+          if (pending.length === 0) return Effect.void
+          const amounts = pending
+          pending = []
+          return engine.record(decodeChange({ _tag: "RecordListening", amounts }))
+        })
+
         /** Loads the Active Playlist's Cursor Entry unless it is already loaded. */
         const follow = (state: State.State) =>
           Effect.gen(function* () {
@@ -179,6 +186,7 @@ export class Playback extends Context.Service<
               loadGeneration += 1
               loaded = null
               sample = null
+              yield* flushListening
               if (current !== null) {
                 yield* player.pause
                 yield* SubscriptionRef.set(now, null)
@@ -212,7 +220,7 @@ export class Playback extends Context.Service<
             const generation = ++loadGeneration
             loaded = null
             sample = null
-            pending = []
+            yield* flushListening
             const previousSleep = current?.sleep ?? null
             const seeded = episodeSummarySeed.get(next.entry.episodeId)
             if (seeded !== undefined) {

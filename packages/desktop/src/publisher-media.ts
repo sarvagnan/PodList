@@ -8,7 +8,8 @@ const audioType =
 const imageType = /^image\//i
 const imageLimit = 16 * 1024 * 1024
 const artworkAccept = "image/avif, image/webp, image/*;q=0.8"
-const defaultArtworkCacheControl = "public, max-age=604800"
+const artworkMaxAge = 604_800
+const defaultArtworkCacheControl = `public, max-age=${artworkMaxAge}`
 
 /** Supported artwork resize buckets; requested sizes round up to the next bucket (clamped to 512). */
 export const artworkSizes = [64, 96, 128, 192, 256, 384, 512] as const
@@ -36,6 +37,7 @@ export interface CachedArtwork {
   readonly contentType: string
   readonly etag: string
   readonly cacheControl: string
+  readonly cachedAt: number
 }
 
 export interface ArtworkCache {
@@ -113,7 +115,8 @@ const encodeDiskEntry = (entry: CachedArtwork): Buffer => {
     JSON.stringify({
       contentType: entry.contentType,
       etag: entry.etag,
-      cacheControl: entry.cacheControl
+      cacheControl: entry.cacheControl,
+      cachedAt: entry.cachedAt
     }),
     "utf8"
   )
@@ -131,17 +134,20 @@ const decodeDiskEntry = (raw: Buffer): CachedArtwork | null => {
       contentType?: unknown
       etag?: unknown
       cacheControl?: unknown
+      cachedAt?: unknown
     }
     if (
       typeof parsed.contentType !== "string" ||
       typeof parsed.etag !== "string" ||
-      typeof parsed.cacheControl !== "string"
+      typeof parsed.cacheControl !== "string" ||
+      (parsed.cachedAt !== undefined && typeof parsed.cachedAt !== "number")
     )
       return null
     return {
       contentType: parsed.contentType,
       etag: parsed.etag,
       cacheControl: parsed.cacheControl,
+      cachedAt: parsed.cachedAt ?? 0,
       bytes: new Uint8Array(raw.subarray(4 + metaLength))
     }
   } catch {
@@ -434,6 +440,12 @@ type ArtworkFetchResult =
 
 const inFlightArtwork = new WeakMap<ArtworkCache, Map<string, Promise<ArtworkFetchResult>>>()
 
+// Keep the most recently requested resize only while its original is held.
+const resizedArtwork = new WeakMap<
+  CachedArtwork,
+  { readonly size: number; readonly resize: ArtworkResizer; readonly entry: Promise<CachedArtwork> }
+>()
+
 const raceAbort = <T>(promise: Promise<T>, signal: AbortSignal): Promise<T> => {
   if (signal.aborted) return Promise.reject(signal.reason ?? new Error("Aborted"))
   return new Promise<T>((resolve, reject) => {
@@ -487,9 +499,17 @@ const readBoundedBytes = async (response: Response, limit: number): Promise<Uint
 }
 
 const artworkResponse = (entry: CachedArtwork, ifNoneMatch: string | null): Response => {
+  const age = Math.max(0, Math.floor((Date.now() - entry.cachedAt) / 1000))
+  const cacheControl = /\bmax-age=(\d+)\b/i.test(entry.cacheControl)
+    ? entry.cacheControl.replace(
+        /\bmax-age=(\d+)\b/i,
+        (_, seconds: string) => `max-age=${Math.min(Number(seconds), artworkMaxAge)}`
+      )
+    : `${entry.cacheControl}, max-age=${artworkMaxAge}`
   const headers = new Headers({
     etag: entry.etag,
-    "cache-control": entry.cacheControl,
+    "cache-control": cacheControl,
+    age: String(age),
     "content-security-policy": "default-src 'none'; sandbox",
     "x-content-type-options": "nosniff"
   })
@@ -524,13 +544,8 @@ export const publisherMedia = async (
   if (kind === "artwork") {
     const size = bucketArtworkSize(url.searchParams.get("size"))
     const cache = options?.artworkCache === undefined ? defaultArtworkCache : options.artworkCache
-    const cacheKey = `${address.href}#${size ?? "orig"}`
+    const cacheKey = address.href
     const ifNoneMatch = request.headers.get("if-none-match")
-    if (cache) {
-      const maybeCached = cache.get(cacheKey)
-      const cached = maybeCached instanceof Promise ? await maybeCached : maybeCached
-      if (cached) return artworkResponse(cached, ifNoneMatch)
-    }
 
     const fetchArtwork = async (signal?: AbortSignal): Promise<ArtworkFetchResult> => {
       const timeout = new AbortController()
@@ -553,24 +568,13 @@ export const publisherMedia = async (
           await upstream.body?.cancel()
           return { kind: "status", status: 413 }
         }
-        let bytes = await readBoundedBytes(upstream, imageLimit)
-        let contentType = type
-        if (size !== null && options?.resizeArtwork) {
-          try {
-            const resized = await options.resizeArtwork(bytes, size, contentType)
-            if (resized && resized.bytes.byteLength > 0) {
-              bytes = resized.bytes
-              contentType = resized.contentType
-            }
-          } catch {
-            // Serve the validated original bytes if resizing fails.
-          }
-        }
+        const bytes = await readBoundedBytes(upstream, imageLimit)
         const entry: CachedArtwork = {
           bytes,
-          contentType,
+          contentType: type,
           etag: etagFor(bytes),
-          cacheControl: upstream.headers.get("cache-control") || defaultArtworkCacheControl
+          cacheControl: upstream.headers.get("cache-control") || defaultArtworkCacheControl,
+          cachedAt: Date.now()
         }
         if (cache) {
           const write = cache.set(cacheKey, entry)
@@ -594,7 +598,14 @@ export const publisherMedia = async (
       }
       let pending = bucket.get(cacheKey)
       if (!pending) {
-        pending = fetchArtwork().finally(() => {
+        pending = (async (): Promise<ArtworkFetchResult> => {
+          const cached = await cache.get(cacheKey)
+          if (cached && Date.now() - cached.cachedAt < artworkMaxAge * 1000) {
+            return { kind: "ok", entry: cached }
+          }
+          const fetched = await fetchArtwork()
+          return cached && fetched.kind === "networkError" ? { kind: "ok", entry: cached } : fetched
+        })().finally(() => {
           bucket.delete(cacheKey)
         })
         bucket.set(cacheKey, pending)
@@ -608,8 +619,37 @@ export const publisherMedia = async (
       result = await fetchArtwork(request.signal)
     }
     if (result.kind === "status") return new Response(null, { status: result.status })
-    if (result.kind === "networkError") return Response.error()
-    return artworkResponse(result.entry, ifNoneMatch)
+    if (result.kind === "networkError") {
+      if (cache) {
+        // Versions that cached each size separately can still supply artwork offline.
+        for (const legacySize of new Set([size, null, ...artworkSizes.toReversed()])) {
+          const stale = await cache.get(`${cacheKey}#${legacySize ?? "orig"}`)
+          if (stale) return artworkResponse(stale, ifNoneMatch)
+        }
+      }
+      return Response.error()
+    }
+    const original = result.entry
+    const resize = options?.resizeArtwork
+    if (size === null || !resize) return artworkResponse(original, ifNoneMatch)
+
+    let variant = resizedArtwork.get(original)
+    if (variant?.size !== size || variant.resize !== resize) {
+      const entry = (async () => {
+        try {
+          const resized = await resize(original.bytes, size, original.contentType)
+          if (resized && resized.bytes.byteLength > 0) {
+            return { ...original, ...resized, etag: etagFor(resized.bytes) }
+          }
+        } catch {
+          // Serve the validated original bytes if resizing fails.
+        }
+        return original
+      })()
+      variant = { size, resize, entry }
+      resizedArtwork.set(original, variant)
+    }
+    return artworkResponse(await variant.entry, ifNoneMatch)
   }
 
   const requestHeaders: Record<string, string> = { "accept-encoding": "identity" }

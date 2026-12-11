@@ -74,20 +74,11 @@ enum GzipCodec {
 
 public struct HttpTransport: SyncTransport {
     static let memoryCacheCapacity = 16 * 1024 * 1024
-    static let diskCacheCapacity = 64 * 1024 * 1024
     static let gzipThresholdBytes = 1024
 
-    private static let defaultCache: URLCache = {
-        let dir = FileManager.default.urls(for: .cachesDirectory, in: .userDomainMask).first?
-            .appendingPathComponent("PodList/HTTP", isDirectory: true)
-        if let dir {
-            do {
-                try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
-                return URLCache(memoryCapacity: memoryCacheCapacity, diskCapacity: diskCacheCapacity, directory: dir)
-            } catch {}
-        }
-        return URLCache(memoryCapacity: memoryCacheCapacity, diskCapacity: 0)
-    }()
+    // Private API responses can be cached for ETag revalidation within this process.
+    // Artwork uses its own disk store outside this JSON transport.
+    private static let apiCache = URLCache(memoryCapacity: memoryCacheCapacity, diskCapacity: 0)
 
     private final class State: Sendable {
         let session: URLSession
@@ -95,7 +86,7 @@ public struct HttpTransport: SyncTransport {
         let acceptsGzip = Mutex(false)
         init(cache: URLCache) {
             self.cache = cache
-            let configuration = URLSessionConfiguration.default
+            let configuration = URLSessionConfiguration.ephemeral
             configuration.httpCookieStorage = nil
             configuration.httpShouldSetCookies = false
             configuration.urlCredentialStorage = nil
@@ -112,12 +103,8 @@ public struct HttpTransport: SyncTransport {
     private let state: State
 
     public init(address: ServerAddress) {
-        self.init(address: address, cache: nil)
-    }
-
-    init(address: ServerAddress, cache: URLCache?) {
         self.address = address
-        self.state = State(cache: cache ?? Self.defaultCache)
+        self.state = State(cache: Self.apiCache)
     }
 
     var urlCache: URLCache { state.cache }
@@ -140,7 +127,7 @@ public struct HttpTransport: SyncTransport {
         guard path.hasPrefix("/api/"), let url = URL(string: address.origin.absoluteString + path),
               url.host == address.origin.host, url.scheme == address.origin.scheme, url.port == address.origin.port
         else { throw SyncResponseFailure("Invalid API path") }
-        var request = URLRequest(url: url)
+        var request = URLRequest(url: url, cachePolicy: path == "/api/health" ? .reloadIgnoringLocalCacheData : .useProtocolCachePolicy)
         request.httpMethod = method
         request.timeoutInterval = Self.timeout(method: method, path: path)
         request.setValue("PodList Apple", forHTTPHeaderField: "User-Agent")

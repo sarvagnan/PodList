@@ -1,3 +1,4 @@
+import { episodeCatalogueColumns } from "../src/Catalogue.ts"
 import { assert, describe, expect, it, vi } from "@effect/vitest"
 import { Deferred, Effect, Fiber, Layer, Ref } from "effect"
 import { HttpClient, HttpClientResponse } from "effect/http"
@@ -11,10 +12,16 @@ import {
   initialProbeBytes
 } from "../src/Chapters.ts"
 import * as Database from "../src/Database.ts"
+import { parseFeed } from "../src/FeedParser.ts"
+import { episodeId, Library } from "../src/Library.ts"
 import { cursors } from "../src/Reads.ts"
 
-/** An ID3v2.4 tag with optional leading dummy frame padding and CHAP frames. */
-const id3 = (chapters: ReadonlyArray<readonly [number, string]>, paddingBytes = 0) => {
+/** An ID3v2.4 tag with CHAP frames and optional padding before or between them. */
+const id3 = (
+  chapters: ReadonlyArray<readonly [number, string]>,
+  paddingBytes = 0,
+  padAfter = 0
+) => {
   const syncsafe = (n: number) => [(n >> 21) & 127, (n >> 14) & 127, (n >> 7) & 127, n & 127]
   const u32 = (n: number) => [(n >>> 24) & 255, (n >>> 16) & 255, (n >>> 8) & 255, n & 255]
   const frame = (id: string, body: Array<number>) => [
@@ -24,21 +31,23 @@ const id3 = (chapters: ReadonlyArray<readonly [number, string]>, paddingBytes = 
     0,
     ...body
   ]
-  const leading = paddingBytes > 0 ? frame("APIC", new Array<number>(paddingBytes).fill(0x2a)) : []
+  const padding = paddingBytes > 0 ? frame("APIC", new Array<number>(paddingBytes).fill(0x2a)) : []
+  const chapterFrames = chapters.map(([ms, title], i) => {
+    const tit2 = frame("TIT2", [3, ...Buffer.from(title, "utf8")])
+    return frame("CHAP", [
+      ...Buffer.from(`ch${i}`),
+      0,
+      ...u32(ms),
+      ...u32(ms + 1000),
+      ...u32(0xffffffff),
+      ...u32(0xffffffff),
+      ...tit2
+    ])
+  })
   const frames = [
-    ...leading,
-    ...chapters.flatMap(([ms, title], i) => {
-      const tit2 = frame("TIT2", [3, ...Buffer.from(title, "utf8")])
-      return frame("CHAP", [
-        ...Buffer.from(`ch${i}`),
-        0,
-        ...u32(ms),
-        ...u32(ms + 1000),
-        ...u32(0xffffffff),
-        ...u32(0xffffffff),
-        ...tit2
-      ])
-    })
+    ...chapterFrames.slice(0, padAfter).flat(),
+    ...padding,
+    ...chapterFrames.slice(padAfter).flat()
   ]
   return new Uint8Array([
     ...Buffer.from("ID3"),
@@ -180,6 +189,17 @@ describe("chapters cache", () => {
       assert.isAbove((yield* cursors).library, before.library)
     }).pipe(Effect.provide(services))
   )
+
+  it.effect("every other episode column still records a catalogue change", () =>
+    Effect.gen(function* () {
+      const sql = yield* SqlClient.SqlClient
+      const columns = yield* sql<{ name: string }>`SELECT name FROM pragma_table_info('episode')`
+      assert.sameMembers(
+        [...episodeCatalogueColumns, "chapters", "chapters_fetched_at"],
+        columns.map((c) => c.name)
+      )
+    }).pipe(Effect.provide(services))
+  )
 })
 
 const parseRange = (header: string | undefined) => {
@@ -204,6 +224,53 @@ const seedEpisode = (id: string) =>
   })
 
 describe("two-stage adaptive ID3 probe and in-flight dedup", () => {
+  it.effect("retries a failed second probe instead of saving chapters from the first range", () =>
+    Effect.gen(function* () {
+      const tag = id3(
+        [
+          [0, "Opening"],
+          [2000, "Later"]
+        ],
+        32 * 1024,
+        1
+      )
+      expect(fromId3(tag.subarray(0, initialProbeBytes)).map((chapter) => chapter.title)).toEqual([
+        "Opening"
+      ])
+      let secondStatus = 503
+      const client = Layer.succeed(
+        HttpClient.HttpClient,
+        HttpClient.make((request) => {
+          const range = parseRange(request.headers.range)!
+          const response =
+            range.start > 0 && secondStatus !== 206
+              ? new Response(null, { status: secondStatus })
+              : new Response(tag.subarray(range.start, range.end + 1), { status: 206 })
+          return Effect.succeed(HttpClientResponse.fromWeb(request, response))
+        })
+      )
+      yield* Effect.gen(function* () {
+        const sql = yield* SqlClient.SqlClient
+        yield* seedEpisode("retry-id3")
+        const chapters = yield* Chapters
+        expect(yield* chapters.forEpisode("retry-id3")).toEqual([])
+        expect(
+          yield* sql`SELECT chapters, chapters_fetched_at FROM episode WHERE id = 'retry-id3'`
+        ).toEqual([{ chapters: "[]", chapters_fetched_at: null }])
+
+        secondStatus = 206
+        expect((yield* chapters.forEpisode("retry-id3")).map((chapter) => chapter.title)).toEqual([
+          "Opening",
+          "Later"
+        ])
+      }).pipe(
+        Effect.provide(
+          Chapters.layer.pipe(Layer.provide(client), Layer.provideMerge(Database.layer(":memory:")))
+        )
+      )
+    })
+  )
+
   it.effect(
     "issues a targeted second Range request for exact remaining bytes on large ID3 tags",
     () =>
@@ -307,7 +374,7 @@ describe("two-stage adaptive ID3 probe and in-flight dedup", () => {
       })
   )
 
-  it.effect("deduplicates concurrent forEpisode requests into one upstream fetch", () =>
+  it.effect("shares one chapter probe when the first of several callers disconnects", () =>
     Effect.gen(function* () {
       const started = yield* Deferred.make<void>()
       const release = yield* Deferred.make<void>()
@@ -329,11 +396,13 @@ describe("two-stage adaptive ID3 probe and in-flight dedup", () => {
       yield* Effect.gen(function* () {
         yield* seedEpisode("concurrent")
         const chapters = yield* Chapters
-        const fibers = yield* Effect.forEach([1, 2, 3, 4, 5], () =>
+        const first = yield* chapters.forEpisode("concurrent").pipe(Effect.forkChild)
+        yield* Deferred.await(started)
+        const fibers = yield* Effect.forEach([1, 2, 3, 4], () =>
           Effect.forkChild(chapters.forEpisode("concurrent"))
         )
-        yield* Deferred.await(started)
         yield* Effect.yieldNow
+        yield* Fiber.interrupt(first)
         yield* Deferred.succeed(release, undefined)
         const results = yield* Effect.forEach(fibers, Fiber.join)
         for (const result of results) {
@@ -343,6 +412,83 @@ describe("two-stage adaptive ID3 probe and in-flight dedup", () => {
       }).pipe(
         Effect.provide(
           Chapters.layer.pipe(Layer.provide(client), Layer.provideMerge(Database.layer(":memory:")))
+        )
+      )
+    })
+  )
+
+  it.effect("discards chapters from a disconnected probe after the feed replaces the audio", () =>
+    Effect.gen(function* () {
+      const started = yield* Deferred.make<void>()
+      const release = yield* Deferred.make<void>()
+      const oldChapters = "https://cdn.test/old.json"
+      const newChapters = "https://cdn.test/new.json"
+      const client = Layer.succeed(
+        HttpClient.HttpClient,
+        HttpClient.make((request) =>
+          Effect.gen(function* () {
+            if (request.url === oldChapters) {
+              yield* Deferred.succeed(started, undefined)
+              yield* Deferred.await(release)
+            } else {
+              expect(request.url).toBe(newChapters)
+            }
+            return HttpClientResponse.fromWeb(
+              request,
+              Response.json({
+                chapters: [
+                  { startTime: 0, title: request.url === oldChapters ? "Old" : "Replacement" }
+                ]
+              })
+            )
+          })
+        )
+      )
+      const feed = (audio: string, chapters: string, duration: number) =>
+        parseFeed(`
+        <rss version="2.0" xmlns:itunes="http://www.itunes.com/dtds/podcast-1.0.dtd"
+            xmlns:podcast="https://podcastindex.org/namespace/1.0">
+          <channel><title>Show</title><item><guid>episode</guid><title>Episode</title>
+            <enclosure url="https://cdn.test/${audio}.mp3" type="audio/mpeg"/>
+            <itunes:duration>${duration}</itunes:duration>
+            <podcast:chapters url="${chapters}" type="application/json+chapters"/>
+          </item></channel>
+        </rss>`)
+      yield* Effect.gen(function* () {
+        const sql = yield* SqlClient.SqlClient
+        yield* sql`INSERT INTO subscription (id, feed_url, title, subscribed_at)
+          VALUES ('s', 'https://feed.test/rss', 'Show', 0)`
+        const library = yield* Library
+        const chapters = yield* Chapters
+        const id = episodeId("s", "episode")
+        yield* library.store("s", feed("old", oldChapters, 300))
+
+        const first = yield* chapters.forEpisode(id).pipe(Effect.forkChild)
+        yield* Deferred.await(started)
+        yield* Fiber.interrupt(first)
+        expect(yield* library.store("s", feed("new", newChapters, 500))).toEqual({
+          added: 0,
+          changed: 1
+        })
+
+        // Join the old probe so the next play happens after its attempt to store chapters.
+        const pending = yield* chapters
+          .forEpisode(id)
+          .pipe(Effect.forkChild({ startImmediately: true }))
+        yield* Deferred.succeed(release, undefined)
+        yield* Fiber.join(pending)
+        expect(yield* sql`SELECT chapters_fetched_at FROM episode WHERE id = ${id}`).toEqual([
+          { chapters_fetched_at: null }
+        ])
+        expect((yield* chapters.forEpisode(id)).map((chapter) => chapter.title)).toEqual([
+          "Replacement"
+        ])
+      }).pipe(
+        Effect.provide(
+          Layer.mergeAll(Library.layer, Chapters.layer).pipe(
+            Layer.provide(client),
+            Layer.provideMerge(Database.layer(":memory:"))
+          )
         )
       )
     })

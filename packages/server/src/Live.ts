@@ -29,9 +29,6 @@ export const makeLiveRoute = (
     Effect.gen(function* () {
       const sql = yield* SqlClient.SqlClient
       const heartbeatMs = limits.heartbeatMs ?? 15_000
-      const currentSnapshot = LibraryCursor.snapshot.pipe(
-        Effect.provideService(SqlClient.SqlClient, sql)
-      )
       const current = (last: { readonly state: number; readonly library: number }) =>
         LibraryCursor.announceTo(last).pipe(Effect.provideService(SqlClient.SqlClient, sql))
       let total = 0
@@ -100,30 +97,19 @@ export const makeLiveRoute = (
                       const reader = yield* socket.reader
                       const writer = yield* socket.writer
                       const send = Effect.gen(function* () {
-                        let last = { state, library }
-                        const initialSnapshot = yield* currentSnapshot
-                        const initial = LibraryCursor.noticeFromSnapshot(initialSnapshot, last)
-                        yield* writer.write(JSON.stringify(initial))
-                        last = { state: initial.state, library: initial.library }
-                        let lastSentAt = Date.now()
-
                         const queue = yield* Queue.sliding<LibraryCursor.CursorSnapshot>(1)
-                        const unsubscribe = LibraryCursor.subscribe(
-                          sql,
-                          (snapshot) => {
-                            const notice = LibraryCursor.noticeFromSnapshot(snapshot, last)
-                            if (
-                              notice.state !== last.state ||
-                              notice.library !== last.library ||
-                              notice.reset
-                            ) {
-                              Queue.offerUnsafe(queue, snapshot)
-                            }
-                          },
-                          undefined,
-                          initialSnapshot
-                        )
+                        const unsubscribe = LibraryCursor.subscribe(sql, (snapshot) => {
+                          Queue.offerUnsafe(queue, snapshot)
+                        })
                         return yield* Effect.gen(function* () {
+                          const initialSnapshot = yield* Queue.take(queue)
+                          const initial = LibraryCursor.noticeFromSnapshot(initialSnapshot, {
+                            state,
+                            library
+                          })
+                          yield* writer.write(JSON.stringify(initial))
+                          let last = { state: initial.state, library: initial.library }
+                          let lastSentAt = Date.now()
                           while (true) {
                             const remainingMs = Math.max(0, lastSentAt + heartbeatMs - Date.now())
                             const taken =

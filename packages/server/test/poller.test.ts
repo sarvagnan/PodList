@@ -73,6 +73,83 @@ const setInterval = (minutes: number) =>
   })
 
 describe("refreshAll", () => {
+  it.effect("returns to the canonical feed only when due after a stored redirect is gone", () =>
+    withClock(0, (at) => {
+      const original = sub("old")
+      const moved = "https://example.test/moved.xml"
+      let movedStatus = 200
+      const seen: Array<{
+        url: string
+        etag: string | undefined
+        lastModified: string | undefined
+      }> = []
+      const publisher = Layer.succeed(
+        HttpClient.HttpClient,
+        HttpClient.make((request) =>
+          Effect.sync(() => {
+            seen.push({
+              url: request.url,
+              etag: request.headers["if-none-match"],
+              lastModified: request.headers["if-modified-since"]
+            })
+            const response =
+              request.url === moved
+                ? new Response(movedStatus === 200 ? xml : null, {
+                    status: movedStatus,
+                    headers: { etag: '"moved"', "last-modified": "Tue, 14 Nov 2023 12:00:00 GMT" }
+                  })
+                : movedStatus === 200
+                  ? new Response(null, { status: 301, headers: { location: moved } })
+                  : new Response(xml)
+            return HttpClientResponse.fromWeb(request, response)
+          })
+        )
+      )
+      return Effect.gen(function* () {
+        const sql = yield* SqlClient.SqlClient
+        const poller = yield* Poller
+        yield* sql`INSERT INTO subscription ${sql.insert(original)}`
+        expect((yield* poller.refreshOne(original.id))._tag).toBe("Updated")
+
+        movedStatus = 503
+        at(30 * minute)
+        yield* poller.refreshOne(original.id).pipe(Effect.flip)
+        movedStatus = 410
+        at(60 * minute)
+        yield* poller.refreshOne(original.id).pipe(Effect.flip)
+        expect(yield* poller.refreshOne(original.id)).toEqual({
+          _tag: "NotDue",
+          checkedAt: 60 * minute
+        })
+        at(119 * minute)
+        expect((yield* poller.refreshOne(original.id))._tag).toBe("NotDue")
+        at(120 * minute)
+        expect((yield* poller.refreshOne(original.id))._tag).toBe("Updated")
+
+        expect(seen.map(({ url }) => url)).toEqual([
+          original.feed_url,
+          moved,
+          moved,
+          moved,
+          original.feed_url
+        ])
+        expect(seen.at(-1)).toEqual({
+          url: original.feed_url,
+          etag: undefined,
+          lastModified: undefined
+        })
+      }).pipe(
+        Effect.provide(
+          Poller.layer.pipe(
+            Layer.provide(Library.layer),
+            Layer.provide(publisher),
+            Layer.provideMerge(Database.layer(":memory:"))
+          )
+        )
+      )
+    })
+  )
+
   it.effect("refreshes due feeds, records failures, then skips them until due", () =>
     withClock(10 * hour, (at) =>
       Effect.gen(function* () {
@@ -346,6 +423,41 @@ describe("overlapping checks fetch each feed once", () => {
             ]
           )
           expect(fetchesOf(publisher.requested)).toEqual({ a: 1, b: 1 })
+        }).pipe(
+          Effect.provide(
+            Poller.layer.pipe(
+              Layer.provideMerge(Library.layer),
+              Layer.provide(publisher.layer),
+              Layer.provideMerge(Database.layer(":memory:"))
+            )
+          )
+        )
+      })
+    )
+  )
+
+  it.effect("a feed refreshed by hand during the sweep is skipped when the sweep reaches it", () =>
+    withClock(10 * hour, () =>
+      Effect.gen(function* () {
+        // The sweep fetches five feeds at once, so these five hold it before it reaches x.
+        const held = ["f1", "f2", "f3", "f4", "f5"]
+        const publisher = yield* heldPublisher(new Set(held))
+        yield* Effect.gen(function* () {
+          const sql = yield* SqlClient.SqlClient
+          const poller = yield* Poller
+          for (const id of [...held, "x"])
+            yield* sql`INSERT INTO subscription ${sql.insert(sub(id))}`
+          const sweep = yield* Effect.forkChild(poller.refreshAll)
+          yield* until(() => publisher.requested.length === held.length)
+          expect(publisher.requested).not.toContain("x")
+          assert.strictEqual((yield* poller.refreshOne("x"))._tag, "Updated")
+          yield* publisher.release
+          const summary = yield* Fiber.join(sweep)
+          expect(summary.checked).toBe(held.length)
+          expect(summary.skipped).toEqual([{ subscriptionId: "x", checkedAt: 10 * hour }])
+          expect(fetchesOf(publisher.requested)).toEqual(
+            Object.fromEntries([...held, "x"].map((id) => [id, 1]))
+          )
         }).pipe(
           Effect.provide(
             Poller.layer.pipe(

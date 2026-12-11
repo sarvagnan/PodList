@@ -1,10 +1,11 @@
-import { mkdtempSync } from "node:fs"
+import { mkdtempSync, rmSync } from "node:fs"
 import { tmpdir } from "node:os"
 import { join } from "node:path"
+import { DatabaseSync } from "node:sqlite"
 import { assert, describe, it } from "@effect/vitest"
 import { PodListApi, Sync } from "@podlist/api"
-import { Device, Operation, State } from "@podlist/domain"
-import { Effect, Layer, Schema } from "effect"
+import { Device, Operation, State, StateStore } from "@podlist/domain"
+import { Effect, Exit, Layer, Schema } from "effect"
 import { HttpServer } from "effect/http"
 import { HttpApiTest } from "effect/http-api"
 import { SqlClient } from "effect/sql"
@@ -143,5 +144,87 @@ describe("sync API", () => {
       assert.isTrue(restarted.snapshot?.episodeStates.A?.starred)
       assert.strictEqual(restarted.cursor, 2)
     })
+  })
+
+  it.effect("does not poison SyncStore cache when a transaction rolls back", () =>
+    Effect.gen(function* () {
+      const store = yield* SyncStore
+      const sql = yield* SqlClient.SqlClient
+      yield* store.push([add("phone", "A")])
+
+      const before = yield* store.pull(0)
+      assert.deepStrictEqual(order(before.snapshot as State.State), ["A"])
+
+      // Save modified state and call pull(0) inside a transaction that rolls back.
+      const modified = State.apply(
+        before.snapshot as State.State,
+        op("phone", {
+          _tag: "CreatePlaylist",
+          playlistId: "rolled-back",
+          name: "Rolled Back",
+          clearOnPlayed: true
+        }).change,
+        { at: 2_000_000 as never }
+      )
+      const rollback = yield* Effect.exit(
+        sql.withTransaction(
+          Effect.gen(function* () {
+            yield* StateStore.save(before.snapshot as State.State, modified)
+            const inTx = yield* store.pull(0)
+            assert.strictEqual(
+              inTx.snapshot?.playlists.some((p) => p.id === "rolled-back"),
+              true
+            )
+            return yield* Effect.fail("rollback")
+          })
+        )
+      )
+      assert.deepStrictEqual(rollback, Exit.fail("rollback"))
+
+      const after = yield* store.pull(0)
+      assert.strictEqual(
+        after.snapshot?.playlists.some((p) => p.id === "rolled-back"),
+        false
+      )
+    }).pipe(Effect.provide(SyncStore.layer.pipe(Layer.provideMerge(Database.layer(":memory:")))))
+  )
+
+  it.effect("invalidates SyncStore cache when a second SQLite connection writes", () => {
+    const directory = mkdtempSync(join(tmpdir(), "podlist-sync-multi-"))
+    const file = join(directory, "sync.db")
+    return Effect.gen(function* () {
+      const store = yield* SyncStore
+      yield* store.push([add("phone", "A")])
+      const first = yield* store.pull(0)
+      assert.strictEqual(first.snapshot?.playlists.length, 1)
+
+      const other = new DatabaseSync(file)
+      try {
+        const doc = JSON.stringify({
+          id: "external",
+          name: "External",
+          isDefault: false,
+          clearOnPlayed: true,
+          entries: [],
+          cursor: null,
+          history: [],
+          timeline: []
+        })
+        other
+          .prepare("INSERT INTO playlist (id, ordinal, doc) VALUES (?, ?, ?)")
+          .run("external", 1, doc)
+      } finally {
+        other.close()
+      }
+
+      const second = yield* store.pull(0)
+      assert.strictEqual(
+        second.snapshot?.playlists.some((p) => p.id === "external"),
+        true
+      )
+    }).pipe(
+      Effect.provide(SyncStore.layer.pipe(Layer.provideMerge(Database.layer(file)))),
+      Effect.ensuring(Effect.sync(() => rmSync(directory, { recursive: true, force: true })))
+    )
   })
 })

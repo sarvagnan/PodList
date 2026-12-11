@@ -1,3 +1,6 @@
+import { mkdtemp, rm } from "node:fs/promises"
+import { tmpdir } from "node:os"
+import { join } from "node:path"
 import { describe, expect, it } from "@effect/vitest"
 import { Mentions, Operation, Protocol, State, StateStore, View } from "@podlist/domain"
 import { Effect, Layer, Schema } from "effect"
@@ -15,8 +18,14 @@ import { ReadTime } from "../src/Reads.ts"
 import { Subscriptions } from "../src/Subscriptions.ts"
 import { defaultPlaybackSettings, SyncStore } from "../src/SyncStore.ts"
 
-const createServer = (options?: { readonly now?: () => number }) => {
+const createServer = (options?: {
+  readonly now?: () => number
+  readonly database?: string
+  readonly seed?: boolean
+  readonly published?: number
+}) => {
   let chapterFetches = 0
+  let audioReplaced = false
   const network = Layer.succeed(
     HttpClient.HttpClient,
     HttpClient.make((request) => {
@@ -26,11 +35,31 @@ const createServer = (options?: { readonly now?: () => number }) => {
           HttpClientResponse.fromWeb(
             request,
             Response.json({
-              chapters: [
-                { startTime: 0, title: "Intro" },
-                { startTime: 120, title: "Deep Dive" }
-              ]
+              chapters: audioReplaced
+                ? [{ startTime: 0, title: "Replacement audio" }]
+                : [
+                    { startTime: 0, title: "Intro" },
+                    { startTime: 120, title: "Deep Dive" }
+                  ]
             })
+          )
+        )
+      }
+      if (request.url === "https://feeds.example.test/show.xml") {
+        audioReplaced = true
+        return Effect.succeed(
+          HttpClientResponse.fromWeb(
+            request,
+            new Response(`
+<rss version="2.0" xmlns:itunes="http://www.itunes.com/dtds/podcast-1.0.dtd"
+    xmlns:podcast="https://podcastindex.org/namespace/1.0">
+  <channel><title>Science Hour</title><item>
+    <guid>guid-1</guid><title>Quantum Mechanics</title>
+    <enclosure url="https://cdn.example.test/replacement.mp3" type="audio/mpeg"/>
+    <itunes:duration>2400</itunes:duration>
+    <podcast:chapters url="https://cdn.example.test/chapters.json" type="application/json+chapters"/>
+  </item></channel>
+</rss>`)
           )
         )
       }
@@ -74,7 +103,7 @@ const createServer = (options?: { readonly now?: () => number }) => {
     })
   )
 
-  const db = Database.layer(":memory:")
+  const db = Database.layer(options?.database ?? ":memory:")
   const seeded = Layer.effectDiscard(
     Effect.gen(function* () {
       const sql = yield* SqlClient.SqlClient
@@ -95,7 +124,7 @@ const createServer = (options?: { readonly now?: () => number }) => {
         title_folded: Mentions.fold("Quantum Mechanics"),
         description: "All about qubits",
         description_folded: Mentions.fold("All about qubits"),
-        published: now - 3_600_000,
+        published: options?.published ?? now - 3_600_000,
         duration: 1800,
         audio_url: "https://cdn.example.test/ep-1.mp3",
         chapters_url: "https://cdn.example.test/chapters.json",
@@ -133,7 +162,7 @@ const createServer = (options?: { readonly now?: () => number }) => {
     Catalogue.layer,
     directoryLayer,
     Chapters.layer,
-    seeded
+    options?.seed === false ? Layer.empty : seeded
   ).pipe(
     Layer.provideMerge(Library.layer),
     Layer.provide(network),
@@ -175,6 +204,69 @@ const createServer = (options?: { readonly now?: () => number }) => {
 }
 
 describe("ConditionalGet API middleware", () => {
+  it("revalidates cached first pages across a restart and serves their new continuations", async () => {
+    const directory = await mkdtemp(join(tmpdir(), "podlist-read-restart-"))
+    const database = join(directory, "library.sqlite")
+    const paths = [
+      "/api/reads/views/view-all",
+      "/api/reads/views/view-recent",
+      "/api/reads/subscriptions",
+      "/api/reads/stats/podcasts",
+      "/api/reads/stats/episodes"
+    ]
+    const firstPages: Array<{ etag: string; id: string }> = []
+    type Page = { items: Array<{ id: string }>; continuation: string | null }
+    let clock = 1_700_000_000_000
+    const now = () => clock
+    let server = createServer({ database, now })
+    try {
+      expect(
+        (
+          await server.request("/api/subscriptions", {
+            body: {
+              feedUrl: "https://feeds.example.test/new.xml"
+            }
+          })
+        ).status
+      ).toBe(200)
+      for (const path of paths) {
+        const response = await server.request(`${path}?pageSize=1`)
+        expect(response.status).toBe(200)
+        const page = (await response.json()) as Page
+        expect(page.continuation).toEqual(expect.any(String))
+        firstPages.push({ etag: response.headers.get("etag")!, id: page.items[0]!.id })
+      }
+
+      clock++
+      const unchanged = await server.request("/api/reads/views/view-recent?pageSize=1", {
+        headers: { "if-none-match": firstPages[1]!.etag }
+      })
+      expect(unchanged.status).toBe(304)
+
+      await server.dispose()
+      server = createServer({ database, seed: false, now })
+      for (const [index, path] of paths.entries()) {
+        const { etag, id } = firstPages[index]!
+        const response = await server.request(`${path}?pageSize=1`, {
+          headers: { "if-none-match": etag }
+        })
+        expect(response.status).toBe(200)
+        expect(response.headers.get("etag")).not.toBe(etag)
+        const page = (await response.json()) as Page
+        expect(page.items[0]?.id).toBe(id)
+        const next = await server.request(`${path}?pageSize=1&continuation=${page.continuation}`)
+        expect(next.status).toBe(200)
+        const nextPage = (await next.json()) as Page
+        expect(nextPage.items).toHaveLength(1)
+        expect(nextPage.items[0]?.id).not.toBe(id)
+        expect(nextPage.continuation).toBeNull()
+      }
+    } finally {
+      await server.dispose()
+      await rm(directory, { recursive: true, force: true })
+    }
+  })
+
   it("adds weak ETags and returns 304 on matching If-None-Match across read, sync, and library routes", async () => {
     const server = createServer()
     try {
@@ -234,7 +326,7 @@ describe("ConditionalGet API middleware", () => {
     }
   })
 
-  it("supports chapters caching (private, max-age=3600, must-revalidate) and invalidates episode detail when chapters load", async () => {
+  it("revalidates cached chapters and returns the new list after a feed replaces the audio", async () => {
     const server = createServer()
     try {
       // Read episode before chapters are fetched.
@@ -246,7 +338,7 @@ describe("ConditionalGet API middleware", () => {
       // First chapters request fetches and caches chapters, returning 200 + ETag.
       const chFirst = await server.request("/api/episodes/ep-1/chapters")
       expect(chFirst.status).toBe(200)
-      expect(chFirst.headers.get("cache-control")).toBe("private, max-age=3600, must-revalidate")
+      expect(chFirst.headers.get("cache-control")).toBe("private, no-cache")
       const chEtag = chFirst.headers.get("etag")!
       expect(chEtag).toMatch(/^W\/"[0-9a-f]{16}"$/)
       expect(await chFirst.json()).toHaveLength(2)
@@ -258,7 +350,7 @@ describe("ConditionalGet API middleware", () => {
       })
       expect(chHit.status).toBe(304)
       expect(chHit.headers.get("etag")).toBe(chEtag)
-      expect(chHit.headers.get("cache-control")).toBe("private, max-age=3600, must-revalidate")
+      expect(chHit.headers.get("cache-control")).toBe("private, no-cache")
       expect(server.getChapterFetches()).toBe(1)
 
       // Episode detail ETag changed because chapters were populated -> returns 200 with chapters!
@@ -270,6 +362,17 @@ describe("ConditionalGet API middleware", () => {
       expect(
         ((await epAfter.json()) as { chapters: ReadonlyArray<unknown> }).chapters
       ).toHaveLength(2)
+
+      const refresh = await server.request("/api/subscriptions/sub-1/refresh", { method: "POST" })
+      expect(refresh.status).toBe(200)
+      const chAfter = await server.request("/api/episodes/ep-1/chapters", {
+        headers: { "if-none-match": chEtag }
+      })
+      expect(chAfter.status).toBe(200)
+      expect(chAfter.headers.get("etag")).not.toBe(chEtag)
+      expect(await chAfter.json()).toEqual([
+        expect.objectContaining({ title: "Replacement audio" })
+      ])
     } finally {
       await server.dispose()
     }
@@ -336,45 +439,33 @@ describe("ConditionalGet API middleware", () => {
     }
   })
 
-  it("rolls LastDays view ETags on UTC minute boundaries so rolling windows never go stale", async () => {
-    let clock = 1_700_000_040_000 // mid-minute
-    const server = createServer({ now: () => clock })
+  it("revalidates LastDays views and counts as an episode ages out within the same minute", async () => {
+    let clock = 1_700_000_045_000
+    const server = createServer({ now: () => clock, published: clock - 7 * 86_400_000 })
     try {
-      const first = await server.request("/api/reads/views/view-recent")
-      expect(first.status).toBe(200)
-      const etag1 = first.headers.get("etag")!
-
-      // Within the same UTC minute -> 304.
-      clock += 10_000
-      const sameMinute = await server.request("/api/reads/views/view-recent", {
-        headers: { "if-none-match": etag1 }
+      const view = "/api/reads/views/view-recent"
+      const counts = "/api/reads/views/counts"
+      const firstView = await server.request(view)
+      const firstCounts = await server.request(counts)
+      expect(await firstView.json()).toMatchObject({ total: 1 })
+      expect(await firstCounts.json()).toMatchObject({
+        counts: expect.arrayContaining([{ id: "view-recent", count: 1 }])
       })
-      expect(sameMinute.status).toBe(304)
 
-      // Crossing into the next UTC minute -> 200 with a new ETag!
-      clock += 60_000
-      const nextMinute = await server.request("/api/reads/views/view-recent", {
-        headers: { "if-none-match": etag1 }
-      })
-      expect(nextMinute.status).toBe(200)
-      expect(nextMinute.headers.get("etag")).not.toBe(etag1)
+      const viewHeaders = { "if-none-match": firstView.headers.get("etag")! }
+      const countHeaders = { "if-none-match": firstCounts.headers.get("etag")! }
+      expect((await server.request(view, { headers: viewHeaders })).status).toBe(304)
+      expect((await server.request(counts, { headers: countHeaders })).status).toBe(304)
 
-      // /api/reads/views/counts also respects UTC minute rollover when a LastDays view exists.
-      const counts1 = await server.request("/api/reads/views/counts")
-      const countsEtag1 = counts1.headers.get("etag")!
-      expect(
-        (
-          await server.request("/api/reads/views/counts", {
-            headers: { "if-none-match": countsEtag1 }
-          })
-        ).status
-      ).toBe(304)
-      clock += 60_000
-      const counts2 = await server.request("/api/reads/views/counts", {
-        headers: { "if-none-match": countsEtag1 }
+      clock++
+      const nextView = await server.request(view, { headers: viewHeaders })
+      expect(nextView.status).toBe(200)
+      expect(await nextView.json()).toMatchObject({ total: 0 })
+      const nextCounts = await server.request(counts, { headers: countHeaders })
+      expect(nextCounts.status).toBe(200)
+      expect(await nextCounts.json()).toMatchObject({
+        counts: expect.arrayContaining([{ id: "view-recent", count: 0 }])
       })
-      expect(counts2.status).toBe(200)
-      expect(counts2.headers.get("etag")).not.toBe(countsEtag1)
     } finally {
       await server.dispose()
     }

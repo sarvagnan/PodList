@@ -133,20 +133,40 @@ private let art = URL(string: "https://publisher.example/art.png")!
     #expect(publisher.requests.count == 1)
 }
 
-/// Offline, or the publisher has dropped the original: Now Playing shows the 256 px version it has.
-@MainActor @Test func standaloneNowPlayingFallsBackToTheStoredSmallSize() async throws {
+@MainActor @Test func standaloneStoresTheLargeSizeOnlyWhenNowPlayingAsks() async throws {
+    let directory = temporaryDirectory()
+    defer { try? FileManager.default.removeItem(at: directory) }
+    let publisher = Publisher(.opaque)
+    let large = ArtworkImages.file(directory, image: art, suffix: "512")
+    #expect(await ArtworkImages(directory: directory, publisher: publisher)
+        .image(art, size: .standard)?.representations.first?.pixelsHigh == 256)
+    #expect(!FileManager.default.fileExists(atPath: large.path))
+    #expect(publisher.requests.count == 1)
+
+    #expect(await ArtworkImages(directory: directory, publisher: publisher)
+        .image(art, size: .large)?.representations.first?.pixelsHigh == 512)
+    #expect(isJPEG(try Data(contentsOf: large)))
+    #expect(publisher.requests.count == 2)
+
+    #expect(await ArtworkImages(directory: directory, publisher: publisher)
+        .image(art, size: .large)?.representations.first?.pixelsHigh == 512)
+    #expect(publisher.requests.count == 2)
+}
+
+@MainActor @Test func standaloneRetriesTheLargeSizeAfterShowingStoredSmallArtwork() async throws {
     let directory = temporaryDirectory()
     defer { try? FileManager.default.removeItem(at: directory) }
     let publisher = Publisher(.opaque)
     let images = ArtworkImages(directory: directory, publisher: publisher)
-    #expect(await images.image(art, size: .standard) != nil)
+    #expect(await images.image(art, size: .standard)?.representations.first?.pixelsHigh == 256)
+
     publisher.answer.withLock { $0 = .offline }
     #expect(await images.image(art, size: .large)?.representations.first?.pixelsHigh == 256)
-    let large = ArtworkImages.file(directory, image: art, suffix: "512")
-    #expect(!FileManager.default.fileExists(atPath: large.path))
+    #expect(images.cachedImage(art, size: .large) == nil)
+    #expect(!FileManager.default.fileExists(atPath: ArtworkImages.file(directory, image: art, suffix: "512").path))
+
     publisher.answer.withLock { $0 = .opaque }
     #expect(await images.image(art, size: .large)?.representations.first?.pixelsHigh == 512)
-    #expect(FileManager.default.fileExists(atPath: large.path))
     #expect(publisher.requests.count == 3)
 }
 
@@ -164,6 +184,12 @@ private let art = URL(string: "https://publisher.example/art.png")!
     #expect(isJPEG(opaque))
     let transparent = try #require(ArtworkImages.downscale(png(width: 600, height: 600), to: 256))
     #expect(isPNG(transparent))
+}
+
+@MainActor @Test func decodedArtworkInMemoryIsCapped() {
+    let images = ArtworkImages(directory: nil)
+    #expect(images.memory.totalCostLimit == 48 * 1024 * 1024)
+    #expect(ArtworkImages.memoryLimit / (256 * 256 * 4) == 192)
 }
 
 @MainActor @Test func standaloneRemembersAPublishersFailure() async throws {
@@ -196,21 +222,27 @@ private let art = URL(string: "https://publisher.example/art.png")!
     #expect(publisher.requests.count == 1)
 }
 
-@MainActor @Test func connectedAsksTheServerForEachSizeAndKeepsIt() async throws {
+@MainActor @Test func connectedReusesStoredArtworkAtEitherResolution() async throws {
     let directory = temporaryDirectory()
     defer { try? FileManager.default.removeItem(at: directory) }
     let publisher = Publisher(), server = Requests()
-    let reply = png(width: 256, height: 256)
-    let make = { ArtworkImages(directory: directory, publisher: publisher, server: { server.record($0); return reply }) }
+    let small = png(width: 256, height: 256), large = png(width: 512, height: 512)
+    let make = { ArtworkImages(directory: directory, publisher: publisher, server: { url in
+        server.record(url)
+        return url.query?.hasSuffix("&size=512") == true ? large : small
+    }) }
     let images = make()
     images.origin = URL(string: "https://podlist.example")!
-    #expect(await images.image(art, size: .standard) != nil)
-    #expect(await images.image(art, size: .standard) != nil)
-    #expect(await images.image(art, size: .large) != nil)
+    #expect(await images.image(art, size: .standard)?.representations.first?.pixelsHigh == 256)
+    #expect(await images.image(art, size: .large)?.representations.first?.pixelsHigh == 512)
+    let newCover = URL(string: "https://publisher.example/new.png")!
+    #expect(await images.image(newCover, size: .large)?.representations.first?.pixelsHigh == 512)
+    #expect(await images.image(newCover, size: .standard)?.representations.first?.pixelsHigh == 256)
     let asked = server.urls.withLock { $0.map(\.absoluteString) }
     #expect(asked == [
         "https://podlist.example/api/artwork?url=https%3A%2F%2Fpublisher.example%2Fart.png&size=256",
-        "https://podlist.example/api/artwork?url=https%3A%2F%2Fpublisher.example%2Fart.png&size=512"
+        "https://podlist.example/api/artwork?url=https%3A%2F%2Fpublisher.example%2Fart.png&size=512",
+        "https://podlist.example/api/artwork?url=https%3A%2F%2Fpublisher.example%2Fnew.png&size=512"
     ])
     #expect(publisher.requests.count == 0)
     let query = try #require(ArtworkImages.serverURL(URL(string: "https://podlist.example")!,
@@ -218,8 +250,10 @@ private let art = URL(string: "https://publisher.example/art.png")!
     #expect(query == "url=https%3A%2F%2Fcdn.example%2Fa%2Bb.png%3Fw%3D3000%26h%3D3000&size=256")
     let relaunched = make()
     relaunched.origin = URL(string: "https://podlist.example")!
-    #expect(await relaunched.image(art, size: .standard) != nil)
-    #expect(server.count == 2)
+    #expect(await relaunched.image(art, size: .large)?.representations.first?.pixelsHigh == 512)
+    #expect(await relaunched.directImage(newCover, size: .standard)?.representations.first?.pixelsHigh == 256)
+    #expect(server.count == 3)
+    #expect(publisher.requests.count == 0)
 }
 /// An unsubscribed podcast's image is refused by the server until it is in the catalogue: after
 /// Subscribe, the same URL must load.
@@ -240,19 +274,21 @@ private let art = URL(string: "https://publisher.example/art.png")!
     #expect(server.count == 2)
 }
 
-@MainActor @Test func thumbnailBucketRequests128pxAndNegotiatesAVIFAndWebP() async throws {
-    let directory = temporaryDirectory()
-    defer { try? FileManager.default.removeItem(at: directory) }
-    let server = Requests()
-    let reply = png(width: 128, height: 128)
-    let images = ArtworkImages(directory: directory, publisher: Publisher(), server: { server.record($0); return reply })
-    images.origin = URL(string: "https://podlist.example")!
-    #expect(await images.image(art, size: .thumbnail) != nil)
-    let asked = server.urls.withLock { $0.map(\.absoluteString) }
-    #expect(asked == ["https://podlist.example/api/artwork?url=https%3A%2F%2Fpublisher.example%2Fart.png&size=128"])
-    let request = ArtworkImages.makeRequest(for: try #require(ArtworkImages.serverURL(URL(string: "https://podlist.example")!, image: art, size: .thumbnail)))
+@MainActor @Test func inspectorArtworkUsesTheSmallVersionOutsideNowPlaying() async throws {
+    let db = try await fixtureDatabase()
+    let library = LibraryModel(fixture: try await db.readCatalogueFixture(), deviceID: "test", now: 0)
+    let app = ApplicationModel(store: MemoryConnectionStore(), automaticSync: false)
+    let row = library.row("a", detail: nil)
+    #expect(InspectorArtwork(row: row, app: app, loadsArtwork: true).resolution == .standard)
+    #expect(InspectorArtwork(row: row, app: app, loadsArtwork: true, inNowPlaying: true).resolution == .large)
+}
+
+@MainActor @Test func rowArtworkRequests256pxAndNegotiatesAVIFAndWebP() throws {
+    let resolution = ArtworkView(url: art, title: "Show", size: 44).resolution
+    #expect(resolution == .standard)
+    let url = try #require(ArtworkImages.serverURL(URL(string: "https://podlist.example")!, image: art, size: resolution))
+    #expect(url.query?.hasSuffix("&size=256") == true)
+    let request = ArtworkImages.makeRequest(for: url)
     #expect(request.value(forHTTPHeaderField: "Accept") == "image/avif, image/webp, image/*;q=0.8")
-    #expect(ArtworkView(url: art, title: "Show", size: 44).effectiveResolution == .thumbnail)
-    #expect(ArtworkView(url: art, title: "Show", size: 96).effectiveResolution == .standard)
 }
 #endif

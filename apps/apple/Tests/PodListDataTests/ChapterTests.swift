@@ -180,6 +180,28 @@ private func fetchedAt(_ db: LocalDatabase) async throws -> SQLValue? {
     #expect(chapters.map(\.title) == ["Server chapter"])
     #expect(try await fetchedAt(db) != .null)
 }
+@Test func connectedUnreadableFileAndUnreachableServerRetry() async throws {
+    let db = try await connectedChapterDatabase(), server = CountingChapterTransport()
+    let missing = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+    // The server has none, but the file couldn't be asked: not an answer.
+    await server.set(body: "[]")
+    await #expect(throws: ChapterResolver.ChapterLookupFailure.self) {
+        try await ChapterResolver.resolve(episodeID: "e", origin: nil, database: db, stored: missing, transport: server)
+    }
+    #expect(try await fetchedAt(db) == .null)
+    await server.set(offline: true, body: "[]")
+    await #expect(throws: ChapterResolver.ChapterLookupFailure.self) {
+        try await ChapterResolver.resolve(episodeID: "e", origin: nil, database: db, stored: missing, transport: server)
+    }
+    #expect(try await fetchedAt(db) == .null)
+    // The file read but the server could not be asked: still not an answer.
+    let file = try storedFile(Data(count: 64)); defer { try? FileManager.default.removeItem(at: file) }
+    await #expect(throws: ChapterResolver.ChapterLookupFailure.self) {
+        try await ChapterResolver.resolve(episodeID: "e", origin: nil, database: db, stored: file, transport: server)
+    }
+    #expect(try await fetchedAt(db) == .null)
+}
+
 private func paddedID3Tag(version: UInt8 = 3, paddingBytes: Int, footer: Bool = false) -> Data {
     func big(_ n: Int) -> [UInt8] { [UInt8((n >> 24) & 255), UInt8((n >> 16) & 255), UInt8((n >> 8) & 255), UInt8(n & 255)] }
     func safe(_ n: Int) -> [UInt8] { [UInt8((n >> 21) & 127), UInt8((n >> 14) & 127), UInt8((n >> 7) & 127), UInt8(n & 127)] }

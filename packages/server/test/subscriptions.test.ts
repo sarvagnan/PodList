@@ -114,6 +114,39 @@ describe("Subscriptions", () => {
     }).pipe(Effect.provide(services))
   )
 
+  it.effect(
+    "uses the generic publisher User-Agent and reuses stored identity without re-fetching",
+    () => {
+      let requests = 0
+      const once = Layer.succeed(
+        HttpClient.HttpClient,
+        HttpClient.make((request) => {
+          assert.strictEqual(request.headers["user-agent"], "PodList")
+          requests++
+          return requests === 1
+            ? Effect.succeed(HttpClientResponse.fromWeb(request, new Response(xml)))
+            : Effect.die("Publisher is now unavailable")
+        })
+      )
+      return Effect.gen(function* () {
+        const subs = yield* Subscriptions
+        const first = yield* subs.bringEpisode("https://example.test/night.xml", "ns-0212")
+        assert.deepStrictEqual(
+          yield* subs.bringEpisode("https://example.test/night.xml", "ns-0212"),
+          first
+        )
+      }).pipe(
+        Effect.provide(
+          Subscriptions.layer.pipe(
+            Layer.provide(Library.layer),
+            Layer.provide(once),
+            Layer.provide(Database.layer(":memory:"))
+          )
+        )
+      )
+    }
+  )
+
   it.effect("subscribes by URL, storing the Back Catalogue unplayed", () =>
     Effect.gen(function* () {
       const subs = yield* Subscriptions

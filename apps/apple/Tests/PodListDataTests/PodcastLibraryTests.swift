@@ -73,10 +73,9 @@ private actor LibraryHTTPFixture: SyncTransport {
         paths.append(method + " " + path)
         if path.hasPrefix("/api/directory/search") { return #"[{"title":"Podcast","author":null,"feedUrl":"https://example.com/rss","artworkUrl":null,"source":"feed"}]"# }
         switch path {
-        case "/api/library/refresh":
+        case "/api/subscriptions/server%2Ds/refresh", "/api/subscriptions/server%2Ds2/refresh":
             #expect(body == nil)
-            return notDue ? #"{"checked":1,"updated":1,"notModified":0,"failed":0,"skipped":[{"subscriptionId":"a","checkedAt":5},{"subscriptionId":"b","checkedAt":6}]}"#
-                : #"{"checked":4,"updated":2,"notModified":1,"failed":1}"#
+            return notDue ? #"{"_tag":"NotDue","checkedAt":1234}"# : #"{"_tag":"Updated","added":2,"changed":3}"#
         case "/api/subscriptions/server%2Fs%3F/refresh":
             #expect(body == nil)
             if let refreshFailureStatus { throw HttpFailure(status: refreshFailureStatus) }
@@ -102,23 +101,44 @@ private actor LibraryHTTPFixture: SyncTransport {
     let db = try LocalDatabase(path: ":memory:")
     let http = LibraryHTTPFixture()
     let source = PodcastLibrary(database: db, transport: http)
+    try await db.upsertLibrary(subscriptions: [http.sub], episodes: [])
     let summary = try await source.refreshAllFeeds()
-    #expect(summary == RefreshSummary(checked: 4, updated: 2, notModified: 1, failed: 1))
+    #expect(summary == RefreshSummary(checked: 1, updated: 1, notModified: 0, failed: 0))
     #expect(try await source.refreshSubscription("server/s?").updated == 1)
     await http.useNotModified()
     #expect(try await source.refreshSubscription("server/s?").notModified == 1)
     await http.useNotDue()
     #expect(try await source.refreshSubscription("server/s?")
             == RefreshSummary(checked: 0, updated: 0, notModified: 0, failed: 0, skipped: [SkippedFeed(subscriptionId: "server/s?", checkedAt: 1234)]))
-    #expect(try await source.refreshAllFeeds() == RefreshSummary(checked: 1, updated: 1, notModified: 0, failed: 0,
-        skipped: [SkippedFeed(subscriptionId: "a", checkedAt: 5), SkippedFeed(subscriptionId: "b", checkedAt: 6)]))
+    #expect(try await source.refreshAllFeeds() == RefreshSummary(checked: 0, updated: 0, notModified: 0, failed: 0,
+        skipped: [SkippedFeed(subscriptionId: "server-s", checkedAt: 1234)]))
     #expect(await http.paths == [
-        "POST /api/library/refresh",
+        "POST /api/subscriptions/server%2Ds/refresh",
         "POST /api/subscriptions/server%2Fs%3F/refresh",
         "POST /api/subscriptions/server%2Fs%3F/refresh",
         "POST /api/subscriptions/server%2Fs%3F/refresh",
-        "POST /api/library/refresh"
+        "POST /api/subscriptions/server%2Ds/refresh"
     ])
+}
+
+@Test func pairedRefreshReportsProgressAndCancelsBeforeRequestingTheNextFeed() async throws {
+    let db = try LocalDatabase(path: ":memory:")
+    let http = LibraryHTTPFixture()
+    let source = PodcastLibrary(database: db, transport: http)
+    let second = Subscription(id: "server-s2", feedUrl: "https://example.com/second.xml", title: "Second",
+                              author: nil, description: nil, artwork: nil, subscribedAt: 2, unsubscribedAt: nil,
+                              playedThreshold: nil, playbackSettings: .init())
+    try await db.upsertLibrary(subscriptions: [http.sub, second], episodes: [])
+    let refresh = Task {
+        try await source.refreshAllFeeds { completed, total in
+            #expect(total == 2)
+            let paths = await http.paths
+            #expect(paths.count == completed)
+            if completed == 1 { withUnsafeCurrentTask { $0?.cancel() } }
+        }
+    }
+    await #expect(throws: CancellationError.self) { try await refresh.value }
+    #expect(await http.paths == ["POST /api/subscriptions/server%2Ds/refresh"])
 }
 
 @Test func serverFeedRefreshMapsSubscriptionAndPublisherErrors() async throws {

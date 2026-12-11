@@ -13,6 +13,7 @@ import { FetchHttpClient, HttpClient, HttpClientRequest } from "effect/http"
 import { HttpApiClient } from "effect/http-api"
 import * as Reactivity from "effect/reactivity/Reactivity"
 import { toPlayerChapter } from "../lib/chapters.ts"
+import { hasEarlierTimelinePoint } from "../sync/positionReports.ts"
 import { Offline, SyncBlocked, Transport } from "../sync/Transport.ts"
 import { BrowserDevice } from "./BrowserDevice.ts"
 import {
@@ -24,7 +25,6 @@ import {
   playedKey,
   progressMembershipKey,
   type RecordBatch,
-  serverStateKey,
   viewsKey
 } from "./DataLayer.ts"
 import { LiveConnection } from "./LiveConnection.ts"
@@ -131,35 +131,8 @@ const mergeListeningAmounts = (
   return merged
 }
 
-/**
- * Whether a pull changed what the server's reads return. This tab's own position and
- * listening reports change Positions, the Timeline and the Listening log, which the tab
- * already shows from its State. The server's reads see Positions only through in-progress
- * Views, Searches and counts, whose membership changes only when a Position crosses 0.
- * Anything else reloads: other Devices' operations, Played, snapshots.
- */
-const readsChanged = (
-  previous: State.State,
-  next: State.State,
-  pulled: {
-    readonly snapshot: State.State | null
-    readonly operations: ReadonlyArray<Operation.Operation>
-  },
-  deviceId: string
-) => {
-  if (next === previous) return false
-  if (pulled.snapshot !== null) return true
-  const ownReports = pulled.operations.every(
-    (o) =>
-      o.deviceId === deviceId &&
-      (o.change._tag === "ReportPosition" || o.change._tag === "RecordListening")
-  )
-  if (!ownReports) return true
-  if (next.playlists === previous.playlists) return false
-  return setsDiffer(startedEpisodes(previous), startedEpisodes(next))
-}
-
 const editSettleMillis = 150
+const keepaliveBytes = 64 * 1024
 
 export const serverDataLayer = (options: {
   readonly defaults: PlaybackSettings.PlaybackSettings
@@ -296,7 +269,7 @@ export const serverDataLayer = (options: {
           recordedAt: edit.recordedAt,
           change: Schema.encodeSync(Operation.Change)(edit.change)
         })
-      const appendPending = (edit: Pending) => {
+      const appendPending = (edit: Pending, before: State.State) => {
         const tail = pending.at(-1)
         if (
           tail !== undefined &&
@@ -304,16 +277,13 @@ export const serverDataLayer = (options: {
           tail.change._tag === "ReportPosition" &&
           edit.change._tag === "ReportPosition" &&
           tail.change.playlistId === edit.change.playlistId &&
-          tail.change.episodeId === edit.change.episodeId
+          tail.change.episodeId === edit.change.episodeId &&
+          edit.change.listenedAt >= tail.change.listenedAt &&
+          hasEarlierTimelinePoint(before, tail.change)
         ) {
-          const newer = edit.change.listenedAt >= tail.change.listenedAt ? edit.change : tail.change
           const listening = mergeListeningAmounts(tail.change.listening, edit.change.listening)
           const mergedChange = Schema.decodeUnknownSync(Operation.Change)({
-            _tag: "ReportPosition",
-            playlistId: newer.playlistId,
-            episodeId: newer.episodeId,
-            position: newer.position,
-            listenedAt: newer.listenedAt,
+            ...edit.change,
             ...(listening === undefined ? {} : { listening })
           })
           const merged: Pending = {
@@ -376,19 +346,22 @@ export const serverDataLayer = (options: {
             Effect.ignore
           )
         }
-        const sent: Array<Pending> = []
-        for (const edit of pending) {
-          if (edit.allocating) break
-          sent.push(edit)
-        }
-        const unallocated = sent.filter((edit) => edit.operation === undefined)
-        if (unallocated.length > 0) {
-          const sequences = yield* allocateBatch(unallocated.length)
-          for (const [index, edit] of unallocated.entries()) {
-            edit.operation = encodeOperation(edit, sequences[index]!)
+        const sent = yield* Effect.gen(function* () {
+          const sent: Array<Pending> = []
+          for (const edit of pending) {
+            if (edit.allocating) break
+            sent.push(edit)
           }
-        }
-        for (const edit of sent) edit.pushed = true
+          const unallocated = sent.filter((edit) => edit.operation === undefined)
+          if (unallocated.length > 0) {
+            const sequences = yield* allocateBatch(unallocated.length)
+            for (const [index, edit] of unallocated.entries()) {
+              edit.operation = encodeOperation(edit, sequences[index]!)
+            }
+          }
+          for (const edit of sent) edit.pushed = true
+          return sent
+        }).pipe(edits.withPermits(1))
         const pushed = sent.length
           ? yield* transport.push(sent.map((edit) => edit.operation as Operation.Operation))
           : null
@@ -430,7 +403,6 @@ export const serverDataLayer = (options: {
         }
         const changed = [
           ...(refreshCatalogue ? [catalogueKey] : []),
-          ...(readsChanged(previous, confirmed, pulled, identity.id) ? [serverStateKey] : []),
           ...(dirty.played ? [playedKey] : []),
           ...(dirty.episodeFacts ? [episodeFactsKey] : []),
           ...(dirty.entries ? [entryMembershipKey] : []),
@@ -477,7 +449,10 @@ export const serverDataLayer = (options: {
             step = iterator.next(after)
           }
           nextBatchId += 1
-          for (const edit of staged) appendPending(edit)
+          // A position report can replace the tail of the queue only if it stands alone.
+          // Otherwise that tail could be sent before the rest of this batch is assigned sequences.
+          if (staged.length === 1) appendPending(staged[0]!, before)
+          else for (const edit of staged) pending.push(edit)
           // Assign sequences atomically for the entire batch from this tab's pre-reserved
           // IndexedDB block so pagehide keepalive never sends a partial prefix on reload.
           const toAllocate = staged.filter(
@@ -576,38 +551,48 @@ export const serverDataLayer = (options: {
           event.preventDefault()
           event.returnValue = ""
         }
+        let keepaliveInFlight = false
         const pageHide = () => {
           if (pending.length === 0) return
-          if (!blocked && !knownOffline && registered) {
-            // Expose a batch to keepalive only once every edit in it has its sequence,
-            // and never skip past an earlier unallocated batch.
+          if (!blocked && !knownOffline && registered && !keepaliveInFlight) {
+            // The original push can be aborted on unload. Replay a prefix with the
+            // same operation IDs, stopping before any batch that cannot fit in full.
             const incompleteBatches = new Set<number>()
             for (const edit of pending) {
               if (edit.operation === undefined) incompleteBatches.add(edit.batchId)
             }
-            const ready: Array<Pending & { readonly operation: Operation.Operation }> = []
-            for (const edit of pending) {
-              if (edit.pushed) continue
+            const prefix = '{"operations":['
+            const suffix = "]}"
+            const encoder = new TextEncoder()
+            const encoded: Array<string> = []
+            let bodyBytes = prefix.length + suffix.length
+            let complete = 0
+            for (const [index, edit] of pending.entries()) {
               if (edit.operation === undefined || incompleteBatches.has(edit.batchId)) break
-              ready.push(edit as Pending & { readonly operation: Operation.Operation })
+              const operation = JSON.stringify(
+                Schema.encodeSync(Operation.Operation)(edit.operation)
+              )
+              bodyBytes += encoder.encode(operation).byteLength + (index === 0 ? 0 : 1)
+              if (bodyBytes > keepaliveBytes) break
+              encoded.push(operation)
+              if (pending[index + 1]?.batchId !== edit.batchId) complete = encoded.length
             }
-            if (ready.length > 0) {
-              for (const edit of ready) edit.pushed = true
-              const body = JSON.stringify({
-                operations: ready.map((edit) =>
-                  Schema.encodeSync(Operation.Operation)(edit.operation)
-                )
-              })
-              // keepalive lets the browser deliver unsent debounced edits even as the page unloads.
+            if (complete > 0) {
+              for (const edit of pending.slice(0, complete)) edit.pushed = true
+              keepaliveInFlight = true
               void fetch(`${options.origin}/api/sync/push`, {
                 method: "POST",
-                keepalive: body.length <= 60_000,
+                keepalive: true,
                 headers: {
                   "content-type": "application/json",
                   [Protocol.versionHeader]: String(Protocol.version)
                 },
-                body
-              }).catch(() => {})
+                body: prefix + encoded.slice(0, complete).join(",") + suffix
+              })
+                .catch(() => {})
+                .finally(() => {
+                  keepaliveInFlight = false
+                })
             }
           }
           requestSync("immediate")

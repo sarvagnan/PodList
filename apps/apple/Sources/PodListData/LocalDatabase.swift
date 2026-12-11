@@ -886,86 +886,118 @@ public actor LocalDatabase {
         try storage.query("SELECT operation FROM outbox ORDER BY seq").map { try ProtocolJSON.decode(Operation.self, from: $0["operation"]!.string!) }
     }
 
-    /// Coalesces consecutive `ReportPosition` operations for the same `(deviceId, playlistId, episodeId)`
-    /// (keeping the latest position and merging listening amounts by `(day, subscriptionId)`) and
-    /// consecutive `RecordListening` operations for the same `deviceId`, without reordering across other
-    /// operation types.
-    public static func coalesceOperations(_ operations: [Operation]) -> [Operation] {
+    private struct PositionReport {
+        let playlistID: String
+        let episodeID: String
+        let listenedAt: Int64
+        let listening: [ListeningAmount]?
+
+        init?(_ operation: Operation) {
+            guard case let .reportPosition(playlistID, episodeID, _, listenedAt, listening) = operation.change else {
+                return nil
+            }
+            self.playlistID = playlistID
+            self.episodeID = episodeID
+            self.listenedAt = listenedAt
+            self.listening = listening
+        }
+    }
+
+    /// Folds reports between retained Timeline points. The last report in each uninterrupted
+    /// run still sets the final position. Listening-only operations can merge with each other.
+    public static func coalesceOperations(_ operations: [Operation], initialState: State = .initial()) -> [Operation] {
+        coalesceOperations(operations, loadState: { initialState })
+    }
+
+    private static func coalesceOperations(
+        _ operations: [Operation], loadState: () throws -> State
+    ) rethrows -> [Operation] {
+        var state: State?
         var result: [Operation] = []
         result.reserveCapacity(operations.count)
-        for operation in operations {
-            if let last = result.last, let merged = coalescePair(last, operation) {
-                result[result.count - 1] = merged
+        var index = 0
+        while index < operations.count {
+            let first = operations[index]
+            if let report = PositionReport(first) {
+                var end = index + 1
+                var lastListenedAt = report.listenedAt
+                while end < operations.count, let next = PositionReport(operations[end]),
+                      operations[end].deviceId == first.deviceId,
+                      next.playlistID == report.playlistID, next.episodeID == report.episodeID,
+                      next.listenedAt >= lastListenedAt, operations[end].recordedAt >= operations[end - 1].recordedAt {
+                    lastListenedAt = next.listenedAt
+                    end += 1
+                }
+                // Load and replay the baseline only when an interior report could be removed.
+                if end - index > 2 && state == nil {
+                    state = StateRules.replay(try loadState(), operations: Array(operations[..<index])).state
+                }
+                let playlist = state?.playlists.first { $0.id == report.playlistID }
+                let canFold = playlist?.entries.contains { $0.episodeId == report.episodeID } == true
+                for offset in index..<end {
+                    let operation = operations[offset]
+                    let interior = canFold && offset > index && offset < end - 1
+                    let before = interior ? state?.playlists.first { $0.id == report.playlistID }?.timeline : nil
+                    state = state.map { StateRules.apply($0, change: operation.change, at: operation.recordedAt) }
+                    if interior, before == state?.playlists.first(where: { $0.id == report.playlistID })?.timeline {
+                        if let amounts = PositionReport(operation)?.listening, !amounts.isEmpty,
+                           case let .reportPosition(playlist, episode, position, at, listening) = result[result.count - 1].change {
+                            result[result.count - 1].change = .reportPosition(
+                                playlistId: playlist, episodeId: episode, position: position, listenedAt: at,
+                                listening: Listening.coalesce((listening ?? []) + amounts)
+                            )
+                        }
+                    } else {
+                        result.append(operation)
+                    }
+                }
+                index = end
             } else {
-                result.append(operation)
+                state = state.map { StateRules.apply($0, change: first.change, at: first.recordedAt) }
+                if let previous = result.last, previous.deviceId == first.deviceId,
+                   case let .recordListening(earlier) = previous.change, case let .recordListening(later) = first.change {
+                    var merged = first
+                    merged.change = .recordListening(amounts: Listening.coalesce(earlier + later))
+                    result[result.count - 1] = merged
+                } else {
+                    result.append(first)
+                }
+                index += 1
             }
         }
         return result
     }
 
-    private static func coalescePair(_ previous: Operation, _ next: Operation) -> Operation? {
-        guard previous.deviceId == next.deviceId else { return nil }
-        switch (previous.change, next.change) {
-        case let (.reportPosition(p1, e1, pos1, listenedAt1, l1), .reportPosition(p2, e2, pos2, listenedAt2, l2))
-            where p1 == p2 && e1 == e2:
-            let combined = Listening.coalesce((l1 ?? []) + (l2 ?? []))
-            let (position, listenedAt) = listenedAt2 >= listenedAt1 ? (pos2, listenedAt2) : (pos1, listenedAt1)
-            var merged = next
-            merged.change = .reportPosition(
-                playlistId: p2, episodeId: e2, position: position, listenedAt: listenedAt,
-                listening: combined.isEmpty ? nil : combined
-            )
-            return merged
-        case let (.recordListening(a1), .recordListening(a2)):
-            var merged = next
-            merged.change = .recordListening(amounts: Listening.coalesce(a1 + a2))
-            return merged
-        default:
-            return nil
-        }
-    }
-
-    /// Coalesces consecutive unpushed `ReportPosition` and `RecordListening` operations in the outbox
-    /// table and returns the resulting ordered batch to push. Operations at or below `pushedOutboxSeq`
-    /// are never merged with newer operations so retries after a failed pull cannot double-count listening.
+    /// Operations at or below `pushedOutboxSeq` are replayed only to establish the prior State.
+    /// Their IDs and payloads are kept intact for retries after a failed pull.
     public func coalesceOutbox() throws -> [Operation] {
         let outcome: (ops: [Operation], coalesced: Bool) = try storage.transaction {
             let pushedSeq = try getMeta("pushedOutboxSeq").flatMap(Int64.init) ?? 0
-            let rows = try storage.query("SELECT seq, id, operation FROM outbox ORDER BY seq")
-            struct OutboxRow { let seq: Int64; let id: String; var op: Operation }
-            let entries: [OutboxRow] = try rows.map { row in
-                OutboxRow(seq: row["seq"]!.int!, id: row["id"]!.string!,
-                          op: try ProtocolJSON.decode(Operation.self, from: row["operation"]!.string!))
+            let rows = try storage.query("SELECT seq, operation FROM outbox ORDER BY seq")
+            let entries = try rows.map { row in
+                (seq: row["seq"]!.int!, op: try ProtocolJSON.decode(Operation.self, from: row["operation"]!.string!))
             }
-            var result: [OutboxRow] = []
-            var deletedIDs: [String] = []
-            var updatedSeqs = Set<Int64>()
-            for entry in entries {
-                if entry.seq <= pushedSeq {
-                    result.append(entry)
-                    continue
-                }
-                if let last = result.last, last.seq > pushedSeq,
-                   let merged = Self.coalescePair(last.op, entry.op) {
-                    deletedIDs.append(last.id)
-                    result[result.count - 1] = OutboxRow(seq: entry.seq, id: entry.id, op: merged)
-                    updatedSeqs.insert(entry.seq)
+            let attempted = entries.prefix { $0.seq <= pushedSeq }
+            let pending = entries.dropFirst(attempted.count)
+            let compacted = try Self.coalesceOperations(pending.map(\.op)) {
+                StateRules.replay(try confirmedState() ?? .initial(), operations: attempted.map(\.op)).state
+            }
+            let result = attempted.map(\.op) + compacted
+            guard compacted.count < pending.count else { return (result, false) }
+
+            let kept = Dictionary(uniqueKeysWithValues: compacted.map { ($0.id, $0) })
+            for entry in pending {
+                if let operation = kept[entry.op.id] {
+                    if operation != entry.op {
+                        try storage.execute("UPDATE outbox SET operation = ? WHERE seq = ?",
+                                            [.text(try ProtocolJSON.encode(operation)), .integer(entry.seq)])
+                    }
                 } else {
-                    result.append(entry)
+                    try storage.execute("DELETE FROM outbox WHERE seq = ?", [.integer(entry.seq)])
                 }
             }
-            for id in deletedIDs {
-                try storage.execute("DELETE FROM outbox WHERE id = ?", [.text(id)])
-            }
-            for entry in result where updatedSeqs.contains(entry.seq) {
-                try storage.execute("UPDATE outbox SET operation = ? WHERE seq = ?",
-                                    [.text(try ProtocolJSON.encode(entry.op)), .integer(entry.seq)])
-            }
-            let coalesced = !deletedIDs.isEmpty
-            if coalesced {
-                try setMeta("outboxCoalescedPending", "true")
-            }
-            return (result.map(\.op), coalesced)
+            try setMeta("outboxCoalescedPending", "true")
+            return (result, true)
         }
         if outcome.coalesced {
             tablesSyncedWithConfirmed = false

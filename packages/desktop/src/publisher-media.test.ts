@@ -1,4 +1,5 @@
-import { mkdtemp, readdir, rm } from "node:fs/promises"
+import { createHash } from "node:crypto"
+import { mkdtemp, readdir, rm, writeFile } from "node:fs/promises"
 import { tmpdir } from "node:os"
 import { join } from "node:path"
 import { describe, expect, it, vi } from "vitest"
@@ -148,6 +149,36 @@ describe("publisher media", () => {
     expect(fetcher).toHaveBeenCalledTimes(1)
   })
 
+  it("shares the publisher original across concurrent and later artwork sizes", async () => {
+    const cache = createArtworkCache()
+    const original = new Uint8Array([1, 2, 3])
+    const fetcher = vi.fn(
+      async () =>
+        new Response(original, {
+          headers: { "content-type": "image/jpeg" }
+        })
+    )
+    const resizeArtwork = vi.fn((bytes: Uint8Array, size: number) => {
+      expect(bytes).toEqual(original)
+      return { bytes: new Uint8Array([size / 64]), contentType: "image/webp" }
+    })
+    const get = async (size: number) => {
+      const { url } = request(undefined, "/publisher/artwork")
+      url.searchParams.set("size", String(size))
+      const response = await publisherMedia(new Request(url), url, "artwork", fetcher, {
+        artworkCache: cache,
+        resizeArtwork
+      })
+      return new Uint8Array(await response.arrayBuffer())
+    }
+    expect(await Promise.all([get(256), get(512)])).toEqual([
+      new Uint8Array([4]),
+      new Uint8Array([8])
+    ])
+    expect(await get(256)).toEqual(new Uint8Array([4]))
+    expect(fetcher).toHaveBeenCalledTimes(1)
+  })
+
   it("persists cached artwork to disk and enforces bounded disk/memory cache limits", async () => {
     const dir = await mkdtemp(join(tmpdir(), "podlist-artwork-test-"))
     try {
@@ -213,6 +244,95 @@ describe("publisher media", () => {
       const files = (await readdir(dir)).filter((f) => f.endsWith(".art"))
       expect(files.length).toBeLessThanOrEqual(2)
     } finally {
+      await rm(dir, { recursive: true, force: true })
+    }
+  })
+
+  it("serves old per-size disk entries offline and refreshes them when connected", async () => {
+    const dir = await mkdtemp(join(tmpdir(), "podlist-artwork-upgrade-"))
+    const cache = createArtworkCache({ cacheDir: dir })
+    try {
+      const { url } = request(undefined, "/publisher/artwork")
+      const key = `${url.searchParams.get("url")}#256`
+      const oldFile = join(dir, `${createHash("sha256").update(key).digest("hex")}.art`)
+      // The old layout had size in the key and no cachedAt in the metadata.
+      const metadata = Buffer.from(
+        JSON.stringify({
+          contentType: "image/jpeg",
+          etag: '"old-cover"',
+          cacheControl: "public, max-age=604800"
+        })
+      )
+      const header = Buffer.alloc(4)
+      header.writeUInt32BE(metadata.length)
+      await writeFile(oldFile, Buffer.concat([header, metadata, Buffer.from("old")]))
+      const fetcher = vi.fn<() => Promise<Response>>(async () => {
+        throw new Error("Offline")
+      })
+      const get = (size: number) => {
+        url.searchParams.set("size", String(size))
+        return publisherMedia(new Request(url), url, "artwork", fetcher, { artworkCache: cache })
+      }
+      const offline = await get(256)
+      expect(offline.status).toBe(200)
+      expect(offline.headers.get("etag")).toBe('"old-cover"')
+      expect(await offline.text()).toBe("old")
+      expect(await (await get(512)).text()).toBe("old")
+
+      fetcher.mockResolvedValue(
+        new Response("updated", { headers: { "content-type": "image/jpeg" } })
+      )
+      expect(await (await get(256)).text()).toBe("updated")
+      expect(await (await get(512)).text()).toBe("updated")
+      expect(fetcher).toHaveBeenCalledTimes(3)
+    } finally {
+      await cache.flush?.()
+      await rm(dir, { recursive: true, force: true })
+    }
+  })
+
+  it("refreshes artwork in memory and on disk after the existing seven-day max-age", async () => {
+    const dir = await mkdtemp(join(tmpdir(), "podlist-artwork-expiry-"))
+    const clock = vi.spyOn(Date, "now")
+    try {
+      const start = clock()
+      const age = 7 * 24 * 60 * 60 * 1000
+      const { url, input } = request(undefined, "/publisher/artwork")
+      const fetcher = vi.fn(
+        async () =>
+          new Response("old", {
+            headers: { "content-type": "image/jpeg" }
+          })
+      )
+      const cache = createArtworkCache({ cacheDir: dir })
+      const get = (artworkCache = cache) =>
+        publisherMedia(input, url, "artwork", fetcher, { artworkCache })
+      clock.mockReturnValue(start)
+      expect(await (await get()).text()).toBe("old")
+      await cache.flush?.()
+
+      const reopened = createArtworkCache({ cacheDir: dir })
+      clock.mockReturnValue(start + age - 1000)
+      expect(await (await get(reopened)).text()).toBe("old")
+      expect(fetcher).toHaveBeenCalledTimes(1)
+
+      clock.mockReturnValue(start + age)
+      fetcher.mockRejectedValueOnce(new Error("Offline"))
+      expect(await (await get()).text()).toBe("old")
+      fetcher.mockImplementation(
+        async () =>
+          new Response("new", {
+            headers: { "content-type": "image/jpeg" }
+          })
+      )
+      const diskOnly = createArtworkCache({ cacheDir: dir })
+      expect(await (await get(diskOnly)).text()).toBe("new")
+      await diskOnly.flush?.()
+      expect(await (await get()).text()).toBe("new")
+      expect(fetcher).toHaveBeenCalledTimes(4)
+      await cache.flush?.()
+    } finally {
+      clock.mockRestore()
       await rm(dir, { recursive: true, force: true })
     }
   })

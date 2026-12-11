@@ -479,7 +479,7 @@ private struct NowPlayingChapterRow: SwiftUI.View {
         NowPlayingChapterButton(title: row.seekLabel, selected: active,
                                 controller: controller, position: row.chapter.chapter.start) {
             HStack(spacing: 8) {
-                ArtworkView(url: row.artwork, title: row.podcast, size: 28, initials: row.initials, resolution: .thumbnail)
+                ArtworkView(url: row.artwork, title: row.podcast, size: 28, initials: row.initials)
                 Text(row.chapter.title).fontWeight(active ? .semibold : .regular)
                 Spacer()
                 Text(row.time).macContentFont(.caption).monospacedDigit()

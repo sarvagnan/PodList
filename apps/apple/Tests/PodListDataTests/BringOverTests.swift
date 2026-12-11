@@ -58,8 +58,11 @@ private actor BringOverServer: SyncTransport {
     var failFeeds: Set<String> = []
     var loseImport = false
     var losePush = false
-    func configure(failFeeds: Set<String> = [], loseImport: Bool = false, losePush: Bool = false) {
-        self.failFeeds = failFeeds; self.loseImport = loseImport; self.losePush = losePush
+    var oldServer = false
+    var purgeSupported = false
+    func enablePurge() { purgeSupported = true }
+    func configure(failFeeds: Set<String> = [], loseImport: Bool = false, losePush: Bool = false, oldServer: Bool = false) {
+        self.failFeeds = failFeeds; self.loseImport = loseImport; self.losePush = losePush; self.oldServer = oldServer
     }
     func seed(collision: Bool = false, removed: Bool = false) {
         var sub = transferSubscription("s1", removed: removed); sub.id = "server-s1"; subscriptions = [sub]
@@ -71,10 +74,13 @@ private actor BringOverServer: SyncTransport {
     }
     func request(method: String, path: String, body: String?) async throws -> String {
         switch path {
-        case "/api/health": return #"{"status":"ok","protocolVersion":4}"#
+        case "/api/health": return purgeSupported
+            ? #"{"status":"ok","protocolVersion":5}"#
+            : #"{"status":"ok","protocolVersion":4}"#
         case "/api/devices":
             let device: Device = try ProtocolJSON.decode(from: body!); registered.insert(device.id); return body!
         case "/api/subscriptions/bring-over":
+            if oldServer { throw HttpFailure(status: 404) }
             let metadata = try JSONSerialization.jsonObject(with: Data(body!.utf8)) as! [String: Any]
             let subs = metadata["subscriptions"] as! [[String: Any]]
             let feed = subs[0]["feedUrl"] as! String
@@ -131,6 +137,53 @@ private actor BringOverServer: SyncTransport {
     #expect(preview.downloads == 0)
     #expect(try await db.bringOverJob() == nil)
     #expect(await server.imports.isEmpty)
+    #expect(await server.pushes.isEmpty)
+}
+
+@Test func bringOverWithAPurgeWaitsForCapabilityBeforeImportingAndResumesAfterUpgrade() async throws {
+    let (source, _) = try await transferSource()
+    try await source.record(.deletePlaylist(playlistId: "p"), at: 1_000_020)
+    try await source.purgePlaylist("p", at: 1_000_021)
+    let snapshot = try await source.bringOverSnapshot()
+    let db = try LocalDatabase(path: ":memory:")
+    let before = try await db.ensureState()
+    try await db.beginBringOver(snapshot)
+    let server = BringOverServer()
+    let transfer = BringOver(destination: db, transport: server)
+    await #expect(throws: SyncCompatibilityFailure.self) { try await transfer.resume() }
+    #expect(try await db.loadState() == before)
+    #expect(try await db.outbox().isEmpty)
+    #expect(try await db.bringOverJob()?.queued == false)
+    #expect(await server.imports.isEmpty)
+    #expect(await server.pushes.isEmpty)
+    await server.enablePurge()
+    #expect(try await transfer.resume().complete)
+    #expect(try await db.outbox().isEmpty)
+    #expect(try await db.loadState().trash?.isEmpty == true)
+    #expect(try await source.loadState() == snapshot.state)
+}
+
+@Test func oldServerExplainsMissingExistingAPIAndNeverQueuesPartialState() async throws {
+    let (_, snapshot) = try await transferSource()
+    let server = BringOverServer(); await server.configure(oldServer: true)
+    let db = try LocalDatabase(path: ":memory:"); try await db.ensureState(); try await db.beginBringOver(snapshot)
+    await #expect(throws: (any Error).self) { try await BringOver(destination: db, transport: server).resume() }
+    #expect(try await db.bringOverJob()?.issues.first?.contains("/api/subscriptions/bring-over") == true)
+    #expect(try await db.outbox().isEmpty)
+    #expect(await server.pushes.isEmpty)
+}
+
+@Test func unresolvedOperationReferenceRollsBackEntireBringOverQueue() async throws {
+    let (source, _) = try await transferSource()
+    try await source.record(.setStar(episodeId: "missing-metadata", starred: true), at: 1_000_020)
+    let snapshot = try await source.bringOverSnapshot()
+    let server = BringOverServer(), db = try LocalDatabase(path: ":memory:")
+    try await db.ensureState(); try await db.beginBringOver(snapshot)
+    await #expect(throws: (any Error).self) { try await BringOver(destination: db, transport: server).resume() }
+    #expect(try await db.outbox().isEmpty)
+    #expect(try await db.loadState() == .initial())
+    #expect(try await db.bringOverJob()?.queued == false)
+    #expect(try await db.bringOverJob()?.issues.first?.contains("missing-metadata") == true)
     #expect(await server.pushes.isEmpty)
 }
 

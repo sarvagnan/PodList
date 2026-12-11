@@ -4,6 +4,12 @@ import { type Device, Library, Operation, PlaybackSettings, State, Units } from 
 import { type Context, Effect, Layer, Schema, SubscriptionRef } from "effect"
 import * as Reactivity from "effect/reactivity/Reactivity"
 import { SqlClient } from "effect/sql"
+import {
+  entryMembershipKey,
+  episodeFactsKey,
+  playedKey,
+  progressMembershipKey
+} from "../data/DataLayer.ts"
 import * as LocalDb from "../platform/LocalDb.ts"
 import { localWorkLayer } from "../platform/LocalWorkLive.ts"
 import { restoreStateClasses } from "../platform/workerState.ts"
@@ -298,6 +304,51 @@ describe("SyncEngine", () => {
     })
   )
 
+  it.effect("invalidates progress membership only when an Entry crosses zero", () =>
+    Effect.gen(function* () {
+      const server = makeServer()
+      const db = yield* newDatabase
+      yield* Effect.gen(function* () {
+        const engine = yield* SyncEngine
+        const reactivity = yield* Reactivity.Reactivity
+        yield* engine.record(add("e1"))
+        const invalidated: string[] = []
+        for (const key of [entryMembershipKey, playedKey, episodeFactsKey, progressMembershipKey]) {
+          const stop = reactivity.registerUnsafe([key], () => invalidated.push(key))
+          yield* Effect.addFinalizer(() => Effect.sync(stop))
+        }
+        const position = (seconds: number) =>
+          engine.record(
+            change({
+              _tag: "ReportPosition",
+              playlistId: "default",
+              episodeId: "e1",
+              position: seconds,
+              listenedAt: Date.now()
+            })
+          )
+        yield* position(15)
+        expect(invalidated.splice(0)).toEqual([progressMembershipKey])
+        yield* position(30)
+        yield* engine.record(
+          change({
+            _tag: "RecordListening",
+            amounts: [{ day: "2026-04-01", subscriptionId: "s", seconds: 15 }]
+          })
+        )
+        expect(invalidated).toEqual([])
+        yield* position(0)
+        expect(invalidated.splice(0)).toEqual([progressMembershipKey])
+        yield* engine.record(
+          change({ _tag: "MarkPlayed", episodeId: "e1", source: { _tag: "User" } })
+        )
+        expect(invalidated).toEqual(
+          expect.arrayContaining([playedKey, episodeFactsKey, entryMembershipKey])
+        )
+      }).pipe(Effect.provide(device(server, db)))
+    })
+  )
+
   it.effect("queues imported Operations and their checkpoint together", () =>
     Effect.gen(function* () {
       const server = makeServer()
@@ -509,7 +560,20 @@ describe("SyncEngine", () => {
       })
     ]
 
-    const result = coalesceOperations(ops)
+    const at = Units.EpochMillis.make(0)
+    const withEntry = State.apply(State.initial(defaults), add("e1"), { at })
+    const confirmed = State.apply(
+      withEntry,
+      change({
+        _tag: "ReportPosition",
+        playlistId: "default",
+        episodeId: "e1",
+        position: 1,
+        listenedAt: at
+      }),
+      { at }
+    )
+    const result = coalesceOperations(ops, confirmed)
     expect(result.map((o) => o.id)).toEqual(["p2", "mark", "p3", "p4", "l2"])
     expect(result[0]?.change).toEqual({
       _tag: "ReportPosition",
@@ -535,6 +599,46 @@ describe("SyncEngine", () => {
     })
   })
 
+  it.effect.each([
+    ["15.2 s", [15_200]],
+    ["jitter", [15_000, 16_200, 15_010, 15_400, 15_080]]
+  ] as const)("keeps the unmerged Timeline for an hour offline at %s intervals", ([, intervals]) =>
+    Effect.gen(function* () {
+      const server = makeServer()
+      const db = yield* newDatabase
+      yield* Effect.gen(function* () {
+        const engine = yield* SyncEngine
+        yield* engine.record(add("e1"))
+        yield* engine.sync
+        let expected = server.state()
+        let at = Units.EpochMillis.make(Date.now() + 10_000)
+        for (let i = 0; i < 240; i++) {
+          const report = change({
+            _tag: "ReportPosition",
+            playlistId: "default",
+            episodeId: "e1",
+            position: 15 * (i + 1),
+            listenedAt: at,
+            listening: [{ day: "2026-04-01", subscriptionId: "s", seconds: 15 }]
+          })
+          expected = State.apply(expected, report, { at })
+          yield* engine.record(report)
+          at = Units.EpochMillis.make(at + intervals[i % intervals.length]!)
+        }
+        yield* engine.sync
+        const reports = server.pushedBatches.at(-1) ?? []
+        const timeline = expected.playlists[0]!.timeline
+        expect(timeline.length).toBeGreaterThanOrEqual(59)
+        expect(reports.length).toBeLessThanOrEqual(timeline.length + 1)
+        expect(new Set(reports.map(({ id }) => id)).size).toBe(reports.length)
+        const state = server.state()
+        expect(state.playlists[0]?.timeline).toEqual(timeline)
+        expect(state.playlists[0]?.entries[0]?.position).toBe(3600)
+        expect(state.listeningLog?.["2026-04-01"]?.s).toBe(3600)
+      }).pipe(Effect.provide(device(server, db)))
+    })
+  )
+
   it.effect(
     "coalesces queued ReportPosition/RecordListening ops before push and never double-counts across lost-response retries or restarts",
     () =>
@@ -551,14 +655,14 @@ describe("SyncEngine", () => {
             listening: [{ day: "2026-04-01", subscriptionId: "s", seconds }]
           })
 
-        const baseAt = Date.now() + 10_000
+        const baseAt = Math.ceil(Date.now() / 60_000) * 60_000
         yield* Effect.gen(function* () {
           const engine = yield* SyncEngine
           yield* engine.record(add("e1"))
           yield* engine.sync
           server.pushedBatches.length = 0
 
-          // Queue 5 consecutive ReportPosition ops offline -> should coalesce into 1 push op.
+          // Keep the first Timeline point and collapse the rest into the last Position.
           for (let i = 1; i <= 5; i++) {
             yield* engine.record(report(i * 10, baseAt + 1000 * i, 10))
           }
@@ -566,7 +670,7 @@ describe("SyncEngine", () => {
           server.setFailPushAfterAccept(true)
           expect(yield* engine.sync.pipe(Effect.flip)).toBeInstanceOf(Offline)
           expect(server.pushedBatches).toHaveLength(1)
-          expect(server.pushedBatches[0]).toHaveLength(1)
+          expect(server.pushedBatches[0]).toHaveLength(2)
           expect(server.state().listeningLog?.["2026-04-01"]?.s).toBe(50)
 
           // User listens 10s more before the retry happens.
@@ -577,10 +681,10 @@ describe("SyncEngine", () => {
         yield* Effect.gen(function* () {
           const engine = yield* SyncEngine
           yield* engine.sync
-          // Retry sends the frozen first coalesced op (deduplicated on server) + the fresh 10s op.
+          // Retry sends the frozen prefix unchanged, followed by the fresh 10s op.
           expect(server.pushedBatches).toHaveLength(2)
-          expect(server.pushedBatches[1]).toHaveLength(2)
-          expect(server.pushedBatches[1]?.[0]?.id).toBe(server.pushedBatches[0]?.[0]?.id)
+          expect(server.pushedBatches[1]).toHaveLength(3)
+          expect(server.pushedBatches[1]?.slice(0, 2)).toEqual(server.pushedBatches[0])
           expect(server.state().listeningLog?.["2026-04-01"]?.s).toBe(60)
           const entry = server.state().playlists[0]?.entries.find((e) => e.episodeId === "e1")
           expect(entry?.position).toBe(60)
