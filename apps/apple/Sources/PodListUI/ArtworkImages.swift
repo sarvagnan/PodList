@@ -14,7 +14,7 @@ import Synchronization
 import UniformTypeIdentifiers
 
 /// Podcast, Episode and Chapter artwork, stored as 256 px for rows and detail or 512 px for large
-/// views and system Now Playing. Both sizes can reuse the stored file for the same image. With a
+/// views and system Now Playing. Rows can downsample the stored 512 px image. With a
 /// server, `/api/artwork` resizes and remembers failures. Standalone downloads a missing original,
 /// downscales it to JPEG (PNG when transparent), and remembers publisher failures for ``failureRetry``.
 @MainActor final class ArtworkImages {
@@ -123,6 +123,8 @@ import UniformTypeIdentifiers
             let image = Self.platformImage(from: cgImage)
             memory.setObject(image, forKey: key, cost: cgImage.width * cgImage.height * 4)
             return image
+        case .standIn(let cgImage):
+            return Self.platformImage(from: cgImage)
         case .unavailable:
             // Not remembered here: the server remembers a publisher's failure, and standalone keeps
             // it on disk. A view asks once while it shows.
@@ -192,6 +194,8 @@ import UniformTypeIdentifiers
 
     enum Outcome: Sendable {
         case image(CGImage)
+        /// A stored 256 px image shown if a standalone 512 px load fails.
+        case standIn(CGImage)
         /// Refused, offline or interrupted: asked for again when a view next appears.
         case unavailable
     }
@@ -217,7 +221,8 @@ import UniformTypeIdentifiers
 
     nonisolated private static func storedImage(in directory: URL?, url: URL, size: Size) -> CGImage? {
         guard let directory else { return nil }
-        for storedSize in [size, size == .standard ? .large : .standard] {
+        let storedSizes: [Size] = size == .standard ? [.standard, .large] : [.large]
+        for storedSize in storedSizes {
             if let stored = try? Data(contentsOf: file(directory, image: url, suffix: "\(storedSize.rawValue)")),
                let decoded = decodeImage(stored, maxShortSide: size.rawValue) {
                 return decoded
@@ -226,7 +231,7 @@ import UniformTypeIdentifiers
         return nil
     }
 
-    /// Reuses stored artwork at either resolution before going to the network.
+    /// Reuses stored artwork at the requested resolution or larger before going to the network.
     nonisolated private func load(_ url: URL, size: Size, origin: URL?) async -> Outcome {
         if Task.isCancelled { return .unavailable }
         if let decoded = Self.storedImage(in: directory, url: url, size: size) {
@@ -279,6 +284,9 @@ import UniformTypeIdentifiers
         if owned { await release(url, download) }
         if Task.isCancelled { return .unavailable }
         if let image = decodedRequested { return .image(image) }
+        if size == .large, let small = Self.storedImage(in: directory, url: url, size: .standard) {
+            return .standIn(small)
+        }
         return .unavailable
     }
 

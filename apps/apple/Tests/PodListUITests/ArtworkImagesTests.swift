@@ -141,18 +141,33 @@ private let art = URL(string: "https://publisher.example/art.png")!
     #expect(await ArtworkImages(directory: directory, publisher: publisher)
         .image(art, size: .standard)?.representations.first?.pixelsHigh == 256)
     #expect(!FileManager.default.fileExists(atPath: large.path))
-
-    // Even a fresh Now Playing loader reuses a cover already stored at 256 px.
-    #expect(await ArtworkImages(directory: directory, publisher: publisher)
-        .image(art, size: .large)?.representations.first?.pixelsHigh == 256)
-    #expect(!FileManager.default.fileExists(atPath: large.path))
     #expect(publisher.requests.count == 1)
 
-    let newCover = URL(string: "https://publisher.example/new.png")!
     #expect(await ArtworkImages(directory: directory, publisher: publisher)
-        .image(newCover, size: .large)?.representations.first?.pixelsHigh == 512)
-    #expect(isJPEG(try Data(contentsOf: ArtworkImages.file(directory, image: newCover, suffix: "512"))))
+        .image(art, size: .large)?.representations.first?.pixelsHigh == 512)
+    #expect(isJPEG(try Data(contentsOf: large)))
     #expect(publisher.requests.count == 2)
+
+    #expect(await ArtworkImages(directory: directory, publisher: publisher)
+        .image(art, size: .large)?.representations.first?.pixelsHigh == 512)
+    #expect(publisher.requests.count == 2)
+}
+
+@MainActor @Test func standaloneRetriesTheLargeSizeAfterShowingStoredSmallArtwork() async throws {
+    let directory = temporaryDirectory()
+    defer { try? FileManager.default.removeItem(at: directory) }
+    let publisher = Publisher(.opaque)
+    let images = ArtworkImages(directory: directory, publisher: publisher)
+    #expect(await images.image(art, size: .standard)?.representations.first?.pixelsHigh == 256)
+
+    publisher.answer.withLock { $0 = .offline }
+    #expect(await images.image(art, size: .large)?.representations.first?.pixelsHigh == 256)
+    #expect(images.cachedImage(art, size: .large) == nil)
+    #expect(!FileManager.default.fileExists(atPath: ArtworkImages.file(directory, image: art, suffix: "512").path))
+
+    publisher.answer.withLock { $0 = .opaque }
+    #expect(await images.image(art, size: .large)?.representations.first?.pixelsHigh == 512)
+    #expect(publisher.requests.count == 3)
 }
 
 @MainActor @Test func standaloneLargeRequestAlsoStoresAMissingSmallSize() async throws {
@@ -219,13 +234,14 @@ private let art = URL(string: "https://publisher.example/art.png")!
     let images = make()
     images.origin = URL(string: "https://podlist.example")!
     #expect(await images.image(art, size: .standard)?.representations.first?.pixelsHigh == 256)
-    #expect(await images.image(art, size: .large)?.representations.first?.pixelsHigh == 256)
+    #expect(await images.image(art, size: .large)?.representations.first?.pixelsHigh == 512)
     let newCover = URL(string: "https://publisher.example/new.png")!
     #expect(await images.image(newCover, size: .large)?.representations.first?.pixelsHigh == 512)
     #expect(await images.image(newCover, size: .standard)?.representations.first?.pixelsHigh == 256)
     let asked = server.urls.withLock { $0.map(\.absoluteString) }
     #expect(asked == [
         "https://podlist.example/api/artwork?url=https%3A%2F%2Fpublisher.example%2Fart.png&size=256",
+        "https://podlist.example/api/artwork?url=https%3A%2F%2Fpublisher.example%2Fart.png&size=512",
         "https://podlist.example/api/artwork?url=https%3A%2F%2Fpublisher.example%2Fnew.png&size=512"
     ])
     #expect(publisher.requests.count == 0)
@@ -234,9 +250,9 @@ private let art = URL(string: "https://publisher.example/art.png")!
     #expect(query == "url=https%3A%2F%2Fcdn.example%2Fa%2Bb.png%3Fw%3D3000%26h%3D3000&size=256")
     let relaunched = make()
     relaunched.origin = URL(string: "https://podlist.example")!
-    #expect(await relaunched.image(art, size: .large)?.representations.first?.pixelsHigh == 256)
+    #expect(await relaunched.image(art, size: .large)?.representations.first?.pixelsHigh == 512)
     #expect(await relaunched.directImage(newCover, size: .standard)?.representations.first?.pixelsHigh == 256)
-    #expect(server.count == 2)
+    #expect(server.count == 3)
     #expect(publisher.requests.count == 0)
 }
 /// An unsubscribed podcast's image is refused by the server until it is in the catalogue: after
