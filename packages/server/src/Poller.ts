@@ -2,12 +2,7 @@ import { StateStore } from "@podlist/domain"
 import { feedPollDecision, pollIntervalMillis } from "@podlist/feeds/polling"
 import { Context, Duration, Effect, Exit, Layer, Schedule } from "effect"
 import { SqlClient } from "effect/sql"
-import {
-  type FeedError,
-  Library,
-  type RefreshResult,
-  type SubscriptionNotFound
-} from "./Library.ts"
+import { type FeedError, Library, type RefreshResult, SubscriptionNotFound } from "./Library.ts"
 import * as LibraryCursor from "./LibraryCursor.ts"
 
 /**
@@ -35,7 +30,7 @@ export interface RefreshSummary {
   readonly skipped: ReadonlyArray<SkippedFeed>
 }
 
-/** One Subscription's refresh: checked now, or skipped because it isn't due. */
+/** One Subscription's refresh: checked now, or skipped when no check is needed. */
 export type RefreshOneResult =
   | RefreshResult
   | { readonly _tag: "NotDue"; readonly checkedAt: number }
@@ -47,7 +42,7 @@ export class Poller extends Context.Service<
   {
     /** Checks every active Subscription that is due under the Library's interval and backoff. */
     readonly refreshAll: Effect.Effect<RefreshSummary>
-    /** Checks one Subscription if it is due; otherwise says when it was last checked. */
+    /** Checks one active Subscription if it is due. */
     readonly refreshOne: (
       subscriptionId: string
     ) => Effect.Effect<RefreshOneResult, FeedError | SubscriptionNotFound>
@@ -85,11 +80,18 @@ export class Poller extends Context.Service<
         library.exclusive(subscriptionId)(
           Effect.gen(function* () {
             const interval = yield* intervalMillis
-            const [row] = yield* sql<FeedRow>`
-              SELECT subscription_id AS id, failures, checked_at FROM feed_state
-              WHERE subscription_id = ${subscriptionId}`.pipe(Effect.orDie)
-            if (row?.checked_at != null && !isDue(row, interval, Date.now()))
+            const [row] = yield* sql<FeedRow & { unsubscribed_at: number | null }>`
+              SELECT s.id, s.unsubscribed_at, f.failures, f.checked_at
+              FROM subscription s LEFT JOIN feed_state f ON f.subscription_id = s.id
+              WHERE s.id = ${subscriptionId}`.pipe(Effect.orDie)
+            if (row === undefined) return yield* new SubscriptionNotFound({ subscriptionId })
+            if (
+              row.checked_at !== null &&
+              (row.unsubscribed_at !== null || !isDue(row, interval, Date.now()))
+            )
               return { _tag: "NotDue", checkedAt: row.checked_at } as const
+            // A stale client can still name an unfollowed feed that has never been checked.
+            if (row.unsubscribed_at !== null) return { _tag: "NotModified" } as const
             return yield* fetch
           })
         )
