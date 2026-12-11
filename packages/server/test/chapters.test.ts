@@ -319,7 +319,7 @@ describe("two-stage adaptive ID3 probe and in-flight dedup", () => {
       })
   )
 
-  it.effect("deduplicates concurrent forEpisode requests into one upstream fetch", () =>
+  it.effect("shares one chapter probe when the first of several callers disconnects", () =>
     Effect.gen(function* () {
       const started = yield* Deferred.make<void>()
       const release = yield* Deferred.make<void>()
@@ -341,11 +341,13 @@ describe("two-stage adaptive ID3 probe and in-flight dedup", () => {
       yield* Effect.gen(function* () {
         yield* seedEpisode("concurrent")
         const chapters = yield* Chapters
-        const fibers = yield* Effect.forEach([1, 2, 3, 4, 5], () =>
+        const first = yield* chapters.forEpisode("concurrent").pipe(Effect.forkChild)
+        yield* Deferred.await(started)
+        const fibers = yield* Effect.forEach([1, 2, 3, 4], () =>
           Effect.forkChild(chapters.forEpisode("concurrent"))
         )
-        yield* Deferred.await(started)
         yield* Effect.yieldNow
+        yield* Fiber.interrupt(first)
         yield* Deferred.succeed(release, undefined)
         const results = yield* Effect.forEach(fibers, Fiber.join)
         for (const result of results) {

@@ -175,6 +175,7 @@ export class Chapters extends Context.Service<
     Effect.gen(function* () {
       const sql = yield* SqlClient.SqlClient
       const http = yield* HttpClient.HttpClient
+      const scope = yield* Effect.scope
       const inFlight = new Map<
         string,
         Deferred.Deferred<ReadonlyArray<Domain.Chapter>, EpisodeNotFound>
@@ -274,18 +275,23 @@ export class Chapters extends Context.Service<
         })
 
       const forEpisode = (episodeId: string) =>
-        Effect.suspend(() => {
-          const existing = inFlight.get(episodeId)
-          if (existing !== undefined) return Deferred.await(existing)
-          const deferred = Deferred.makeUnsafe<ReadonlyArray<Domain.Chapter>, EpisodeNotFound>()
-          inFlight.set(episodeId, deferred)
-          return resolveEpisode(episodeId).pipe(
-            Effect.onExit((exit) => {
-              inFlight.delete(episodeId)
-              return Deferred.done(deferred, exit)
-            })
-          )
-        })
+        Effect.uninterruptibleMask((restore) =>
+          Effect.gen(function* () {
+            const existing = inFlight.get(episodeId)
+            if (existing !== undefined) return yield* restore(Deferred.await(existing))
+            const deferred = Deferred.makeUnsafe<ReadonlyArray<Domain.Chapter>, EpisodeNotFound>()
+            inFlight.set(episodeId, deferred)
+            // The chapter service owns the probe. Interrupting any one request only stops its wait.
+            yield* resolveEpisode(episodeId).pipe(
+              Effect.onExit((exit) => {
+                inFlight.delete(episodeId)
+                return Deferred.done(deferred, exit)
+              }),
+              Effect.forkIn(scope, { uninterruptible: false })
+            )
+            return yield* restore(Deferred.await(deferred))
+          })
+        )
 
       return Chapters.of({ forEpisode })
     })
