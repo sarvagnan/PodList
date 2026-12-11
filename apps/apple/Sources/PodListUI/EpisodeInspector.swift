@@ -412,7 +412,7 @@ struct InspectorArtwork: SwiftUI.View {
         if let playback,
            let target = playback.queueTarget,
            target.episodeID == row.id,
-           row.badge.playlistID == nil || row.badge.playlistID == resolution.playlistID {
+           row.badge.playlistID == nil || row.badge.playlistID == target.playlistID {
             let matchesChapters = playback.chapterRows.count == chapters.count &&
                 zip(playback.chapterRows, chapters).allSatisfy { $0.chapter.start == $1.start }
             if matchesChapters {
