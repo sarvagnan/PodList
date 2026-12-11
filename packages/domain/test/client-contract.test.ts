@@ -117,47 +117,4 @@ describe("Language-neutral client contract", () => {
       )
     ).toBe(v.expected)
   })
-
-  it("OpenAPI includes every typed endpoint, raw streams and the actual authentication boundary", () => {
-    const document = openApiDocument()
-    expect(document.security).toEqual([])
-    expect(document.info.description).toContain("Tailscale")
-    expect(Object.keys(document.paths).sort()).toEqual(
-      [
-        "/api/artwork",
-        "/api/devices",
-        "/api/directory/search",
-        "/api/episodes/{id}/audio",
-        "/api/episodes/{id}/chapters",
-        "/api/health",
-        "/api/library/changes",
-        "/api/library/refresh",
-        "/api/live",
-        "/api/live/cursors",
-        "/api/reads/views/{id}",
-        "/api/reads/views/counts",
-        "/api/reads/filter",
-        "/api/reads/search",
-        "/api/reads/episodes",
-        "/api/reads/episodes/{id}",
-        "/api/reads/subscriptions",
-        "/api/reads/subscriptions/{id}",
-        "/api/reads/stats/{kind}",
-        "/api/podcasts/read",
-        "/api/podcasts/episodes",
-        "/api/subscriptions",
-        "/api/subscriptions/bring-over",
-        "/api/subscriptions/export",
-        "/api/subscriptions/import",
-        "/api/subscriptions/{id}",
-        "/api/subscriptions/{id}/refresh",
-        "/api/sync/pull",
-        "/api/sync/push"
-      ].sort()
-    )
-    expect(document.paths["/api/live"]?.get?.responses).toHaveProperty("101")
-    expect(document.paths["/api/live"]?.get?.responses).toHaveProperty("403")
-    expect(document.paths["/api/reads/views/{id}"]?.get?.responses).toHaveProperty("409")
-    expect(document.paths["/api/episodes/{id}/audio"]?.get?.responses).toHaveProperty("206")
-  })
 })

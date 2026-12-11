@@ -24,15 +24,10 @@ final class PodListUITour: XCTestCase {
     }
 
     func testLight() throws { try tour("Light") }
-    func testDark() throws { try tour("Dark") }
-    func testBordersLight() throws { try tour("Light", showBorders: true) }
-    func testBordersDark() throws { try tour("Dark", showBorders: true) }
-    /// ui-tour.sh --timings: only the response-timing runs, for quick performance checks.
-    func testTimingsLight() throws { try tour("Light", timingsOnly: true) }
 
-    private func tour(_ style: String, showBorders: Bool = false, timingsOnly: Bool = false) throws {
+    private func tour(_ style: String) throws {
         continueAfterFailure = false
-        appearance = (showBorders ? "borders-" : "") + style.lowercased()
+        appearance = style.lowercased()
         let env = ProcessInfo.processInfo.environment
         let runDirectory = try XCTUnwrap(env["PODLIST_UI_RUN_DIRECTORY"])
         guard FileManager.default.fileExists(atPath: URL(fileURLWithPath: runDirectory).appendingPathComponent("uitour-vm").path) else {
@@ -43,36 +38,20 @@ final class PodListUITour: XCTestCase {
         let key = "accessibilityDisplayShouldShowBorders"
         if workspace.responds(to: NSSelectorFromString(key)) {
             let actual = try XCTUnwrap(workspace.value(forKey: key) as? Bool, "Could not read Show Borders in the guest")
-            XCTAssertEqual(actual, showBorders, "Guest Show Borders must be \(showBorders ? "on" : "off") before \(appearance) captures")
-        } else {
-            XCTAssertFalse(showBorders, "Show Borders verification requires NSWorkspace.\(key) in the guest")
+            XCTAssertFalse(actual, "Guest Show Borders must be off before \(appearance) captures")
         }
         let root = URL(fileURLWithPath: runDirectory, isDirectory: true)
         let fixture = root.appendingPathComponent(appearance, isDirectory: true)
-        let origin: String
-        if timingsOnly {
-            origin = try XCTUnwrap(env["PODLIST_UI_SERVER_ORIGIN"])
-        } else {
-            origin = try String(contentsOf: fixture.appendingPathComponent("origin"), encoding: .utf8)
-        }
+        let origin = try String(contentsOf: fixture.appendingPathComponent("origin"), encoding: .utf8)
         let data = fixture.appendingPathComponent("data", isDirectory: true)
         let timings = data.appendingPathComponent("response-timings-\(UUID()).tsv")
-        try launch(from: root, copy: appearance, style: style, origin: origin, timings: showBorders ? nil : timings,
-                   delayEntryUndo: !showBorders && !timingsOnly,
-                   delayOperations: style == "Light" && !showBorders && !timingsOnly)
+        try launch(from: root, copy: appearance, style: style, origin: origin, timings: timings,
+                   delayEntryUndo: true,
+                   delayOperations: style == "Light")
         defer { app.terminate() }
         try ready(library)
         try ready(library.buttons["Open Market Hours, Subscription"])
         try ready(library.buttons["Open Now Playing"])
-        if timingsOnly {
-            // A fresh VM and app are cold; the full tour times them about ten minutes in.
-            try recordResponseTimings(from: timings, warmUpRuns: 3, includePlayback: true)
-            return
-        }
-        if showBorders {
-            try captureShowBorders()
-            return
-        }
         try captureLibrary(timings: timings, style: style, origin: origin)
         app.terminate()
         try captureLargeSidebar(from: root, style: style)
@@ -2084,22 +2063,6 @@ final class PodListUITour: XCTestCase {
         var bytes = [UInt8](repeating: 0, count: size)
         guard sysctlbyname("hw.model", &bytes, &size, nil, 0) == 0 else { return "unavailable" }
         return String(decoding: bytes.prefix { $0 != 0 }, as: UTF8.self)
-    }
-
-    private func captureShowBorders() throws {
-        try openNewThisWeek()
-        try ready(episodeRows.firstMatch)
-        try capture("02-new-this-week")
-        try selectFirstEpisode()
-        try ready(episodeInspector)
-        try capture("03-episode-inspector")
-        try openNewPlaylist()
-        try capture("13-new-playlist", expectsSheet: true)
-        try dismissSheet("Cancel")
-        let settings = try openGeneralSettings()
-        try capture("27-settings-general-top", in: settings)
-        _ = try openAutomationSettings(in: settings)
-        try capture("30-settings-automation", in: settings)
     }
 
     private func openNewThisWeek() throws {

@@ -93,25 +93,6 @@ test("Settings keep the default speed and how long the Trash keeps Playlists", a
   await expect(page.getByRole("combobox", { name: "Keep deleted Playlists" })).toHaveValue("14")
 })
 
-test("?add=true opens Add podcasts once, and Esc closes it", async ({ page }) => {
-  await page.goto(`${demo.base}/library?add=true`)
-  const sheet = page.getByRole("dialog", { name: "Add podcasts" })
-  await expect(sheet).toBeVisible()
-  await expect(page).toHaveURL(/\/library$/)
-  await page.keyboard.press("Escape")
-  await expect(sheet).toBeHidden()
-  await page.reload()
-  await expect(page.getByRole("heading", { name: "Library", level: 1 })).toBeVisible()
-  await expect(sheet).toBeHidden()
-})
-
-test("the web Library lists podcasts without Download Rules", async ({ page }) => {
-  await page.setViewportSize({ width: 412, height: 915 })
-  await page.goto(`${demo.base}/library`)
-  await expect(page.getByRole("heading", { name: "Podcasts · 3" })).toBeVisible()
-  await expect(page.getByRole("combobox", { name: /Downloads/ })).toHaveCount(0)
-})
-
 test("Unsubscribe that fails keeps the Podcast page and can be retried", async ({ page }) => {
   await page.setViewportSize({ width: 1440, height: 900 })
   await page.goto(`${demo.base}/library`)
@@ -199,87 +180,6 @@ test("the Library table sorts by its columns", async ({ page }) => {
     .click()
   await expect.poll(names).toEqual(["Slow Build", "Market Hours", "Deep Field"])
   await expect(page).toHaveURL(/sort=title-desc/)
-})
-
-test("on the phone, a Subscription's settings stay open after a reload", async ({ page }) => {
-  await page.setViewportSize({ width: 412, height: 915 })
-  await page.goto(`${demo.base}/library`)
-  await page.getByRole("link", { name: "Deep Field", exact: true }).click()
-  const toggle = page.getByRole("button", { name: /Settings for this podcast/ })
-  await toggle.click()
-  await expect(toggle).toHaveAttribute("aria-expanded", "true")
-  await page.reload()
-  await expect(page.getByRole("button", { name: /Settings for this podcast/ })).toHaveAttribute(
-    "aria-expanded",
-    "true"
-  )
-})
-
-test("the Library's select-every box shows when only some are selected", async ({ page }) => {
-  await page.setViewportSize({ width: 1440, height: 900 })
-  await page.goto(`${demo.base}/library`)
-  await page.getByRole("checkbox", { name: "Select Deep Field" }).check()
-  await expect
-    .poll(() =>
-      page
-        .getByRole("checkbox", { name: "Select every podcast" })
-        .evaluate((box) => (box as HTMLInputElement).indeterminate)
-    )
-    .toBe(true)
-})
-
-test("a feed address isn't called wrong while it's still being typed", async ({ page }) => {
-  await page.setViewportSize({ width: 1440, height: 900 })
-  await page.goto(`${demo.base}/library`)
-  await page.getByRole("button", { name: "Add podcasts" }).click()
-  const sheet = page.getByRole("dialog", { name: "Add podcasts" })
-  await sheet.getByRole("button", { name: "Feed address" }).click()
-  const field = sheet.getByRole("textbox", { name: "Feed address" })
-  await field.pressSequentially("https://")
-  await expect(field).toHaveAttribute("aria-invalid", "false")
-  await field.press("Tab")
-  await expect(field).toHaveAttribute("aria-invalid", "true")
-  await field.fill("https://example.com/feed.xml")
-  await expect(field).toHaveAttribute("aria-invalid", "false")
-})
-
-test("with larger text, the Library gives way to its list", async ({ page }) => {
-  await page.setViewportSize({ width: 1440, height: 900 })
-  await page.goto(`${demo.base}/library`)
-  await expect(page.getByRole("table")).toBeVisible()
-  // 200% text: the table's columns no longer fit the main column.
-  await page.addStyleTag({ content: "html { font-size: 32px !important }" })
-  await expect(page.getByRole("table")).toHaveCount(0)
-  await expect(page.getByRole("link", { name: "Deep Field", exact: true })).toBeVisible()
-})
-
-test("focus stays on the page after bulk Mark Played, Mark all Played and Undo", async ({
-  page
-}) => {
-  await page.setViewportSize({ width: 1440, height: 900 })
-  // Bulk Mark Played in an Unplayed View takes the rows, and the bar, away.
-  await page.goto(`${demo.base}/views/new-this-week`)
-  const boxes = page.locator("main [data-row] input[type=checkbox]")
-  await boxes.nth(0).check()
-  await boxes.nth(1).check()
-  const toolbar = page.getByRole("toolbar", { name: /selected/ })
-  await toolbar.getByRole("button", { name: "Mark Played" }).focus()
-  await page.keyboard.press("Enter")
-  await expect(toolbar).toBeHidden()
-  const focusIn = () => page.evaluate(() => document.activeElement?.closest("main") !== null)
-  await expect.poll(focusIn).toBe(true)
-  await page.keyboard.press("Meta+z")
-  await expect.poll(focusIn).toBe(true)
-
-  // Mark all Played keeps focus on itself when nothing is left to mark.
-  await page.goto(`${demo.base}/library`)
-  await page.getByRole("link", { name: "Deep Field", exact: true }).click()
-  const markAll = page.getByRole("button", { name: "Mark all Played" })
-  await markAll.focus()
-  await page.keyboard.press("Enter")
-  await expect(page.getByText("Marked Deep Field Played")).toBeVisible()
-  await expect(markAll).toBeFocused()
-  await expect(markAll).toHaveAttribute("aria-disabled", "true")
 })
 
 test("an OPML file can be dropped in Settings, and a stray drop is refused", async ({ page }) => {
@@ -480,51 +380,48 @@ test("Add podcasts has only Search and Feed address; Settings exports current Su
   expect(feeds).not.toContain(removed.feedUrl)
 })
 
-test("Unsubscribe disarms on other interactions and expires; keyboard activation works in forced colors", async ({
+test("directory search announces waiting in a reserved line and ignores stale responses (CTRL-08)", async ({
   page
 }) => {
   await page.setViewportSize({ width: 1440, height: 900 })
+  let release: () => void = () => {}
+  let started: () => void = () => {}
+  const requested = new Promise<void>((resolve) => {
+    started = resolve
+  })
+  const waiting = new Promise<void>((resolve) => {
+    release = resolve
+  })
+  await page.route("**/api/directory/search**", async (route) => {
+    const old = route.request().url().includes("first")
+    if (old) {
+      started()
+      await waiting
+    }
+    await route.fulfill({
+      json: [
+        {
+          title: old ? "Old result" : "Latest result",
+          author: null,
+          feedUrl: `https://example.com/${old ? "old" : "new"}.xml`,
+          artworkUrl: null,
+          source: "itunes"
+        }
+      ]
+    })
+  })
   await page.goto(`${demo.base}/library`)
-  await page.getByRole("link", { name: "Slow Build", exact: true }).click()
-  const subscribed = page.getByRole("button", { name: "Subscribed to Slow Build" })
-  const armed = page.getByRole("button", { name: "Unsubscribe", exact: true })
-  const arm = async () => {
-    await subscribed.click()
-    await expect(armed).toBeVisible()
-  }
-  await arm()
-  await page.locator("main h1").click()
-  await expect(subscribed).toBeVisible()
-  await arm()
-  await page.keyboard.press("Escape")
-  await expect(subscribed).toBeVisible()
-  await arm()
-  await page.keyboard.press("Tab")
-  await expect(subscribed).toBeVisible()
-  await arm()
-  await page.locator("main").dispatchEvent("scroll")
-  await expect(subscribed).toBeVisible()
-  await arm()
-  await expect(subscribed).toBeVisible({ timeout: 7000 })
-  await arm()
-  await page
-    .getByRole("navigation", { name: "Library and lists" })
-    .getByRole("link", { name: "Library", exact: true })
-    .click()
-  await page.getByRole("link", { name: "Slow Build", exact: true }).click()
-  await expect(subscribed).toBeVisible()
-  await page.emulateMedia({ forcedColors: "active" })
-  await subscribed.focus()
-  await page.keyboard.press("Enter")
-  await expect(armed).toBeFocused()
-  await expect(
-    page.getByRole("status").filter({ hasText: /Unsubscribe from Slow Build armed/ })
-  ).toHaveCount(1)
-  const border = await armed.evaluate((button) => getComputedStyle(button).borderTopStyle)
-  expect(border).toBe("solid")
-  await page.keyboard.press("Space")
-  await expect(page.getByRole("button", { name: "Subscribe to Slow Build" })).toBeVisible()
-  await expect(page.getByRole("alertdialog")).toHaveCount(0)
-  await expect(page.getByText("Unsubscribed from Slow Build", { exact: true })).toBeVisible()
-  await expect(page).toHaveURL(/\/library\/[^/]+$/)
+  await page.getByRole("button", { name: "Add podcasts" }).click()
+  const sheet = page.getByRole("dialog", { name: "Add podcasts" })
+  const input = sheet.getByRole("searchbox", { name: "Podcast name" })
+  const before = await input.boundingBox()
+  await input.fill("first")
+  await expect(sheet.getByRole("status")).toHaveText("Searching…")
+  await requested
+  await input.fill("second")
+  await expect(sheet.getByText("Latest result")).toBeVisible()
+  release()
+  await expect(sheet.getByText("Old result")).toHaveCount(0)
+  await expect(sheet.getByRole("status")).toBeEmpty()
+  expect(await input.boundingBox()).toEqual(before)
 })

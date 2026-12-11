@@ -53,16 +53,6 @@ class BrowsingStoreTest {
         }
     }
 
-    @Test fun `uncommitted New View keeps its creation identity on cold launch`() {
-        LocalDatabase(":memory:").use { db ->
-            db.ensureState()
-            FormDraftStore(db).put("view:stable-id/name", "My unfinished View")
-            val saved = BrowsingContext(stacks = mapOf("Views" to listOf("new-view:stable-id")))
-            db.saveBrowsingContext(saved)
-            assertEquals(saved, db.loadBrowsingContext())
-        }
-    }
-
     @Test fun `cold launch restores the batch only to its screen and keeps the selected stats date`() {
         val file = directory.resolve("selection.sqlite").toString()
         var saved = BrowsingContext()

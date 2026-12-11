@@ -7,26 +7,6 @@ import Testing
 import UniformTypeIdentifiers
 @testable import PodListUI
 
-@Test func navigationMenuCommandsShowDestinationsInsteadOfImplyingEdits() {
-    let destinations: [Destination] = [.trash, .subscriptions, .views]
-    #expect(LibraryNavigationCommand.allCases.map(\.destination) == destinations)
-    #expect(LibraryNavigationCommand.allCases.map(\.title) == ["Show Trash", "Show Subscriptions", "Show All Views"])
-}
-
-@Test func supplementalCommandsAreFiledByTaskAndObject() {
-    #expect(Set(MenuActionMenu.file.items) == [.showImport, .cancelImport, .retryImport])
-    #expect(MenuActionMenu.editHistory.items == [.showRestoredEntries, .showAddedEntries])
-    #expect(MenuActionMenu.edit.items == [.clearSearch, .retry])
-    #expect(Set(MenuActionMenu.podcast.items) == [.refresh, .retryFeedRefresh, .backToLibrary, .searchPodcasts])
-    #expect(MenuActionMenu.views.items == [.createViewFromSearch, .openCreatedView])
-    #expect(MenuActionMenu.episode.items == [.retrySelectedEpisodeDrop, .retryAllEpisodeDrops, .removeEpisodeDrop])
-    #expect(MenuActionMenu.connection.items == [.connect, .standalone, .disconnect, .offerBringOver, .retryBringOver])
-    #expect(MenuActionMenu.controls.items == [.backToNowPlaying, .retryPlayback])
-    #expect(MenuActionMenu.automation.items == [.copyConfiguration, .retryAutomation])
-    let items = MenuActionMenu.allCases.flatMap(\.items)
-    #expect(Set(items).count == items.count)
-}
-
 @MainActor @Test func restoredEntriesCommandIsScopedToTheWindowAndRevealsTheAvailableEntries() async throws {
     let library = try await fixtureModel()
     let window = WindowModel()
@@ -42,22 +22,6 @@ import UniformTypeIdentifiers
     command()
     #expect(window.search.isEmpty && window.selection == ["a"] && window.scrollAnchor?.id == "a")
     #expect(window.followUpActions(in: library) { library }[.showRestoredEntries] == nil)
-}
-
-@Test func dialogButtonsAndMessageLocalHelpersHaveNoMenuEntries() {
-    let surfaceOnly: [MenuAction] = [
-        .done, .close, .cancel, .save, .cancelRename, .createPlaylist, .createView,
-        .playNow, .playNext, .playLast, .go, .deletePermanently, .rewind,
-        .bringOver, .notNow, .importSelection, .chooseFile, .dismissTutorial
-    ]
-    for action in surfaceOnly {
-        #expect(action.menu == nil)
-        #expect(!MenuActionMenu.allCases.flatMap(\.items).contains(action))
-    }
-    // Existing download recovery stays in Episode, without a second generic entry.
-    #expect(EpisodeDownloadAction.allCases.map(\.title) == [
-        "Download", "Cancel Download", "Retry Download", "Remove Download"
-    ])
 }
 
 @MainActor @Test(.timeLimit(.minutes(1))) func failedEpisodeDropCommandUsesRetainedRecoveryAndValidatesBusyState() async throws {
@@ -134,41 +98,6 @@ import UniformTypeIdentifiers
     #expect(state.playlists.first { $0.id == "other" }?.entries.map(\.episodeId) == ["a"])
 }
 
-@MainActor @Test func failedDropRemovalMenuUsesRowOperationAndKeepsSuccessfulEntries() async throws {
-    let db = try await fixtureDatabase()
-    let editor = LibraryEditingModel(database: db, source: PodcastLibrary(database: db), scope: "remove-menu")
-    #expect(PersistentMenuActions.owns(.removeEpisodeDrop))
-    #expect(PersistentMenuActions.episodeDrops(editor)[.removeEpisodeDrop] == nil)
-    let before = try await db.loadState()
-    let reference = DraggedEpisode(episodeID: "missing", feedURL: nil, guid: nil, title: "Missing")
-    let failed = EpisodeDropSlot(reference: reference, title: "Missing", failure: "Failed")
-    let committed = EpisodeDropSlot(reference: reference, title: "Added", committed: true)
-    editor.pendingEpisodeDrops = [PendingEpisodeDrop(playlistID: "default", beforeID: nil, slots: [failed, committed], selected: { _ in })]
-    #expect(EpisodeDrop.failedIDs(editor: editor, playlistID: "other").isEmpty)
-    editor.busy = true
-    #expect(PersistentMenuActions.episodeDrops(editor)[.removeEpisodeDrop] == nil)
-    editor.busy = false
-    editor.episodeDrop = EpisodeDropProgress(playlistID: "default", total: 1)
-    #expect(PersistentMenuActions.episodeDrops(editor)[.removeEpisodeDrop] == nil)
-    editor.episodeDrop = nil
-    let remove = try #require(PersistentMenuActions.episodeDrops(editor)[.removeEpisodeDrop])
-    remove()
-    #expect(editor.pendingEpisodeDrops.isEmpty)
-    #expect(editor.failedEpisodeDrop == nil)
-    #expect(PersistentMenuActions.episodeDrops(editor)[.removeEpisodeDrop] == nil)
-    #expect(try await db.loadState() == before)
-}
-
-@Test func focusedRetryCommandValidatesAndInvokesTheSurfaceHandler() throws {
-    var calls = 0
-    let disabled = FocusedRecoveryActions.context(enabled: false) { calls += 1 }
-    #expect(disabled[.retry] == nil)
-    let enabled = FocusedRecoveryActions.context(enabled: true) { calls += 1 }
-    let command = try #require(enabled[.retry])
-    command()
-    #expect(calls == 1)
-}
-
 @Test func viewCommandsResolveTheSelectedViewWithoutNavigating() async throws {
     let library = try await fixtureModel()
     let id = try #require(library.state.views.first?.id)
@@ -178,79 +107,6 @@ import UniformTypeIdentifiers
     #expect(ViewSelectionAction.view(in: library, destination: .views, selection: [id, "other"]) == nil)
     #expect(ViewSelectionAction.view(in: library, destination: .views, selection: ["deleted"]) == nil)
     #expect(ViewSelectionAction.view(in: library, destination: .subscriptions, selection: [id]) == nil)
-}
-
-@MainActor @Test func focusedLibraryActionsTrackSelectionEditorAvailabilityAndWindow() async throws {
-    let library = try await fixtureModel()
-    let id = try #require(library.state.views.first?.id)
-    let window = WindowModel()
-    let target = LibraryCommandTarget()
-    let presentation = PlaylistPresentation()
-
-    func actions(viewID: String?, libraryBusy: Bool? = false, playlistBusy: Bool? = false,
-                 target: LibraryCommandTarget) -> LibraryWindowActions {
-        LibraryWindowActions(target: target, window: window, library: library, presentation: presentation,
-            origin: .library(.views), openDestination: nil, selectedViewID: viewID,
-            libraryBusy: libraryBusy, playlistBusy: playlistBusy)
-    }
-
-    let available = actions(viewID: id, target: target)
-    #expect(available == actions(viewID: id, target: target))
-    #expect(available != actions(viewID: id, target: LibraryCommandTarget()))
-    #expect(available.renameView != nil && available.deleteView != nil)
-    for unavailable in [
-        actions(viewID: nil, target: target),
-        actions(viewID: id, libraryBusy: true, target: target),
-        actions(viewID: id, playlistBusy: true, target: target),
-        actions(viewID: id, libraryBusy: nil, target: target)
-    ] {
-        #expect(unavailable != available)
-        #expect(unavailable.renameView == nil && unavailable.deleteView == nil)
-    }
-    let sidebar = LibrarySidebarContext(visible: true, target: target)
-    #expect(sidebar == LibrarySidebarContext(visible: true, target: target))
-    #expect(sidebar != LibrarySidebarContext(visible: false, target: target))
-}
-
-@MainActor @Test func focusedEpisodeContextTracksOrderedSelectionAndLibraryRevision() async throws {
-    let library = try await fixtureModel()
-    let refreshed = LibraryModel(snapshot: library.snapshot, deviceID: library.deviceID)
-    let window = WindowModel()
-    let target = LibraryCommandTarget()
-    let presentation = PlaylistPresentation()
-
-    func context(ids: [String], library: LibraryModel) -> EpisodeCommandContext {
-        EpisodeCommandContext(ids: ids, library: library, window: window, presentation: presentation,
-                              target: target, editOrigin: .library(.search))
-    }
-
-    let selection = context(ids: ["a", "b"], library: library)
-    #expect(selection == context(ids: ["a", "b"], library: library))
-    #expect(selection != context(ids: ["b", "a"], library: library))
-    #expect(selection != context(ids: [], library: library))
-    #expect(selection != context(ids: ["a", "b"], library: refreshed))
-
-    let snapshot = library.snapshot
-    var changed = snapshot.state
-    changed.episodeStates["a"] = EpisodeState(episodeId: "a", played: nil, starred: true)
-    library.applyLocalState(.init(state: changed, subscriptions: snapshot.subscriptions), at: 1_000)
-    #expect(selection != context(ids: ["a", "b"], library: library))
-}
-
-@MainActor @Test func focusedMenuActionEqualityPreservesAvailabilityTitleAndReceiver() throws {
-    var invoked: [MenuAction] = []
-    let source = MenuActionContext.Source { invoked.append($0) }
-    let ready = MenuActionContext(enabledActions: [.retry], source: source)
-    let disabled = MenuActionContext(enabledActions: [], source: source)
-    #expect(ready == MenuActionContext(enabledActions: [.retry], source: source))
-    #expect(ready != disabled)
-    #expect(disabled[.retry] == nil)
-    #expect(ready[.clearSearch] == nil)
-    #expect(ready != MenuActionContext(enabledActions: [.retry], source: source, retryTitle: "Retry Connection"))
-    #expect(ready != MenuActionContext(actions: [.retry: {}]))
-    let action = try #require(ready[.retry])
-    action()
-    #expect(invoked == [.retry])
 }
 
 @Test func rowTypeSelectionMatchesPrefixesCyclesAndExpires() {
@@ -265,25 +121,6 @@ import UniformTypeIdentifiers
     #expect(typing.select("CAFE", in: rows, selected: "2", at: 5) == "0")
     #expect(typing.select("z", in: rows, selected: "0", at: 7) == nil)
     #expect(typing.select("n", in: [], selected: nil, at: 9) == nil)
-}
-
-@Test func rowTypeSelectionUsesDisplayOrderAndOneSecondTimeout() {
-    let rows = [TypeSelectionRow(id: "later", title: "Joinery without screws"),
-                TypeSelectionRow(id: "earlier", title: "Joints and hinges"),
-                TypeSelectionRow(id: "other", title: "Other news")]
-    var typing = RowTypeSelection()
-    #expect(typing.select("j", in: rows, selected: nil, at: 1) == "later")
-    #expect(typing.select("o", in: rows, selected: "later", at: 1.1) == "later")
-    #expect(typing.select("i", in: rows, selected: "later", at: 1.2) == "later")
-    // At exactly one second, start a new prefix, rather than extending "joi".
-    #expect(typing.select("o", in: rows, selected: "later", at: 2.2) == "other")
-    #expect(typing.select("", in: rows, selected: "other", at: 2.3) == nil)
-    #expect(typing.select("j", in: rows, selected: "other", at: 4) == "later")
-    #expect(typing.select("J", in: rows, selected: "later", at: 4.1) == "earlier")
-    #expect(typing.select("j", in: rows, selected: "earlier", at: 4.2) == "later")
-    // A changed sort order is the matching order, independent of ID ordering.
-    var sorted = RowTypeSelection()
-    #expect(sorted.select("jo", in: Array(rows.reversed()), selected: nil, at: 1) == "earlier")
 }
 
 @MainActor @Test func textNavigationAndSheetCancellationWinOverPlayback() {

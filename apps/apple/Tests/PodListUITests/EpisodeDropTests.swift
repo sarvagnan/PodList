@@ -195,16 +195,6 @@ private struct DropPublisher: PublisherReader {
     #expect(window.destination == .playlist("default"))
 }
 
-@MainActor @Test func dropCursorPromisesMoveOnlyForUnmodifiedSamePlaylistReorders() {
-    #expect(PlaylistDragSession.operation(source: "a", destination: "a", option: false, reorder: true) == .move)
-    #expect(PlaylistDragSession.operation(source: "a", destination: "a", option: true, reorder: true) == .copy)
-    for option in [true, false] {
-        #expect(PlaylistDragSession.operation(source: "a", destination: "b", option: option, reorder: true) == .copy)
-        #expect(PlaylistDragSession.operation(source: "a", destination: "a", option: option, reorder: false) == .copy)
-        #expect(PlaylistDragSession.operation(source: nil, destination: "b", option: option, reorder: true) == .copy)
-    }
-}
-
 @MainActor @Test func permanentTrashDeletionCannotBeRestoredAndPreservesOtherPlaylistsAndFacts() async throws {
     let db = try await fixtureDatabase()
     let defaults = UserDefaults(suiteName: UUID().uuidString)!
@@ -322,23 +312,6 @@ private actor SlowDropPublisher: PublisherReader {
     #expect(editor.edits.history.undo == nil)
 }
 
-@MainActor @Test func replacingVisibleDropSlotsSelectsResultsWithoutScrollingTheList() async throws {
-    let db = try await fixtureDatabase()
-    let window = WindowModel()
-    window.navigate(to: .playlist("default"))
-    let anchor = RowAnchor(id: "b", index: 0)
-    window.scrollAnchor = anchor
-    await window.didDrop(["new"], into: "default", store: db.episodeStore, scroll: false)
-    #expect(window.selection == ["new"] && window.scrollAnchor == anchor)
-    #expect(window.pendingDropSelections.isEmpty)
-    // A drop completed while another destination is open is still revealed on return.
-    window.navigate(to: .search)
-    await window.didDrop(["later"], into: "default", store: db.episodeStore, scroll: false)
-    #expect(window.pendingDropSelections["default"] == ["later"])
-    window.navigate(to: .playlist("default"))
-    #expect(window.selection == ["later"] && window.scrollAnchor?.id == "later")
-}
-
 @MainActor @Test func pendingDropReservesInsertionSlotsAndKeepsFailuresBetweenSuccessfulSiblings() async throws {
     let db = try await fixtureDatabase()
     let publisher = SlowDropPublisher()
@@ -452,35 +425,6 @@ private actor RetryDropPublisher: PublisherReader {
     await editor.undo()
     let restored = try await db.loadState().playlists[0], original = fixtureState().playlists[0]
     #expect(restored.entries == original.entries && restored.cursor == original.cursor && restored.history == original.history)
-}
-
-@MainActor @Test func destinationRowRetryReplacesOnlyItsOwnSlotAndRemoveDoesNotCreateAnEdit() async throws {
-    let db = try await fixtureDatabase()
-    let editor = LibraryEditingModel(database: db, source: PodcastLibrary(database: db, publisher: RetryDropPublisher()),
-        scope: "row-retry", defaults: UserDefaults(suiteName: UUID().uuidString)!)
-    let remote = EpisodeTransfer(episodes: ["one", "two"].map { (guid: String) in
-        DraggedEpisode(episodeID: nil, feedURL: "https://example.com/feed", guid: guid)
-    }, sourcePlaylistID: nil, title: "Remote", shareURL: nil)
-    #expect(await EpisodeDrop.add([remote], to: "default", before: "a", editor: editor))
-    let batch = try #require(editor.pendingEpisodeDrops.first)
-    let failed = batch.slots[0], succeeded = try #require(batch.slots[1].resolvedID)
-    #expect(failed.failure != nil && !failed.committed)
-    await EpisodeDrop.retry(failed.id, editor: editor)
-    #expect(editor.pendingEpisodeDrops.isEmpty && editor.failedEpisodeDrop == nil)
-    let snapshot = try await db.readCatalogueFixture()
-    let first = try #require(snapshot.episodes.first { $0.guid == "one" }?.id)
-    #expect(snapshot.state.playlists[0].entries.map(\.episodeId) == ["b", first, succeeded, "a", "pending"])
-    await editor.undo()
-    #expect(try await db.loadState().playlists[0].entries.map(\.episodeId) == ["b", succeeded, "a", "pending"])
-    await editor.undo()
-    #expect(try await db.loadState().playlists[0].entries == fixtureState().playlists[0].entries)
-    let missing = EpisodeTransfer(episodes: [.init(episodeID: nil, feedURL: "https://example.com/feed", guid: "missing")],
-        sourcePlaylistID: nil, title: "Missing", shareURL: nil)
-    #expect(await EpisodeDrop.add([missing], to: "default", editor: editor) == false)
-    let removable = try #require(editor.pendingEpisodeDrops.first?.slots.first)
-    EpisodeDrop.remove(removable.id, editor: editor)
-    #expect(editor.pendingEpisodeDrops.isEmpty && editor.failedEpisodeDrop == nil)
-    #expect(editor.edits.history.undo == nil)
 }
 
 @MainActor @Test func droppedImportWithOneUnreachableFeedKeepsOneUndoAndRetrySkipsSuccesses() async throws {

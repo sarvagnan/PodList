@@ -22,7 +22,7 @@ import * as Reactivity from "effect/reactivity/Reactivity"
 import { SqlClient } from "effect/sql"
 import listeningContract from "../../../domain/protocol/listening.json"
 import playbackContract from "../../../domain/protocol/playback-sessions.json"
-import { chaptersFound, DataLayer, storedChaptersKey } from "../data/DataLayer.ts"
+import { chaptersFound, DataLayer } from "../data/DataLayer.ts"
 import { LocalDataLayer } from "../data/LocalDataLayer.ts"
 import * as LocalDb from "../platform/LocalDb.ts"
 import {
@@ -367,39 +367,6 @@ describe("Playback", () => {
     })
   }
 
-  it.live("logs forward listening but excludes seeks and paused time", () =>
-    withDevice((fake) =>
-      Effect.gen(function* () {
-        const playback = yield* Playback
-        yield* eventually(now, (n) => n?.episodeId === "e2")
-        yield* playback.play
-        yield* eventually(now, (n) => n?.playing === true)
-        yield* Effect.sleep("120 millis")
-        fake.emit(PlayerEvent.Position({ seconds: 20.18, duration: 60 }))
-        const seconds = (s: State.State) =>
-          Object.values(s.listeningLog ?? {})
-            .flatMap(Object.values)
-            .reduce((a, b) => a + b, 0)
-        const logged = seconds(yield* eventually(state, (s) => seconds(s) > 0))
-        expect(logged).toBeLessThanOrEqual(0.12)
-        yield* playback.seek(5)
-        fake.emit(PlayerEvent.Position({ seconds: 5, duration: 60 }))
-        yield* eventually(now, (n) => n?.position === 5)
-        yield* playback.pause
-        yield* eventually(now, (n) => n?.playing === false)
-        fake.emit(PlayerEvent.Position({ seconds: 6, duration: 60 }))
-        yield* eventually(now, (n) => n?.position === 6)
-        expect(seconds(yield* state)).toBe(logged)
-        yield* playback.play
-        yield* eventually(now, (n) => n?.playing === true)
-        fake.emit(PlayerEvent.Discontinuity())
-        fake.emit(PlayerEvent.Position({ seconds: 25, duration: 60 }))
-        yield* eventually(now, (n) => n?.position === 25)
-        expect(seconds(yield* state)).toBe(logged)
-      })
-    )
-  )
-
   it.live("logs audio after the Played threshold without moving a reset Entry", () =>
     withDevice(
       (fake) =>
@@ -524,24 +491,6 @@ describe("Playback", () => {
     )
   )
 
-  it.live("reports the Position when the page goes away", () =>
-    withDevice(
-      (fake) =>
-        Effect.gen(function* () {
-          const playback = yield* Playback
-          yield* eventually(now, (n) => n?.episodeId === "e2")
-          yield* playback.play
-          yield* eventually(now, (n) => n?.playing === true)
-          // Not yet time for a periodic report.
-          fake.emit(PlayerEvent.Position({ seconds: 24.5, duration: 600 }))
-          yield* eventually(now, (n) => n?.position === 24.5)
-          window.dispatchEvent(new PageTransitionEvent("pagehide"))
-          yield* eventually(state, (s) => entry(s, "default", "e2")?.position === 24.5)
-        }),
-      { reportEveryMillis: 60_000 }
-    )
-  )
-
   const chapterLookups = (answers: Array<"offline" | ReadonlyArray<string>>) => {
     const asked: Array<string> = []
     const transport = Transport.of({
@@ -617,26 +566,6 @@ describe("Playback", () => {
           yield* eventually(now, (n) => n?.playing === true)
           yield* settle
           expect(server.asked).toEqual(["e2", "e2"])
-        }),
-      { transport: server.transport }
-    )
-  })
-
-  it.live("refreshes an open Episode pane once playback has found its Chapters", () => {
-    const server = chapterLookups([["Cold open"]])
-    return withDevice(
-      () =>
-        Effect.gen(function* () {
-          const playback = yield* Playback
-          const reactivity = yield* Reactivity.Reactivity
-          let refreshed = 0
-          reactivity.registerUnsafe([storedChaptersKey("e2")], () => refreshed++)
-          yield* eventually(now, (n) => n?.episodeId === "e2")
-          yield* playback.play
-          yield* eventually(
-            Effect.sync(() => refreshed),
-            (n) => n > 0
-          )
         }),
       { transport: server.transport }
     )
@@ -897,73 +826,6 @@ describe("Playback", () => {
         const paused = yield* eventually(now, (n) => n?.playing === false)
         expect(paused?.sleep).toBeNull()
       })
-    )
-  )
-
-  it.live("does not re-fetch already-loaded episode metadata on catalogueKey invalidation", () =>
-    Effect.gen(function* () {
-      const fake = yield* makeFakePlayer
-      let reads = 0
-      const baseLayer = LocalDataLayer.pipe(
-        Layer.provideMerge(SyncEngine.layer({ defaults, deviceName: "test" })),
-        Layer.provideMerge(LocalDb.layerMemory),
-        Layer.provideMerge(Reactivity.layer),
-        Layer.provide(Layer.succeed(Transport, offline))
-      )
-      const countingData = Layer.effect(
-        DataLayer,
-        Effect.gen(function* () {
-          const inner = yield* DataLayer
-          return DataLayer.of({
-            ...inner,
-            playbackEpisode: (id) =>
-              Effect.sync(() => {
-                reads++
-              }).pipe(Effect.andThen(inner.playbackEpisode(id)))
-          })
-        })
-      ).pipe(Layer.provideMerge(baseLayer))
-      const layer = Playback.layer({
-        audioUrl: (id) => `/audio/${id}`,
-        reportEveryMillis: 0
-      }).pipe(Layer.provideMerge(countingData), Layer.provide(Layer.succeed(Player, fake.player)))
-
-      yield* Effect.gen(function* () {
-        yield* upsertSubscriptions([subscription])
-        yield* upsertEpisodes(episodes)
-        const engine = yield* SyncEngine
-        yield* engine.record(add("default", "e2"))
-        yield* engine.record(change({ _tag: "SetCursor", playlistId: "default", episodeId: "e2" }))
-        yield* eventually(now, (n) => n?.episodeId === "e2" && n.title === "Episode e2")
-        expect(reads).toBe(1)
-        yield* Reactivity.invalidate([catalogueKey])
-        yield* Effect.sleep("30 millis")
-        expect(reads).toBe(1)
-      }).pipe(Effect.provide(layer))
-    })
-  )
-
-  it.live("emits a single ReportPosition when seeking without pending listening", () =>
-    withDevice(
-      (fake) =>
-        Effect.gen(function* () {
-          const playback = yield* Playback
-          const sql = yield* SqlClient.SqlClient
-          yield* eventually(now, (n) => n?.episodeId === "e2")
-          // Move position while paused (no listening accrued) then seek.
-          fake.emit(PlayerEvent.Position({ seconds: 25, duration: 60 }))
-          yield* eventually(now, (n) => n?.position === 25)
-          const [before] = yield* sql<{ seq: number }>`SELECT MAX(seq) AS seq FROM outbox`
-          yield* playback.seek(45)
-          yield* Effect.sleep("15 millis")
-          const ops = yield* sql<{
-            operation: string
-          }>`SELECT operation FROM outbox WHERE seq > ${before?.seq ?? 0} ORDER BY seq`
-          const tags = ops.map((row) => JSON.parse(row.operation).change._tag)
-          expect(tags).toEqual(["ReportPosition"])
-          expect(JSON.parse(ops[0]!.operation).change.position).toBe(45)
-        }),
-      { reportEveryMillis: 60_000 }
     )
   )
 

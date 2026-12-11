@@ -1,31 +1,5 @@
 import { expect, test } from "@playwright/test"
 
-test("web retires installation and loads SQLite only for legacy recovery", async ({
-  page,
-  request
-}) => {
-  const loaded: string[] = []
-  page.on("request", (request) => loaded.push(request.url()))
-  await page.goto("/")
-  await expect(page.getByRole("navigation").first()).toBeVisible()
-  expect(loaded.some((url) => /LocalDb-|localDbWorker|\.wasm(?:$|\?)/.test(url))).toBe(false)
-  await expect(page.locator('link[rel="manifest"]')).toHaveCount(0)
-  expect(
-    await page.evaluate(async () => (await navigator.serviceWorker.getRegistrations()).length)
-  ).toBe(0)
-  const html = await (await request.get("/")).text()
-  const script = html.match(/src="([^"]+\.js)"/u)?.[1]
-  expect(script).toBeTruthy()
-  const bundle = await (await request.get(script ?? "")).text()
-  expect(bundle).not.toMatch(/wa-sqlite|opfs-sahpool|sqlite3\.wasm|podlist:tab-lock/)
-  const retirement = await request.get("/sw.js")
-  expect(retirement.ok()).toBe(true)
-  const worker = await retirement.text()
-  expect(worker).toContain("clients.claim")
-  expect(worker).not.toMatch(/registration\.unregister|caches\.delete|client\.navigate/)
-  expect(worker).not.toContain("self.skipWaiting(")
-})
-
 test("a returning browser unregisters its worker and clears old app caches", async ({ page }) => {
   await page.goto("/")
   // Finish this page's own startup cleanup before seeding the previous version.

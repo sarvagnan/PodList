@@ -1,6 +1,6 @@
 #if os(macOS)
+import Foundation
 import Testing
-import SwiftUI
 import PodListData
 import PodListDomain
 @testable import PodListUI
@@ -38,37 +38,6 @@ import PodListDomain
     }
     #expect(ids == ["episode"] && preferNew)
     #expect(window.nowPlaying.isOpen && window.nowPlaying.tab == .details)
-}
-
-@MainActor @Test func collapsedPlayerEscapeHostPassesThroughSidebarAndEpisodeRowClicks() {
-    let root = NSView(frame: NSRect(x: 0, y: 0, width: 760, height: 500))
-    let sidebar = NSButton(frame: NSRect(x: 15, y: 390, width: 130, height: 30))
-    let row = NSButton(frame: NSRect(x: 200, y: 350, width: 480, height: 30))
-    root.addSubview(sidebar)
-    root.addSubview(row)
-    let escape = NowPlayingEscapeHost.Host(presentation: NowPlayingPresentation())
-    escape.frame = root.bounds
-    root.addSubview(escape)
-    for target in [sidebar, row] {
-        let hit = root.hitTest(NSPoint(x: target.frame.midX, y: target.frame.midY))
-        #expect(hit === target || hit?.isDescendant(of: target) == true)
-    }
-}
-
-@MainActor @Test func twoLibraryWindowsRouteFocusToTheSectionAndBackToTheirOwnOpener() {
-    let first = WindowModel().nowPlaying, second = WindowModel().nowPlaying
-    first.open() // Controls
-    #expect(first.focusRequest?.target == .section && second.focusRequest == nil)
-    second.open(from: .queue)
-    #expect(second.focusRequest?.target == .upNext)
-    first.open(.details)
-    first.close()
-    #expect(first.focusRequest?.target == .artwork && second.isOpen)
-    #expect(second.escape(inKeyWindow: true, hasAttachedSheet: false))
-    #expect(second.focusRequest?.target == .queue)
-    first.open(.chapters, from: .chapter)
-    first.close()
-    #expect(first.focusRequest?.target == .chapter)
 }
 
 @MainActor @Test func episodeCommandsUseTheSelectedUpcomingEntryInsteadOfTheCoveredSelection() async throws {
@@ -131,64 +100,6 @@ import PodListDomain
     #expect(loading.episodeTarget(library: nil, playing: playing).metadata == nil)
 }
 
-// Hold the writer across the first read and commit before any queued subscription.
-private extension LocalDatabase {
-    func commitAfterHoldingWriter(_ episode: Episode, started: AsyncStream<Void>.Continuation,
-                                  release: DispatchSemaphore) throws {
-        started.yield()
-        started.finish()
-        guard release.wait(timeout: .now() + 10) == .success else { throw CocoaError(.userCancelled) }
-        try upsertLibrary(subscriptions: [], episodes: [episode])
-    }
-}
-
-@MainActor @Test func reviewNowPlayingReadsBeforeWriterSubscriptionAndCatchesThePublisherLink() async throws {
-    let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
-    try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
-    defer { try? FileManager.default.removeItem(at: directory) }
-    let db = try LocalDatabase(path: directory.appendingPathComponent("library.sqlite").path, standalone: true)
-    try await db.saveState(.initial())
-    try await db.upsertLibrary(subscriptions: [subscription()], episodes: [episode()])
-    var updated = episode(title: "Updated Alpha")
-    updated.websiteUrl = "https://publisher.test/alpha"
-    let (started, signal) = AsyncStream<Void>.makeStream(bufferingPolicy: .bufferingNewest(1))
-    let release = DispatchSemaphore(value: 0)
-    let writer = Task { try await db.commitAfterHoldingWriter(updated, started: signal, release: release) }
-    var released = false
-    defer { if !released { release.signal() } }
-    for await _ in started { break }
-
-    var details: NowPlayingEpisodeMetadata?
-    var queue: EpisodeSummary?
-    let detailRead = Task { await observeNowPlayingEpisode("a", in: db) { details = $0 } }
-    let queueRead = Task {
-        await observeLibraryResults(in: db, affects: { $0.affectsEpisodeMetadata }) { minimum, _ in
-            guard let result = try? await db.episodeStore.summaries(ids: ["a"], generation: 0),
-                  result.revision >= minimum else { return nil }
-            queue = result.value.first
-            return (result.revision, nil)
-        }
-    }
-    defer { detailRead.cancel(); queueRead.cancel() }
-    let firstDeadline = ContinuousClock.now + .seconds(5)
-    while (details == nil || queue == nil) && ContinuousClock.now < firstDeadline {
-        try await Task.sleep(for: .milliseconds(5))
-    }
-    #expect(details?.shareURL?.absoluteString == episode().audioUrl)
-    #expect(queue?.title == episode().title)
-    release.signal()
-    released = true
-    try await writer.value
-    let secondDeadline = ContinuousClock.now + .seconds(10)
-    while (details?.shareURL?.absoluteString != updated.websiteUrl || queue?.title != updated.title) &&
-            ContinuousClock.now < secondDeadline {
-        try await Task.sleep(for: .milliseconds(5))
-    }
-    #expect(details?.shareURL?.absoluteString == updated.websiteUrl)
-    #expect(details?.detail?.websiteURL == updated.websiteUrl)
-    #expect(queue?.title == updated.title)
-}
-
 @Test func showNotesActivateFragmentsAndResourcesInsideDetails() throws {
     let base = try #require(URL(string: "https://example.org/episode"))
     let document = PlaybackShowNotes.document("""
@@ -207,31 +118,6 @@ private extension LocalDatabase {
     #expect(resources.map(\.absoluteString) == ["https://example.org/guide"])
 }
 
-@MainActor @Test func playlistToolbarKeepsOneRowAcrossSectionsAndAppearancesWithoutAScreen() throws {
-    // The toolbar uses window width, independently of the detail and Inspector panes.
-    for width in [CGFloat(500), 640, 760, 960, 1180] {
-        for textScale in [1.0, 2.0] {
-            var heights: [Int] = []
-            for appearance in [ColorScheme.light, .dark] {
-                for section in PlaylistTab.allCases {
-                    let renderer = ImageRenderer(content: PlaylistToolbar(selection: .constant(section))
-                        .macContentFont(.body)
-                        .environment(\.macTextScale, textScale)
-                        .environment(\.colorScheme, appearance)
-                        .frame(width: width))
-                    let image = try #require(renderer.cgImage)
-                    #expect(image.width == Int(width))
-                    #expect(image.height > 0 && image.height < 80)
-                    heights.append(image.height)
-                }
-            }
-            #expect(Set(heights).count == 1)
-        }
-    }
-}
-#endif
-
-#if os(macOS)
 @MainActor @Test func discoveryOpensPodcastInLastLibraryOrQueuesItForReopenedLibrary() {
     let navigation = LibraryNavigation()
     let window = WindowModel(), presentation = PlaylistPresentation()

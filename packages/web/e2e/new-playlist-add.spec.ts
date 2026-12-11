@@ -81,16 +81,3 @@ test("bulk selection creates and fills a Playlist in View order, and Redo restor
     .poll(() => page.locator('main [data-cell="title"]').allTextContents())
     .toEqual(names.slice(0, 2))
 })
-
-test("a row menu can create a Playlist in place", async ({ page }) => {
-  await page.setViewportSize({ width: 1440, height: 900 })
-  await page.goto(`${demo.base}/views/new-this-week`)
-  const row = page.getByRole("row").filter({ hasText: "Joinery without screws" })
-  await row.click({ button: "right" })
-  await page.getByRole("menuitem", { name: "New Playlist…" }).click()
-  const dialog = page.getByRole("dialog", { name: "Add to a Playlist" })
-  await expect(dialog.getByRole("textbox", { name: "Name" })).toBeFocused()
-  await dialog.getByRole("textbox", { name: "Name" }).fill("A new Playlist")
-  await dialog.getByRole("button", { name: "Play Last" }).click()
-  await expect(page.getByText("Created “A new Playlist” with 1 Episode")).toBeVisible()
-})

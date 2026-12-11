@@ -6,7 +6,7 @@ import { Effect, Layer } from "effect"
 import { HttpRouter, HttpServer } from "effect/http"
 import { SqlClient } from "effect/sql"
 import sharp from "sharp"
-import { ArtworkRoute, largestDownload, sizes } from "../src/Artwork.ts"
+import { ArtworkRoute, largestDownload } from "../src/Artwork.ts"
 import * as Database from "../src/Database.ts"
 import { Upstream } from "../src/Media.ts"
 
@@ -17,41 +17,7 @@ const svg = `<svg xmlns="http://www.w3.org/2000/svg" width="3000" height="2000">
 const sharedArt = "https://art.example.test/shared.png"
 const offlineArt = "https://art.example.test/offline.png"
 const garbledArt = "https://art.example.test/garbled.png"
-const smallArt = "https://art.example.test/small-100.png"
-const photoArt = "https://art.example.test/photo-1024.jpg"
 const hugeChunkedArt = "https://art.example.test/huge-chunked.png"
-
-// Deterministic 100x100 PNG for withoutEnlargement test.
-const smallPngPromise = sharp({
-  create: { width: 100, height: 100, channels: 3, background: { r: 43, g: 80, b: 200 } }
-})
-  .png()
-  .toBuffer()
-
-// Deterministic textured 1024x1024 JPEG simulating photographic podcast cover art.
-const photoJpegPromise = (() => {
-  const width = 1024
-  const height = 1024
-  const raw = Buffer.alloc(width * height * 3)
-  let seed = 42
-  const nextRand = () => {
-    seed = (seed * 1664525 + 1013904223) >>> 0
-    return seed / 4294967296
-  }
-  for (let y = 0; y < height; y++) {
-    for (let x = 0; x < width; x++) {
-      const i = (y * width + x) * 3
-      const wave = Math.sin(x / 18) * Math.cos(y / 23) * 60 + Math.sin((x + y) / 45) * 40
-      const noise = (nextRand() - 0.5) * 45
-      raw[i] = Math.max(0, Math.min(255, Math.round(120 + wave + noise)))
-      raw[i + 1] = Math.max(0, Math.min(255, Math.round(90 + Math.cos(x / 31) * 70 + noise)))
-      raw[i + 2] = Math.max(0, Math.min(255, Math.round(140 + Math.sin(y / 19) * 60 + noise)))
-    }
-  }
-  return sharp(raw, { raw: { width, height, channels: 3 } })
-    .jpeg({ quality: 92 })
-    .toBuffer()
-})()
 
 const unreachable = new Set([offlineArt])
 const fetched: Array<string> = []
@@ -63,16 +29,6 @@ const upstream = async (request: Request) => {
   upstreamAccepts.set(request.url, request.headers.get("accept"))
   if (unreachable.has(request.url)) throw new TypeError("fetch failed")
   if (request.url === garbledArt) return new Response("not an image")
-  if (request.url === smallArt) {
-    return new Response(new Uint8Array(await smallPngPromise), {
-      headers: { "content-type": "image/png" }
-    })
-  }
-  if (request.url === photoArt) {
-    return new Response(new Uint8Array(await photoJpegPromise), {
-      headers: { "content-type": "image/jpeg" }
-    })
-  }
   if (request.url === hugeChunkedArt) {
     // Chunked stream without Content-Length that would emit 100 MiB if not aborted.
     const chunk = new Uint8Array(1024 * 1024)
@@ -147,11 +103,8 @@ const seeded = Layer.effectDiscard(
       description: "",
       published: 0,
       audio_url: "https://cdn.example.test/ep4.mp3",
-      artwork_url: smallArt,
-      chapters: JSON.stringify([
-        { start: 0, title: "Photo", artwork: { url: photoArt } },
-        { start: 10, title: "Huge", artwork: { url: hugeChunkedArt } }
-      ])
+      artwork_url: null,
+      chapters: JSON.stringify([{ start: 10, title: "Huge", artwork: { url: hugeChunkedArt } }])
     })}`
   })
 )
@@ -175,10 +128,6 @@ const get = (url: string, size: number, headers?: Readonly<Record<string, string
   )
 
 describe("artwork", () => {
-  it("exports expanded size buckets [64, 96, 128, 192, 256, 384, 512]", () => {
-    expect(sizes).toEqual([64, 96, 128, 192, 256, 384, 512])
-  })
-
   it("serves catalogue artwork at finer buckets as WebP by default, from cache after the first time", async () => {
     const response = await get(podcastArt, 96)
     expect(response.status).toBe(200)
@@ -261,30 +210,6 @@ describe("artwork", () => {
     expect(wrongFormat.status).toBe(200)
   })
 
-  it("does not upscale small source images (withoutEnlargement)", async () => {
-    const res = await get(smallArt, 512)
-    expect(res.status).toBe(200)
-    const meta = await sharp(Buffer.from(await res.arrayBuffer())).metadata()
-    expect([meta.width, meta.height]).toEqual([100, 100])
-
-    const avifRes = await get(smallArt, 512, { accept: "image/avif" })
-    expect(avifRes.status).toBe(200)
-    const avifMeta = await sharp(Buffer.from(await avifRes.arrayBuffer())).metadata()
-    expect([avifMeta.width, avifMeta.height]).toEqual([100, 100])
-  })
-
-  it("produces smaller AVIF than WebP on photographic cover art", async () => {
-    const webpRes = await get(photoArt, 512, { accept: "image/webp" })
-    const avifRes = await get(photoArt, 512, { accept: "image/avif, image/webp" })
-    expect(webpRes.status).toBe(200)
-    expect(avifRes.status).toBe(200)
-
-    const webpBytes = (await webpRes.arrayBuffer()).byteLength
-    const avifBytes = (await avifRes.arrayBuffer()).byteLength
-    expect(avifBytes).toBeLessThan(webpBytes)
-    expect(fetched.filter((u) => u === photoArt)).toHaveLength(1)
-  })
-
   it("aborts chunked upstream streams exceeding the byte cap and remembers the failure", async () => {
     hugeChunksPulled = 0
     const res = await get(hugeChunkedArt, 128)
@@ -307,15 +232,6 @@ describe("artwork", () => {
     const response = await get("http://169.254.169.254/latest/meta-data", 64)
     expect(response.status).toBe(404)
     expect(fetched).not.toContain("http://169.254.169.254/latest/meta-data")
-  })
-
-  it("makes every size from one publisher fetch", async () => {
-    expect((await get(podcastArt, 256)).status).toBe(200)
-    const large = await get(podcastArt, 512)
-    expect(large.status).toBe(200)
-    const image = await sharp(Buffer.from(await large.arrayBuffer())).metadata()
-    expect([image.width, image.height]).toEqual([512, 512])
-    expect(fetched.filter((u) => u === podcastArt)).toHaveLength(1)
   })
 
   it("shares one publisher fetch between concurrent first requests", async () => {

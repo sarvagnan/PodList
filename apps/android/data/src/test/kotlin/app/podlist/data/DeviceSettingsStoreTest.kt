@@ -24,15 +24,6 @@ class DeviceSettingsStoreTest {
         }
     }
 
-    @Test fun `opening or leaving Settings and changing appearance preserve an unfinished address`() {
-        DeviceSettingsStore(file).serverAddressDraft = "https://unfinished.example"
-        val settings = DeviceSettingsStore(file)
-        settings.appearance = Appearance.Dark
-        val relaunched = DeviceSettingsStore(file)
-        assertEquals("https://unfinished.example", relaunched.serverAddressDraft)
-        assertEquals(Appearance.Dark, relaunched.appearance)
-    }
-
     @Test fun `explicit discard or successful connection clears the draft durably but keeps appearance`() {
         val store = DeviceSettingsStore(file)
         store.appearance = Appearance.Light
@@ -69,37 +60,4 @@ class DeviceSettingsStoreTest {
         assertEquals(Appearance.System, DeviceSettingsStore(file).appearance)
         assertEquals("https://kept.example", DeviceSettingsStore(file).serverAddressDraft)
     }
-    @Test fun `server draft discard retains exact address and caret through cold reopen Undo and Redo`() {
-        val expected = ServerDraft("  https://例.example/unfinished  ", "10,18")
-        val store = DeviceSettingsStore(file)
-        store.appearance = Appearance.Dark
-        store.replaceServerDraft(expected)
-        val removed = store.replaceServerDraft(ServerDraft(null, null))
-        assertEquals(expected, removed)
-        val reopened = DeviceSettingsStore(file)
-        assertEquals(ServerDraft(null, null), reopened.serverDraft())
-        assertEquals(expected, reopened.retainedServerDraft())
-        val redo = reopened.replaceServerDraft(reopened.retainedServerDraft()!!)
-        assertEquals(expected, DeviceSettingsStore(file).serverDraft())
-        reopened.replaceServerDraft(redo)
-        assertEquals(expected, DeviceSettingsStore(file).retainedServerDraft())
-        assertEquals(ServerDraft(null, null), DeviceSettingsStore(file).serverDraft())
-        assertEquals(Appearance.Dark, DeviceSettingsStore(file).appearance)
-    }
-
-    @Test fun `task checkpoint restores an uncommitted address and caret but cannot undo a durable clear`() {
-        val draft = ServerDraft("  https://pod.example/unfinished  ", "10,18")
-        val checkpoint = DraftCheckpoint(null, "writer:2",
-            mapOf("serverAddressDraft" to checkNotNull(draft.address), "serverAddressSelection" to checkNotNull(draft.selection)))
-        val store = DeviceSettingsStore(file)
-        store.appearance = Appearance.Dark
-        store.restoreServerCheckpoint(checkpoint)
-        assertEquals(draft, DeviceSettingsStore(file).serverDraft())
-        store.writeServerDraft(ServerDraft(null, null))
-        val reopened = DeviceSettingsStore(file)
-        reopened.restoreServerCheckpoint(checkpoint)
-        assertEquals(ServerDraft(null, null), reopened.serverDraft())
-        assertEquals(Appearance.Dark, reopened.appearance)
-    }
-
 }

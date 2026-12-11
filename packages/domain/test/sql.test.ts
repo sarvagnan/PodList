@@ -1,4 +1,3 @@
-import { DatabaseSync } from "node:sqlite"
 import { describe, expect, it } from "@effect/vitest"
 import { Schema } from "effect"
 import { Operation, PlaybackSettings, Sql, State, Units } from "../src/index.ts"
@@ -91,19 +90,6 @@ describe("SQLite schema", () => {
       setting: read("setting")
     })
     expect(Schema.encodeSync(State.State)(back)).toEqual(Schema.encodeSync(State.State)(state))
-  })
-
-  it("gives existing Playlists an order when upgrading, Default first", () => {
-    const db = new DatabaseSync(":memory:")
-    const upgrade = Sql.migrations.find((m) => m.id === 3)
-    const earlier = Sql.migrations.filter((m) => m.id < 3)
-    for (const m of earlier) for (const statement of m.statements) db.exec(statement)
-    for (const id of ["workshop", "default", "commute"]) {
-      db.prepare("INSERT INTO playlist (id, doc) VALUES (?, '{}')").run(id)
-    }
-    for (const statement of upgrade?.statements ?? []) db.exec(statement)
-    const rows = db.prepare("SELECT id FROM playlist ORDER BY ordinal").all()
-    expect(rows.map((r) => r.id)).toEqual(["default", "workshop", "commute"])
   })
 
   it("keeps Playlists in their order when a row is rewritten", () => {

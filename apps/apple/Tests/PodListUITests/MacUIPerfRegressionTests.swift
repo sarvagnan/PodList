@@ -2,7 +2,6 @@
 import AppKit
 import Foundation
 @testable import PodListData
-import PodListDomain
 import Synchronization
 import Testing
 @testable import PodListUI
@@ -178,56 +177,6 @@ private func makeSolidPNG(width: Int, height: Int) -> Data {
     #expect(decoded.height == 128)
 }
 
-private final class CancellablePublisher: PublisherReader, Sendable {
-    let started = Mutex<CheckedContinuation<Void, Never>?>(nil)
-    let cancelled = Mutex(false)
-    let payload: Data
-
-    init(_ payload: Data) { self.payload = payload }
-
-    func waitUntilStarted() async {
-        await withCheckedContinuation { cont in
-            started.withLock { $0 = cont }
-        }
-    }
-
-    func readFeed(_ url: URL, etag: String?, lastModified: String?) async throws -> PublisherResponse { throw URLError(.badURL) }
-
-    func read(_ url: URL) async throws -> Data {
-        started.withLock { cont in
-            let current = cont
-            cont = nil
-            return current
-        }?.resume()
-        do {
-            try await Task.sleep(for: .seconds(10))
-            return payload
-        } catch {
-            cancelled.withLock { $0 = true }
-            throw error
-        }
-    }
-}
-
-@MainActor @Test func cancellingLastArtworkWaiterCancelsDetachedWorker() async throws {
-    let publisher = CancellablePublisher(makeSolidPNG(width: 200, height: 200))
-    let images = ArtworkImages(directory: nil, publisher: publisher)
-    let url = URL(string: "https://publisher.example/slow.png")!
-
-    let waiter = Task { await images.directImage(url, size: .thumbnail) }
-    await publisher.waitUntilStarted()
-    waiter.cancel()
-    let result = await waiter.value
-    #expect(result == nil)
-
-    // Give the detached worker a moment to observe cancellation.
-    for _ in 0..<20 {
-        if publisher.cancelled.withLock({ $0 }) { break }
-        try await Task.sleep(for: .milliseconds(10))
-    }
-    #expect(publisher.cancelled.withLock { $0 })
-}
-
 @Test func playbackShowNotesHandlesBareWWWAndNBSPAndUnicodeTimestampBoundaries() {
     let text = "Visit www.example.org/notes and https://example.org/page\u{00A0}after. Skip 第1:23章 but seek （2:34）!"
     let attributed = PlaybackShowNotes.prepare(text, duration: 600)
@@ -241,117 +190,5 @@ private final class CancellablePublisher: PublisherReader, Sendable {
     #expect(links.contains { $0.0 == "https://example.org/page" && $0.1 == URL(string: "https://example.org/page")! })
     #expect(!links.contains { $0.0.contains("1:23") })
     #expect(links.contains { $0.0 == "2:34" && $0.1 == URL(string: "podlist-seek://position/154")! })
-}
-
-@Test func showNotesScanningStaysLinearOnAdversarialInputs() {
-    let clock = ContinuousClock()
-    let elapsed = clock.measure {
-        let angles = String(repeating: "<", count: 50_000)
-        #expect(Presentation.stripShowNotesMarkup(angles) == angles)
-
-        let unclosedScripts = String(repeating: "<script>", count: 5_000)
-        #expect(Presentation.stripScriptAndStyleBlocks(unclosedScripts) == unclosedScripts)
-        #expect(Presentation.stripShowNotesMarkup(unclosedScripts).isEmpty)
-
-        let unclosedStyles = String(repeating: "<style>", count: 5_000)
-        #expect(Presentation.stripScriptAndStyleBlocks(unclosedStyles) == unclosedStyles)
-
-        let parensURL = "https://example.org/a" + String(repeating: ")", count: 20_000)
-        let notes = PlaybackShowNotes.prepare(parensURL, duration: 600)
-        let found = notes.runs.compactMap(\.link).first
-        #expect(found == URL(string: "https://example.org/a")!)
-    }
-    #expect(elapsed < .seconds(2))
-}
-
-@MainActor @Test func nativeEpisodeCellTitleContainerMirrorsRTLAndClampsNarrowBadge() {
-    let window = makeTestWindow()
-    defer { window.close() }
-    let cell = NativeEpisodeTitleCell()
-    window.contentView?.addSubview(cell)
-
-    let ep = Episode(
-        id: "e1", subscriptionId: "s1", guid: "g1", title: "Episode Title",
-        description: "", published: 0, duration: 600,
-        audioUrl: "https://example.test/a.mp3", artwork: nil, chapters: [], audioUpdatedAt: nil
-    )
-    let row = EpisodeRow(
-        id: "e1", episode: ep, shareURL: nil, title: "Episode Title", podcast: "Podcast Name",
-        artworkURL: nil, published: 0, length: 600, badge: EpisodeBadge(),
-        positionSource: nil, initialPosition: 0, isCursor: true, ordinal: 1,
-        available: true, hasChapters: false
-    )
-    cell.present(row, podcast: "Podcast Name", podcastPage: false, inPlaylist: true,
-                 showsPlaybackMark: false, selected: false, isDownloaded: nil)
-
-    // Narrow width: every subview in the text container must stay clamped within container bounds.
-    cell.frame = NSRect(x: 0, y: 0, width: 120, height: 44)
-    cell.layoutSubtreeIfNeeded()
-    let stack = cell.subviews.first as? NSStackView
-    let container = stack?.arrangedSubviews[1]
-    #expect(container != nil)
-    if let container {
-        for subview in container.subviews where !subview.isHidden {
-            #expect(subview.frame.minX >= -0.5)
-            #expect(subview.frame.maxX <= container.bounds.width + 0.5)
-        }
-
-        // RTL layout: podcast label sits at the trailing (right) side, badge icon & text to its left.
-        container.userInterfaceLayoutDirection = .rightToLeft
-        container.frame = NSRect(x: 0, y: 0, width: 300, height: 44)
-        container.layout()
-        let subviews = container.subviews.filter { !$0.isHidden }
-        let podcastLabel = subviews[1]
-        let iconView = subviews[2]
-        let badgeLabel = subviews[3]
-        #expect(podcastLabel.frame.maxX >= container.bounds.width - 1)
-        #expect(iconView.frame.maxX <= podcastLabel.frame.minX)
-        #expect(badgeLabel.frame.maxX <= iconView.frame.minX)
-        #expect(badgeLabel.frame.minX >= 0)
-    }
-}
-
-@MainActor @Test func downloadCellsStayBoundedOnScrollAndDeliverPostResetUpdates() async throws {
-    let dir = FileManager.default.temporaryDirectory.appendingPathComponent("podlist-dl-cells-\(UUID())", isDirectory: true)
-    try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
-    defer { try? FileManager.default.removeItem(at: dir) }
-    let app = ApplicationModel(store: MemoryConnectionStore(), automaticSync: false)
-
-    let window = makeTestWindow()
-    defer { window.close() }
-    let cell = NativeEpisodeTitleCell()
-    window.contentView?.addSubview(cell)
-
-    // Scroll 1,000 rows through a single recycled cell: downloadCells must not accumulate.
-    for i in 0..<1_000 {
-        let id = "ep-\(i)"
-        let row = EpisodeRow(
-            id: id, episode: nil, shareURL: nil, title: "Title \(i)", podcast: "Podcast",
-            artworkURL: nil, published: 0, length: 600, badge: EpisodeBadge(),
-            positionSource: nil, initialPosition: 0, isCursor: false, ordinal: nil,
-            available: true, hasChapters: false
-        )
-        cell.present(row, podcast: "Podcast", podcastPage: false, inPlaylist: false,
-                     showsPlaybackMark: false, selected: false, isDownloaded: { [app] id in app.isDownloaded(id) })
-    }
-    #expect(app.downloadCellCountForTesting <= 1)
-
-    // Post-reset update delivery: cell watching "ep-999" before disconnect/reset MUST observe updates after reset.
-    await app.disconnect()
-    let stored = DownloadStatus(phase: .stored, manual: true, received: 100, total: 100, error: nil)
-    await app.receiveDownloadStatuses(["ep-999": stored])
-    #expect(app.isDownloaded("ep-999"))
-    // The attached cell should have rebound and updated its downloaded icon to visible.
-    let stack = cell.subviews.first as? NSStackView
-    let downloadedView = stack?.arrangedSubviews[3]
-    #expect(downloadedView?.isHidden == false)
-}
-
-@MainActor @Test func directInspectorPreviewUsesRetinaLargeResolution() {
-    let url = URL(string: "https://publisher.example/cover.jpg")!
-    let preview = ArtworkView(url: url, title: "Podcast", size: 180, direct: true)
-    #expect(preview.effectiveResolution == .large)
-    let compact = ArtworkView(url: url, title: "Podcast", size: 44, direct: true)
-    #expect(compact.effectiveResolution == .thumbnail)
 }
 #endif

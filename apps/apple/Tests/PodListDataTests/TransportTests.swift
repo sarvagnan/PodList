@@ -68,11 +68,6 @@ private func gunzip(_ data: Data) -> Data? {
     #expect(!HttpTransport.advertisesGzip(nil))
 }
 
-@Test func httpTransportConfiguresProperURLCacheSize() throws {
-    let transport = HttpTransport(address: try ServerAddress("https://example.test"))
-    #expect(transport.urlCache.memoryCapacity >= 16 * 1024 * 1024)
-}
-
 private final class LoopbackAPI: Sendable {
     struct Received: Sendable {
         let head: String

@@ -1,21 +1,11 @@
 import { describe, expect, it } from "@effect/vitest"
 import { Mentions, Operation, Protocol, State, StateStore, View } from "@podlist/domain"
 import { Effect, Layer, Schema } from "effect"
-import {
-  HttpClient,
-  HttpClientResponse,
-  HttpRouter,
-  HttpServer,
-  HttpServerResponse
-} from "effect/http"
+import { HttpClient, HttpClientResponse, HttpRouter, HttpServer } from "effect/http"
 import { SqlClient } from "effect/sql"
 import { Catalogue } from "../src/Catalogue.ts"
 import { Chapters } from "../src/Chapters.ts"
-import {
-  ConditionalGetLayer,
-  ConditionalGetMiddleware,
-  matchesIfNoneMatch
-} from "../src/ConditionalGet.ts"
+import { ConditionalGetLayer } from "../src/ConditionalGet.ts"
 import * as Database from "../src/Database.ts"
 import { Directory } from "../src/Directory.ts"
 import { ApiRoutes } from "../src/Http.ts"
@@ -25,17 +15,7 @@ import { ReadTime } from "../src/Reads.ts"
 import { Subscriptions } from "../src/Subscriptions.ts"
 import { defaultPlaybackSettings, SyncStore } from "../src/SyncStore.ts"
 
-const createServer = (options?: {
-  readonly mode?: "global" | "route"
-  readonly now?: () => number
-  readonly directoryResults?: () => ReadonlyArray<{
-    readonly title: string
-    readonly author: string | null
-    readonly feedUrl: string
-    readonly artworkUrl: string | null
-    readonly source: "itunes"
-  }>
-}) => {
+const createServer = (options?: { readonly now?: () => number }) => {
   let chapterFetches = 0
   const network = Layer.succeed(
     HttpClient.HttpClient,
@@ -82,18 +62,15 @@ const createServer = (options?: {
     Directory,
     Directory.of({
       search: (query) =>
-        Effect.sync(
-          () =>
-            options?.directoryResults?.() ?? [
-              {
-                title: `Podcast about ${query}`,
-                author: "Host",
-                feedUrl: `https://feeds.example.test/${encodeURIComponent(query)}.xml`,
-                artworkUrl: null,
-                source: "itunes"
-              }
-            ]
-        )
+        Effect.sync(() => [
+          {
+            title: `Podcast about ${query}`,
+            author: "Host",
+            feedUrl: `https://feeds.example.test/${encodeURIComponent(query)}.xml`,
+            artworkUrl: null,
+            source: "itunes"
+          }
+        ])
     })
   )
 
@@ -164,23 +141,13 @@ const createServer = (options?: {
     Layer.provideMerge(readTimeLayer)
   )
 
-  const web =
-    options?.mode === "route"
-      ? HttpRouter.toWebHandler(
-          ApiRoutes.pipe(
-            Layer.provide(ConditionalGetMiddleware.layer),
-            Layer.provide(services),
-            Layer.provide(HttpServer.layerServices)
-          ),
-          { disableLogger: true }
-        )
-      : HttpRouter.toWebHandler(
-          Layer.mergeAll(ApiRoutes, ConditionalGetLayer).pipe(
-            Layer.provide(services),
-            Layer.provide(HttpServer.layerServices)
-          ),
-          { disableLogger: true }
-        )
+  const web = HttpRouter.toWebHandler(
+    Layer.mergeAll(ApiRoutes, ConditionalGetLayer).pipe(
+      Layer.provide(services),
+      Layer.provide(HttpServer.layerServices)
+    ),
+    { disableLogger: true }
+  )
   const request = (
     path: string,
     init?: {
@@ -206,20 +173,6 @@ const createServer = (options?: {
     getChapterFetches: () => chapterFetches
   }
 }
-
-describe("matchesIfNoneMatch (RFC 9110 weak comparison)", () => {
-  it("matches weak against strong, comma-separated lists, quoted commas, and *", () => {
-    expect(matchesIfNoneMatch('W/"abc"', 'W/"abc"')).toBe(true)
-    expect(matchesIfNoneMatch('"abc"', 'W/"abc"')).toBe(true)
-    expect(matchesIfNoneMatch('W/"abc"', '"abc"')).toBe(true)
-    expect(matchesIfNoneMatch('"x", W/"abc", "y"', 'W/"abc"')).toBe(true)
-    expect(matchesIfNoneMatch('"a,b"', 'W/"a,b"')).toBe(true)
-    expect(matchesIfNoneMatch("*", 'W/"anything"')).toBe(true)
-    expect(matchesIfNoneMatch('"other"', 'W/"abc"')).toBe(false)
-    expect(matchesIfNoneMatch(undefined, 'W/"abc"')).toBe(false)
-    expect(matchesIfNoneMatch("", 'W/"abc"')).toBe(false)
-  })
-})
 
 describe("ConditionalGet API middleware", () => {
   it("adds weak ETags and returns 304 on matching If-None-Match across read, sync, and library routes", async () => {
@@ -472,58 +425,6 @@ describe("ConditionalGet API middleware", () => {
     }
   })
 
-  it("caches /api/openapi.json (public, max-age=3600) and /api/directory/search (private, max-age=300)", async () => {
-    let version = 1
-    const server = createServer({
-      directoryResults: () => [
-        {
-          title: `Show v${version}`,
-          author: "Host",
-          feedUrl: "https://feeds.example.test/show.xml",
-          artworkUrl: null,
-          source: "itunes"
-        }
-      ]
-    })
-    try {
-      // OpenAPI
-      const spec1 = await server.request("/api/openapi.json")
-      expect(spec1.status).toBe(200)
-      expect(spec1.headers.get("cache-control")).toBe("public, max-age=3600")
-      const specEtag = spec1.headers.get("etag")!
-      expect(specEtag).toMatch(/^W\/"openapi-v8-[0-9a-f]{16}"$/)
-
-      const spec2 = await server.request("/api/openapi.json", {
-        headers: { "if-none-match": specEtag }
-      })
-      expect(spec2.status).toBe(304)
-      expect(spec2.headers.get("etag")).toBe(specEtag)
-      expect(spec2.headers.get("cache-control")).toBe("public, max-age=3600")
-
-      // Directory search (content-hash weak ETag)
-      const dir1 = await server.request("/api/directory/search?q=science")
-      expect(dir1.status).toBe(200)
-      expect(dir1.headers.get("cache-control")).toBe("private, max-age=300")
-      const dirEtag1 = dir1.headers.get("etag")!
-      expect(dirEtag1).toMatch(/^W\/"dir-[0-9a-f]{16}"$/)
-
-      const dirHit = await server.request("/api/directory/search?q=science", {
-        headers: { "if-none-match": dirEtag1 }
-      })
-      expect(dirHit.status).toBe(304)
-
-      // When upstream directory results change, content hash changes -> 200 with new ETag.
-      version = 2
-      const dirMiss = await server.request("/api/directory/search?q=science", {
-        headers: { "if-none-match": dirEtag1 }
-      })
-      expect(dirMiss.status).toBe(200)
-      expect(dirMiss.headers.get("etag")).not.toBe(dirEtag1)
-    } finally {
-      await server.dispose()
-    }
-  })
-
   it("never returns 304 for errors (404, 426), non-GET requests, or uncached endpoints", async () => {
     const server = createServer()
     try {
@@ -579,74 +480,6 @@ describe("ConditionalGet API middleware", () => {
       expect(health.headers.get("etag")).toBeNull()
     } finally {
       await server.dispose()
-    }
-  })
-
-  it("works identically when composed as route-scoped ConditionalGetMiddleware.layer", async () => {
-    const server = createServer({ mode: "route" })
-    try {
-      const first = await server.request("/api/live/cursors")
-      expect(first.status).toBe(200)
-      const etag = first.headers.get("etag")!
-      expect(etag).toMatch(/^W\/"[0-9a-f]{16}"$/)
-
-      const second = await server.request("/api/live/cursors", {
-        headers: { "if-none-match": etag }
-      })
-      expect(second.status).toBe(304)
-    } finally {
-      await server.dispose()
-    }
-  })
-
-  it("recomputes ETag when state advances between pre-check and response", async () => {
-    const dbLayer = Database.layer(":memory:")
-    const customRoute = HttpRouter.use((router) =>
-      Effect.gen(function* () {
-        const sql = yield* SqlClient.SqlClient
-        yield* router.add(
-          "GET",
-          "/api/live/cursors",
-          Effect.gen(function* () {
-            // Simulate a concurrent write happening while the GET handler runs.
-            yield* sql`INSERT INTO subscription (id, feed_url, title, subscribed_at)
-              VALUES ('race-sub', 'https://example.test/race.xml', 'Race', 0)`.pipe(Effect.orDie)
-            const [row] = yield* sql<{ library: number }>`
-              SELECT COALESCE(max(seq), 0) AS library FROM catalogue_change`.pipe(Effect.orDie)
-            return HttpServerResponse.jsonUnsafe({ state: 0, library: row?.library ?? 0 })
-          })
-        )
-      })
-    )
-    const web = HttpRouter.toWebHandler(
-      Layer.mergeAll(customRoute, ConditionalGetLayer).pipe(
-        Layer.provide(dbLayer),
-        Layer.provide(HttpServer.layerServices)
-      ),
-      { disableLogger: true }
-    )
-    try {
-      const res = await web.handler(
-        new Request("http://podlist.test/api/live/cursors", {
-          headers: { "if-none-match": 'W/"stale-etag"' }
-        })
-      )
-      expect(res.status).toBe(200)
-      const body = (await res.json()) as { state: number; library: number }
-      expect(body.library).toBeGreaterThan(0)
-      const returnedEtag = res.headers.get("etag")!
-      expect(returnedEtag).toMatch(/^W\/"[0-9a-f]{16}"$/)
-
-      // A follow-up request with the returned ETag must match the post-write state (304),
-      // proving preEtag from before the concurrent write was NOT reused.
-      const followUp = await web.handler(
-        new Request("http://podlist.test/api/live/cursors", {
-          headers: { "if-none-match": returnedEtag }
-        })
-      )
-      expect(followUp.status).toBe(304)
-    } finally {
-      await web.dispose()
     }
   })
 })

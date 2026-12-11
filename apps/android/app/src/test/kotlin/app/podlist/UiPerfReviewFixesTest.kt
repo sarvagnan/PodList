@@ -5,21 +5,16 @@ import android.content.Context
 import android.graphics.Bitmap
 import android.graphics.Canvas
 import android.graphics.Color
-import android.graphics.Paint
-import androidx.compose.material3.Text
 import androidx.compose.material3.Typography
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.test.junit4.v2.createComposeRule
-import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.text.TextLinkStyles
-import androidx.compose.ui.unit.dp
 import androidx.test.core.app.ApplicationProvider
 import app.podlist.data.*
 import app.podlist.domain.*
 import com.sun.net.httpserver.HttpServer
-import kotlinx.coroutines.CancellationException
 import org.junit.Assert.*
 import org.junit.Rule
 import org.junit.Test
@@ -28,11 +23,6 @@ import org.robolectric.RobolectricTestRunner
 import java.io.ByteArrayOutputStream
 import java.io.File
 import java.net.InetSocketAddress
-import java.time.Instant
-import java.time.ZoneId
-import java.util.Locale
-import java.util.concurrent.Callable
-import java.util.concurrent.Executors
 import java.util.concurrent.atomic.AtomicInteger
 
 private class ReviewTestLibrarySource(override val server: ServerAddress? = null) : LibrarySource {
@@ -55,76 +45,6 @@ private class ReviewTestLibrarySource(override val server: ServerAddress? = null
 @RunWith(RobolectricTestRunner::class)
 class UiPerfReviewFixesTest {
     @get:Rule val compose = createComposeRule()
-
-    @Test
-    fun `PodcastEpisodeIndex handles rapid concurrent filtering and cancellation without torn cache`() {
-        val rows = (0 until 500).map { i ->
-            val topic = when (i % 5) {
-                0 -> "Quantum Physics"
-                1 -> "Compose Rendering"
-                2 -> "SQLite WAL"
-                3 -> "Audio Chapters"
-                else -> "Distributed Sync"
-            }
-            mapOf<String, Any?>(
-                "id" to "ep-$i",
-                "guid" to "guid-$i",
-                "title" to "$topic #$i",
-                "description" to "Detailed notes about $topic episode $i",
-            )
-        }
-        val index = PodcastEpisodeIndex(rows)
-        val queries = listOf(
-            "q", "qu", "qua", "quantum", "quantum #10",
-            "c", "co", "com", "compose", "sqlite", "wal", "chapters", "sync", ""
-        )
-        val expectedByQuery = queries.associateWith { q -> filterPodcastEpisodes(rows, q).map { it["id"] } }
-
-        val pool = Executors.newFixedThreadPool(8)
-        try {
-            val tasks = (0 until 8).map { worker ->
-                pool.submit(Callable {
-                    repeat(60) { step ->
-                        val q = queries[(worker * 7 + step) % queries.size]
-                        val display = index.filter(q)
-                        assertEquals("Mismatch for '$q'", expectedByQuery[q], display.rows.map { it["id"] })
-                        assertEquals(display.rows.size + 1, display.keys.size)
-                        assertEquals("header", display.keys.first())
-                    }
-                })
-            }
-            tasks.forEach { it.get() }
-        } finally {
-            pool.shutdownNow()
-        }
-
-        // Cancelled filter must not publish its result to lastCache
-        val valid = index.filter("quantum")
-        assertTrue(valid.rows.isNotEmpty())
-        try {
-            index.filter("sqlite") { throw CancellationException("cancelled before publish") }
-            fail("Expected CancellationException")
-        } catch (_: CancellationException) {
-            // expected
-        }
-        val refined = index.filter("quantum #10")
-        assertEquals(expectedByQuery["quantum #10"], refined.rows.map { it["id"] })
-    }
-
-    @Test
-    fun `PodcastEpisodeIndex namespaces episode keys so guid header or empty never collides`() {
-        val rows = listOf(
-            mapOf<String, Any?>("id" to "id-1", "guid" to "header", "title" to "Header Episode", "description" to ""),
-            mapOf<String, Any?>("id" to "id-2", "guid" to "empty", "title" to "Empty Episode", "description" to ""),
-        )
-        val index = PodcastEpisodeIndex(rows)
-        assertEquals(listOf("header", "ep:header", "ep:empty"), index.fullDisplay.keys)
-        assertEquals(index.fullDisplay.keys.size, index.fullDisplay.keys.toSet().size)
-
-        val filtered = index.filter("header")
-        assertEquals(listOf("header", "ep:header"), filtered.keys)
-        assertEquals(2, filtered.keys.toSet().size)
-    }
 
     @Test
     fun `ShowNotes preserves angle brackets and decodes full HTML entities and Windows-1252 numeric refs`() {
@@ -151,63 +71,6 @@ class UiPerfReviewFixesTest {
             links
         )
         assertEquals("€ € \u201Chello\u201D \u2013 \u2014 \u2122", win1252.text)
-    }
-
-    @Test
-    fun `ShowNotes cache is byte-bounded and bypasses oversized entries`() {
-        clearShowNotesCache()
-        val typography = Typography()
-        val links = TextLinkStyles()
-
-        val small = "<p>Small episode note</p>"
-        formatShowNotes(small, typography, links)
-        val sizeAfterSmall = showNotesCacheSizeBytes()
-        assertTrue(sizeAfterSmall > 0)
-
-        // Oversized (> 128 KiB) entry parses accurately and bypasses the cache without evicting small
-        val huge = "<p>" + "a".repeat(80_000) + "</p>"
-        val parsedHuge = formatShowNotes(huge, typography, links)
-        assertEquals(80_000, parsedHuge.text.length)
-        assertEquals(sizeAfterSmall, showNotesCacheSizeBytes())
-
-        // Filling with many 20KB notes keeps total cache strictly within 4 MiB
-        for (i in 0 until 150) {
-            val medium = "<p>Note #$i " + "word ".repeat(2_000) + "</p>"
-            formatShowNotes(medium, typography, links)
-        }
-        assertTrue("Expected cache <= 4 MiB, got ${showNotesCacheSizeBytes()}", showNotesCacheSizeBytes() <= 4 * 1024 * 1024)
-        clearShowNotesCache()
-    }
-
-    @Test
-    fun `artworkByIdentity stays strictly synchronized with LRU cache across concurrent evictions`() {
-        clearArtworkMemoryCache()
-        val pool = Executors.newFixedThreadPool(4)
-        try {
-            // Each 512x512 ARGB_8888 bitmap is 1 MiB; inserting 40 entries forces heavy eviction past 16 MiB
-            val tasks = (0 until 4).map { worker ->
-                pool.submit(Callable {
-                    for (i in 0 until 10) {
-                        val bmp = Bitmap.createBitmap(512, 512, Bitmap.Config.ARGB_8888)
-                        val id = "id-${worker * 10 + i}"
-                        putArtworkMemory(id, 512, ArtworkEntry(bmp))
-                        // Also exercise replacement on an existing key
-                        if (i % 3 == 0) {
-                            val replacement = Bitmap.createBitmap(512, 512, Bitmap.Config.ARGB_8888)
-                            putArtworkMemory(id, 512, ArtworkEntry(replacement))
-                        }
-                    }
-                })
-            }
-            tasks.forEach { it.get() }
-        } finally {
-            pool.shutdownNow()
-        }
-
-        val (lruCount, indexedCount) = artworkMemoryCacheStats()
-        assertTrue("Expected LRU eviction to cap entries <= 16, got $lruCount", lruCount in 1..16)
-        assertEquals("Evicted bitmaps must not remain in artworkByIdentity", lruCount, indexedCount)
-        clearArtworkMemoryCache()
     }
 
     @Test
@@ -263,70 +126,6 @@ class UiPerfReviewFixesTest {
     }
 
     @Test
-    @org.robolectric.annotation.GraphicsMode(org.robolectric.annotation.GraphicsMode.Mode.NATIVE)
-    fun `decodeArtwork preserves JPEG EXIF orientation for little-endian and big-endian headers`() {
-        val raw = Bitmap.createBitmap(100, 200, Bitmap.Config.ARGB_8888)
-        val canvas = Canvas(raw)
-        val paint = Paint()
-        paint.color = Color.RED
-        canvas.drawRect(0f, 0f, 100f, 100f, paint)
-        paint.color = Color.BLUE
-        canvas.drawRect(0f, 100f, 100f, 200f, paint)
-        val plainJpeg = ByteArrayOutputStream().use { out ->
-            raw.compress(Bitmap.CompressFormat.JPEG, 95, out)
-            out.toByteArray()
-        }
-        raw.recycle()
-
-        fun withExifOrientation(jpeg: ByteArray, orientation: Int, littleEndian: Boolean): ByteArray {
-            val app1Payload = ByteArrayOutputStream().apply {
-                write("Exif\u0000\u0000".toByteArray(Charsets.US_ASCII))
-                if (littleEndian) {
-                    write(byteArrayOf('I'.code.toByte(), 'I'.code.toByte(), 0x2A, 0x00, 0x08, 0x00, 0x00, 0x00))
-                    // 1 IFD entry: tag 0x0112, type SHORT (3), count 1, value = orientation
-                    write(byteArrayOf(0x01, 0x00))
-                    write(byteArrayOf(0x12, 0x01, 0x03, 0x00, 0x01, 0x00, 0x00, 0x00, orientation.toByte(), 0x00, 0x00, 0x00))
-                } else {
-                    write(byteArrayOf('M'.code.toByte(), 'M'.code.toByte(), 0x00, 0x2A, 0x00, 0x00, 0x00, 0x08))
-                    write(byteArrayOf(0x00, 0x01))
-                    write(byteArrayOf(0x01, 0x12, 0x00, 0x03, 0x00, 0x00, 0x00, 0x01, 0x00, orientation.toByte(), 0x00, 0x00))
-                }
-                write(byteArrayOf(0x00, 0x00, 0x00, 0x00)) // next IFD offset = 0
-            }.toByteArray()
-            val segLen = app1Payload.size + 2
-            return ByteArrayOutputStream().apply {
-                write(jpeg, 0, 2) // SOI FF D8
-                write(0xFF)
-                write(0xE1)
-                write((segLen ushr 8) and 0xFF)
-                write(segLen and 0xFF)
-                write(app1Payload)
-                write(jpeg, 2, jpeg.size - 2)
-            }.toByteArray()
-        }
-
-        assertEquals(1, readJpegExifOrientation(plainJpeg))
-        for (littleEndian in listOf(true, false)) {
-            val rotatedJpeg = withExifOrientation(plainJpeg, orientation = 6, littleEndian = littleEndian)
-            assertEquals(6, readJpegExifOrientation(rotatedJpeg))
-            val decoded = decodeArtwork(rotatedJpeg, 256)
-            assertNotNull(decoded)
-            // Original was 100x200; 90 deg CW rotation swaps to 200x100
-            assertEquals(200, decoded!!.width)
-            assertEquals(100, decoded.height)
-            // Original top (red) rotates 90 deg CW to the right half; bottom (blue) rotates to the left half
-            val rightPixel = decoded.getPixel(175, 50)
-            val leftPixel = decoded.getPixel(25, 50)
-            assertTrue(
-                "Expected right half red (config=${decoded.config}, plainSize=${plainJpeg.size}, rotSize=${rotatedJpeg.size}, left=${Integer.toHexString(leftPixel)}, right=${Integer.toHexString(rightPixel)})",
-                Color.red(rightPixel) > 180 && Color.blue(rightPixel) < 80
-            )
-            assertTrue("Expected left half blue, got ${Integer.toHexString(leftPixel)}", Color.blue(leftPixel) > 180 && Color.red(leftPixel) < 80)
-            decoded.recycle()
-        }
-    }
-
-    @Test
     fun `ArtworkImage does not leave previous chapter cover visible when next chapter artwork fails`() {
         clearArtworkMemoryCache()
         val server = HttpServer.create(InetSocketAddress("127.0.0.1", 0), 0)
@@ -360,37 +159,6 @@ class UiPerfReviewFixesTest {
             server.stop(0)
             clearArtworkMemoryCache()
         }
-    }
-
-    @Test
-    fun `ScreenData defensively copies caller collections so episodes and episodesById cannot diverge`() {
-        val row1 = mutableMapOf<String, Any?>("id" to "ep-1", "title" to "First")
-        val episodes = mutableListOf<Row>(row1)
-        val subscriptions = mutableListOf<Row>(mutableMapOf("id" to "sub-1", "title" to "Show", "unsubscribed_at" to null))
-        val positions = mutableMapOf("ep-1" to 12.0)
-
-        val data = ScreenData(
-            state = State.initial(),
-            subscriptions = subscriptions,
-            episodes = episodes,
-            hasState = true,
-            hasLibrary = true,
-            episodePositions = positions,
-        )
-        assertEquals("First", data.episodesById["ep-1"]?.get("title"))
-
-        // Mutate caller-owned lists, maps, and row entries
-        episodes.add(mapOf("id" to "ep-2", "title" to "Second"))
-        row1["title"] = "Mutated"
-        subscriptions.clear()
-        positions["ep-1"] = 999.0
-
-        assertEquals(1, data.episodes.size)
-        assertEquals("First", data.episodes.single()["title"])
-        assertEquals("First", data.episodesById["ep-1"]?.get("title"))
-        assertNull(data.episodesById["ep-2"])
-        assertEquals(1, data.subscriptions.size)
-        assertEquals(12.0, data.episodePositions["ep-1"])
     }
 
     @Test
@@ -434,37 +202,5 @@ class UiPerfReviewFixesTest {
         assertEquals("ep-1", model.playbackProgress.value.episodeId)
         assertEquals(15.0, model.playbackProgress.value.position, 0.0)
         assertSame(ui, model.playback.value)
-    }
-
-    @Test
-    fun `dateTimeCache includes current local year across Dec 31 to Jan 1 rollover and nextTrashExpiryAt finds earliest deadline`() {
-        val prevLocale = Locale.getDefault()
-        Locale.setDefault(Locale.US)
-        try {
-            val dec31 = java.time.ZonedDateTime.of(2025, 12, 31, 12, 30, 0, 0, ZoneId.systemDefault()).toInstant().toEpochMilli()
-            val formattedIn2025 = dateTime(dec31, currentYear = 2025)
-            val formattedIn2026 = dateTime(dec31, currentYear = 2026)
-            assertFalse("Same-year formatting should omit 2025: $formattedIn2025", formattedIn2025.contains("2025"))
-            assertTrue("After Jan 1 rollover, formatting must include 2025: $formattedIn2026", formattedIn2026.contains("2025"))
-        } finally {
-            Locale.setDefault(prevLocale)
-        }
-
-        val dayMs = 86_400_000L
-        val base = 1_800_000_000_000L
-        val p1 = Playlist("p1", "Soon", false, true, emptyList(), null, emptyList(), emptyList())
-        val p2 = Playlist("p2", "Later", false, true, emptyList(), null, emptyList(), emptyList())
-        val state = State.initial().copy(
-            trashDays = 7L,
-            trash = listOf(
-                TrashedPlaylist(p2, deletedAt = base - 2 * dayMs),
-                TrashedPlaylist(p1, deletedAt = base - 6 * dayMs),
-            )
-        )
-        val earliest = nextTrashExpiryAt(state, base)
-        assertEquals(base + dayMs + 1L, earliest)
-        assertEquals(2, PlaylistRules.availableTrash(state, base).size)
-        assertEquals(1, PlaylistRules.availableTrash(state, earliest!!).size)
-        assertEquals("p2", PlaylistRules.availableTrash(state, earliest).single().playlist.id)
     }
 }

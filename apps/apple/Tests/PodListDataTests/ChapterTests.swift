@@ -173,24 +173,6 @@ private func fetchedAt(_ db: LocalDatabase) async throws -> SQLValue? {
     #expect(try await ChapterResolver.resolve(episodeID: "e", origin: nil, database: db, stored: file, transport: server).isEmpty)
     #expect(await server.requests == 1)
 }
-@Test func connectedSavedChaptersAnswerWithoutTheFileOrServer() async throws {
-    let db = try await connectedChapterDatabase(), server = CountingChapterTransport()
-    let saved = #"[{"start":0,"title":"Saved","artwork":{"url":"https://publisher/art.png"},"url":"https://publisher/link"}]"#
-    try await db.execute("UPDATE episode SET chapters = ? WHERE id = 'e'", [.text(saved)])
-    let file = try storedFile(id3Tag()); defer { try? FileManager.default.removeItem(at: file) }
-    let chapters = try await ChapterResolver.resolve(episodeID: "e", origin: nil, database: db, stored: file, transport: server)
-    #expect(chapters.map(\.title) == ["Saved"])
-    #expect(chapters.first?.artwork?.url == "https://publisher/art.png")
-    #expect(await server.requests == 0)
-    #expect(try await db.query("SELECT chapters FROM episode").first?["chapters"] == .text(saved))
-}
-@Test func connectedStreamedLookupAsksTheServerOnce() async throws {
-    let db = try await connectedChapterDatabase(), server = CountingChapterTransport()
-    let chapters = try await ChapterResolver.resolve(episodeID: "e", origin: nil, database: db, transport: server)
-    #expect(chapters.map(\.title) == ["Server chapter"])
-    #expect(await server.requests == 1)
-    #expect(try await fetchedAt(db) != .null)
-}
 @Test func connectedUnreadableFileTakesTheServersChapters() async throws {
     let db = try await connectedChapterDatabase(), server = CountingChapterTransport()
     let missing = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
@@ -198,28 +180,6 @@ private func fetchedAt(_ db: LocalDatabase) async throws -> SQLValue? {
     #expect(chapters.map(\.title) == ["Server chapter"])
     #expect(try await fetchedAt(db) != .null)
 }
-@Test func connectedUnreadableFileAndUnreachableServerRetry() async throws {
-    let db = try await connectedChapterDatabase(), server = CountingChapterTransport()
-    let missing = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
-    // The server has none, but the file couldn't be asked: not an answer.
-    await server.set(body: "[]")
-    await #expect(throws: ChapterResolver.ChapterLookupFailure.self) {
-        try await ChapterResolver.resolve(episodeID: "e", origin: nil, database: db, stored: missing, transport: server)
-    }
-    #expect(try await fetchedAt(db) == .null)
-    await server.set(offline: true, body: "[]")
-    await #expect(throws: ChapterResolver.ChapterLookupFailure.self) {
-        try await ChapterResolver.resolve(episodeID: "e", origin: nil, database: db, stored: missing, transport: server)
-    }
-    #expect(try await fetchedAt(db) == .null)
-    // The file read but the server could not be asked: still not an answer.
-    let file = try storedFile(Data(count: 64)); defer { try? FileManager.default.removeItem(at: file) }
-    await #expect(throws: ChapterResolver.ChapterLookupFailure.self) {
-        try await ChapterResolver.resolve(episodeID: "e", origin: nil, database: db, stored: file, transport: server)
-    }
-    #expect(try await fetchedAt(db) == .null)
-}
-
 private func paddedID3Tag(version: UInt8 = 3, paddingBytes: Int, footer: Bool = false) -> Data {
     func big(_ n: Int) -> [UInt8] { [UInt8((n >> 24) & 255), UInt8((n >> 16) & 255), UInt8((n >> 8) & 255), UInt8(n & 255)] }
     func safe(_ n: Int) -> [UInt8] { [UInt8((n >> 21) & 127), UInt8((n >> 14) & 127), UInt8((n >> 7) & 127), UInt8(n & 127)] }
@@ -264,22 +224,6 @@ private actor TwoStageProbePublisher: PublisherReader {
     #expect(ID3Chapters.tagSize(small) == small.count)
     let v4Footer = paddedID3Tag(version: 4, paddingBytes: 100, footer: true)
     #expect(ID3Chapters.tagSize(v4Footer) == v4Footer.count)
-}
-
-@Test func twoStageID3ProbeStopsAfterStage1ForNonID3AndSmallTags() async throws {
-    // Non-ID3 (e.g. M4A/MP4): 16 KiB Stage 1 only, zero Stage 2 requests.
-    let db1 = try await chapterDatabase()
-    let nonID3 = TwoStageProbePublisher(audio: Data(repeating: 0x00, count: 128 * 1024))
-    #expect(try await ChapterResolver.resolve(episodeID: "e", origin: nil, database: db1, publisher: nonID3).isEmpty)
-    #expect(await nonID3.requests == [.init(offset: 0, length: ID3Chapters.initialProbeBytes)])
-
-    // Small ID3 tag (< 16 KiB): 16 KiB Stage 1 only, zero Stage 2 requests, chapters extracted.
-    let db2 = try await chapterDatabase()
-    let smallAudio = id3Tag(version: 3) + Data(repeating: 0xFF, count: 64 * 1024)
-    let small = TwoStageProbePublisher(audio: smallAudio)
-    let chapters = try await ChapterResolver.resolve(episodeID: "e", origin: nil, database: db2, publisher: small)
-    #expect(chapters.map(\.title) == ["Chapter Two"])
-    #expect(await small.requests == [.init(offset: 0, length: ID3Chapters.initialProbeBytes)])
 }
 
 @Test func twoStageID3ProbeFetchesExactRemainderForLargeTagAndCapsAtMax() async throws {

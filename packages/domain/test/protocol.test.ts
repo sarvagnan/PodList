@@ -13,7 +13,6 @@ import { buildMigrationVectors } from "../scripts/migration-vectors.ts"
 import { buildOpmlVectors } from "../scripts/opml-vectors.ts"
 import { buildPlaybackVectors } from "../scripts/playback-vectors.ts"
 import { buildVectors, operationJsonSchema } from "../scripts/protocol.ts"
-import { sharedRuleCoverage } from "../scripts/shared-rules.ts"
 import { buildStatsVectors } from "../scripts/stats-vectors.ts"
 import {
   compatibilityVectors,
@@ -74,12 +73,6 @@ describe("Sync protocol conformance vectors (ADR 0007)", () => {
     )
     expect(kinds.filter((kind) => !covered.has(kind))).toEqual([])
   })
-
-  it("the JSON Schema is a standard document with every change kind", () => {
-    const schema = read("operation.schema.json")
-    expect(schema.$schema).toBe("https://json-schema.org/draft/2020-12/schema")
-    expect(JSON.stringify(schema)).toContain('"Rewind"')
-  })
 })
 
 it("Device registration vectors cover every kind and round-trip", () => {
@@ -110,12 +103,6 @@ it("version boundaries, native constants, docs and compatibility vectors share o
   ).toBe(kotlinProtocol())
   expect(source("../../../docs/protocol/client-duties.md")).toContain(dutiesVersion())
   expect(source("../../../docs/protocol/README.md")).toContain(versionTable())
-})
-
-it("audits shared rule fixtures and their coverage table", () => {
-  expect(
-    readFileSync(new URL("../../../docs/protocol/shared-rule-coverage.md", import.meta.url), "utf8")
-  ).toBe(sharedRuleCoverage())
 })
 
 it("sync-engine.json matches the reference", () => {

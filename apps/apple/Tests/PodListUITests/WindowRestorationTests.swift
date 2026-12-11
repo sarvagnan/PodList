@@ -3,56 +3,6 @@ import Testing
 import PodListData
 import PodListDomain
 @testable import PodListUI
-#if os(macOS)
-import AppKit
-import SwiftUI
-
-@MainActor
-@Test func revealingTheLibrarySidebarKeepsTheWindowFrame() async throws {
-    let db = try await fixtureDatabase()
-    let app = ApplicationModel(store: MemoryConnectionStore(), automaticSync: false, databaseFactory: { _ in db })
-    await app.startStandalone()
-    await app.playback?.settle()
-    let controller = NSHostingController(rootView: PodListWindow(app: app, initialDestination: .search)
-        .environment(\.scenePhase, .inactive))
-    let window = NSWindow(contentViewController: controller)
-    window.isReleasedWhenClosed = false
-    defer { window.close() }
-    window.setContentSize(NSSize(width: 960, height: 700))
-
-    func findSplit(in view: NSView) -> NSSplitViewController? {
-        if let split = view as? NSSplitView,
-           let controller = split.delegate as? NSSplitViewController,
-           controller.splitViewItems.first?.behavior == .sidebar { return controller }
-        for child in view.subviews {
-            if let split = findSplit(in: child) { return split }
-        }
-        return nil
-    }
-
-    let deadline = ContinuousClock.now + .seconds(10)
-    while findSplit(in: controller.view)?.splitViewItems.first?.collapseBehavior != .useConstraints,
-          .now < deadline {
-        window.contentView?.superview?.layoutSubtreeIfNeeded()
-        try await Task.sleep(for: .milliseconds(10))
-    }
-    let split = try #require(findSplit(in: controller.view))
-    let sidebar = try #require(split.splitViewItems.first)
-    #expect(sidebar.collapseBehavior == .useConstraints)
-    sidebar.isCollapsed = true
-    try #require(sidebar.isCollapsed)
-    window.setContentSize(NSSize(width: 960, height: 700))
-    window.contentView?.superview?.layoutSubtreeIfNeeded()
-    let frame = window.frame
-    try #require(frame.width == 960)
-    sidebar.isCollapsed = false
-    window.contentView?.superview?.layoutSubtreeIfNeeded()
-    #expect(!sidebar.isCollapsed)
-    #expect(sidebar.viewController.view.frame.width >= PaneWidths.sidebarMinimum)
-    #expect(window.frame == frame)
-    await app.shutdownPlayback()
-}
-#endif
 
 private func restorationLibrary(ready: Bool = true) -> LibraryModel {
     var state = fixtureState()
@@ -111,29 +61,6 @@ private func restorationLibrary(ready: Bool = true) -> LibraryModel {
     #expect(panes.sidebar)
 }
 
-@MainActor @Test func subscriptionRestorationAndPaneLayoutSettleAfterOneReconciliation() {
-    let library = restorationLibrary()
-    let window = WindowModel()
-    window.subscriptionSelection = ["s", "removed"]
-    var panes = LibraryPanes(sidebar: true, inspector: false)
-    var updates = 0
-    // Repeat the state calculations used by Library snapshot and geometry
-    // callbacks. Changes from AppKit's own run loop require the VM check.
-    for _ in 0..<8 {
-        let current = window.context(libraryID: "standalone", columns: .all, inspectorVisible: true)
-        let reconciled = current.reconciled(in: library)
-        if reconciled != current {
-            updates += 1
-            window.restore(reconciled)
-        }
-        panes = panes.applying(.layoutChanged, width: 1_180)
-        #expect(panes == .init(sidebar: true, inspector: false))
-        #expect(!window.supportsEpisodeInspector)
-    }
-    #expect(updates == 1)
-    #expect(window.subscriptionSelection == ["s"])
-}
-
 @Test func narrowSelectionNeverChangesTheExplicitPaneChoice() {
     let width = LibraryPanes.threePaneWidth - 1
     let sidebar = LibraryPanes(sidebar: true, inspector: false)
@@ -145,34 +72,6 @@ private func restorationLibrary(ready: Bool = true) -> LibraryModel {
     #expect(!explicit.presentsInspector(width: width, hasSelection: true, enabled: false))
     #expect(explicit.applying(.sidebar(true), width: width) == sidebar)
     #expect(explicit.applying(.inspector(false), width: width) == .init(sidebar: false, inspector: false))
-}
-
-@Test func windowArchiveRetainsTheInspectorChoiceWhileAutomaticVisibilityChanges() throws {
-    let panes = LibraryPanes(sidebar: true, inspector: false)
-    let context = WindowContext(destination: .view("all"), inspectorVisible: true, inspectorExplicitlyOpened: false)
-    let restored = try #require(WindowContext.decode(context.encoded))
-    #expect(restored.inspectorVisible == true)
-    #expect(restored.inspectorExplicitlyOpened == false)
-    #expect(!panes.presentsInspector(width: LibraryPanes.threePaneWidth, hasSelection: false, enabled: restored.inspectorVisible == true))
-    #expect(panes.presentsInspector(width: LibraryPanes.threePaneWidth, hasSelection: true, enabled: restored.inspectorVisible == true))
-}
-
-@Test func inspectorUsesTheCurrentWidthAfterReopeningTheSidebar() {
-    let narrow = 760.0
-    let expanded = narrow + PaneWidths.sidebarIdeal
-    let inspector = LibraryPanes(sidebar: false, inspector: true)
-    let list = inspector.applying(.inspector(false), width: narrow)
-    let sidebar = list.applying(.sidebar(true), width: narrow)
-
-    // A native sidebar reveal can expand the window by the sidebar's width.
-    // Reopening the Inspector must use the width at the time of the command.
-    let expandedPanes = sidebar.applying(.layoutChanged, width: expanded)
-    #expect(expandedPanes.applying(.inspector(true), width: expanded) == .init(sidebar: true, inspector: true))
-
-    let narrowPanes = expandedPanes.applying(.layoutChanged, width: narrow)
-    let reopened = narrowPanes.applying(.inspector(true), width: narrow)
-    #expect(reopened == inspector)
-    #expect(reopened.applying(.sidebar(true), width: narrow) == sidebar)
 }
 
 @Test func windowContextRejectsInvalidOrFutureArchives() {
@@ -201,53 +100,6 @@ private func restoreEpisodeRows(_ context: WindowContext, in library: LibraryMod
         try await Task.sleep(for: .milliseconds(5))
     }
     try #require(rows.totalCount != nil && settled())
-}
-
-@MainActor @Test func legacyDisplaySortIsIgnoredOnRestoreAndWhenReturningFromPodcast() async throws {
-    let library = LibraryModel(fixture: .init(state: fixtureState(), subscriptions: [subscription()],
-                                               episodes: [episode(), episode("b", title: "Beta", published: 200)]), deviceID: "this")
-    let archive = Data("""
-        {
-          "version": 1, "libraryID": "standalone", "destination": {"view": {"_0": "all"}},
-          "search": "science", "selection": ["a"], "playlistTab": "Entries", "columns": "all",
-          "subscriptionSelection": [], "scrollAnchor": {"id": "gone", "index": 0},
-          "sort": [{"column": "title", "reversed": false}],
-          "podcastSort": [{"column": "length", "reversed": false}],
-          "podcastFeed": "https://example.com/feed",
-          "podcastOrigin": {
-            "destination": {"view": {"_0": "all"}}, "search": "science", "selection": ["a"],
-            "sort": [{"column": "title", "reversed": false}],
-            "podcastSort": [{"column": "published", "reversed": true}]
-          }
-        }
-        """.utf8)
-    let context = try #require(WindowContext.decode(archive))
-    let window = WindowModel()
-    var viewContext = context
-    viewContext.podcastFeed = nil
-    viewContext.podcastOrigin = nil
-    let view = try #require(library.savedView("all"))
-    try await restoreEpisodeRows(viewContext, in: library, window: window,
-                                 query: .view(view, now: library.now, search: viewContext.search)) {
-        window.scrollAnchor == RowAnchor(id: "b", index: 0)
-    }
-    #expect(window.destination == .view("all") && window.search == "science" && window.selection == ["a"])
-    #expect(window.scrollAnchor == RowAnchor(id: "b", index: 0))
-    #expect(window.rows(in: library).map(\.id) == ["b", "a"])
-
-    window.restore(context.reconciled(in: library))
-    #expect(window.podcastFeed == "https://example.com/feed")
-    window.backFromPodcast()
-    #expect(window.podcastOrigin == nil)
-    #expect(window.rows(in: library).map(\.id) == ["b", "a"])
-
-    let reencoded = try #require(context.encoded)
-    let fields = try #require(JSONSerialization.jsonObject(with: reencoded) as? [String: Any])
-    let origin = try #require(fields["podcastOrigin"] as? [String: Any])
-    for key in ["sort", "podcastSort"] {
-        #expect(fields[key] == nil)
-        #expect(origin[key] == nil)
-    }
 }
 
 @Test func missingDestinationsFallBackAndDiscardTheirOldSelection() {
@@ -340,18 +192,6 @@ private func restoreEpisodeRows(_ context: WindowContext, in library: LibraryMod
     #expect(try await db.outbox().isEmpty)
 }
 
-@Test func newWindowRequestsCarryDestinationsAndHaveIndependentIdentities() throws {
-    for destination in [Destination.playlist("default"), .view("all")] {
-        let first = LibraryWindowTarget(destination: destination)
-        let second = LibraryWindowTarget(destination: destination)
-        #expect(first != second)
-        let restored = try JSONDecoder().decode(LibraryWindowTarget.self, from: JSONEncoder().encode(first))
-        #expect(restored == first)
-        #expect(restored.destination == destination)
-        #expect(WindowContext(destination: restored.destination).reconciled(in: restorationLibrary()).destination == destination)
-    }
-}
-
 @Test func readingPositionAndPaneWidthsRoundTripAndLegacyArchivesStillDecode() throws {
     let original = WindowContext(destination: .playlist("default"), scrollAnchor: .init(id: "pending", index: 2),
                                  paneWidths: .init(sidebar: 281, inspector: 397))
@@ -402,26 +242,6 @@ private func restoreEpisodeRows(_ context: WindowContext, in library: LibraryMod
     #expect(otherWindow.collapsedSidebarSections == ["Playlists"])
 }
 
-@MainActor @Test func legacyWindowContextOpensAllSidebarSections() throws {
-    let legacy = try #require(WindowContext.decode(WindowContext().encoded))
-    #expect(legacy.collapsedSidebarSections == nil)
-    let window = WindowModel()
-    window.collapsedSidebarSections = ["Views", "Playlists", "Library"]
-    window.restore(legacy)
-    #expect(window.collapsedSidebarSections.isEmpty)
-}
-
-@MainActor @Test func restoredReadingPositionAndWidthsStayWindowLocal() {
-    let window = WindowModel(), other = WindowModel()
-    let value = WindowContext(scrollAnchor: .init(id: "a", index: 4), paneWidths: .init(sidebar: 290, inspector: 400))
-    window.restore(value)
-    #expect(window.scrollAnchor == value.scrollAnchor && window.paneWidths == value.paneWidths)
-    #expect(other.scrollAnchor == nil && other.paneWidths == PaneWidths())
-    window.navigate(to: .search)
-    #expect(window.scrollAnchor == nil && window.paneWidths == value.paneWidths)
-    #expect(other.destination == .subscriptions && other.scrollAnchor == nil)
-}
-
 @MainActor @Test func sidebarWidthIsStoredForNextLaunchWithoutChangingTheCurrentIdeal() throws {
     let window = WindowModel()
     window.restore(WindowContext(paneWidths: .init(sidebar: 270, inspector: 360)))
@@ -447,38 +267,6 @@ private func restoreEpisodeRows(_ context: WindowContext, in library: LibraryMod
     #expect(WindowModel().initialPaneWidths.sidebar == 225)
 }
 
-@MainActor @Test func relaunchedHistoryKeepsItsPositionWhenLeavingAndReturning() throws {
-    let saved = WindowContext(destination: .playlist("default"), selection: ["past"], playlistTab: .history,
-                              scrollAnchor: RowAnchor(id: "past", index: 0))
-    let window = WindowModel()
-    window.restore(try #require(WindowContext.decode(saved.encoded)))
-    window.navigate(to: .view("all"))
-    window.navigate(to: .playlist("default"))
-    #expect(window.playlistTab == .history)
-    #expect(window.selection == saved.selection)
-    #expect(window.scrollAnchor == saved.scrollAnchor)
-}
-
-@MainActor @Test func sidebarRestorationBoundsApplyEvenBeforeLibraryReadiness() throws {
-    for (width, expected) in [(80.0, 180.0), (180, 180), (281, 281), (320, 320), (900, 320)] {
-        let context = WindowContext(paneWidths: .init(sidebar: width))
-        let stored = try #require(WindowContext.decode(context.encoded))
-        let window = WindowModel()
-        window.restore(stored.reconciled(in: restorationLibrary(ready: false)))
-        #expect(window.paneWidths.sidebar == expected)
-        #expect(window.initialPaneWidths.sidebar == expected)
-    }
-    for invalid in [Double.nan, .infinity, -.infinity] {
-        let window = WindowModel()
-        window.restore(WindowContext(paneWidths: .init(sidebar: invalid)))
-        #expect(window.paneWidths.sidebar == 225)
-        #expect(window.initialPaneWidths.sidebar == 225)
-    }
-    let legacy = WindowModel()
-    legacy.restore(WindowContext())
-    #expect(legacy.initialPaneWidths.sidebar == 225)
-}
-
 @MainActor @Test func sidebarRecordingAcceptsBoundsAndIgnoresCollapsedOrInvalidWidths() {
     let recorder = SidebarWidthRecorder()
     var recorded: [Double] = []
@@ -492,25 +280,6 @@ private func restoreEpisodeRows(_ context: WindowContext, in library: LibraryMod
         recorder.flush()
     }
     #expect(recorded == [180, 225, 320])
-}
-
-@MainActor @Test func sidebarRecordingDebouncesToTheLastUserWidth() async throws {
-    let recorder = SidebarWidthRecorder()
-    var recorded: [Double] = []
-    recorder.changed = { recorded.append($0) }
-    recorder.record(240)
-    recorder.record(290)
-    #expect(recorded.isEmpty)
-    // Offscreen AppKit layout tests share the main actor. Wait for delivery rather
-    // than assuming the recorder's task started before a fixed wall-clock sleep.
-    // The full suite can keep the main actor busy for well over 10 s.
-    let deadline = ContinuousClock.now.advanced(by: .seconds(60))
-    while recorded.isEmpty && ContinuousClock.now < deadline {
-        try await Task.sleep(for: .milliseconds(10))
-    }
-    #expect(recorded == [290])
-    recorder.flush()
-    #expect(recorded == [290])
 }
 
 

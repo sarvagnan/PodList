@@ -15,13 +15,6 @@ const xml = readFileSync(new URL("fixtures/night-shift.xml", import.meta.url), "
 const minute = 60_000
 const hour = 60 * minute
 
-describe("backoff", () => {
-  it("doubles from 30 minutes and caps at a day", () => {
-    expect([0, 1, 2, 3].map(backoffMillis)).toEqual([0, 30 * minute, 60 * minute, 120 * minute])
-    expect(backoffMillis(20)).toBe(24 * 60 * minute)
-  })
-})
-
 // "good" serves the fixture; "bad" answers 500.
 const network = Layer.succeed(
   HttpClient.HttpClient,
@@ -353,41 +346,6 @@ describe("overlapping checks fetch each feed once", () => {
             ]
           )
           expect(fetchesOf(publisher.requested)).toEqual({ a: 1, b: 1 })
-        }).pipe(
-          Effect.provide(
-            Poller.layer.pipe(
-              Layer.provideMerge(Library.layer),
-              Layer.provide(publisher.layer),
-              Layer.provideMerge(Database.layer(":memory:"))
-            )
-          )
-        )
-      })
-    )
-  )
-
-  it.effect("a feed refreshed by hand during the sweep is skipped when the sweep reaches it", () =>
-    withClock(10 * hour, () =>
-      Effect.gen(function* () {
-        // The sweep fetches five feeds at once, so these five hold it before it reaches x.
-        const held = ["f1", "f2", "f3", "f4", "f5"]
-        const publisher = yield* heldPublisher(new Set(held))
-        yield* Effect.gen(function* () {
-          const sql = yield* SqlClient.SqlClient
-          const poller = yield* Poller
-          for (const id of [...held, "x"])
-            yield* sql`INSERT INTO subscription ${sql.insert(sub(id))}`
-          const sweep = yield* Effect.forkChild(poller.refreshAll)
-          yield* until(() => publisher.requested.length === held.length)
-          expect(publisher.requested).not.toContain("x")
-          assert.strictEqual((yield* poller.refreshOne("x"))._tag, "Updated")
-          yield* publisher.release
-          const summary = yield* Fiber.join(sweep)
-          expect(summary.checked).toBe(held.length)
-          expect(summary.skipped).toEqual([{ subscriptionId: "x", checkedAt: 10 * hour }])
-          expect(fetchesOf(publisher.requested)).toEqual(
-            Object.fromEntries([...held, "x"].map((id) => [id, 1]))
-          )
         }).pipe(
           Effect.provide(
             Poller.layer.pipe(

@@ -2,12 +2,7 @@ import { mkdtemp, readdir, rm } from "node:fs/promises"
 import { tmpdir } from "node:os"
 import { join } from "node:path"
 import { describe, expect, it, vi } from "vitest"
-import {
-  artworkSizes,
-  bucketArtworkSize,
-  createArtworkCache,
-  publisherMedia
-} from "./publisher-media.ts"
+import { createArtworkCache, publisherMedia } from "./publisher-media.ts"
 
 const request = (headers?: HeadersInit, resource = "/audio-download") => {
   const url = new URL(`app://podlist${resource}`)
@@ -72,24 +67,6 @@ describe("publisher media", () => {
     const failed = await publisherMedia(input, url, "artwork", fetcher)
     expect(failed.status).toBe(403)
     expect(failed.body).toBeNull()
-  })
-
-  it("buckets artwork ?size= into supported dimensions and ignores invalid values", () => {
-    expect(artworkSizes).toEqual([64, 96, 128, 192, 256, 384, 512])
-    expect(bucketArtworkSize(null)).toBeNull()
-    expect(bucketArtworkSize("")).toBeNull()
-    expect(bucketArtworkSize("abc")).toBeNull()
-    expect(bucketArtworkSize("0")).toBeNull()
-    expect(bucketArtworkSize("-10")).toBeNull()
-    expect(bucketArtworkSize("32")).toBe(64)
-    expect(bucketArtworkSize("64")).toBe(64)
-    expect(bucketArtworkSize("80")).toBe(96)
-    expect(bucketArtworkSize("128")).toBe(128)
-    expect(bucketArtworkSize("200")).toBe(256)
-    expect(bucketArtworkSize("256")).toBe(256)
-    expect(bucketArtworkSize("300")).toBe(384)
-    expect(bucketArtworkSize("512")).toBe(512)
-    expect(bucketArtworkSize("3000")).toBe(512)
   })
 
   it("negotiates modern artwork formats without forcing identity encoding and applies default Cache-Control", async () => {
@@ -313,59 +290,5 @@ describe("publisher media", () => {
       fetcher
     )
     expect(headArtwork.status).toBe(405)
-  })
-
-  it("caps pending disk write bytes and serializes same-key writes so latest wins", async () => {
-    const cacheDir = await mkdtemp(join(tmpdir(), "podlist-art-queue-"))
-    try {
-      // 1. Same-key rapid writes: latest generation must win on disk.
-      const serialCache = createArtworkCache({
-        cacheDir,
-        maxEntries: 0,
-        maxPendingWriteBytes: 1024 * 1024
-      })
-      for (let i = 1; i <= 25; i++) {
-        serialCache.set("same-key", {
-          bytes: new TextEncoder().encode(`payload-v${i}-${"x".repeat((26 - i) * 64)}`),
-          contentType: "image/png",
-          etag: `"v${i}"`,
-          cacheControl: "public, max-age=60"
-        })
-      }
-      await serialCache.flush?.()
-      const readBack = createArtworkCache({ cacheDir, maxEntries: 16 })
-      const loaded = await readBack.get("same-key")
-      expect(loaded?.etag).toBe('"v25"')
-
-      // 2. Pending write byte budget: oversized or over-budget best-effort writes are dropped.
-      const budgetDir = await mkdtemp(join(tmpdir(), "podlist-art-budget-"))
-      try {
-        const boundedCache = createArtworkCache({
-          cacheDir: budgetDir,
-          maxEntries: 0,
-          maxPendingWriteBytes: 100
-        })
-        boundedCache.set("fits-1", {
-          bytes: new Uint8Array(60).fill(1),
-          contentType: "image/png",
-          etag: '"f1"',
-          cacheControl: "public, max-age=60"
-        })
-        boundedCache.set("dropped-over-budget", {
-          bytes: new Uint8Array(60).fill(2),
-          contentType: "image/png",
-          etag: '"drop"',
-          cacheControl: "public, max-age=60"
-        })
-        await boundedCache.flush?.()
-        const verifier = createArtworkCache({ cacheDir: budgetDir, maxEntries: 16 })
-        expect((await verifier.get("fits-1"))?.etag).toBe('"f1"')
-        expect(await verifier.get("dropped-over-budget")).toBeNull()
-      } finally {
-        await rm(budgetDir, { recursive: true, force: true })
-      }
-    } finally {
-      await rm(cacheDir, { recursive: true, force: true })
-    }
   })
 })

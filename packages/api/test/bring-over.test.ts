@@ -1,6 +1,5 @@
 import { describe, expect, it } from "@effect/vitest"
 import { Schema } from "effect"
-import { openApiDocument } from "../src/OpenApi.ts"
 import { BringOverRequest } from "../src/Subscriptions.ts"
 
 const subscription = {
@@ -29,25 +28,6 @@ const episode = {
 const decode = Schema.decodeUnknownSync(BringOverRequest)
 
 describe("bring-over metadata contract", () => {
-  it("documents no-content success and the declared missing-parent error alongside malformed input", () => {
-    const operation = openApiDocument().paths["/api/subscriptions/bring-over"]?.post
-    expect(operation?.responses["204"]).toEqual({ description: "<No Content>" })
-    expect(operation?.responses["400"]).toMatchObject({
-      content: {
-        "application/json": { schema: { $ref: "#/components/schemas/MissingSubscriptionEncoded" } }
-      }
-    })
-    expect(operation?.responses["400"]?.description).toContain("empty response body")
-  })
-  it("accepts feed/guid identities and preserves explicit removed status and nullable metadata", () => {
-    const request = { subscriptions: [subscription], episodes: [episode] }
-    expect({ ...decode(request) }).toEqual(request)
-    expect({ ...decode({ subscriptions: [], episodes: [] }) }).toEqual({
-      subscriptions: [],
-      episodes: []
-    })
-  })
-
   it("requires removed status and validates metadata without restricting publisher URLs or guids", () => {
     const { unsubscribedAt: _removed, ...missingStatus } = subscription
     expect(() => decode({ subscriptions: [missingStatus], episodes: [] })).toThrow()

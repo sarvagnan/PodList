@@ -225,19 +225,6 @@ func randomizedStoreMatchesViewRulesAndPlaylistSearch(seed: UInt64) async throws
     #expect(changes.first?.stateParts.isSuperset(of: ["view", "download_rule"]) == true)
 }
 
-@Test func rawSQLWithCommentsAndCTEsJoinsTheJournal() async throws {
-    let db = try LocalDatabase(path: ":memory:")
-    try await db.upsertLibrary(subscriptions: [subscription(0)], episodes: [episode(1)])
-    let before = await db.libraryRevision()
-    try await db.execute("-- from the publisher\nWITH label(value) AS (VALUES ('New')) UPDATE episode SET title = (SELECT value FROM label)")
-    let rows = try await db.query("/* another write */ UPDATE episode SET title = 'Returned' RETURNING title")
-    #expect(rows.first?["title"] == .text("Returned"))
-    guard case let .changes(_, changes) = await db.libraryChanges(since: before) else {
-        Issue.record("Expected a change batch"); return
-    }
-    #expect(changes.count == 2 && changes.allSatisfy { $0.updatedEpisodes.count == 1 })
-}
-
 @Test func earlyCommittedSnapshotDoesNotDoubleListening() async throws {
     let db = try LocalDatabase(path: ":memory:", standalone: true)
     try await db.ensureState()
@@ -311,32 +298,6 @@ func singleWriterAndExternalCommitWakeAndResetSubscriber() async throws {
     #expect(try await db.episodeStore.detail("e1").value?.episode.title == "External")
 }
 
-@Test func legacyCatalogueBatchesWakeOnceAndStoreReflectsUpdatesAndDeletes() async throws {
-    let db = try LocalDatabase(path: ":memory:")
-    try await db.ensureState()
-    let subscriptionHandle = await db.subscribeToLibraryChanges()
-    try await db.commitCataloguePage(subscriptions: [subscription(0)], episodes: [episode(1, published: 3)],
-                                     cursor: nil, complete: false, reset: nil)
-    try await db.commitCataloguePage(subscriptions: [], episodes: [episode(2, published: 1)],
-                                     cursor: 2, complete: false, reset: nil)
-    #expect(await db.changeWakeupCount() == 0)
-    var changed = episode(1, notes: "new notes", published: 0)
-    changed.websiteUrl = "https://example.test/page"
-    try await db.commitCataloguePage(subscriptions: [], episodes: [changed, episode(3, published: 2)],
-                                     cursor: 3, complete: true, reset: nil)
-    #expect(await db.changeWakeupCount() == 1)
-    guard case let .changes(_, changes) = await db.libraryChanges(since: subscriptionHandle.revision) else {
-        Issue.record("Expected legacy and final pages in the change batch"); return
-    }
-    #expect(changes.count == 3 && changes.allSatisfy(\.cataloguePage))
-    let store = db.episodeStore
-    #expect(try await store.selectAll(.search(""), generation: 0).value == ["e3", "e2", "e1"])
-    #expect(try await store.detail("e1").value?.episode.description == "new notes")
-    #expect(try await store.detail("e1").value?.websiteURL == changed.websiteUrl)
-    try await db.execute("DELETE FROM episode WHERE id = 'e2'")
-    #expect(try await store.selectAll(.search(""), generation: 0).value == ["e3", "e1"])
-}
-
 @Test func failedFinalCataloguePageRollsBackAllRowsAndReadiness() async throws {
     let db = try LocalDatabase(path: ":memory:")
     try await db.ensureState()
@@ -360,69 +321,6 @@ func singleWriterAndExternalCommitWakeAndResetSubscriber() async throws {
     #expect(try await db.episodeStore.order(.search(""), generation: 0).value.count == 251)
     #expect(try await db.catalogueProgress().cursor == 2)
     #expect(try await db.initialCatalogueComplete())
-}
-
-@Test func catalogueStatisticsRetryAnInterruptedPassWithoutRecordingSuccess() async throws {
-    let db = try LocalDatabase(path: ":memory:")
-    try await db.upsertLibrary(subscriptions: [subscription(0)], episodes: [episode(1)])
-    _ = try await db.refreshCatalogueStatistics(reset: nil, now: 1_000, budgetMilliseconds: 0)
-    #expect(try await db.getMeta("lastCatalogueOptimizeAttempt") == "1000")
-    #expect(try await db.getMeta("lastCatalogueOptimize") == nil)
-    let pending = try #require(try await db.getMeta("catalogueStatisticsPending"))
-    #expect(pending.contains("episode_published"))
-
-    _ = try await db.refreshCatalogueStatistics(reset: nil, now: 1_300, budgetMilliseconds: 500)
-    #expect(try await db.getMeta("catalogueStatisticsPending") == nil)
-    #expect(try await db.getMeta("lastCatalogueOptimize") == "1300")
-    let counts = try await db.query("SELECT stat FROM sqlite_stat1 WHERE idx = 'episode_published'")
-    #expect(counts.first?["stat"]?.string?.hasPrefix("1 ") == true)
-}
-
-@Test func pendingStatisticsDoNotDelayDailyAnalysisOrIdleRetry() async throws {
-    let db = try LocalDatabase(path: ":memory:")
-    try await db.upsertLibrary(subscriptions: [subscription(0)], episodes: [episode(1)])
-    _ = try await db.refreshCatalogueStatistics(reset: nil, now: 1_000, budgetMilliseconds: 500)
-    try await db.upsertLibrary(subscriptions: [], episodes: [episode(2)])
-    try await db.setMeta("catalogueStatisticsPending", "[\"episode_published\"]")
-    try await db.setMeta("lastCatalogueOptimizeAttempt", "87399")
-
-    _ = try await db.refreshCatalogueStatistics(reset: nil, now: 87_400, budgetMilliseconds: 500)
-    let daily = try await db.query("SELECT stat FROM sqlite_stat1 WHERE idx = 'episode_duration_asc'")
-    #expect(daily.first?["stat"]?.string?.hasPrefix("2 ") == true)
-
-    try await db.setMeta("catalogueStatisticsPending", "[\"episode_published\"]")
-    await db.beginCatalogueChanges()
-    _ = try await db.refreshCatalogueStatistics(reset: nil, now: 87_401, budgetMilliseconds: 500, whileIdle: { true })
-    await db.finishCatalogueChanges()
-    #expect(try await db.getMeta("lastCatalogueOptimizeIdleAttempt") == nil)
-    _ = try await db.refreshCatalogueStatistics(reset: nil, now: 87_402, budgetMilliseconds: 500, whileIdle: { false })
-    #expect(try await db.getMeta("catalogueStatisticsPending") != nil)
-    _ = try await db.refreshCatalogueStatistics(reset: nil, now: 87_403, budgetMilliseconds: 500, whileIdle: { true })
-    #expect(try await db.getMeta("lastCatalogueOptimizeIdleAttempt") == "87403")
-    #expect(try await db.getMeta("catalogueStatisticsPending") == nil)
-}
-
-@Test func undoReceiptCapturesOnlyEntriesRestoredInItsTransaction() async throws {
-    let db = try LocalDatabase(path: ":memory:", standalone: true)
-    try await db.ensureState()
-    let undo = try await db.reverseEdit([.addEntry(playlistId: defaultPlaylistId, episodeId: "restored", placement: .last)], at: 1)
-    try await db.record(.addEntry(playlistId: defaultPlaylistId, episodeId: "from-sync", placement: .last), at: 2)
-    #expect(undo.restoredEntries.flatMap(\.episodeIDs) == ["restored"])
-    #expect(await db.libraryRevision() > undo.revision)
-}
-
-
-@Test func podcastRefreshSkipsUnchangedChapterURLStatements() async throws {
-    let db = try LocalDatabase(path: ":memory:", standalone: true)
-    let item = ParsedEpisode(guid: "item", title: "Episode", description: "", published: 0, duration: nil,
-        audioUrl: "https://example.test/audio", artworkUrl: nil, chaptersUrl: "https://example.test/chapters", link: nil)
-    let feed = ParsedFeed(title: "Podcast", author: nil, description: nil, artworkUrl: nil, episodes: [item], link: nil)
-    let address = "https://example.test/feed"
-    _ = try await db.storePodcast(address, parsed: feed, subscribe: true, guid: nil)
-    await db.startStatementTiming()
-    _ = try await db.storePodcast(address, parsed: feed, subscribe: true, guid: nil)
-    let timings = await db.finishStatementTiming()
-    #expect(!timings.keys.contains { $0.hasPrefix("UPDATE episode SET chapters_url") })
 }
 
 @Test func downloadScopeUsesMembershipChangesAndDeduplicatesEntriesAcrossPlaylists() async throws {

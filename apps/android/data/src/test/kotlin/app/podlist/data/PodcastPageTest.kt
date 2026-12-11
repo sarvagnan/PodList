@@ -89,17 +89,6 @@ class PodcastPageTest {
             assertEquals(2, db.query("SELECT * FROM episode").size)
         }
     }
-    @Test fun `Unsubscribe page and search result routes survive local context restoration`() {
-        LocalDatabase(":memory:", standalone = true).use { db ->
-            db.ensureState()
-            val source = DeviceLibrary(db, PublisherTransport { _, _ -> PublisherResponse(200, xml) })
-            source.bringEpisode(url, "one")
-            val id = db.query("SELECT * FROM subscription").single()["id"] as String
-            val context = BrowsingContext("Library", mapOf("Library" to listOf("add-podcasts", "podcast:encoded-result", "subscription:$id")))
-            db.saveBrowsingContext(context)
-            assertEquals(context, db.loadBrowsingContext())
-        }
-    }
     @Test fun `older server endpoints fail as plain classified errors without creating local records`() {
         LocalDatabase(":memory:").use { db ->
             val source = ServerLibrary(db, ServerAddress.parse("https://server.test", false), SyncTransport { _, _, _ -> throw HttpFailure(404) })

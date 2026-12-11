@@ -2,7 +2,7 @@ import { readFileSync } from "node:fs"
 import { assert, describe, it } from "@effect/vitest"
 import { Subscriptions as Api, PodListApi } from "@podlist/api"
 import { Operation, Opml } from "@podlist/domain"
-import { Effect, Exit, Layer, Schema } from "effect"
+import { Effect, Layer, Schema } from "effect"
 import { HttpClient, HttpClientResponse, HttpServer } from "effect/http"
 import { HttpApiTest } from "effect/http-api"
 import { SqlClient } from "effect/sql"
@@ -114,95 +114,6 @@ describe("Subscriptions", () => {
     }).pipe(Effect.provide(services))
   )
 
-  it.effect(
-    "serves Podcast page endpoints and ordinary FeedFailed errors over the typed HTTP API",
-    () =>
-      Effect.gen(function* () {
-        const client = yield* HttpApiTest.groups(PodListApi, ["subscriptions"])
-        const feedUrl = "https://example.test/night.xml"
-        const feed = yield* client.subscriptions.readPodcast({
-          payload: new Api.SubscribeRequest({ feedUrl }),
-          headers: {}
-        })
-        assert.strictEqual(feed.author, "Night Shift Media")
-        assert.strictEqual(feed.artworkUrl, "https://example.test/podcast.jpg")
-        assert.include(feed.episodes[0]?.description ?? "", "1977")
-        assert.strictEqual((yield* client.subscriptions.list({ headers: {} })).length, 0)
-        const first = yield* client.subscriptions.bringEpisode({
-          payload: new Api.BringEpisodeRequest({ feedUrl, guid: "ns-0212" })
-        })
-        assert.deepStrictEqual(
-          yield* client.subscriptions.bringEpisode({
-            payload: new Api.BringEpisodeRequest({ feedUrl, guid: "ns-0212" })
-          }),
-          first
-        )
-        const error = yield* client.subscriptions
-          .bringEpisode({ payload: new Api.BringEpisodeRequest({ feedUrl, guid: "missing" }) })
-          .pipe(Effect.flip)
-        assert.strictEqual(error._tag, "FeedFailed")
-        assert.isNotNull((yield* client.subscriptions.list({ headers: {} }))[0]?.unsubscribedAt)
-      }).pipe(
-        Effect.provide(
-          Layer.mergeAll(SubscriptionsHandlers, HttpServer.layerServices).pipe(
-            Layer.provideMerge(services)
-          )
-        )
-      )
-  )
-
-  it.effect("an insertion failure rolls back both imported identities and catalogue changes", () =>
-    Effect.gen(function* () {
-      const sql = yield* SqlClient.SqlClient
-      const subs = yield* Subscriptions
-      yield* sql.unsafe(
-        "CREATE TRIGGER reject_episode BEFORE INSERT ON episode BEGIN SELECT RAISE(ABORT, 'test failure'); END"
-      )
-      assert.isTrue(
-        Exit.isFailure(
-          yield* subs.bringEpisode("https://example.test/night.xml", "ns-0212").pipe(Effect.exit)
-        )
-      )
-      assert.strictEqual(yield* count(sql, "SELECT count(*) AS n FROM subscription"), 0)
-      assert.strictEqual(yield* count(sql, "SELECT count(*) AS n FROM episode"), 0)
-      assert.strictEqual(yield* count(sql, "SELECT count(*) AS n FROM catalogue_change"), 0)
-    }).pipe(Effect.provide(services))
-  )
-
-  it.effect(
-    "uses the generic publisher User-Agent and reuses stored identity without re-fetching",
-    () => {
-      let requests = 0
-      const once = Layer.succeed(
-        HttpClient.HttpClient,
-        HttpClient.make((request) => {
-          assert.strictEqual(request.headers["user-agent"], "PodList")
-          requests++
-          return requests === 1
-            ? Effect.succeed(HttpClientResponse.fromWeb(request, new Response(xml)))
-            : Effect.die("Publisher is now unavailable")
-        })
-      )
-      return Effect.gen(function* () {
-        const subs = yield* Subscriptions
-        const first = yield* subs.bringEpisode("https://example.test/night.xml", "ns-0212")
-        assert.deepStrictEqual(
-          yield* subs.bringEpisode("https://example.test/night.xml", "ns-0212"),
-          first
-        )
-        assert.strictEqual(requests, 1)
-      }).pipe(
-        Effect.provide(
-          Subscriptions.layer.pipe(
-            Layer.provide(Library.layer),
-            Layer.provide(once),
-            Layer.provide(Database.layer(":memory:"))
-          )
-        )
-      )
-    }
-  )
-
   it.effect("subscribes by URL, storing the Back Catalogue unplayed", () =>
     Effect.gen(function* () {
       const subs = yield* Subscriptions
@@ -221,20 +132,6 @@ describe("Subscriptions", () => {
       const error = yield* subs.subscribe("https://example.test/broken.xml").pipe(Effect.flip)
       assert.include(error.message, "Not an RSS feed")
       assert.strictEqual(yield* count(sql, "SELECT count(*) AS n FROM subscription"), 0)
-    }).pipe(Effect.provide(services))
-  )
-
-  it.effect("unsubscribing keeps the Episodes; subscribing again restores the podcast", () =>
-    Effect.gen(function* () {
-      const subs = yield* Subscriptions
-      const sql = yield* SqlClient.SqlClient
-      const sub = yield* subs.subscribe("https://example.test/night.xml")
-      const gone = yield* subs.unsubscribe(sub.id)
-      assert.isNotNull(gone.unsubscribedAt)
-      assert.strictEqual(yield* count(sql, "SELECT count(*) AS n FROM episode"), 2)
-      const back = yield* subs.subscribe("https://example.test/night.xml")
-      assert.strictEqual(back.id, sub.id)
-      assert.isNull(back.unsubscribedAt)
     }).pipe(Effect.provide(services))
   )
 

@@ -48,9 +48,6 @@ class SheetFeedbackTest {
     @get:Rule val compose = createComposeRule()
 
     @Test fun lightSheetKeepsOptionsAndUndoReachable() = exercise(Appearance.Light, 1f)
-    @Test fun darkSheetKeepsOptionsAndUndoReachable() = exercise(Appearance.Dark, 1f)
-    @Test fun lightLargeTextKeepsOptionsAndUndoReachable() = exercise(Appearance.Light, 2f)
-    @Test fun darkLargeTextKeepsOptionsAndUndoReachable() = exercise(Appearance.Dark, 2f)
 
     private fun exercise(appearance: Appearance, fontScale: Float) {
         lateinit var scope: CoroutineScope

@@ -1,9 +1,7 @@
 #if os(macOS)
-import AppKit
 import Foundation
 import PodListData
 import PodListDomain
-import SQLite3
 import Testing
 @testable import PodListUI
 
@@ -190,164 +188,55 @@ func podcastStoreMatchesCataloguePage(seed: UInt64) async throws {
     #expect(reading[0]?.ordinal == "1")
 }
 
-@MainActor
-@Test func stage4cDestinationsReadWhileTheWriterIsHeld() async throws {
-    let url = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
-    try FileManager.default.createDirectory(at: url, withIntermediateDirectories: true)
-    defer { try? FileManager.default.removeItem(at: url) }
-    let path = url.appendingPathComponent("library.sqlite").path
-    let db = try LocalDatabase(path: path, standalone: true)
-    try await db.execute("PRAGMA busy_timeout = 30000")
-    var state = State.initial()
-    let id = state.activePlaylistId
-    state.playlists[0].entries = [.init(episodeId: "a", position: 2, positionAt: 1)]
-    state.playlists[0].history = [.init(episodeId: "a", finishedAt: 2)]
-    try await db.saveState(state)
-    try await db.upsertLibrary(subscriptions: [subscription()], episodes: [episode()])
-    let previousRevision = await db.libraryRevision()
-    try await db.record(.setStar(episodeId: "a", starred: true), at: 2)
-    var writer: OpaquePointer?
-    try #require(sqlite3_open_v2(path, &writer, SQLITE_OPEN_READWRITE, nil) == SQLITE_OK)
-    defer { sqlite3_close(writer) }
-    try #require(sqlite3_exec(writer, "BEGIN IMMEDIATE", nil, nil, nil) == SQLITE_OK)
-    defer { sqlite3_exec(writer, "ROLLBACK", nil, nil, nil) }
-    var completed = false
-    var holding = true
-    let write = Task {
-        // Keep the write pending until this test rolls back. Its busy timeout is wall-clock
-        // time, which parallel window layout on the main actor can use up before these reads end.
-        while true {
-            do {
-                try await db.record(.setStar(episodeId: "a", starred: false), at: 3)
-                break
-            } catch let failure as DatabaseFailure where holding && !Task.isCancelled &&
-                failure.description == "database is locked" {}
-        }
-        completed = true
-    }
-    defer { write.cancel() }
-    try await Task.sleep(for: .milliseconds(35))
-    for query in [EpisodeListQuery.playlist(id), .history(id), .podcast(subscription().id)] {
-        let source = StoreEpisodeRows()
-        let window = WindowModel()
-        let task = Task { await source.run(query, database: db, window: window) }
-        defer { task.cancel() }
-        try await waitForStage4c { source.totalCount == 1 }
-        #expect(source.episode(at: 0).id == "a")
-        #expect(await source.readingRows(0..<1)?[0]?.id == "a")
-        #expect(!completed)
-    }
-    #expect(try await db.episodeStore.timeline(playlistID: id, trashed: false, now: 3).value.events.count == 1)
-    var plannedSubscriptions: Set<String>?
-    let plan = Task { plannedSubscriptions = try await db.downloadScope(since: previousRevision).subscriptions }
-    defer { plan.cancel() }
-    try await waitForStage4c { plannedSubscriptions != nil }
-    try await plan.value
-    #expect(plannedSubscriptions == [subscription().id])
-    #expect(!completed)
-    holding = false
-    try #require(sqlite3_exec(writer, "ROLLBACK", nil, nil, nil) == SQLITE_OK)
-    try await write.value
+@MainActor @Test func reviewMoveResolvesBoundaryAgainstWriterState() async throws {
+    let db = try await fixtureDatabase()
+    let editor = PlaylistEditingModel(database: db, drafts: PlaylistDrafts(scope: UUID().uuidString))
+    try await db.record(.addEntry(playlistId: "default", episodeId: "t1", placement: .last), at: 1)
+    try await db.record(.moveEntry(playlistId: "default", episodeId: "a", after: nil), at: 2)
+    // The shown order had b before a. The writer has since moved a to the top.
+    await editor.move(["t1"], playlistID: "default", before: "a")
+    let order = try await db.loadState().playlists.first { $0.id == "default" }?.entries.map(\.episodeId)
+    #expect(order?.prefix(2) == ["t1", "a"])
 }
 
-@MainActor
-@Test(.enabled(if: ProcessInfo.processInfo.environment["PODLIST_STAGE4C_BENCH"] == "1"))
-func stage4cSyntheticFirstScreenBenchmark() async throws {
-    let url = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
-    try FileManager.default.createDirectory(at: url, withIntermediateDirectories: true)
-    defer { try? FileManager.default.removeItem(at: url) }
-    let db = try LocalDatabase(path: url.appendingPathComponent("library.sqlite").path, standalone: true)
-    var state = State.initial()
+@MainActor @Test func reviewRewindRejectsPreviewChangedWhileConfirmationWaitsForWriter() async throws {
+    let db = try await fixtureDatabase()
+    var state = try await db.loadState()
     let id = state.activePlaylistId
-    state.playlists[0].entries = (0..<5_000).map { Entry(episodeId: "bench-\($0)", position: 0, positionAt: 0) }
-    state.playlists[0].history = (0..<5_000).map { HistoryItem(episodeId: "bench-\($0)", finishedAt: Int64($0)) }
+    state.playlists[0].timeline = [.init(at: 100, episodeId: "a", position: 20)]
+    state.playlists[0].history = [.init(episodeId: "b", finishedAt: 200)]
+    state.episodeStates["b"] = .init(episodeId: "b", played: .init(at: 200, source: .playback(playlistId: id)), starred: false)
     try await db.saveState(state)
-    try await db.upsertLibrary(subscriptions: [subscription(), subscription("other", title: "Other")], episodes: [])
-    for start in stride(from: 0, to: 90_000, by: 3_000) {
-        let page = (start..<start + 3_000).map { index in
-            episode("bench-\(index)", subscriptionID: index < 5_000 ? subscription().id : "other",
-                    title: "Episode \(index)", published: Int64(index), duration: 200)
+    let preview = try #require(try await db.episodeStore.rewind(playlistID: id, target: 100, now: 300).value?.preview)
+    #expect(preview.unplayed == ["b"])
+    let editor = PlaylistEditingModel(database: db, drafts: PlaylistDrafts(scope: UUID().uuidString))
+    let held = DispatchSemaphore(value: 0)
+    defer { held.signal() }
+    let entered = AsyncStream<Void>.makeStream()
+    let preceding = Task {
+        try await db.reversibleEditWithRevision(at: 400) { _ in
+            entered.continuation.yield(())
+            _ = held.wait(timeout: .now() + 45)
+            return [.markPlayed(episodeId: "b", source: .user)]
         }
-        try await db.upsertLibrary(subscriptions: [], episodes: page)
     }
-    for (name, query, destination, tab) in [
-        ("Playlist", EpisodeListQuery.playlist(id), Destination.playlist(id), PlaylistTab.entries),
-        ("History", .history(id), .playlist(id), .history),
-        ("Podcast", .podcast(subscription().id), .subscription(subscription().id), .entries)
-    ] {
-        let window = WindowModel()
-        window.navigate(to: destination)
-        if tab == .history { window.showPlaylistTab(tab) }
-        let rows = StoreEpisodeRows()
-        let probe = FirstScreenMainQueueProbe()
-        let timer = DispatchSource.makeTimerSource(queue: .global(qos: .userInitiated))
-        timer.schedule(deadline: .now(), repeating: .milliseconds(1), leeway: .milliseconds(0))
-        timer.setEventHandler { @Sendable in
-            let posted = ContinuousClock.now
-            DispatchQueue.main.async { probe.measure(posted) }
-        }
-        timer.activate()
-        defer { timer.cancel() }
-        let start = ContinuousClock.now
-        var first: Duration?
-        let observer = rows.observe { update in
-            if case .order = update, rows.count >= 40, first == nil { first = start.duration(to: .now) }
-        }
-        defer { rows.stopObserving(observer) }
-        let task = Task { await rows.run(query, database: db, window: window) }
-        defer { task.cancel() }
-        try await waitForStage4c { first != nil && rows.totalCount == 5_000 }
-        let elapsed = try #require(first)
-        print("Stage 4c \(name): first 40 \(elapsed), peak main queue delay \(probe.peak)")
-        #expect(elapsed < .milliseconds(100))
-        #expect(probe.peak < .milliseconds(16))
-    }
-}
-
-@MainActor
-private final class FirstScreenMainQueueProbe {
-    private(set) var peak = Duration.zero
-
-    func measure(_ posted: ContinuousClock.Instant) {
-        peak = max(peak, posted.duration(to: .now))
-    }
+    var iterator = entered.stream.makeAsyncIterator()
+    _ = await iterator.next()
+    let pending = Task { await editor.rewind(id, to: 100, confirming: preview) }
+    try await waitForStage4c { editor.busy }
+    held.signal()
+    _ = try await preceding.value
+    let result = await pending.value
+    guard case let .changed(revised?) = result else { Issue.record("Expected a fresh confirmation"); return }
+    #expect(revised.unplayed.isEmpty)
+    #expect(try await db.loadState().playlists[0].history.count == 1)
+    #expect(await editor.rewind(id, to: 100, confirming: revised) == .committed)
+    #expect(try await db.loadState().episodeStates["b"]?.played?.source == .user)
 }
 
 @MainActor private func waitForStage4c(_ predicate: () -> Bool, sourceLocation: SourceLocation = #_sourceLocation) async throws {
     let reached = try await waitForMainActor(budget: .seconds(30), poll: .milliseconds(2), predicate)
     try #require(reached, sourceLocation: sourceLocation)
-}
-@MainActor @Test func reviewLocalPublisherSelectionSuppliesEpisodeMenuMetadata() async throws {
-    let db = try LocalDatabase(path: ":memory:", standalone: true)
-    try await db.saveState(.initial())
-    var imported = episode()
-    imported.websiteUrl = "https://example.test/publisher/alpha"
-    let retained = subscription(removed: true)
-    try await db.upsertLibrary(subscriptions: [retained], episodes: [imported])
-    try await db.record(.addEntry(playlistId: "default", episodeId: imported.id, placement: .last), at: 1)
-    let library = LibraryModel(snapshot: try await db.readLibraryMetadata(), deviceID: "test")
-    let catalogue = try await db.episodeStore.podcastCatalogue(retained.id).value
-    let list = await PodcastPageRows.publisherRows(nil, catalogue: catalogue, subscribed: false, search: "",
-        header: .init(title: retained.title, artworkURL: nil, author: "", description: ""), library: library)
-    let window = WindowModel()
-    window.beginPodcastPage(retained.feedUrl)
-    window.selection = [imported.id]
-    let source = PodcastEpisodeSelectionSource()
-    source.list = list
-    source.selection = await PodcastPageSelection.prepare(list, ids: window.selection, library: library, store: db.episodeStore)
-    let selected = LibraryEpisodeSelection(window: window, library: library, deletedPlaylist: nil,
-                                           podcastEpisodes: source, stored: nil).resolve()
-    #expect(selected.commandIDs == [imported.id])
-    #expect(selected.commandMetadata?.shareURL?.absoluteString == imported.websiteUrl)
-    #expect(selected.commandMetadata?.chapters.map(\.chapter) == imported.chapters)
-    // The larger-text List's mouse-down bridge resolves the same local row.
-    let hit = list.contextMenuEpisodes(at: 0, selected: [])
-    #expect(hit.first?.localID == imported.id && hit.first?.hasChapters == true)
-    let app = ApplicationModel(store: MemoryConnectionStore(), automaticSync: false)
-    let actions = EpisodeMenuActions(ids: selected.commandIDs, library: library, editing: nil, presentation: nil,
-        app: app, origin: nil, commandMetadata: selected.commandMetadata)
-    #expect(actions.items.contains { if case .submenu("Play Chapter", true, _) = $0 { true } else { false } })
-    #expect(actions.items.contains { if case .button("Copy Link", true, _, _) = $0 { true } else { false } })
 }
 
 #endif

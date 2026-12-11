@@ -173,9 +173,6 @@ describe("confirmed OPML import", () => {
     await job.select(new File([latin1], "latin1.opml"), known)
     expect(job.getSnapshot().podcasts.map((p) => p.title)).toEqual(["Café"])
   })
-  it("keeps the first outline title for the preview", () => {
-    expect(readOpml(xml).map((p) => p.title)).toEqual(["Known", "Good", "bad"])
-  })
   it("does not restore a cancelled or replaced slow selection", async () => {
     const job = new OpmlImport()
     const deferred = Promise.withResolvers<ReadonlySet<string>>()

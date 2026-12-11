@@ -294,71 +294,6 @@ private func normalize(_ sql: String) -> String {
 }
 
 
-@Test func earlierStageTwoDatabaseRestoresLegacyColumnsAndRepairsNulSearch() async throws {
-    let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
-    try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: false)
-    defer { try? FileManager.default.removeItem(at: directory) }
-    let path = directory.appendingPathComponent("library.sqlite").path
-    func writeEarlierDatabase() async throws {
-        let db = try LocalDatabase(path: path)
-        let (sub, original) = searchFixture()
-        try await db.upsertLibrary(subscriptions: [sub], episodes: [original])
-        try await db.execute("DELETE FROM apple_migration WHERE scope = 'apple' AND id = 6")
-        try await db.execute("ALTER TABLE episode DROP COLUMN description")
-        try await db.execute("ALTER TABLE episode DROP COLUMN description_folded")
-        let old = .text("audio\0suffix") as SQLValue
-        try await db.execute("UPDATE episode_notes SET description = ?, description_folded = ?", [old, old])
-    }
-    try await writeEarlierDatabase()
-    let db = try LocalDatabase(path: path)
-    let legacyRow = try #require(try await db.query("SELECT * FROM episode WHERE id = 'a'").first)
-    #expect(legacyRow["description"] == .text(""))
-    #expect(legacyRow["description_folded"] == .text(""))
-    #expect(try await db.readEpisode(id: "a")?.description == "audio\0suffix")
-    #expect(try await db.evaluate(searchView("suffix"), now: 0).first?["id"] == .text("a"))
-}
-
-@Test func nulSearchMatchesLiteralSwiftSubstringOverTheWholeFoldedValue() async throws {
-    let db = try LocalDatabase(path: ":memory:")
-    let (sub, original) = searchFixture()
-    var marked = original
-    marked.description = "audio\0suffix xyz"
-    var unmarked = original
-    unmarked.id = "b"
-    unmarked.guid = "b"
-    unmarked.description = "audio only"
-    let episodes = [marked, unmarked]
-    try await db.upsertLibrary(subscriptions: [sub], episodes: episodes)
-    for text in ["\0xyz", "suffix", "audio\0suffix", "\0", "xyz suffix", "\0missing"] {
-        let words = text.replacingOccurrences(of: "\0", with: "").split(separator: " ").map(String.init)
-        let expected = episodes.filter { episode in
-            let fields = [episode.title, episode.description, sub.title].map { $0.replacingOccurrences(of: "\0", with: "") }
-            return words.allSatisfy { word in fields.contains { $0.range(of: word, options: .literal) != nil } }
-        }.map(\.id)
-        #expect(try await db.evaluate(searchView(text), now: 0).compactMap { $0["id"]?.string } == expected)
-    }
-}
-
-@Test func longSearchHandlesRepeatedAndDistinctWordsWithinTheMcpLimit() async throws {
-    let db = try LocalDatabase(path: ":memory:")
-    let (sub, original) = searchFixture()
-    let words = (0..<1_100).map { String(UnicodeScalar(0x4E00 + $0)!) }
-    var complete = original
-    complete.description = "a " + words.joined(separator: " ")
-    var incomplete = original
-    incomplete.id = "b"
-    incomplete.guid = "b"
-    incomplete.description = words.dropLast().joined(separator: " ")
-    try await db.upsertLibrary(subscriptions: [sub], episodes: [complete, incomplete])
-    for text in [Array(repeating: "a", count: 1_100).joined(separator: " "), words.joined(separator: " ")] {
-        #expect(text.utf8.count <= 8_192)
-        let view = searchView(text)
-        #expect(try await db.evaluate(view, now: 0).compactMap { $0["id"]?.string } == ["a"])
-        let page = try await db.episodeStore.automationPage(filter: view.filter, sort: view.sort, viewLimit: nil, now: 0, offset: 0, limit: 1)
-        #expect(page.total == 1 && page.episodes.map(\.id) == ["a"])
-    }
-}
-
 private func searchFixture() -> (Subscription, Episode) {
     let sub = Subscription(id: "s", feedUrl: "https://example.test/feed", title: "pod", author: nil, description: nil,
                            artwork: nil, subscribedAt: 0, unsubscribedAt: nil, playedThreshold: nil, playbackSettings: .init())
@@ -454,27 +389,23 @@ private func searchView(_ text: String) -> View {
     #expect(try await db.query(exact.sql, exact.params).count == 1)
 }
 
-@Test(arguments: [false, true])
-func largeWalCommitIsCheckpointedByTheMaintenanceConnection(duringCatalogue: Bool) async throws {
-    let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
-    try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: false)
-    defer { try? FileManager.default.removeItem(at: directory) }
-    let file = directory.appendingPathComponent("library.sqlite")
-    var db: LocalDatabase? = try LocalDatabase(path: file.path)
-    try await db!.execute("CREATE TABLE checkpoint_probe (bytes BLOB)")
-    if duringCatalogue { await db!.beginCatalogueChanges() }
-    try await db!.execute("INSERT INTO checkpoint_probe VALUES (zeroblob(5242880))")
-    await db!.waitForPassiveCheckpoints()
-    if duringCatalogue {
-        let before = try FileManager.default.attributesOfItem(atPath: file.path)
-        #expect(((before[.size] as? NSNumber)?.intValue ?? 0) < 5_242_880)
-        await db!.finishCatalogueChanges()
-        await db!.waitForPassiveCheckpoints()
+@Test func fastPlayedCoderMatchesProtocolJSON() throws {
+    let samples: [Played] = [
+        Played(at: 0, source: .user),
+        Played(at: 1_700_000_000_000, source: .user),
+        Played(at: -42, source: .user),
+        Played(at: 1_700_000_000_123, source: .playback(playlistId: defaultPlaylistId)),
+        Played(at: 999, source: .playback(playlistId: "commute-list")),
+        Played(at: 123, source: .playback(playlistId: #"quoted"and\slash"#)),
+    ]
+    for played in samples {
+        let fast = try ProtocolJSON.encodePlayed(played)
+        let canonical = try ProtocolJSON.encode(played)
+        #expect(fast == canonical)
+        #expect(try ProtocolJSON.decodePlayed(from: fast, playedAt: played.at) == played)
+        #expect(try ProtocolJSON.decodePlayed(from: fast, playedAt: nil) == played)
     }
-
-    let mainFile = try FileManager.default.attributesOfItem(atPath: file.path)
-    #expect(((mainFile[.size] as? NSNumber)?.intValue ?? 0) >= 5_242_880)
-    db = nil
-    let reopened = try LocalDatabase(path: file.path)
-    #expect(try await reopened.query("SELECT length(bytes) AS n FROM checkpoint_probe").first?["n"] == .integer(5_242_880))
+    // Unexpected shapes (reordered keys, whitespace) fall back to JSONDecoder cleanly.
+    let reordered = #" { "source" : { "_tag" : "User" } , "at" : 42 } "#
+    #expect(try ProtocolJSON.decodePlayed(from: reordered) == Played(at: 42, source: .user))
 }

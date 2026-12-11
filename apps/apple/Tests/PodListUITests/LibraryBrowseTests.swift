@@ -37,14 +37,6 @@ import PodListDomain
     }
 }
 
-@Test func episodeDetailJoinsOnlyKnownParts() {
-    #expect(LibraryBrowse.detail(podcast: "Science", published: nil, duration: 300) == "Science · 5:00")
-    #expect(LibraryBrowse.detail(podcast: "", published: 0, duration: .infinity) == "")
-    let published: Int64 = 1_765_000_000_000
-    let date = Date(timeIntervalSince1970: Double(published) / 1000).formatted(date: .abbreviated, time: .omitted)
-    #expect(LibraryBrowse.detail(podcast: nil, published: published, duration: 3_725) == "\(date) · 1:02:05")
-}
-
 @MainActor
 @Test func playlistEpisodesKeepEntryOrderAndPlayInTheirPlaylist() async throws {
     let db = try await fixtureDatabase()

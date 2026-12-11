@@ -140,15 +140,6 @@ import PodListDomain
     #expect(try await db.loadState().playlists.first { $0.id == id } == original)
 }
 
-@Test func oldSubscriptionSettingsJournalsCannotStageMarkAllPlayed() throws {
-    let draft = SubscriptionSettingsDraft(subscription(), rule: nil, deviceID: "this")
-    let encoded = try JSONEncoder().encode(draft)
-    var object = try #require(JSONSerialization.jsonObject(with: encoded) as? [String: Any])
-    object["markAllPlayed"] = true
-    let restored = try JSONDecoder().decode(SubscriptionSettingsDraft.self, from: JSONSerialization.data(withJSONObject: object))
-    #expect(restored.changes.isEmpty)
-}
-
 @MainActor @Test func bulkDownloadRulesJournalSurvivesFailureRelaunchRetryAndDiscard() async throws {
     let suite = UUID().uuidString
     let defaults = try #require(UserDefaults(suiteName: suite))

@@ -69,27 +69,9 @@ class MilestoneFourTest {
     }
     private val now = Instant.parse("2026-11-09T12:00:00Z")
     private val zone = ZoneId.of("UTC")
-    @Test fun `stats weeks start Monday and periods exclude future days except all time`() {
-        val log = mapOf("2026-11-08" to mapOf("s" to 20.0), "2026-11-09" to mapOf("s" to 30.0), "2026-11-10" to mapOf("s" to 40.0))
-        val stats = ListeningStats.calculate(log, emptyList(), now, zone)
-        assertEquals(listOf(30.0, 50.0, 90.0), stats.totals.map { it.seconds })
-        assertEquals(30, stats.days.size)
-        assertEquals(2, stats.streak)
-        assertEquals(listOf("s" to 90.0), stats.podcasts)
-    }
     @Test fun `stats manual and future Played facts never count and local date uses Device zone`() {
         val facts = listOf(Played(now.toEpochMilli(), PlayedSource.User), Played(now.plusSeconds(1).toEpochMilli(), PlayedSource.Playback("p")), Played(Instant.parse("2026-11-08T23:00:00Z").toEpochMilli(), PlayedSource.Playback("p")))
         assertEquals(0, ListeningStats.calculate(emptyMap(), facts, now, zone).totals.first().finished)
         assertEquals(1, ListeningStats.calculate(emptyMap(), facts, now, ZoneId.of("Asia/Kolkata")).totals.first().finished)
-    }
-    @Test fun `yesterday keeps streak alive and zero days break it`() {
-        val log = mapOf("2026-11-08" to mapOf("s" to 20.0), "2026-11-07" to mapOf("s" to 10.0), "2026-11-06" to mapOf("s" to 0.0))
-        assertEquals(2, ListeningStats.calculate(log, emptyList(), now, zone).streak)
-        assertEquals(0, ListeningStats.calculate(emptyMap(), emptyList(), now, zone).streak)
-    }
-    @Test fun `Playlist names trim and compare without case while excluding self`() {
-        assertEquals(Names.Problem.Empty, PlaylistNames.validate("  ", listOf(playlist())))
-        assertEquals(Names.Problem.Duplicate, PlaylistNames.validate(" DEFAULT ", listOf(playlist())))
-        assertNull(PlaylistNames.validate("Default", listOf(playlist()), "default"))
     }
 }

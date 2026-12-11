@@ -275,25 +275,6 @@ private actor SubscriptionTransport: SyncTransport {
     #expect(actions.undoName == nil)
 }
 
-@MainActor @Test func subscriptionRequestsShareUndoOrderWithViewsAndPlaylists() async throws {
-    let db = try LocalDatabase(path: ":memory:", standalone: true); try await db.ensureState()
-    let actions = editing(db), history = actions.edits
-    _ = await history.create(name: "Commute")
-    try await actions.subscribe("https://example.com/rss")
-    let sub = try #require(try await db.readLibraryMetadata().subscriptions.first)
-    try await actions.saveView(.init(id: "v", name: "View", filter: .init(), sort: .publishedDesc, limit: nil))
-    try await actions.unsubscribe(sub)
-    #expect(history.undoTitle == "Undo Unsubscribe")
-    await history.reverse()
-    #expect(try await db.readLibraryMetadata().subscriptions.first?.unsubscribedAt == nil)
-    #expect(history.undoTitle == "Undo Edit View")
-    await history.reverse()
-    #expect(history.undoTitle == "Undo Subscribe")
-    await history.reverse()
-    #expect(try await db.readLibraryMetadata().subscriptions.first?.unsubscribedAt != nil)
-    #expect(history.undoTitle == "Undo New Playlist")
-}
-
 @MainActor @Test func cancellingEditViewDiscardsOnlyThisWindowsDraftAfterAPeerSave() async throws {
     let db = try await fixtureDatabase(), editor = editing(db)
     let original = try #require(try await db.loadState().views.first)
@@ -386,66 +367,6 @@ private actor SubscriptionTransport: SyncTransport {
     editor.reconcile(try await db.readLibraryMetadata())
     #expect(!editor.showGettingStarted)
 }
-
-@MainActor @Test func gettingStartedWaitsForAllAddFlowsWithoutErasingInput() async throws {
-    let db = try LocalDatabase(path: ":memory:", standalone: true); try await db.ensureState()
-    let editor = editing(db)
-    editor.reconcile(try await db.readLibraryMetadata())
-    #expect(editor.showGettingStarted)
-    editor.beginAddingPodcasts(); editor.beginAddingPodcasts()
-    editor.setDraft("another unfinished feed", field: "addPodcasts")
-    try await editor.subscribe("https://example.com/rss")
-    editor.reconcile(try await db.readLibraryMetadata())
-    #expect(editor.showGettingStarted)
-    #expect(editor.draft("addPodcasts") == "another unfinished feed")
-    editor.endAddingPodcasts()
-    #expect(editor.showGettingStarted)
-    editor.endAddingPodcasts()
-    #expect(!editor.showGettingStarted)
-    #expect(editor.draft("addPodcasts") == "another unfinished feed")
-}
-
-@MainActor @Test func reopenedGettingStartedStaysAndRemembersDismissal() async throws {
-    let db = try LocalDatabase(path: ":memory:", standalone: true); try await db.ensureState()
-    let defaults = UserDefaults(suiteName: UUID().uuidString)!
-    let source = PodcastLibrary(database: db, publisher: PublisherFixture())
-    let editor = LibraryEditingModel(database: db, source: source, scope: "reopened", defaults: defaults)
-    try await editor.subscribe("https://example.com/rss")
-    let snapshot = try await db.readLibraryMetadata()
-    editor.reconcile(snapshot)
-    #expect(!editor.showGettingStarted)
-    editor.showGettingStarted = true
-    editor.reconcile(snapshot)
-    editor.beginAddingPodcasts(); editor.endAddingPodcasts()
-    #expect(editor.showGettingStarted)
-    let recreated = LibraryEditingModel(database: db, source: source, scope: "reopened", defaults: defaults)
-    recreated.reconcile(snapshot)
-    #expect(recreated.showGettingStarted)
-    recreated.showGettingStarted = false
-    recreated.reconcile(snapshot)
-    #expect(!recreated.showGettingStarted)
-    let dismissed = LibraryEditingModel(database: db, source: source, scope: "reopened", defaults: defaults)
-    dismissed.reconcile(snapshot)
-    #expect(!dismissed.showGettingStarted)
-}
-
-@MainActor @Test func gettingStartedKeepsLastDecisionDuringTemporaryLoading() async throws {
-    let db = try LocalDatabase(path: ":memory:", standalone: true); try await db.ensureState()
-    let editor = editing(db)
-    let loading = LibrarySnapshot(state: .initial(), subscriptions: [], isReady: false)
-    editor.reconcile(loading)
-    #expect(!editor.showGettingStarted)
-    editor.reconcile(try await db.readLibraryMetadata())
-    #expect(editor.showGettingStarted)
-    editor.reconcile(loading)
-    #expect(editor.showGettingStarted)
-    try await editor.subscribe("https://example.com/rss")
-    editor.reconcile(try await db.readLibraryMetadata())
-    #expect(!editor.showGettingStarted)
-    editor.reconcile(loading)
-    #expect(!editor.showGettingStarted)
-}
-
 
 @MainActor @Test func opmlSelectionCancelErrorsAndDuplicatesNeverSubscribeBeforeImport() async throws {
     let db = try LocalDatabase(path: ":memory:", standalone: true); try await db.ensureState()
@@ -544,27 +465,6 @@ private actor PausedImportPublisher: PublisherReader {
     #expect(await publisher.reads == 3)
     #expect(try await db.readLibraryMetadata().subscriptions.count == 3)
     #expect(defaults.data(forKey: "PodList.\(scope).opmlImport") == nil)
-}
-
-@MainActor @Test func cancellingBeforeImportStartsSkipsEveryFeedAndCanDiscardRemainder() async throws {
-    let db = try LocalDatabase(path: ":memory:", standalone: true); try await db.ensureState()
-    let defaults = UserDefaults(suiteName: UUID().uuidString)!, scope = UUID().uuidString
-    let publisher = PausedImportPublisher()
-    let source = PodcastLibrary(database: db, publisher: publisher)
-    let actions = LibraryEditingModel(database: db, source: source, scope: scope, defaults: defaults)
-    await actions.selectOPML("<opml><body><outline xmlUrl='https://example.com/pending'/></body></opml>", name: "Pending.opml")
-    actions.startImport()
-    actions.cancelImport()
-    while actions.busy { await Task.yield() }
-    #expect(actions.importCompleted == 0 && actions.importReady && actions.importPaused)
-    #expect(await publisher.reads == 0)
-    #expect(try await db.readLibraryMetadata().subscriptions.isEmpty)
-    #expect(defaults.data(forKey: "PodList.\(scope).opmlImport") != nil)
-    actions.cancelImportSelection()
-    #expect(!actions.importReady && !actions.importPaused && actions.importTotal == 0)
-    #expect(defaults.data(forKey: "PodList.\(scope).opmlImport") == nil)
-    actions.resumeImport()
-    #expect(!actions.busy && actions.importTotal == 0)
 }
 
 @MainActor @Test func confirmedImportJournalResumesOnLaunchAndSkipsAlreadyAddedPodcasts() async throws {

@@ -78,4 +78,19 @@ class PublisherLinksTest {
             assertEquals("10", db.getMeta("catalogueCursor"))
         }
     }
+
+    @Test fun `publisher pages take precedence over feed addresses and audio and never guess from guids`() {
+        val page = "https://podcast.test/episode"
+        val podcast = "https://podcast.test"
+        val feed = "https://podcast.test/rss"
+        val audio = "https://cdn.test/audio.mp3"
+        assertEquals(page, ShareLinks.episode(page, podcast, feed, audio))
+        assertEquals(podcast, ShareLinks.episode(null, podcast, feed, audio))
+        assertEquals(feed, ShareLinks.episode(null, null, feed, audio))
+        assertEquals(audio, ShareLinks.episode(null, null, null, audio))
+        assertEquals(podcast, ShareLinks.podcast(" $podcast ", feed))
+        assertEquals(feed, ShareLinks.podcast("javascript:alert(1)", feed))
+        assertEquals(audio, ShareLinks.episode(" ", "https://", "file:///etc", audio))
+        assertNull(ShareLinks.episode(null, null, null, null))
+    }
 }

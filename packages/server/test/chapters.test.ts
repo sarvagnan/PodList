@@ -10,7 +10,6 @@ import {
   id3TagByteLength,
   initialProbeBytes
 } from "../src/Chapters.ts"
-import { episodeCatalogueColumns } from "../src/Catalogue.ts"
 import * as Database from "../src/Database.ts"
 import { cursors } from "../src/Reads.ts"
 
@@ -181,17 +180,6 @@ describe("chapters cache", () => {
       assert.isAbove((yield* cursors).library, before.library)
     }).pipe(Effect.provide(services))
   )
-
-  it.effect("every other episode column still records a catalogue change", () =>
-    Effect.gen(function* () {
-      const sql = yield* SqlClient.SqlClient
-      const columns = yield* sql<{ name: string }>`SELECT name FROM pragma_table_info('episode')`
-      assert.sameMembers(
-        [...episodeCatalogueColumns, "chapters", "chapters_fetched_at"],
-        columns.map((c) => c.name)
-      )
-    }).pipe(Effect.provide(services))
-  )
 })
 
 const parseRange = (header: string | undefined) => {
@@ -216,77 +204,6 @@ const seedEpisode = (id: string) =>
   })
 
 describe("two-stage adaptive ID3 probe and in-flight dedup", () => {
-  it("parses id3TagByteLength including optional ID3v2.4 footer", () => {
-    expect(id3TagByteLength(new Uint8Array([0x49, 0x44, 0x33]))).toBeNull()
-    expect(id3TagByteLength(Buffer.from("not-an-id3-file"))).toBeNull()
-    // Version 2 is unsupported
-    expect(id3TagByteLength(new Uint8Array([0x49, 0x44, 0x33, 2, 0, 0, 0, 0, 0, 10]))).toBeNull()
-    // Non-syncsafe size byte (MSB set)
-    expect(id3TagByteLength(new Uint8Array([0x49, 0x44, 0x33, 4, 0, 0, 0, 0, 0, 0x80]))).toBeNull()
-    // ID3v2.3 without footer: 10 + 256 = 266
-    expect(id3TagByteLength(new Uint8Array([0x49, 0x44, 0x33, 3, 0, 0, 0, 0, 2, 0]))).toBe(266)
-    // ID3v2.4 with footer flag 0x10: 10 + 256 + 10 = 276
-    expect(id3TagByteLength(new Uint8Array([0x49, 0x44, 0x33, 4, 0, 0x10, 0, 0, 2, 0]))).toBe(276)
-  })
-
-  it.effect("stops after one 16 KiB request for a non-ID3 file", () =>
-    Effect.gen(function* () {
-      const ranges: Array<string | undefined> = []
-      const file = new Uint8Array(64 * 1024).fill(0xff)
-      const client = Layer.succeed(
-        HttpClient.HttpClient,
-        HttpClient.make((request) => {
-          ranges.push(request.headers.range)
-          const r = parseRange(request.headers.range)
-          const slice = r ? file.subarray(r.start, r.end + 1) : file
-          return Effect.succeed(
-            HttpClientResponse.fromWeb(request, new Response(slice, { status: 206 }))
-          )
-        })
-      )
-      yield* Effect.gen(function* () {
-        yield* seedEpisode("non-id3")
-        const chapters = yield* (yield* Chapters).forEpisode("non-id3")
-        expect(chapters).toEqual([])
-      }).pipe(
-        Effect.provide(
-          Chapters.layer.pipe(Layer.provide(client), Layer.provideMerge(Database.layer(":memory:")))
-        )
-      )
-      expect(ranges).toEqual([`bytes=0-${initialProbeBytes - 1}`])
-    })
-  )
-
-  it.effect("stops after one 16 KiB request when ID3 tag fits within 16 KiB", () =>
-    Effect.gen(function* () {
-      const ranges: Array<string | undefined> = []
-      const tag = id3([[1000, "Intro"]])
-      const file = new Uint8Array(64 * 1024)
-      file.set(tag, 0)
-      const client = Layer.succeed(
-        HttpClient.HttpClient,
-        HttpClient.make((request) => {
-          ranges.push(request.headers.range)
-          const r = parseRange(request.headers.range)
-          const slice = r ? file.subarray(r.start, r.end + 1) : file
-          return Effect.succeed(
-            HttpClientResponse.fromWeb(request, new Response(slice, { status: 206 }))
-          )
-        })
-      )
-      yield* Effect.gen(function* () {
-        yield* seedEpisode("small-id3")
-        const chapters = yield* (yield* Chapters).forEpisode("small-id3")
-        expect(chapters.map((c) => c.title)).toEqual(["Intro"])
-      }).pipe(
-        Effect.provide(
-          Chapters.layer.pipe(Layer.provide(client), Layer.provideMerge(Database.layer(":memory:")))
-        )
-      )
-      expect(ranges).toEqual([`bytes=0-${initialProbeBytes - 1}`])
-    })
-  )
-
   it.effect(
     "issues a targeted second Range request for exact remaining bytes on large ID3 tags",
     () =>

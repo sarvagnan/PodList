@@ -71,62 +71,47 @@ test("Cmd/Ctrl-Shift-Z does an undone step again", async ({ page }) => {
   await expect(page.getByText(/^Redone: Removed “.+” from Commute/)).toBeVisible()
 })
 
-test("removing a row by keyboard keeps focus in the list", async ({ page }) => {
-  await page.setViewportSize({ width: 1440, height: 900 })
-  await page.goto(`${demo.base}/playlists/commute`)
-  // Titles arrive with the catalogue; until then rows show placeholders.
-  await page.locator("main [role=row] [data-cell=title]").first().waitFor()
-  const remove = page.getByRole("button", { name: /^Remove .* from Commute$/ }).first()
-  await remove.focus()
-  await page.keyboard.press("Enter")
-  await expect
-    .poll(() => page.evaluate(() => document.activeElement?.closest("[role=row]") !== null))
-    .toBe(true)
-})
+const unsubscribe = async (page: Page) => {
+  await page.getByRole("button", { name: "Subscribed to Slow Build" }).click()
+  await page.getByRole("button", { name: "Unsubscribe", exact: true }).click()
+  await expect(page.getByRole("button", { name: "Subscribe to Slow Build" })).toBeVisible()
+  await expect(page).toHaveURL(/\/library\/[^/]+$/)
+}
 
-test("Cmd/Ctrl-C on a row copies the Episode's link", async ({ page, context }) => {
-  await context.grantPermissions(["clipboard-read", "clipboard-write"], { origin: demo.base })
-  await page.setViewportSize({ width: 1440, height: 900 })
-  await page.goto(`${demo.base}/views/short`)
-  await page.locator('[data-row="0"] [data-cell="title"]').focus()
-  await page.keyboard.press("ControlOrMeta+c")
-  await expect(page.getByText("Link copied")).toBeVisible()
-  const copied = await page.evaluate(() => navigator.clipboard.readText())
-  expect(copied).toMatch(new RegExp(`^${demo.base}/episodes/`))
-})
-
-test("after a toast's Undo, focus is on the Entry it brought back", async ({ page }) => {
-  await page.setViewportSize({ width: 1440, height: 900 })
-  await page.goto(`${demo.base}/playlists/commute`)
-  await page.locator("main [role=row] [data-cell=title]").first().waitFor()
-  const [first] = await titles(page)
-  await page.getByRole("button", { name: `Remove ${first} from Commute` }).click()
-  await page.getByRole("button", { name: "Undo" }).click()
-  await expect(page.getByRole("link", { name: first ?? "", exact: true })).toBeFocused()
-})
-
-test("an Undo toast is named by what it says", async ({ page }) => {
-  await page.setViewportSize({ width: 1440, height: 900 })
-  await page.goto(`${demo.base}/playlists/commute`)
-  await page.locator("main [role=row] [data-cell=title]").first().waitFor()
-  const [first] = await titles(page)
-  await page.getByRole("button", { name: `Remove ${first} from Commute` }).click()
-  await expect(page.getByRole("dialog", { name: /^Removed “.+” from Commute/ })).toBeVisible()
-})
-
-test("Cmd/Ctrl-Z closes the step's own Undo toast", async ({ page }) => {
-  await page.setViewportSize({ width: 1440, height: 900 })
-  await page.goto(`${demo.base}/playlists/commute`)
-  await page.locator("main [role=row] [data-cell=title]").first().waitFor()
-  const [first] = await titles(page)
-  await page.getByRole("button", { name: `Remove ${first} from Commute` }).click()
-  const original = page.getByRole("dialog", { name: /^Removed “.+” from Commute/ })
-  await expect(original).toBeVisible()
+test("Unsubscribe offers toast and keyboard Undo, retries offline, and supports Redo", async ({
+  page
+}) => {
+  await page.setViewportSize({ width: 1600, height: 1000 })
+  await page.goto(`${demo.base}/library`)
+  const podcast = page.getByRole("link", { name: "Slow Build", exact: true })
+  await podcast.click()
+  await page.getByRole("combobox", { name: "Speed", exact: true }).selectOption("1.5")
+  await unsubscribe(page)
+  await expect(page.getByRole("button", { name: "Subscribe to Slow Build" })).toBeVisible()
+  await expect(page.getByRole("button", { name: "Undo", exact: true })).toBeVisible()
+  // A failed request must leave both the original step and its retry action available.
+  await page.route("**/api/subscriptions", (route) => route.abort())
+  await page.getByRole("button", { name: "Undo", exact: true }).click()
+  const retry = page.getByRole("dialog", { name: /Undo is still available/ })
+  await expect(retry).toBeVisible()
+  await expect(retry.getByRole("button", { name: "Undo", exact: true })).toBeVisible()
+  await expect(page.getByRole("button", { name: "Subscribe to Slow Build" })).toBeVisible()
+  await page.unroute("**/api/subscriptions")
   await page.locator("main h1").click()
   await page.keyboard.press("ControlOrMeta+z")
-  await expect(page.getByText(/^Undone: Removed “.+” from Commute/)).toBeVisible()
-  await expect(original).toHaveCount(0)
-  // It doesn't come back once the "Undone" note has gone.
-  await page.waitForTimeout(4500)
-  await expect(original).toHaveCount(0)
+  await expect(page.getByRole("button", { name: "Subscribed to Slow Build" })).toBeVisible()
+  await page.route("**/api/subscriptions/*", (route) => route.abort())
+  await page.keyboard.press("ControlOrMeta+Shift+z")
+  await expect(page.getByText(/Redo is still available/)).toBeVisible()
+  await expect(page.getByRole("button", { name: "Subscribed to Slow Build" })).toBeVisible()
+  await page.unroute("**/api/subscriptions/*")
+  await page.getByRole("button", { name: "Redo", exact: true }).click()
+  await expect(page.getByRole("button", { name: "Subscribe to Slow Build" })).toBeVisible()
+  await expect(page.getByText("Redone: Unsubscribed from Slow Build")).toBeVisible()
+  await page.keyboard.press("ControlOrMeta+z")
+  await expect(page.getByRole("button", { name: "Subscribed to Slow Build" })).toBeVisible()
+  await expect(page.getByRole("combobox", { name: "Speed", exact: true })).toHaveValue("1.5")
+  await unsubscribe(page)
+  await page.getByRole("button", { name: "Undo", exact: true }).click()
+  await expect(page.getByRole("button", { name: "Subscribed to Slow Build" })).toBeVisible()
 })

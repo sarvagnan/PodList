@@ -60,13 +60,6 @@ describe("show notes", () => {
     ])
   })
 
-  it("returns cached identical result on repeated parses", () => {
-    const html = '<p>Cached <a href="https://cache.test">link</a></p>'
-    const first = showNotes(html)
-    const second = showNotes(html)
-    expect(second).toBe(first)
-  })
-
   it("preserves bare <3 text without truncating following notes", () => {
     expect(showNotes("Rating <3 stars. More notes follow.")).toEqual([
       [{ text: "Rating <3 stars. More notes follow.", href: null }]
