@@ -1,5 +1,5 @@
 import { readFileSync } from "node:fs"
-import { expect, it } from "@effect/vitest"
+import { expect, it, vi } from "@effect/vitest"
 import { Protocol } from "@podlist/domain"
 import { Effect, Layer } from "effect"
 import {
@@ -157,6 +157,53 @@ it("reports feeds a refresh skipped only to readers declaring protocol v8 or lat
     }
     expect(fetches).toBe(1)
   } finally {
+    await dispose()
+  }
+})
+
+it("skips a due but unfollowed feed when a stale client asks for a refresh", async () => {
+  const xml = readFileSync(new URL("fixtures/night-shift.xml", import.meta.url), "utf8")
+  let fetches = 0
+  const network = Layer.succeed(
+    HttpClient.HttpClient,
+    HttpClient.make((request) =>
+      Effect.sync(() => {
+        fetches++
+        return HttpClientResponse.fromWeb(request, new Response(xml))
+      })
+    )
+  )
+  const { handler, dispose } = createAPI(network)
+  const request = (method: string, path: string, version: string, payload?: unknown) =>
+    handler(
+      new Request(`http://localhost/api/subscriptions${path}`, {
+        method,
+        headers: { "content-type": "application/json", [Protocol.versionHeader]: version },
+        ...(payload === undefined ? {} : { body: JSON.stringify(payload) })
+      })
+    )
+  const checkedAt = Date.now()
+  const clock = vi.spyOn(Date, "now").mockReturnValue(checkedAt)
+  try {
+    const followed = await request("POST", "", "8", { feedUrl: "https://feed.example/one" })
+    expect(followed.status).toBe(200)
+    const { id } = (await followed.json()) as { id: string }
+    expect(fetches).toBe(1)
+
+    clock.mockReturnValue(checkedAt + 48 * 60 * 60_000)
+    expect((await request("DELETE", `/${id}`, "8")).status).toBe(200)
+
+    const refresh = await request("POST", `/${id}/refresh`, "8")
+    expect(fetches).toBe(1)
+    expect(refresh.status).toBe(200)
+    expect(await refresh.json()).toEqual({ _tag: "NotDue", checkedAt })
+    expect(await request("POST", `/${id}/refresh`, "7").then((r) => r.json())).toEqual({
+      _tag: "NotModified"
+    })
+    expect((await request("POST", "/missing/refresh", "8")).status).toBe(404)
+    expect(fetches).toBe(1)
+  } finally {
+    clock.mockRestore()
     await dispose()
   }
 })
