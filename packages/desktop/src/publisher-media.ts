@@ -140,14 +140,14 @@ const decodeDiskEntry = (raw: Buffer): CachedArtwork | null => {
       typeof parsed.contentType !== "string" ||
       typeof parsed.etag !== "string" ||
       typeof parsed.cacheControl !== "string" ||
-      typeof parsed.cachedAt !== "number"
+      (parsed.cachedAt !== undefined && typeof parsed.cachedAt !== "number")
     )
       return null
     return {
       contentType: parsed.contentType,
       etag: parsed.etag,
       cacheControl: parsed.cacheControl,
-      cachedAt: parsed.cachedAt,
+      cachedAt: parsed.cachedAt ?? 0,
       bytes: new Uint8Array(raw.subarray(4 + metaLength))
     }
   } catch {
@@ -619,7 +619,16 @@ export const publisherMedia = async (
       result = await fetchArtwork(request.signal)
     }
     if (result.kind === "status") return new Response(null, { status: result.status })
-    if (result.kind === "networkError") return Response.error()
+    if (result.kind === "networkError") {
+      if (cache) {
+        // Versions that cached each size separately can still supply artwork offline.
+        for (const legacySize of new Set([size, null, ...artworkSizes.toReversed()])) {
+          const stale = await cache.get(`${cacheKey}#${legacySize ?? "orig"}`)
+          if (stale) return artworkResponse(stale, ifNoneMatch)
+        }
+      }
+      return Response.error()
+    }
     const original = result.entry
     const resize = options?.resizeArtwork
     if (size === null || !resize) return artworkResponse(original, ifNoneMatch)
