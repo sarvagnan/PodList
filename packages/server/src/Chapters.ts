@@ -202,18 +202,14 @@ export class Chapters extends Context.Service<
           )
           if (stage1Response.status < 200 || stage1Response.status >= 300) {
             cancelBody(stage1Response)
-            return []
+            return null
           }
           const stage1 = yield* readPrefix(stage1Response, initialProbeBytes)
           const tagLength = id3TagByteLength(stage1)
-          if (
-            tagLength === null ||
-            tagLength <= stage1.length ||
-            stage1.length < initialProbeBytes ||
-            ((stage1[5] ?? 0) & 0xc0) !== 0
-          ) {
+          if (tagLength === null || tagLength <= stage1.length || ((stage1[5] ?? 0) & 0xc0) !== 0) {
             return fromId3(stage1)
           }
+          if (stage1.length < initialProbeBytes) return null
 
           const targetLength = Math.min(tagLength, maxProbeBytes)
           const stage2Response = yield* http.execute(
@@ -221,24 +217,21 @@ export class Chapters extends Context.Service<
               HttpClientRequest.setHeader("range", `bytes=${stage1.length}-${targetLength - 1}`)
             )
           )
-          if (stage2Response.status === 416) {
-            cancelBody(stage2Response)
-            return fromId3(stage1)
-          }
           if (stage2Response.status < 200 || stage2Response.status >= 300) {
             cancelBody(stage2Response)
-            return fromId3(stage1)
+            return null
           }
           if (stage2Response.status === 206) {
             const rest = yield* readPrefix(stage2Response, targetLength - stage1.length)
-            const combined = new Uint8Array(stage1.length + rest.length)
+            if (stage1.length + rest.length < targetLength) return null
+            const combined = new Uint8Array(targetLength)
             combined.set(stage1, 0)
             combined.set(rest, stage1.length)
             return fromId3(combined)
           }
           // Server ignored Range on Stage 2 and returned 200 OK from byte 0.
           const full = yield* readPrefix(stage2Response, targetLength)
-          return fromId3(full)
+          return full.length === targetLength ? fromId3(full) : null
         }).pipe(Effect.timeout(timeout))
 
       const resolveEpisode = (episodeId: string) =>
@@ -263,9 +256,11 @@ export class Chapters extends Context.Service<
             Effect.flatMap((chapters) =>
               chapters.length > 0
                 ? Effect.succeed(chapters)
-                : fetchId3(row.audio_url).pipe(Effect.orElseSucceed(() => []))
+                : fetchId3(row.audio_url).pipe(Effect.orElseSucceed(() => null))
             )
           )
+          // An incomplete probe is retryable on the next play. Only a complete result is cached.
+          if (found === null) return []
           const chapters = toDomain(found)
           yield* sql`UPDATE episode SET
               chapters = ${JSON.stringify(Schema.encodeSync(Schema.Array(Domain.Chapter))(chapters))},

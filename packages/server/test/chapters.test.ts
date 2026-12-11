@@ -14,8 +14,12 @@ import {
 import * as Database from "../src/Database.ts"
 import { cursors } from "../src/Reads.ts"
 
-/** An ID3v2.4 tag with optional leading dummy frame padding and CHAP frames. */
-const id3 = (chapters: ReadonlyArray<readonly [number, string]>, paddingBytes = 0) => {
+/** An ID3v2.4 tag with CHAP frames and optional padding before or between them. */
+const id3 = (
+  chapters: ReadonlyArray<readonly [number, string]>,
+  paddingBytes = 0,
+  padAfter = 0
+) => {
   const syncsafe = (n: number) => [(n >> 21) & 127, (n >> 14) & 127, (n >> 7) & 127, n & 127]
   const u32 = (n: number) => [(n >>> 24) & 255, (n >>> 16) & 255, (n >>> 8) & 255, n & 255]
   const frame = (id: string, body: Array<number>) => [
@@ -25,21 +29,23 @@ const id3 = (chapters: ReadonlyArray<readonly [number, string]>, paddingBytes = 
     0,
     ...body
   ]
-  const leading = paddingBytes > 0 ? frame("APIC", new Array<number>(paddingBytes).fill(0x2a)) : []
+  const padding = paddingBytes > 0 ? frame("APIC", new Array<number>(paddingBytes).fill(0x2a)) : []
+  const chapterFrames = chapters.map(([ms, title], i) => {
+    const tit2 = frame("TIT2", [3, ...Buffer.from(title, "utf8")])
+    return frame("CHAP", [
+      ...Buffer.from(`ch${i}`),
+      0,
+      ...u32(ms),
+      ...u32(ms + 1000),
+      ...u32(0xffffffff),
+      ...u32(0xffffffff),
+      ...tit2
+    ])
+  })
   const frames = [
-    ...leading,
-    ...chapters.flatMap(([ms, title], i) => {
-      const tit2 = frame("TIT2", [3, ...Buffer.from(title, "utf8")])
-      return frame("CHAP", [
-        ...Buffer.from(`ch${i}`),
-        0,
-        ...u32(ms),
-        ...u32(ms + 1000),
-        ...u32(0xffffffff),
-        ...u32(0xffffffff),
-        ...tit2
-      ])
-    })
+    ...chapterFrames.slice(0, padAfter).flat(),
+    ...padding,
+    ...chapterFrames.slice(padAfter).flat()
   ]
   return new Uint8Array([
     ...Buffer.from("ID3"),
@@ -216,6 +222,53 @@ const seedEpisode = (id: string) =>
   })
 
 describe("two-stage adaptive ID3 probe and in-flight dedup", () => {
+  it.effect("retries a failed second probe instead of saving chapters from the first range", () =>
+    Effect.gen(function* () {
+      const tag = id3(
+        [
+          [0, "Opening"],
+          [2000, "Later"]
+        ],
+        32 * 1024,
+        1
+      )
+      expect(fromId3(tag.subarray(0, initialProbeBytes)).map((chapter) => chapter.title)).toEqual([
+        "Opening"
+      ])
+      let secondStatus = 503
+      const client = Layer.succeed(
+        HttpClient.HttpClient,
+        HttpClient.make((request) => {
+          const range = parseRange(request.headers.range)!
+          const response =
+            range.start > 0 && secondStatus !== 206
+              ? new Response(null, { status: secondStatus })
+              : new Response(tag.subarray(range.start, range.end + 1), { status: 206 })
+          return Effect.succeed(HttpClientResponse.fromWeb(request, response))
+        })
+      )
+      yield* Effect.gen(function* () {
+        const sql = yield* SqlClient.SqlClient
+        yield* seedEpisode("retry-id3")
+        const chapters = yield* Chapters
+        expect(yield* chapters.forEpisode("retry-id3")).toEqual([])
+        expect(
+          yield* sql`SELECT chapters, chapters_fetched_at FROM episode WHERE id = 'retry-id3'`
+        ).toEqual([{ chapters: "[]", chapters_fetched_at: null }])
+
+        secondStatus = 206
+        expect((yield* chapters.forEpisode("retry-id3")).map((chapter) => chapter.title)).toEqual([
+          "Opening",
+          "Later"
+        ])
+      }).pipe(
+        Effect.provide(
+          Chapters.layer.pipe(Layer.provide(client), Layer.provideMerge(Database.layer(":memory:")))
+        )
+      )
+    })
+  )
+
   it.effect(
     "issues a targeted second Range request for exact remaining bytes on large ID3 tags",
     () =>
