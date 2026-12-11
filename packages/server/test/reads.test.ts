@@ -24,6 +24,7 @@ import { buildViewVectors } from "../../domain/scripts/view-vectors.ts"
 import { insertRows, migratedDatabase } from "../../domain/test/support/sqlite.ts"
 import * as Database from "../src/Database.ts"
 import { ReadHandlers } from "../src/Http.ts"
+import { episodeId } from "../src/Library.ts"
 import { make, ReadTime } from "../src/Reads.ts"
 import { SyncStore } from "../src/SyncStore.ts"
 
@@ -347,6 +348,53 @@ it.effect("bounds pages and keeps LastDays fixed while continuing", () => {
     Effect.provideService(ReadTime, () => at)
   )
 })
+
+it.effect("continues a LastDays view with a pre-1970 episode in the catalogue", () =>
+  Effect.gen(function* () {
+    const view = Schema.decodeUnknownSync(View.View)({
+      id: "recent",
+      name: "Last 7 Days",
+      filter: { published: { _tag: "LastDays", days: 7 } },
+      sort: "publishedDesc",
+      limit: null
+    })
+    const state = new State.State({
+      ...Schema.decodeUnknownSync(State.State)(vectors.state),
+      views: [view]
+    })
+    yield* seed([], state)
+    const sql = yield* SqlClient.SqlClient
+    const episode = (guid: string, published: number) => ({
+      id: episodeId("tech", guid),
+      subscription_id: "tech",
+      guid,
+      title: guid,
+      description: "",
+      published,
+      audio_url: `https://example.test/${guid}.mp3`
+    })
+    yield* sql`INSERT INTO episode ${sql.insert([
+      episode("archived", Date.UTC(1962, 0, 1)),
+      ...Array.from({ length: 101 }, (_, i) => episode(`recent-${i}`, vectors.now - i))
+    ])}`
+
+    const client = yield* api
+    const params = { id: view.id }
+    const first = yield* client.reads.view({ params, query: {} })
+    expect(first.total).toBe(101)
+    expect(first.items).toHaveLength(100)
+    expect(first.continuation).toEqual(expect.any(String))
+    const second = yield* client.reads.view({
+      params,
+      query: { continuation: first.continuation! }
+    })
+    expect(second.items.map((episode) => episode.id)).toEqual([episodeId("tech", "recent-100")])
+    expect(second.continuation).toBeNull()
+  }).pipe(
+    Effect.provide(services),
+    Effect.provideService(ReadTime, () => vectors.now)
+  )
+)
 
 it.effect("resolves catalogue artwork for the shared cases without playback position", () =>
   Effect.gen(function* () {

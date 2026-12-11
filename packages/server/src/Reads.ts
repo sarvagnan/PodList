@@ -222,7 +222,8 @@ export const make = Effect.gen(function* () {
             SELECT max(published) AS expired FROM episode WHERE published < ${at - window}`.pipe(
             Effect.orDie
           )
-          pinnedAt = row?.expired == null ? 0 : row.expired + window + 1
+          // At the epoch, any earlier boundary yields the same membership.
+          pinnedAt = row?.expired == null ? 0 : Math.max(0, row.expired + window + 1)
         }
         continuation = encode({ key, offset: nextOffset, now: pinnedAt, ...revision })
       }
