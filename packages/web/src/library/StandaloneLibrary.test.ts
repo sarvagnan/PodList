@@ -331,7 +331,7 @@ describe("Standalone Library feed read cache", () => {
     }).pipe(Effect.provide(memory))
   )
 
-  it.effect("discards a slow refresh response superseded by a newer bringEpisode", () =>
+  it.effect("keeps newer Episode data and saves the check time of a superseded refresh", () =>
     Effect.gen(function* () {
       const sql = yield* SqlClient.SqlClient
       let now = 0
@@ -397,7 +397,11 @@ describe("Standalone Library feed read cache", () => {
       // While refresh is in flight, bringEpisode fetches and stores newer metadata for ep-2.
       yield* library.bringEpisode(feedUrl, "ep-2")
       allowRefreshToFinish()
-      yield* Fiber.await(refreshFiber)
+      const refresh = yield* Fiber.join(refreshFiber)
+      expect(refresh).toMatchObject({ checked: 1, notModified: 1 })
+      const next = yield* library.refresh({ subscriptionId: sub.id })
+      expect(next.skipped).toEqual([{ subscriptionId: sub.id, checkedAt: now }])
+      expect(call).toBe(3)
 
       const [row] = yield* sql<{ title: string }>`
         SELECT title FROM episode WHERE guid = 'ep-2'`
