@@ -56,30 +56,6 @@ private actor FakeTransport: SyncTransport {
         switch path {
         case "/api/health": return healthResponse
         case "/api/devices": return body!
-        case "/api/library/refresh":
-            if pauseNextRefresh {
-                pauseNextRefresh = false
-                await withCheckedContinuation { continuation in
-                    pausedRefresh = continuation
-                    refreshWaiter?.resume(); refreshWaiter = nil
-                }
-                try Task.checkCancellation()
-            }
-            var skipped: [String] = []
-            var updated = 0, notModified = 0, failed = 0
-            for (id, fails, isUpdated) in [("s", podcastRefreshFails, true), ("t", otherPodcastRefreshFails, false)] {
-                if let checkedAt = notDueAt[id] {
-                    skipped.append(#"{"subscriptionId":"\#(id)","checkedAt":\#(checkedAt)}"#)
-                } else if fails {
-                    failed += 1
-                } else if isUpdated {
-                    updated += 1
-                } else {
-                    notModified += 1
-                }
-            }
-            let checked = updated + notModified + failed
-            return #"{"checked":\#(checked),"updated":\#(updated),"notModified":\#(notModified),"failed":\#(failed),"skipped":[\#(skipped.joined(separator: ","))]}"#
         case "/api/subscriptions/s/refresh":
             if pauseNextRefresh {
                 pauseNextRefresh = false
@@ -209,7 +185,7 @@ private actor FakeTransport: SyncTransport {
     await transport.releasePull()
     await refresh.value
     let allPaths = await transport.paths.dropFirst(initialRequestCount)
-    #expect(allPaths.first == "/api/library/refresh")
+    #expect(Array(allPaths.prefix(2)) == ["/api/subscriptions/s/refresh", "/api/subscriptions/t/refresh"])
     #expect(allPaths.contains { $0.hasPrefix("/api/library/changes?") })
     #expect(app.feedRefreshProgress == nil && app.syncError == nil)
     #expect(app.feedRefreshIssue?.target == .all)
