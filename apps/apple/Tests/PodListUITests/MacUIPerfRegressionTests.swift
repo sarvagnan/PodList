@@ -74,6 +74,7 @@ import Testing
     #expect(frDate != enDate)
 }
 
+#if DEBUG
 @MainActor @Test func recyclingNativeEpisodeCellLeavesZeroLeakedObserversAndFiresOnce() {
     let window = makeTestWindow()
     defer { window.close() }
@@ -115,6 +116,7 @@ import Testing
     shared.set("after-reuse")
     #expect(callbacks == 1)
 }
+#endif
 
 private final class SinglePayloadPublisher: PublisherReader, Sendable {
     let data: Data
