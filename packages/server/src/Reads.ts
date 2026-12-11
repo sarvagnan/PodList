@@ -8,7 +8,7 @@ import {
   View,
   ViewQuery
 } from "@podlist/domain"
-import { Context, Effect, Option, Schema } from "effect"
+import { Context, Effect, Layer, Option, Schema } from "effect"
 import { SqlClient } from "effect/sql"
 import * as LibraryCursor from "./LibraryCursor.ts"
 
@@ -150,6 +150,7 @@ export const make = Effect.gen(function* () {
   const sql = yield* SqlClient.SqlClient
   const now = yield* ReadTime
   const secret = randomBytes(32)
+  const continuationKeyId = createHash("sha256").update(secret).digest("hex")
   let countsCache: CountsCacheEntry | undefined
   const sign = (s: string) => createHmac("sha256", secret).update(s).digest()
   const encode = (token: Token) => {
@@ -181,7 +182,8 @@ export const make = Effect.gen(function* () {
   const page = <R extends object>(
     scope: unknown,
     paging: Paging,
-    query: (at: number) => Effect.Effect<PageQueries, Api.InvalidReadQuery>
+    query: (at: number) => Effect.Effect<PageQueries, Api.InvalidReadQuery>,
+    lastDays?: number
   ) =>
     Effect.gen(function* () {
       const size = paging.pageSize ?? 100
@@ -195,7 +197,7 @@ export const make = Effect.gen(function* () {
       if (token && (token.state !== revision.state || token.library !== revision.library))
         return yield* new Api.ReadChanged()
       if (token && token.key !== key) return yield* new Api.InvalidContinuation()
-      const at = token?.now ?? now()
+      const at = token?.now ?? (lastDays === undefined ? 0 : now())
       const offset = token?.offset ?? 0
       const compiled = yield* query(at)
       const [count] = yield* sql
@@ -208,14 +210,28 @@ export const make = Effect.gen(function* () {
       const items = yield* sql
         .unsafe<R>(itemsSql, [...compiled.items.params, size, offset])
         .pipe(Effect.orDie)
+      const nextOffset = offset + items.length
+      let continuation: string | null = null
+      if (nextOffset < total) {
+        let pinnedAt = at
+        if (token === undefined && lastDays !== undefined) {
+          // Use the start of the current membership window so a clock tick alone doesn't
+          // change the signed continuation. The cursor check guards against catalogue changes.
+          const window = lastDays * dayMs
+          const [row] = yield* sql<{ expired: number | null }>`
+            SELECT max(published) AS expired FROM episode WHERE published < ${at - window}`.pipe(
+            Effect.orDie
+          )
+          // At the epoch, any earlier boundary yields the same membership.
+          pinnedAt = row?.expired == null ? 0 : Math.max(0, row.expired + window + 1)
+        }
+        continuation = encode({ key, offset: nextOffset, now: pinnedAt, ...revision })
+      }
       return {
         items,
         total,
         cursors: yield* LibraryCursor.announce(revision).pipe(provideSql),
-        continuation:
-          offset + items.length < total
-            ? encode({ key, offset: offset + items.length, now: at, ...revision })
-            : null
+        continuation
       }
     }).pipe(sql.withTransaction, Effect.catchTag("SqlError", Effect.die))
 
@@ -253,9 +269,12 @@ export const make = Effect.gen(function* () {
     )
 
   const filter = (input: ViewQuery.ViewQueryInput, paging: Paging, scope: unknown = input) =>
-    page<EpisodeRow>(scope, paging, (at) => compilePair(input, at)).pipe(
-      Effect.map((p) => new Api.EpisodePage({ ...p, items: p.items.map(viewEpisode) }))
-    )
+    page<EpisodeRow>(
+      scope,
+      paging,
+      (at) => compilePair(input, at),
+      input.filter.published?._tag === "LastDays" ? input.filter.published.days : undefined
+    ).pipe(Effect.map((p) => new Api.EpisodePage({ ...p, items: p.items.map(viewEpisode) })))
   const savedView = (id: string) =>
     Effect.gen(function* () {
       const [row] = yield* sql<{ doc: string }>`SELECT doc FROM view WHERE id = ${id}`.pipe(
@@ -265,6 +284,7 @@ export const make = Effect.gen(function* () {
       return decodeViewJson(row.doc)
     })
   return {
+    continuationKeyId,
     cursors: current,
     filter: (payload: Api.FilterRequest) =>
       filter(payload, payload, [
@@ -473,3 +493,6 @@ export const make = Effect.gen(function* () {
       ).pipe(Effect.map((p) => new Api.StatsPage(p)))
   }
 })
+
+export const Reader = Context.Service<Effect.Success<typeof make>>("@podlist/server/Reader")
+export const layer = Layer.effect(Reader, make)
