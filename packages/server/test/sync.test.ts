@@ -5,7 +5,7 @@ import { DatabaseSync } from "node:sqlite"
 import { assert, describe, it } from "@effect/vitest"
 import { PodListApi, Sync } from "@podlist/api"
 import { Device, Operation, State, StateStore } from "@podlist/domain"
-import { Effect, Layer, Schema } from "effect"
+import { Effect, Exit, Layer, Schema } from "effect"
 import { HttpServer } from "effect/http"
 import { HttpApiTest } from "effect/http-api"
 import { SqlClient } from "effect/sql"
@@ -166,7 +166,7 @@ describe("sync API", () => {
         }).change,
         { at: 2_000_000 as never }
       )
-      yield* Effect.exit(
+      const rollback = yield* Effect.exit(
         sql.withTransaction(
           Effect.gen(function* () {
             yield* StateStore.save(before.snapshot as State.State, modified)
@@ -179,6 +179,7 @@ describe("sync API", () => {
           })
         )
       )
+      assert.deepStrictEqual(rollback, Exit.fail("rollback"))
 
       const after = yield* store.pull(0)
       assert.strictEqual(

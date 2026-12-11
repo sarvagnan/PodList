@@ -15,7 +15,7 @@ import {
   View,
   ViewQuery
 } from "@podlist/domain"
-import { Effect, Layer, Schema } from "effect"
+import { Effect, Exit, Layer, Schema } from "effect"
 import { HttpServer } from "effect/http"
 import { HttpApiTest } from "effect/http-api"
 import { SqlClient } from "effect/sql"
@@ -434,7 +434,7 @@ it.effect("does not poison Reads.counts cache on transaction rollback", () =>
       sort: "publishedDesc",
       limit: null
     })
-    yield* Effect.exit(
+    const rollback = yield* Effect.exit(
       sql.withTransaction(
         Effect.gen(function* () {
           yield* StateStore.save(
@@ -447,6 +447,7 @@ it.effect("does not poison Reads.counts cache on transaction rollback", () =>
         })
       )
     )
+    expect(rollback).toEqual(Exit.fail("rollback"))
 
     const after = yield* reads.counts
     expect(after.counts.map((c) => c.id)).toEqual(["v-all"])
