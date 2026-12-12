@@ -20,6 +20,7 @@ struct MacRowScroll: NSViewRepresentable {
     var allowAnchor: (() -> Bool)?
     var selectAll: (() -> Void)?
     var menuAtRow: ((Int, IndexSet) -> EpisodeTableContextMenu.Presentation?)?
+    var feedPullApp: ApplicationModel?
 
     func makeNSView(context: Context) -> Probe { Probe() }
     func updateNSView(_ view: Probe, context: Context) {
@@ -30,6 +31,7 @@ struct MacRowScroll: NSViewRepresentable {
         view.directCount = countRows; view.directID = idAtRow; view.directIndex = indexOfRow
         view.activateNativeSelection = activateNative; view.typeSelect = type
         view.menuAtRow = menuAtRow; view.selectAllRows = selectAll; view.allowAnchor = allowAnchor
+        view.feedPullApp = feedPullApp
         view.changed = { anchor = $0 }
         view.scheduleUpdate()
     }
@@ -55,7 +57,9 @@ struct MacRowScroll: NSViewRepresentable {
         var selectAllRows: (() -> Void)?
         var allowAnchor: (() -> Bool)?
         var menuAtRow: ((Int, IndexSet) -> EpisodeTableContextMenu.Presentation?)?
+        weak var feedPullApp: ApplicationModel?
         var updatingRows = false
+        private var feedPull: MacFeedPullRefresh?
         private var inputMonitor: Any?
         private weak var table: NSTableView?
         private var observation: NSObjectProtocol?
@@ -76,6 +80,8 @@ struct MacRowScroll: NSViewRepresentable {
             }
         }
         func stopObserving() {
+            feedPull?.detach()
+            feedPull = nil
             if let observation { NotificationCenter.default.removeObserver(observation) }
             observation = nil; table = nil
             if let inputMonitor { NSEvent.removeMonitor(inputMonitor) }
@@ -117,8 +123,19 @@ struct MacRowScroll: NSViewRepresentable {
                 }
                 clip.postsBoundsChangedNotifications = true
                 observation = NotificationCenter.default.addObserver(forName: NSView.boundsDidChangeNotification, object: clip, queue: .main) { [weak self] _ in
-                    MainActor.assumeIsolated { self?.capture() }
+                    MainActor.assumeIsolated {
+                        self?.feedPull?.boundsChanged()
+                        self?.capture()
+                    }
                 }
+            }
+            if let feedPullApp {
+                let pull = feedPull ?? MacFeedPullRefresh()
+                pull.attach(to: scrollView, app: feedPullApp, listViewport: directTable == nil ? self : nil)
+                feedPull = pull
+            } else if let feedPull {
+                feedPull.detach()
+                self.feedPull = nil
             }
             // The data source must have caught up before using its row ordinals.
             guard found.numberOfRows == rowCount else { return }
@@ -307,10 +324,11 @@ extension SwiftUI.View {
                            selection: Binding<Set<String>>, anchor: Binding<RowAnchor?>,
                            reselect: ((String) -> Void)? = nil,
                            activate: ((Set<String>) -> Void)? = nil,
-                           menuAtRow: ((Int, IndexSet) -> EpisodeTableContextMenu.Presentation?)? = nil) -> some SwiftUI.View {
+                           menuAtRow: ((Int, IndexSet) -> EpisodeTableContextMenu.Presentation?)? = nil,
+                           feedPullApp: ApplicationModel? = nil) -> some SwiftUI.View {
         background(MacRowScroll(ids: physicalIDs ?? rows.map { Optional($0.id) }, anchor: anchor,
             titles: rows, selection: selection, select: { selection.wrappedValue = [$0] },
-            reselect: reselect, activate: activate, menuAtRow: menuAtRow))
+            reselect: reselect, activate: activate, menuAtRow: menuAtRow, feedPullApp: feedPullApp))
     }
 
     func typeSelectingRows(_ rows: [TypeSelectionRow], physicalIDs: [String?]? = nil,

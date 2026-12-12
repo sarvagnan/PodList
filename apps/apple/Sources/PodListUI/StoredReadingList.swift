@@ -198,6 +198,7 @@ struct StoredReadingList: SwiftUI.View {
     var dropSlotView: ((EpisodeDropSlot) -> AnyView)?
     var dropSlotMenu: ((EpisodeDropSlot) -> EpisodeTableContextMenu.Presentation?)?
     var deleteCommand: (() -> Void)?
+    var feedPullApp: ApplicationModel?
     @Environment(\.episodeSwipeSettings) private var episodeSwipes
     @State private var pages = ReadingEpisodePages()
 
@@ -237,7 +238,7 @@ struct StoredReadingList: SwiftUI.View {
                 if let slot = rows.dropSlot(at: index) { return dropSlotMenu?(slot) }
                 guard let id = rows.readingID(at: index) ?? pages.page(index).values[index]?.id else { return nil }
                 return menu(rows.menuIDs(clicked: id, row: index, selected: selected))
-            }))
+            }, feedPullApp: feedPullApp))
         .onChange(of: window.selection, initial: true) { _, ids in rows.syncSelection(ids) }
         .task(id: rows.generation) {
             pages.apply(.order(nil), rows: rows)

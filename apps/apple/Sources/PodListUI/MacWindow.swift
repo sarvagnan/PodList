@@ -335,7 +335,7 @@ public struct PodListWindow: SwiftUI.View {
             if let editor = app.libraryEditing {
                 LibraryFeedback(editor: editor, surface: .library, origin: origin, sync: app,
                                 reverse: { reverseEdit(using: editor, redo: $0) },
-                                followUp: followUp)
+                                followUp: followUp, showsFeedRefreshResult: showsFeedRefreshResult)
                     .id(window.destination).id(podcastFeed)
                 if editor.busy { VStack {
                     OPMLImportProgress(editor: editor)
@@ -615,7 +615,7 @@ public struct PodListWindow: SwiftUI.View {
                     }.listStyle(.inset)
                     .playbackBarScrollClearance()
                     .typeSelectingRows(list.keyboardRows, physicalIDs: list.physicalIDs,
-                        selection: selection, anchor: window.listBinding(\.scrollAnchor))
+                        selection: selection, anchor: window.listBinding(\.scrollAnchor), feedPullApp: app)
                     .accessibilityIdentifier("subscriptions.list")
                     .contextMenu(forSelectionType: String.self) { ids in
                         subscriptionActions(library, ids: ids)
@@ -783,6 +783,13 @@ public struct PodListWindow: SwiftUI.View {
     }
 
     private var isPodcastPage: Bool { window.isPodcastPage }
+    private var showsFeedRefreshResult: Bool {
+        if isPodcastPage { return true }
+        switch window.destination {
+        case .view, .subscriptions: return true
+        default: return false
+        }
+    }
     private func editCurrentView(_ library: LibraryModel) {
         guard let view = selectedView(library) else { return }
         editView(view)

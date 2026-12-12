@@ -84,6 +84,11 @@ struct StoredEpisodeList: SwiftUI.View {
         return library.viewDescription(id)
     }
 
+    private var feedPullApp: ApplicationModel? {
+        if case .view = window.destination { return app }
+        return nil
+    }
+
     var body: some SwiftUI.View {
         let input = descriptionInput
         let view = input?.view
@@ -113,7 +118,8 @@ struct StoredEpisodeList: SwiftUI.View {
                         StoredReadingList(rows: rows, window: window, activate: activate, menu: menu, swipe: swipe,
                                           rowAction: perform(id:action:),
                                           showsRowActions: app.editing != nil,
-                                          isDownloaded: { app.isDownloaded($0) })
+                                          isDownloaded: { app.isDownloaded($0) },
+                                          feedPullApp: feedPullApp)
                     } else {
                         EpisodeTableViewport { layout in
                             NativeEpisodeTable(rows: rows, layout: layout, selection: window.listBinding(\.selection),
@@ -124,7 +130,7 @@ struct StoredEpisodeList: SwiftUI.View {
                             EpisodePasteboardProvider.copy(ids: ids, rows: rows)
                         },
                         dragStoredRow: { EpisodePasteboardProvider.drag($0) },
-                        activateStoredRows: activate)
+                        activateStoredRows: activate, feedPullApp: feedPullApp)
                                 .scrollEdgeEffectHidden(for: .top)
                         }
                     }

@@ -374,6 +374,7 @@ enum EditingFeedbackSurface {
 
 struct LibrarySyncStatus: SwiftUI.View {
     let app: ApplicationModel
+    var showsFeedRefreshResult = false
     var body: some SwiftUI.View {
         HStack(spacing: 8) {
             if app.feedRefreshProgress != nil {
@@ -385,6 +386,8 @@ struct LibrarySyncStatus: SwiftUI.View {
                 Image(systemName: "exclamationmark.icloud").accessibilityHidden(true)
                 FailureFeedback(message: error, retryTitle: "Retry Sync") { Task { await app.sync(forceRefresh: true) } }
                     .help(Presentation.tooltip(error))
+            } else if showsFeedRefreshResult, app.feedRefreshStatus != nil {
+                FeedRefreshFeedback(app: app)
             } else {
                 Image(systemName: "checkmark.icloud").accessibilityHidden(true)
                 Text(app.lastSync == nil ? "Local Library" : "Up to date")
@@ -408,14 +411,16 @@ struct EditingFeedback: SwiftUI.View {
     var retry: (() -> Void)? = nil
     var followUp = MenuActionContext()
     var reservesSpace: Bool
+    var showsFeedRefreshResult: Bool
     init(editing: PlaylistEditingModel, surface: EditingFeedbackSurface = .secondary, origin: EditOrigin? = nil, sync: ApplicationModel? = nil,
          additionalError: String? = nil, additionalStatus: String? = nil,
          undo: (() -> Void)? = nil, redo: (() -> Void)? = nil, retry: (() -> Void)? = nil,
-         followUp: MenuActionContext = MenuActionContext(), reservesSpace: Bool = true) {
+         followUp: MenuActionContext = MenuActionContext(), reservesSpace: Bool = true, showsFeedRefreshResult: Bool = false) {
         self.editing = editing; self.surface = surface; self.sync = sync; self.additionalError = additionalError; self.additionalStatus = additionalStatus; self.undo = undo; self.redo = redo; self.retry = retry
         self.origin = origin
         self.followUp = followUp
         self.reservesSpace = reservesSpace
+        self.showsFeedRefreshResult = showsFeedRefreshResult
         _lifetime = State(initialValue: EditingFeedbackLifetime(currentNotice: editing.feedbackNotice))
     }
     private var error: String? { additionalError ?? editing.error }
@@ -448,7 +453,7 @@ struct EditingFeedback: SwiftUI.View {
                 Text(text).foregroundStyle(error == nil ? Color.primary : Color.podListError)
                     .fixedSize(horizontal: false, vertical: true).help(Presentation.tooltip(text)).textSelection(.enabled)
             } else if let sync {
-                LibrarySyncStatus(app: sync)
+                LibrarySyncStatus(app: sync, showsFeedRefreshResult: showsFeedRefreshResult)
             }
             Spacer(minLength: 8)
             if retryCommand != nil {
