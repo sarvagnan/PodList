@@ -244,7 +244,7 @@ struct PodcastPageScreen: SwiftUI.View {
                                     "Published \(episode.dateText) · Length \(episode.durationText) · \(episode.stateText)"
                                 }
                                 .modifier(ReadingEpisodeSwipes(row: episode.id, settings: episodeSwipes,
-                                    resolve: selection.wrappedValue.count < 2 ? { publisherSwipe(episode, choice: $0) } : nil))
+                                    resolve: selection.wrappedValue.count < 2 ? { @MainActor in publisherSwipe(episode, choice: $0) } : nil))
                                 .episodeDragSource(episode.id).tag(episode.id)
                             }
                         }
