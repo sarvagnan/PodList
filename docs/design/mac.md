@@ -255,12 +255,12 @@ the others were last checked ("Checked 12 minutes ago."). Periodic checks run
 while the app lives, with foreground/network recovery triggers. Sleep/wake timing, real publisher
 responses and the preview's layout/VoiceOver still need a live Mac check.
 
-On a trackpad, start at the top of a View's or podcast's Episode list, or the
-Subscriptions list. Pull down until the down arrow becomes a circular refresh
-arrow, then release to run **Refresh All Feeds**. To cancel, pull back until the
-arrow changes back, then release.
-The Library status area shows progress, **Cancel Feed Refresh**, and then the
-result for a few seconds, or **Retry**. The **Podcast** menu also offers **Refresh All Feeds**.
+On macOS 27 or later, use the native trackpad pull to refresh at the top of a
+View's or podcast's Episode list, or the Subscriptions list. Pull down and
+release when the refresh control is ready to run **Refresh All Feeds**. The
+Library status area shows progress, **Cancel Feed Refresh**, and then the result
+for a few seconds, or **Retry**. The **Podcast** menu offers **Refresh All Feeds**
+on all supported macOS versions.
 
 
 ## Agents and automation

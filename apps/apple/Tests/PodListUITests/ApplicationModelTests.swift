@@ -212,6 +212,81 @@ private actor FakeTransport: SyncTransport {
     #expect(app.feedRefreshIssue == nil)
 }
 
+#if os(macOS)
+private enum NativeFeedRefreshState: CaseIterable { case unavailable, ready, menuRefresh, detachedDuringRefresh }
+
+@available(macOS 27, *)
+@MainActor @Test(arguments: NativeFeedRefreshState.allCases)
+private func nativePullRefreshEndsItsSpinner(_ state: NativeFeedRefreshState) async throws {
+    let db = try LocalDatabase(path: ":memory:")
+    let transport = FakeTransport()
+    let app = ApplicationModel(store: MemoryConnectionStore(), automaticSync: false,
+                               databaseFactory: { _ in db }, transportFactory: { _ in transport })
+    if state != .unavailable {
+        app.serverInput = "https://example.com"
+        await app.connect()
+        try #require(app.canRefreshFeeds)
+    }
+
+    let scroll = NativeEpisodeScrollView(podcast: true)
+    let window = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 660, height: 260),
+                          styleMask: .titled, backing: .buffered, defer: false)
+    window.isReleasedWhenClosed = false
+    window.contentView = scroll
+    HiddenTestWindows.orderIn(window)
+    defer { HiddenTestWindows.close(window); app.disconnect() }
+    let attachment = try #require(MacFeedPullRefresh(scroll: scroll, app: app))
+    defer { attachment.detach() }
+    let controller = try #require(scroll.refreshController)
+    let action = try #require(controller.action)
+    let initialCount = await transport.paths.count
+    let menuFinished = StoreTestSignal()
+    if state != .unavailable { await transport.holdNextRefresh() }
+    if state == .menuRefresh {
+        app.announcements.post = { text, _ in
+            if text == "Feeds refreshed." { menuFinished.send() }
+        }
+        let menuRefresh = try #require(app.feedRefreshAction(.all))
+        menuRefresh()
+        await transport.waitForPausedRefresh()
+    }
+
+    controller.beginRefreshing()
+    try #require(controller.isRefreshing)
+    try #require(NSApp.sendAction(action, to: controller.target, from: controller))
+    let task = try #require(attachment.task)
+    switch state {
+    case .unavailable:
+        await task.value
+        #expect(await transport.paths.count == initialCount)
+    case .menuRefresh:
+        await task.value
+        #expect(app.canCancelFeedRefresh)
+        #expect(await transport.paths.count == initialCount + 1)
+        await transport.releaseRefresh()
+        try await menuFinished.wait("the menu refresh to finish")
+    case .ready, .detachedDuringRefresh:
+        await transport.waitForPausedRefresh()
+        #expect(controller.isRefreshing)
+        if state == .detachedDuringRefresh {
+            let playlist = NativeEpisodeScrollView(podcast: false)
+            window.contentView = playlist
+            attachment.detach()
+            #expect(!controller.isRefreshing)
+            #expect(controller.action == nil && controller.target == nil)
+            #expect(playlist.refreshController == nil)
+            #expect(app.canCancelFeedRefresh)
+        }
+        await transport.releaseRefresh()
+        await task.value
+        let requests = await transport.paths.dropFirst(initialCount).filter { $0.hasSuffix("/refresh") }
+        #expect(requests == ["/api/subscriptions/s/refresh", "/api/subscriptions/t/refresh"])
+        #expect(app.feedRefreshStatus == "Feeds refreshed.")
+    }
+    #expect(!controller.isRefreshing)
+}
+#endif
+
 @MainActor @Test func manualFeedRefreshSaysWhenFeedsThatWerentDueWereChecked() async throws {
     let db = try LocalDatabase(path: ":memory:")
     let transport = FakeTransport()

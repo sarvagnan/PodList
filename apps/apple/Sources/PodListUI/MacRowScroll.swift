@@ -59,7 +59,8 @@ struct MacRowScroll: NSViewRepresentable {
         var menuAtRow: ((Int, IndexSet) -> EpisodeTableContextMenu.Presentation?)?
         weak var feedPullApp: ApplicationModel?
         var updatingRows = false
-        private var feedPull: MacFeedPullRefresh?
+        // The concrete attachment is available starting in macOS 27.
+        private var feedPull: NSObject?
         private var inputMonitor: Any?
         private weak var table: NSTableView?
         private var observation: NSObjectProtocol?
@@ -80,10 +81,9 @@ struct MacRowScroll: NSViewRepresentable {
             }
         }
         func stopObserving() {
-            feedPull?.detach()
-            feedPull = nil
             if let observation { NotificationCenter.default.removeObserver(observation) }
             observation = nil; table = nil
+            detachFeedPull()
             if let inputMonitor { NSEvent.removeMonitor(inputMonitor) }
             inputMonitor = nil
             pendingReselect = nil
@@ -91,6 +91,7 @@ struct MacRowScroll: NSViewRepresentable {
         isolated deinit {
             if let observation { NotificationCenter.default.removeObserver(observation) }
             if let inputMonitor { NSEvent.removeMonitor(inputMonitor) }
+            detachFeedPull()
         }
         private func findTable(_ view: NSView) -> NSTableView? {
             if let table = view as? NSTableView { return table }
@@ -123,19 +124,11 @@ struct MacRowScroll: NSViewRepresentable {
                 }
                 clip.postsBoundsChangedNotifications = true
                 observation = NotificationCenter.default.addObserver(forName: NSView.boundsDidChangeNotification, object: clip, queue: .main) { [weak self] _ in
-                    MainActor.assumeIsolated {
-                        self?.feedPull?.boundsChanged()
-                        self?.capture()
-                    }
+                    MainActor.assumeIsolated { self?.capture() }
                 }
             }
-            if let feedPullApp {
-                let pull = feedPull ?? MacFeedPullRefresh()
-                pull.attach(to: scrollView, app: feedPullApp, listViewport: directTable == nil ? self : nil)
-                feedPull = pull
-            } else if let feedPull {
-                feedPull.detach()
-                self.feedPull = nil
+            if #available(macOS 27, *) {
+                updateFeedPull(in: scrollView)
             }
             // The data source must have caught up before using its row ordinals.
             guard found.numberOfRows == rowCount else { return }
@@ -143,6 +136,7 @@ struct MacRowScroll: NSViewRepresentable {
                 restoring = true
                 // Rects are in document coordinates. Leave the row below the
                 // floating header and keep short lists at their native top.
+                // The refresh controller's temporary inset is outside contentInsets.
                 let header = found.headerView?.frame.height ?? 0
                 let top = clip.documentRect.minY - scrollView.contentInsets.top - (directTable == nil ? 0 : header)
                 let lastRow = found.rect(ofRow: found.numberOfRows - 1)
@@ -155,6 +149,25 @@ struct MacRowScroll: NSViewRepresentable {
             }
             if visibleRowsChanged != nil { capture() }
         }
+
+        @available(macOS 27, *)
+        private func updateFeedPull(in scroll: NSScrollView) {
+            // A SwiftUI List's probe must overlap its scroller while the native
+            // hierarchy is mounting, so a neighboring List can't acquire pull.
+            guard let feedPullApp, directTable != nil || scroll.bounds.intersects(convert(bounds, to: scroll)) else {
+                detachFeedPull()
+                return
+            }
+            if (feedPull as? MacFeedPullRefresh)?.matches(scroll, app: feedPullApp) == true { return }
+            detachFeedPull()
+            feedPull = MacFeedPullRefresh(scroll: scroll, app: feedPullApp)
+        }
+
+        private func detachFeedPull() {
+            if #available(macOS 27, *) { (feedPull as? MacFeedPullRefresh)?.detach() }
+            feedPull = nil
+        }
+
         func restoreAfterReload() { applied = nil; scheduleUpdate() }
         private func presentMenu(_ event: NSEvent) -> Bool {
             guard let menuAtRow, let table, let window = table.window,

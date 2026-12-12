@@ -14,6 +14,124 @@ func nativeTableFixture(_ rows: any NativeEpisodeRows, width: CGFloat = 660, pod
         drag: { _ in fatalError("No drag in this test") }, rowAction: { _, _ in })
 }
 
+@available(macOS 27, *)
+@MainActor
+@Test func nativePullRefreshFollowsEpisodeListScope() async throws {
+    let library = try await fixtureModel()
+    let app = ApplicationModel(store: MemoryConnectionStore(), automaticSync: false)
+    let scroll = NativeEpisodeScrollView(podcast: false)
+    let window = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 660, height: 260),
+                          styleMask: .titled, backing: .buffered, defer: false)
+    window.isReleasedWhenClosed = false
+    window.contentView = scroll
+    HiddenTestWindows.orderIn(window)
+    let coordinator = NativeEpisodeTable.Coordinator()
+    coordinator.attach(to: scroll)
+    defer {
+        coordinator.detach()
+        HiddenTestWindows.close(window)
+    }
+
+    var configuration = nativeTableFixture(EpisodeListProjection([library.row("a")]))
+    configuration.playlist = true
+    coordinator.apply(configuration, to: scroll)
+    await flushNativeTableUpdate()
+    #expect(scroll.refreshController == nil)
+
+    configuration.playlist = false
+    configuration.feedPullApp = app
+    coordinator.apply(configuration, to: scroll)
+    await flushNativeTableUpdate()
+    let controller = try #require(scroll.refreshController)
+    coordinator.apply(configuration, to: scroll)
+    await flushNativeTableUpdate()
+    #expect(scroll.refreshController === controller)
+
+    configuration.playlist = true
+    configuration.feedPullApp = nil
+    coordinator.apply(configuration, to: scroll)
+    await flushNativeTableUpdate()
+    #expect(scroll.refreshController == nil)
+    #expect(!controller.isRefreshing)
+
+    let other = NSRefreshController()
+    scroll.refreshController = other
+    configuration.playlist = false
+    configuration.feedPullApp = app
+    coordinator.apply(configuration, to: scroll)
+    await flushNativeTableUpdate()
+    coordinator.detach()
+    #expect(scroll.refreshController === other)
+}
+
+@available(macOS 27, *)
+@MainActor
+@Test func nativePullRefreshInsetDoesNotChangeTheSavedRow() async throws {
+    let library = try await fixtureModel()
+    let app = ApplicationModel(store: MemoryConnectionStore(), automaticSync: false)
+    let scroll = NativeEpisodeScrollView(podcast: false)
+    let window = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 660, height: 200),
+                          styleMask: .titled, backing: .buffered, defer: false)
+    window.isReleasedWhenClosed = false
+    window.contentView = scroll
+    HiddenTestWindows.orderIn(window)
+    let coordinator = NativeEpisodeTable.Coordinator()
+    coordinator.attach(to: scroll)
+    defer {
+        coordinator.detach()
+        HiddenTestWindows.close(window)
+    }
+
+    let rows = EpisodeListProjection(["a", "b", "c", "d", "e", "f"].map { library.row($0) })
+    let first = RowAnchor(id: "a", index: 0)
+    let second = RowAnchor(id: "b", index: 1)
+    var saved: RowAnchor? = first
+    var writes: [RowAnchor?] = []
+    var configuration = nativeTableFixture(rows, anchor: Binding(get: { saved }, set: {
+        saved = $0
+        writes.append($0)
+    }))
+    configuration.feedPullApp = app
+    coordinator.apply(configuration, to: scroll)
+    scroll.layoutSubtreeIfNeeded()
+    await flushNativeTableUpdate()
+    let header = try #require(scroll.table.headerView).frame.height
+    #expect(header > 0)
+    let clip = scroll.contentView
+    let top = clip.bounds.minY
+    #expect(top == -header)
+    let topInset = scroll.contentInsets.top
+
+    let controller = try #require(scroll.refreshController)
+    controller.beginRefreshing()
+    try #require(controller.isRefreshing)
+    // Exercise the extra clip space independently of the native animation,
+    // which does not always advance in a transparent test window.
+    clip.setBoundsOrigin(NSPoint(x: clip.bounds.minX, y: top - 60))
+    try #require(clip.bounds.minY < top)
+    #expect(scroll.contentInsets.top == topInset)
+    #expect(saved == first)
+    #expect(writes.isEmpty)
+
+    // A saved row restores at the normal floating-header offset.
+    saved = second
+    coordinator.apply(configuration, to: scroll)
+    await flushNativeTableUpdate()
+    let rowTop = scroll.table.rect(ofRow: 1).minY - header
+    #expect(clip.bounds.minY == rowTop)
+    controller.endRefreshing()
+    #expect(clip.bounds.minY == rowTop)
+    #expect(saved == second)
+    #expect(writes.isEmpty)
+}
+
+@MainActor
+private func flushNativeTableUpdate() async {
+    await withCheckedContinuation { continuation in
+        DispatchQueue.main.async { continuation.resume() }
+    }
+}
+
 @MainActor
 @Test func nativeEpisodeTableReconcilesSelectionByIDAcrossReloads() async throws {
     let library = try await fixtureModel()
