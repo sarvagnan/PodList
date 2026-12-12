@@ -57,10 +57,12 @@ export function PullToRefresh({ root }: { readonly root: RefObject<HTMLElement |
     let wheelArea: HTMLElement | undefined
 
     // In both builds the central list scrolls the page. Other panes scroll independently.
-    const canPull = () =>
+    const atTop = () =>
       (document.scrollingElement?.scrollTop ?? 0) <= 0 &&
       // While pinch-zoomed, a drag pans the page and scrollTop can stay 0 below its top.
-      (window.visualViewport?.scale ?? 1) <= 1 &&
+      (window.visualViewport?.scale ?? 1) <= 1
+    const canPull = () =>
+      atTop() &&
       registry.get(feedRefreshAtom).kind !== "running" &&
       !registry.get(refreshFeedsAtom).waiting &&
       window.getSelection()?.isCollapsed !== false
@@ -69,13 +71,11 @@ export function PullToRefresh({ root }: { readonly root: RefObject<HTMLElement |
       if (!finger) return
       finger = undefined
       hint.hidden = true
-      window.removeEventListener("touchmove", moveTouch, true)
     }
-    const validTouch = (active: Finger) =>
+    const sameList = (active: Finger) =>
       main.contains(active.area) &&
       active.area.dataset.pullToRefresh === "" &&
-      !active.target.closest("[data-episode-swipe-active], [data-popup-open], [inert]") &&
-      canPull()
+      !active.target.closest("[data-episode-swipe-active], [data-popup-open], [inert]")
 
     const moveTouch = (event: TouchEvent) => {
       if (!finger) return
@@ -85,7 +85,8 @@ export function PullToRefresh({ root }: { readonly root: RefObject<HTMLElement |
         touch?.identifier !== finger.id ||
         !event.cancelable ||
         event.defaultPrevented ||
-        !validTouch(finger)
+        !atTop() ||
+        !sameList(finger)
       ) {
         cancelTouch()
         return
@@ -100,13 +101,24 @@ export function PullToRefresh({ root }: { readonly root: RefObject<HTMLElement |
       // Chrome keeps the rest of the gesture for itself unless its first move is cancelled,
       // and that move can be too short to have decided the pull.
       if (y > Math.abs(x)) event.preventDefault()
-      if (distance === 0) return
+      // A pull during a refresh does nothing, but is still kept from reloading the page.
+      if (distance === 0 || !canPull()) return
       finger.distance = distance
       finger.peak = Math.max(finger.peak, distance)
       hint.hidden = false
       hint.style.setProperty("--pull-distance", `${Math.min(distance / 2, 60)}px`)
       hint.toggleAttribute("data-armed", touchPullArmed(distance))
     }
+
+    // Chrome decides as a finger lands whether the page may hold its scrolling back, so this
+    // listener has to be there already. Below the top it is gone and scrolling never waits.
+    const watchMoves = () => {
+      if (atTop())
+        window.addEventListener("touchmove", moveTouch, { capture: true, passive: false })
+      else window.removeEventListener("touchmove", moveTouch, true)
+    }
+    watchMoves()
+    window.addEventListener("scroll", watchMoves, passive)
 
     window.addEventListener(
       "touchstart",
@@ -117,7 +129,7 @@ export function PullToRefresh({ root }: { readonly root: RefObject<HTMLElement |
         if (target.closest(touchExcluded)) return
         const area = listArea(target, main)
         const touch = event.touches[0]
-        if (!area || !touch || !canPull()) return
+        if (!area || !touch || !atTop()) return
         finger = {
           id: touch.identifier,
           x: touch.clientX,
@@ -128,8 +140,6 @@ export function PullToRefresh({ root }: { readonly root: RefObject<HTMLElement |
           distance: 0,
           peak: 0
         }
-        // Only a downward move is kept from native scrolling.
-        window.addEventListener("touchmove", moveTouch, { capture: true, passive: false })
       },
       passive
     )
@@ -140,7 +150,8 @@ export function PullToRefresh({ root }: { readonly root: RefObject<HTMLElement |
           finger &&
           event.touches.length === 0 &&
           touchPullArmed(finger.distance) &&
-          validTouch(finger)
+          sameList(finger) &&
+          canPull()
         cancelTouch()
         if (commit) refresh("start")
       },
@@ -164,6 +175,7 @@ export function PullToRefresh({ root }: { readonly root: RefObject<HTMLElement |
     )
     return () => {
       cancelTouch()
+      window.removeEventListener("touchmove", moveTouch, true)
       listeners.abort()
     }
   }, [refresh, registry, root])
