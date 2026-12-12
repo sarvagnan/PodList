@@ -23,7 +23,7 @@ type WheelSample = Pick<WheelEvent, "timeStamp" | "deltaMode" | "deltaX" | "delt
 
 export function nextWheelPull(
   previous: WheelPull | undefined,
-  { timeStamp, deltaMode, deltaX, deltaY, ctrlKey, wheelDeltaY }: WheelSample,
+  { timeStamp, deltaMode, deltaX, deltaY, ctrlKey, wheelDeltaY = 0 }: WheelSample,
   canPull: (starting: boolean) => boolean
 ): WheelPull {
   const starting = previous === undefined || timeStamp - previous.timeStamp >= wheelIdleMs
@@ -34,7 +34,10 @@ export function nextWheelPull(
     ctrlKey ||
     deltaMode !== 0 ||
     -deltaY <= Math.abs(deltaX) ||
-    wheelDeltaY !== -3 * deltaY ||
+    // A trackpad's whole wheelDeltaY is three times its deltaY, which can have a fraction.
+    Math.abs(wheelDeltaY + 3 * deltaY) >= 3 ||
+    // A mouse wheel moves in whole notches of 120, which can match the trackpad ratio.
+    (starting && wheelDeltaY % 120 === 0) ||
     !canPull(starting)
   ) {
     return { timeStamp, distance: null }

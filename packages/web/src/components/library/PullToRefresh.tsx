@@ -16,7 +16,9 @@ const touchExcluded =
 
 function listArea(target: EventTarget | null, main: HTMLElement) {
   if (!(target instanceof Element) || !main.contains(target) || target.closest(excluded)) return
-  const area = target.closest<HTMLElement>(areaSelector)
+  // A short list leaves empty page below it; a pull there is for the same list.
+  const area =
+    target.closest<HTMLElement>(areaSelector) ?? main.querySelector<HTMLElement>(areaSelector)
   if (!area || area.dataset.pullToRefresh !== "") return
   for (let node: Element | null = target; node && node !== main; node = node.parentElement) {
     if (
@@ -57,6 +59,8 @@ export function PullToRefresh({ root }: { readonly root: RefObject<HTMLElement |
     // In both builds the central list scrolls the page. Other panes scroll independently.
     const canPull = () =>
       (document.scrollingElement?.scrollTop ?? 0) <= 0 &&
+      // While pinch-zoomed, a drag pans the page and scrollTop can stay 0 below its top.
+      (window.visualViewport?.scale ?? 1) <= 1 &&
       registry.get(feedRefreshAtom).kind !== "running" &&
       !registry.get(refreshFeedsAtom).waiting &&
       window.getSelection()?.isCollapsed !== false
@@ -86,15 +90,17 @@ export function PullToRefresh({ root }: { readonly root: RefObject<HTMLElement |
         cancelTouch()
         return
       }
-      const distance = touchPullDistance(
-        finger.peak,
-        touch.clientX - finger.x,
-        touch.clientY - finger.y,
-        event.timeStamp - finger.started
-      )
-      if (distance === null) cancelTouch()
-      if (!distance) return
-      event.preventDefault()
+      const x = touch.clientX - finger.x
+      const y = touch.clientY - finger.y
+      const distance = touchPullDistance(finger.peak, x, y, event.timeStamp - finger.started)
+      if (distance === null) {
+        cancelTouch()
+        return
+      }
+      // Chrome keeps the rest of the gesture for itself unless its first move is cancelled,
+      // and that move can be too short to have decided the pull.
+      if (y > Math.abs(x)) event.preventDefault()
+      if (distance === 0) return
       finger.distance = distance
       finger.peak = Math.max(finger.peak, distance)
       hint.hidden = false
@@ -122,7 +128,7 @@ export function PullToRefresh({ root }: { readonly root: RefObject<HTMLElement |
           distance: 0,
           peak: 0
         }
-        // Cancel native scrolling only for a downward pull whose intent has been resolved.
+        // Only a downward move is kept from native scrolling.
         window.addEventListener("touchmove", moveTouch, { capture: true, passive: false })
       },
       passive

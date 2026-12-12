@@ -51,8 +51,15 @@ describe("trackpad pull", () => {
     expect(wheelPullArmed(nextWheelPull(sameGesture, wheel(450, 100), allowed))).toBe(true)
   })
 
+  test("accepts the fractional movement Chromium can report", () => {
+    const start = nextWheelPull(undefined, { ...wheel(0, 50.4), wheelDeltaY: 151 }, allowed)
+    const armed = nextWheelPull(start, { ...wheel(30, 35.7), wheelDeltaY: 107 }, allowed)
+    expect(wheelPullArmed(armed)).toBe(true)
+  })
+
   test.each([
     { wheelDeltaY: 120 },
+    { deltaY: -40, wheelDeltaY: 120 },
     { deltaMode: 1 },
     { deltaX: -110 },
     { ctrlKey: true },

@@ -95,3 +95,49 @@ test("a short pull and a pull starting below the top do not refresh", async ({ p
     demo.stop()
   }
 })
+
+test("a pull on the empty page below a short list also counts", async ({ page, context }) => {
+  const demo: { base: string; stop: () => void } = await startDemo()
+  try {
+    await page.goto(`${demo.base}/library`)
+    await expect(page.getByRole("link", { name: "Deep Field", exact: true })).toBeVisible()
+    const list = await page.locator("[data-pull-to-refresh]").boundingBox()
+    if (!list) throw new Error("The Podcasts list has no box")
+    const indicator = page.locator("[data-pull-indicator]")
+    const below = await touchPull(context, page, 100, list.y + list.height + 30)
+    await below.move(fullPull)
+    await expect(indicator).toHaveAttribute("data-armed")
+    await below.move([4, 8, 14, 25, 42, 20])
+    await expect(indicator).toBeHidden()
+    await below.release()
+  } finally {
+    demo.stop()
+  }
+})
+
+test("dragging a zoomed page pans it and does not refresh", async ({ page, context }) => {
+  const demo: { base: string; stop: () => void } = await startDemo()
+  try {
+    await page.goto(`${demo.base}/library`)
+    await expect(page.getByRole("link", { name: "Deep Field", exact: true })).toBeVisible()
+    const cdp = await context.newCDPSession(page)
+    await cdp.send("Emulation.setPageScaleFactor", { pageScaleFactor: 2 })
+    const pageTop = () => page.evaluate(() => Math.round(window.visualViewport?.pageTop ?? 0))
+    const pan = await touchPull(context, page, 100, 250)
+    await pan.move([-10, -40, -80, -110])
+    await pan.release()
+    // Let the pan's momentum end; a touch before that only stops it.
+    await page.waitForTimeout(500)
+    const panned = await pageTop()
+    expect(panned).toBeGreaterThan(60)
+    expect(await page.evaluate(() => document.scrollingElement?.scrollTop)).toBe(0)
+
+    const drag = await touchPull(context, page, 100, 100)
+    await drag.move(fullPull)
+    await expect(page.locator("[data-pull-indicator]")).toBeHidden()
+    await expect.poll(pageTop).toBeLessThan(panned)
+    await drag.release()
+  } finally {
+    demo.stop()
+  }
+})
