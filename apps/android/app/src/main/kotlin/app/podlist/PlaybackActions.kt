@@ -54,7 +54,12 @@ internal fun PlaylistPage(playlist: Playlist, data: ScreenData, session: Session
             }
         }
         if (tab == 2) TimelineScreen(playlist, data, session, open) { tab = 0 }
-        else if (tab == 0) EntryList(playlist, data, session, { id -> open("episode:$id") }, reveal = revealEpisode?.let { Reveal("playlist:${playlist.id}", it, revealToken) }, revealConsumed = { revealEpisode = null })
+        else if (tab == 0) {
+            val swipeSettings by model.episodeSwipes.collectAsState()
+            EntryList(playlist, data, session, { id -> open("episode:$id") },
+                reveal = revealEpisode?.let { Reveal("playlist:${playlist.id}", it, revealToken) },
+                swipeSettings = swipeSettings, revealConsumed = { revealEpisode = null })
+        }
         else {
             val episodesById = data.episodesById
             LazyColumn(state = rememberBrowsingListState("history")) {
@@ -111,14 +116,6 @@ internal fun performDownloadAction(downloads: AndroidDownloads, episode: String,
         DownloadPhase.Queued, DownloadPhase.Transferring -> { downloads.cancel(episode); downloads.offerRequestUndo(listOf(episode), true, R.string.download_stopped) }
         else -> { downloads.download(episode); downloads.offerRequestUndo(listOf(episode), false, R.string.m4_downloads_requested) }
     }
-}
-
-internal fun AppModel.setEpisodePlayed(episode: String, played: Boolean) {
-    edit(if (played) Change.MarkPlayed(episode, PlayedSource.User) else Change.MarkUnplayed(episode))
-}
-
-internal fun AppModel.setEpisodeStar(episode: String, starred: Boolean) {
-    edit(Change.SetStar(episode, starred))
 }
 
 @Composable

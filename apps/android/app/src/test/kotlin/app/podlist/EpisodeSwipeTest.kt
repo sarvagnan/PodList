@@ -29,7 +29,7 @@ class EpisodeSwipeTest {
 
     @Test fun `toggle labels and icons describe the effect on the current Episode`() {
         assertEquals(EpisodeActionDisplay(R.string.star, R.drawable.ic_star), starActionDisplay(false))
-        assertEquals(EpisodeActionDisplay(R.string.remove_star, R.drawable.ic_star_outline), starActionDisplay(true))
+        assertEquals(EpisodeActionDisplay(R.string.unstar, R.drawable.ic_star_outline), starActionDisplay(true))
         assertEquals(EpisodeActionDisplay(R.string.mark_played, R.drawable.ic_played), playedActionDisplay(false))
         assertEquals(EpisodeActionDisplay(R.string.mark_unplayed, R.drawable.ic_unplayed), playedActionDisplay(true))
     }

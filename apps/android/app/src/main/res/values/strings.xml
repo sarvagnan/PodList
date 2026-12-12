@@ -129,7 +129,6 @@
     <string name="mark_unplayed">Mark Unplayed</string>
     <string name="star">Star</string>
     <string name="unstar">Unstar</string>
-    <string name="remove_star">Remove Star</string>
     <string name="episode_swipe_right">Swipe right</string>
     <string name="episode_swipe_left">Swipe left</string>
     <string name="episode_swipe_add_to_playlist">Add to Playlist</string>

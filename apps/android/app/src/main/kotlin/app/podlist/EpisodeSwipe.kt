@@ -50,7 +50,7 @@ internal fun EpisodeSwipeAction.availableForRow(enabled: Boolean, selecting: Boo
 internal data class EpisodeActionDisplay(val label: Int, val icon: Int)
 
 internal fun starActionDisplay(starred: Boolean) = if (starred) {
-    EpisodeActionDisplay(R.string.remove_star, R.drawable.ic_star_outline)
+    EpisodeActionDisplay(R.string.unstar, R.drawable.ic_star_outline)
 } else {
     EpisodeActionDisplay(R.string.star, R.drawable.ic_star)
 }
@@ -82,16 +82,29 @@ internal fun releasedEpisodeSwipe(dx: Float, threshold: Float, canSwipeRight: Bo
 
 private class SwipeMotion {
     var offset by mutableFloatStateOf(0f)
+        private set
+    var reveal by mutableStateOf<EpisodeActionDisplay?>(null)
+        private set
     var coordinates: LayoutCoordinates? = null
     private var animation: Job? = null
 
     fun start() { animation?.cancel() }
+
+    fun moveTo(next: Float, right: EpisodeActionDisplay?, left: EpisodeActionDisplay?) {
+        offset = next
+        reveal = when {
+            next > 0f -> right
+            next < 0f -> left
+            else -> null
+        }
+    }
 
     fun springBack(scope: CoroutineScope) {
         animation = scope.launch {
             animate(offset, 0f, animationSpec = spring(
                 dampingRatio = Spring.DampingRatioNoBouncy, stiffness = Spring.StiffnessMediumLow
             )) { value, _ -> offset = value }
+            reveal = null
         }
     }
 }
@@ -104,12 +117,8 @@ internal fun EpisodeSwipeSurface(
     onAction: (EpisodeSwipeDirection) -> Unit,
     content: @Composable (Modifier) -> Unit
 ) {
-    if (right == null && left == null) {
-        content(Modifier)
-        return
-    }
-
-    val motion = remember(episode) { SwipeMotion() }
+    // The list item owns its motion even if a Podcast Episode receives its Library ID mid-spring.
+    val motion = remember { SwipeMotion() }
     val scope = rememberCoroutineScope()
     val latestAction by rememberUpdatedState(onAction)
     val rightLabel = right?.let { stringResource(it.label) }
@@ -135,7 +144,7 @@ internal fun EpisodeSwipeSurface(
     val leftEdge = gestures.getLeft(density, layoutDirection)
     val rightEdge = gestures.getRight(density, layoutDirection)
     // The row never settles at a dismissed position. Its distance at release alone decides the action.
-    Box(Modifier.fillMaxWidth().clipToBounds().onGloballyPositioned { motion.coordinates = it }
+    val swipeInput = if (right == null && left == null) Modifier else Modifier.onGloballyPositioned { motion.coordinates = it }
         .pointerInput(episode, right, left, leftEdge, rightEdge) {
             awaitEachGesture {
                 val down = awaitFirstDown(requireUnconsumed = false)
@@ -170,7 +179,7 @@ internal fun EpisodeSwipeSurface(
                             motion.start()
                             dragging = true
                         }
-                        motion.offset = episodeSwipeOffset(delta.x, right != null, left != null)
+                        motion.moveTo(episodeSwipeOffset(delta.x, right != null, left != null), right, left)
                         change.consume()
                     }
                 } finally {
@@ -178,10 +187,11 @@ internal fun EpisodeSwipeSurface(
                 }
                 released?.let(latestAction)
             }
-        }) {
+        }
+    Box(Modifier.fillMaxWidth().clipToBounds().then(swipeInput)) {
         val direction = shownDirection
-        val revealed = if (direction == Right) right else if (direction == Left) left else null
-        if (revealed != null) {
+        val revealed = motion.reveal
+        if (direction != null && revealed != null) {
             val background = MaterialTheme.colorScheme.secondaryContainer
             Row(
                 Modifier.matchParentSize().drawWithContent {
@@ -201,7 +211,7 @@ internal fun EpisodeSwipeSurface(
             }
         }
         Column(Modifier.fillMaxWidth().graphicsLayer { translationX = motion.offset }) {
-            content(Modifier.semantics { customActions = actions })
+            content(if (actions.isEmpty()) Modifier else Modifier.semantics { customActions = actions })
         }
     }
 }

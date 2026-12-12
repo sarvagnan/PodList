@@ -544,7 +544,7 @@ internal fun EpisodeRow(
     entryIndex: Int = -1,
     entryPlaylistObj: Playlist? = null,
     swipeSettings: EpisodeSwipeSettings? = null,
-    resolveSwipeEpisode: ((Row, (String) -> Unit) -> Unit)? = null,
+    resolveSwipeEpisode: ((Row, (episode: String, requiredResolution: Boolean) -> Unit) -> Unit)? = null,
     onClick: (() -> Unit)? = null
 ) {
     val model = LocalAppModel.current
@@ -588,15 +588,23 @@ internal fun EpisodeRow(
     fun runSwipe(direction: EpisodeSwipeDirection) {
         val action = swipeSettings?.get(direction) ?: return
         if (!action.availableForRow(swipesEnabled, selection?.ids?.isNotEmpty() == true, hasAudio)) return
-        fun withEpisode(run: (String) -> Unit) {
-            if (resolveSwipeEpisode == null) run(id) else resolveSwipeEpisode(row, run)
+        fun withEpisode(run: (String, Boolean) -> Unit) {
+            if (resolveSwipeEpisode == null) run(id, false) else resolveSwipeEpisode(row, run)
         }
         when (action) {
             EpisodeSwipeAction.Play -> playEpisode()
             EpisodeSwipeAction.AddToPlaylist -> addEpisode()
-            EpisodeSwipeAction.Star -> withEpisode { model.setEpisodeStar(it, !starred) }
-            EpisodeSwipeAction.MarkPlayed -> withEpisode { model.setEpisodePlayed(it, !played) }
-            EpisodeSwipeAction.Download -> withEpisode { performDownloadAction(downloads, it, downloads.status.value[it]?.phase) }
+            EpisodeSwipeAction.Star -> withEpisode { episode, _ -> model.edit(Change.SetStar(episode, !starred)) }
+            EpisodeSwipeAction.MarkPlayed -> withEpisode { episode, _ ->
+                model.edit(if (played) Change.MarkUnplayed(episode) else Change.MarkPlayed(episode, PlayedSource.User))
+            }
+            EpisodeSwipeAction.Download -> withEpisode { episode, requiredResolution ->
+                val phase = downloads.status.value[episode]?.phase
+                // An unresolved row offered Download. It never offered cancellation or removal.
+                if (!requiredResolution || phase == null || phase == DownloadPhase.Failed) {
+                    performDownloadAction(downloads, episode, phase)
+                }
+            }
             EpisodeSwipeAction.None -> Unit
         }
     }
@@ -637,7 +645,7 @@ internal fun EpisodeRow(
         }
     }
     Column(Modifier.background(if (selecting && isSelected) MaterialTheme.colorScheme.secondaryContainer else androidx.compose.ui.graphics.Color.Transparent)) {
-        EpisodeSwipeSurface(id, display(swipeSettings?.right), display(swipeSettings?.left), ::runSwipe) { swipeSemantics ->
+        val content: @Composable (Modifier) -> Unit = { swipeSemantics ->
             val interaction = when {
                 selecting -> Modifier.toggleable(isSelected, role = Role.Checkbox) { selection?.toggle(id) }.semantics(mergeDescendants = true) {}
                 onClick != null && selection != null -> Modifier.combinedClickable(onClick = onClick, onLongClickLabel = stringResource(R.string.select_episode), onLongClick = { selection.toggle(id) })
@@ -661,6 +669,8 @@ internal fun EpisodeRow(
             }
             if (showActions && !selecting && stacked) Row(Modifier.fillMaxWidth().padding(horizontal = 8.dp), horizontalArrangement = Arrangement.End) { actions() }
         }
+        if (swipeSettings == null) content(Modifier)
+        else EpisodeSwipeSurface(id, display(swipeSettings.right), display(swipeSettings.left), ::runSwipe, content)
 
         actionError()
         if (!detail) ContentDivider()
@@ -712,21 +722,16 @@ internal fun EpisodeDetail(data: ScreenData, session: Session,
                 ActionGrid {
                     LabelledAction(R.drawable.ic_playlist_add, stringResource(R.string.add), accessibilityLabel = stringResource(R.string.add_to_playlist), enabled = actionsEnabled) { act(add) }
                     val played = data.state.episodeStates[id]?.played != null
-                    val playedAction = playedActionDisplay(played)
-                    LabelledAction(playedAction.icon, stringResource(playedAction.label), enabled = actionsEnabled) {
-                        act { model.setEpisodePlayed(it, !played) }
+                    LabelledAction(if (played) R.drawable.ic_unplayed else R.drawable.ic_played, stringResource(if (played) R.string.mark_unplayed else R.string.mark_played), enabled = actionsEnabled) {
+                        act { model.edit(if (played) Change.MarkUnplayed(it) else Change.MarkPlayed(it, PlayedSource.User)) }
                     }
                     val starred = data.state.episodeStates[id]?.starred == true
-                    val starAction = starActionDisplay(starred)
-                    LabelledAction(starAction.icon, stringResource(starAction.label), enabled = actionsEnabled) {
-                        act { model.setEpisodeStar(it, !starred) }
+                    LabelledAction(if (starred) R.drawable.ic_star else R.drawable.ic_star_outline, stringResource(if (starred) R.string.unstar else R.string.star), enabled = actionsEnabled) {
+                        act { model.edit(Change.SetStar(it, !starred)) }
                     }
                     if (resolve == null) DownloadAction(id, session)
                     else LabelledAction(R.drawable.ic_download, stringResource(R.string.download), enabled = actionsEnabled) {
-                        act {
-                            val downloads = model.downloads(session)
-                            performDownloadAction(downloads, it, downloads.status.value[it]?.phase)
-                        }
+                        act { val downloads = model.downloads(session); downloads.download(it); downloads.offerRequestUndo(listOf(it), false, R.string.m4_downloads_requested) }
                     }
                 }
                 if (resolve == null) DownloadStatus(id, session, Modifier.padding(horizontal = 16.dp))

@@ -384,9 +384,9 @@ internal fun PodcastPageScreen(result: DirectoryResult, data: ScreenData, sessio
     BackHandler(enabled = armed) { confirmation = confirmation.disarm() }
     val selection = LocalEpisodeSelection.current.takeIf { feed == null }
     val swipeSettings by model.episodeSwipes.collectAsState()
-    val resolveSwipeEpisode: (Row, (String) -> Unit) -> Unit = { row, action ->
+    val resolveSwipeEpisode: (Row, (String, Boolean) -> Unit) -> Unit = { row, action ->
         val episode = row["id"] as String
-        if (episode in localIds) action(episode) else resolve(row, action)
+        if (episode in localIds) action(episode, false) else resolve(row) { action(it, true) }
     }
     LaunchedEffect(selection?.ids) {
         if (selection?.ids?.isNotEmpty() == true) confirmation = confirmation.disarm()

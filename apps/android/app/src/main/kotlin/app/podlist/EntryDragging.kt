@@ -24,6 +24,7 @@ import androidx.compose.ui.layout.positionInWindow
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.unit.dp
+import app.podlist.data.EpisodeSwipeSettings
 import app.podlist.domain.Playlist
 import kotlinx.coroutines.delay
 
@@ -48,7 +49,7 @@ internal class EntryDragState(val list: LazyListState) {
 internal val LocalEntryDrag = staticCompositionLocalOf<EntryDragState?> { null }
 
 @Composable
-internal fun EntryList(playlist: Playlist, data: ScreenData, session: Session, openEpisode: (String) -> Unit, header: (LazyListScope.() -> Unit)? = null, reveal: Reveal? = null, revealConsumed: () -> Unit = {}) {
+internal fun EntryList(playlist: Playlist, data: ScreenData, session: Session, openEpisode: (String) -> Unit, header: (LazyListScope.() -> Unit)? = null, reveal: Reveal? = null, swipeSettings: EpisodeSwipeSettings? = null, revealConsumed: () -> Unit = {}) {
     val model = LocalAppModel.current
     val playback = model.playback.collectAsState()
     val playingPlaylist by remember(playback) {
@@ -95,7 +96,6 @@ internal fun EntryList(playlist: Playlist, data: ScreenData, session: Session, o
         }
     }
     val selection = LocalEpisodeSelection.current
-    val swipeSettings by model.episodeSwipes.collectAsState()
     SideEffect {
         if (selection != null) {
             if (selection.order != entryIds) selection.order = entryIds
