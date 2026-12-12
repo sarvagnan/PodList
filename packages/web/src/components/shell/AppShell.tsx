@@ -57,6 +57,7 @@ import { leftFrom, selectorFor } from "../../lib/returnFocus.ts"
 import { inMacApp } from "../../lib/share.ts"
 import { useMinWidth } from "../../lib/useWide.ts"
 import { backSeconds, forwardSeconds } from "../../playback/Playback.ts"
+import { EpisodeSwipes } from "../episodes/EpisodeSwipes.tsx"
 import { Tip } from "../feedback/Tip.tsx"
 import { Toasts } from "../feedback/Toasts.tsx"
 import { UndoShortcut } from "../feedback/UndoShortcut.tsx"
@@ -1170,6 +1171,7 @@ export function AppShell() {
 
 function Shell() {
   const panes = useDesktopPanes()
+  const main = useRef<HTMLElement>(null)
   const sidebarWidth = panes?.panes.sidebar
     ? panes.visible
       ? `min(${panes.panes.sidebarWidth}px, calc(100vw - 715px))`
@@ -1220,10 +1222,12 @@ function Shell() {
         <ResponsiveSidebar />
       )}
       <main
+        ref={main}
         id="main"
         tabIndex={-1}
         className={`min-w-0 flex-1 outline-none ${panes ? "pb-[max(112px,var(--desktop-player,0px))]" : "pb-44 md:pb-[max(112px,var(--desktop-player,0px))]"}`}
       >
+        <EpisodeSwipes root={main} />
         {panes && <DesktopPaneToolbar />}
         <VersionNotice />
         <FirstRun />

@@ -14,6 +14,7 @@ import { playbackAtom, recordAtom } from "../../app/runtime.ts"
 import { AddToPlaylist } from "../../components/episodes/AddToPlaylist.tsx"
 import { DesktopEpisodeInspector } from "../../components/episodes/DesktopEpisodeInspector.tsx"
 import { EpisodeDetail } from "../../components/episodes/EpisodeDetail.tsx"
+import { episodeToggleCommands } from "../../components/episodes/episodeSwipeCommands.ts"
 import { useEpisodeActions } from "../../components/episodes/useEpisodeActions.ts"
 import { Tip } from "../../components/feedback/Tip.tsx"
 import { useConfirm } from "../../components/feedback/useConfirm.ts"
@@ -560,6 +561,7 @@ function PlaylistDetail() {
                       ? { label: "Pause", run: () => control({ _tag: "toggle" }) }
                       : {
                           label: "Play from here",
+                          swipe: "play",
                           run: () =>
                             control(
                               live
@@ -607,16 +609,7 @@ function PlaylistDetail() {
                         ]
                       : []),
                     { separator: true },
-                    {
-                      label: starred ? "Unstar" : "Star",
-                      run: () =>
-                        void act({ _tag: "Star", episodeId: entry.episodeId, starred: !starred })
-                    },
-                    {
-                      label: played ? "Mark Unplayed" : "Mark Played",
-                      run: () =>
-                        void act({ _tag: "Played", episodeId: entry.episodeId, played: !played })
-                    },
+                    ...episodeToggleCommands(entry.episodeId, starred, played, act),
                     { separator: true },
                     {
                       label: desktopBuild ? "Show Episode Inspector" : "Open Episode",
@@ -637,6 +630,7 @@ function PlaylistDetail() {
                       ? [
                           {
                             label: "Add to a Playlist…",
+                            swipe: "add" as const,
                             run: () => setAdding({ id: entry.episodeId, title })
                           }
                         ]
@@ -662,6 +656,7 @@ function PlaylistDetail() {
                   <SortableRow key={entry.episodeId} id={entry.episodeId}>
                     {(sortable) => (
                       <RowMenu
+                        swipe={title !== undefined && !sortable.dragging}
                         commands={commands}
                         canEdit={canEdit}
                         wide={wide}
@@ -703,6 +698,7 @@ function PlaylistDetail() {
                               type="button"
                               data-cell=""
                               {...sortable.handle}
+                              data-episode-swipe-ignore=""
                               disabled={Boolean(search.query)}
                               aria-label={`Move ${title ?? "Entry"}`}
                               tabIndex={-1}

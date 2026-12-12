@@ -1,3 +1,5 @@
+import { isSwipeAction, type SwipeAction, type SwipeDirection } from "./swipeActions.ts"
+
 // Small per-Device conveniences kept in browser storage: where you were, and which
 // Playlist Next / Last go to (DATA-06). Storage can be missing or refuse; then nothing is
 // remembered and the app opens on its defaults.
@@ -53,6 +55,16 @@ export const starterViewsMade = {
 export const singleKeyShortcuts = {
   get: () => read("single-key-shortcuts") !== "off",
   set: (on: boolean) => write("single-key-shortcuts", on ? null : "off")
+}
+
+const swipeDefaults: Record<SwipeDirection, SwipeAction> = { right: "play", left: "star" }
+
+export const episodeSwipe = {
+  get: (direction: SwipeDirection): SwipeAction => {
+    const value = read(`swipe-${direction}`)
+    return isSwipeAction(value) ? value : swipeDefaults[direction]
+  },
+  set: (direction: SwipeDirection, action: SwipeAction) => write(`swipe-${direction}`, action)
 }
 
 /** Whether a Subscription's settings are shown on a narrow screen (DATA-06). */

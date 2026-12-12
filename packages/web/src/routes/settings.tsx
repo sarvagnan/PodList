@@ -4,6 +4,7 @@ import { Operation, PlaybackSettings, State } from "@podlist/domain"
 import { createFileRoute, Link, useNavigate } from "@tanstack/react-router"
 import { Schema } from "effect"
 import { useEffect, useId, useRef, useState } from "react"
+import { localClient } from "#client"
 import { useAppState } from "../app/hooks.ts"
 import { recordAtom } from "../app/runtime.ts"
 import { AutomationSettings } from "../automation/AutomationSettings.tsx"
@@ -17,7 +18,13 @@ import { DesktopConnectionSettings } from "../components/shell/DesktopConnection
 import { desktopBuild } from "../components/shell/DesktopPanes.tsx"
 import { showGettingStarted } from "../components/shell/FirstRun.tsx"
 import { PageHeader } from "../components/shell/PageHeader.tsx"
-import { desktopSettingsPane, singleKeyShortcuts } from "../lib/remembered.ts"
+import { desktopSettingsPane, episodeSwipe, singleKeyShortcuts } from "../lib/remembered.ts"
+import {
+  hasTouchInput,
+  isSwipeAction,
+  swipeChoices,
+  type SwipeDirection
+} from "../lib/swipeActions.ts"
 
 // Settings (CONTEXT.md › Playback Settings, Trash): the global Playback Settings, which a
 // podcast's own settings can override, and how long the Trash keeps deleted Playlists.
@@ -35,6 +42,34 @@ const speeds = desktopBuild
   : [0.8, 1, 1.2, 1.5, 1.75, 2, 2.5, 3]
 const skips = [0, 15, 30, 45, 60, 90, 120]
 const trashDays = [7, 14, 30, 60, 90]
+
+function SwipeSetting({ direction }: { readonly direction: SwipeDirection }) {
+  const id = useId()
+  const [action, setAction] = useState(() => episodeSwipe.get(direction))
+  return (
+    <SettingsRow label={`Swipe ${direction}`} htmlFor={id}>
+      <select
+        id={id}
+        value={action}
+        onChange={(event) => {
+          const value = event.target.value
+          if (!isSwipeAction(value)) return
+          episodeSwipe.set(direction, value)
+          setAction(value)
+        }}
+        className={fieldControl}
+      >
+        {Object.entries(swipeChoices)
+          .filter(([value]) => value !== "download" || localClient)
+          .map(([value, label]) => (
+            <option key={value} value={value}>
+              {label}
+            </option>
+          ))}
+      </select>
+    </SettingsRow>
+  )
+}
 
 function SettingsScreen() {
   const state = useAppState()
@@ -150,6 +185,17 @@ function SettingsScreen() {
           </SettingsRow>
         </div>
       </section>
+      {(desktopBuild || hasTouchInput()) && (
+        <section aria-labelledby={`${id}-swipes`}>
+          <h2 id={`${id}-swipes`} className={heading}>
+            Episode swipe actions
+          </h2>
+          <div className="rounded-xl border bg-card">
+            <SwipeSetting direction="right" />
+            <SwipeSetting direction="left" />
+          </div>
+        </section>
+      )}
       <section aria-labelledby={`${id}-trash`}>
         <h2 id={`${id}-trash`} className={heading}>
           Trash
