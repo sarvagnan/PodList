@@ -17,6 +17,19 @@ class DeviceSettingsStoreTest {
         assertFalse(file.exists())
     }
 
+    @Test fun `episode swipe defaults need no saved settings and choices survive restart independently`() {
+        val store = DeviceSettingsStore(file)
+        assertEquals(EpisodeSwipeAction.Play, store.episodeSwipes.right)
+        assertEquals(EpisodeSwipeAction.Star, store.episodeSwipes.left)
+        assertFalse(file.exists())
+
+        store.setEpisodeSwipe(EpisodeSwipeDirection.Right, EpisodeSwipeAction.None)
+        val restarted = DeviceSettingsStore(file)
+        assertEquals(EpisodeSwipeSettings(right = EpisodeSwipeAction.None), restarted.episodeSwipes)
+        restarted.setEpisodeSwipe(EpisodeSwipeDirection.Left, EpisodeSwipeAction.Download)
+        assertEquals(EpisodeSwipeSettings(EpisodeSwipeAction.None, EpisodeSwipeAction.Download), DeviceSettingsStore(file).episodeSwipes)
+    }
+
     @Test fun `raw address survives form removal and a fresh store without a Library session`() {
         for (raw in listOf("https://pod.example:84/", "  https://例.example/part%20typed  ", "https://", "")) {
             DeviceSettingsStore(file).serverAddressDraft = raw

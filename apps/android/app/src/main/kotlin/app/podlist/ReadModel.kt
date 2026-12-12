@@ -227,7 +227,7 @@ internal fun readScreen(db: LocalDatabase, route: String?, addFlowOpen: Boolean?
 }
 
 private fun LocalDatabase.episodeSummaryRows(ids: List<String>): List<Row> = query("""
-    SELECT e.id, e.subscription_id, e.title, e.published, e.duration, e.artwork_url,
+    SELECT e.id, e.subscription_id, e.title, e.published, e.duration, e.artwork_url, e.audio_url <> '' AS has_audio,
       s.title AS podcast, s.artwork_url AS podcast_artwork_url, s.website_url AS podcast_website_url, s.feed_url AS feed_url,
       st.played_at, COALESCE(st.starred, 0) AS starred
     FROM episode e JOIN subscription s ON s.id = e.subscription_id

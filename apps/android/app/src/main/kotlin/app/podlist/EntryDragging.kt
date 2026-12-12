@@ -24,6 +24,7 @@ import androidx.compose.ui.layout.positionInWindow
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.unit.dp
+import app.podlist.data.EpisodeSwipeSettings
 import app.podlist.domain.Playlist
 import kotlinx.coroutines.delay
 
@@ -48,7 +49,7 @@ internal class EntryDragState(val list: LazyListState) {
 internal val LocalEntryDrag = staticCompositionLocalOf<EntryDragState?> { null }
 
 @Composable
-internal fun EntryList(playlist: Playlist, data: ScreenData, session: Session, openEpisode: (String) -> Unit, header: (LazyListScope.() -> Unit)? = null, reveal: Reveal? = null, revealConsumed: () -> Unit = {}) {
+internal fun EntryList(playlist: Playlist, data: ScreenData, session: Session, openEpisode: (String) -> Unit, header: (LazyListScope.() -> Unit)? = null, reveal: Reveal? = null, swipeSettings: EpisodeSwipeSettings? = null, revealConsumed: () -> Unit = {}) {
     val model = LocalAppModel.current
     val playback = model.playback.collectAsState()
     val playingPlaylist by remember(playback) {
@@ -136,7 +137,9 @@ internal fun EntryList(playlist: Playlist, data: ScreenData, session: Session, o
                     .semantics { if (current) stateDescription = cursorLabelText; if (marked) { stateDescription = movedLabel; liveRegion = LiveRegionMode.Polite } }) {
                     if (showTopDrop) HorizontalDivider(thickness = 3.dp, color = MaterialTheme.colorScheme.primary)
                     if (row == null) Hint(stringResource(R.string.metadata_pending))
-                    else EpisodeRow(row, data, session, entry.position, playlist.id, entryLabel = cursorLabelText.takeIf { current }, rowModifier = Modifier.focusRequester(focus), entryIndex = index, entryPlaylistObj = playlist, onClick = openRow)
+                    else EpisodeRow(row, data, session, entry.position, playlist.id, entryLabel = cursorLabelText.takeIf { current },
+                        rowModifier = Modifier.focusRequester(focus), entryIndex = index, entryPlaylistObj = playlist,
+                        swipeSettings = swipeSettings, onClick = openRow)
                     if (showBottomDrop) HorizontalDivider(thickness = 3.dp, color = MaterialTheme.colorScheme.primary)
                 }
             }

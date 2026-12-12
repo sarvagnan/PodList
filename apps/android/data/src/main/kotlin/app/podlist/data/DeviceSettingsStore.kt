@@ -45,6 +45,21 @@ class DeviceSettingsStore(private val file: File) {
         @Synchronized get() = Appearance.entries.find { it.name == values.getProperty("appearance") } ?: Appearance.System
         @Synchronized set(value) { put("appearance", value.name) }
 
+    val episodeSwipes: EpisodeSwipeSettings
+        @Synchronized get() = EpisodeSwipeSettings(
+            swipeAction(EpisodeSwipeDirection.Right, EpisodeSwipeAction.Play),
+            swipeAction(EpisodeSwipeDirection.Left, EpisodeSwipeAction.Star)
+        )
+
+    @Synchronized fun setEpisodeSwipe(direction: EpisodeSwipeDirection, action: EpisodeSwipeAction) {
+        put(direction.preferenceKey, action.name)
+    }
+
+    private fun swipeAction(direction: EpisodeSwipeDirection, default: EpisodeSwipeAction): EpisodeSwipeAction {
+        val stored = values.getProperty(direction.preferenceKey)
+        return EpisodeSwipeAction.entries.find { it.name == stored } ?: default
+    }
+
     // Finish the durable write before acknowledging an edit. Replacement is atomic, so task removal
     // or a killed process leaves either the previous complete settings or the new complete settings.
     private fun put(key: String, value: String?) = putAll(mapOf(key to value))
@@ -60,6 +75,22 @@ class DeviceSettingsStore(private val file: File) {
         Files.move(temporary.toPath(), file.toPath(), StandardCopyOption.ATOMIC_MOVE, StandardCopyOption.REPLACE_EXISTING)
         values.clear()
         values.putAll(next)
+    }
+}
+
+enum class EpisodeSwipeAction { Play, Star, MarkPlayed, AddToPlaylist, Download, None }
+
+enum class EpisodeSwipeDirection(internal val preferenceKey: String) {
+    Right("episodeSwipeRight"), Left("episodeSwipeLeft")
+}
+
+data class EpisodeSwipeSettings(
+    val right: EpisodeSwipeAction = EpisodeSwipeAction.Play,
+    val left: EpisodeSwipeAction = EpisodeSwipeAction.Star
+) {
+    operator fun get(direction: EpisodeSwipeDirection): EpisodeSwipeAction = when (direction) {
+        EpisodeSwipeDirection.Right -> right
+        EpisodeSwipeDirection.Left -> left
     }
 }
 

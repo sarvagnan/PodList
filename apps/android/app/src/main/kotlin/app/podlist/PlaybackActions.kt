@@ -54,7 +54,12 @@ internal fun PlaylistPage(playlist: Playlist, data: ScreenData, session: Session
             }
         }
         if (tab == 2) TimelineScreen(playlist, data, session, open) { tab = 0 }
-        else if (tab == 0) EntryList(playlist, data, session, { id -> open("episode:$id") }, reveal = revealEpisode?.let { Reveal("playlist:${playlist.id}", it, revealToken) }, revealConsumed = { revealEpisode = null })
+        else if (tab == 0) {
+            val swipeSettings by model.episodeSwipes.collectAsState()
+            EntryList(playlist, data, session, { id -> open("episode:$id") },
+                reveal = revealEpisode?.let { Reveal("playlist:${playlist.id}", it, revealToken) },
+                swipeSettings = swipeSettings, revealConsumed = { revealEpisode = null })
+        }
         else {
             val episodesById = data.episodesById
             LazyColumn(state = rememberBrowsingListState("history")) {
@@ -91,14 +96,21 @@ internal fun EntryMenu(playlist: Playlist, episode: String, modifier: Modifier =
     }
 }
 
-private fun downloadActionLabel(phase: DownloadPhase?): Int = when (phase) {
+internal fun downloadActionLabel(phase: DownloadPhase?): Int = when (phase) {
     DownloadPhase.Stored -> R.string.remove_download
     DownloadPhase.Queued, DownloadPhase.Transferring -> R.string.cancel_download
     DownloadPhase.Failed -> R.string.retry_download
     null -> R.string.download
 }
 
-private fun performDownloadAction(downloads: AndroidDownloads, episode: String, phase: DownloadPhase?) {
+internal fun downloadActionIcon(phase: DownloadPhase?): Int = when (phase) {
+    DownloadPhase.Stored -> R.drawable.ic_downloaded
+    DownloadPhase.Failed -> R.drawable.ic_retry
+    DownloadPhase.Queued, DownloadPhase.Transferring -> R.drawable.ic_close
+    null -> R.drawable.ic_download
+}
+
+internal fun performDownloadAction(downloads: AndroidDownloads, episode: String, phase: DownloadPhase?) {
     when (phase) {
         DownloadPhase.Stored -> downloads.removeWithUndo(episode)
         DownloadPhase.Queued, DownloadPhase.Transferring -> { downloads.cancel(episode); downloads.offerRequestUndo(listOf(episode), true, R.string.download_stopped) }
@@ -122,13 +134,7 @@ internal fun RowScope.DownloadAction(episode: String, session: Session) {
     val downloads = LocalAppModel.current.downloads(session)
     val statuses = downloads.status.collectAsState()
     val phase by remember(statuses, episode) { derivedStateOf { statuses.value[episode]?.phase } }
-    LabelledAction(when (phase) {
-        DownloadPhase.Stored -> R.drawable.ic_downloaded
-        DownloadPhase.Failed -> R.drawable.ic_retry
-        DownloadPhase.Queued, DownloadPhase.Transferring -> R.drawable.ic_close
-        null -> R.drawable.ic_download
-    },
-        stringResource(downloadActionLabel(phase))) { performDownloadAction(downloads, episode, phase) }
+    LabelledAction(downloadActionIcon(phase), stringResource(downloadActionLabel(phase))) { performDownloadAction(downloads, episode, phase) }
 }
 
 @Composable

@@ -129,6 +129,11 @@
     <string name="mark_unplayed">Mark Unplayed</string>
     <string name="star">Star</string>
     <string name="unstar">Unstar</string>
+    <string name="episode_swipe_right">Swipe right</string>
+    <string name="episode_swipe_left">Swipe left</string>
+    <string name="episode_swipe_add_to_playlist">Add to Playlist</string>
+    <string name="episode_swipe_none">None</string>
+    <string name="episode_swipe_save_failed">Couldn’t save the swipe action. Try again.</string>
     <string name="download">Download</string>
     <string name="downloads">Downloads</string>
     <string name="download_in_progress">Downloading Episode</string>
