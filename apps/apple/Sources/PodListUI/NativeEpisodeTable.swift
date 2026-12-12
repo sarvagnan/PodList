@@ -122,6 +122,7 @@ struct NativeEpisodeTable: NSViewRepresentable {
     @Binding var anchor: RowAnchor?
     let activate: (Set<String>) -> Void
     let contextMenu: (Set<String>) -> EpisodeTableContextMenu.Presentation?
+    var swipe: ((String, EpisodeSwipeAction) -> EpisodeSwipeCommand?)?
     var copy: (Set<String>) -> [SelectionCopyContent] = { _ in [] }
     var drag: ((Int) -> EpisodeTransfer)?
     let rowAction: (Int, RowAction) -> Void
@@ -141,6 +142,7 @@ struct NativeEpisodeTable: NSViewRepresentable {
 
     @Environment(\.libraryPlaybackBarInset) private var playbackInset
     @Environment(\.accessibilityShowButtonShapes) private var showButtonShapes
+    @Environment(\.episodeSwipeSettings) private var episodeSwipes
 
     func makeCoordinator() -> Coordinator { Coordinator() }
 
@@ -151,7 +153,7 @@ struct NativeEpisodeTable: NSViewRepresentable {
     }
 
     func updateNSView(_ scroll: NativeEpisodeScrollView, context: Context) {
-        context.coordinator.apply(self, to: scroll)
+        context.coordinator.apply(self, to: scroll, swipes: episodeSwipes)
     }
 
     static func dismantleNSView(_ scroll: NativeEpisodeScrollView, coordinator: Coordinator) {
@@ -162,6 +164,7 @@ struct NativeEpisodeTable: NSViewRepresentable {
     @MainActor final class Coordinator: NSObject, NSTableViewDataSource, NSTableViewDelegate {
         fileprivate let scrolling = MacRowScroll.Probe(frame: .zero)
         private var configuration: NativeEpisodeTable?
+        private var swipeSettings = EpisodeSwipeSettings()
         private var appliedSelection: Set<String> = []
         private var applyingSelection = false
         private var appliedWidth: CGFloat?
@@ -200,10 +203,13 @@ struct NativeEpisodeTable: NSViewRepresentable {
 
         /// Row identity is the only input that can trigger a full reload.
         @discardableResult
-        func apply(_ next: NativeEpisodeTable, to scroll: NativeEpisodeScrollView) -> Bool {
+        func apply(_ next: NativeEpisodeTable, to scroll: NativeEpisodeScrollView,
+                   swipes: EpisodeSwipeSettings = .init()) -> Bool {
             let previous = configuration
             let reload = previous?.rows !== next.rows
             let table = scroll.table
+            if swipes != swipeSettings, table.rowActionsVisible { table.rowActionsVisible = false }
+            swipeSettings = swipes
             configuration = next
             if reload || previous?.playlist != next.playlist || previous?.history != next.history || previous?.timeline != next.timeline {
                 table.tableColumns[0].title = next.playlist ? "Entry" : "Episode"
@@ -607,6 +613,39 @@ struct NativeEpisodeTable: NSViewRepresentable {
                 ids = table.selectedRowIndexes.contains(index) ? selectedIDs(in: table) : [id]
             }
             return configuration.contextMenu(ids)?.nativeMenu(anchor: table.rowView(atRow: index, makeIfNecessary: false) ?? table)
+        }
+
+        func tableView(_ tableView: NSTableView, rowActionsForRow row: Int,
+                       edge: NSTableView.RowActionEdge) -> [NSTableViewRowAction] {
+            let edgeForSettings: HorizontalEdge
+            switch edge {
+            case .leading: edgeForSettings = .leading
+            case .trailing: edgeForSettings = .trailing
+            @unknown default: return []
+            }
+            let layout: LayoutDirection = tableView.userInterfaceLayoutDirection == .rightToLeft ? .rightToLeft : .leftToRight
+            let choice = swipeSettings.action(on: edgeForSettings, layout: layout)
+            guard choice != .none, let configuration, let resolve = configuration.swipe,
+                  let id = swipeTarget(at: row, in: configuration), let label = resolve(id, choice)?.label else { return [] }
+
+            let action = NSTableViewRowAction(style: .regular, title: label.title) { [weak self, weak tableView] _, index in
+                tableView?.rowActionsVisible = false
+                guard let self, let current = self.configuration, self.swipeTarget(at: index, in: current) == id,
+                      self.swipeSettings.action(on: edgeForSettings, layout: layout) == choice,
+                      let command = current.swipe?(id, choice), command.label == label else { return }
+                current.interacted?()
+                command.perform()
+            }
+            action.image = NSImage(systemSymbolName: label.symbol, accessibilityDescription: label.title)
+            return [action]
+        }
+
+        private func swipeTarget(at row: Int, in configuration: NativeEpisodeTable) -> String? {
+            guard (0..<configuration.rows.count).contains(row),
+                  (configuration.rows as? StoreEpisodeRows)?.dropSlot(at: row) == nil,
+                  configuration.disabledRowIDs.isEmpty ||
+                    !configuration.disabledRowIDs.contains(configuration.rows.episode(at: row).actionID) else { return nil }
+            return configuration.rows.id(at: row)
         }
 
         func canCopy(in table: NSTableView) -> Bool {

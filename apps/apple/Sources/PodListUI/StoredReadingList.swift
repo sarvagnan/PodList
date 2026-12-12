@@ -188,6 +188,7 @@ struct StoredReadingList: SwiftUI.View {
     let window: WindowModel
     let activate: ([String]) -> Void
     let menu: (Set<String>) -> EpisodeTableContextMenu.Presentation?
+    var swipe: (@MainActor (String, EpisodeSwipeAction) -> EpisodeSwipeCommand?)?
     let rowAction: (String, NativeEpisodeTable.RowAction) -> Void
     var showsRowActions = true
     var isDownloaded: ((String) -> Bool)? = nil
@@ -197,6 +198,7 @@ struct StoredReadingList: SwiftUI.View {
     var dropSlotView: ((EpisodeDropSlot) -> AnyView)?
     var dropSlotMenu: ((EpisodeDropSlot) -> EpisodeTableContextMenu.Presentation?)?
     var deleteCommand: (() -> Void)?
+    @Environment(\.episodeSwipeSettings) private var episodeSwipes
     @State private var pages = ReadingEpisodePages()
 
     var body: some SwiftUI.View {
@@ -207,7 +209,7 @@ struct StoredReadingList: SwiftUI.View {
             ForEach(0..<rows.displayedCount, id: \.self) { index in
                 ReadingEpisodeCell(index: index, version: pages.version, pages: pages, rows: rows,
                     selected: pages.selection.contains(index), playlist: playlistID != nil,
-                    rowAction: showsRowActions ? rowAction : nil, isDownloaded: isDownloaded,
+                    rowAction: showsRowActions ? rowAction : nil, swipes: episodeSwipes, swipe: swipe, isDownloaded: isDownloaded,
                     drag: { dragProvider(at: index) }, dropSlotView: dropSlotView)
                     .tag(index)
             }
@@ -277,6 +279,8 @@ private struct ReadingEpisodeCell: SwiftUI.View {
     let selected: Bool
     let playlist: Bool
     let rowAction: ((String, NativeEpisodeTable.RowAction) -> Void)?
+    let swipes: EpisodeSwipeSettings
+    let swipe: (@MainActor (String, EpisodeSwipeAction) -> EpisodeSwipeCommand?)?
     let isDownloaded: ((String) -> Bool)?
     let drag: () -> NSItemProvider
     let dropSlotView: ((EpisodeDropSlot) -> AnyView)?
@@ -308,6 +312,9 @@ private struct ReadingEpisodeCell: SwiftUI.View {
                         }
                     }.labelStyle(.iconOnly).buttonStyle(.borderless).macRowActions(isSelected: selected)
                 } metadata: { item.metadata }
+                .modifier(ReadingEpisodeSwipes(row: item, settings: swipes, resolve: swipe.map { resolve in
+                    { @MainActor action in resolve(item.id, action) }
+                }))
                 .onDrag(drag)
             } else {
                 Text("Loading Episode…").foregroundStyle(.secondary).frame(minHeight: 44)

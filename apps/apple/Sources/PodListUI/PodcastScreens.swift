@@ -145,7 +145,11 @@ struct PodcastPageScreen: SwiftUI.View {
     @State var settings = PodcastSettingsPresentation()
     @State private var downloadRules = false
     @FocusState private var unsubscribeFocused: Bool
-    @State private var bringing = Set<String>()
+    @Observable fileprivate final class Bringing {
+        var ids = Set<String>()
+    }
+    @State private var bringing = Bringing()
+    @Environment(\.episodeSwipeSettings) private var episodeSwipes
     @State private var addPresentation = PlaylistPresentation()
     private func podcastEpisodeTitle(_ episode: PodcastPageEpisode, podcast: String, state: EpisodePlaybackMark? = nil) -> some SwiftUI.View {
         let selected = selection.wrappedValue.contains(episode.id)
@@ -163,7 +167,7 @@ struct PodcastPageScreen: SwiftUI.View {
             }
                 .labelStyle(.iconOnly).buttonStyle(.borderless).foregroundStyle(MacRowActionStyle()).accessibilityLabel("Play \(episode.title) now")
                 .help("Play now")
-        }.macRowActions(isSelected: selected).disabled(bringing.contains(episode.guid))
+        }.macRowActions(isSelected: selected).disabled(bringing.ids.contains(episode.guid))
     }
     private var subscription: Subscription? { library.subscriptionForFeed(feedURL) }
     private var subscribed: Bool { subscription?.unsubscribedAt == nil && subscription != nil }
@@ -190,7 +194,7 @@ struct PodcastPageScreen: SwiftUI.View {
             let chosen = list.selectedEpisodes(selected)
             if chosen.allSatisfy({ $0.localID != nil }) {
                 EpisodeRowActivation(orderedIDs: ids, selection: selected)?.start(using: app.editing, origin: origin)
-            } else if let first = chosen.first, !bringing.contains(first.guid), !editor.busy, !editor.edits.busy {
+            } else if let first = chosen.first, canBring(first) {
                 bring(first, play: true)
             }
         }
@@ -238,7 +242,11 @@ struct PodcastPageScreen: SwiftUI.View {
                             ForEach(episodes) { episode in
                                 MacReadingRow(isSelected: selection.wrappedValue.contains(episode.id)) { podcastEpisodeTitle(episode, podcast: page.title) } metadata: {
                                     "Published \(episode.dateText) · Length \(episode.durationText) · \(episode.stateText)"
-                                }.episodeDragSource(episode.id).tag(episode.id)
+                                }
+                                .modifier(ReadingEpisodeSwipes(row: episode.id, settings: episodeSwipes) {
+                                    publisherSwipe(episode, choice: $0)
+                                })
+                                .episodeDragSource(episode.id).tag(episode.id)
                             }
                         }
                         .playbackBarScrollClearance()
@@ -267,12 +275,16 @@ struct PodcastPageScreen: SwiftUI.View {
                                 selection: userSelection, anchor: $scrollAnchor,
                                 activate: activate,
                                 contextMenu: { episodeContextMenu(episodes: list.selectedEpisodes($0)) },
+                                swipe: { id, choice in
+                                    guard let index = list.indices[id] else { return nil }
+                                    return publisherSwipe(episodes[index], choice: choice)
+                                },
                                 copy: { ids in
                                     list.selectedEpisodes(ids).map { SelectionCopyContent(title: $0.title, url: $0.shareURL) }
                                 },
                                 drag: { dragPayload(episodes[$0]) },
                                 rowAction: { index, action in bring(episodes[index], play: action == .play) },
-                                disabledRowIDs: bringing, interacted: { control.reset() })
+                                disabledRowIDs: bringing.ids, interacted: { control.reset() })
                         }
                     }
                 }
@@ -409,7 +421,9 @@ struct PodcastPageScreen: SwiftUI.View {
                 }
             } else if readingLayout {
                 StoredReadingList(rows: rows, window: window, activate: activateStored,
-                    menu: { storedMenu(rows.menuSelection($0)) }, rowAction: { id, action in
+                    menu: { storedMenu(rows.menuSelection($0)) },
+                    swipe: { id, choice in storedActions(rows.menuSelection([id]))?.swipe(choice) },
+                    rowAction: { id, action in
                         if action == .play { activateStored([id]) }
                         else { addPresentation.present(.add([id], false), from: origin) }
                     }, showsRowActions: app.editing != nil)
@@ -419,6 +433,7 @@ struct PodcastPageScreen: SwiftUI.View {
                     NativeEpisodeTable(rows: rows, layout: layout, podcast: true,
                         selection: selection, anchor: $scrollAnchor, activate: { activateStored(rows.menuSelection($0).ids) },
                         contextMenu: { targets in storedMenu(rows.menuSelection(targets)) },
+                        swipe: { id, choice in storedActions(rows.menuSelection([id]))?.swipe(choice) },
                         rowAction: { index, action in
                             guard let id = rows.id(at: index) else { return }
                             if action == .play { activateStored([id]) }
@@ -438,10 +453,14 @@ struct PodcastPageScreen: SwiftUI.View {
     }
 
     private func storedMenu(_ selection: StoreEpisodeRows.Selection) -> EpisodeTableContextMenu.Presentation? {
+        guard let actions = storedActions(selection) else { return nil }
+        return .init(items: actions.items, enabled: actions.editing?.busy == false)
+    }
+
+    private func storedActions(_ selection: StoreEpisodeRows.Selection) -> EpisodeMenuActions? {
         guard let editing = app.editing, !selection.ids.isEmpty else { return nil }
-        let menu = EpisodeMenuActions(ids: selection.ids, library: library, editing: editing,
+        return EpisodeMenuActions(ids: selection.ids, library: library, editing: editing,
             presentation: addPresentation, app: app, origin: origin, storedSelection: selection, lazyChapters: true)
-        return .init(items: menu.items, enabled: !editing.busy)
     }
 
     private func headerActions(compact: Bool) -> some SwiftUI.View {
@@ -497,9 +516,16 @@ struct PodcastPageScreen: SwiftUI.View {
         return EpisodeTransfer(episodes: [reference], sourcePlaylistID: nil, title: episode.title, shareURL: episode.shareURL)
     }
     private func remoteEpisodeActions(_ selected: PodcastPageSelection) -> EpisodeMenuOverrides? {
-        guard let episode = selected.episodes.first, selected.hasRemote,
-              !bringing.contains(episode.guid), !editor.busy, !editor.edits.busy else { return nil }
-        return EpisodeMenuOverrides(play: { bring(episode, play: true) }, add: { bring(episode, play: false) })
+        guard let episode = selected.episodes.first, selected.hasRemote, canBring(episode) else { return nil }
+        return bringActions(episode)
+    }
+
+    private func canBring(_ episode: PodcastPageEpisode) -> Bool {
+        !bringing.ids.contains(episode.guid) && !editor.busy && !editor.edits.busy
+    }
+
+    private func bringActions(_ episode: PodcastPageEpisode) -> EpisodeMenuOverrides {
+        EpisodeMenuOverrides(play: { bring(episode, play: true) }, add: { bring(episode, play: false) })
     }
     private var podcastCommands: PodcastCommandContext {
         let available = !subscriptionBusy && !editor.busy && !editor.edits.busy
@@ -563,20 +589,38 @@ struct PodcastPageScreen: SwiftUI.View {
     private func episodeContextMenu(episodes: [PodcastPageEpisode]) -> EpisodeTableContextMenu.Presentation? {
         guard let first = episodes.first else { return nil }
         if let editing = app.editing, episodes.allSatisfy({ $0.localID != nil }) {
-            let items = EpisodeMenuActions(ids: episodes.compactMap(\.localID), library: library, editing: editing,
-                                           presentation: addPresentation, app: app, origin: origin,
-                                           lazyChapters: episodes.count == 1 && first.hasChapters,
-                                           commandMetadata: first.localID.map { .init(id: $0, shareURL: first.shareURL) }).items
+            let items = publisherActions(episodes.compactMap(\.localID), first: first, editing: editing).items
             return .init(items: items, enabled: !editing.busy)
         }
+        let actions = bringActions(first)
         return .init(items: [
-            .button("Play Now") { bring(first, play: true) },
-            .button("Add to a Playlist…") { bring(first, play: false) }
+            .button(EpisodeSwipeLabel.playNow.title, action: actions.play),
+            .button(EpisodeSwipeLabel.add.title, action: actions.add)
         ])
     }
 
+    private func publisherActions(_ ids: [String], first: PodcastPageEpisode,
+                                  editing: PlaylistEditingModel) -> EpisodeMenuActions {
+        EpisodeMenuActions(ids: ids, library: library, editing: editing, presentation: addPresentation, app: app,
+            origin: origin, lazyChapters: ids.count == 1 && first.hasChapters,
+            commandMetadata: first.localID.map { .init(id: $0, shareURL: first.shareURL) })
+    }
+
+    private func publisherSwipe(_ episode: PodcastPageEpisode, choice: EpisodeSwipeAction) -> EpisodeSwipeCommand? {
+        if let id = episode.localID, let editing = app.editing {
+            return publisherActions([id], first: episode, editing: editing).swipe(choice)
+        }
+        guard canBring(episode) else { return nil }
+        let actions = bringActions(episode)
+        switch choice {
+        case .play: return .init(label: .playNow, perform: actions.play)
+        case .addToPlaylist: return .init(label: .add, perform: actions.add)
+        case .star, .markPlayed, .download, .none: return nil
+        }
+    }
+
     private func bring(_ episode: PodcastPageEpisode, play: Bool) {
-        control.reset(); bringing.insert(episode.guid)
+        control.reset(); bringing.ids.insert(episode.guid)
         EditOrigin.start(origin) {
             do {
                 let id: String
@@ -585,7 +629,7 @@ struct PodcastPageScreen: SwiftUI.View {
                 if play { _ = await app.editing?.add([id], placement: .now) }
                 else { addPresentation.present(.add([id], false), from: origin) }
             } catch { editor.error = LibraryMessages.failure(error) }
-            bringing.remove(episode.guid)
+            bringing.ids.remove(episode.guid)
         }
     }
 }

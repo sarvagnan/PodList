@@ -73,9 +73,7 @@ struct EpisodeActionItems: SwiftUI.View {
         let localEnabled = !ids.isEmpty && overrides == nil
         let activeName = library.flatMap { $0.playlist($0.state.activePlaylistId)?.name } ?? "Active Playlist"
         var items: [EpisodeMenuItem] = [
-            .button("Play Now", shortcut: shortcut(.playNow)) {
-                if let overrides { overrides.play() } else { place(.now) }
-            }
+            .button(EpisodeSwipeLabel.playNow.title, shortcut: shortcut(.playNow), action: playNow)
         ]
         if keyboardShortcuts || overrides == nil {
             items += [
@@ -94,9 +92,7 @@ struct EpisodeActionItems: SwiftUI.View {
                 }
             }
         }
-        items.append(.button("Add to a Playlist…", shortcut: shortcut(.addToPlaylist)) {
-            if let overrides { overrides.add() } else { presentation?.present(.add(ids, false), from: origin) }
-        })
+        items.append(.button(EpisodeSwipeLabel.add.title, shortcut: shortcut(.addToPlaylist), action: addToPlaylist))
         if keyboardShortcuts || overrides == nil { items += localItems(enabled: localEnabled) }
         return items
     }
@@ -149,14 +145,55 @@ struct EpisodeActionItems: SwiftUI.View {
             if let id = ids.first { ShareLinks.copy(PodListLink.episode(id).url) }
         })
         let labels = EpisodeActionLabels(allStarred: allStarred, allPlayed: allPlayed)
-        let hasFacts = storedSelection.map { ids.count == 1 ? $0.summary != nil : $0.facts != nil } ?? true
-        items.append(.button(labels.star, enabled: enabled && hasFacts, shortcut: shortcut(.star)) {
-            EditOrigin.start(origin) { await editing?.setStar(ids, starred: !allStarred) }
-        })
-        items.append(.button(labels.played, enabled: enabled && hasFacts, shortcut: shortcut(.played)) {
-            EditOrigin.start(origin) { await editing?.markPlayed(ids, played: !allPlayed) }
-        })
+        items.append(.button(labels.star, enabled: enabled && hasFacts, shortcut: shortcut(.star)) { setStar(!allStarred) })
+        items.append(.button(labels.played, enabled: enabled && hasFacts, shortcut: shortcut(.played)) { setPlayed(!allPlayed) })
         return items
+    }
+
+    func swipe(_ choice: EpisodeSwipeAction, playlistPlay: (() -> Void)? = nil) -> EpisodeSwipeCommand? {
+        guard choice != .none, ids.count == 1, let id = ids.first, let editing, !editing.busy else { return nil }
+        switch choice {
+        case .play:
+            if let playlistPlay { return .init(label: .playFromHere, perform: playlistPlay) }
+            return .init(label: .playNow, perform: playNow)
+        case .addToPlaylist:
+            guard presentation != nil else { return nil }
+            return .init(label: .add, perform: addToPlaylist)
+        case .star:
+            guard hasFacts, overrides == nil else { return nil }
+            let starred = allStarred
+            return .init(label: .star(starred)) { setStar(!starred) }
+        case .markPlayed:
+            guard hasFacts, overrides == nil else { return nil }
+            let played = allPlayed
+            return .init(label: .played(played)) { setPlayed(!played) }
+        case .download:
+            guard app.supportsManualDownloads, overrides == nil else { return nil }
+            let action = EpisodeDownloadAction.primary(for: app.downloadStatus(for: id)?.phase)
+            return .init(label: action.swipeLabel) { action.perform(ids, app: app) }
+        case .none:
+            return nil
+        }
+    }
+
+    private var hasFacts: Bool {
+        storedSelection.map { ids.count == 1 ? $0.summary != nil : $0.facts != nil } ?? true
+    }
+
+    private func playNow() {
+        if let overrides { overrides.play() } else { place(.now) }
+    }
+
+    private func addToPlaylist() {
+        if let overrides { overrides.add() } else { presentation?.present(.add(ids, false), from: origin) }
+    }
+
+    private func setStar(_ starred: Bool) {
+        EditOrigin.start(origin) { await editing?.setStar(ids, starred: starred) }
+    }
+
+    private func setPlayed(_ played: Bool) {
+        EditOrigin.start(origin) { await editing?.markPlayed(ids, played: played) }
     }
 
     private func chapterActions(_ chapters: [ChapterRow], id: String) -> [EpisodeMenuItem] {
@@ -250,8 +287,8 @@ struct EpisodeActionLabels {
     let add = "Add to a Playlist"
     let download = "Download"
     let more = "More Episode Actions"
-    var star: String { allStarred ? "Unstar" : "Star" }
-    var played: String { allPlayed ? "Mark Unplayed" : "Mark Played" }
+    var star: String { EpisodeSwipeLabel.star(allStarred).title }
+    var played: String { EpisodeSwipeLabel.played(allPlayed).title }
     var names: [String] { [play, add, download, star, played, more] }
 }
 
