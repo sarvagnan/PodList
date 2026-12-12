@@ -209,7 +209,7 @@ struct StoredReadingList: SwiftUI.View {
             ForEach(0..<rows.displayedCount, id: \.self) { index in
                 ReadingEpisodeCell(index: index, version: pages.version, pages: pages, rows: rows,
                     selected: pages.selection.contains(index), playlist: playlistID != nil,
-                    rowAction: showsRowActions ? rowAction : nil, swipes: episodeSwipes, swipe: swipe, isDownloaded: isDownloaded,
+                    rowAction: showsRowActions ? rowAction : nil, swipes: episodeSwipes, swipe: pages.selection.count < 2 ? swipe : nil, isDownloaded: isDownloaded,
                     drag: { dragProvider(at: index) }, dropSlotView: dropSlotView)
                     .tag(index)
             }

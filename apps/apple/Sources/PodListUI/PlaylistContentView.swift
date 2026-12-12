@@ -83,7 +83,7 @@ struct PlaylistContentView: SwiftUI.View {
                 if rows.displayedCount > 0, textScale > 1 {
                     StoredReadingList(rows: rows, window: window, activate: activateEntries,
                         menu: { storedEntryMenu(rows.menuSelection($0)) },
-                        swipe: isTrashed ? nil : { id, choice in entrySwipe(rows, id: id, choice: choice) },
+                        swipe: isTrashed ? nil : { @MainActor id, choice in entrySwipe(rows, id: id, choice: choice) },
                         rowAction: { id, action in
                             if action == .play { playFromHere([id]) }
                             else { presentation.present(.add([id], false), from: origin) }
@@ -255,7 +255,7 @@ struct PlaylistContentView: SwiftUI.View {
             } else if textScale > 1 {
                 StoredReadingList(rows: rows, window: window, activate: playHistory,
                     menu: { historyMenu(rows.menuSelection($0)) },
-                    swipe: isTrashed ? nil : { id, choice in episodeActions(rows.menuSelection([id])).swipe(choice) },
+                    swipe: isTrashed ? nil : { @MainActor id, choice in episodeActions(rows.menuSelection([id])).swipe(choice) },
                     rowAction: { _, _ in }, showsRowActions: false)
                     .accessibilityLabel("Playlist History")
             } else {

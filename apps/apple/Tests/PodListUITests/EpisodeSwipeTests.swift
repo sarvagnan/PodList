@@ -48,7 +48,7 @@ import Testing
     let scroll = NativeEpisodeScrollView(podcast: false)
     let coordinator = NativeEpisodeTable.Coordinator()
     coordinator.attach(to: scroll)
-    var configuration = nativeTableFixture(rows, selection: .constant(["a", "b"]))
+    var configuration = nativeTableFixture(rows, selection: .constant(["a"]))
     var requested: [(String, EpisodeSwipeAction)] = []
     configuration.swipe = { id, action in
         requested.append((id, action))
@@ -63,12 +63,16 @@ import Testing
     #expect(coordinator.tableView(scroll.table, rowActionsForRow: 0, edge: .trailing).isEmpty)
     #expect(requested.map(\.0) == ["b", "b", "a"])
     #expect(requested.map(\.1) == [.play, .star, .star])
-    #expect(scroll.table.selectedRowIndexes == [0, 1])
+    #expect(scroll.table.selectedRowIndexes == [0])
     #expect(EpisodeSwipeSettings().action(on: .trailing, layout: .rightToLeft) == .play)
 
     coordinator.apply(configuration, to: scroll, swipes: .init(right: .none, left: .play))
     #expect(coordinator.tableView(scroll.table, rowActionsForRow: 1, edge: .leading).isEmpty)
     #expect(coordinator.tableView(scroll.table, rowActionsForRow: 1, edge: .trailing).map(\.title) == ["Play Now"])
+    #expect(requested.count == 4)
+
+    scroll.table.selectRowIndexes([0, 1], byExtendingSelection: false)
+    #expect(coordinator.tableView(scroll.table, rowActionsForRow: 1, edge: .trailing).isEmpty)
     #expect(requested.count == 4)
 }
 #endif

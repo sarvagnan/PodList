@@ -625,12 +625,13 @@ struct NativeEpisodeTable: NSViewRepresentable {
             }
             let layout: LayoutDirection = tableView.userInterfaceLayoutDirection == .rightToLeft ? .rightToLeft : .leftToRight
             let choice = swipeSettings.action(on: edgeForSettings, layout: layout)
-            guard choice != .none, let configuration, let resolve = configuration.swipe,
+            guard choice != .none, tableView.numberOfSelectedRows < 2, let configuration, let resolve = configuration.swipe,
                   let id = swipeTarget(at: row, in: configuration), let label = resolve(id, choice)?.label else { return [] }
 
             let action = NSTableViewRowAction(style: .regular, title: label.title) { [weak self, weak tableView] _, index in
                 tableView?.rowActionsVisible = false
-                guard let self, let current = self.configuration, self.swipeTarget(at: index, in: current) == id,
+                guard let self, tableView?.numberOfSelectedRows ?? 0 < 2,
+                      let current = self.configuration, self.swipeTarget(at: index, in: current) == id,
                       self.swipeSettings.action(on: edgeForSettings, layout: layout) == choice,
                       let command = current.swipe?(id, choice), command.label == label else { return }
                 current.interacted?()

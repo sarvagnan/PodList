@@ -243,9 +243,8 @@ struct PodcastPageScreen: SwiftUI.View {
                                 MacReadingRow(isSelected: selection.wrappedValue.contains(episode.id)) { podcastEpisodeTitle(episode, podcast: page.title) } metadata: {
                                     "Published \(episode.dateText) · Length \(episode.durationText) · \(episode.stateText)"
                                 }
-                                .modifier(ReadingEpisodeSwipes(row: episode.id, settings: episodeSwipes) {
-                                    publisherSwipe(episode, choice: $0)
-                                })
+                                .modifier(ReadingEpisodeSwipes(row: episode.id, settings: episodeSwipes,
+                                    resolve: selection.wrappedValue.count < 2 ? { publisherSwipe(episode, choice: $0) } : nil))
                                 .episodeDragSource(episode.id).tag(episode.id)
                             }
                         }

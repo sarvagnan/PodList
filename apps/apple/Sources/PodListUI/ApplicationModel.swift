@@ -70,7 +70,7 @@ struct FeedRefreshIssue {
 @MainActor @Observable
 public final class ApplicationModel {
     #if os(iOS) || os(macOS)
-    @ObservationIgnored lazy var episodeSwipePreferences = EpisodeSwipePreferences()
+    @ObservationIgnored let episodeSwipePreferences = EpisodeSwipePreferences()
     #endif
     #if os(macOS)
     @ObservationIgnored let libraryNavigation = LibraryNavigation()
