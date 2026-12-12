@@ -362,13 +362,6 @@ input[type="search"]::-webkit-search-cancel-button {
   touch-action: pan-y pinch-zoom;
 }
 
-/* Keep swipe surfaces outside the browser's 24px history-gesture margins. */
-@media (width < 48rem) {
-  [data-episode-swipe-choices] [data-episode-swipe-list] {
-    margin-inline: max(24px, 1.5rem);
-  }
-}
-
 /* Only the moving row is clipped. Its sortable/virtual positioning is independent
    of the swipe's horizontal translation. */
 [data-episode-swipe-active] {

@@ -2,7 +2,6 @@ import { type ComponentProps, type RefObject, useEffect, useState } from "react"
 import { createPortal } from "react-dom"
 import { episodeSwipe } from "../../lib/remembered.ts"
 import { hasTouchInput } from "../../lib/swipeActions.ts"
-import { desktopBuild } from "../shell/DesktopPanes.tsx"
 import { listenForEpisodeSwipes } from "./episodeSwipeGestures.ts"
 
 type Hint = {
@@ -16,8 +15,7 @@ export function EpisodeSwipes({ root }: { readonly root: RefObject<HTMLElement |
   const [hint, setHint] = useState<Hint | null>(null)
   useEffect(() => {
     const main = root.current
-    const touch = hasTouchInput()
-    if (!main || (!desktopBuild && !touch)) return
+    if (!main || !hasTouchInput()) return
     const updateTouchChoices = () => {
       const choices = [episodeSwipe.get("left"), episodeSwipe.get("right")].filter(
         (choice) => choice !== "none"
@@ -25,13 +23,11 @@ export function EpisodeSwipes({ root }: { readonly root: RefObject<HTMLElement |
       if (choices.length === 0) main.removeAttribute("data-episode-swipe-choices")
       else main.dataset.episodeSwipeChoices = choices.join(" ")
     }
-    const unsubscribe = touch ? episodeSwipe.onChange(updateTouchChoices) : undefined
-    if (touch) updateTouchChoices()
+    const unsubscribe = episodeSwipe.onChange(updateTouchChoices)
+    updateTouchChoices()
     const reducedMotion = window.matchMedia("(prefers-reduced-motion: reduce)")
     let clearHint: (() => void) | undefined
     const detach = listenForEpisodeSwipes(main, {
-      touch,
-      trackpad: desktopBuild,
       reveal(row, direction, { label, Icon }) {
         clearHint?.()
         const wrapper = row.parentElement!
@@ -78,7 +74,7 @@ export function EpisodeSwipes({ root }: { readonly root: RefObject<HTMLElement |
     })
     return () => {
       detach()
-      unsubscribe?.()
+      unsubscribe()
       main.removeAttribute("data-episode-swipe-choices")
       clearHint?.()
     }

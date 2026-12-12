@@ -15,10 +15,9 @@ beforeEach(() => {
 const cleanups: Array<() => void> = []
 afterEach(() => {
   for (const cleanup of cleanups.splice(0)) cleanup()
-  vi.useRealTimers()
 })
 
-function fixture(trackpad = false) {
+function fixture() {
   const list = document.createElement("div")
   const row = document.createElement("div")
   const play = vi.fn()
@@ -33,7 +32,7 @@ function fixture(trackpad = false) {
   const unregister = ref(row)
   list.append(row)
   document.body.append(list)
-  const detach = listenForEpisodeSwipes(list, { touch: true, trackpad, reveal })
+  const detach = listenForEpisodeSwipes(list, { reveal })
   cleanups.push(() => {
     detach()
     unregister?.()
@@ -50,18 +49,7 @@ function fixture(trackpad = false) {
         clientY
       })
     )
-  const wheelSequence = () => {
-    // Chromium makes later updates non-cancelable once a native scroll starts.
-    let cancelable = true
-    return (deltaX: number, deltaY = 0) => {
-      const native = row.dispatchEvent(
-        new WheelEvent("wheel", { bubbles: true, cancelable, deltaX, deltaY })
-      )
-      if (native) cancelable = false
-      return native
-    }
-  }
-  return { list, play, star, move, reveal, pointer, wheelSequence }
+  return { list, play, star, move, reveal, pointer }
 }
 
 describe("Episode swipes", () => {
@@ -114,7 +102,7 @@ describe("Episode swipes", () => {
   })
 
   it("leaves vertical intent, edge gestures, and mouse drags alone", () => {
-    const { pointer, wheelSequence, reveal } = fixture()
+    const { pointer, reveal } = fixture()
     pointer("down", 230)
     pointer("move", 225, 80)
     pointer("move", 100, 85)
@@ -125,7 +113,6 @@ describe("Episode swipes", () => {
     pointer("down", 230, 50, "mouse")
     pointer("move", 125, 50, "mouse")
     pointer("up", 125, 50, "mouse")
-    expect(wheelSequence()(100)).toBe(true)
     expect(reveal).not.toHaveBeenCalled()
   })
 
@@ -152,28 +139,5 @@ describe("Episode swipes", () => {
     pointer("move", 125)
     pointer("up", 125)
     expect(reveal).toHaveBeenCalledTimes(1)
-  })
-
-  it("runs one action for a captured wheel burst and leaves a vertical burst native", () => {
-    vi.useFakeTimers()
-    const { play, star, wheelSequence, reveal } = fixture(true)
-    const vertical = wheelSequence()
-    expect(vertical(1, 25)).toBe(true)
-    expect(vertical(2, 25)).toBe(true)
-    expect(vertical(110)).toBe(true)
-    vi.advanceTimersByTime(200)
-    expect(reveal).not.toHaveBeenCalled()
-
-    const wheel = wheelSequence()
-    expect(wheel(-50)).toBe(false)
-    expect(wheel(-45)).toBe(false)
-    for (const delta of [-32, -20, -9, -2]) {
-      vi.advanceTimersByTime(60)
-      expect(wheel(delta)).toBe(false)
-      expect(play).not.toHaveBeenCalled()
-    }
-    vi.advanceTimersByTime(200)
-    expect(play).toHaveBeenCalledTimes(1)
-    expect(star).not.toHaveBeenCalled()
   })
 })

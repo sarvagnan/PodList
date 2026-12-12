@@ -185,7 +185,7 @@ function SettingsScreen() {
           </SettingsRow>
         </div>
       </section>
-      {(desktopBuild || hasTouchInput()) && (
+      {hasTouchInput() && (
         <section aria-labelledby={`${id}-swipes`}>
           <h2 id={`${id}-swipes`} className={heading}>
             Episode swipe actions

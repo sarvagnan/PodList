@@ -505,7 +505,7 @@ function PlaylistDetail() {
         </div>
       ) : (
         <div className={desktopBuild ? undefined : "lg:grid lg:grid-cols-[minmax(0,1fr)_400px]"}>
-          <div className="mx-3 md:mx-6" data-episode-swipe-list="">
+          <div className="px-3 md:px-6">
             <VirtualSortableList
               grid={{
                 ...grid,

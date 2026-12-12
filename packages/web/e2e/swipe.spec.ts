@@ -28,7 +28,6 @@ test("a touch swipe uses the saved action and changes only the Episode swiped", 
     const title = row.locator("[data-cell=title]")
     await expect(title).toBeVisible()
     await expect(row).toHaveCSS("touch-action", "pan-y pinch-zoom")
-    expect((await row.boundingBox())?.x).toBeGreaterThanOrEqual(24)
     const name = (await title.textContent()) ?? ""
     const episode = rows.filter({ has: page.getByRole("link", { name, exact: true }) })
     const before = await rows.getByLabel("Starred", { exact: true }).count()
