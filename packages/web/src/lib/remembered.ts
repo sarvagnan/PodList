@@ -1,3 +1,5 @@
+import { isSwipeAction, type SwipeAction, type SwipeDirection } from "./swipeActions.ts"
+
 // Small per-Device conveniences kept in browser storage: where you were, and which
 // Playlist Next / Last go to (DATA-06). Storage can be missing or refuse; then nothing is
 // remembered and the app opens on its defaults.
@@ -53,6 +55,37 @@ export const starterViewsMade = {
 export const singleKeyShortcuts = {
   get: () => read("single-key-shortcuts") !== "off",
   set: (on: boolean) => write("single-key-shortcuts", on ? null : "off")
+}
+
+const swipeDefaults: Record<SwipeDirection, SwipeAction> = { right: "play", left: "star" }
+const swipePreferenceChanged = "podlist:swipe-preference-changed"
+const swipeStorageKey = (direction: SwipeDirection) => `swipe-${direction}`
+
+export const episodeSwipe = {
+  get: (direction: SwipeDirection): SwipeAction => {
+    const value = read(swipeStorageKey(direction))
+    return isSwipeAction(value) ? value : swipeDefaults[direction]
+  },
+  set: (direction: SwipeDirection, action: SwipeAction) => {
+    write(swipeStorageKey(direction), action)
+    window.dispatchEvent(new Event(swipePreferenceChanged))
+  },
+  onChange: (listener: () => void) => {
+    const onStorage = (event: StorageEvent) => {
+      if (
+        event.key === null ||
+        event.key === `podlist:${swipeStorageKey("left")}` ||
+        event.key === `podlist:${swipeStorageKey("right")}`
+      )
+        listener()
+    }
+    window.addEventListener(swipePreferenceChanged, listener)
+    window.addEventListener("storage", onStorage)
+    return () => {
+      window.removeEventListener(swipePreferenceChanged, listener)
+      window.removeEventListener("storage", onStorage)
+    }
+  }
 }
 
 /** Whether a Subscription's settings are shown on a narrow screen (DATA-06). */

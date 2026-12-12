@@ -145,6 +145,7 @@ export function EpisodeList({
       {/* oxlint-disable-next-line jsx-a11y/interactive-supports-focus -- The virtualized grid gives focus to its cells. */}
       <div
         ref={listRef}
+        data-episode-swipe-disabled={checked.size > 0 ? "" : undefined}
         role="grid"
         aria-label={label}
         aria-rowcount={paging?.total ?? episodes.length}

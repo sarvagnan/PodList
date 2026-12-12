@@ -15,6 +15,7 @@ import {
 import { showNotesText } from "../../lib/showNotes.ts"
 import { formatLength, formatPublished } from "../../lib/time.ts"
 import { useEpisodeActions } from "../episodes/useEpisodeActions.ts"
+import { episodeSwipeRef } from "../episodes/episodeSwipeCommands.ts"
 import { useConfirm } from "../feedback/useConfirm.ts"
 import { Artwork } from "../shell/Artwork.tsx"
 import { PageHeader } from "../shell/PageHeader.tsx"
@@ -156,6 +157,7 @@ function LoadedPodcast({
     words.every((word) => searchable.includes(word))
   )
   const website = publisherLink(podcast.link)
+  const canPlay = Boolean(active && target && pending === null)
 
   const changeSubscription = async (id: string | undefined) => {
     if (busy) return
@@ -271,8 +273,20 @@ function LoadedPodcast({
         )}
         <ul aria-label="Episodes">
           {matching.slice(0, limit).map(({ episode }) => (
-            <li key={episode.guid} className="border-b py-3 last:border-b-0">
-              <div className="flex flex-wrap items-center justify-between gap-2">
+            <li key={episode.guid} className="relative border-b py-3 last:border-b-0">
+              <div
+                className="flex flex-wrap items-center justify-between gap-2"
+                data-episode-swipe-actions={canPlay ? "play" : undefined}
+                {...(canPlay
+                  ? episodeSwipeRef(() => [
+                      {
+                        label: "Play Now",
+                        swipe: "play",
+                        run: () => void act(episode.guid, "play")
+                      }
+                    ])
+                  : {})}
+              >
                 <div className="min-w-48 flex-1">
                   <h2 className="font-medium">{episode.title}</h2>
                   <p className="text-small text-muted-foreground">
@@ -289,7 +303,7 @@ function LoadedPodcast({
                   <button
                     type="button"
                     className={actionClass}
-                    disabled={!active || pending !== null}
+                    disabled={!canPlay}
                     onClick={() => void act(episode.guid, "play")}
                   >
                     Play Now

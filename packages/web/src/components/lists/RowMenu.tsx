@@ -13,6 +13,7 @@ import {
 import { useMenuOpenTracker } from "../../lib/menuLayer.ts"
 import { inMacApp } from "../../lib/share.ts"
 import { useCopyLink } from "../feedback/useCopyLink.ts"
+import { episodeSwipeRef, type SwipeEffect } from "../episodes/episodeSwipeCommands.ts"
 
 // A row's right-click menu, described once: a Base UI menu in a desktop browser (mounted
 // lazily on contextmenu so scrolling rows carry zero Floating UI overhead), a native menu
@@ -24,6 +25,8 @@ export type RowCommand =
   | {
       readonly label: string
       readonly run: () => void
+      /** The effect this command has when chosen by an Episode swipe. */
+      readonly swipe?: SwipeEffect
       /** A choice that is on or off (shown with a tick). */
       readonly checked?: boolean
     }
@@ -38,6 +41,8 @@ export interface RowMenuProps {
   readonly commands: RowCommands
   readonly canEdit: boolean
   readonly wide: boolean
+  /** Space-separated swipe choices supported on this row, used by touch-action CSS. */
+  readonly swipe?: string | undefined
   /** The row's page in the app: adds Copy Link, a link to the PodList server (and in the
    * Mac app, Open in Browser). No "Open in New Tab": PodList runs in one tab at a time, so
    * a second would only offer to take over. The browser's own menu on a title link still
@@ -209,7 +214,7 @@ function WideRowMenu({ commands, canEdit, link, render, children }: Omit<RowMenu
   )
 }
 
-export function RowMenu({ commands, canEdit, wide, link, render, children }: RowMenuProps) {
+export function RowMenu({ commands, canEdit, wide, swipe, link, render, children }: RowMenuProps) {
   const id = useId()
   // The Mac app's menu answers with a label; run that command as it is now.
   const current = useRef(commands)
@@ -232,6 +237,17 @@ export function RowMenu({ commands, canEdit, wide, link, render, children }: Row
     return () => document.removeEventListener("podlist:row-menu", onChoose)
   }, [id, canEdit])
 
+  const surface =
+    swipe && canEdit
+      ? cloneElement(render, {
+          ...episodeSwipeRef(
+            () => resolveRowCommands(current.current),
+            render.props.ref as React.Ref<HTMLElement> | undefined
+          ),
+          "data-episode-swipe-actions": swipe
+        })
+      : render
+
   if (inMacApp) {
     const resolved = resolveRowCommands(commands)
     const native: NativeRowMenu = {
@@ -247,14 +263,14 @@ export function RowMenu({ commands, canEdit, wide, link, render, children }: Row
       ),
       ...(link === undefined ? {} : { link })
     }
-    return cloneElement(render, { "data-row-menu": JSON.stringify(native) }, children)
+    return cloneElement(surface, { "data-row-menu": JSON.stringify(native) }, children)
   }
-  if (!wide) return cloneElement(render, {}, children)
+  if (!wide) return cloneElement(surface, {}, children)
   return (
     <WideRowMenu
       commands={commands}
       canEdit={canEdit}
-      render={render}
+      render={surface}
       {...(link === undefined ? {} : { link })}
     >
       {children}

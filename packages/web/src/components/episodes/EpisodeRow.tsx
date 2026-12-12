@@ -21,6 +21,7 @@ import { Artwork } from "../shell/Artwork.tsx"
 import { desktopBuild } from "../shell/DesktopPanes.tsx"
 import { AddToPlaylist } from "./AddToPlaylist.tsx"
 import { DownloadButton } from "./DownloadButton.tsx"
+import { episodeToggleCommands } from "./episodeSwipeCommands.ts"
 
 function IconButton({
   label,
@@ -194,10 +195,10 @@ export const EpisodeRow = memo(function EpisodeRow({
     void act({ _tag: "Add", episodeId: id, playlistId: targetId, placement })
   // One list of commands for the right-click menu and the narrow row's More menu.
   const commands = (): ReadonlyArray<RowCommand> => [
-    { label: "Play Now", run: () => void act({ _tag: "PlayNow", episodeId: id }) },
+    { label: "Play Now", swipe: "play", run: () => void act({ _tag: "PlayNow", episodeId: id }) },
     { label: `Play Next in ${targetName ?? "Playlist"}`, run: () => addTo("next") },
     { label: `Play Last in ${targetName ?? "Playlist"}`, run: () => addTo("last") },
-    { label: "Add to a Playlist…", run: () => setAdding(true) },
+    { label: "Add to a Playlist…", swipe: "add", run: () => setAdding(true) },
     {
       label: "New Playlist…",
       run: () => {
@@ -206,39 +207,25 @@ export const EpisodeRow = memo(function EpisodeRow({
       }
     },
     { separator: true },
-    {
-      label: starred ? "Unstar" : "Star",
-      run: () =>
-        void act({
-          _tag: "Star",
-          episodeId: id,
-          starred: !starred
-        })
-    },
-    {
-      label: played ? "Mark Unplayed" : "Mark Played",
-      run: () =>
-        void act({
-          _tag: "Played",
-          episodeId: id,
-          played: !played
-        })
-    },
+    ...episodeToggleCommands(id, starred, played, act),
     // Download, as the row's own button offers it, so the menu has the row's every command.
     ...(localClient
       ? [
           downloaded
             ? {
                 label: "Remove Download",
+                swipe: "removeDownload" as const,
                 run: () => runDownload({ _tag: "remove", episodeId: id })
               }
             : downloadStatus?._tag === "Downloading"
               ? {
                   label: "Stop Download",
+                  swipe: "stopDownload" as const,
                   run: () => runDownload({ _tag: "cancel", episodeId: id })
                 }
               : {
                   label: "Download",
+                  swipe: "download" as const,
                   run: () => runDownload({ _tag: "download", episodeId: id })
                 }
         ]
@@ -446,6 +433,7 @@ export const EpisodeRow = memo(function EpisodeRow({
   }
   return (
     <RowMenu
+      swipe={localClient ? "play star played add download" : "play star played add"}
       commands={commands}
       canEdit={canEdit}
       wide={wide}
