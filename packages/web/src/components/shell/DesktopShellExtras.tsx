@@ -1,5 +1,4 @@
 import { BringOverPrompt } from "../library/DesktopBringOver.tsx"
-import { DesktopFeedRefreshStatus } from "../library/DesktopFeedRefresh.tsx"
 import { DesktopCreatedView } from "../views/DesktopCreatedView.tsx"
 import { DesktopLibraryDrop } from "./DesktopLibraryDrop.tsx"
 import { DesktopOpenLinks } from "./DesktopOpenLinks.tsx"
@@ -11,7 +10,6 @@ export function DesktopMainNotices() {
     <>
       <DesktopRestoredEntries />
       <DesktopCreatedView />
-      <DesktopFeedRefreshStatus />
     </>
   )
 }

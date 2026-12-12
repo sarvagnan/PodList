@@ -1,0 +1,177 @@
+import { RegistryContext, useAtomSet } from "@effect/atom-react"
+import { ArrowDown } from "lucide-react"
+import { type RefObject, useContext, useEffect, useRef } from "react"
+import { feedRefreshAtom, refreshFeedsAtom } from "../../app/feedRefresh.ts"
+import {
+  nextWheelPull,
+  touchPullArmed,
+  touchPullDistance,
+  wheelPullArmed
+} from "./pullToRefreshGestures.ts"
+
+const areaSelector = "[data-pull-to-refresh]"
+const excluded = 'aside, dialog, [role="dialog"], [role="alertdialog"], [role="menu"], [inert]'
+const touchExcluded =
+  'input, select, textarea, [contenteditable], [draggable="true"], [data-episode-swipe-ignore]'
+
+function listArea(target: EventTarget | null, main: HTMLElement) {
+  if (!(target instanceof Element) || !main.contains(target) || target.closest(excluded)) return
+  const area = target.closest<HTMLElement>(areaSelector)
+  if (!area || area.dataset.pullToRefresh !== "") return
+  for (let node: Element | null = target; node && node !== main; node = node.parentElement) {
+    if (
+      node.scrollHeight > node.clientHeight &&
+      /^(auto|scroll)$/.test(getComputedStyle(node).overflowY)
+    ) {
+      return
+    }
+  }
+  return area
+}
+
+type Finger = {
+  readonly id: number
+  readonly x: number
+  readonly y: number
+  readonly started: number
+  readonly area: HTMLElement
+  readonly target: Element
+  distance: number
+  peak: number
+}
+
+export function PullToRefresh({ root }: { readonly root: RefObject<HTMLElement | null> }) {
+  const indicator = useRef<HTMLDivElement>(null)
+  const registry = useContext(RegistryContext)
+  const refresh = useAtomSet(refreshFeedsAtom)
+  useEffect(() => {
+    const main = root.current
+    const hint = indicator.current
+    if (!main || !hint) return
+    const listeners = new AbortController()
+    const passive = { capture: true, passive: true, signal: listeners.signal } as const
+    let finger: Finger | undefined
+    let wheel: ReturnType<typeof nextWheelPull> | undefined
+    let wheelArea: HTMLElement | undefined
+
+    // In both builds the central list scrolls the page. Other panes scroll independently.
+    const canPull = () =>
+      (document.scrollingElement?.scrollTop ?? 0) <= 0 &&
+      registry.get(feedRefreshAtom).kind !== "running" &&
+      !registry.get(refreshFeedsAtom).waiting &&
+      window.getSelection()?.isCollapsed !== false
+
+    const cancelTouch = () => {
+      if (!finger) return
+      finger = undefined
+      hint.hidden = true
+      window.removeEventListener("touchmove", moveTouch, true)
+    }
+    const validTouch = (active: Finger) =>
+      main.contains(active.area) &&
+      active.area.dataset.pullToRefresh === "" &&
+      !active.target.closest("[data-episode-swipe-active], [data-popup-open], [inert]") &&
+      canPull()
+
+    const moveTouch = (event: TouchEvent) => {
+      if (!finger) return
+      const touch = event.touches[0]
+      if (
+        event.touches.length !== 1 ||
+        touch?.identifier !== finger.id ||
+        !event.cancelable ||
+        event.defaultPrevented ||
+        !validTouch(finger)
+      ) {
+        cancelTouch()
+        return
+      }
+      const distance = touchPullDistance(
+        finger.peak,
+        touch.clientX - finger.x,
+        touch.clientY - finger.y,
+        event.timeStamp - finger.started
+      )
+      if (distance === null) cancelTouch()
+      if (!distance) return
+      event.preventDefault()
+      finger.distance = distance
+      finger.peak = Math.max(finger.peak, distance)
+      hint.hidden = false
+      hint.style.setProperty("--pull-distance", `${Math.min(distance / 2, 60)}px`)
+      hint.toggleAttribute("data-armed", touchPullArmed(distance))
+    }
+
+    window.addEventListener(
+      "touchstart",
+      (event) => {
+        cancelTouch()
+        if (event.touches.length !== 1 || !(event.target instanceof Element)) return
+        const target = event.target
+        if (target.closest(touchExcluded)) return
+        const area = listArea(target, main)
+        const touch = event.touches[0]
+        if (!area || !touch || !canPull()) return
+        finger = {
+          id: touch.identifier,
+          x: touch.clientX,
+          y: touch.clientY,
+          started: event.timeStamp,
+          area,
+          target,
+          distance: 0,
+          peak: 0
+        }
+        // Cancel native scrolling only for a downward pull whose intent has been resolved.
+        window.addEventListener("touchmove", moveTouch, { capture: true, passive: false })
+      },
+      passive
+    )
+    window.addEventListener(
+      "touchend",
+      (event) => {
+        const commit =
+          finger &&
+          event.touches.length === 0 &&
+          touchPullArmed(finger.distance) &&
+          validTouch(finger)
+        cancelTouch()
+        if (commit) refresh("start")
+      },
+      passive
+    )
+    for (const event of ["touchcancel", "contextmenu", "dragstart", "blur"])
+      window.addEventListener(event, cancelTouch, passive)
+
+    // Observe the start even outside the list so momentum crossing into it cannot qualify.
+    window.addEventListener(
+      "wheel",
+      (event) => {
+        wheel = nextWheelPull(wheel, event, (starting) => {
+          const area = listArea(event.target, main)
+          if (starting) wheelArea = area
+          return area !== undefined && area === wheelArea && !finger && canPull()
+        })
+        if (wheelPullArmed(wheel)) refresh("start")
+      },
+      passive
+    )
+    return () => {
+      cancelTouch()
+      listeners.abort()
+    }
+  }, [refresh, registry, root])
+
+  return (
+    <div aria-hidden="true" className="pointer-events-none relative">
+      <div
+        ref={indicator}
+        data-pull-indicator=""
+        hidden
+        className="absolute top-0 left-1/2 z-10 grid size-9 -translate-x-1/2 translate-y-(--pull-distance) place-items-center rounded-full border bg-card text-muted-foreground shadow data-armed:border-primary data-armed:text-primary motion-reduce:top-3 motion-reduce:translate-y-0"
+      >
+        <ArrowDown className="size-5" />
+      </div>
+    </div>
+  )
+}

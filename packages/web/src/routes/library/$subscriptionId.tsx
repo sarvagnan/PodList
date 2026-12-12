@@ -195,7 +195,7 @@ function SubscriptionScreen() {
   }
 
   return (
-    <>
+    <div key={subscriptionId} data-pull-to-refresh={checkedEpisodes.size > 0 ? "blocked" : ""}>
       <PageHeader
         narrow
         backOnDesktop
@@ -538,6 +538,6 @@ function SubscriptionScreen() {
           clearSelection={clearSelection}
         />
       )}
-    </>
+    </div>
   )
 }
