@@ -259,9 +259,7 @@ internal fun PodcastPageScreen(result: DirectoryResult, data: ScreenData, sessio
         }
     }
     val localIds = remember(localRows) {
-        HashSet<String>(localRows.size * 2).apply {
-            for (row in localRows) (row["id"] as? String)?.let { add(it) }
-        }
+        localRows.mapNotNullTo(HashSet(localRows.size * 2)) { it["id"] as? String }
     }
     val episodeIndex by produceState<PodcastEpisodeIndex?>(null, rows) {
         val all = rows ?: return@produceState
