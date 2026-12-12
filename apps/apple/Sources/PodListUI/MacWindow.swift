@@ -201,6 +201,7 @@ public struct PodListWindow: SwiftUI.View {
             }
         }
         .environment(\.libraryPlaybackBarInset, playbackInset)
+        .environment(\.episodeSwipeSettings, app.episodeSwipePreferences.settings)
         .background(LibrarySearchShortcut(window: window))
         .onDrop(of: LibraryWindowDropTarget.types, delegate: LibraryWindowDropTarget(available: app.libraryEditing != nil && app.libraryEditing?.busy == false) { batch in
             await app.libraryEditing?.selectLibraryDrops(batch)

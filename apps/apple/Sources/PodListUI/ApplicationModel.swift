@@ -69,6 +69,9 @@ struct FeedRefreshIssue {
 /// One app-wide session, with independent per-server databases and stable Device identities.
 @MainActor @Observable
 public final class ApplicationModel {
+    #if os(iOS) || os(macOS)
+    @ObservationIgnored let episodeSwipePreferences = EpisodeSwipePreferences()
+    #endif
     #if os(macOS)
     @ObservationIgnored let libraryNavigation = LibraryNavigation()
     #endif
@@ -249,6 +252,9 @@ public final class ApplicationModel {
         }
     }
     @ObservationIgnored private var downloads: DownloadStore?
+    #if os(macOS)
+    var supportsManualDownloads: Bool { downloads != nil }
+    #endif
     @ObservationIgnored private var cleanupTask: Task<Void, Never>?
     @ObservationIgnored private var lastDownloadPlan: (session: UUID, revision: Int64)?
     @ObservationIgnored private var ruleTask: Task<Void, Never>?

@@ -95,6 +95,9 @@ public struct LibrarySettingsScreen: SwiftUI.View {
                     Picker("Appearance", selection: $appearance) { ForEach(["System", "Light", "Dark"], id: \.self) { Text($0).tag($0) } }
                         .accessibilityLabel("Appearance")
                 }
+                Section("Episode Swipes") {
+                    EpisodeSwipePickers(preferences: app.episodeSwipePreferences)
+                }
                 Section("Server Connection") {
                     if app.connecting {
                         ProgressView("Checking Connection…")

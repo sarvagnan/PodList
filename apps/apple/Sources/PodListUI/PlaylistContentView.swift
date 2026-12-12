@@ -83,6 +83,7 @@ struct PlaylistContentView: SwiftUI.View {
                 if rows.displayedCount > 0, textScale > 1 {
                     StoredReadingList(rows: rows, window: window, activate: activateEntries,
                         menu: { storedEntryMenu(rows.menuSelection($0)) },
+                        swipe: isTrashed ? nil : { @MainActor id, choice in entrySwipe(rows, id: id, choice: choice) },
                         rowAction: { id, action in
                             if action == .play { playFromHere([id]) }
                             else { presentation.present(.add([id], false), from: origin) }
@@ -97,6 +98,7 @@ struct PlaylistContentView: SwiftUI.View {
                             selection: window.listBinding(\.selection), anchor: window.listBinding(\.scrollAnchor),
                             activate: { activateEntries(rows.menuSelection($0).ids) },
                             contextMenu: { storedEntryMenu(rows.menuSelection($0)) },
+                            swipe: isTrashed ? nil : { id, choice in entrySwipe(rows, id: id, choice: choice) },
                             rowAction: { index, action in
                                 if action == .play, let id = rows.id(at: index) { playFromHere([id]) }
                                 else if let id = rows.id(at: index) { presentation.present(.add([id], false), from: origin) }
@@ -167,11 +169,10 @@ struct PlaylistContentView: SwiftUI.View {
         guard !isTrashed, let first = selection.ids.first else { return nil }
         let ids = Set(selection.ids)
         let entries = entryLookup
-        let base = EpisodeMenuActions(ids: selection.ids, library: library, editing: editing,
-            presentation: presentation, app: app, origin: origin, storedSelection: selection, lazyChapters: true)
+        let base = episodeActions(selection)
         return .init(items: base.items + [
             .divider,
-            .button("Play from Here") { playFromHere([first]) },
+            .button(EpisodeSwipeLabel.playFromHere.title) { playFromHere([first]) },
             .button("Move Up", enabled: entries?.canMove(ids, down: false) == true) {
                 EditOrigin.start(origin) { await editing.move(ids, playlistID: playlist.id, down: false) }
             },
@@ -180,6 +181,15 @@ struct PlaylistContentView: SwiftUI.View {
             },
             .button("Remove from Playlist") { removeEntries(selection.ids) }
         ], enabled: !editing.busy)
+    }
+
+    private func episodeActions(_ selected: StoreEpisodeRows.Selection) -> EpisodeMenuActions {
+        EpisodeMenuActions(ids: selected.ids, library: library, editing: editing,
+            presentation: presentation, app: app, origin: origin, storedSelection: selected, lazyChapters: true)
+    }
+
+    private func entrySwipe(_ rows: StoreEpisodeRows, id: String, choice: EpisodeSwipeAction) -> EpisodeSwipeCommand? {
+        episodeActions(rows.menuSelection([id])).swipe(choice) { playFromHere([id]) }
     }
 
     private func placeholder(_ slot: EpisodeDropSlot) -> some SwiftUI.View {
@@ -244,14 +254,18 @@ struct PlaylistContentView: SwiftUI.View {
                 }
             } else if textScale > 1 {
                 StoredReadingList(rows: rows, window: window, activate: playHistory,
-                    menu: { historyMenu(rows.menuSelection($0)) }, rowAction: { _, _ in }, showsRowActions: false)
+                    menu: { historyMenu(rows.menuSelection($0)) },
+                    swipe: isTrashed ? nil : { @MainActor id, choice in episodeActions(rows.menuSelection([id])).swipe(choice) },
+                    rowAction: { _, _ in }, showsRowActions: false)
                     .accessibilityLabel("Playlist History")
             } else {
                 EpisodeTableViewport { layout in
                     NativeEpisodeTable(rows: rows, layout: layout, history: true,
                         selection: window.listBinding(\.selection), anchor: window.listBinding(\.scrollAnchor),
                         activate: { playHistory(rows.menuSelection($0).ids) },
-                        contextMenu: { historyMenu(rows.menuSelection($0)) }, rowAction: { _, _ in }, showsRowActions: false,
+                        contextMenu: { historyMenu(rows.menuSelection($0)) },
+                        swipe: isTrashed ? nil : { id, choice in episodeActions(rows.menuSelection([id])).swipe(choice) },
+                        rowAction: { _, _ in }, showsRowActions: false,
                         copyStoredRows: { EpisodePasteboardProvider.copy(ids: $0, rows: rows) },
                         activateStoredRows: playHistory, accessibilityLabel: "Playlist History")
                 }
@@ -260,9 +274,7 @@ struct PlaylistContentView: SwiftUI.View {
     }
 
     private func historyMenu(_ selected: StoreEpisodeRows.Selection) -> EpisodeTableContextMenu.Presentation {
-        let menu = EpisodeMenuActions(ids: selected.ids, library: library, editing: editing,
-            presentation: presentation, app: app, origin: origin, storedSelection: selected, lazyChapters: true)
-        return .init(items: menu.items, enabled: !editing.busy)
+        .init(items: episodeActions(selected).items, enabled: !editing.busy)
     }
 
     private func playHistory(_ ids: [String]) {

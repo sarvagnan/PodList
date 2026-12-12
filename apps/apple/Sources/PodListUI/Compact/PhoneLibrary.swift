@@ -59,7 +59,8 @@ struct PhoneLibrary: View {
                     }
                 }
         } content: {
-            PhoneEpisodeList(app: app, list: list, item: item, selection: $episodeID)
+            PhoneEpisodeList(app: app, list: list, item: item, selection: $episodeID,
+                             swipes: app.episodeSwipePreferences.settings)
         } detail: {
             if let episode { PhoneEpisodeDetails(app: app, episode: episode) }
             else { ContentUnavailableView("No Episode Selected", systemImage: "waveform") }
@@ -110,7 +111,7 @@ struct PhoneLibrary: View {
     }
 }
 
-/// The synced Library settings the phone and iPad offer so far: how often feeds are checked.
+/// Device preferences and Publisher Feeds settings for iPhone and iPad.
 struct PhoneSettings: View {
     let app: ApplicationModel
     @Environment(\.dismiss) private var dismiss
@@ -118,6 +119,9 @@ struct PhoneSettings: View {
     var body: some View {
         NavigationStack {
             Form {
+                Section("Episode Swipes") {
+                    EpisodeSwipePickers(preferences: app.episodeSwipePreferences)
+                }
                 Section {
                     if let library = app.library, let editor = app.libraryEditing, let editing = app.editing {
                         PhoneFeedCheckInterval(library: library, editing: editing).id(editor.scope)
@@ -207,8 +211,13 @@ struct PhoneEpisodeList: View {
     let list: BrowseEpisodeList
     let item: BrowseItem?
     @Binding var selection: String?
+    let swipes: EpisodeSwipeSettings
+    @Environment(\.layoutDirection) private var layoutDirection
 
     var body: some View {
+        let canPlay = app.playback != nil
+        let leadingPlay = canPlay && swipes.action(on: .leading, layout: layoutDirection) == .play
+        let trailingPlay = canPlay && swipes.action(on: .trailing, layout: layoutDirection) == .play
         Group {
             if item == nil {
                 ContentUnavailableView("Choose a View or Playlist", systemImage: "sidebar.left")
@@ -220,11 +229,10 @@ struct PhoneEpisodeList: View {
             } else {
                 List(list.episodes, selection: $selection) { episode in
                     NavigationLink(value: episode.id) { CompactEpisodeRow(episode: episode) }
-                        .swipeActions(edge: .leading) {
-                            Button("Play", systemImage: "play.fill") { app.play(episode) }.tint(.accentColor)
-                        }
+                        .swipeActions(edge: .leading) { swipeButton(leadingPlay, episode: episode) }
+                        .swipeActions(edge: .trailing) { swipeButton(trailingPlay, episode: episode) }
                         .contextMenu {
-                            Button("Play", systemImage: "play.fill") { app.play(episode) }
+                            Button("Play", systemImage: "play.fill") { play(episode) }
                         }
                 }
             }
@@ -236,6 +244,14 @@ struct PhoneEpisodeList: View {
             await list.follow(destination, app: app)
         }
     }
+
+    @ViewBuilder private func swipeButton(_ show: Bool, episode: BrowseEpisode) -> some View {
+        if show {
+            EpisodeSwipeButton(label: .play) { play(episode) }
+        }
+    }
+
+    private func play(_ episode: BrowseEpisode) { app.play(episode) }
 }
 
 struct PhoneEpisodeDetails: View {

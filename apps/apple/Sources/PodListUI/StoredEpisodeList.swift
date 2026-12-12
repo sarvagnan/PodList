@@ -110,14 +110,15 @@ struct StoredEpisodeList: SwiftUI.View {
             } else {
                 Group {
                     if textScale > 1 {
-                        StoredReadingList(rows: rows, window: window, activate: activate, menu: menu, rowAction: perform(id:action:),
+                        StoredReadingList(rows: rows, window: window, activate: activate, menu: menu, swipe: swipe,
+                                          rowAction: perform(id:action:),
                                           showsRowActions: app.editing != nil,
                                           isDownloaded: { app.isDownloaded($0) })
                     } else {
                         EpisodeTableViewport { layout in
                             NativeEpisodeTable(rows: rows, layout: layout, selection: window.listBinding(\.selection),
                         anchor: window.listBinding(\.scrollAnchor), activate: { activate(rows.menuSelection($0).ids) }, contextMenu: menu,
-                        rowAction: perform, showsRowActions: app.editing != nil,
+                        swipe: swipe, rowAction: perform, showsRowActions: app.editing != nil,
                         isDownloaded: { [app] in app.isDownloaded($0) },
                         copyStoredRows: { [rows] ids in
                             EpisodePasteboardProvider.copy(ids: ids, rows: rows)
@@ -160,11 +161,19 @@ struct StoredEpisodeList: SwiftUI.View {
     }
 
     private func menu(_ targets: Set<String>) -> EpisodeTableContextMenu.Presentation? {
+        guard let actions = actions(targets) else { return nil }
+        return .init(items: actions.items, enabled: actions.editing?.busy == false)
+    }
+
+    private func swipe(_ id: String, _ choice: EpisodeSwipeAction) -> EpisodeSwipeCommand? {
+        actions([id])?.swipe(choice)
+    }
+
+    private func actions(_ targets: Set<String>) -> EpisodeMenuActions? {
         guard let editing = app.editing, !targets.isEmpty else { return nil }
         let selected = rows.menuSelection(targets)
-        let actions = EpisodeMenuActions(ids: selected.ids, library: library, editing: editing, presentation: presentation,
-                                         app: app, origin: origin, storedSelection: selected, lazyChapters: true)
-        return .init(items: actions.items, enabled: !editing.busy)
+        return EpisodeMenuActions(ids: selected.ids, library: library, editing: editing, presentation: presentation,
+                                  app: app, origin: origin, storedSelection: selected, lazyChapters: true)
     }
 
     #if DEBUG || PODLIST_UI_TOUR
