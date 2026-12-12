@@ -35,6 +35,9 @@ import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.res.pluralStringResource
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.unit.dp
+import app.podlist.data.EpisodeSwipeAction
+import app.podlist.data.EpisodeSwipeDirection
+import app.podlist.data.EpisodeSwipeSettings
 import app.podlist.data.Row
 import app.podlist.data.loadBrowsingContext
 import app.podlist.data.saveBrowsingContext
@@ -496,6 +499,7 @@ internal val ListHeaderGap = 8.dp
 @Composable
 internal fun EpisodeList(rows: List<Row>, data: ScreenData, session: Session, open: (String) -> Unit, empty: Int, summary: (@Composable () -> Unit)? = null) {
     val selection = LocalEpisodeSelection.current
+    val swipeSettings by LocalAppModel.current.episodeSwipes.collectAsState()
     val rowIds = remember(rows) { rows.map { it["id"] as String } }
     val rowIdSet = remember(rowIds) { rowIds.toHashSet() }
     val hasSummary = summary != null
@@ -513,13 +517,36 @@ internal fun EpisodeList(rows: List<Row>, data: ScreenData, session: Session, op
         items(rows, key = { it["id"] as String }, contentType = { "episode" }) { row ->
             val episodeId = row["id"] as String
             val onClick = remember(open, episodeId) { { open("episode:$episodeId") } }
-            EpisodeRow(row, data, session, onClick = onClick)
+            EpisodeRow(row, data, session, swipeSettings = swipeSettings, onClick = onClick)
         }
     }
 }
 
 @Composable
-internal fun EpisodeRow(row: Row, data: ScreenData, session: Session, position: Double? = null, entryPlaylist: String? = null, entryLabel: String? = null, showActions: Boolean = true, showArtwork: Boolean = true, showPodcast: Boolean = true, detail: Boolean = false, actionsEnabled: Boolean = true, actionBusy: Boolean = false, reserveBusySlot: Boolean = false, rowModifier: Modifier = Modifier, addAction: (() -> Unit)? = null, playAction: (() -> Unit)? = null, actionError: @Composable () -> Unit = {}, entryIndex: Int = -1, entryPlaylistObj: Playlist? = null, onClick: (() -> Unit)? = null) {
+internal fun EpisodeRow(
+    row: Row,
+    data: ScreenData,
+    session: Session,
+    position: Double? = null,
+    entryPlaylist: String? = null,
+    entryLabel: String? = null,
+    showActions: Boolean = true,
+    showArtwork: Boolean = true,
+    showPodcast: Boolean = true,
+    detail: Boolean = false,
+    actionsEnabled: Boolean = true,
+    actionBusy: Boolean = false,
+    reserveBusySlot: Boolean = false,
+    rowModifier: Modifier = Modifier,
+    addAction: (() -> Unit)? = null,
+    playAction: (() -> Unit)? = null,
+    actionError: @Composable () -> Unit = {},
+    entryIndex: Int = -1,
+    entryPlaylistObj: Playlist? = null,
+    swipeSettings: EpisodeSwipeSettings? = null,
+    resolveSwipeEpisode: ((Row, (String) -> Unit) -> Unit)? = null,
+    onClick: (() -> Unit)? = null
+) {
     val model = LocalAppModel.current
     val add = LocalAddEpisode.current
     val started = LocalPlaybackStarted.current
@@ -532,28 +559,54 @@ internal fun EpisodeRow(row: Row, data: ScreenData, session: Session, position: 
     val fontScale = LocalDensity.current.fontScale
     val stacked = fontScale >= 1.5f && entryPlaylist == null
     val resolvedPlaylist = entryPlaylistObj ?: entryPlaylist?.let { pid -> data.playlistsById[pid] }
-    val actions: @Composable () -> Unit = {
-        if (entryPlaylist == null) ActionIcon(R.drawable.ic_playlist_add, stringResource(R.string.add_to_playlist), enabled = actionsEnabled) { if (addAction != null) addAction() else add(id) }
-        ActionIcon(R.drawable.ic_play, stringResource(if (entryPlaylist == null) R.string.play_now else R.string.play_from_here), enabled = actionsEnabled) {
-            if (playAction != null) playAction() else {
-                if (entryPlaylist == null) model.playNow(id) else model.playEntry(entryPlaylist, id)
-                started()
-            }
+    fun addEpisode() { if (addAction != null) addAction() else add(id) }
+    fun playEpisode() {
+        if (playAction != null) playAction() else {
+            if (entryPlaylist == null) model.playNow(id) else model.playEntry(entryPlaylist, id)
+            started()
         }
+    }
+    val actions: @Composable () -> Unit = {
+        if (entryPlaylist == null) ActionIcon(R.drawable.ic_playlist_add, stringResource(R.string.add_to_playlist), enabled = actionsEnabled, action = ::addEpisode)
+        ActionIcon(R.drawable.ic_play, stringResource(if (entryPlaylist == null) R.string.play_now else R.string.play_from_here), enabled = actionsEnabled, action = ::playEpisode)
         if (resolvedPlaylist != null) EntryMenu(resolvedPlaylist, id, entryIndex = entryIndex)
     }
     val progressLabel = stringResource(R.string.playback_position)
-    val downloadsState = model.downloads(session).status.collectAsState()
-    val isDownloaded by remember(downloadsState, id) { derivedStateOf { downloadsState.value[id]?.phase == DownloadPhase.Stored } }
+    val downloads = model.downloads(session)
+    val downloadsState = downloads.status.collectAsState()
+    val showsDownload = swipeSettings?.right == EpisodeSwipeAction.Download || swipeSettings?.left == EpisodeSwipeAction.Download
+    val downloadPhase by remember(downloadsState, id, showsDownload) {
+        derivedStateOf { downloadsState.value[id]?.phase?.takeIf { showsDownload || it == DownloadPhase.Stored } }
+    }
     val played = row["played_at"] != null
     val starred = (row["starred"] as? Number)?.toInt() == 1
+    val hasAudio = (row["has_audio"] as? Number)?.let { it.toInt() != 0 } ?: !(row["audio_url"] as? String).isNullOrBlank()
+    val swipesEnabled = showActions && actionsEnabled && !actionBusy && onClick != null
+    fun display(action: EpisodeSwipeAction?): EpisodeActionDisplay? =
+        action?.takeIf { it.availableForRow(swipesEnabled, selecting, hasAudio) }
+            ?.display(entryPlaylist != null, starred, played, downloadPhase)
+    fun runSwipe(direction: EpisodeSwipeDirection) {
+        val action = swipeSettings?.get(direction) ?: return
+        if (!action.availableForRow(swipesEnabled, selection?.ids?.isNotEmpty() == true, hasAudio)) return
+        fun withEpisode(run: (String) -> Unit) {
+            if (resolveSwipeEpisode == null) run(id) else resolveSwipeEpisode(row, run)
+        }
+        when (action) {
+            EpisodeSwipeAction.Play -> playEpisode()
+            EpisodeSwipeAction.AddToPlaylist -> addEpisode()
+            EpisodeSwipeAction.Star -> withEpisode { model.setEpisodeStar(it, !starred) }
+            EpisodeSwipeAction.MarkPlayed -> withEpisode { model.setEpisodePlayed(it, !played) }
+            EpisodeSwipeAction.Download -> withEpisode { performDownloadAction(downloads, it, downloads.status.value[it]?.phase) }
+            EpisodeSwipeAction.None -> Unit
+        }
+    }
     val playState = when {
         played -> stringResource(R.string.played)
         progress > 0 -> stringResource(R.string.in_progress, if (duration != null) "${duration(progress)} / ${duration(duration)}" else duration(progress))
         else -> null
     }
     val starredLabel = if (starred) stringResource(R.string.starred) else null
-    val downloadedLabel = if (isDownloaded) stringResource(R.string.download_stored) else null
+    val downloadedLabel = if (downloadPhase == DownloadPhase.Stored) stringResource(R.string.download_stored) else null
     val progressStateLabel = stringResource(R.string.in_progress_condition)
     val unplayedLabel = if (playState == null) stringResource(R.string.unplayed) else null
     val accessibleState = remember(playState, unplayedLabel, starredLabel, downloadedLabel) {
@@ -584,22 +637,30 @@ internal fun EpisodeRow(row: Row, data: ScreenData, session: Session, position: 
         }
     }
     Column(Modifier.background(if (selecting && isSelected) MaterialTheme.colorScheme.secondaryContainer else androidx.compose.ui.graphics.Color.Transparent)) {
-        Row(rowModifier.fillMaxWidth().semantics { stateDescription = accessibleState }.then(if (selecting) Modifier.toggleable(isSelected, role = Role.Checkbox) { selection?.toggle(id) }.semantics(mergeDescendants = true) {} else if (onClick != null && selection != null) Modifier.combinedClickable(onClick = onClick, onLongClickLabel = stringResource(R.string.select_episode), onLongClick = { selection.toggle(id) }) else if (onClick != null) Modifier.clickable(onClick = onClick) else Modifier).padding(horizontal = 16.dp, vertical = if (entryPlaylist != null || stacked) 8.dp else 14.dp), horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = androidx.compose.ui.Alignment.CenterVertically) {
-            if (selecting) Checkbox(isSelected, null)
-            else if (resolvedPlaylist != null) EntryDragHandle(resolvedPlaylist, id, entryIndex = entryIndex)
-            else if (showArtwork) ArtworkImage(session, row["artwork_url"] as? String ?: row["podcast_artwork_url"] as? String, placeholderTitle = row["podcast"] as? String)
-            Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(4.dp)) {
-                entryLabel?.let { Text(it, color = MaterialTheme.colorScheme.onSurfaceVariant, style = MaterialTheme.typography.labelLarge) }
-                Text(row["title"] as String, modifier = if (detail) headlineVisibility(LocalCollapsingTitle.current) else Modifier, style = if (detail) MaterialTheme.typography.headlineSmall else MaterialTheme.typography.titleMedium, maxLines = if (detail || (entryPlaylist != null && fontScale >= 1.5f)) Int.MAX_VALUE else 3, overflow = TextOverflow.Ellipsis)
-                Text(subtitleLine, style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
-                if (reserveBusySlot) LoadingLine(actionBusy, R.string.podcast_bringing_episode)
-                if (progress > 0 && duration != null && duration > 0) LinearProgressIndicator(progress = { (progress / duration).toFloat().coerceIn(0f, 1f) }, modifier = Modifier.fillMaxWidth().padding(top = 4.dp).semantics { contentDescription = progressLabel; stateDescription = duration(progress) })
+        EpisodeSwipeSurface(id, display(swipeSettings?.right), display(swipeSettings?.left), ::runSwipe) { swipeSemantics ->
+            val interaction = when {
+                selecting -> Modifier.toggleable(isSelected, role = Role.Checkbox) { selection?.toggle(id) }.semantics(mergeDescendants = true) {}
+                onClick != null && selection != null -> Modifier.combinedClickable(onClick = onClick, onLongClickLabel = stringResource(R.string.select_episode), onLongClick = { selection.toggle(id) })
+                onClick != null -> Modifier.clickable(onClick = onClick)
+                else -> Modifier
             }
-            if (showActions && !selecting) {
-                if (!stacked) Row { actions() }
+            Row(rowModifier.fillMaxWidth().then(swipeSemantics).semantics { stateDescription = accessibleState }.then(interaction)
+                .padding(horizontal = 16.dp, vertical = if (entryPlaylist != null || stacked) 8.dp else 14.dp),
+                horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = androidx.compose.ui.Alignment.CenterVertically) {
+                if (selecting) Checkbox(isSelected, null)
+                else if (resolvedPlaylist != null) EntryDragHandle(resolvedPlaylist, id, entryIndex = entryIndex)
+                else if (showArtwork) ArtworkImage(session, row["artwork_url"] as? String ?: row["podcast_artwork_url"] as? String, placeholderTitle = row["podcast"] as? String)
+                Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                    entryLabel?.let { Text(it, color = MaterialTheme.colorScheme.onSurfaceVariant, style = MaterialTheme.typography.labelLarge) }
+                    Text(row["title"] as String, modifier = if (detail) headlineVisibility(LocalCollapsingTitle.current) else Modifier, style = if (detail) MaterialTheme.typography.headlineSmall else MaterialTheme.typography.titleMedium, maxLines = if (detail || (entryPlaylist != null && fontScale >= 1.5f)) Int.MAX_VALUE else 3, overflow = TextOverflow.Ellipsis)
+                    Text(subtitleLine, style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                    if (reserveBusySlot) LoadingLine(actionBusy, R.string.podcast_bringing_episode)
+                    if (progress > 0 && duration != null && duration > 0) LinearProgressIndicator(progress = { (progress / duration).toFloat().coerceIn(0f, 1f) }, modifier = Modifier.fillMaxWidth().padding(top = 4.dp).semantics { contentDescription = progressLabel; stateDescription = duration(progress) })
+                }
+                if (showActions && !selecting && !stacked) Row { actions() }
             }
+            if (showActions && !selecting && stacked) Row(Modifier.fillMaxWidth().padding(horizontal = 8.dp), horizontalArrangement = Arrangement.End) { actions() }
         }
-        if (showActions && !selecting && stacked) Row(Modifier.fillMaxWidth().padding(horizontal = 8.dp), horizontalArrangement = Arrangement.End) { actions() }
 
         actionError()
         if (!detail) ContentDivider()
@@ -651,16 +712,21 @@ internal fun EpisodeDetail(data: ScreenData, session: Session,
                 ActionGrid {
                     LabelledAction(R.drawable.ic_playlist_add, stringResource(R.string.add), accessibilityLabel = stringResource(R.string.add_to_playlist), enabled = actionsEnabled) { act(add) }
                     val played = data.state.episodeStates[id]?.played != null
-                    LabelledAction(if (played) R.drawable.ic_unplayed else R.drawable.ic_played, stringResource(if (played) R.string.mark_unplayed else R.string.mark_played), enabled = actionsEnabled) {
-                        act { model.edit(if (played) Change.MarkUnplayed(it) else Change.MarkPlayed(it, PlayedSource.User)) }
+                    val playedAction = playedActionDisplay(played)
+                    LabelledAction(playedAction.icon, stringResource(playedAction.label), enabled = actionsEnabled) {
+                        act { model.setEpisodePlayed(it, !played) }
                     }
                     val starred = data.state.episodeStates[id]?.starred == true
-                    LabelledAction(if (starred) R.drawable.ic_star else R.drawable.ic_star_outline, stringResource(if (starred) R.string.unstar else R.string.star), enabled = actionsEnabled) {
-                        act { model.edit(Change.SetStar(it, !starred)) }
+                    val starAction = starActionDisplay(starred)
+                    LabelledAction(starAction.icon, stringResource(starAction.label), enabled = actionsEnabled) {
+                        act { model.setEpisodeStar(it, !starred) }
                     }
                     if (resolve == null) DownloadAction(id, session)
                     else LabelledAction(R.drawable.ic_download, stringResource(R.string.download), enabled = actionsEnabled) {
-                        act { val downloads = model.downloads(session); downloads.download(it); downloads.offerRequestUndo(listOf(it), false, R.string.m4_downloads_requested) }
+                        act {
+                            val downloads = model.downloads(session)
+                            performDownloadAction(downloads, it, downloads.status.value[it]?.phase)
+                        }
                     }
                 }
                 if (resolve == null) DownloadStatus(id, session, Modifier.padding(horizontal = 16.dp))

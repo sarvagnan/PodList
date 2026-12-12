@@ -14,6 +14,8 @@ import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.SemanticsPropertyKey
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.unit.dp
+import app.podlist.data.EpisodeSwipeAction
+import app.podlist.data.EpisodeSwipeDirection
 import app.podlist.domain.*
 
 // Exact live anchor for instrumentation; the axis range encodes index/offset approximately.
@@ -23,6 +25,7 @@ internal val SettingsScrollPosition = SemanticsPropertyKey<Pair<Int, Int>>("Sett
 internal fun SettingsScreen(data: ScreenData, session: Session, open: (String) -> Unit, initialAppearance: Boolean = false) {
     val model = LocalAppModel.current
     var showAppearance by rememberSaveable { mutableStateOf(initialAppearance) }
+    var swipeDirection by rememberSaveable { mutableStateOf<EpisodeSwipeDirection?>(null) }
     var retention by rememberSaveable { mutableStateOf(false) }
     var feedCheck by rememberSaveable { mutableStateOf(false) }
     val actions = remember(session) { model.opml(session) }
@@ -32,6 +35,7 @@ internal fun SettingsScreen(data: ScreenData, session: Session, open: (String) -
     val summary = opml.summary
     val bringOver by model.bringOver.collectAsState()
     val appearance by model.appearance.collectAsState()
+    val episodeSwipes by model.episodeSwipes.collectAsState()
     val picker = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri -> if (uri != null) actions.read(uri) }
     val export = rememberLauncherForActivityResult(ActivityResultContracts.CreateDocument("text/x-opml")) { uri -> if (uri != null) actions.export(uri) }
     val listState = rememberBrowsingListState()
@@ -104,6 +108,13 @@ internal fun SettingsScreen(data: ScreenData, session: Session, open: (String) -
         item(key = SettingKey.TrashRetention) { Section(stringResource(R.string.playlists)); ValueRow(stringResource(R.string.m4_keep_deleted), stringResource(R.string.m4_days, data.state.trashDays ?: 30)) { retention = true } }
         item { Section(stringResource(R.string.this_device)); SettingsRow(stringResource(R.string.server), session.source.server?.origin ?: stringResource(R.string.server_none)) { open("server") } }
         item(key = SettingKey.Appearance) { SettingsRow(stringResource(R.string.appearance), stringResource(appearanceLabel(appearance))) { showAppearance = true } }
+        EpisodeSwipeDirection.entries.forEach { direction ->
+            item(key = swipeDirectionLabel(direction)) {
+                SettingsRow(stringResource(swipeDirectionLabel(direction)), stringResource(swipeChoiceLabel(episodeSwipes[direction]))) {
+                    swipeDirection = direction
+                }
+            }
+        }
         if (bringOver?.origin == session.source.key && bringOver?.job?.complete != true) item {
             SettingsRow(stringResource(R.string.bring_over_title), stringResource(if (bringOver?.job == null) R.string.bring_over_available else R.string.bring_over_in_settings)) { model.showBringOver() }
         }
@@ -112,12 +123,34 @@ internal fun SettingsScreen(data: ScreenData, session: Session, open: (String) -
     if (showAppearance) EditorSheet(stringResource(R.string.appearance), { showAppearance = false }) {
         ChoiceRows(app.podlist.data.Appearance.entries.map { it to stringResource(appearanceLabel(it)) }, appearance, choose = model::setAppearance)
     }
+    swipeDirection?.let { direction ->
+        EditorSheet(stringResource(swipeDirectionLabel(direction)), { swipeDirection = null }) {
+            ChoiceRows(EpisodeSwipeAction.entries.map { it to stringResource(swipeChoiceLabel(it)) }, episodeSwipes[direction]) {
+                model.setEpisodeSwipe(direction, it)
+                swipeDirection = null
+            }
+        }
+    }
     if (feedCheck) EditorSheet(stringResource(R.string.check_feeds), { feedCheck = false }) {
         ChoiceRows(FeedPolling.ChoicesMinutes.map { it to stringResource(feedCheckLabel(it)) }, FeedPolling.minutesOf(data.state), choose = model::setFeedRefreshInterval)
     }
     if (retention) EditorSheet(stringResource(R.string.m4_keep_deleted), { retention = false }) {
         ChoiceRows(listOf(7L, 14L, 30L, 60L, 90L).map { it to stringResource(R.string.m4_days, it) }, data.state.trashDays ?: 30) { model.edit(Change.SetTrashDays(it)) }
     }
+}
+
+private fun swipeDirectionLabel(direction: EpisodeSwipeDirection): Int = when (direction) {
+    EpisodeSwipeDirection.Right -> R.string.episode_swipe_right
+    EpisodeSwipeDirection.Left -> R.string.episode_swipe_left
+}
+
+private fun swipeChoiceLabel(action: EpisodeSwipeAction): Int = when (action) {
+    EpisodeSwipeAction.Play -> R.string.play
+    EpisodeSwipeAction.Star -> R.string.star
+    EpisodeSwipeAction.MarkPlayed -> R.string.mark_played
+    EpisodeSwipeAction.AddToPlaylist -> R.string.episode_swipe_add_to_playlist
+    EpisodeSwipeAction.Download -> R.string.download
+    EpisodeSwipeAction.None -> R.string.episode_swipe_none
 }
 
 @Composable

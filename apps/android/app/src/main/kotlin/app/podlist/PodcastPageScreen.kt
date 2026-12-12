@@ -383,6 +383,11 @@ internal fun PodcastPageScreen(result: DirectoryResult, data: ScreenData, sessio
     }
     BackHandler(enabled = armed) { confirmation = confirmation.disarm() }
     val selection = LocalEpisodeSelection.current.takeIf { feed == null }
+    val swipeSettings by model.episodeSwipes.collectAsState()
+    val resolveSwipeEpisode: (Row, (String) -> Unit) -> Unit = { row, action ->
+        val episode = row["id"] as String
+        if (episode in localIds) action(episode) else resolve(row, action)
+    }
     LaunchedEffect(selection?.ids) {
         if (selection?.ids?.isNotEmpty() == true) confirmation = confirmation.disarm()
     }
@@ -559,6 +564,8 @@ internal fun PodcastPageScreen(result: DirectoryResult, data: ScreenData, sessio
                 val guid = row["guid"] as String
                 CompositionLocalProvider(LocalEpisodeSelection provides selection) {
                     EpisodeRow(row, data, session, showArtwork = false, showPodcast = false, actionsEnabled = !busy, actionBusy = resolvingGuid == guid, reserveBusySlot = true,
+                        swipeSettings = swipeSettings,
+                        resolveSwipeEpisode = resolveSwipeEpisode,
                         addAction = { resolve(row, add) },
                         playAction = { resolve(row) { model.playNow(it); started() } },
                         actionError = {

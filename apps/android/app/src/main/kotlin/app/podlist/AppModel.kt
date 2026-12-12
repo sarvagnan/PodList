@@ -354,6 +354,24 @@ class AppModel(application: Application) : AndroidViewModel(application) {
             if (current != null) recordHistory(current, AppMessage(R.string.appearance_changed), appearanceStep(before), notify = false)
         } }
     }
+
+    private val _episodeSwipes = MutableStateFlow(EpisodeSwipeSettings())
+    internal val episodeSwipes = _episodeSwipes.asStateFlow()
+
+    internal fun setEpisodeSwipe(direction: EpisodeSwipeDirection, action: EpisodeSwipeAction) {
+        viewModelScope.launch { editLock.withLock {
+            if (_episodeSwipes.value[direction] == action) return@withLock
+            try {
+                _episodeSwipes.value = withContext(Dispatchers.IO) {
+                    deviceSettings.setEpisodeSwipe(direction, action)
+                    deviceSettings.episodeSwipes
+                }
+            } catch (_: IOException) {
+                messages.trySend(AppMessage(R.string.episode_swipe_save_failed))
+            }
+        } }
+    }
+
     private val _session = MutableStateFlow<Session?>(null)
     val session = _session.asStateFlow()
     val starting = MutableStateFlow(true)
@@ -401,6 +419,7 @@ class AppModel(application: Application) : AndroidViewModel(application) {
                 showServerDraft(draft)
                 recoverServerDraft()
                 showAppearance(appearance)
+                _episodeSwipes.value = withContext(Dispatchers.IO) { deviceSettings.episodeSwipes }
                 val (saved, standalone) = withContext(Dispatchers.IO) {
                     preferences.getString("server", null) to preferences.getBoolean("standalone", false)
                 }

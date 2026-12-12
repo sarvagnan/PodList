@@ -91,19 +91,34 @@ internal fun EntryMenu(playlist: Playlist, episode: String, modifier: Modifier =
     }
 }
 
-private fun downloadActionLabel(phase: DownloadPhase?): Int = when (phase) {
+internal fun downloadActionLabel(phase: DownloadPhase?): Int = when (phase) {
     DownloadPhase.Stored -> R.string.remove_download
     DownloadPhase.Queued, DownloadPhase.Transferring -> R.string.cancel_download
     DownloadPhase.Failed -> R.string.retry_download
     null -> R.string.download
 }
 
-private fun performDownloadAction(downloads: AndroidDownloads, episode: String, phase: DownloadPhase?) {
+internal fun downloadActionIcon(phase: DownloadPhase?): Int = when (phase) {
+    DownloadPhase.Stored -> R.drawable.ic_downloaded
+    DownloadPhase.Failed -> R.drawable.ic_retry
+    DownloadPhase.Queued, DownloadPhase.Transferring -> R.drawable.ic_close
+    null -> R.drawable.ic_download
+}
+
+internal fun performDownloadAction(downloads: AndroidDownloads, episode: String, phase: DownloadPhase?) {
     when (phase) {
         DownloadPhase.Stored -> downloads.removeWithUndo(episode)
         DownloadPhase.Queued, DownloadPhase.Transferring -> { downloads.cancel(episode); downloads.offerRequestUndo(listOf(episode), true, R.string.download_stopped) }
         else -> { downloads.download(episode); downloads.offerRequestUndo(listOf(episode), false, R.string.m4_downloads_requested) }
     }
+}
+
+internal fun AppModel.setEpisodePlayed(episode: String, played: Boolean) {
+    edit(if (played) Change.MarkPlayed(episode, PlayedSource.User) else Change.MarkUnplayed(episode))
+}
+
+internal fun AppModel.setEpisodeStar(episode: String, starred: Boolean) {
+    edit(Change.SetStar(episode, starred))
 }
 
 @Composable
@@ -122,13 +137,7 @@ internal fun RowScope.DownloadAction(episode: String, session: Session) {
     val downloads = LocalAppModel.current.downloads(session)
     val statuses = downloads.status.collectAsState()
     val phase by remember(statuses, episode) { derivedStateOf { statuses.value[episode]?.phase } }
-    LabelledAction(when (phase) {
-        DownloadPhase.Stored -> R.drawable.ic_downloaded
-        DownloadPhase.Failed -> R.drawable.ic_retry
-        DownloadPhase.Queued, DownloadPhase.Transferring -> R.drawable.ic_close
-        null -> R.drawable.ic_download
-    },
-        stringResource(downloadActionLabel(phase))) { performDownloadAction(downloads, episode, phase) }
+    LabelledAction(downloadActionIcon(phase), stringResource(downloadActionLabel(phase))) { performDownloadAction(downloads, episode, phase) }
 }
 
 @Composable

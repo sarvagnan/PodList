@@ -58,7 +58,7 @@ class CrossClientSyncTest {
                     rename("Commute Web", "Commute Android")
                     openEpisode(LIGHTHOUSE)
                     click("Star")
-                    shown(flowControl("Unstar"))
+                    shown(flowControl("Remove Star"))
                     delivered()
                 }
                 "download" -> {

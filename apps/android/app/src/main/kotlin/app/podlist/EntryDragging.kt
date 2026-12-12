@@ -95,6 +95,7 @@ internal fun EntryList(playlist: Playlist, data: ScreenData, session: Session, o
         }
     }
     val selection = LocalEpisodeSelection.current
+    val swipeSettings by model.episodeSwipes.collectAsState()
     SideEffect {
         if (selection != null) {
             if (selection.order != entryIds) selection.order = entryIds
@@ -136,7 +137,9 @@ internal fun EntryList(playlist: Playlist, data: ScreenData, session: Session, o
                     .semantics { if (current) stateDescription = cursorLabelText; if (marked) { stateDescription = movedLabel; liveRegion = LiveRegionMode.Polite } }) {
                     if (showTopDrop) HorizontalDivider(thickness = 3.dp, color = MaterialTheme.colorScheme.primary)
                     if (row == null) Hint(stringResource(R.string.metadata_pending))
-                    else EpisodeRow(row, data, session, entry.position, playlist.id, entryLabel = cursorLabelText.takeIf { current }, rowModifier = Modifier.focusRequester(focus), entryIndex = index, entryPlaylistObj = playlist, onClick = openRow)
+                    else EpisodeRow(row, data, session, entry.position, playlist.id, entryLabel = cursorLabelText.takeIf { current },
+                        rowModifier = Modifier.focusRequester(focus), entryIndex = index, entryPlaylistObj = playlist,
+                        swipeSettings = swipeSettings, onClick = openRow)
                     if (showBottomDrop) HorizontalDivider(thickness = 3.dp, color = MaterialTheme.colorScheme.primary)
                 }
             }
