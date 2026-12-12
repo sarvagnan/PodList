@@ -208,6 +208,9 @@
     scroll-padding-bottom: calc(11rem + var(--toast-space, 0px));
     -webkit-tap-highlight-color: transparent;
   }
+  html:has(main [data-pull-to-refresh]) {
+    overscroll-behavior-y: contain;
+  }
   body {
     @apply bg-background text-foreground antialiased;
   }

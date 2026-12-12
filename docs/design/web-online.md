@@ -171,6 +171,11 @@ the local database reader when recovering an old installation. Desktop output is
 `packages/web/dist-desktop`; web output stays `packages/web/dist`. The desktop
 packaging script selects its own build.
 
+Pull down from the top of Podcasts, a podcast, or a View to run **Refresh All Feeds**.
+Touch shows a pull indicator and commits on release. In Chromium browsers and Electron,
+a new trackpad gesture toward the top can refresh once it crosses the threshold. Feeds
+are checked when due. Both builds show progress, the result, Cancel and Retry.
+
 Decided (standing rule): every deployment needs owner approval. No deploy was run.
 
 ## PWA carry-over before the online app opens

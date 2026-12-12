@@ -224,7 +224,11 @@ function ViewDetail() {
 
   return (
     <div className={desktopBuild ? undefined : "lg:grid lg:grid-cols-[minmax(0,1fr)_400px]"}>
-      <div className="min-w-0">
+      <div
+        key={viewId}
+        data-pull-to-refresh={checked.size > 0 ? "blocked" : ""}
+        className="min-w-0"
+      >
         <PageHeader
           title={view.name}
           search={!editing && <ContextualSearch {...search} />}

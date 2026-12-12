@@ -250,10 +250,19 @@ function LibraryScreen() {
       Add podcasts
     </button>
   )
-  if (desktopBuild && podcast) return <DesktopPodcastPage key={podcast} feedUrl={podcast} />
+  if (desktopBuild && podcast)
+    return (
+      <div key={podcast} data-pull-to-refresh="">
+        <DesktopPodcastPage feedUrl={podcast} />
+      </div>
+    )
   return (
     // Measured for the table-or-list choice (and the table's extra columns).
-    <div ref={contentRef} className="max-w-[960px]">
+    <div
+      ref={contentRef}
+      data-pull-to-refresh={chosen.length > 0 ? "blocked" : ""}
+      className="max-w-[960px]"
+    >
       <PageHeader
         narrow
         title="Library"

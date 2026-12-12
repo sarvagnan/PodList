@@ -8,6 +8,9 @@ import { FeedRefreshInterval } from "./FeedRefreshInterval.tsx"
 const buttonClass =
   "rounded-md px-2 py-1 text-row font-medium text-primary hover:bg-secondary disabled:opacity-60"
 
+/** "Checked 12 minutes ago" stops being true, so a result shows briefly. Errors stay. */
+const resultMs = 8_000
+
 /** The Library-wide feed check interval, and Refresh Now on the desktop. */
 export function FeedRefreshSettings({
   heading,
@@ -46,6 +49,7 @@ export function FeedRefreshSettings({
 
 export function DesktopFeedRefreshStatus() {
   const status = useAtomValue(feedRefreshAtom)
+  const dismiss = useAtomSet(feedRefreshAtom)
   const refresh = useAtomSet(refreshFeedsAtom)
   const running = status.kind === "running"
   useEffect(() => {
@@ -58,6 +62,11 @@ export function DesktopFeedRefreshStatus() {
     document.addEventListener("podlist:command", command)
     return () => document.removeEventListener("podlist:command", command)
   }, [refresh, running])
+  useEffect(() => {
+    if (status.kind !== "finished" || status.error) return
+    const timer = setTimeout(() => dismiss({ kind: "idle" }), resultMs)
+    return () => clearTimeout(timer)
+  }, [status, dismiss])
   if (status.kind === "idle") return null
   const message =
     status.kind === "finished"

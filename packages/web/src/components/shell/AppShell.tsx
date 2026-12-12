@@ -61,6 +61,8 @@ import { EpisodeSwipes } from "../episodes/EpisodeSwipes.tsx"
 import { Tip } from "../feedback/Tip.tsx"
 import { Toasts } from "../feedback/Toasts.tsx"
 import { UndoShortcut } from "../feedback/UndoShortcut.tsx"
+import { DesktopFeedRefreshStatus } from "../library/DesktopFeedRefresh.tsx"
+import { PullToRefresh } from "../library/PullToRefresh.tsx"
 import { PlayerMenus } from "../player/PlayerMenus.tsx"
 import { Scrubber } from "../player/Scrubber.tsx"
 import { SkipIcon } from "../player/SkipIcon.tsx"
@@ -1228,6 +1230,7 @@ function Shell() {
         className={`min-w-0 flex-1 outline-none ${panes ? "pb-[max(112px,var(--desktop-player,0px))]" : "pb-44 md:pb-[max(112px,var(--desktop-player,0px))]"}`}
       >
         <EpisodeSwipes root={main} />
+        <PullToRefresh root={main} />
         {panes && <DesktopPaneToolbar />}
         <VersionNotice />
         <FirstRun />
@@ -1236,6 +1239,7 @@ function Shell() {
             <DesktopMainNotices />
           </Suspense>
         )}
+        <DesktopFeedRefreshStatus />
         <EditRegion />
       </main>
       {!panes && (
