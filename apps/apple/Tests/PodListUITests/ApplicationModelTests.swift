@@ -232,6 +232,7 @@ private actor FakeTransport: SyncTransport {
     await transport.setNotDue([:])
     await app.refreshFeeds(.all)
     #expect(app.feedRefreshStatus == "Feeds refreshed.")
+    #expect(app.libraryEditing?.notice == "Feeds refreshed.")
     app.disconnect()
     #expect(app.feedRefreshStatus == nil)
 }

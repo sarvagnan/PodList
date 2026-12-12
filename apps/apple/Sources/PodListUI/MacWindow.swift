@@ -335,7 +335,7 @@ public struct PodListWindow: SwiftUI.View {
             if let editor = app.libraryEditing {
                 LibraryFeedback(editor: editor, surface: .library, origin: origin, sync: app,
                                 reverse: { reverseEdit(using: editor, redo: $0) },
-                                followUp: followUp, showsFeedRefreshResult: showsFeedRefreshResult)
+                                followUp: followUp)
                     .id(window.destination).id(podcastFeed)
                 if editor.busy { VStack {
                     OPMLImportProgress(editor: editor)
@@ -783,13 +783,6 @@ public struct PodListWindow: SwiftUI.View {
     }
 
     private var isPodcastPage: Bool { window.isPodcastPage }
-    private var showsFeedRefreshResult: Bool {
-        if isPodcastPage { return true }
-        switch window.destination {
-        case .view, .subscriptions: return true
-        default: return false
-        }
-    }
     private func editCurrentView(_ library: LibraryModel) {
         guard let view = selectedView(library) else { return }
         editView(view)

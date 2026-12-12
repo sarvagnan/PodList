@@ -12,13 +12,12 @@ struct LibraryFeedback: SwiftUI.View {
     var reservesSpace = true
     var reverse: ((Bool) -> Void)? = nil
     var followUp = MenuActionContext()
-    var showsFeedRefreshResult = false
     var body: some SwiftUI.View {
         VStack(alignment: .leading, spacing: 8) {
             EditingFeedback(editing: editor.edits, surface: surface, origin: origin, sync: sync, additionalError: editor.error, additionalStatus: dropStatus,
                             undo: { if let reverse { reverse(false) } else { Task { await editor.undo() } } },
                             redo: { if let reverse { reverse(true) } else { Task { await editor.redo() } } },
-                            followUp: followUp, reservesSpace: reservesSpace, showsFeedRefreshResult: showsFeedRefreshResult)
+                            followUp: followUp, reservesSpace: reservesSpace)
             if let sync, sync.feedRefreshIssue != nil {
                 FeedRefreshFeedback(app: sync).macContentFont(.caption).padding(.horizontal, 14).padding(.bottom, 6)
             }

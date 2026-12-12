@@ -256,11 +256,11 @@ while the app lives, with foreground/network recovery triggers. Sleep/wake timin
 responses and the preview's layout/VoiceOver still need a live Mac check.
 
 On a trackpad, start at the top of a View's or podcast's Episode list, or the
-Subscriptions list. Pull down until the circular refresh arrow appears and
-release to run **Refresh All Feeds**. To cancel, pull back until the arrow changes,
-then release.
-The Library status area shows progress, **Cancel Feed Refresh**, and the result
-or **Retry**. The **Podcast** menu also offers **Refresh All Feeds**.
+Subscriptions list. Pull down until the down arrow becomes a circular refresh
+arrow, then release to run **Refresh All Feeds**. To cancel, pull back until the
+arrow changes back, then release.
+The Library status area shows progress, **Cancel Feed Refresh**, and then the
+result for a few seconds, or **Retry**. The **Podcast** menu also offers **Refresh All Feeds**.
 
 
 ## Agents and automation
