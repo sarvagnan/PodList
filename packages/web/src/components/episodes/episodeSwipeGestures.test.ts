@@ -50,9 +50,18 @@ function fixture(trackpad = false) {
         clientY
       })
     )
-  const wheel = (deltaX: number, deltaY = 0) =>
-    row.dispatchEvent(new WheelEvent("wheel", { bubbles: true, cancelable: true, deltaX, deltaY }))
-  return { list, play, star, move, reveal, pointer, wheel }
+  const wheelSequence = () => {
+    // Chromium makes later updates non-cancelable once a native scroll starts.
+    let cancelable = true
+    return (deltaX: number, deltaY = 0) => {
+      const native = row.dispatchEvent(
+        new WheelEvent("wheel", { bubbles: true, cancelable, deltaX, deltaY })
+      )
+      if (native) cancelable = false
+      return native
+    }
+  }
+  return { list, play, star, move, reveal, pointer, wheelSequence }
 }
 
 describe("Episode swipes", () => {
@@ -105,7 +114,7 @@ describe("Episode swipes", () => {
   })
 
   it("leaves vertical intent, edge gestures, and mouse drags alone", () => {
-    const { pointer, wheel, reveal } = fixture()
+    const { pointer, wheelSequence, reveal } = fixture()
     pointer("down", 230)
     pointer("move", 225, 80)
     pointer("move", 100, 85)
@@ -116,7 +125,7 @@ describe("Episode swipes", () => {
     pointer("down", 230, 50, "mouse")
     pointer("move", 125, 50, "mouse")
     pointer("up", 125, 50, "mouse")
-    expect(wheel(100)).toBe(true)
+    expect(wheelSequence()(100)).toBe(true)
     expect(reveal).not.toHaveBeenCalled()
   })
 
@@ -145,15 +154,17 @@ describe("Episode swipes", () => {
     expect(reveal).toHaveBeenCalledTimes(1)
   })
 
-  it("settles an entire trackpad burst once, including momentum, and keeps a vertical lock", () => {
+  it("runs one action for a captured wheel burst and leaves a vertical burst native", () => {
     vi.useFakeTimers()
-    const { play, star, wheel, reveal } = fixture(true)
-    expect(wheel(1)).toBe(true)
-    expect(wheel(2, 25)).toBe(true)
-    expect(wheel(110)).toBe(true)
+    const { play, star, wheelSequence, reveal } = fixture(true)
+    const vertical = wheelSequence()
+    expect(vertical(1, 25)).toBe(true)
+    expect(vertical(2, 25)).toBe(true)
+    expect(vertical(110)).toBe(true)
     vi.advanceTimersByTime(200)
     expect(reveal).not.toHaveBeenCalled()
 
+    const wheel = wheelSequence()
     expect(wheel(-50)).toBe(false)
     expect(wheel(-45)).toBe(false)
     for (const delta of [-32, -20, -9, -2]) {

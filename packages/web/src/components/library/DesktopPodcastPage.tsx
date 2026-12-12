@@ -276,6 +276,7 @@ function LoadedPodcast({
             <li key={episode.guid} className="relative border-b py-3 last:border-b-0">
               <div
                 className="flex flex-wrap items-center justify-between gap-2"
+                data-episode-swipe-actions={canPlay ? "play" : undefined}
                 {...(canPlay
                   ? episodeSwipeRef(() => [
                       {

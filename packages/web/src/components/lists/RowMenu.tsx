@@ -41,7 +41,8 @@ export interface RowMenuProps {
   readonly commands: RowCommands
   readonly canEdit: boolean
   readonly wide: boolean
-  readonly swipe?: boolean
+  /** Space-separated swipe choices supported on this row, used by touch-action CSS. */
+  readonly swipe?: string | undefined
   /** The row's page in the app: adds Copy Link, a link to the PodList server (and in the
    * Mac app, Open in Browser). No "Open in New Tab": PodList runs in one tab at a time, so
    * a second would only offer to take over. The browser's own menu on a title link still
@@ -238,13 +239,13 @@ export function RowMenu({ commands, canEdit, wide, swipe, link, render, children
 
   const surface =
     swipe && canEdit
-      ? cloneElement(
-          render,
-          episodeSwipeRef(
+      ? cloneElement(render, {
+          ...episodeSwipeRef(
             () => resolveRowCommands(current.current),
             render.props.ref as React.Ref<HTMLElement> | undefined
-          )
-        )
+          ),
+          "data-episode-swipe-actions": swipe
+        })
       : render
 
   if (inMacApp) {

@@ -77,15 +77,9 @@ export function listenForEpisodeSwipes(
   }
 
   const sharedIgnore = "input, select, textarea, [contenteditable], [data-episode-swipe-ignore]"
-  // The non-passive listener exists only during a candidate touch. It claims horizontal
-  // movement after intent locks and leaves ordinary vertical, pinch and edge gestures native.
-  const stopNativePan = (event: TouchEvent) => {
-    if (finger?.swipe && event.touches.length === 1 && event.cancelable) event.preventDefault()
-  }
   const finishTouch = (commit: boolean) => {
     const active = finger?.swipe
     finger = undefined
-    window.removeEventListener("touchmove", stopNativePan, true)
     active?.end(commit)
   }
   const finishWheel = (commit: boolean) => {
@@ -112,7 +106,6 @@ export function listenForEpisodeSwipes(
         if (row === undefined) return
         finishWheel(false)
         finger = { id: event.pointerId, row, x, y: event.clientY }
-        window.addEventListener("touchmove", stopNativePan, { capture: true, passive: false })
       },
       passive
     )

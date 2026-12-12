@@ -505,7 +505,7 @@ function PlaylistDetail() {
         </div>
       ) : (
         <div className={desktopBuild ? undefined : "lg:grid lg:grid-cols-[minmax(0,1fr)_400px]"}>
-          <div className="px-3 md:px-6">
+          <div className="mx-3 md:mx-6" data-episode-swipe-list="">
             <VirtualSortableList
               grid={{
                 ...grid,
@@ -656,7 +656,11 @@ function PlaylistDetail() {
                   <SortableRow key={entry.episodeId} id={entry.episodeId}>
                     {(sortable) => (
                       <RowMenu
-                        swipe={title !== undefined && !sortable.dragging}
+                        swipe={
+                          title !== undefined && !sortable.dragging
+                            ? `star played${livePlaying ? "" : " play"}${desktopBuild ? " add" : ""}`
+                            : undefined
+                        }
                         commands={commands}
                         canEdit={canEdit}
                         wide={wide}

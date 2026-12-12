@@ -433,7 +433,7 @@ export const EpisodeRow = memo(function EpisodeRow({
   }
   return (
     <RowMenu
-      swipe
+      swipe={localClient ? "play star played add download" : "play star played add"}
       commands={commands}
       canEdit={canEdit}
       wide={wide}

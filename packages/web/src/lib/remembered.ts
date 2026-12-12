@@ -58,13 +58,34 @@ export const singleKeyShortcuts = {
 }
 
 const swipeDefaults: Record<SwipeDirection, SwipeAction> = { right: "play", left: "star" }
+const swipePreferenceChanged = "podlist:swipe-preference-changed"
+const swipeStorageKey = (direction: SwipeDirection) => `swipe-${direction}`
 
 export const episodeSwipe = {
   get: (direction: SwipeDirection): SwipeAction => {
-    const value = read(`swipe-${direction}`)
+    const value = read(swipeStorageKey(direction))
     return isSwipeAction(value) ? value : swipeDefaults[direction]
   },
-  set: (direction: SwipeDirection, action: SwipeAction) => write(`swipe-${direction}`, action)
+  set: (direction: SwipeDirection, action: SwipeAction) => {
+    write(swipeStorageKey(direction), action)
+    window.dispatchEvent(new Event(swipePreferenceChanged))
+  },
+  onChange: (listener: () => void) => {
+    const onStorage = (event: StorageEvent) => {
+      if (
+        event.key === null ||
+        event.key === `podlist:${swipeStorageKey("left")}` ||
+        event.key === `podlist:${swipeStorageKey("right")}`
+      )
+        listener()
+    }
+    window.addEventListener(swipePreferenceChanged, listener)
+    window.addEventListener("storage", onStorage)
+    return () => {
+      window.removeEventListener(swipePreferenceChanged, listener)
+      window.removeEventListener("storage", onStorage)
+    }
+  }
 }
 
 /** Whether a Subscription's settings are shown on a narrow screen (DATA-06). */

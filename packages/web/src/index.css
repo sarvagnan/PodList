@@ -350,6 +350,25 @@ input[type="search"]::-webkit-search-cancel-button {
   border-bottom-color: var(--border);
 }
 
+/* Declare horizontal intent before touchstart. Vertical panning and pinch zoom stay
+   native. A grip's own touch-none still takes precedence through intersection. */
+:is(
+  [data-episode-swipe-choices~="play"] [data-episode-swipe-actions~="play"],
+  [data-episode-swipe-choices~="star"] [data-episode-swipe-actions~="star"],
+  [data-episode-swipe-choices~="played"] [data-episode-swipe-actions~="played"],
+  [data-episode-swipe-choices~="add"] [data-episode-swipe-actions~="add"],
+  [data-episode-swipe-choices~="download"] [data-episode-swipe-actions~="download"]
+):not([data-episode-swipe-disabled] *, [inert] *, fieldset[disabled] *, [data-popup-open]) {
+  touch-action: pan-y pinch-zoom;
+}
+
+/* Keep swipe surfaces outside the browser's 24px history-gesture margins. */
+@media (width < 48rem) {
+  [data-episode-swipe-choices] [data-episode-swipe-list] {
+    margin-inline: max(24px, 1.5rem);
+  }
+}
+
 /* Only the moving row is clipped. Its sortable/virtual positioning is independent
    of the swipe's horizontal translation. */
 [data-episode-swipe-active] {
