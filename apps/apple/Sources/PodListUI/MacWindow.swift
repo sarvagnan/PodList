@@ -615,7 +615,7 @@ public struct PodListWindow: SwiftUI.View {
                     }.listStyle(.inset)
                     .playbackBarScrollClearance()
                     .typeSelectingRows(list.keyboardRows, physicalIDs: list.physicalIDs,
-                        selection: selection, anchor: window.listBinding(\.scrollAnchor))
+                        selection: selection, anchor: window.listBinding(\.scrollAnchor), feedPullApp: app)
                     .accessibilityIdentifier("subscriptions.list")
                     .contextMenu(forSelectionType: String.self) { ids in
                         subscriptionActions(library, ids: ids)

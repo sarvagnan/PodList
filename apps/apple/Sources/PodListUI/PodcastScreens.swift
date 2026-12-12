@@ -258,7 +258,7 @@ struct PodcastPageScreen: SwiftUI.View {
                             reselect: { userSelection.wrappedValue = [$0] }, activate: activate,
                             menuAtRow: { index, selected in
                                 episodeContextMenu(episodes: list.contextMenuEpisodes(at: index, selected: selected))
-                            })
+                            }, feedPullApp: app)
                         .alternatingRowBackgrounds(.disabled)
                         .contextMenu(forSelectionType: String.self) { _ in EmptyView() } primaryAction: { activate($0) }
                         .onCopyCommand(perform: selected.episodes.isEmpty ? nil : {
@@ -283,7 +283,7 @@ struct PodcastPageScreen: SwiftUI.View {
                                 },
                                 drag: { dragPayload(episodes[$0]) },
                                 rowAction: { index, action in bring(episodes[index], play: action == .play) },
-                                disabledRowIDs: bringing.ids, interacted: { control.reset() })
+                                disabledRowIDs: bringing.ids, interacted: { control.reset() }, feedPullApp: app)
                         }
                     }
                 }
@@ -425,7 +425,7 @@ struct PodcastPageScreen: SwiftUI.View {
                     rowAction: { id, action in
                         if action == .play { activateStored([id]) }
                         else { addPresentation.present(.add([id], false), from: origin) }
-                    }, showsRowActions: app.editing != nil)
+                    }, showsRowActions: app.editing != nil, feedPullApp: app)
                     .accessibilityLabel("Podcast Episodes")
             } else {
                 EpisodeTableViewport { layout in
@@ -440,7 +440,7 @@ struct PodcastPageScreen: SwiftUI.View {
                         }, showsRowActions: app.editing != nil, interacted: { control.reset() },
                         copyStoredRows: { EpisodePasteboardProvider.copy(ids: $0, rows: rows) },
                         dragStoredRow: { EpisodePasteboardProvider.drag($0) },
-                        activateStoredRows: activateStored)
+                        activateStoredRows: activateStored, feedPullApp: app)
                 }
             }
         }

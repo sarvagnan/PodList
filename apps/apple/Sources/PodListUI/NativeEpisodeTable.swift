@@ -139,6 +139,7 @@ struct NativeEpisodeTable: NSViewRepresentable {
     var dropSlotView: ((EpisodeDropSlot) -> AnyView)?
     var dropSlotMenu: ((EpisodeDropSlot) -> EpisodeTableContextMenu.Presentation?)?
     var deleteCommand: (() -> Void)?
+    var feedPullApp: ApplicationModel?
 
     @Environment(\.libraryPlaybackBarInset) private var playbackInset
     @Environment(\.accessibilityShowButtonShapes) private var showButtonShapes
@@ -211,6 +212,7 @@ struct NativeEpisodeTable: NSViewRepresentable {
             if swipes != swipeSettings, table.rowActionsVisible { table.rowActionsVisible = false }
             swipeSettings = swipes
             configuration = next
+            scrolling.feedPullApp = next.feedPullApp
             if reload || previous?.playlist != next.playlist || previous?.history != next.history || previous?.timeline != next.timeline {
                 table.tableColumns[0].title = next.playlist ? "Entry" : "Episode"
                 table.tableColumns[1].title = next.playlist ? "Position" : next.history ? "Finished" : next.timeline ? "Date" : "Published"

@@ -558,7 +558,6 @@ public final class ApplicationModel {
         await runSyncPass {
             var message: String?
             var finished: String?
-            var skipped = false
             var syncFailure: (any Error)?
             var requestCompleted = false
             do {
@@ -566,7 +565,6 @@ public final class ApplicationModel {
                 if summary.failed > 0 {
                     message = FeedRefreshMessage.finished(checked: summary.checked, failed: summary.failed, notDue: [], now: 0)
                 } else if !summary.skipped.isEmpty {
-                    skipped = true
                     finished = FeedRefreshMessage.finished(checked: summary.checked, failed: 0, notDue: summary.skipped.map(\.checkedAt),
                                                            now: Int64(Date().timeIntervalSince1970 * 1000))
                 }
@@ -609,8 +607,8 @@ public final class ApplicationModel {
             else if requestCompleted && syncError == nil {
                 let status = finished ?? (target == .all ? "Feeds refreshed." : "Podcast refreshed.")
                 feedRefreshStatus = status
-                // Feeds that weren't due are worth seeing, not only hearing; the notice also announces it.
-                if skipped { libraryEditing?.notice = status } else { announcements.status(status) }
+                // A pull has no other sign that it finished. The notice expires and also announces it.
+                libraryEditing?.notice = status
             }
             return syncFailure
         }
