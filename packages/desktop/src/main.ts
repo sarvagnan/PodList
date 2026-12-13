@@ -31,6 +31,7 @@ import { type OpenedOpml, opmlByteLimit, opmlPath, readOpmlFile } from "./native
 import { type ArtworkResizer, createArtworkCache, publisherMedia } from "./publisher-media.ts"
 import { publisherRequest } from "./publisher-requests.ts"
 import { checkServer, serverOrigin } from "./server-connection.ts"
+import { loadTrackpad } from "./trackpad.ts"
 
 // The Mac app carries its own copy of the web app (ADR 0005), served from
 // app://podlist so it opens without the server. Requests for /api/… are passed on to
@@ -637,6 +638,7 @@ const showSetup = async (target = window) => {
 const createWindow = () => {
   const server = serverUrl()
   const standalone = standaloneSelected()
+  const trackpad = loadTrackpad()
   const { bounds } = readConfig()
   const win = new BrowserWindow({
     ...(window?.getBounds() ?? bounds ?? { width: 1280, height: 820 }),
@@ -656,10 +658,38 @@ const createWindow = () => {
       nodeIntegration: false,
       preload,
       ...(standalone || server !== undefined ? { partition: profileFor(server ?? null) } : {}),
-      ...(standalone ? { additionalArguments: ["--podlist-standalone"] } : {})
+      additionalArguments: [
+        ...(standalone ? ["--podlist-standalone"] : []),
+        ...(trackpad ? ["--podlist-trackpad"] : [])
+      ]
     }
   })
   window = win
+  if (trackpad) {
+    try {
+      trackpad.start(win.getNativeWindowHandle(), (phase, x, y, dx, dy) => {
+        if (
+          window !== win ||
+          win.isDestroyed() ||
+          !win.webContents.getURL().startsWith(`${appOrigin}/`)
+        )
+          return
+        const zoom = win.webContents.getZoomFactor()
+        win.webContents.send("podlist:trackpad-scroll", {
+          phase,
+          x: x / zoom,
+          y: y / zoom,
+          dx: dx / zoom,
+          dy: dy / zoom
+        })
+      })
+      win.once("closed", () => {
+        if (window === win) trackpad.stop()
+      })
+    } catch (error) {
+      console.warn("Could not start the PodList trackpad monitor.", error)
+    }
+  }
   automationReady = false
   win.webContents.on("did-start-navigation", (_event, _url, inPlace, mainFrame) => {
     // In-page navigation keeps the renderer, and its automation handler, mounted.

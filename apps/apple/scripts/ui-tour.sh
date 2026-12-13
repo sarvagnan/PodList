@@ -114,7 +114,7 @@ if [ "$electron_mode" = true ]; then
     (
         cd "$repo"
         pnpm --filter @podlist/web exec vite build --mode desktop
-        node packages/desktop/scripts/build-mcp.ts
+        pnpm --filter @podlist/desktop build:native
     ) > "$out/build.log" 2>&1
 else
     PODLIST_UI_TOUR_BUILD=1 PODLIST_SYSTEM_INTEGRATION=0 "$apple/scripts/build-mac-app.sh" > "$out/build.log" 2>&1

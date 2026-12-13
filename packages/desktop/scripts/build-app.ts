@@ -1,4 +1,5 @@
 import { buildMCP } from "./build-mcp.ts"
+import { buildTrackpad } from "./build-trackpad.ts"
 // Builds an unsigned app for the host OS and architecture. On macOS --install
 // copies PodList.app to /Applications. It carries no quarantine flag (ADR 0005).
 
@@ -46,6 +47,7 @@ const web = join(build, "web")
 cpSync(join(root, "../web/dist-desktop"), web, { recursive: true })
 const icon = process.platform === "darwin" ? await makeIcon() : undefined
 const bridge = buildMCP(join(build, "mcp"))
+const trackpad = buildTrackpad(build)
 const electronVersion = JSON.parse(
   readFileSync(join(root, "node_modules/electron/package.json"), "utf8")
 ).version as string
@@ -113,8 +115,8 @@ const [appDir] = await packager({
   electronVersion,
   ...(icon ? { icon } : {}),
   asar: true,
-  // Served by the app from Contents/Resources/web.
-  extraResource: [web, bridge],
+  // Keep the web bundle and native code in Resources, outside the ASAR.
+  extraResource: [web, bridge, ...(trackpad ? [trackpad] : [])],
   prune: false,
   overwrite: true
 })

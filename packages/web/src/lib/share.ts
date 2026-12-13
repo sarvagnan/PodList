@@ -14,6 +14,9 @@ declare global {
     }
     podlistFlushPlayback?: () => Promise<void>
     readonly podlistApp?: {
+      readonly onTrackpadScroll?: (
+        listener: (sample: import("../components/episodes/trackpadSwipe.ts").TrackpadScroll) => void
+      ) => () => void
       readonly links?: {
         readonly take: () => Promise<ReadonlyArray<PodListLink>>
         readonly onAvailable: (listener: () => void) => () => void
