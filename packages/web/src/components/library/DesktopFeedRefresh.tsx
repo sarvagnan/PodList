@@ -47,7 +47,7 @@ export function FeedRefreshSettings({
   )
 }
 
-export function DesktopFeedRefreshStatus() {
+export function FeedRefreshStatus({ className }: { readonly className?: string }) {
   const status = useAtomValue(feedRefreshAtom)
   const dismiss = useAtomSet(feedRefreshAtom)
   const refresh = useAtomSet(refreshFeedsAtom)
@@ -77,23 +77,30 @@ export function DesktopFeedRefreshStatus() {
           ? "Refreshing feeds…"
           : `Checking feed ${status.checked + 1} of ${status.total}…`
   const error = status.kind === "finished" && status.error
+  const actionClass = desktopBuild
+    ? buttonClass
+    : "min-h-10 shrink-0 rounded-lg px-3 font-semibold text-[#9db4ff] hover:bg-white/10"
   return (
-    <div className="flex items-center justify-end gap-2 px-5 py-1 md:px-8">
+    <div className={className ?? "flex items-center justify-end gap-2 px-5 py-1 md:px-8"}>
       <p
         role={error ? "alert" : "status"}
-        className={`text-row ${error ? "text-destructive" : "text-muted-foreground"}`}
+        className={
+          desktopBuild
+            ? `text-row ${error ? "text-destructive" : "text-muted-foreground"}`
+            : "line-clamp-3 min-w-0 flex-1 wrap-anywhere"
+        }
       >
         {message}
       </p>
       {running && (
-        <button type="button" className={buttonClass} onClick={() => refresh("cancel")}>
+        <button type="button" className={actionClass} onClick={() => refresh("cancel")}>
           Cancel Feed Refresh
         </button>
       )}
       {error && (
         <button
           type="button"
-          className={buttonClass}
+          className={actionClass}
           onClick={() => refresh(status.podcast ?? "start")}
         >
           Retry

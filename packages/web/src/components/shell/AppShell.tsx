@@ -51,6 +51,7 @@ import {
   previousChapterStart
 } from "../../lib/chapters.ts"
 import { readDialogDraft } from "../../lib/dialogDraft.ts"
+import { useListScrollKeys } from "../../lib/listScroll.ts"
 import { useAnyMenuOpen } from "../../lib/menuLayer.ts"
 import { singleKeyShortcuts } from "../../lib/remembered.ts"
 import { leftFrom, selectorFor } from "../../lib/returnFocus.ts"
@@ -61,7 +62,7 @@ import { EpisodeSwipes } from "../episodes/EpisodeSwipes.tsx"
 import { Tip } from "../feedback/Tip.tsx"
 import { Toasts } from "../feedback/Toasts.tsx"
 import { UndoShortcut } from "../feedback/UndoShortcut.tsx"
-import { DesktopFeedRefreshStatus } from "../library/DesktopFeedRefresh.tsx"
+import { FeedRefreshStatus } from "../library/DesktopFeedRefresh.tsx"
 import { PullToRefresh } from "../library/PullToRefresh.tsx"
 import { PlayerMenus } from "../player/PlayerMenus.tsx"
 import { Scrubber } from "../player/Scrubber.tsx"
@@ -1191,6 +1192,7 @@ function Shell() {
   useFocusOnNavigation()
   useReplayJournal()
   useStrayDropGuard()
+  useListScrollKeys(main)
   usePlayPauseKey()
   useSearchKey()
   // Toasts sit just above the phone's bottom stack, however tall it is (the Offline strip
@@ -1227,7 +1229,7 @@ function Shell() {
         ref={main}
         id="main"
         tabIndex={-1}
-        className={`min-w-0 flex-1 outline-none ${panes ? "pb-[max(112px,var(--desktop-player,0px))]" : "pb-44 md:pb-[max(112px,var(--desktop-player,0px))]"}`}
+        className={`min-w-0 flex-1 outline-none ${panes ? "pb-[max(112px,var(--desktop-player,0px))]" : "pb-[calc(11rem+var(--toast-space,0px))] md:pb-[calc(max(112px,var(--desktop-player,0px))+var(--toast-space,0px))]"}`}
       >
         <EpisodeSwipes root={main} />
         <PullToRefresh root={main} />
@@ -1239,7 +1241,7 @@ function Shell() {
             <DesktopMainNotices />
           </Suspense>
         )}
-        <DesktopFeedRefreshStatus />
+        {desktopBuild && <FeedRefreshStatus />}
         <EditRegion />
       </main>
       {!panes && (

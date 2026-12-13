@@ -17,6 +17,7 @@ const areaSelector = "[data-pull-to-refresh]"
 const excluded = 'aside, dialog, [role="dialog"], [role="alertdialog"], [role="menu"], [inert]'
 const touchExcluded =
   'input, select, textarea, [contenteditable], [draggable="true"], [data-episode-swipe-ignore]'
+const maxPullOffset = 60
 
 function listArea(target: EventTarget | null, main: HTMLElement, scroller: Element) {
   if (!(target instanceof Element) || !main.contains(target) || target.closest(excluded)) return
@@ -47,7 +48,7 @@ export function PullListContents({ children }: { readonly children: ReactNode })
     <div data-pull-motion="" className="relative">
       <div
         aria-hidden="true"
-        className="pointer-events-none absolute inset-x-0 top-0 z-10 h-(--pull-distance) overflow-clip motion-reduce:overflow-visible"
+        className="pointer-events-none absolute inset-x-0 top-0 z-10 h-(--pull-distance) overflow-clip data-pinned:fixed motion-reduce:overflow-visible"
       >
         <div
           data-pull-indicator=""
@@ -106,20 +107,35 @@ export function PullToRefresh({ root }: { readonly root: RefObject<HTMLElement |
       if (hint) hint.hidden = true
       motion?.removeAttribute("data-pulling")
       motion?.style.removeProperty("--pull-distance")
+      browserHint?.parentElement?.removeAttribute("data-pinned")
       motion = undefined
       browserHint = undefined
     }
     const showPull = (area: HTMLElement, distance: number, armed: boolean) => {
-      if (!desktopBuild) {
+      if (!desktopBuild && !motion) {
         motion = area.querySelector<HTMLElement>("[data-pull-motion]") ?? undefined
         browserHint = motion?.querySelector<HTMLElement>("[data-pull-indicator]") ?? undefined
         motion?.setAttribute("data-pulling", "")
+        if (motion) {
+          const scroll = scroller()
+          const viewport = document.documentElement
+          const stack =
+            Number.parseFloat(getComputedStyle(viewport).getPropertyValue("--bottom-stack")) || 0
+          const bottom =
+            scroll === viewport ? window.innerHeight - stack : scroll.getBoundingClientRect().bottom
+          const top = motion.getBoundingClientRect().top
+          // Expanded podcast settings can push the Episodes below the visible page.
+          browserHint?.parentElement?.toggleAttribute(
+            "data-pinned",
+            top < 0 || top + maxPullOffset > bottom
+          )
+        }
       }
       const hint = desktopBuild ? indicator.current : browserHint
       if (!hint) return
       hint.hidden = false
       const moving = motion ?? hint
-      moving.style.setProperty("--pull-distance", `${Math.min(distance / 2, 60)}px`)
+      moving.style.setProperty("--pull-distance", `${Math.min(distance / 2, maxPullOffset)}px`)
       hint.toggleAttribute("data-armed", armed)
     }
     const commit = (area: HTMLElement) => {

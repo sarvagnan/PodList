@@ -413,7 +413,7 @@ function LibraryScreen() {
             Load the remaining podcasts to sort the whole Library.
           </p>
         )}
-        <ListContinuation {...paging} />
+        <ListContinuation {...paging} root={listScroll ? scroller : null} />
       </PullListContents>
       {adding && (
         <AddPodcastSheet open={adding} onOpenChange={changeAdding} incomingFeed={incomingFeed} />

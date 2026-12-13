@@ -2,6 +2,97 @@ import { expect, test } from "@playwright/test"
 // @ts-expect-error: shared fixture helper
 import { startDemo } from "../ui-flows/demo.mjs"
 
+test("Down crosses a server page boundary without another scroll", async ({ page }) => {
+  const demo = await startDemo({ large: true })
+  const releasePage = Promise.withResolvers<void>()
+  try {
+    await page.setViewportSize({ width: 1440, height: 800 })
+    let prefetched = false
+    await page.route("**/api/reads/views/short?*", async (route) => {
+      if (new URL(route.request().url()).searchParams.has("continuation")) {
+        prefetched = true
+        await releasePage.promise
+      }
+      await route.continue()
+    })
+    await page.goto(`${demo.base}/views/short`)
+    const list = page.locator("[data-list-scroll]")
+    const height = () => page.getByRole("grid").evaluate((element) => element.clientHeight)
+    const more = page.getByRole("button", { name: "Load more" })
+    await more.waitFor()
+    const firstPageHeight = await height()
+    const beforeBoundary = await list.evaluate(
+      (element) => element.scrollHeight - element.clientHeight - 145
+    )
+    await list.evaluate((element, top) => element.scrollTo(0, top), beforeBoundary)
+    await expect.poll(() => prefetched).toBe(true)
+    const loading = page.getByRole("button", { name: "Loading…", exact: true })
+    await expect(loading).toBeVisible()
+    await expect(loading).not.toBeInViewport()
+    releasePage.resolve()
+    await expect.poll(height).toBeGreaterThan(firstPageHeight + 5000)
+
+    const row = (index: number) => page.locator(`[data-row="${index}"]`)
+    await row(98).getByRole("checkbox").click()
+    for (const index of [99, 100, 101]) {
+      await page.keyboard.press("ArrowDown")
+      await expect(row(index).getByRole("checkbox")).toBeFocused()
+    }
+  } finally {
+    releasePage.resolve()
+    await page.unrouteAll({ behavior: "wait" })
+    demo.stop()
+  }
+})
+
+test("scroll keys reach wide lists from the page and the Subscription heading", async ({
+  page
+}) => {
+  const demo = await startDemo({ large: true })
+  try {
+    await page.setViewportSize({ width: 1280, height: 800 })
+    await page.goto(`${demo.base}/views/short`)
+    const list = page.locator("[data-list-scroll]")
+    const top = () => list.evaluate((element) => element.scrollTop)
+    await expect(page.getByRole("grid")).toBeVisible()
+    await page.keyboard.press("PageDown")
+    await expect.poll(top).toBeGreaterThan(500)
+    await page.keyboard.press("Home")
+    await expect.poll(top).toBe(0)
+    await list.hover()
+    await page.mouse.wheel(0, 100)
+    await expect.poll(top).toBeGreaterThanOrEqual(100)
+    const afterWheel = await top()
+    await page.keyboard.press("ArrowDown")
+    await expect.poll(top).toBeGreaterThan(afterWheel)
+    const afterDown = await top()
+    await page.keyboard.press("End")
+    await expect.poll(top).toBeGreaterThan(afterDown + 500)
+    expect(await page.evaluate(() => scrollY)).toBe(0)
+
+    await page
+      .getByRole("navigation", { name: "Library and lists" })
+      .getByRole("link", { name: "Library", exact: true })
+      .click()
+    await expect(page.getByRole("heading", { name: "Library", level: 1 })).toBeVisible()
+    await page.getByRole("link", { name: "Long listening", exact: true }).click()
+    const heading = page.getByRole("heading", { name: "Long listening", level: 1 })
+    await expect(heading).toBeFocused()
+    await page.keyboard.press("Space")
+    await expect.poll(top).toBeGreaterThan(400)
+    await expect(heading).toBeFocused()
+    await page.keyboard.press("Home")
+    await expect.poll(top).toBe(0)
+    await page.reload()
+    await expect(page.getByRole("grid")).toBeVisible()
+    await page.keyboard.press("PageDown")
+    await expect.poll(top).toBeGreaterThan(400)
+    expect(await page.evaluate(() => scrollY)).toBe(0)
+  } finally {
+    demo.stop()
+  }
+})
+
 test("a View scrolls virtual rows into keyboard focus, loads more, and restores on Back", async ({
   page
 }) => {

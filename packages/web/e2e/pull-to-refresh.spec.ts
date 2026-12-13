@@ -23,6 +23,76 @@ async function touchPull(context: BrowserContext, page: Page, x: number, y: numb
 const fullPull = [4, 8, 14, 25, 42, 60, 80, 100]
 const feedRequest = "**/api/subscriptions/*/refresh"
 
+for (const width of [390, 1440]) {
+  test(`refresh feedback stays in view at the bottom of the Library at ${width}px`, async ({
+    page
+  }) => {
+    const demo: { base: string; stop: () => void } = await startDemo()
+    const held = Promise.withResolvers<void>()
+    try {
+      await page.setViewportSize({ width, height: 700 })
+      await page.route("**/api/reads/subscriptions?*", async (route) => {
+        const response = await route.fetch()
+        const result = await response.json()
+        const rows = Array.from({ length: 29 }, (_, index) => ({
+          ...result.items[0],
+          id: `extra-${index}`,
+          title: `Podcast ${String(index + 1).padStart(2, "0")}`
+        }))
+        const items = [...result.items, ...rows].sort((a, b) => a.title.localeCompare(b.title))
+        await route.fulfill({ response, json: { ...result, items, total: items.length } })
+      })
+      await page.route(feedRequest, async (route) => {
+        await held.promise
+        await route.fulfill({ json: { _tag: "NotModified" } })
+      })
+      await page.goto(`${demo.base}/library`)
+      await page.getByRole("button", { name: "Refresh Slow Build" }).click()
+      expect(
+        await page.evaluate(
+          () => document.querySelector("[data-list-scroll]")?.scrollTop ?? scrollY
+        )
+      ).toBeGreaterThan(1000)
+      const region = page.getByRole("region", { name: "Notifications" })
+      await expect(region.getByRole("status")).toHaveText("Refreshing Slow Build…")
+      await expect(region.getByRole("status")).toBeInViewport()
+      await expect(region.getByRole("button", { name: "Cancel Feed Refresh" })).toBeInViewport()
+      held.resolve()
+      await expect(region.getByRole("status")).toHaveText("Slow Build is up to date.")
+      await expect(region.getByRole("status")).toBeInViewport()
+    } finally {
+      held.resolve()
+      await page.unrouteAll({ behavior: "wait" })
+      demo.stop()
+    }
+  })
+}
+
+test("a Subscription pull shows its indicator above expanded Settings on a phone", async ({
+  page,
+  context
+}) => {
+  const demo: { base: string; stop: () => void } = await startDemo()
+  try {
+    await page.goto(`${demo.base}/library`)
+    await page.getByRole("link", { name: "Deep Field", exact: true }).click()
+    await page.getByRole("button", { name: /Settings for this podcast/ }).click()
+    await page.evaluate(() => window.scrollTo(0, 0))
+    await expect(page.locator("[data-pull-content]")).not.toBeInViewport()
+    const pull = await touchPull(context, page, 30, 200)
+    await pull.move(fullPull)
+    await expect(page.locator("[data-pull-indicator][data-armed]")).toBeInViewport()
+    const request = page.waitForRequest(
+      (request) => request.method() === "POST" && request.url().endsWith("/refresh")
+    )
+    await pull.release()
+    const id = new URL(page.url()).pathname.split("/").at(-1)
+    expect(new URL((await request).url()).pathname).toBe(`/api/subscriptions/${id}/refresh`)
+  } finally {
+    demo.stop()
+  }
+})
+
 test("a touch pull refreshes the feeds once and shows the result on a phone", async ({
   page,
   context

@@ -252,7 +252,7 @@ export function EpisodeList({
           )
         })}
       </div>
-      {paging && <ListContinuation {...paging} />}
+      {paging && <ListContinuation {...paging} root={listScroll ? scroller : null} />}
     </>
   )
 }

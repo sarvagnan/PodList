@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useRef, useState } from "react"
+import { useCallback, useRef, useState } from "react"
 import { pageControls } from "../data/PagedRead.ts"
 
 /** Local adapters return ordinary arrays. Server arrays carry continuation controls. */
@@ -41,19 +41,6 @@ export function usePagedItems<A>(source: ReadonlyArray<A>) {
     if (current.current === source) setLoaded({ source, items: next })
     return next
   }
-  const sentinel = useRef<HTMLDivElement>(null)
-  useEffect(() => {
-    const element = sentinel.current
-    if (!element || !more || error) return
-    const observer = new IntersectionObserver(
-      ([entry]) => {
-        if (entry?.isIntersecting) loadMore()
-      },
-      { rootMargin: "600px" }
-    )
-    observer.observe(element)
-    return () => observer.disconnect()
-  }, [more, loadMore, error])
   return {
     items,
     all,
@@ -61,7 +48,6 @@ export function usePagedItems<A>(source: ReadonlyArray<A>) {
     more: !!more,
     loadMore,
     loading,
-    error,
-    sentinel
+    error
   }
 }
