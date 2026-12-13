@@ -21,6 +21,8 @@ import {
   focusEpisodeRow
 } from "../../components/episodes/EpisodePanelContent.tsx"
 import { useConfirm } from "../../components/feedback/useConfirm.ts"
+import { PullListContents } from "../../components/library/PullToRefresh.tsx"
+import { RefreshPodcastButton } from "../../components/library/RefreshPodcastButton.tsx"
 import { SubscriptionButton } from "../../components/library/SubscriptionButton.tsx"
 import { EmptyState, LoadingRows } from "../../components/lists/ListRow.tsx"
 import { fieldControl, SettingsRow } from "../../components/lists/SettingsRow.tsx"
@@ -31,6 +33,7 @@ import { PageHeader } from "../../components/shell/PageHeader.tsx"
 import { useDesktopListSelection } from "../../components/shell/useDesktopListSelection.ts"
 import { serverUnavailable } from "../../lib/connectionMessage.ts"
 import { ruleNames } from "../../lib/downloadRules.ts"
+import { useListScroll } from "../../lib/listScroll.ts"
 import { feedAddress } from "../../lib/podListLink.ts"
 import { subscriptionSettingsOpen } from "../../lib/remembered.ts"
 import { usePagedItems } from "../../lib/usePagedItems.ts"
@@ -133,6 +136,7 @@ function SubscriptionScreen() {
   const [changingSubscription, setChangingSubscription] = useState(false)
   const [subscriptionProblem, setSubscriptionProblem] = useState<string | null>(null)
   const wide = useMinWidth("64rem") && !desktopBuild
+  const listScroll = useListScroll()
   const selectedSummary = useMemo(
     () =>
       !desktopBuild && selected ? episodes.find((episode) => episode.id === selected) : undefined,
@@ -223,8 +227,90 @@ function SubscriptionScreen() {
     setOverrides(next as PlaybackSettings.PlaybackSettingsOverride)
   }
 
+  const podcastActions = (
+    <>
+      <div className="mt-4 flex flex-wrap gap-2">
+        {!desktopBuild && subscription.subscribed && (
+          <RefreshPodcastButton id={subscriptionId} title={subscription.title} />
+        )}
+        <button
+          type="button"
+          data-mark-all=""
+          // Dimmed, not disabled, once nothing is left: disabling the focused button
+          // would drop focus to the page (WKEY-03). Pressed again, it says why.
+          disabled={AsyncResult.isInitial(episodesResult)}
+          aria-disabled={subscription.unplayed === 0 || marking}
+          onClick={() => void markAllPlayed()}
+          className="h-10 rounded-full bg-secondary px-4 text-row font-medium hover:bg-input aria-disabled:opacity-60"
+        >
+          Mark all Played
+        </button>
+        <SubscriptionButton
+          key={subscriptionId}
+          {...(desktopBuild ? { armSeconds: 4 } : {})}
+          title={subscription.title}
+          subscribed={subscription.subscribed}
+          busy={changingSubscription}
+          onSubscribe={async () => {
+            setChangingSubscription(true)
+            setSubscriptionProblem(null)
+            try {
+              await subscribe(subscription.feedUrl)
+            } catch {
+              setSubscriptionProblem(
+                `Couldn’t subscribe. ${serverUnavailable} Try again when it’s reachable.`
+              )
+            } finally {
+              setChangingSubscription(false)
+            }
+          }}
+          onUnsubscribe={async () => {
+            setChangingSubscription(true)
+            setSubscriptionProblem(null)
+            const again = async () => {
+              await unsubscribe(subscriptionId)
+              return {
+                message: `Unsubscribed from ${subscription.title}`,
+                undo: [],
+                // The server retains settings, states, Entries and Positions under stable ids.
+                undoAsync: async () => {
+                  await subscribe(subscription.feedUrl)
+                }
+              }
+            }
+            try {
+              confirm(await again(), again, () =>
+                document.querySelector<HTMLElement>("[data-subscription-control]")
+              )
+            } catch {
+              setSubscriptionProblem(
+                `Couldn’t unsubscribe. ${serverUnavailable} Try again when it’s reachable.`
+              )
+            } finally {
+              setChangingSubscription(false)
+            }
+          }}
+        />
+      </div>
+      {subscriptionProblem && (
+        <p role="alert" className="mt-2 text-small text-destructive">
+          {subscriptionProblem}
+        </p>
+      )}
+    </>
+  )
+
   return (
-    <div key={subscriptionId} data-pull-to-refresh={checkedEpisodes.size > 0 ? "blocked" : ""}>
+    <div
+      key={subscriptionId}
+      data-list-scroll={listScroll && !wide ? "" : undefined}
+      data-pull-to-refresh={
+        checkedEpisodes.size > 0 || (!desktopBuild && !subscription.subscribed) ? "blocked" : ""
+      }
+      data-refresh-subscription={desktopBuild ? undefined : subscriptionId}
+      data-refresh-title={desktopBuild ? undefined : subscription.title}
+      className={wide ? "flex h-full flex-col" : undefined}
+    >
       <PageHeader
         narrow={desktopBuild}
         backOnDesktop
@@ -240,15 +326,19 @@ function SubscriptionScreen() {
         actions={
           checkedEpisodes.size > 0 ? (
             <BulkBar selected={[...checkedEpisodes]} onClear={() => setChecked(new Set())} />
+          ) : wide && selected && subscription.subscribed ? (
+            <RefreshPodcastButton id={subscriptionId} title={subscription.title} />
           ) : undefined
         }
       />
       <div
-        className={`grid gap-6 px-5 pb-8 md:px-8 ${desktopBuild ? "max-w-[960px]" : "lg:grid-cols-[minmax(0,1fr)_400px]"}`}
+        className={`grid gap-6 px-5 md:px-8 ${desktopBuild ? "max-w-[960px] pb-8" : "pb-8 lg:min-h-0 lg:flex-1 lg:grid-cols-[minmax(0,1fr)_400px] lg:pb-0 lg:[&>aside]:h-full"}`}
       >
         <section
           aria-labelledby={`${id}-settings`}
-          className={selected && !desktopBuild ? "lg:hidden" : undefined}
+          className={
+            wide ? (selected ? "hidden" : "overflow-y-auto overscroll-contain pb-8") : undefined
+          }
         >
           <div className="flex items-center gap-4">
             <Artwork url={subscription.artworkUrl} name={subscription.title} size={72} />
@@ -268,6 +358,7 @@ function SubscriptionScreen() {
               )}
             </div>
           </div>
+          {!desktopBuild && podcastActions}
           {wide ? (
             <h2
               id={`${id}-settings`}
@@ -460,108 +551,48 @@ function SubscriptionScreen() {
               </select>
             </SettingsRow>
           </div>
-          <div className="mt-4 flex flex-wrap gap-2">
-            <button
-              type="button"
-              data-mark-all=""
-              // Dimmed, not disabled, once nothing is left: disabling the focused button
-              // would drop focus to the page (WKEY-03). Pressed again, it says why.
-              disabled={AsyncResult.isInitial(episodesResult)}
-              aria-disabled={subscription.unplayed === 0 || marking}
-              onClick={() => void markAllPlayed()}
-              className="h-10 rounded-full bg-secondary px-4 text-row font-medium hover:bg-input aria-disabled:opacity-60"
-            >
-              Mark all Played
-            </button>
-            <SubscriptionButton
-              key={subscriptionId}
-              {...(desktopBuild ? { armSeconds: 4 } : {})}
-              title={subscription.title}
-              subscribed={subscription.subscribed}
-              busy={changingSubscription}
-              onSubscribe={async () => {
-                setChangingSubscription(true)
-                setSubscriptionProblem(null)
-                try {
-                  await subscribe(subscription.feedUrl)
-                } catch {
-                  setSubscriptionProblem(
-                    `Couldn’t subscribe. ${serverUnavailable} Try again when it’s reachable.`
-                  )
-                } finally {
-                  setChangingSubscription(false)
-                }
-              }}
-              onUnsubscribe={async () => {
-                setChangingSubscription(true)
-                setSubscriptionProblem(null)
-                const again = async () => {
-                  await unsubscribe(subscriptionId)
-                  return {
-                    message: `Unsubscribed from ${subscription.title}`,
-                    undo: [],
-                    // The server retains settings, states, Entries and Positions under stable ids.
-                    undoAsync: async () => {
-                      await subscribe(subscription.feedUrl)
-                    }
-                  }
-                }
-                try {
-                  confirm(await again(), again, () =>
-                    document.querySelector<HTMLElement>("[data-subscription-control]")
-                  )
-                } catch {
-                  setSubscriptionProblem(
-                    `Couldn’t unsubscribe. ${serverUnavailable} Try again when it’s reachable.`
-                  )
-                } finally {
-                  setChangingSubscription(false)
-                }
-              }}
-            />
-          </div>
-          {subscriptionProblem && (
-            <p role="alert" className="mt-2 text-small text-destructive">
-              {subscriptionProblem}
-            </p>
-          )}
+          {desktopBuild && podcastActions}
         </section>
         <section
           aria-label="Episodes"
-          className={desktopBuild ? "min-w-0" : "min-w-0 lg:order-first"}
+          data-list-scroll={wide ? "" : undefined}
+          className={desktopBuild ? "min-w-0" : "min-w-0 lg:order-first lg:-mx-8 lg:px-2"}
         >
-          {search.waiting ? (
-            <LoadingRows label="Searching Episodes" />
-          ) : search.query && episodes.length === 0 ? (
-            <EmptyState title="No Episodes match your search.">
-              Try other words or clear Search.
-            </EmptyState>
-          ) : !AsyncResult.isInitial(episodesResult) && episodes.length === 0 ? (
-            <EmptyState title="No Episodes yet">
-              New Episodes appear when the podcast publishes.
-            </EmptyState>
-          ) : (
-            <div className="-mx-5 md:-mx-8">
-              <EpisodeList
-                {...(search.query ? {} : { paging })}
-                episodes={episodes}
-                label={`${subscription.title} Episodes`}
-                ready={!AsyncResult.isInitial(episodesResult)}
-                selected={selected}
-                onOpen={(episodeId, how) => {
-                  if (desktopBuild) setChecked(new Set())
-                  return navigate({
-                    search: { episode: episodeId },
-                    replace: how?.replace ?? desktopBuild,
-                    ...(desktopBuild ? {} : { resetScroll: false })
-                  })
-                }}
-                checked={checkedEpisodes}
-                setChecked={(update) => setChecked((previous) => update(previous))}
-                showPodcast={false}
-              />
-            </div>
-          )}
+          <PullListContents>
+            {search.waiting ? (
+              <LoadingRows label="Searching Episodes" />
+            ) : search.query && episodes.length === 0 ? (
+              <EmptyState title="No Episodes match your search.">
+                Try other words or clear Search.
+              </EmptyState>
+            ) : !AsyncResult.isInitial(episodesResult) && episodes.length === 0 ? (
+              <EmptyState title="No Episodes yet">
+                New Episodes appear when the podcast publishes.
+              </EmptyState>
+            ) : (
+              <div className={desktopBuild ? "-mx-5 md:-mx-8" : "-mx-5 md:-mx-8 lg:mx-0"}>
+                <EpisodeList
+                  {...(search.query ? {} : { paging })}
+                  episodes={episodes}
+                  label={`${subscription.title} Episodes`}
+                  ready={!AsyncResult.isInitial(episodesResult)}
+                  selected={selected}
+                  onOpen={(episodeId, how) => {
+                    if (desktopBuild) setChecked(new Set())
+                    return navigate({
+                      search: { episode: episodeId },
+                      replace: how?.replace ?? desktopBuild,
+                      ...(desktopBuild ? {} : { resetScroll: false })
+                    })
+                  }}
+                  checked={checkedEpisodes}
+                  setChecked={(update) => setChecked((previous) => update(previous))}
+                  listScroll={listScroll}
+                  showPodcast={false}
+                />
+              </div>
+            )}
+          </PullListContents>
         </section>
         {!desktopBuild && selected && (
           <DetailColumn label="Episode" openOnNarrow onClose={closePanel}>

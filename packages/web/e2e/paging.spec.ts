@@ -2,6 +2,47 @@ import { expect, test } from "@playwright/test"
 // @ts-expect-error: shared fixture helper
 import { startDemo } from "../ui-flows/demo.mjs"
 
+test("a View scrolls virtual rows into keyboard focus, loads more, and restores on Back", async ({
+  page
+}) => {
+  const demo = await startDemo({ large: true })
+  try {
+    // The sidebar is visible, and opening an Episode still leads to its own page here.
+    await page.setViewportSize({ width: 900, height: 700 })
+    await page.goto(`${demo.base}/views/short`)
+    const list = page.locator("[data-list-scroll]")
+    const grid = page.getByRole("grid")
+    const title = (row: number) => grid.locator(`[data-row="${row}"] [data-cell="title"]`)
+    await title(0).focus()
+    await page.keyboard.press("PageDown")
+    await expect(title(10)).toBeFocused()
+    await page.keyboard.press("PageDown")
+    await expect(title(20)).toBeFocused()
+    await expect(title(20)).toBeInViewport()
+    const top = () => list.evaluate((element) => element.scrollTop)
+    expect(await top()).toBeGreaterThan(500)
+    expect(await page.evaluate(() => scrollY)).toBe(0)
+    const save = await top()
+    await page.keyboard.press("Enter")
+    await expect(page).toHaveURL(/\/episodes\//)
+    await page.goBack()
+    await expect.poll(async () => Math.abs((await top()) - save)).toBeLessThanOrEqual(8)
+    await expect(title(20)).toBeFocused()
+
+    const initialHeight = await grid.evaluate((element) => element.clientHeight)
+    await list.evaluate((element) => element.scrollTo(0, element.scrollHeight))
+    await expect
+      .poll(() => grid.evaluate((element) => element.clientHeight))
+      .toBeGreaterThan(initialHeight + 5000)
+    const sidebar = page.getByRole("navigation", { name: "Library and lists" })
+    await sidebar.getByRole("link", { name: "New this week" }).click()
+    await expect.poll(top).toBe(0)
+    expect(await page.evaluate(() => scrollY)).toBe(0)
+  } finally {
+    demo.stop()
+  }
+})
+
 test("scrolling continues server pages and 409 restarts preserve selection and scroll", async ({
   page
 }) => {

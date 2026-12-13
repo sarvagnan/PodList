@@ -1,12 +1,16 @@
 import { RegistryContext, useAtomSet } from "@effect/atom-react"
+import { useLocation } from "@tanstack/react-router"
 import { ArrowDown } from "lucide-react"
-import { type RefObject, useContext, useEffect, useRef } from "react"
+import { type ReactNode, type RefObject, useContext, useEffect, useRef } from "react"
 import { feedRefreshAtom, refreshFeedsAtom } from "../../app/feedRefresh.ts"
+import { listScrollSelector } from "../../lib/listScroll.ts"
+import { desktopBuild } from "../shell/DesktopPanes.tsx"
 import {
   nextWheelPull,
   touchPullArmed,
   touchPullDistance,
-  wheelPullArmed
+  wheelPullArmed,
+  wheelIdleMs
 } from "./pullToRefreshGestures.ts"
 
 const areaSelector = "[data-pull-to-refresh]"
@@ -14,13 +18,18 @@ const excluded = 'aside, dialog, [role="dialog"], [role="alertdialog"], [role="m
 const touchExcluded =
   'input, select, textarea, [contenteditable], [draggable="true"], [data-episode-swipe-ignore]'
 
-function listArea(target: EventTarget | null, main: HTMLElement) {
+function listArea(target: EventTarget | null, main: HTMLElement, scroller: Element) {
   if (!(target instanceof Element) || !main.contains(target) || target.closest(excluded)) return
+  if (!scroller.contains(target)) return
   // A short list leaves empty page below it; a pull there is for the same list.
   const area =
     target.closest<HTMLElement>(areaSelector) ?? main.querySelector<HTMLElement>(areaSelector)
   if (!area || area.dataset.pullToRefresh !== "") return
-  for (let node: Element | null = target; node && node !== main; node = node.parentElement) {
+  for (
+    let node: Element | null = target;
+    node && node !== main && node !== scroller;
+    node = node.parentElement
+  ) {
     if (
       node.scrollHeight > node.clientHeight &&
       /^(auto|scroll)$/.test(getComputedStyle(node).overflowY)
@@ -29,6 +38,28 @@ function listArea(target: EventTarget | null, main: HTMLElement) {
     }
   }
   return area
+}
+
+/** Place the browser's pull indicator at the top of the content it moves. */
+export function PullListContents({ children }: { readonly children: ReactNode }) {
+  if (desktopBuild) return children
+  return (
+    <div data-pull-motion="" className="relative">
+      <div
+        aria-hidden="true"
+        className="pointer-events-none absolute inset-x-0 top-0 z-10 h-(--pull-distance) overflow-clip motion-reduce:overflow-visible"
+      >
+        <div
+          data-pull-indicator=""
+          hidden
+          className="absolute bottom-1 left-1/2 grid size-8 -translate-x-1/2 place-items-center rounded-full border bg-card text-muted-foreground shadow data-armed:border-primary data-armed:text-primary motion-reduce:top-0"
+        >
+          <ArrowDown className="size-4" />
+        </div>
+      </div>
+      <div data-pull-content="">{children}</div>
+    </div>
+  )
 }
 
 type Finger = {
@@ -46,19 +77,22 @@ export function PullToRefresh({ root }: { readonly root: RefObject<HTMLElement |
   const indicator = useRef<HTMLDivElement>(null)
   const registry = useContext(RegistryContext)
   const refresh = useAtomSet(refreshFeedsAtom)
+  const pathname = useLocation({ select: (location) => (desktopBuild ? "" : location.pathname) })
   useEffect(() => {
     const main = root.current
-    const hint = indicator.current
-    if (!main || !hint) return
+    if (!main) return
     const listeners = new AbortController()
     const passive = { capture: true, passive: true, signal: listeners.signal } as const
     let finger: Finger | undefined
     let wheel: ReturnType<typeof nextWheelPull> | undefined
     let wheelArea: HTMLElement | undefined
+    let wheelTimer: ReturnType<typeof setTimeout> | undefined
+    let motion: HTMLElement | undefined
+    let browserHint: HTMLElement | undefined
+    const scroller = () => main.querySelector(listScrollSelector) ?? document.documentElement
 
-    // In both builds the central list scrolls the page. Other panes scroll independently.
     const atTop = () =>
-      (document.scrollingElement?.scrollTop ?? 0) <= 0 &&
+      scroller().scrollTop <= 0 &&
       // While pinch-zoomed, a drag pans the page and scrollTop can stay 0 below its top.
       (window.visualViewport?.scale ?? 1) <= 1
     const canPull = () =>
@@ -67,10 +101,39 @@ export function PullToRefresh({ root }: { readonly root: RefObject<HTMLElement |
       !registry.get(refreshFeedsAtom).waiting &&
       window.getSelection()?.isCollapsed !== false
 
+    const hidePull = () => {
+      const hint = desktopBuild ? indicator.current : browserHint
+      if (hint) hint.hidden = true
+      motion?.removeAttribute("data-pulling")
+      motion?.style.removeProperty("--pull-distance")
+      motion = undefined
+      browserHint = undefined
+    }
+    const showPull = (area: HTMLElement, distance: number, armed: boolean) => {
+      if (!desktopBuild) {
+        motion = area.querySelector<HTMLElement>("[data-pull-motion]") ?? undefined
+        browserHint = motion?.querySelector<HTMLElement>("[data-pull-indicator]") ?? undefined
+        motion?.setAttribute("data-pulling", "")
+      }
+      const hint = desktopBuild ? indicator.current : browserHint
+      if (!hint) return
+      hint.hidden = false
+      const moving = motion ?? hint
+      moving.style.setProperty("--pull-distance", `${Math.min(distance / 2, 60)}px`)
+      hint.toggleAttribute("data-armed", armed)
+    }
+    const commit = (area: HTMLElement) => {
+      const { refreshSubscription, refreshTitle } = area.dataset
+      refresh(
+        refreshSubscription && refreshTitle !== undefined
+          ? { subscriptionId: refreshSubscription, title: refreshTitle }
+          : "start"
+      )
+    }
     const cancelTouch = () => {
       if (!finger) return
       finger = undefined
-      hint.hidden = true
+      hidePull()
     }
     const sameList = (active: Finger) =>
       main.contains(active.area) &&
@@ -105,14 +168,14 @@ export function PullToRefresh({ root }: { readonly root: RefObject<HTMLElement |
       if (distance === 0 || !canPull()) return
       finger.distance = distance
       finger.peak = Math.max(finger.peak, distance)
-      hint.hidden = false
-      hint.style.setProperty("--pull-distance", `${Math.min(distance / 2, 60)}px`)
-      hint.toggleAttribute("data-armed", touchPullArmed(distance))
+      showPull(finger.area, distance, touchPullArmed(distance))
     }
 
     // Chrome decides as a finger lands whether the page may hold its scrolling back, so this
     // listener has to be there already. Below the top it is gone and scrolling never waits.
-    const watchMoves = () => {
+    const watchMoves = (event?: Event) => {
+      const scroll = scroller()
+      if (event && event.target !== scroll && event.target !== document) return
       if (atTop())
         window.addEventListener("touchmove", moveTouch, { capture: true, passive: false })
       else window.removeEventListener("touchmove", moveTouch, true)
@@ -124,10 +187,14 @@ export function PullToRefresh({ root }: { readonly root: RefObject<HTMLElement |
       "touchstart",
       (event) => {
         cancelTouch()
+        if (motion) {
+          clearTimeout(wheelTimer)
+          hidePull()
+        }
         if (event.touches.length !== 1 || !(event.target instanceof Element)) return
         const target = event.target
         if (target.closest(touchExcluded)) return
-        const area = listArea(target, main)
+        const area = listArea(target, main, scroller())
         const touch = event.touches[0]
         if (!area || !touch || !atTop()) return
         finger = {
@@ -146,14 +213,15 @@ export function PullToRefresh({ root }: { readonly root: RefObject<HTMLElement |
     window.addEventListener(
       "touchend",
       (event) => {
-        const commit =
+        const pulled =
           finger &&
           event.touches.length === 0 &&
           touchPullArmed(finger.distance) &&
           sameList(finger) &&
-          canPull()
+          canPull() &&
+          finger.area
         cancelTouch()
-        if (commit) refresh("start")
+        if (pulled) commit(pulled)
       },
       passive
     )
@@ -165,7 +233,7 @@ export function PullToRefresh({ root }: { readonly root: RefObject<HTMLElement |
       "wheel",
       (event) => {
         wheel = nextWheelPull(wheel, event, (starting) => {
-          const area = listArea(event.target, main)
+          const area = listArea(event.target, main, scroller())
           if (starting) wheelArea = area
           return (
             area !== undefined &&
@@ -177,17 +245,32 @@ export function PullToRefresh({ root }: { readonly root: RefObject<HTMLElement |
               !main.querySelector("[data-episode-swipe-active]:not([data-episode-swipe-return])"))
           )
         })
-        if (wheelPullArmed(wheel)) refresh("start")
+        if (!wheelArea || finger) return
+        if (wheelPullArmed(wheel)) {
+          hidePull()
+          commit(wheelArea)
+        } else if (!desktopBuild) {
+          clearTimeout(wheelTimer)
+          if (wheel.distance === null) hidePull()
+          else {
+            showPull(wheelArea, wheel.distance, false)
+            wheelTimer = setTimeout(hidePull, wheelIdleMs)
+          }
+        }
       },
       passive
     )
     return () => {
       cancelTouch()
+      clearTimeout(wheelTimer)
+      hidePull()
       window.removeEventListener("touchmove", moveTouch, true)
       listeners.abort()
     }
-  }, [refresh, registry, root])
+    // oxlint-disable-next-line react/exhaustive-effect-dependencies -- A new screen may have a fresh scroller at the top.
+  }, [refresh, registry, root, pathname])
 
+  if (!desktopBuild) return null
   return (
     <div aria-hidden="true" className="pointer-events-none relative">
       <div

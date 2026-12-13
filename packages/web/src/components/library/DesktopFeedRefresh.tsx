@@ -71,9 +71,11 @@ export function DesktopFeedRefreshStatus() {
   const message =
     status.kind === "finished"
       ? status.message
-      : status.checked === status.total
-        ? "Refreshing feeds…"
-        : `Checking feed ${status.checked + 1} of ${status.total}…`
+      : status.podcast
+        ? `Refreshing ${status.podcast.title}…`
+        : status.checked === status.total
+          ? "Refreshing feeds…"
+          : `Checking feed ${status.checked + 1} of ${status.total}…`
   const error = status.kind === "finished" && status.error
   return (
     <div className="flex items-center justify-end gap-2 px-5 py-1 md:px-8">
@@ -89,7 +91,11 @@ export function DesktopFeedRefreshStatus() {
         </button>
       )}
       {error && (
-        <button type="button" className={buttonClass} onClick={() => refresh("start")}>
+        <button
+          type="button"
+          className={buttonClass}
+          onClick={() => refresh(status.podcast ?? "start")}
+        >
           Retry
         </button>
       )}

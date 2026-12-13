@@ -20,6 +20,7 @@ Prototype (throwaway, not production code): `prototype/ui-mockups/index.html` on
 - **Right panel**: a View shows the target Playlist’s upcoming Entries or an open Episode. A Subscription shows its podcast settings until an Episode opens. An open View or Subscription Episode moves to a sheet if the window narrows. A Playlist’s Entries always have a 400 px panel from `lg` up: the Episode explicitly opened from a row (with Close), otherwise the Cursor’s Episode (without Close). Showing the Cursor does not mark its row as open. Empty Playlists and Playlists past their end keep a quiet “No current Entry” panel. Detail action row: the five of Episode detail, in one row (*Played · Download · **Play** · Add · Star*); the list's rows have Next and Last. The Episode's own page on a wide screen adds them: *Played · Download · Next · **Play** · Last · Add · Star*.
 - **Reading width:** Library (table and list), Playlists and Views overviews, Trash, and a Playlist’s History and Listening Timeline stop at the shared 960 px page width, including padding. Header actions and empty states end at the same content edge. A View, a Subscription, and a Playlist’s Entries use the full column with their side panel.
 - **Selecting a Playlist** → it fills the main area: Entries / History / Listening Timeline tabs; Entry row ends with Play from here.
+- **Browser list scrolling:** With the sidebar visible, the central list in a View, the Library, or a Subscription scrolls independently. A pull reveals the refresh indicator above the list and draws the list down while the heading, sidebar, side panel and player hold their positions. Phone layouts scroll the document so Safari can collapse its toolbars. A touch pull still draws the list down.
 
 ## Player bar (both)
 
@@ -54,6 +55,7 @@ Keep the web saving status in a reserved row above the phone player and above Li
 ## Library and Subscriptions (design round 2, variant C)
 
 - **Library** groups Subscriptions by their Download Rule on this Device; desktop is a table with bulk rule changes.
+- **Browser Refresh** on a Library row or Subscription page checks that podcast when its feed is due. A pull on a Subscription checks that podcast. A pull on a View or the Library checks all due feeds.
 - **Add** is one sheet: Search (Podcast Index), Feed address (resolved directly, no index needed). OPML import and export live in Settings.
 - **Unsubscribe:** the subscribed check arms an Unsubscribe button for five seconds. A second activation unsubscribes; another interaction, focus leaving, scroll, Escape or leaving the page disarms it. Stay on the Podcast page after success, then offer Undo in the toast and through Cmd/Ctrl+Z; Redo repeats it. Undo re-subscribes to the same feed. The server retains the Subscription and Episode ids, settings (Played threshold and Playback Settings overrides), all Devices’ Download Rules, Played and Starred states, Entries and Positions. Re-subscribing reveals these retained records again. A failed server call keeps the Undo or Redo step available and explains that it can be retried. Downloads stay on their Devices.
 

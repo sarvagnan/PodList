@@ -10,7 +10,10 @@ import { scrollEntry } from "./overlayScroll.ts"
 
 const storageKey = (entry: string) => `podlist:scroll:${entry}`
 
-export function useScrollMemory(ready: boolean) {
+const scrollPosition = (target: Window | HTMLElement) =>
+  target instanceof HTMLElement ? target.scrollTop : target.scrollY
+
+export function useScrollMemory(ready: boolean, target: Window | HTMLElement | null = window) {
   const router = useRouter()
   const { history } = router
   const entry = scrollEntry(history.location.state)
@@ -22,8 +25,9 @@ export function useScrollMemory(ready: boolean) {
   useLayoutEffect(() => {
     settled.current = false
     // oxlint-disable-next-line react/exhaustive-effect-dependencies -- a new entry is what resets it.
-  }, [entry])
+  }, [entry, target])
   useEffect(() => {
+    if (!target) return
     const write = (position: number) => {
       try {
         sessionStorage.setItem(storageKey(entry), String(position))
@@ -37,7 +41,7 @@ export function useScrollMemory(ready: boolean) {
       if (!settled.current) return
       // Leaving this screen resets the scroll; that isn't this entry's position.
       if (scrollEntry(history.location.state) !== entry) return
-      const position = Math.round(window.scrollY)
+      const position = Math.round(scrollPosition(target))
       if (position === lastSaved) return
       lastSaved = position
       storage.set(position)
@@ -45,47 +49,51 @@ export function useScrollMemory(ready: boolean) {
     const onHide = () => {
       if (document.visibilityState === "hidden") storage.flush()
     }
-    window.addEventListener("scroll", save, { passive: true })
+    target.addEventListener("scroll", save, { passive: true })
     window.addEventListener("pagehide", storage.flush)
     document.addEventListener("visibilitychange", onHide)
     const leave = router.subscribe("onBeforeNavigate", storage.flush)
     return () => {
       leave()
-      window.removeEventListener("scroll", save)
+      target.removeEventListener("scroll", save)
       window.removeEventListener("pagehide", storage.flush)
       document.removeEventListener("visibilitychange", onHide)
       storage.flush()
     }
-  }, [entry, history, router])
+  }, [entry, history, router, target])
 
   // Restore once the list is ready, and again if the router renders this entry later:
   // it scrolls to the top when it does, which would undo a restore made before then.
-  const restored = useRef<string | null>(null)
+  const restored = useRef<{ entry: string; target: Window | HTMLElement } | null>(null)
   const readyNow = useRef(ready)
   readyNow.current = ready
   useLayoutEffect(() => {
-    if (!ready || restored.current === entry) return
-    restored.current = entry
-    return restore(entry, () => {
+    if (
+      !ready ||
+      !target ||
+      (restored.current?.entry === entry && restored.current.target === target)
+    )
+      return
+    restored.current = { entry, target }
+    return restore(entry, target, () => {
       settled.current = true
     })
-  }, [ready, entry])
-  useEffect(
-    () =>
-      router.subscribe("onRendered", (event) => {
-        const policy = router.options.scrollRestoration
-        if (typeof policy === "function" && !policy({ location: event.toLocation })) return
-        const key = scrollEntry(event.toLocation.state)
-        if (key === entry && readyNow.current) restore(entry, () => {})
-      }),
-    [router, entry]
-  )
+  }, [ready, entry, target])
+  useEffect(() => {
+    if (!target) return
+    return router.subscribe("onRendered", (event) => {
+      const policy = router.options.scrollRestoration
+      if (typeof policy === "function" && !policy({ location: event.toLocation })) return
+      const key = scrollEntry(event.toLocation.state)
+      if (key === entry && readyNow.current) restore(entry, target, () => {})
+    })
+  }, [router, entry, target])
 }
 
 /** Scrolls back to the entry's saved position, trying for half a second while the list
  * grows to its full height, and stopping if the reader scrolls first; `settled` is told
  * when it's done (or there was nothing to restore). */
-const restore = (entry: string, settled: () => void) => {
+const restore = (entry: string, target: Window | HTMLElement, settled: () => void) => {
   let saved = 0
   try {
     saved = Number(sessionStorage.getItem(storageKey(entry)) ?? 0)
@@ -107,8 +115,8 @@ const restore = (entry: string, settled: () => void) => {
     window.removeEventListener("keydown", stop)
   }
   const attempt = () => {
-    window.scrollTo(0, saved)
-    if (Math.abs(window.scrollY - saved) < 2 || --frames === 0) stop()
+    target.scrollTo(0, saved)
+    if (Math.abs(scrollPosition(target) - saved) < 2 || --frames === 0) stop()
     else frame = requestAnimationFrame(attempt)
   }
   window.addEventListener("wheel", stop, { passive: true })

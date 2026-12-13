@@ -2,7 +2,7 @@ const intentDistance = 10
 const longPressMs = 350
 const touchThreshold = 72
 const wheelThreshold = 80
-const wheelIdleMs = 180
+export const wheelIdleMs = 180
 
 export function touchPullDistance(peak: number, x: number, y: number, elapsed: number) {
   if (peak === 0) {

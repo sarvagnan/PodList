@@ -216,6 +216,37 @@
   }
 }
 
+/* A wide browser list owns the scroll. The player and other panes stay outside it. */
+html:has(main [data-list-scroll]) {
+  overscroll-behavior-y: none;
+}
+main:has([data-list-scroll]) {
+  display: flex;
+  flex-direction: column;
+  height: calc(100dvh - max(112px, var(--desktop-player, 0px)));
+  padding-bottom: 0;
+}
+main:has([data-list-scroll]) > fieldset {
+  flex: 1;
+  min-height: 0;
+}
+[data-list-scroll] {
+  position: relative;
+  height: 100%;
+  overflow-y: auto;
+  overscroll-behavior-y: none;
+  scroll-padding-bottom: calc(1rem + var(--toast-space, 0px));
+  padding-bottom: calc(1rem + var(--toast-space, 0px));
+}
+[data-pull-motion][data-pulling] > [data-pull-content] {
+  translate: 0 var(--pull-distance);
+}
+@media (prefers-reduced-motion: reduce) {
+  [data-pull-motion][data-pulling] > [data-pull-content] {
+    translate: none;
+  }
+}
+
 /* High-contrast (forced colors) mode keeps boundaries, progress and selection (APPEAR-03). */
 /* Placeholders at the muted text colour (6.6:1), not half-strength: in the View editor
    "Any words" is the row's whole value (APPEAR-04). */
