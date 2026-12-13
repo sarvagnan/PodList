@@ -1,7 +1,7 @@
 import { useAtomValue } from "@effect/atom-react"
 import { createFileRoute, Link } from "@tanstack/react-router"
 import { AsyncResult } from "effect/reactivity"
-import { SlidersHorizontal, X } from "lucide-react"
+import { SlidersHorizontal } from "lucide-react"
 import { useCallback, useEffect, useMemo, useRef, useState } from "react"
 import { subscriptionsAtom, viewEpisodesAtom } from "../../app/data.ts"
 import { useLibraryReady } from "../../app/hooks.ts"
@@ -9,8 +9,11 @@ import { stateAtom } from "../../app/runtime.ts"
 import { BulkBar } from "../../components/episodes/BulkBar.tsx"
 import { DesktopEpisodeInspector } from "../../components/episodes/DesktopEpisodeInspector.tsx"
 import { DetailColumn } from "../../components/episodes/DetailColumn.tsx"
-import { EpisodeDetail } from "../../components/episodes/EpisodeDetail.tsx"
 import { EpisodeList } from "../../components/episodes/EpisodeList.tsx"
+import {
+  EpisodePanelContent,
+  focusEpisodeRow
+} from "../../components/episodes/EpisodePanelContent.tsx"
 import { NextLastTarget } from "../../components/episodes/EpisodeRow.tsx"
 import { TargetPanel } from "../../components/episodes/TargetPanel.tsx"
 import { EmptyState, LoadingRows } from "../../components/lists/ListRow.tsx"
@@ -137,10 +140,7 @@ function ViewDetail() {
   }
   // Closing the panel puts focus back on the row it showed (WKEY-03).
   const closePanel = () => {
-    const shown = selected
-    void navigate({ search: {} }).then(() =>
-      document.querySelector<HTMLElement>(`[data-episode-title="${shown}"]`)?.focus()
-    )
+    void navigate({ search: {} }).then(() => focusEpisodeRow(selected))
   }
   // The button goes away as the editor opens, so focus goes to the editor's heading.
   const startEditing = () => {
@@ -340,19 +340,11 @@ function ViewDetail() {
               {form}
             </div>
           ) : selected ? (
-            <>
-              <div className="flex justify-end px-3">
-                <button
-                  type="button"
-                  aria-label="Close Episode"
-                  onClick={closePanel}
-                  className="grid size-10 place-items-center rounded-full text-muted-foreground hover:bg-secondary active:bg-input"
-                >
-                  <X aria-hidden="true" className="size-5" />
-                </button>
-              </div>
-              <EpisodeDetail episodeId={selected} summary={selectedSummary} />
-            </>
+            <EpisodePanelContent
+              episodeId={selected}
+              summary={selectedSummary}
+              onClose={closePanel}
+            />
           ) : (
             <TargetPanel onOpen={open} />
           )}

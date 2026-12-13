@@ -78,6 +78,7 @@ export interface ViewEpisode {
   readonly id: string
   readonly title: string
   readonly podcast: string
+  readonly subscriptionId?: string
   readonly published: number
   readonly duration: number | null
   readonly artworkUrl: string | null
@@ -90,6 +91,7 @@ export interface EpisodeDetail {
   readonly id: string
   readonly title: string
   readonly podcast: string
+  readonly subscriptionId: string
   readonly published: number
   readonly duration: number | null
   readonly description: string

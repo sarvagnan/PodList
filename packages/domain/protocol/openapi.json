@@ -2357,6 +2357,9 @@
               }
             ]
           },
+          "subscriptionId": {
+            "type": "string"
+          },
           "published": {
             "anyOf": [
               {

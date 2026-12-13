@@ -91,6 +91,7 @@ export class EpisodeSummary extends Schema.Class<EpisodeSummary>("@podlist/api/E
 }) {}
 export class ViewEpisode extends Schema.Class<ViewEpisode>("@podlist/api/ViewEpisode")({
   ...EpisodeSummary.fields,
+  subscriptionId: Schema.optionalKey(Schema.String),
   published: Schema.Number,
   played: Schema.Boolean,
   starred: Schema.Boolean

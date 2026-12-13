@@ -105,6 +105,70 @@ test("an open Episode becomes a reachable sheet at narrow widths", async ({ page
   await expect(page).not.toHaveURL(/episode=/)
 })
 
+for (const width of [1600, 390]) {
+  test(`a View row's podcast link opens the Library at ${width}px`, async ({ page }) => {
+    await page.setViewportSize({ width, height: 900 })
+    await page.goto(`${demo.base}/views/short`)
+    const row = page.locator('[data-row="0"]')
+    const podcast = row.locator('a[href^="/library/"]')
+    const name = (await podcast.textContent()) ?? ""
+    await podcast.click()
+    await expect(page).toHaveURL(/\/library\/[^/?]+$/)
+    await expect(page.getByRole("heading", { level: 1, name, exact: true })).toBeVisible()
+    await expect(page.getByRole("grid", { name: `${name} Episodes` })).toBeVisible()
+    await expect(page.getByRole("button", { name: "Close Episode" })).toHaveCount(0)
+    await page.goBack()
+    await expect(page).toHaveURL(`${demo.base}/views/short`)
+  })
+}
+
+test("the Episode panel's podcast link opens the same Library page as its row", async ({
+  page
+}) => {
+  await page.goto(`${demo.base}/views/short`)
+  const row = page.locator('[data-row="0"]')
+  const podcast = row.locator('a[href^="/library/"]')
+  const href = await podcast.getAttribute("href")
+  const name = (await podcast.textContent()) ?? ""
+  await row.locator('[data-cell="title"]').click()
+  await expect(page).toHaveURL(/\?episode=/)
+  const panel = page.getByRole("complementary", { name: "Episode", exact: true })
+  const link = panel.getByRole("link", { name, exact: true })
+  await expect(link).toHaveAttribute("href", href ?? "")
+  await link.click()
+  await expect(page).toHaveURL(demo.base + href)
+  await expect(page.getByRole("heading", { name, level: 1, exact: true })).toBeVisible()
+  await expect(panel).toHaveCount(0)
+})
+
+for (const { width, role } of [
+  { width: 1600, role: "complementary" },
+  { width: 390, role: "dialog" }
+] as const) {
+  test(`a Subscription opens an Episode in its ${role === "dialog" ? "sheet" : "side panel"}`, async ({
+    page
+  }) => {
+    await page.setViewportSize({ width, height: 900 })
+    await page.goto(`${demo.base}/library`)
+    await page.getByRole("link", { name: "Deep Field", exact: true }).click()
+    const subscriptionUrl = page.url()
+    const title = page.locator('[data-row="0"] [data-cell="title"]')
+    const name = (await title.textContent()) ?? ""
+    await title.click()
+    const episode = page.getByRole(role, { name: "Episode", exact: true })
+    await expect(episode.getByRole("heading", { name, exact: true })).toBeVisible()
+    await expect(page).toHaveURL((url) => {
+      const selection = url.searchParams.get("episode")
+      url.search = ""
+      return Boolean(selection) && url.href === subscriptionUrl
+    })
+    await episode.getByRole("button", { name: "Close Episode" }).click()
+    await expect(episode).toHaveCount(0)
+    await expect(page).toHaveURL(subscriptionUrl)
+    await expect(title).toBeFocused()
+  })
+}
+
 test("Playlist panel follows the Cursor unless an Episode is explicitly opened", async ({
   page
 }) => {

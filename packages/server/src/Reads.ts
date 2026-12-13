@@ -53,9 +53,10 @@ const summary = (r: Omit<EpisodeRow, "published" | "played_at" | "starred">) => 
   duration: r.duration,
   artworkUrl: ArtworkRules.resolveLevels(null, r.artwork_url, r.podcast_artwork_url).artwork
 })
-const viewEpisode = (r: EpisodeRow) =>
+const viewEpisode = (r: EpisodeRow & { subscription_id: string }) =>
   new Api.ViewEpisode({
     ...summary(r),
+    subscriptionId: r.subscription_id,
     published: r.published,
     played: r.played_at !== null,
     starred: r.starred === 1
@@ -269,7 +270,7 @@ export const make = Effect.gen(function* () {
     )
 
   const filter = (input: ViewQuery.ViewQueryInput, paging: Paging, scope: unknown = input) =>
-    page<EpisodeRow>(
+    page<EpisodeRow & { subscription_id: string }>(
       scope,
       paging,
       (at) => compilePair(input, at),

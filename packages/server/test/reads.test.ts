@@ -128,6 +128,7 @@ describe("online View parity", () => {
             .all(...compiled.params)
             .map((r) => ({
               id: r.id,
+              subscriptionId: r.subscription_id,
               title: r.title,
               podcast: r.podcast,
               published: r.published,

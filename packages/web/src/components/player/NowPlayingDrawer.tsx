@@ -820,7 +820,12 @@ function NowPlayingDrawerBody({
               {page === "chapters" && <ChaptersPage />}
               {page === "playlists" && <SwitchPlaylist />}
               {page === "episode" && (
-                <EpisodeDetail episodeId={pinned ?? currentEpisodeId} tone="dark" onPlay={home} />
+                <EpisodeDetail
+                  episodeId={pinned ?? currentEpisodeId}
+                  tone="dark"
+                  onPlay={home}
+                  onOpenPodcast={close}
+                />
               )}
             </div>
           )}
