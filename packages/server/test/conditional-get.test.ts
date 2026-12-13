@@ -204,6 +204,46 @@ const createServer = (options?: {
 }
 
 describe("ConditionalGet API middleware", () => {
+  it("gates Episode row Subscription IDs and varies cached Views by protocol version", async () => {
+    const server = createServer()
+    const paths = [
+      { url: "/api/reads/views/view-all" },
+      { url: "/api/reads/filter", body: { filter: {}, sort: "publishedDesc", limit: null } },
+      { url: "/api/reads/search", body: { q: "Quantum" } }
+    ]
+    try {
+      for (const { url, body } of paths) {
+        const headers = { [Protocol.versionHeader]: "9" }
+        const current = await server.request(url, { headers, ...(body ? { body } : {}) })
+        expect(current.status).toBe(200)
+        expect(await current.json()).toMatchObject({
+          items: [{ id: "ep-1", subscriptionId: "sub-1" }]
+        })
+        const etag = current.headers.get("etag")
+        if (!body) {
+          expect(current.headers.get("vary")).toContain(Protocol.versionHeader)
+          expect(etag).toBeTruthy()
+        }
+        for (const version of [undefined, "8", "invalid", "10"]) {
+          const response = await server.request(url, {
+            ...(body ? { body } : {}),
+            headers: {
+              ...(version ? { [Protocol.versionHeader]: version } : {}),
+              ...(etag ? { "if-none-match": etag } : {})
+            }
+          })
+          expect(response.status).toBe(200)
+          const { items } = (await response.json()) as { items: Array<Record<string, unknown>> }
+          expect(items).toHaveLength(1)
+          if (version === "10") expect(items[0]).toHaveProperty("subscriptionId", "sub-1")
+          else expect(items[0]).not.toHaveProperty("subscriptionId")
+        }
+      }
+    } finally {
+      await server.dispose()
+    }
+  })
+
   it("revalidates cached first pages across a restart and serves their new continuations", async () => {
     const directory = await mkdtemp(join(tmpdir(), "podlist-read-restart-"))
     const database = join(directory, "library.sqlite")

@@ -58,6 +58,24 @@ test.describe("phone", () => {
     await expect(page).toHaveURL(/\/playlists\/default$/)
   })
 
+  test("a podcast link from Now Playing removes the drawer's Back steps", async ({ page }) => {
+    await page.goto(`${demo.base}/library`)
+    await page.getByRole("link", { name: "Deep Field", exact: true }).click()
+    const deepFieldUrl = page.url()
+    await page.getByRole("button", { name: /^Open Now Playing/ }).click()
+    await page.getByRole("dialog").getByRole("button", { name: "Episode", exact: true }).click()
+    const episode = page.getByRole("dialog", { name: "Episode" })
+    await episode.getByRole("link", { name: "Market Hours", exact: true }).click()
+    await expect(page.getByRole("heading", { level: 1, name: "Market Hours" })).toBeVisible()
+    await expect(episode).toBeHidden()
+
+    await page.goBack()
+    await expect(page).toHaveURL(deepFieldUrl)
+    await expect(page.getByRole("dialog")).toBeHidden()
+    await page.goBack()
+    await expect(page).toHaveURL(`${demo.base}/library`)
+  })
+
   test("closing a sheet with its own controls leaves no extra Back step", async ({ page }) => {
     await page.goto(`${demo.base}/views`)
     await page.goto(`${demo.base}/views/short`)

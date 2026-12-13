@@ -16,6 +16,7 @@ export function useBackLayers(depth: number, popOne: () => void) {
   const { history } = useRouter()
   // The history index of each entry this overlay added, bottom first.
   const pushed = useRef<Array<number>>([])
+  const afterClose = useRef<(() => void) | undefined>(undefined)
   const pop = useRef(popOne)
   pop.current = popOne
 
@@ -44,12 +45,28 @@ export function useBackLayers(depth: number, popOne: () => void) {
       pushed.current.push(history.location.state[indexKey] ?? 0)
     }
     const extra = pushed.current.length - depth
+    const next = depth === 0 ? afterClose.current : undefined
+    if (depth === 0) afterClose.current = undefined
     if (extra > 0) {
       const top = pushed.current.at(-1)
       pushed.current = pushed.current.slice(0, depth)
       // Only when this overlay's entries are still on top: never undo a navigation.
-      if (top === history.location.state[indexKey]) history.go(-extra)
+      if (top !== undefined && top === history.location.state[indexKey]) {
+        if (next === undefined) {
+          history.go(-extra)
+          return
+        }
+        // Wait for the underlying history entry before following a link from the overlay.
+        const stop = history.subscribe(({ location }) => {
+          if (location.state[indexKey] !== top - extra) return
+          stop()
+          queueMicrotask(next)
+        })
+        history.go(-extra)
+        return stop
+      }
     }
+    next?.()
   }, [depth, history])
 
   useEffect(
@@ -61,4 +78,8 @@ export function useBackLayers(depth: number, popOne: () => void) {
     },
     [history]
   )
+
+  return (action: () => void) => {
+    afterClose.current = action
+  }
 }

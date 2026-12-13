@@ -35,8 +35,7 @@ export function EpisodeList({
   onOpen,
   checked,
   setChecked,
-  showPodcast = true,
-  openOnNarrow = false
+  showPodcast = true
 }: {
   readonly episodes: ReadonlyArray<ViewEpisode>
   readonly paging?: ReturnType<typeof usePagedItems<ViewEpisode>>
@@ -51,8 +50,6 @@ export function EpisodeList({
   readonly setChecked: (update: (current: ReadonlySet<string>) => ReadonlySet<string>) => void
   /** Off on a podcast's own page, whose title already names it. */
   readonly showPodcast?: boolean
-  /** A list with an Episode sheet on narrow web screens. */
-  readonly openOnNarrow?: boolean
 }) {
   const chosen = useAtomValue(nextLastTargetAtom)
   const episodeStates = useAppStateValue((s) => s?.episodeStates)
@@ -74,10 +71,10 @@ export function EpisodeList({
   const actOnEpisode = useCallback((action: EpisodeAction) => currentList.current.act(action), [])
   const openEpisode = useCallback(
     (episodeId: string) => {
-      if (desktopBuild || wide || openOnNarrow) currentList.current.onOpen(episodeId)
+      if (desktopBuild || wide) currentList.current.onOpen(episodeId)
       else void navigate({ to: "/episodes/$episodeId", params: { episodeId } })
     },
-    [navigate, openOnNarrow, wide]
+    [navigate, wide]
   )
   const dragEpisodes = useCallback((episodeId: string) => {
     const { episodes, checked } = currentList.current
@@ -192,7 +189,6 @@ export function EpisodeList({
                 targetName={targetName}
                 canEdit={canEdit}
                 wide={wide}
-                openOnNarrow={openOnNarrow}
                 act={actOnEpisode}
                 runDownload={runDownload}
                 dragEpisodes={dragEpisodes}

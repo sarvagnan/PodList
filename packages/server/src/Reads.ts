@@ -53,10 +53,10 @@ const summary = (r: Omit<EpisodeRow, "published" | "played_at" | "starred">) => 
   duration: r.duration,
   artworkUrl: ArtworkRules.resolveLevels(null, r.artwork_url, r.podcast_artwork_url).artwork
 })
-const viewEpisode = (r: EpisodeRow & { subscription_id: string }) =>
+const viewEpisode = (r: EpisodeRow & { subscription_id: string }, includeSubscriptionId: boolean) =>
   new Api.ViewEpisode({
     ...summary(r),
-    subscriptionId: r.subscription_id,
+    ...(includeSubscriptionId ? { subscriptionId: r.subscription_id } : {}),
     published: r.published,
     played: r.played_at !== null,
     starred: r.starred === 1
@@ -269,13 +269,26 @@ export const make = Effect.gen(function* () {
       )
     )
 
-  const filter = (input: ViewQuery.ViewQueryInput, paging: Paging, scope: unknown = input) =>
+  const filter = (
+    input: ViewQuery.ViewQueryInput,
+    paging: Paging,
+    scope: unknown,
+    includeSubscriptionId: boolean
+  ) =>
     page<EpisodeRow & { subscription_id: string }>(
       scope,
       paging,
       (at) => compilePair(input, at),
       input.filter.published?._tag === "LastDays" ? input.filter.published.days : undefined
-    ).pipe(Effect.map((p) => new Api.EpisodePage({ ...p, items: p.items.map(viewEpisode) })))
+    ).pipe(
+      Effect.map(
+        (p) =>
+          new Api.EpisodePage({
+            ...p,
+            items: p.items.map((row) => viewEpisode(row, includeSubscriptionId))
+          })
+      )
+    )
   const savedView = (id: string) =>
     Effect.gen(function* () {
       const [row] = yield* sql<{ doc: string }>`SELECT doc FROM view WHERE id = ${id}`.pipe(
@@ -287,20 +300,24 @@ export const make = Effect.gen(function* () {
   return {
     continuationKeyId,
     cursors: current,
-    filter: (payload: Api.FilterRequest) =>
-      filter(payload, payload, [
-        "filter",
-        { filter: payload.filter, sort: payload.sort, limit: payload.limit }
-      ]),
-    search: (payload: Api.SearchRequest) =>
-      filter({ filter: { text: payload.q }, sort: "publishedDesc", limit: null }, payload, [
-        "search",
-        payload.q
-      ]),
-    view: (id: string, paging: Paging) =>
+    filter: (payload: Api.FilterRequest, includeSubscriptionId = false) =>
+      filter(
+        payload,
+        payload,
+        ["filter", { filter: payload.filter, sort: payload.sort, limit: payload.limit }],
+        includeSubscriptionId
+      ),
+    search: (payload: Api.SearchRequest, includeSubscriptionId = false) =>
+      filter(
+        { filter: { text: payload.q }, sort: "publishedDesc", limit: null },
+        payload,
+        ["search", payload.q],
+        includeSubscriptionId
+      ),
+    view: (id: string, paging: Paging, includeSubscriptionId = false) =>
       Effect.gen(function* () {
         const view = yield* savedView(id)
-        return yield* filter(view, paging, ["view", view])
+        return yield* filter(view, paging, ["view", view], includeSubscriptionId)
       }).pipe(sql.withTransaction, Effect.catchTag("SqlError", Effect.die)),
     counts: Effect.gen(function* () {
       const allowCache = Option.isNone(yield* Effect.serviceOption(sql.transactionService))

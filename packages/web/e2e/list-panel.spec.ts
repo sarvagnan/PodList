@@ -141,33 +141,62 @@ test("the Episode panel's podcast link opens the same Library page as its row", 
   await expect(panel).toHaveCount(0)
 })
 
-for (const { width, role } of [
-  { width: 1600, role: "complementary" },
-  { width: 390, role: "dialog" }
-] as const) {
-  test(`a Subscription opens an Episode in its ${role === "dialog" ? "sheet" : "side panel"}`, async ({
-    page
-  }) => {
-    await page.setViewportSize({ width, height: 900 })
-    await page.goto(`${demo.base}/library`)
-    await page.getByRole("link", { name: "Deep Field", exact: true }).click()
-    const subscriptionUrl = page.url()
-    const title = page.locator('[data-row="0"] [data-cell="title"]')
-    const name = (await title.textContent()) ?? ""
-    await title.click()
-    const episode = page.getByRole(role, { name: "Episode", exact: true })
-    await expect(episode.getByRole("heading", { name, exact: true })).toBeVisible()
-    await expect(page).toHaveURL((url) => {
-      const selection = url.searchParams.get("episode")
-      url.search = ""
-      return Boolean(selection) && url.href === subscriptionUrl
-    })
-    await episode.getByRole("button", { name: "Close Episode" }).click()
-    await expect(episode).toHaveCount(0)
-    await expect(page).toHaveURL(subscriptionUrl)
-    await expect(title).toBeFocused()
+test("a Subscription opens an Episode beside the list and keeps it open when narrowed", async ({
+  page
+}) => {
+  await page.goto(`${demo.base}/library`)
+  await page.getByRole("link", { name: "Deep Field", exact: true }).click()
+  const subscriptionUrl = page.url()
+  const title = page.locator('[data-row="0"] [data-cell="title"]')
+  const name = (await title.textContent()) ?? ""
+  await title.click()
+  const panel = page.getByRole("complementary", { name: "Episode", exact: true })
+  await expect(panel.getByRole("heading", { name, exact: true })).toBeVisible()
+  await expect(page).toHaveURL((url) => {
+    const subscription = new URL(subscriptionUrl)
+    return url.pathname === subscription.pathname && url.searchParams.has("episode")
   })
-}
+
+  await page.setViewportSize({ width: 390, height: 900 })
+  const sheet = page.getByRole("dialog", { name: "Episode", exact: true })
+  await expect(sheet.getByRole("heading", { name, exact: true })).toBeVisible()
+  await sheet.getByRole("button", { name: "Close Episode" }).click()
+  await expect(sheet).toHaveCount(0)
+  await expect(page).toHaveURL(subscriptionUrl)
+  await expect(title).toBeFocused()
+})
+
+test("a narrow Subscription opens an Episode on its own page", async ({ page }) => {
+  await page.setViewportSize({ width: 390, height: 900 })
+  await page.goto(`${demo.base}/library`)
+  await page.getByRole("link", { name: "Deep Field", exact: true }).click()
+  const subscriptionUrl = page.url()
+  const title = page.locator('[data-row="0"] [data-cell="title"]')
+  const name = (await title.textContent()) ?? ""
+  await title.click()
+  await expect(page).toHaveURL(/\/episodes\/[^/?]+$/)
+  await expect(page.getByRole("heading", { level: 1, name, exact: true })).toBeVisible()
+  await expect(page.getByRole("dialog", { name: "Episode", exact: true })).toHaveCount(0)
+  await page.goBack()
+  await expect(page).toHaveURL(subscriptionUrl)
+})
+
+test("a v8 server leaves the row podcast name as text", async ({ page }) => {
+  const header = "x-podlist-protocol-version"
+  await page.route("**/api/health", (route) =>
+    route.fulfill({ json: { status: "ok", protocolVersion: 8 } })
+  )
+  await page.route("**/api/reads/views/short?**", async (route) => {
+    const headers = route.request().headers()
+    expect(headers[header]).toBe("9")
+    const response = await route.fetch({ headers: { ...headers, [header]: "8" } })
+    await route.fulfill({ response })
+  })
+  await page.goto(`${demo.base}/views/short`)
+  const row = page.getByRole("row").filter({ hasText: "Inflation, explained with sandwiches" })
+  await expect(row.getByText(/Market Hours/)).toBeVisible()
+  await expect(row.getByRole("link", { name: "Market Hours" })).toHaveCount(0)
+})
 
 test("Playlist panel follows the Cursor unless an Episode is explicitly opened", async ({
   page

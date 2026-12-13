@@ -113,7 +113,12 @@ type RouteSpec =
   | { readonly kind: "episode"; readonly id: string; readonly cacheControl: string }
   | { readonly kind: "chapters"; readonly id: string; readonly cacheControl: string }
   | { readonly kind: "viewCounts"; readonly cacheControl: string }
-  | { readonly kind: "view"; readonly id: string; readonly cacheControl: string }
+  | {
+      readonly kind: "view"
+      readonly id: string
+      readonly cacheControl: string
+      readonly vary: string
+    }
   | { readonly kind: "subscription"; readonly id: string; readonly cacheControl: string }
   | { readonly kind: "reads"; readonly cacheControl: string }
   | { readonly kind: "pagedReads"; readonly cacheControl: string }
@@ -190,7 +195,9 @@ const classifyRoute = (pathname: string): RouteSpec | undefined => {
   const viewMatch = viewPattern.exec(pathname)
   if (viewMatch?.[1] !== undefined) {
     const id = safeDecode(viewMatch[1])
-    if (id !== undefined) return { kind: "view", id, cacheControl: "private, no-cache" }
+    if (id !== undefined) {
+      return { kind: "view", id, cacheControl: "private, no-cache", vary: Protocol.versionHeader }
+    }
   }
 
   return undefined

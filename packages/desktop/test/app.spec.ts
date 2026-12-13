@@ -113,6 +113,21 @@ test("runs its own copy of the web app, with a local database, and opens offline
     await closed
     expect(existsSync(join(profile, "mcp.sock"))).toBe(false)
 
+    // A podcast link in the Inspector reopens its full Episode list.
+    await sidebar.getByRole("link", { name: "Library", exact: true }).click()
+    await page.getByRole("main").getByRole("link", { name: "Market Hours", exact: true }).click()
+    const market = page.getByRole("grid", { name: "Market Hours Episodes" })
+    const search = page.getByRole("searchbox", { name: "Search Episodes" })
+    await search.fill("rice")
+    await expect(market).toHaveAttribute("aria-rowcount", "1")
+    await market.getByRole("link", { name: "Who sets the price of rice?", exact: true }).click()
+    await page
+      .getByRole("complementary", { name: "Episode Inspector" })
+      .getByRole("link", { name: "Market Hours", exact: true })
+      .click()
+    await expect(search).toHaveValue("")
+    await expect(market).toHaveAttribute("aria-rowcount", "6")
+
     // Audio streams directly from the podcast host.
     await sidebar.getByRole("link", { name: /^Default/ }).click()
     const player = page.getByRole("region", { name: "Now playing" })

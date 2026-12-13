@@ -84,7 +84,6 @@ export const EpisodeRow = memo(function EpisodeRow({
   targetName,
   canEdit,
   wide,
-  openOnNarrow,
   act,
   runDownload,
   onOpen,
@@ -100,7 +99,6 @@ export const EpisodeRow = memo(function EpisodeRow({
   readonly targetName: string | undefined
   readonly canEdit: boolean
   readonly wide: boolean
-  readonly openOnNarrow: boolean
   readonly act: (action: EpisodeAction) => Promise<void>
   readonly runDownload: (command: DownloadCommand) => void
   readonly dragEpisodes: (episodeId: string) => ReadonlyArray<string>
@@ -267,7 +265,7 @@ export const EpisodeRow = memo(function EpisodeRow({
             tabIndex={-1}
             data-episode-title={id}
             onClick={(event) => {
-              if (plainClick(event) && (desktopBuild || wide || openOnNarrow)) {
+              if (plainClick(event) && (desktopBuild || wide)) {
                 event.preventDefault()
                 onOpen(id)
               }

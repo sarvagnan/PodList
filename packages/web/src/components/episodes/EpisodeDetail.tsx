@@ -158,7 +158,7 @@ export const EpisodeDetail = memo(function EpisodeDetail({
   readonly heading?: "h1" | "h2"
   /** Called after playback starts from here (the drawer returns to its main page). */
   readonly onPlay?: () => void
-  readonly onOpenPodcast?: () => void
+  readonly onOpenPodcast?: (subscriptionId: string) => void
 }) {
   const t = tones[tone]
   const result = useAtomValue(episodeDetailAtom(episodeId))
@@ -242,20 +242,7 @@ export const EpisodeDetail = memo(function EpisodeDetail({
             <PodcastLink
               podcast={detail.podcast}
               subscriptionId={detail.subscriptionId}
-              onClick={
-                onOpenPodcast &&
-                ((event) => {
-                  if (
-                    event.button === 0 &&
-                    !event.metaKey &&
-                    !event.ctrlKey &&
-                    !event.shiftKey &&
-                    !event.altKey
-                  ) {
-                    onOpenPodcast()
-                  }
-                })
-              }
+              onOpen={onOpenPodcast}
             />
           </p>
           <Heading

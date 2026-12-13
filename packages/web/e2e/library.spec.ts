@@ -77,6 +77,26 @@ test("Mark all Played is one step, with Undo", async ({ page }) => {
   await unplayed(4)
 })
 
+test("Episode ticks stay with the Subscription that owns them", async ({ page }) => {
+  await page.setViewportSize({ width: 1440, height: 900 })
+  await page.goto(`${demo.base}/library`)
+  await page.getByRole("link", { name: "Deep Field", exact: true }).click()
+  const deepField = page.getByRole("grid", { name: "Deep Field Episodes" })
+  await deepField.getByRole("checkbox").first().click()
+  await expect(page.getByRole("toolbar", { name: "1 Episode selected" })).toBeVisible()
+
+  await page.getByRole("button", { name: /^Open Now Playing/ }).click()
+  await page.getByRole("dialog").getByRole("button", { name: "Episode", exact: true }).click()
+  await page
+    .getByRole("dialog", { name: "Episode" })
+    .getByRole("link", { name: "Market Hours" })
+    .click()
+  const marketHours = page.getByRole("grid", { name: "Market Hours Episodes" })
+  await expect(marketHours).toBeVisible()
+  await expect(marketHours.getByRole("checkbox", { checked: true })).toHaveCount(0)
+  await expect(page.getByRole("toolbar", { name: /Episodes? selected$/ })).toHaveCount(0)
+})
+
 test("Settings keep the default speed and how long the Trash keeps Playlists", async ({ page }) => {
   await page.setViewportSize({ width: 1440, height: 900 })
   await page.goto(`${demo.base}/views/short`)

@@ -2,7 +2,7 @@
   "openapi": "3.1.0",
   "info": {
     "title": "PodList HTTP API",
-    "version": "8",
+    "version": "9",
     "description": "Single-user API. Authentication and authorization are provided by reachability over the user's Tailscale tailnet (ADR 0004). There is no application login, bearer token, API key or cookie requirement. Keep the server private to the tailnet. Protocol version is also returned by GET /api/health. Paths include /api; use the server origin as the base URL. JSON endpoints return an empty 400 response for malformed input (HttpApiSchemaError); infrastructure failures may return 5xx. The media streams and WebSocket endpoint use raw HttpRouter handlers. Online read pages default to 100 rows, maximum 200. Continuations are opaque, bound to query, page size and State/Library cursors, and freeze relative dates. A 409 ReadChanged requires restarting from the first page; malformed or expired tokens return 400 InvalidContinuation. Server restart invalidates tokens. View limits apply across the entire result, including counts. Search q and filter.text are limited to 1024 characters and 32 whitespace-separated words (400 for excess input). Podcast filters allow 200 ids of up to 256 characters. Read POST JSON bodies are limited to 65536 bytes before parsing (413). Saved Views and direct query compilation enforce the same limits and fail with 400 InvalidReadQuery, including counts. Library deletions, including failed Subscribe cleanup, advance the Library cursor and invalidate pages and live reads. Listening metadata includes removed Subscriptions and stored Episodes; combine it with State using Listening.stats on the viewing Device."
   },
   "paths": {
@@ -776,6 +776,14 @@
             "required": true
           },
           {
+            "name": "x-podlist-protocol-version",
+            "in": "header",
+            "schema": {
+              "type": "string"
+            },
+            "required": false
+          },
+          {
             "name": "pageSize",
             "in": "query",
             "schema": {
@@ -849,7 +857,16 @@
       "post": {
         "tags": ["reads"],
         "operationId": "reads.filter",
-        "parameters": [],
+        "parameters": [
+          {
+            "name": "x-podlist-protocol-version",
+            "in": "header",
+            "schema": {
+              "type": "string"
+            },
+            "required": false
+          }
+        ],
         "security": [],
         "responses": {
           "200": {
@@ -919,7 +936,16 @@
       "post": {
         "tags": ["reads"],
         "operationId": "reads.search",
-        "parameters": [],
+        "parameters": [
+          {
+            "name": "x-podlist-protocol-version",
+            "in": "header",
+            "schema": {
+              "type": "string"
+            },
+            "required": false
+          }
+        ],
         "security": [],
         "responses": {
           "200": {
@@ -2358,7 +2384,8 @@
             ]
           },
           "subscriptionId": {
-            "type": "string"
+            "type": "string",
+            "description": "Sent to readers declaring protocol version 9 or later."
           },
           "published": {
             "anyOf": [

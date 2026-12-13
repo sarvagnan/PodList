@@ -310,7 +310,7 @@ it("serves the complete committed OpenAPI including raw streams and auth", async
   try {
     const health = await handler(new Request("http://podlist.test/api/health"))
     expect(health.status).toBe(200)
-    expect(await health.json()).toMatchObject({ protocolVersion: 8 })
+    expect(await health.json()).toMatchObject({ protocolVersion: Protocol.version })
     const response = await handler(new Request("http://podlist.test/api/openapi.json"))
     expect(response.status).toBe(200)
     expect(await response.json()).toEqual(
@@ -462,7 +462,7 @@ it("serves the complete committed OpenAPI including raw streams and auth", async
     expect(invalid.status).toBe(422)
     expect(await invalid.json()).toEqual({
       _tag: "UnsupportedOperation",
-      serverProtocolVersion: 8,
+      serverProtocolVersion: Protocol.version,
       unsupportedOperations: ["UnknownChange"]
     })
     const unchanged = await handler(new Request("http://podlist.test/api/sync/pull?since=3"))
@@ -501,7 +501,7 @@ it("refuses unreadable pulls and unknown pushes without partial progress", async
     expect(refusedPush.status).toBe(422)
     expect(await refusedPush.json()).toEqual({
       _tag: "UnsupportedOperation",
-      serverProtocolVersion: 8,
+      serverProtocolVersion: Protocol.version,
       unsupportedOperations: ["FutureOperation"]
     })
     const empty = await handler(new Request("http://podlist.test/api/sync/pull?since=0"))

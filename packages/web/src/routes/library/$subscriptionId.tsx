@@ -1,7 +1,7 @@
 import { Toast } from "@base-ui/react/toast"
 import { useAtomSet, useAtomValue } from "@effect/atom-react"
 import { Operation, type PlaybackSettings } from "@podlist/domain"
-import { createFileRoute, Link } from "@tanstack/react-router"
+import { createFileRoute, Link, useLocation } from "@tanstack/react-router"
 import { Schema } from "effect"
 import { AsyncResult } from "effect/reactivity"
 import { ChevronRight } from "lucide-react"
@@ -42,6 +42,7 @@ import { useMinWidth } from "../../lib/useWide.ts"
 
 export const Route = createFileRoute("/library/$subscriptionId")({
   component: SubscriptionScreen,
+  remountDeps: ({ params }) => params.subscriptionId,
   validateSearch: (search: Record<string, unknown>): { episode?: string } =>
     typeof search.episode === "string" ? { episode: search.episode } : {}
 })
@@ -69,6 +70,11 @@ function SubscriptionScreen() {
   )
   const paging = usePagedItems(AsyncResult.getOrElse(episodesResult, () => []))
   const search = useEpisodeListSearch(subscriptionId)
+  const podcastLink = useLocation({ select: (location) => location.state.podcastLink })
+  const setSearchText = search.setText
+  useEffect(() => {
+    if (desktopBuild && podcastLink !== undefined) setSearchText("")
+  }, [podcastLink, setSearchText])
   const episodes = useMemo(
     () => (search.query ? paging.items.filter((e) => search.matches.has(e.id)) : paging.items),
     [paging.items, search.query, search.matches]
@@ -553,7 +559,6 @@ function SubscriptionScreen() {
                 checked={checkedEpisodes}
                 setChecked={(update) => setChecked((previous) => update(previous))}
                 showPodcast={false}
-                openOnNarrow
               />
             </div>
           )}
