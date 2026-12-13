@@ -6,7 +6,7 @@ struct PhoneEpisodeLink: View {
     let app: ApplicationModel
     let episode: BrowseEpisode
     let swipes: EpisodeSwipeSettings
-    let addToPlaylist: (BrowseEpisode) -> Void
+    let perform: (BrowseEpisodeActions.Item) -> Void
     @Environment(\.layoutDirection) private var layout
 
     private struct Input: Equatable {
@@ -36,10 +36,10 @@ struct PhoneEpisodeLink: View {
 
     private func resolve(_ input: Input) async {
         let changes = Observations {
-            let canEdit = app.editing != nil
-            let download: EpisodeDownloadAction? = canEdit && app.supportsManualDownloads
+            let commands = PhoneEpisodeCommands(editing: app.editing, playback: app.playback)
+            let download: EpisodeDownloadAction? = commands.canEdit && app.supportsManualDownloads
                 ? .primary(for: app.downloadStatus(for: input.episode.id)?.phase) : nil
-            return Availability(canEdit: canEdit, canPlay: canEdit && app.playback != nil, download: download)
+            return Availability(canEdit: commands.canEdit, canPlay: commands.canPlay, download: download)
         }
         var previous: Availability?
         for await availability in changes {
@@ -63,34 +63,6 @@ struct PhoneEpisodeLink: View {
             Button { perform(item) } label: { Label(item.label.title, systemImage: item.label.symbol) }
         }
     }
-
-    private func perform(_ item: BrowseEpisodeActions.Item) {
-        guard let editing = app.editing, resolved?.0.episode == episode,
-              resolved?.1.items.contains(item) == true else { return }
-        switch item.id {
-        case .play:
-            guard app.playback != nil else { return }
-            Task {
-                if let playlistID = episode.playlistID {
-                    await editing.playFromHere(playlistID: playlistID, episodeID: episode.id)
-                } else {
-                    await editing.add([episode.id], placement: .now)
-                }
-            }
-        case .star:
-            Task { await editing.setStar([episode.id], starred: !episode.starred) }
-        case .markPlayed:
-            Task { await editing.markPlayed([episode.id], played: !episode.played) }
-        case .addToPlaylist:
-            addToPlaylist(episode)
-        case .download:
-            let action = EpisodeDownloadAction.primary(for: app.downloadStatuses[episode.id]?.phase)
-            guard app.supportsManualDownloads, action.swipeLabel == item.label else { return }
-            action.perform([episode.id], app: app)
-        case .none:
-            break
-        }
-    }
 }
 
 struct PhoneAddToPlaylist: View {
@@ -100,6 +72,7 @@ struct PhoneAddToPlaylist: View {
     @Environment(\.dismiss) private var dismiss
     @State private var target: Destination?
     @State private var submitted = false
+    @State private var submissionFailure: String?
 
     var body: some View {
         NavigationStack {
@@ -111,7 +84,7 @@ struct PhoneAddToPlaylist: View {
                         }
                     }
                     .disabled(editing.busy)
-                    if submitted, let error = editing.error { Text(error).foregroundStyle(.red) }
+                    if submitted, let error = submissionFailure ?? editing.error { Text(error).foregroundStyle(.red) }
                 }
             }
             .navigationTitle("Add to Playlist")
@@ -134,10 +107,19 @@ struct PhoneAddToPlaylist: View {
     }
 
     private func submit() {
-        guard case let .playlist(id) = target, !editing.busy else { return }
+        guard case let .playlist(id) = target else { return }
         submitted = true
+        submissionFailure = nil
         Task {
-            if await editing.add([episode.id], to: id, placement: .last) != nil { dismiss() }
+            guard !editing.busy else {
+                submissionFailure = PhoneEpisodeCommands.busyMessage
+                return
+            }
+            if await editing.add([episode.id], to: id, placement: .last) != nil {
+                dismiss()
+            } else if editing.error == nil {
+                submissionFailure = "The Episode could not be added. Try again."
+            }
         }
     }
 }

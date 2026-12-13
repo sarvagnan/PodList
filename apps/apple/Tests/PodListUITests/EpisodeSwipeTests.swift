@@ -68,6 +68,48 @@ import Testing
     }
 }
 
+@MainActor @Test func phoneEpisodeCommandsRejectStaleRowActionsWhileAnEditIsBusy() async throws {
+    let db = try await fixtureDatabase()
+    let editing = PlaylistEditingModel(database: db, drafts: PlaylistDrafts(scope: UUID().uuidString))
+    let commands = PhoneEpisodeCommands(editing: editing, playback: nil)
+    let episode = BrowseEpisode(id: "a", title: "Alpha", detail: "", artworkURL: nil,
+                                played: false, starred: false, playlistID: nil)
+    let before = BrowseEpisodeActions(episode: episode, settings: .init(), layout: .leftToRight,
+                                    canEdit: commands.canEdit, canPlay: commands.canPlay, download: nil)
+    let star = try #require(before.trailing)
+
+    let started = AsyncStream<Void>.makeStream()
+    let release = AsyncStream<Void>.makeStream()
+    let pendingEdit = Task {
+        defer { started.continuation.finish() }
+        try await editing.performExternal {
+            started.continuation.yield(())
+            for await _ in release.stream { break }
+            return nil
+        }
+    }
+    defer { release.continuation.finish() }
+    var signal = started.stream.makeAsyncIterator()
+    await signal.next()
+
+    #expect(editing.busy)
+    let busy = BrowseEpisodeActions(episode: episode, settings: .init(), layout: .leftToRight,
+                                  canEdit: commands.canEdit, canPlay: commands.canPlay, download: nil)
+    #expect(busy.items.isEmpty && busy.leading == nil && busy.trailing == nil)
+    let unavailable = PhoneEpisodeCommands.Outcome.unavailable(PhoneEpisodeCommands.busyMessage)
+    #expect(await commands.perform(star.id, for: episode) == unavailable)
+    #expect(await commands.perform(.addToPlaylist, for: episode) == unavailable)
+    #expect(try await db.outbox().isEmpty)
+    #expect(editing.history.undo == nil)
+
+    release.continuation.finish()
+    try await pendingEdit.value
+    #expect(commands.canEdit)
+    #expect(await commands.perform(star.id, for: episode) == .handled)
+    #expect(try await db.outbox().map(\.change) == [.setStar(episodeId: "a", starred: true)])
+    #expect(editing.undoTitle == "Undo Star")
+}
+
 @MainActor
 @Test func episodeSwipeCommandsUseCurrentToggleWordingAndAvailability() async throws {
     let db = try await fixtureDatabase()

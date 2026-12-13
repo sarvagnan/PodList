@@ -282,6 +282,35 @@ final class FakePlayerClock: Sendable {
     await player.shutdown()
 }
 
+#if os(macOS)
+@MainActor @Test(arguments: [false, true])
+func phoneEpisodePlayLoadsTheChosenEpisodeWhenTheStoredCursorIsAlreadyThere(inPlaylist: Bool) async throws {
+    let (db, player, audio, _) = try await playbackFixture()
+    let editor = PlaylistEditingModel(database: db, drafts: PlaylistDrafts(scope: UUID().uuidString), player: { player })
+    let commands = PhoneEpisodeCommands(editing: editor, playback: player)
+    let target = BrowseEpisode(id: "b", title: "Beta", detail: "", artworkURL: nil, played: false, starred: false,
+                               playlistID: inPlaylist ? defaultPlaylistId : nil)
+
+    player.play(); await player.settle()
+    try await db.record(.setCursor(playlistId: defaultPlaylistId, episodeId: "b"), at: 1000)
+    player.refresh(); await player.settle()
+    #expect(player.display?.episodeID == "a" && audio.isPlaying)
+    #expect(try await db.readPlayback().entry?.episodeId == "b")
+
+    #expect(await commands.perform(.play, for: target) == .handled)
+    await player.settle()
+    #expect(player.display?.episodeID == "b" && audio.isPlaying)
+    #expect(audio.loads.map { $0.0.lastPathComponent } == ["a.mp3", "b.mp3"])
+    if inPlaylist {
+        try await db.record(.removeEntry(playlistId: defaultPlaylistId, episodeId: "b"), at: 2000)
+        let outcome = await commands.perform(.play, for: target)
+        #expect(outcome == .unavailable("The Episode action could not be completed. Choose the Episode again."))
+        #expect(audio.loads.count == 2)
+    }
+    await player.shutdown()
+}
+#endif
+
 @MainActor @Test func userEditsFlushPositionBeforeUndoAndKeepUnrelatedAudioLoaded() async throws {
     let (db, player, audio, clock) = try await playbackFixture()
     let defaults = UserDefaults(suiteName: "PodListPlaybackEdits-" + UUID().uuidString)!

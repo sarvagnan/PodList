@@ -37,6 +37,7 @@ struct PhoneLibrary: View {
     @State private var addingPodcast = false
     @State private var showingSettings = false
     @State private var episodeToAdd: BrowseEpisode?
+    @State private var episodeActionFailure: String?
     @State private var feedAddress = ""
 
     var body: some View {
@@ -62,10 +63,15 @@ struct PhoneLibrary: View {
                 }
         } content: {
             PhoneEpisodeList(app: app, list: list, item: item, selection: $episodeID,
-                             swipes: app.episodeSwipePreferences.settings) { episodeToAdd = $0 }
+                             swipes: app.episodeSwipePreferences.settings) { item, episode in
+                perform(item.id, for: episode, downloadLabel: item.label)
+            }
         } detail: {
-            if let episode { PhoneEpisodeDetails(app: app, episode: episode) }
-            else { ContentUnavailableView("No Episode Selected", systemImage: "waveform") }
+            if let episode {
+                PhoneEpisodeDetails(app: app, episode: episode) { perform(.play, for: episode) }
+            } else {
+                ContentUnavailableView("No Episode Selected", systemImage: "waveform")
+            }
         }
         .safeAreaInset(edge: .bottom, spacing: 0) {
             VStack(spacing: 0) {
@@ -91,6 +97,14 @@ struct PhoneLibrary: View {
             Button("Subscribe") { subscribe(feedAddress) }
         } message: {
             Text("Enter the address of a podcast’s feed.")
+        }
+        .alert("Episode Action Unavailable", isPresented: Binding(
+            get: { episodeActionFailure != nil },
+            set: { if !$0 { episodeActionFailure = nil } }
+        ), presenting: episodeActionFailure) { _ in
+            Button("OK", role: .cancel) {}
+        } message: { message in
+            Text(message)
         }
         .onChange(of: app.library?.snapshotIdentity, initial: true) {
             sections = app.browseSections([.views, .playlists, .subscriptions])
@@ -119,6 +133,24 @@ struct PhoneLibrary: View {
         let feed = address.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !feed.isEmpty else { return }
         editor.run { try await editor.subscribe(feed) }
+    }
+
+    private func perform(_ action: EpisodeSwipeAction, for episode: BrowseEpisode, downloadLabel: EpisodeSwipeLabel? = nil) {
+        Task {
+            let commands = PhoneEpisodeCommands(editing: app.editing, playback: app.playback)
+            switch await commands.perform(action, for: episode) {
+            case .handled:
+                break
+            case .choosePlaylist:
+                episodeToAdd = episode
+            case .download:
+                let download = EpisodeDownloadAction.primary(for: app.downloadStatuses[episode.id]?.phase)
+                guard app.supportsManualDownloads, download.swipeLabel == downloadLabel else { return }
+                download.perform([episode.id], app: app)
+            case .unavailable(let message):
+                episodeActionFailure = message
+            }
+        }
     }
 }
 
@@ -223,7 +255,7 @@ struct PhoneEpisodeList: View {
     let item: BrowseItem?
     @Binding var selection: String?
     let swipes: EpisodeSwipeSettings
-    let addToPlaylist: (BrowseEpisode) -> Void
+    let perform: (BrowseEpisodeActions.Item, BrowseEpisode) -> Void
 
     var body: some View {
         Group {
@@ -236,7 +268,7 @@ struct PhoneEpisodeList: View {
                 else { ContentUnavailableView(list.failed ? "Episodes Unavailable" : "No Episodes", systemImage: "waveform") }
             } else {
                 List(list.episodes, selection: $selection) { episode in
-                    PhoneEpisodeLink(app: app, episode: episode, swipes: swipes, addToPlaylist: addToPlaylist)
+                    PhoneEpisodeLink(app: app, episode: episode, swipes: swipes) { perform($0, episode) }
                 }
             }
         }
@@ -252,6 +284,7 @@ struct PhoneEpisodeList: View {
 struct PhoneEpisodeDetails: View {
     let app: ApplicationModel
     let episode: BrowseEpisode
+    let play: () -> Void
     @State private var details: BrowseEpisodeDetails?
 
     var body: some View {
@@ -265,8 +298,9 @@ struct PhoneEpisodeDetails: View {
                         Text(details?.detail ?? episode.detail).font(.caption).foregroundStyle(.secondary)
                     }
                 }
-                Button("Play", systemImage: "play.fill") { app.play(episode) }
+                Button("Play", systemImage: "play.fill", action: play)
                     .buttonStyle(.borderedProminent)
+                    .disabled(!PhoneEpisodeCommands(editing: app.editing, playback: app.playback).canPlay)
                 if let notes = details?.notes, !notes.isEmpty {
                     Text(notes).textSelection(.enabled)
                 }
