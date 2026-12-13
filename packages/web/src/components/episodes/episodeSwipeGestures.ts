@@ -1,8 +1,8 @@
 import { episodeSwipe } from "../../lib/remembered.ts"
 import type { SwipeAction, SwipeDirection } from "../../lib/swipeActions.ts"
 import { isSwipeBlocked, resolveSwipeCommand, swipeCommands } from "./episodeSwipeCommands.ts"
+import { horizontal, intentDistance, type TrackpadScroll, trackpadSwipe } from "./trackpadSwipe.ts"
 
-const intentDistance = 10
 const commitDistance = 84
 const browserEdge = 24
 
@@ -19,7 +19,6 @@ type Reveal = (
 type Swipe = ReturnType<typeof startSwipe>
 
 const directionOf = (offset: number): SwipeDirection => (offset > 0 ? "right" : "left")
-const horizontal = (x: number, y: number) => Math.abs(x) > Math.abs(y) * 1.2
 
 function startSwipe(
   row: HTMLElement,
@@ -46,9 +45,17 @@ function startSwipe(
   }
 }
 
-/** One touch handler for the rows in the main pane. Swipe offsets never update React state.
- * Trackpads are left out: Electron does not say when the fingers lift. */
-export function listenForEpisodeSwipes(root: HTMLElement, { reveal }: { reveal: Reveal }) {
+/** Swipe offsets never update React state. */
+export function listenForEpisodeSwipes(
+  root: HTMLElement,
+  {
+    reveal,
+    onTrackpadScroll
+  }: {
+    reveal: Reveal
+    onTrackpadScroll?: (listener: (sample: TrackpadScroll) => void) => () => void
+  }
+) {
   const listeners = new AbortController()
   const passive = { passive: true, capture: true, signal: listeners.signal }
   let finger: { id: number; row: HTMLElement; x: number; y: number; swipe?: Swipe } | undefined
@@ -69,6 +76,31 @@ export function listenForEpisodeSwipes(root: HTMLElement, { reveal }: { reveal: 
   }
 
   const sharedIgnore = "input, select, textarea, [contenteditable], [data-episode-swipe-ignore]"
+  const hasSelectedText = () => window.getSelection()?.isCollapsed === false
+  const trackpad =
+    onTrackpadScroll &&
+    trackpadSwipe(
+      (x, y) => rowFor(document.elementFromPoint(x, y), `${sharedIgnore}, [draggable="true"]`),
+      begin
+    )
+  const detachTrackpad =
+    trackpad &&
+    onTrackpadScroll?.((sample) => {
+      if (finger || ((sample.phase === "began" || sample.phase === "ended") && hasSelectedText()))
+        trackpad.cancel()
+      else trackpad.scroll(sample)
+    })
+  if (trackpad) {
+    for (const event of ["blur", "pointerdown", "dragstart", "contextmenu"])
+      window.addEventListener(event, trackpad.cancel, passive)
+    document.addEventListener(
+      "selectionchange",
+      () => {
+        if (hasSelectedText()) trackpad.cancel()
+      },
+      passive
+    )
+  }
   const finishTouch = (commit: boolean) => {
     const active = finger?.swipe
     finger = undefined
@@ -136,6 +168,8 @@ export function listenForEpisodeSwipes(root: HTMLElement, { reveal }: { reveal: 
   window.addEventListener("blur", () => finishTouch(false), passive)
   return () => {
     listeners.abort()
+    detachTrackpad?.()
+    trackpad?.cancel()
     finishTouch(false)
   }
 }

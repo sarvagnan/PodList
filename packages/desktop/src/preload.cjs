@@ -34,6 +34,18 @@ if (location.protocol === "file:") {
       }
     },
     standalone: process.argv.includes("--podlist-standalone"),
+    ...(process.argv.includes("--podlist-trackpad")
+      ? {
+          /** @param {(sample: import("../../web/src/components/episodes/trackpadSwipe.ts").TrackpadScroll) => void} listener */
+          onTrackpadScroll: (listener) => {
+            /** @param {import("electron").IpcRendererEvent} _event
+             * @param {import("../../web/src/components/episodes/trackpadSwipe.ts").TrackpadScroll} sample */
+            const handle = (_event, sample) => listener(sample)
+            ipcRenderer.on("podlist:trackpad-scroll", handle)
+            return () => ipcRenderer.removeListener("podlist:trackpad-scroll", handle)
+          }
+        }
+      : {}),
     bringOverSource: process.argv.includes("--podlist-bring-over-source"),
     bringOver: {
       offer: () => ipcRenderer.invoke("podlist:bring-over-offer"),

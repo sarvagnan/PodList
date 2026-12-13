@@ -185,7 +185,7 @@ function SettingsScreen() {
           </SettingsRow>
         </div>
       </section>
-      {hasTouchInput() && (
+      {(hasTouchInput() || window.podlistApp?.onTrackpadScroll) && (
         <section aria-labelledby={`${id}-swipes`}>
           <h2 id={`${id}-swipes`} className={heading}>
             Episode swipe actions

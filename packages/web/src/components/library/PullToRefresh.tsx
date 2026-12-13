@@ -167,7 +167,15 @@ export function PullToRefresh({ root }: { readonly root: RefObject<HTMLElement |
         wheel = nextWheelPull(wheel, event, (starting) => {
           const area = listArea(event.target, main)
           if (starting) wheelArea = area
-          return area !== undefined && area === wheelArea && !finger && canPull()
+          return (
+            area !== undefined &&
+            area === wheelArea &&
+            !finger &&
+            canPull() &&
+            // A sideways trackpad swipe can pick up vertical movement after it starts.
+            (!window.podlistApp?.onTrackpadScroll ||
+              !main.querySelector("[data-episode-swipe-active]:not([data-episode-swipe-return])"))
+          )
         })
         if (wheelPullArmed(wheel)) refresh("start")
       },
