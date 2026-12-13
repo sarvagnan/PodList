@@ -112,7 +112,8 @@ test("phased trackpad swipes play or star a row, with Undo and no momentum actio
 
     const undoLabel = () =>
       app.evaluate(({ Menu }) => Menu.getApplicationMenu()?.getMenuItemById("undo")?.label)
-    await expect.poll(undoLabel).toBe("Undo “Star”")
+    // Row commands name their Undo step with the confirmation text, as touch swipes and row menus do.
+    await expect.poll(undoLabel).toBe("Undo “Starred”")
     await app.evaluate(({ Menu }) => Menu.getApplicationMenu()?.getMenuItemById("undo")?.click())
     await expect(row.getByLabel("Starred", { exact: true })).toHaveCount(0)
 
