@@ -11,7 +11,7 @@ import type { BringOverClient } from "./BringOverClient.ts"
 
 /** One podcast's refresh: checked now, or left alone because it isn't due yet. */
 export type FeedRefreshResult =
-  | { readonly _tag: "Checked" }
+  | { readonly _tag: "Checked"; readonly added?: number }
   | { readonly _tag: "NotDue"; readonly checkedAt: number }
 
 export class LibraryError extends Error {
@@ -67,7 +67,7 @@ export class LibraryClient extends Context.Service<
               Effect.map((result): FeedRefreshResult =>
                 result._tag === "NotDue"
                   ? { _tag: "NotDue", checkedAt: result.checkedAt }
-                  : { _tag: "Checked" }
+                  : { _tag: "Checked", added: result._tag === "Updated" ? result.added : 0 }
               ),
               Effect.mapError(fail("Could not refresh the feed. Try again."))
             ),

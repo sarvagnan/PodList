@@ -7,6 +7,8 @@ import { ruleNames } from "../../lib/downloadRules.ts"
 import { Tip } from "../feedback/Tip.tsx"
 import { type RowCommand, RowMenu } from "../lists/RowMenu.tsx"
 import { Artwork } from "../shell/Artwork.tsx"
+import { desktopBuild } from "../shell/DesktopPanes.tsx"
+import { RefreshPodcastButton } from "./RefreshPodcastButton.tsx"
 
 // The Library on a wide screen (docs/design/ui-layout.md › Library, design C): a table with
 // each podcast's Download Rule on this Device in its row, and ticked rows changed at once.
@@ -210,6 +212,7 @@ export function LibraryTable({
             {roomy && localClient && <col className="w-[8rem]" />}
             {roomy && <col className="w-[5rem]" />}
             <col className="w-[3.5rem]" />
+            {!desktopBuild && <col className="w-10" />}
           </colgroup>
           <thead>
             <tr className="border-b text-left text-xs font-semibold tracking-[0.08em] text-muted-foreground uppercase">
@@ -247,6 +250,11 @@ export function LibraryTable({
               <th scope="col" className="py-2">
                 <span className="sr-only">Settings</span>
               </th>
+              {!desktopBuild && (
+                <th scope="col" className="py-2">
+                  <span className="sr-only">Refresh</span>
+                </th>
+              )}
             </tr>
           </thead>
           <tbody>
@@ -343,6 +351,11 @@ export function LibraryTable({
                       </Link>
                     </Tip>
                   </td>
+                  {!desktopBuild && (
+                    <td className="py-2">
+                      <RefreshPodcastButton id={s.id} title={s.title} compact />
+                    </td>
+                  )}
                 </RowMenu>
               )
             })}

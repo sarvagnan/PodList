@@ -22,6 +22,8 @@ import {
   sortParam
 } from "../../components/library/LibraryTable.tsx"
 import { OpmlStatus } from "../../components/library/OpmlFlow.tsx"
+import { PullListContents } from "../../components/library/PullToRefresh.tsx"
+import { RefreshPodcastButton } from "../../components/library/RefreshPodcastButton.tsx"
 import { ListContinuation } from "../../components/lists/ListContinuation.tsx"
 import { EmptyState, LoadingRows } from "../../components/lists/ListRow.tsx"
 import { type RowCommand, RowMenu } from "../../components/lists/RowMenu.tsx"
@@ -34,8 +36,10 @@ import {
 import { desktopBuild } from "../../components/shell/DesktopPanes.tsx"
 import { PageHeader } from "../../components/shell/PageHeader.tsx"
 import { ruleNames } from "../../lib/downloadRules.ts"
+import { useListScroll } from "../../lib/listScroll.ts"
 import { feedAddress, podListLink } from "../../lib/podListLink.ts"
 import { librarySort } from "../../lib/remembered.ts"
+import { useScrollMemory } from "../../lib/scrollMemory.ts"
 import { usePagedItems } from "../../lib/usePagedItems.ts"
 import { useMinWidth, useWidthInRem } from "../../lib/useWide.ts"
 
@@ -86,6 +90,9 @@ function LibraryScreen() {
   }, [filtering, deferredSearchText, paging.items])
   const subscriptionCount = filtering ? subscriptions.length : paging.total
   const ready = useLibraryReady()
+  const listScroll = useListScroll()
+  const [scroller, setScroller] = useState<HTMLDivElement | null>(null)
+  useScrollMemory(ready && !AsyncResult.isInitial(result), listScroll ? scroller : null)
   const [adding, setAdding] = useState(false)
   const [incomingFeed, setIncomingFeed] = useState<{ address: string }>()
   const changeAdding = (next: boolean) => {
@@ -256,7 +263,7 @@ function LibraryScreen() {
         <DesktopPodcastPage feedUrl={podcast} />
       </div>
     )
-  return (
+  const screen = (
     // Measured for the table-or-list choice (and the table's extra columns).
     <div
       ref={contentRef}
@@ -295,117 +302,129 @@ function LibraryScreen() {
         }
       />
       <OpmlStatus />
-      {AsyncResult.isInitial(result) || (subscriptions.length === 0 && !ready) ? (
-        <LoadingRows label="Loading your Library" />
-      ) : subscriptions.length === 0 && filtering ? (
-        <EmptyState title="No Matching Subscriptions">
-          Search by name or feed address, or clear Search.
-        </EmptyState>
-      ) : subscriptions.length === 0 ? (
-        <EmptyState title="No Subscriptions yet">
-          Add podcasts by name or by feed address. Import another app’s OPML file in{" "}
-          <Link to="/settings" className="font-medium text-primary underline underline-offset-2">
-            Settings
-          </Link>
-          . Their Episodes then appear in your Views.
-        </EmptyState>
-      ) : wide && state !== null ? (
-        <LibraryTable
-          subscriptions={subscriptions}
-          canEdit={canEdit}
-          wide={windowWide}
-          complete={!paging.more}
-          ruleOf={ruleOf}
-          defaultSpeed={state.playbackSettings.speed}
-          setRules={setRules}
-          commandsFor={commandsFor}
-          ticked={ticked}
-          setTicked={setTicked}
-          showExtras={contentRem >= 57}
-          sort={sort}
-          setSort={(next) =>
-            void navigate({
-              search: ({ sort: _, ...rest }) => {
-                const plain = next.key === "title" && next.ascending
-                // A–Z is the default: forgotten, so it stays the default next time.
-                if (plain) librarySort.set(null)
-                return plain ? rest : { ...rest, sort: sortParam.format(next) }
-              },
-              replace: true
-            })
-          }
-        />
-      ) : (
-        // Grouped by what this Device stores for each podcast (design C).
-        <div className="space-y-5 px-3 md:px-6">
-          {groups.map(({ mode, title, items }) =>
-            items.length === 0 ? null : (
-              <section key={mode} aria-labelledby={`group-${mode}`}>
-                <h2
-                  id={`group-${mode}`}
-                  className="px-2 pb-1 text-xs font-semibold tracking-[0.08em] text-muted-foreground uppercase"
-                >
-                  {localClient ? title : "Podcasts"} · {items.length}
-                </h2>
-                <ul>
-                  {items.map((s) => (
-                    <RowMenu
-                      key={s.id}
-                      commands={commandsFor(s)}
-                      canEdit={canEdit}
-                      wide={windowWide}
-                      link={`/library/${s.id}`}
-                      render={
-                        // oxlint-disable-next-line jsx-a11y/click-events-have-key-events, jsx-a11y/no-noninteractive-element-interactions -- The title link is the keyboard way in; this only widens the mouse target.
-                        <li
-                          onClick={(event: React.MouseEvent) => {
-                            if (!plainClick(event) || !windowWide) return
-                            if ((event.target as Element).closest("a, button")) return
-                            if (window.getSelection()?.isCollapsed === false) return
-                            void navigate({
-                              to: "/library/$subscriptionId",
-                              params: { subscriptionId: s.id }
-                            })
-                          }}
-                          className="relative flex min-h-16 items-center gap-3 border-b px-2 py-2.5 last:border-b-0 hover:bg-secondary/60 data-[popup-open]:bg-secondary lg:cursor-pointer"
-                        />
-                      }
-                    >
-                      <Artwork url={s.artworkUrl} name={s.title} size={48} />
-                      <span className="min-w-0 flex-1">
-                        {/* The whole row on the phone; on desktop only the title is the link,
+      <PullListContents>
+        {AsyncResult.isInitial(result) || (subscriptions.length === 0 && !ready) ? (
+          <LoadingRows label="Loading your Library" />
+        ) : subscriptions.length === 0 && filtering ? (
+          <EmptyState title="No Matching Subscriptions">
+            Search by name or feed address, or clear Search.
+          </EmptyState>
+        ) : subscriptions.length === 0 ? (
+          <EmptyState title="No Subscriptions yet">
+            Add podcasts by name or by feed address. Import another app’s OPML file in{" "}
+            <Link to="/settings" className="font-medium text-primary underline underline-offset-2">
+              Settings
+            </Link>
+            . Their Episodes then appear in your Views.
+          </EmptyState>
+        ) : wide && state !== null ? (
+          <LibraryTable
+            subscriptions={subscriptions}
+            canEdit={canEdit}
+            wide={windowWide}
+            complete={!paging.more}
+            ruleOf={ruleOf}
+            defaultSpeed={state.playbackSettings.speed}
+            setRules={setRules}
+            commandsFor={commandsFor}
+            ticked={ticked}
+            setTicked={setTicked}
+            showExtras={contentRem >= 57}
+            sort={sort}
+            setSort={(next) =>
+              void navigate({
+                search: ({ sort: _, ...rest }) => {
+                  const plain = next.key === "title" && next.ascending
+                  // A–Z is the default: forgotten, so it stays the default next time.
+                  if (plain) librarySort.set(null)
+                  return plain ? rest : { ...rest, sort: sortParam.format(next) }
+                },
+                replace: true
+              })
+            }
+          />
+        ) : (
+          // Grouped by what this Device stores for each podcast (design C).
+          <div className="space-y-5 px-3 md:px-6">
+            {groups.map(({ mode, title, items }) =>
+              items.length === 0 ? null : (
+                <section key={mode} aria-labelledby={`group-${mode}`}>
+                  <h2
+                    id={`group-${mode}`}
+                    className="px-2 pb-1 text-xs font-semibold tracking-[0.08em] text-muted-foreground uppercase"
+                  >
+                    {localClient ? title : "Podcasts"} · {items.length}
+                  </h2>
+                  <ul>
+                    {items.map((s) => (
+                      <RowMenu
+                        key={s.id}
+                        commands={commandsFor(s)}
+                        canEdit={canEdit}
+                        wide={windowWide}
+                        link={`/library/${s.id}`}
+                        render={
+                          // oxlint-disable-next-line jsx-a11y/click-events-have-key-events, jsx-a11y/no-noninteractive-element-interactions -- The title link is the keyboard way in; this only widens the mouse target.
+                          <li
+                            onClick={(event: React.MouseEvent) => {
+                              if (!plainClick(event) || !windowWide) return
+                              if ((event.target as Element).closest("a, button")) return
+                              if (window.getSelection()?.isCollapsed === false) return
+                              void navigate({
+                                to: "/library/$subscriptionId",
+                                params: { subscriptionId: s.id }
+                              })
+                            }}
+                            className="relative flex min-h-16 items-center gap-3 border-b px-2 py-2.5 last:border-b-0 hover:bg-secondary/60 data-[popup-open]:bg-secondary lg:cursor-pointer"
+                          />
+                        }
+                      >
+                        <Artwork url={s.artworkUrl} name={s.title} size={48} />
+                        <span className="min-w-0 flex-1">
+                          {/* The whole row on the phone; on desktop only the title is the link,
                             so the rest keeps the row's own menu (BROWSER-06). */}
-                        <Link
-                          to="/library/$subscriptionId"
-                          params={{ subscriptionId: s.id }}
-                          className="block truncate text-row font-medium hover:underline max-lg:after:absolute max-lg:after:inset-0 max-lg:after:rounded-lg max-lg:after:content-['']"
-                        >
-                          {s.title}
-                        </Link>
-                        {/* The count shares the second line, so a long name keeps the row's
+                          <Link
+                            to="/library/$subscriptionId"
+                            params={{ subscriptionId: s.id }}
+                            className="block truncate text-row font-medium hover:underline max-lg:after:absolute max-lg:after:inset-0 max-lg:after:rounded-lg max-lg:after:content-['']"
+                          >
+                            {s.title}
+                          </Link>
+                          {/* The count shares the second line, so a long name keeps the row's
                             width at large text sizes. */}
-                        <span className="mt-0.5 block truncate text-small text-muted-foreground">
-                          {[s.author, `${s.unplayed} unplayed`].filter(Boolean).join(" · ")}
+                          <span className="mt-0.5 block truncate text-small text-muted-foreground">
+                            {[s.author, `${s.unplayed} unplayed`].filter(Boolean).join(" · ")}
+                          </span>
                         </span>
-                      </span>
-                      <ChevronRight aria-hidden="true" className="size-4 text-muted-foreground" />
-                    </RowMenu>
-                  ))}
-                </ul>
-              </section>
-            )
-          )}
-        </div>
-      )}
-      {paging.more && (
-        <p className="px-6 text-small text-muted-foreground">
-          Load the remaining podcasts to sort the whole Library.
-        </p>
-      )}
-      <ListContinuation {...paging} />
+                        {!desktopBuild && (
+                          <RefreshPodcastButton id={s.id} title={s.title} compact />
+                        )}
+                        <ChevronRight aria-hidden="true" className="size-4 text-muted-foreground" />
+                      </RowMenu>
+                    ))}
+                  </ul>
+                </section>
+              )
+            )}
+          </div>
+        )}
+        {paging.more && (
+          <p className="px-6 text-small text-muted-foreground">
+            Load the remaining podcasts to sort the whole Library.
+          </p>
+        )}
+        <ListContinuation {...paging} root={listScroll ? scroller : null} />
+      </PullListContents>
       {adding && (
         <AddPodcastSheet open={adding} onOpenChange={changeAdding} incomingFeed={incomingFeed} />
       )}
+    </div>
+  )
+  return desktopBuild ? (
+    screen
+  ) : (
+    <div ref={setScroller} data-list-scroll={listScroll ? "" : undefined}>
+      {screen}
     </div>
   )
 }

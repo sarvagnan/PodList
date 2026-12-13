@@ -3,6 +3,9 @@ import { useAtomValue } from "@effect/atom-react"
 import { X } from "lucide-react"
 import { useEffect, useState } from "react"
 import { drawerAtom } from "../../app/drawer.ts"
+import { feedRefreshAtom } from "../../app/feedRefresh.ts"
+import { FeedRefreshStatus } from "../library/DesktopFeedRefresh.tsx"
+import { desktopBuild } from "../shell/DesktopPanes.tsx"
 
 /**
  * Confirmations with Undo, just above the player: where the eye already is after acting
@@ -41,9 +44,14 @@ export function Toasts() {
   }, [])
   // While a toast shows, focused rows scroll clear of it too, not just of the player.
   const showing = !modal && toasts.some((toast) => !toast.limited)
+  const refreshing = useAtomValue(
+    feedRefreshAtom,
+    (status) => !desktopBuild && status.kind !== "idle"
+  )
+  const feedbackSpace = (showing ? 5 : 0) + (!modal && refreshing ? 5 : 0)
   useEffect(() => {
-    document.documentElement.style.setProperty("--toast-space", showing ? "5rem" : "0px")
-  }, [showing])
+    document.documentElement.style.setProperty("--toast-space", `${feedbackSpace}rem`)
+  }, [feedbackSpace])
   return (
     // Only a real container: null would put the toasts nowhere, not on the page.
     <Toast.Portal {...(drawer ? { container: drawer } : {})}>
@@ -56,6 +64,11 @@ export function Toasts() {
             : "fixed inset-x-3 bottom-[calc(var(--bottom-stack,10.5rem)+0.5rem)] z-[60] mx-auto h-0 max-w-md md:right-auto md:bottom-28 md:left-[256px] md:mx-0 md:w-[min(26rem,calc(100vw-288px))]"
         }
       >
+        {!desktopBuild && (
+          <FeedRefreshStatus
+            className={`surface-dark absolute inset-x-0 flex items-center gap-2 rounded-xl py-1.5 pr-1.5 pl-4 text-row text-player-foreground shadow-lg ${showing ? "bottom-20" : "bottom-0"} ${inDrawer ? "border border-white/25 bg-player-track" : "bg-player"}`}
+          />
+        )}
         {/* Replacements share one slot while the previous toast fades out. */}
         {toasts
           .filter((toast) => !toast.limited)

@@ -2,7 +2,7 @@ import { Dialog } from "@base-ui/react/dialog"
 import type { ReactNode } from "react"
 import { useMinWidth } from "../../lib/useWide.ts"
 
-/** The list scrolls the page; this column stays at the content's top and scrolls itself.
+/** This column stays at the content's top and scrolls independently of the list.
  * A selected Episode remains reachable if the window narrows or its URL opens on a phone. */
 export function DetailColumn({
   label,

@@ -1,17 +1,32 @@
-import type { RefObject } from "react"
+import { useEffect, useRef } from "react"
+
 export function ListContinuation({
   more,
   loading,
   error,
   loadMore,
-  sentinel
+  root = null
 }: {
   readonly more: boolean
   readonly loading: boolean
   readonly error: boolean
   readonly loadMore: () => void
-  readonly sentinel: RefObject<HTMLDivElement | null>
+  readonly root?: HTMLElement | null
 }) {
+  const sentinel = useRef<HTMLDivElement>(null)
+  useEffect(() => {
+    const element = sentinel.current
+    if (!element || !more || error) return
+    // Observe in the list's own viewport so the prefetch margin extends past its edge.
+    const observer = new IntersectionObserver(
+      ([entry]) => {
+        if (entry?.isIntersecting) loadMore()
+      },
+      { root, rootMargin: "600px" }
+    )
+    observer.observe(element)
+    return () => observer.disconnect()
+  }, [root, more, loadMore, error])
   if (!more) return null
   return (
     <div ref={sentinel} className="px-6 py-4">

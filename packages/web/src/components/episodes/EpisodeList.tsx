@@ -1,6 +1,6 @@
 import { useAtomSet, useAtomValue } from "@effect/atom-react"
 import { useNavigate } from "@tanstack/react-router"
-import { useWindowVirtualizer } from "@tanstack/react-virtual"
+import { useVirtualizer, useWindowVirtualizer } from "@tanstack/react-virtual"
 import { AsyncResult } from "effect/reactivity"
 import { useCallback, useLayoutEffect, useRef, useState } from "react"
 import type { ViewEpisode } from "../../app/data.ts"
@@ -8,6 +8,7 @@ import { nextLastTargetAtom } from "../../app/episodeActions.ts"
 import { nextLastPlaylist, useAppStateValue, useCanEdit } from "../../app/hooks.ts"
 import { downloadAtom, downloadsAtom } from "../../app/runtime.ts"
 import type { EpisodeAction } from "../../lib/episodeActions.ts"
+import { listScrollSelector } from "../../lib/listScroll.ts"
 import { useRowGrid } from "../../lib/rowGrid.ts"
 import { useScrollMemory } from "../../lib/scrollMemory.ts"
 import type { usePagedItems } from "../../lib/usePagedItems.ts"
@@ -35,6 +36,7 @@ export function EpisodeList({
   onOpen,
   checked,
   setChecked,
+  listScroll = false,
   showPodcast = true
 }: {
   readonly episodes: ReadonlyArray<ViewEpisode>
@@ -48,6 +50,7 @@ export function EpisodeList({
   readonly onOpen: (episodeId: string, how?: { readonly replace: boolean }) => void
   readonly checked: ReadonlySet<string>
   readonly setChecked: (update: (current: ReadonlySet<string>) => ReadonlySet<string>) => void
+  readonly listScroll?: boolean
   /** Off on a podcast's own page, whose title already names it. */
   readonly showPodcast?: boolean
 }) {
@@ -84,21 +87,68 @@ export function EpisodeList({
   }, [])
 
   const listRef = useRef<HTMLDivElement>(null)
+  const [scroller, setScroller] = useState<HTMLElement | null>(null)
   const [scrollMargin, setScrollMargin] = useState(0)
+  const browserPanel = !desktopBuild && wide
   useLayoutEffect(() => {
-    const next = listRef.current?.offsetTop ?? 0
-    setScrollMargin((prev) => (prev === next ? prev : next))
-  }, [])
-  const virtualizer = useWindowVirtualizer({
+    const list = listRef.current
+    if (!list) return
+    if (desktopBuild) {
+      setScrollMargin(list.offsetTop)
+      return
+    }
+    const scroller = list.closest<HTMLElement>(listScrollSelector)
+    setScroller(scroller)
+    const measure = () => {
+      // Layout offsets exclude the temporary translate applied during a pull.
+      let top = 0
+      for (
+        let node: Element | null = list;
+        node instanceof HTMLElement && node !== scroller;
+        node = node.offsetParent
+      )
+        top += node.offsetTop
+      setScrollMargin(top)
+    }
+    measure()
+    const observer = new ResizeObserver(measure)
+    // The title, Getting started card, and other content above the grid can change its offset.
+    for (
+      let node: Element | null = list;
+      node && node !== scroller && node.tagName !== "MAIN";
+      node = node.parentElement
+    ) {
+      for (let before = node.previousElementSibling; before; before = before.previousElementSibling)
+        observer.observe(before)
+    }
+    if (scroller) observer.observe(scroller)
+    window.addEventListener("resize", measure)
+    return () => {
+      observer.disconnect()
+      window.removeEventListener("resize", measure)
+    }
+  }, [listScroll, browserPanel])
+  const options = {
     count: episodes.length,
     estimateSize: () => rowHeight,
     overscan: 4,
-    scrollMargin,
+    scrollMargin
+  }
+  const pageVirtualizer = useWindowVirtualizer({
+    ...options,
+    enabled: !listScroll,
     // Start where the page is, not at the top: a list that mounts after Back has restored
     // the scroll must not send it back to 0.
     initialOffset: () => (typeof window === "undefined" ? 0 : window.scrollY)
   })
-  useScrollMemory(ready)
+  const listVirtualizer = useVirtualizer({
+    ...options,
+    enabled: listScroll,
+    getScrollElement: () => scroller,
+    initialOffset: () => scroller?.scrollTop ?? 0
+  })
+  const virtualizer = listScroll ? listVirtualizer : pageVirtualizer
+  useScrollMemory(ready, listScroll ? scroller : window)
   const copyLink = useCopyEpisodeLink()
   const grid = useRowGrid(listRef, {
     count: episodes.length,
@@ -202,7 +252,7 @@ export function EpisodeList({
           )
         })}
       </div>
-      {paging && <ListContinuation {...paging} />}
+      {paging && <ListContinuation {...paging} root={listScroll ? scroller : null} />}
     </>
   )
 }

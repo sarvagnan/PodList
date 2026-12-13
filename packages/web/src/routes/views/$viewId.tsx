@@ -16,6 +16,7 @@ import {
 } from "../../components/episodes/EpisodePanelContent.tsx"
 import { NextLastTarget } from "../../components/episodes/EpisodeRow.tsx"
 import { TargetPanel } from "../../components/episodes/TargetPanel.tsx"
+import { PullListContents } from "../../components/library/PullToRefresh.tsx"
 import { EmptyState, LoadingRows } from "../../components/lists/ListRow.tsx"
 import { ContextualSearch, useEpisodeListSearch } from "../../components/shell/ContextualSearch.tsx"
 import { desktopBuild } from "../../components/shell/DesktopPanes.tsx"
@@ -23,6 +24,7 @@ import { PageHeader } from "../../components/shell/PageHeader.tsx"
 import { useDesktopListSelection } from "../../components/shell/useDesktopListSelection.ts"
 import { untouched, useViewActions } from "../../components/views/useViewActions.ts"
 import { ViewForm } from "../../components/views/ViewForm.tsx"
+import { useListScroll } from "../../lib/listScroll.ts"
 import { firstRunDone } from "../../lib/remembered.ts"
 import { usePagedItems } from "../../lib/usePagedItems.ts"
 import { useMinWidth } from "../../lib/useWide.ts"
@@ -47,6 +49,7 @@ function ViewDetail() {
   const wide = useMinWidth("64rem")
   const editorInColumn = wide && !desktopBuild
   const opensFirstView = useMinWidth("44rem")
+  const listScroll = useListScroll()
   const { remove, discard } = useViewActions()
   // Desktop bulk selection, kept per View: another View starts with none. Escape clears it.
   const [selection, setSelection] = useState<{
@@ -223,9 +226,16 @@ function ViewDetail() {
   }
 
   return (
-    <div className={desktopBuild ? undefined : "lg:grid lg:grid-cols-[minmax(0,1fr)_400px]"}>
+    <div
+      className={
+        desktopBuild
+          ? undefined
+          : "h-full lg:grid lg:grid-cols-[minmax(0,1fr)_400px] lg:grid-rows-[minmax(0,1fr)] lg:[&>aside]:h-full"
+      }
+    >
       <div
         key={viewId}
+        data-list-scroll={listScroll ? "" : undefined}
         data-pull-to-refresh={checked.size > 0 ? "blocked" : ""}
         className="min-w-0"
       >
@@ -260,50 +270,53 @@ function ViewDetail() {
           }
         />
         <div data-page-notice="" />
-        {search.waiting ? (
-          <LoadingRows label="Searching this list" />
-        ) : search.query && episodes.length === 0 ? (
-          <EmptyState title="No Episodes match your search.">
-            Try other words or clear Search.
-          </EmptyState>
-        ) : !loading &&
-          episodes.length === 0 &&
-          noPodcasts &&
-          !firstRunDone.get() &&
-          opensFirstView &&
-          state.views[0]?.id === viewId ? (
-          // The welcome card above already offers Add podcasts: no second one here.
-          <div />
-        ) : !loading && episodes.length === 0 && noPodcasts ? (
-          // Nothing to match yet: the next step is podcasts, not the View (COPY-03).
-          <EmptyState title="Add podcasts to fill your Views">
-            Views find Episodes in your Library, which is empty.{" "}
-            <Link
-              to="/library"
-              search={{ add: true }}
-              className="font-medium text-primary underline underline-offset-2"
-            >
-              Add podcasts
-            </Link>
-          </EmptyState>
-        ) : !loading && episodes.length === 0 ? (
-          <EmptyState title="No Episodes match this View">
-            {editing
-              ? "Set a row back to “Any” to widen it."
-              : "New Episodes appear here as your podcasts publish them."}
-          </EmptyState>
-        ) : (
-          <EpisodeList
-            {...(search.query ? {} : { paging })}
-            episodes={episodes}
-            label={`${view.name} Episodes`}
-            ready={!loading}
-            selected={selected}
-            onOpen={open}
-            checked={checked}
-            setChecked={setChecked}
-          />
-        )}
+        <PullListContents>
+          {search.waiting ? (
+            <LoadingRows label="Searching this list" />
+          ) : search.query && episodes.length === 0 ? (
+            <EmptyState title="No Episodes match your search.">
+              Try other words or clear Search.
+            </EmptyState>
+          ) : !loading &&
+            episodes.length === 0 &&
+            noPodcasts &&
+            !firstRunDone.get() &&
+            opensFirstView &&
+            state.views[0]?.id === viewId ? (
+            // The welcome card above already offers Add podcasts: no second one here.
+            <div />
+          ) : !loading && episodes.length === 0 && noPodcasts ? (
+            // Nothing to match yet: the next step is podcasts, not the View (COPY-03).
+            <EmptyState title="Add podcasts to fill your Views">
+              Views find Episodes in your Library, which is empty.{" "}
+              <Link
+                to="/library"
+                search={{ add: true }}
+                className="font-medium text-primary underline underline-offset-2"
+              >
+                Add podcasts
+              </Link>
+            </EmptyState>
+          ) : !loading && episodes.length === 0 ? (
+            <EmptyState title="No Episodes match this View">
+              {editing
+                ? "Set a row back to “Any” to widen it."
+                : "New Episodes appear here as your podcasts publish them."}
+            </EmptyState>
+          ) : (
+            <EpisodeList
+              {...(search.query ? {} : { paging })}
+              episodes={episodes}
+              label={`${view.name} Episodes`}
+              ready={!loading}
+              selected={selected}
+              onOpen={open}
+              checked={checked}
+              setChecked={setChecked}
+              listScroll={listScroll}
+            />
+          )}
+        </PullListContents>
       </div>
       {/* Beside the list: the editor, the open Episode, or where Next and Last go. */}
       {desktopBuild ? (

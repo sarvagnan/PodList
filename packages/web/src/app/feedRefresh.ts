@@ -1,15 +1,16 @@
-import { Effect } from "effect"
+import { Effect, SubscriptionRef } from "effect"
 import { Atom } from "effect/reactivity"
 import { DataLayer } from "../data/DataLayer.ts"
 import { desktopStandalone } from "../lib/desktopSession.ts"
+import { checkedAgo } from "../lib/feedRefreshMessage.ts"
 import { LibraryClient } from "../library/LibraryClient.ts"
-import { type FeedRefresh, runFeedRefresh } from "./runFeedRefresh.ts"
+import { type FeedRefresh, type PodcastRefresh, runFeedRefresh } from "./runFeedRefresh.ts"
 import { runtime } from "./runtime.ts"
 
 export const feedRefreshAtom = Atom.make<FeedRefresh>({ kind: "idle" }).pipe(Atom.keepAlive)
 
-export const refreshFeedsAtom = runtime
-  .fn((command: "start" | "cancel", context) =>
+const refreshAtom = runtime
+  .fn((command: "start" | "cancel" | PodcastRefresh, context) =>
     Effect.gen(function* () {
       const data = yield* DataLayer
       if (command === "cancel") {
@@ -24,9 +25,58 @@ export const refreshFeedsAtom = runtime
         return
       }
       const library = yield* LibraryClient
+      if (typeof command === "object") {
+        const podcast = command
+        const { subscriptionId, title } = podcast
+        context.set(feedRefreshAtom, { kind: "running", checked: 0, total: 1, podcast })
+        yield* Effect.gen(function* () {
+          const status = yield* SubscriptionRef.get(data.status)
+          if (!status.ready) yield* data.sync
+          // The server needs any pending change to the Library's refresh interval first.
+          else if (status.pending > 0) yield* data.sync.pipe(Effect.ignore)
+          const result = yield* library.refreshSubscription(subscriptionId)
+          if (result._tag === "Checked") yield* data.sync
+          const added = result._tag === "Checked" ? (result.added ?? 0) : 0
+          const message =
+            result._tag === "NotDue"
+              ? `${title} was ${checkedAgo(result.checkedAt, Date.now()).toLowerCase()}.`
+              : added > 0
+                ? `${added} new ${added === 1 ? "Episode" : "Episodes"} in ${title}.`
+                : `${title} is up to date.`
+          context.set(feedRefreshAtom, { kind: "finished", message, error: false })
+        }).pipe(
+          Effect.catch(() =>
+            Effect.sync(() =>
+              context.set(feedRefreshAtom, {
+                kind: "finished",
+                message: "Could not refresh the feed. Try again.",
+                error: true,
+                podcast
+              })
+            )
+          )
+        )
+        return
+      }
       yield* runFeedRefresh(data, library, (status) => context.set(feedRefreshAtom, status), {
         standalone: desktopStandalone
       })
     })
   )
   .pipe(Atom.keepAlive)
+
+// Guard before writing to the runtime atom, since a second write interrupts its current request.
+export const refreshFeedsAtom =
+  import.meta.env.MODE === "desktop"
+    ? refreshAtom
+    : Atom.writable(
+        (get) => get(refreshAtom),
+        (ctx, command: "start" | "cancel" | PodcastRefresh) => {
+          if (
+            command !== "cancel" &&
+            (ctx.get(refreshAtom).waiting || ctx.get(feedRefreshAtom).kind === "running")
+          )
+            return
+          ctx.set(refreshAtom, command)
+        }
+      )

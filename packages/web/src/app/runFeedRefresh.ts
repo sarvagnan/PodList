@@ -4,10 +4,22 @@ import { pageControls } from "../data/PagedRead.ts"
 import { feedRefreshMessage } from "../lib/feedRefreshMessage.ts"
 import type { LibraryClient } from "../library/LibraryClient.ts"
 
+export type PodcastRefresh = { readonly subscriptionId: string; readonly title: string }
+
 export type FeedRefresh =
   | { readonly kind: "idle" }
-  | { readonly kind: "running"; readonly checked: number; readonly total: number }
-  | { readonly kind: "finished"; readonly message: string; readonly error: boolean }
+  | {
+      readonly kind: "running"
+      readonly checked: number
+      readonly total: number
+      readonly podcast?: PodcastRefresh
+    }
+  | {
+      readonly kind: "finished"
+      readonly message: string
+      readonly error: boolean
+      readonly podcast?: PodcastRefresh
+    }
 
 /**
  * Refresh Now and Check Podcast › Refresh All Feeds: asks for each podcast's feed to be
