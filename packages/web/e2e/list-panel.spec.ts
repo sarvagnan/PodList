@@ -105,6 +105,99 @@ test("an open Episode becomes a reachable sheet at narrow widths", async ({ page
   await expect(page).not.toHaveURL(/episode=/)
 })
 
+for (const width of [1600, 390]) {
+  test(`a View row's podcast link opens the Library at ${width}px`, async ({ page }) => {
+    await page.setViewportSize({ width, height: 900 })
+    await page.goto(`${demo.base}/views/short`)
+    const row = page.locator('[data-row="0"]')
+    const podcast = row.locator('a[href^="/library/"]')
+    const name = (await podcast.textContent()) ?? ""
+    await podcast.click()
+    await expect(page).toHaveURL(/\/library\/[^/?]+$/)
+    await expect(page.getByRole("heading", { level: 1, name, exact: true })).toBeVisible()
+    await expect(page.getByRole("grid", { name: `${name} Episodes` })).toBeVisible()
+    await expect(page.getByRole("button", { name: "Close Episode" })).toHaveCount(0)
+    await page.goBack()
+    await expect(page).toHaveURL(`${demo.base}/views/short`)
+  })
+}
+
+test("the Episode panel's podcast link opens the same Library page as its row", async ({
+  page
+}) => {
+  await page.goto(`${demo.base}/views/short`)
+  const row = page.locator('[data-row="0"]')
+  const podcast = row.locator('a[href^="/library/"]')
+  const href = await podcast.getAttribute("href")
+  const name = (await podcast.textContent()) ?? ""
+  await row.locator('[data-cell="title"]').click()
+  await expect(page).toHaveURL(/\?episode=/)
+  const panel = page.getByRole("complementary", { name: "Episode", exact: true })
+  const link = panel.getByRole("link", { name, exact: true })
+  await expect(link).toHaveAttribute("href", href ?? "")
+  await link.click()
+  await expect(page).toHaveURL(demo.base + href)
+  await expect(page.getByRole("heading", { name, level: 1, exact: true })).toBeVisible()
+  await expect(panel).toHaveCount(0)
+})
+
+test("a Subscription opens an Episode beside the list and keeps it open when narrowed", async ({
+  page
+}) => {
+  await page.goto(`${demo.base}/library`)
+  await page.getByRole("link", { name: "Deep Field", exact: true }).click()
+  const subscriptionUrl = page.url()
+  const title = page.locator('[data-row="0"] [data-cell="title"]')
+  const name = (await title.textContent()) ?? ""
+  await title.click()
+  const panel = page.getByRole("complementary", { name: "Episode", exact: true })
+  await expect(panel.getByRole("heading", { name, exact: true })).toBeVisible()
+  await expect(page).toHaveURL((url) => {
+    const subscription = new URL(subscriptionUrl)
+    return url.pathname === subscription.pathname && url.searchParams.has("episode")
+  })
+
+  await page.setViewportSize({ width: 390, height: 900 })
+  const sheet = page.getByRole("dialog", { name: "Episode", exact: true })
+  await expect(sheet.getByRole("heading", { name, exact: true })).toBeVisible()
+  await sheet.getByRole("button", { name: "Close Episode" }).click()
+  await expect(sheet).toHaveCount(0)
+  await expect(page).toHaveURL(subscriptionUrl)
+  await expect(title).toBeFocused()
+})
+
+test("a narrow Subscription opens an Episode on its own page", async ({ page }) => {
+  await page.setViewportSize({ width: 390, height: 900 })
+  await page.goto(`${demo.base}/library`)
+  await page.getByRole("link", { name: "Deep Field", exact: true }).click()
+  const subscriptionUrl = page.url()
+  const title = page.locator('[data-row="0"] [data-cell="title"]')
+  const name = (await title.textContent()) ?? ""
+  await title.click()
+  await expect(page).toHaveURL(/\/episodes\/[^/?]+$/)
+  await expect(page.getByRole("heading", { level: 1, name, exact: true })).toBeVisible()
+  await expect(page.getByRole("dialog", { name: "Episode", exact: true })).toHaveCount(0)
+  await page.goBack()
+  await expect(page).toHaveURL(subscriptionUrl)
+})
+
+test("a v8 server leaves the row podcast name as text", async ({ page }) => {
+  const header = "x-podlist-protocol-version"
+  await page.route("**/api/health", (route) =>
+    route.fulfill({ json: { status: "ok", protocolVersion: 8 } })
+  )
+  await page.route("**/api/reads/views/short?**", async (route) => {
+    const headers = route.request().headers()
+    expect(headers[header]).toBe("9")
+    const response = await route.fetch({ headers: { ...headers, [header]: "8" } })
+    await route.fulfill({ response })
+  })
+  await page.goto(`${demo.base}/views/short`)
+  const row = page.getByRole("row").filter({ hasText: "Inflation, explained with sandwiches" })
+  await expect(row.getByText(/Market Hours/)).toBeVisible()
+  await expect(row.getByRole("link", { name: "Market Hours" })).toHaveCount(0)
+})
+
 test("Playlist panel follows the Cursor unless an Episode is explicitly opened", async ({
   page
 }) => {

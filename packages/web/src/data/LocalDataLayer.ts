@@ -41,6 +41,7 @@ const VIEW_COUNT_MAX_PARAMS_PER_BATCH = 500
 
 type EpisodeRowData = {
   id: string
+  subscription_id: string
   title: string
   podcast: string
   published: number
@@ -58,6 +59,7 @@ const episodesFor = (query: ViewQuery.CompiledQuery | undefined) =>
     const rows = yield* sql.unsafe<EpisodeRowData>(query.sql, [...query.params])
     return rows.map((r): ViewEpisode => ({
       id: r.id,
+      subscriptionId: r.subscription_id,
       title: r.title,
       podcast: r.podcast,
       published: r.published,
@@ -431,7 +433,8 @@ export const LocalDataLayer = Layer.effect(
               chapters: string
             }
           >`
-          SELECT e.id, e.title, s.title AS podcast, e.published, e.duration, e.description,
+          SELECT e.id, e.title, s.title AS podcast, e.subscription_id AS subscriptionId,
+            e.published, e.duration, e.description,
             e.artwork_url, s.artwork_url AS podcast_artwork_url, e.chapters,
             ${sql.literal(desktopStandalone ? "e.website_url" : "NULL")} AS website_url
           FROM episode e JOIN subscription s ON s.id = e.subscription_id

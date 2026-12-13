@@ -144,6 +144,7 @@ export const serverDataLayer = (options: {
     Effect.gen(function* () {
       const transport = yield* Transport
       const reactivity = yield* Reactivity.Reactivity
+      const readHeaders = { [Protocol.versionHeader]: String(Protocol.version) }
       const client = yield* HttpApiClient.make(PodListApi, {
         transformClient: HttpClient.mapRequest(HttpClientRequest.prependUrl(options.origin))
       })
@@ -715,12 +716,14 @@ export const serverDataLayer = (options: {
           paged(`view:${id}`, (continuation) =>
             client.reads.view({
               params: { id },
+              headers: readHeaders,
               query: { pageSize: 100, ...(continuation ? { continuation } : {}) }
             })
           ),
         filterEpisodes: (input) =>
           paged(`filter:${JSON.stringify(input)}`, (continuation) =>
             client.reads.filter({
+              headers: readHeaders,
               payload: new Reads.FilterRequest({
                 ...input,
                 pageSize: 100,

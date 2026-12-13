@@ -38,10 +38,12 @@ for (const scenario of [
   }
 ] as const) {
   it.effect(
-    `declares v8 and preserves ${scenario.status} ${scenario.reason} at the HTTP boundary`,
+    `declares the current protocol and preserves ${scenario.status} ${scenario.reason} at the HTTP boundary`,
     () => {
       const fetch = vi.spyOn(globalThis, "fetch").mockImplementation(async (_input, init) => {
-        expect(new Headers(init?.headers).get(Protocol.versionHeader)).toBe("8")
+        expect(new Headers(init?.headers).get(Protocol.versionHeader)).toBe(
+          String(Protocol.version)
+        )
         return Response.json(scenario.body, { status: scenario.status })
       })
       return Effect.gen(function* () {

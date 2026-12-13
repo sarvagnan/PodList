@@ -8,6 +8,7 @@ import {
   Library,
   Mentions,
   Operation,
+  Protocol,
   Sql,
   State,
   StateStore,
@@ -128,6 +129,7 @@ describe("online View parity", () => {
             .all(...compiled.params)
             .map((r) => ({
               id: r.id,
+              subscriptionId: r.subscription_id,
               title: r.title,
               podcast: r.podcast,
               published: r.published,
@@ -139,12 +141,14 @@ describe("online View parity", () => {
           const collect = (saved: boolean) =>
             Effect.gen(function* () {
               const items: Reads.ViewEpisode[] = []
+              const headers = { [Protocol.versionHeader]: String(Protocol.version) }
               let continuation: string | undefined
               do {
                 const paging = { pageSize: 2, ...(continuation ? { continuation } : {}) }
                 const page = saved
-                  ? yield* client.reads.view({ params: { id: view.id }, query: paging })
+                  ? yield* client.reads.view({ params: { id: view.id }, query: paging, headers })
                   : yield* client.reads.filter({
+                      headers,
                       payload: new Reads.FilterRequest({
                         filter: view.filter,
                         sort: view.sort,
@@ -276,6 +280,7 @@ it.effect(
       expect(episodes.total).toBe(8)
       expect(episodes.items).toHaveLength(2)
       const search = yield* client.reads.search({
+        headers: {},
         payload: new Reads.SearchRequest({ q: "CAFÉ", pageSize: 2 })
       })
       expect(search.total).toBe(4)
@@ -300,15 +305,16 @@ it.effect("bounds pages and keeps LastDays fixed while continuing", () => {
       limit: null,
       pageSize: 2
     })
-    const first = yield* client.reads.filter({ payload: input })
+    const first = yield* client.reads.filter({ headers: {}, payload: input })
     expect(first.total).toBe(5)
     at += 30 * 86_400_000
     const second = yield* client.reads.filter({
+      headers: {},
       payload: new Reads.FilterRequest({ ...input, continuation: first.continuation as string })
     })
     expect(second.total).toBe(5)
     expect(second.items.map((e) => e.id)).toEqual(["f", "a"])
-    const fresh = yield* client.reads.filter({ payload: input })
+    const fresh = yield* client.reads.filter({ headers: {}, payload: input })
     expect(fresh.total).toBe(0)
     const sql = yield* SqlClient.SqlClient
     for (let i = 0; i < 205; i++)
@@ -316,14 +322,16 @@ it.effect("bounds pages and keeps LastDays fixed while continuing", () => {
       VALUES (${`bulk-${i}`}, 'tech', ${`bulk-${i}`}, 'Bulk', '', 0, 'audio')`
     const request = { filter: {}, sort: "publishedDesc" as const, limit: null }
     expect(
-      (yield* client.reads.filter({ payload: new Reads.FilterRequest(request) })).items
+      (yield* client.reads.filter({ headers: {}, payload: new Reads.FilterRequest(request) })).items
     ).toHaveLength(100)
     const largest = yield* client.reads.filter({
+      headers: {},
       payload: new Reads.FilterRequest({ ...request, pageSize: 200 })
     })
     expect(largest.items).toHaveLength(200)
     expect(largest.total).toBe(212)
     const remaining = yield* client.reads.filter({
+      headers: {},
       payload: new Reads.FilterRequest({
         ...request,
         pageSize: 200,
@@ -335,6 +343,7 @@ it.effect("bounds pages and keeps LastDays fixed while continuing", () => {
     yield* sql`UPDATE subscription SET title = 'New title' WHERE id = 'tech'`
     const changed = yield* Effect.flip(
       client.reads.filter({
+        headers: {},
         payload: new Reads.FilterRequest({
           ...request,
           pageSize: 200,
@@ -380,12 +389,13 @@ it.effect("continues a LastDays view with a pre-1970 episode in the catalogue", 
 
     const client = yield* api
     const params = { id: view.id }
-    const first = yield* client.reads.view({ params, query: {} })
+    const first = yield* client.reads.view({ params, query: {}, headers: {} })
     expect(first.total).toBe(101)
     expect(first.items).toHaveLength(100)
     expect(first.continuation).toEqual(expect.any(String))
     const second = yield* client.reads.view({
       params,
+      headers: {},
       query: { continuation: first.continuation! }
     })
     expect(second.items.map((episode) => episode.id)).toEqual([episodeId("tech", "recent-100")])

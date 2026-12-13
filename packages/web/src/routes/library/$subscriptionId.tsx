@@ -1,11 +1,11 @@
 import { Toast } from "@base-ui/react/toast"
 import { useAtomSet, useAtomValue } from "@effect/atom-react"
 import { Operation, type PlaybackSettings } from "@podlist/domain"
-import { createFileRoute, Link } from "@tanstack/react-router"
+import { createFileRoute, Link, useLocation } from "@tanstack/react-router"
 import { Schema } from "effect"
 import { AsyncResult } from "effect/reactivity"
 import { ChevronRight } from "lucide-react"
-import { useEffect, useId, useMemo, useState } from "react"
+import { useCallback, useEffect, useId, useMemo, useState } from "react"
 import { localClient } from "#client"
 import { filterEpisodesAtom, subscriptionAtom } from "../../app/data.ts"
 import { bulkActionAtom } from "../../app/episodeActions.ts"
@@ -14,7 +14,12 @@ import { subscribeAtom, unsubscribeAtom } from "../../app/library.ts"
 import { deviceIdAtom, recordAtom } from "../../app/runtime.ts"
 import { BulkBar } from "../../components/episodes/BulkBar.tsx"
 import { DesktopEpisodeInspector } from "../../components/episodes/DesktopEpisodeInspector.tsx"
+import { DetailColumn } from "../../components/episodes/DetailColumn.tsx"
 import { EpisodeList } from "../../components/episodes/EpisodeList.tsx"
+import {
+  EpisodePanelContent,
+  focusEpisodeRow
+} from "../../components/episodes/EpisodePanelContent.tsx"
 import { useConfirm } from "../../components/feedback/useConfirm.ts"
 import { SubscriptionButton } from "../../components/library/SubscriptionButton.tsx"
 import { EmptyState, LoadingRows } from "../../components/lists/ListRow.tsx"
@@ -37,8 +42,9 @@ import { useMinWidth } from "../../lib/useWide.ts"
 
 export const Route = createFileRoute("/library/$subscriptionId")({
   component: SubscriptionScreen,
+  remountDeps: ({ params }) => params.subscriptionId,
   validateSearch: (search: Record<string, unknown>): { episode?: string } =>
-    desktopBuild && typeof search.episode === "string" ? { episode: search.episode } : {}
+    typeof search.episode === "string" ? { episode: search.episode } : {}
 })
 
 const decodeChange = Schema.decodeUnknownSync(Operation.Change)
@@ -64,6 +70,11 @@ function SubscriptionScreen() {
   )
   const paging = usePagedItems(AsyncResult.getOrElse(episodesResult, () => []))
   const search = useEpisodeListSearch(subscriptionId)
+  const podcastLink = useLocation({ select: (location) => location.state.podcastLink })
+  const setSearchText = search.setText
+  useEffect(() => {
+    if (desktopBuild && podcastLink !== undefined) setSearchText("")
+  }, [podcastLink, setSearchText])
   const episodes = useMemo(
     () => (search.query ? paging.items.filter((e) => search.matches.has(e.id)) : paging.items),
     [paging.items, search.query, search.matches]
@@ -122,6 +133,24 @@ function SubscriptionScreen() {
   const [changingSubscription, setChangingSubscription] = useState(false)
   const [subscriptionProblem, setSubscriptionProblem] = useState<string | null>(null)
   const wide = useMinWidth("64rem") && !desktopBuild
+  const selectedSummary = useMemo(
+    () =>
+      !desktopBuild && selected ? episodes.find((episode) => episode.id === selected) : undefined,
+    [episodes, selected]
+  )
+  const closePanel = useCallback(() => {
+    void navigate({ search: {}, resetScroll: false }).then(() => focusEpisodeRow(selected))
+  }, [navigate, selected])
+  useEffect(() => {
+    if (!wide || !selected) return
+    const onKey = (event: KeyboardEvent) => {
+      if (event.key !== "Escape" || event.defaultPrevented) return
+      if (document.querySelector('[data-sheet], [role="alertdialog"], [role="menu"]')) return
+      closePanel()
+    }
+    document.addEventListener("keydown", onKey)
+    return () => document.removeEventListener("keydown", onKey)
+  }, [closePanel, selected, wide])
   // Remembered on this Device, so a reload or the next podcast keeps it as left.
   const [showSettings, setShowSettingsState] = useState(subscriptionSettingsOpen.get)
   const setShowSettings = (open: boolean) => {
@@ -197,7 +226,7 @@ function SubscriptionScreen() {
   return (
     <div key={subscriptionId} data-pull-to-refresh={checkedEpisodes.size > 0 ? "blocked" : ""}>
       <PageHeader
-        narrow
+        narrow={desktopBuild}
         backOnDesktop
         title={subscription.title}
         search={<ContextualSearch scope="Episodes" {...search} />}
@@ -215,11 +244,11 @@ function SubscriptionScreen() {
         }
       />
       <div
-        className={`grid max-w-[960px] gap-6 px-5 pb-8 md:px-8 ${desktopBuild ? "" : "lg:grid-cols-[minmax(0,1fr)_360px]"}`}
+        className={`grid gap-6 px-5 pb-8 md:px-8 ${desktopBuild ? "max-w-[960px]" : "lg:grid-cols-[minmax(0,1fr)_400px]"}`}
       >
         <section
           aria-labelledby={`${id}-settings`}
-          className={desktopBuild ? undefined : "lg:order-2"}
+          className={selected && !desktopBuild ? "lg:hidden" : undefined}
         >
           <div className="flex items-center gap-4">
             <Artwork url={subscription.artworkUrl} name={subscription.title} size={72} />
@@ -497,7 +526,10 @@ function SubscriptionScreen() {
             </p>
           )}
         </section>
-        <section aria-label="Episodes" className={desktopBuild ? "min-w-0" : "min-w-0 lg:order-1"}>
+        <section
+          aria-label="Episodes"
+          className={desktopBuild ? "min-w-0" : "min-w-0 lg:order-first"}
+        >
           {search.waiting ? (
             <LoadingRows label="Searching Episodes" />
           ) : search.query && episodes.length === 0 ? (
@@ -516,11 +548,13 @@ function SubscriptionScreen() {
                 label={`${subscription.title} Episodes`}
                 ready={!AsyncResult.isInitial(episodesResult)}
                 selected={selected}
-                onOpen={(episodeId) => {
-                  if (!desktopBuild)
-                    return void navigate({ to: "/episodes/$episodeId", params: { episodeId } })
-                  setChecked(new Set())
-                  return navigate({ search: { episode: episodeId }, replace: true })
+                onOpen={(episodeId, how) => {
+                  if (desktopBuild) setChecked(new Set())
+                  return navigate({
+                    search: { episode: episodeId },
+                    replace: how?.replace ?? desktopBuild,
+                    ...(desktopBuild ? {} : { resetScroll: false })
+                  })
                 }}
                 checked={checkedEpisodes}
                 setChecked={(update) => setChecked((previous) => update(previous))}
@@ -529,6 +563,15 @@ function SubscriptionScreen() {
             </div>
           )}
         </section>
+        {!desktopBuild && selected && (
+          <DetailColumn label="Episode" openOnNarrow onClose={closePanel}>
+            <EpisodePanelContent
+              episodeId={selected}
+              summary={selectedSummary}
+              onClose={closePanel}
+            />
+          </DetailColumn>
+        )}
       </div>
       {desktopBuild && (
         <DesktopEpisodeInspector

@@ -1,4 +1,4 @@
-# PodList sync protocol (version 8)
+# PodList sync protocol (version 9)
 
 Implementations in every language must pass these JSON vectors. No TypeScript execution or SQL parsing is needed to consume them. Use the language in [CONTEXT.md](../../CONTEXT.md). The online-only web client uses server reads and tab-memory pending edits; Android, Mac and Electron keep local databases (ADR 0011).
 
@@ -14,14 +14,14 @@ semantics, increments the protocol version. A bug fix that restores already
 specified behavior is not a wire change. Versions are cumulative and frozen;
 never infer compatibility from a new discriminator or skip an unknown operation.
 
-Clients send `x-podlist-protocol-version: 8` on sync, Library catalogue,
-Subscription, feed refresh and podcast preview requests. The declaration identifies the version
+Clients send `x-podlist-protocol-version: 9` on sync, Library catalogue,
+Subscription, feed refresh, podcast preview, and online View, filter, and Search requests. The declaration identifies the version
 they can read. Missing means **4**, the deployed baseline before PurgePlaylist.
 Invalid or pre-v4 declarations receive the structured pull refusal below; v1–v3
 are archival inventories, not supported negotiation targets. A future client can
 read the current log. The declaration does not grant authorization (ADR 0004).
 
-`GET /api/health` returns `{ "status": "ok", "protocolVersion": 8 }`, with an
+`GET /api/health` returns `{ "status": "ok", "protocolVersion": 9 }`, with an
 optional `release`. `supportedOperations` is removed: it duplicates the frozen
 version registry and previously let PurgePlaylist ship under version 4. Clients
 ignore that old extension list and require server version 5 or later for PurgePlaylist.
@@ -209,6 +209,10 @@ Version 7 adds Subscription references to Library change pages. Its operation
 registry matches version 6.
 Version 8 adds SetFeedRefreshInterval, the interval rule for every feed check and
 the skipped feeds in refresh responses described above.
+Version 9 adds `ViewEpisode.subscriptionId` to online View, filter, and Search pages.
+Servers include it for readers declaring v9 or later. Older responses omit it, and
+the browser shows the podcast name as text when the field is absent. The operation
+registry matches version 8.
 
 <!-- BEGIN GENERATED SYNC VERSIONS -->
 | Version | Change | Readable operation types |
@@ -221,6 +225,7 @@ the skipped feeds in refresh responses described above.
 | 6 | Podcast and Episode website links in Library and feed preview responses | `AddEntry`, `MoveEntry`, `RemoveEntry`, `SetCursor`, `ReportPosition`, `RecordListening`, `MarkPlayed`, `MarkUnplayed`, `MarkSubscriptionPlayed`, `SetStar`, `CreatePlaylist`, `RenamePlaylist`, `SetClearOnPlayed`, `DeletePlaylist`, `RestorePlaylist`, `PurgePlaylist`, `SetTrashDays`, `SetActivePlaylist`, `Rewind`, `SaveView`, `DeleteView`, `SetDownloadRule`, `SetPlaybackSettings`, `SetSubscriptionOverrides` |
 | 7 | Library change pages include the Subscriptions their Episodes reference | `AddEntry`, `MoveEntry`, `RemoveEntry`, `SetCursor`, `ReportPosition`, `RecordListening`, `MarkPlayed`, `MarkUnplayed`, `MarkSubscriptionPlayed`, `SetStar`, `CreatePlaylist`, `RenamePlaylist`, `SetClearOnPlayed`, `DeletePlaylist`, `RestorePlaylist`, `PurgePlaylist`, `SetTrashDays`, `SetActivePlaylist`, `Rewind`, `SaveView`, `DeleteView`, `SetDownloadRule`, `SetPlaybackSettings`, `SetSubscriptionOverrides` |
 | 8 | SetFeedRefreshInterval; every feed check obeys the interval and refresh responses report skipped feeds | `AddEntry`, `MoveEntry`, `RemoveEntry`, `SetCursor`, `ReportPosition`, `RecordListening`, `MarkPlayed`, `MarkUnplayed`, `MarkSubscriptionPlayed`, `SetStar`, `CreatePlaylist`, `RenamePlaylist`, `SetClearOnPlayed`, `DeletePlaylist`, `RestorePlaylist`, `PurgePlaylist`, `SetTrashDays`, `SetActivePlaylist`, `Rewind`, `SaveView`, `DeleteView`, `SetDownloadRule`, `SetPlaybackSettings`, `SetSubscriptionOverrides`, `SetFeedRefreshInterval` |
+| 9 | Online View, filter and Search Episode rows include their Subscription IDs | `AddEntry`, `MoveEntry`, `RemoveEntry`, `SetCursor`, `ReportPosition`, `RecordListening`, `MarkPlayed`, `MarkUnplayed`, `MarkSubscriptionPlayed`, `SetStar`, `CreatePlaylist`, `RenamePlaylist`, `SetClearOnPlayed`, `DeletePlaylist`, `RestorePlaylist`, `PurgePlaylist`, `SetTrashDays`, `SetActivePlaylist`, `Rewind`, `SaveView`, `DeleteView`, `SetDownloadRule`, `SetPlaybackSettings`, `SetSubscriptionOverrides`, `SetFeedRefreshInterval` |
 <!-- END GENERATED SYNC VERSIONS -->
 
 ## Adding an operation or changing the wire

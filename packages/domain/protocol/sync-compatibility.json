@@ -1,5 +1,5 @@
 {
-  "protocolVersion": 8,
+  "protocolVersion": 9,
   "versions": [
     {
       "version": 1,
@@ -232,6 +232,37 @@
         "SetFeedRefreshInterval"
       ],
       "added": "SetFeedRefreshInterval; every feed check obeys the interval and refresh responses report skipped feeds"
+    },
+    {
+      "version": 9,
+      "operations": [
+        "AddEntry",
+        "MoveEntry",
+        "RemoveEntry",
+        "SetCursor",
+        "ReportPosition",
+        "RecordListening",
+        "MarkPlayed",
+        "MarkUnplayed",
+        "MarkSubscriptionPlayed",
+        "SetStar",
+        "CreatePlaylist",
+        "RenamePlaylist",
+        "SetClearOnPlayed",
+        "DeletePlaylist",
+        "RestorePlaylist",
+        "PurgePlaylist",
+        "SetTrashDays",
+        "SetActivePlaylist",
+        "Rewind",
+        "SaveView",
+        "DeleteView",
+        "SetDownloadRule",
+        "SetPlaybackSettings",
+        "SetSubscriptionOverrides",
+        "SetFeedRefreshInterval"
+      ],
+      "added": "Online View, filter and Search Episode rows include their Subscription IDs"
     }
   ],
   "cases": [
@@ -279,7 +310,7 @@
     },
     {
       "name": "future reader accepts current log",
-      "clientVersion": 9,
+      "clientVersion": 10,
       "operations": ["PurgePlaylist"],
       "minimumProtocolVersion": 5,
       "allowed": true

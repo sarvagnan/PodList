@@ -1,6 +1,7 @@
 import { Ids, Library, PlaybackSettings, View } from "@podlist/domain"
 import { Schema } from "effect"
 import { HttpApiEndpoint, HttpApiGroup } from "effect/http-api"
+import { versionHeaders } from "./Sync.ts"
 
 export const Cursor = Schema.Int.pipe(Schema.check(Schema.isGreaterThanOrEqualTo(0)))
 export const PageSize = Schema.Int.pipe(
@@ -91,6 +92,11 @@ export class EpisodeSummary extends Schema.Class<EpisodeSummary>("@podlist/api/E
 }) {}
 export class ViewEpisode extends Schema.Class<ViewEpisode>("@podlist/api/ViewEpisode")({
   ...EpisodeSummary.fields,
+  subscriptionId: Schema.optionalKey(
+    Schema.String.annotate({
+      description: "Sent to readers declaring protocol version 9 or later."
+    })
+  ),
   published: Schema.Number,
   played: Schema.Boolean,
   starred: Schema.Boolean
@@ -156,6 +162,7 @@ export class ReadsApi extends HttpApiGroup.make("reads")
     HttpApiEndpoint.get("view", "/reads/views/:id", {
       params: { id: Schema.String },
       query: PageQuery,
+      headers: versionHeaders,
       success: EpisodePage,
       error: errors
     })
@@ -163,6 +170,7 @@ export class ReadsApi extends HttpApiGroup.make("reads")
   .add(
     HttpApiEndpoint.post("filter", "/reads/filter", {
       payload: FilterRequest,
+      headers: versionHeaders,
       success: EpisodePage,
       error: errors
     })
@@ -170,6 +178,7 @@ export class ReadsApi extends HttpApiGroup.make("reads")
   .add(
     HttpApiEndpoint.post("search", "/reads/search", {
       payload: SearchRequest,
+      headers: versionHeaders,
       success: EpisodePage,
       error: errors
     })

@@ -37,6 +37,9 @@ const readsWebsiteUrls = (declared: string | undefined) =>
 const readsFeedRefreshInterval = (declared: string | undefined) =>
   Protocol.readerVersion(declared) >= Protocol.feedRefreshIntervalVersion
 
+const readsEpisodeSubscriptionId = (declared: string | undefined) =>
+  Protocol.readerVersion(declared) >= Protocol.episodeSubscriptionIdVersion
+
 const legacySubscription = (subscription: Domain.Subscription) =>
   new Domain.Subscription(Struct.omit(subscription, ["websiteUrl"]))
 
@@ -241,9 +244,12 @@ export const ReadHandlers = HttpApiBuilder.group(
   Effect.fn(function* (handlers) {
     const reads = yield* Reads.Reader
     return handlers.handleAll({
-      view: ({ params, query }) => reads.view(params.id, query),
-      filter: ({ payload }) => reads.filter(payload),
-      search: ({ payload }) => reads.search(payload),
+      view: ({ params, query, headers }) =>
+        reads.view(params.id, query, readsEpisodeSubscriptionId(headers[Protocol.versionHeader])),
+      filter: ({ payload, headers }) =>
+        reads.filter(payload, readsEpisodeSubscriptionId(headers[Protocol.versionHeader])),
+      search: ({ payload, headers }) =>
+        reads.search(payload, readsEpisodeSubscriptionId(headers[Protocol.versionHeader])),
       counts: () => reads.counts,
       summaries: ({ payload }) => reads.summaries(payload.ids),
       episode: ({ params }) => reads.episode(params.id),

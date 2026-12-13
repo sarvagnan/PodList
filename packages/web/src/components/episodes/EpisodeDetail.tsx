@@ -20,6 +20,7 @@ import { useCopyEpisodeLink } from "../feedback/useCopyLink.ts"
 import { Artwork } from "../shell/Artwork.tsx"
 import { AddToPlaylist } from "./AddToPlaylist.tsx"
 import { DownloadButton, useDownloadStatus } from "./DownloadButton.tsx"
+import { PodcastLink } from "./PodcastLink.tsx"
 import { useEpisodeActions } from "./useEpisodeActions.ts"
 
 // An Episode in full (docs/design/ui-layout.md): artwork, podcast, title and facts; one
@@ -146,7 +147,8 @@ export const EpisodeDetail = memo(function EpisodeDetail({
   summary,
   tone = "light",
   heading: Heading = "h2",
-  onPlay
+  onPlay,
+  onOpenPodcast
 }: {
   readonly episodeId: string
   /** Already loaded list facts; never show a previous row while the detail is pending. */
@@ -156,6 +158,7 @@ export const EpisodeDetail = memo(function EpisodeDetail({
   readonly heading?: "h1" | "h2"
   /** Called after playback starts from here (the drawer returns to its main page). */
   readonly onPlay?: () => void
+  readonly onOpenPodcast?: (subscriptionId: string) => void
 }) {
   const t = tones[tone]
   const result = useAtomValue(episodeDetailAtom(episodeId))
@@ -235,7 +238,13 @@ export const EpisodeDetail = memo(function EpisodeDetail({
       <div className="flex items-start gap-4">
         <Artwork url={detail.artworkUrl} name={detail.podcast} size={96} />
         <div className="min-w-0">
-          <p className={`text-small ${t.muted}`}>{detail.podcast}</p>
+          <p className={`text-small ${t.muted}`}>
+            <PodcastLink
+              podcast={detail.podcast}
+              subscriptionId={detail.subscriptionId}
+              onOpen={onOpenPodcast}
+            />
+          </p>
           <Heading
             tabIndex={-1}
             // As large as other screens' titles on the Episode's own screen; smaller in a panel.

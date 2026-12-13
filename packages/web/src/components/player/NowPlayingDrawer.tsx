@@ -1,6 +1,7 @@
 import { Drawer } from "@base-ui/react/drawer"
 import { useAtom, useAtomSet, useAtomValue } from "@effect/atom-react"
 import { Operation, type Playlist } from "@podlist/domain"
+import { useNavigate } from "@tanstack/react-router"
 import { Schema } from "effect"
 import { AsyncResult } from "effect/reactivity"
 import {
@@ -52,6 +53,7 @@ import { useMinWidth } from "../../lib/useWide.ts"
 import type { NowPlaying } from "../../playback/Playback.ts"
 import { backSeconds, forwardSeconds } from "../../playback/Playback.ts"
 import { EpisodeDetail } from "../episodes/EpisodeDetail.tsx"
+import { podcastLocation } from "../episodes/PodcastLink.tsx"
 import { useEpisodeActions } from "../episodes/useEpisodeActions.ts"
 import { Tip } from "../feedback/Tip.tsx"
 import { useConfirm } from "../feedback/useConfirm.ts"
@@ -733,7 +735,8 @@ function NowPlayingDrawerBody({
   pinned,
   back,
   close,
-  home
+  home,
+  openPodcast
 }: {
   readonly currentEpisodeId: string
   readonly page: DrawerPage | undefined
@@ -741,6 +744,7 @@ function NowPlayingDrawerBody({
   readonly back: () => void
   readonly close: () => void
   readonly home: () => void
+  readonly openPodcast: (subscriptionId: string) => void
 }) {
   const wideDrawer = useMinWidth("44rem")
   return (
@@ -820,7 +824,12 @@ function NowPlayingDrawerBody({
               {page === "chapters" && <ChaptersPage />}
               {page === "playlists" && <SwitchPlaylist />}
               {page === "episode" && (
-                <EpisodeDetail episodeId={pinned ?? currentEpisodeId} tone="dark" onPlay={home} />
+                <EpisodeDetail
+                  episodeId={pinned ?? currentEpisodeId}
+                  tone="dark"
+                  onPlay={home}
+                  onOpenPodcast={openPodcast}
+                />
               )}
             </div>
           )}
@@ -831,6 +840,7 @@ function NowPlayingDrawerBody({
 }
 
 export function NowPlayingDrawer() {
+  const navigate = useNavigate()
   const currentEpisodeId = useNowPlayingValue((now) => now?.episodeId ?? null)
   const { drawer, back, close, home } = useDrawer()
   const setDrawer = useAtomSet(drawerAtom)
@@ -841,11 +851,17 @@ export function NowPlayingDrawer() {
     setPinned(currentEpisodeId)
   if (page !== "episode" && pinned !== null) setPinned(null)
   // Back pops a stacked page, then closes the drawer (BROWSER-01).
-  useBackLayers(drawer.open && currentEpisodeId !== null ? 1 + drawer.stack.length : 0, () =>
-    setDrawer((d) =>
-      d.stack.length > 0 ? { ...d, stack: d.stack.slice(0, -1) } : { open: false, stack: [] }
-    )
+  const afterClose = useBackLayers(
+    drawer.open && currentEpisodeId !== null ? 1 + drawer.stack.length : 0,
+    () =>
+      setDrawer((d) =>
+        d.stack.length > 0 ? { ...d, stack: d.stack.slice(0, -1) } : { open: false, stack: [] }
+      )
   )
+  const openPodcast = (subscriptionId: string) => {
+    afterClose(() => void navigate(podcastLocation(subscriptionId)))
+    close()
+  }
   // A page's heading takes focus as the page opens, as a screen's does, so a screen reader
   // starts at the page rather than reading the whole drawer; going back returns focus to
   // the button that opened it.
@@ -895,6 +911,7 @@ export function NowPlayingDrawer() {
           back={back}
           close={close}
           home={home}
+          openPodcast={openPodcast}
         />
       </Drawer.Portal>
     </Drawer.Root>

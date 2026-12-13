@@ -3,7 +3,7 @@ import { Link } from "@tanstack/react-router"
 import { AsyncResult } from "effect/reactivity"
 import { ArrowDownToLine, Check, ListEnd, ListStart, Play, Plus, Star } from "lucide-react"
 import type * as React from "react"
-import { Fragment, memo, type ReactNode, useContext, useEffect, useRef, useState } from "react"
+import { memo, type ReactNode, useContext, useEffect, useRef, useState } from "react"
 import { localClient } from "#client"
 import { episodeDetailAtom, type ViewEpisode } from "../../app/data.ts"
 import { nextLastTargetAtom } from "../../app/episodeActions.ts"
@@ -21,6 +21,7 @@ import { Artwork } from "../shell/Artwork.tsx"
 import { desktopBuild } from "../shell/DesktopPanes.tsx"
 import { AddToPlaylist } from "./AddToPlaylist.tsx"
 import { DownloadButton } from "./DownloadButton.tsx"
+import { PodcastLink } from "./PodcastLink.tsx"
 import { episodeToggleCommands } from "./episodeSwipeCommands.ts"
 
 function IconButton({
@@ -72,6 +73,7 @@ export const EpisodeRow = memo(function EpisodeRow({
   id,
   title,
   podcast,
+  subscriptionId,
   artworkUrl,
   published,
   duration,
@@ -146,22 +148,6 @@ export const EpisodeRow = memo(function EpisodeRow({
   const downloaded = downloadStatus?._tag === "Stored"
   const [adding, setAdding] = useState(false)
   const [creating, setCreating] = useState(false)
-  // Each fact stays in one piece when the line wraps ("26 min", not "26 / min").
-  const facts = [
-    ...(showPodcast ? [podcast] : []),
-    formatPublished(published),
-    ...(duration ? [formatLength(duration)] : [])
-  ]
-  // The "·" ends a line rather than starting the next when the line wraps.
-  const meta = facts.map((fact, i) => (
-    <Fragment key={fact}>
-      <span className="whitespace-nowrap">
-        {fact}
-        {i < facts.length - 1 ? " ·" : ""}
-      </span>
-      {i < facts.length - 1 && " "}
-    </Fragment>
-  ))
   // Ticked rows stay quiet: the bulk bar acts on them.
   const shown = selected
   // The row's secondary actions (or their More menu) show on hover, on focus, or while a
@@ -270,7 +256,7 @@ export const EpisodeRow = memo(function EpisodeRow({
       <GridCell block className="flex min-w-0 flex-1 items-center gap-3">
         <Artwork url={artworkUrl} name={podcast} size={48} />
         <div className="min-w-0 flex-1">
-          {/* The title opens the Episode: a screen on the phone, a panel beside the View on wide screens. */}
+          {/* Plain clicks open the Episode in the list's panel when available. */}
           <Link
             to="/episodes/$episodeId"
             params={{ episodeId: id }}
@@ -318,7 +304,23 @@ export const EpisodeRow = memo(function EpisodeRow({
                 />{" "}
               </>
             )}
-            {meta}
+            {showPodcast && (
+              <>
+                <span className="whitespace-nowrap">
+                  <PodcastLink podcast={podcast} subscriptionId={subscriptionId} inRow /> ·
+                </span>{" "}
+              </>
+            )}
+            <span className="whitespace-nowrap">
+              {formatPublished(published)}
+              {duration ? " ·" : ""}
+            </span>
+            {duration ? (
+              <>
+                {" "}
+                <span className="whitespace-nowrap">{formatLength(duration)}</span>
+              </>
+            ) : null}
           </p>
         </div>
       </GridCell>
