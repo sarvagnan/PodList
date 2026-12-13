@@ -5,14 +5,6 @@ import SwiftUI
 enum EpisodeSwipeAction: String, CaseIterable, Sendable {
     case play, star, markPlayed, addToPlaylist, download, none
 
-    static let choices: [Self] = {
-        #if os(iOS)
-        [.play, .none]
-        #else
-        allCases
-        #endif
-    }()
-
     var title: String {
         switch self {
         case .play: "Play"
@@ -56,8 +48,7 @@ final class EpisodeSwipePreferences {
     }
 
     private static func load(_ key: String, from defaults: UserDefaults, fallback: EpisodeSwipeAction) -> EpisodeSwipeAction {
-        let action = defaults.string(forKey: key).flatMap(EpisodeSwipeAction.init(rawValue:)) ?? fallback
-        return EpisodeSwipeAction.choices.contains(action) ? action : .none
+        defaults.string(forKey: key).flatMap(EpisodeSwipeAction.init(rawValue:)) ?? fallback
     }
 }
 
@@ -66,11 +57,11 @@ struct EpisodeSwipePickers: View {
 
     var body: some View {
         Picker("Swipe right", selection: $preferences.right) {
-            ForEach(EpisodeSwipeAction.choices, id: \.self) { Text($0.title).tag($0) }
+            ForEach(EpisodeSwipeAction.allCases, id: \.self) { Text($0.title).tag($0) }
         }
         .accessibilityLabel("Swipe right")
         Picker("Swipe left", selection: $preferences.left) {
-            ForEach(EpisodeSwipeAction.choices, id: \.self) { Text($0.title).tag($0) }
+            ForEach(EpisodeSwipeAction.allCases, id: \.self) { Text($0.title).tag($0) }
         }
         .accessibilityLabel("Swipe left")
     }
@@ -80,7 +71,6 @@ struct EpisodeSwipeLabel: Equatable, Sendable {
     let title: String
     let symbol: String
 
-    static let play = Self(title: "Play", symbol: "play.fill")
     static let playNow = Self(title: "Play Now", symbol: "play.fill")
     static let playFromHere = Self(title: "Play from Here", symbol: "play.fill")
     static let add = Self(title: "Add to a Playlist…", symbol: "text.line.last.and.arrowtriangle.forward")
@@ -91,6 +81,39 @@ struct EpisodeSwipeLabel: Equatable, Sendable {
 
     static func played(_ played: Bool) -> Self {
         played ? .init(title: "Mark Unplayed", symbol: "circle") : .init(title: "Mark Played", symbol: "checkmark.circle")
+    }
+}
+
+/// The compact row's commands, resolved once for swipes, the context menu and VoiceOver.
+struct BrowseEpisodeActions: Equatable {
+    struct Item: Identifiable, Equatable {
+        let id: EpisodeSwipeAction
+        let label: EpisodeSwipeLabel
+    }
+
+    let items: [Item]
+    let leading: Item?
+    let trailing: Item?
+
+    init(episode: BrowseEpisode, settings: EpisodeSwipeSettings, layout: LayoutDirection,
+         canEdit: Bool, canPlay: Bool, download: EpisodeDownloadAction?) {
+        var items: [Item] = []
+        if canPlay {
+            items.append(.init(id: .play, label: episode.playlistID == nil ? .playNow : .playFromHere))
+        }
+        if canEdit {
+            items.append(.init(id: .star, label: .star(episode.starred)))
+            items.append(.init(id: .markPlayed, label: .played(episode.played)))
+            items.append(.init(id: .addToPlaylist, label: .add))
+        }
+        if let download {
+            items.append(.init(id: .download, label: download.swipeLabel))
+        }
+        self.items = items
+        let leadingChoice = settings.action(on: .leading, layout: layout)
+        let trailingChoice = settings.action(on: .trailing, layout: layout)
+        leading = items.first { $0.id == leadingChoice }
+        trailing = items.first { $0.id == trailingChoice }
     }
 }
 

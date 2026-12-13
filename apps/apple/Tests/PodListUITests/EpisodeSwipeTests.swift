@@ -1,5 +1,6 @@
 #if os(macOS)
 import AppKit
+import PodListData
 import Testing
 @testable import PodListUI
 
@@ -18,6 +19,53 @@ import Testing
     let restored = EpisodeSwipePreferences(defaults: try #require(UserDefaults(suiteName: suite)))
     #expect(restored.right == .markPlayed)
     #expect(restored.left == .none)
+
+    for action in EpisodeSwipeAction.allCases {
+        restored.left = action
+        #expect(EpisodeSwipePreferences(defaults: defaults).left == action)
+    }
+    defaults.set("future-action", forKey: "PodList.swipeLeft")
+    #expect(EpisodeSwipePreferences(defaults: defaults).left == .star)
+}
+
+@Test func compactEpisodeActionsUsePhysicalSwipesAndKeepOtherCommandsReachable() {
+    let episode = BrowseEpisode(id: "a", title: "Alpha", detail: "", artworkURL: nil,
+                                played: true, starred: true, playlistID: "commute")
+    let defaults = BrowseEpisodeActions(episode: episode, settings: .init(), layout: .leftToRight,
+                                       canEdit: true, canPlay: true, download: .download)
+    #expect(defaults.leading?.label == .playFromHere)
+    #expect(defaults.trailing?.label == .star(true))
+    #expect(defaults.items.map(\.id) == [.play, .star, .markPlayed, .addToPlaylist, .download])
+
+    let custom = BrowseEpisodeActions(episode: episode, settings: .init(right: .markPlayed, left: .none),
+                                     layout: .rightToLeft, canEdit: true, canPlay: true, download: .remove)
+    #expect(custom.leading == nil)
+    #expect(custom.trailing?.label.title == "Mark Unplayed")
+    #expect(custom.items.map(\.label.title) == [
+        "Play from Here", "Unstar", "Mark Unplayed", "Add to a Playlist…", "Remove Download"
+    ])
+
+    let unavailable = BrowseEpisodeActions(episode: episode, settings: .init(right: .download, left: .addToPlaylist),
+                                          layout: .leftToRight, canEdit: false, canPlay: false, download: nil)
+    #expect(unavailable.items.isEmpty)
+    #expect(unavailable.leading == nil)
+    #expect(unavailable.trailing == nil)
+}
+
+@Test func compactEpisodeDownloadCommandTracksItsPhase() {
+    let episode = BrowseEpisode(id: "a", title: "Alpha", detail: "", artworkURL: nil,
+                                played: false, starred: false, playlistID: nil)
+    let phases: [(DownloadPhase?, String)] = [
+        (nil, "Download"), (.queued, "Cancel Download"), (.transferring, "Cancel Download"),
+        (.failed, "Retry Download"), (.stored, "Remove Download")
+    ]
+    for (phase, title) in phases {
+        let actions = BrowseEpisodeActions(episode: episode, settings: .init(right: .download, left: .addToPlaylist),
+                                          layout: .leftToRight, canEdit: true, canPlay: true, download: .primary(for: phase))
+        #expect(actions.leading?.label.title == title)
+        #expect(actions.trailing?.label == .add)
+        #expect(actions.items.prefix(3).map(\.label.title) == ["Play Now", "Star", "Mark Played"])
+    }
 }
 
 @MainActor

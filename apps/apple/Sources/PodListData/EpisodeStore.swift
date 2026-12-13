@@ -237,6 +237,12 @@ package struct EpisodeStore: Sendable {
         return try await read(operation)
     }
 
+    package func audioURL(_ id: String) async throws -> String? {
+        try await read { db in
+            try db.read("SELECT audio_url FROM episode WHERE id = ?", [.text(id)]) { $0.text(0)! }.first
+        }
+    }
+
     func tagged<T: Sendable>(_ generation: UInt64, count: Bool = false, _ operation: @Sendable (SQLite) throws -> T)
         async throws -> EpisodeQueryResult<T> {
         let query: @Sendable (SQLite) throws -> EpisodeQueryResult<T> = { db in

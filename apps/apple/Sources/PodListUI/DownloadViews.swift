@@ -1,9 +1,9 @@
-#if os(macOS)
+#if os(macOS) || os(iOS)
 import SwiftUI
 import PodListData
 import PodListDomain
 
-/// Shared eligibility and execution for the Inspector, context menus and menu bar.
+/// Shared eligibility and execution for Episode controls.
 /// A mixed selection applies the command only to its eligible Episodes.
 enum EpisodeDownloadAction: CaseIterable {
     case download, cancel, retry, remove
@@ -14,6 +14,16 @@ enum EpisodeDownloadAction: CaseIterable {
         case .retry: "Retry Download"
         case .remove: "Remove Download"
         }
+    }
+    var swipeLabel: EpisodeSwipeLabel {
+        let symbol: String
+        switch self {
+        case .download: symbol = "arrow.down.circle"
+        case .retry: symbol = "arrow.clockwise.circle"
+        case .cancel: symbol = "xmark.circle"
+        case .remove: symbol = "minus.circle"
+        }
+        return .init(title: title, symbol: symbol)
     }
     func accepts(_ phase: DownloadPhase?) -> Bool {
         switch self {
@@ -47,7 +57,9 @@ enum EpisodeDownloadAction: CaseIterable {
         }
     }
 }
+#endif
 
+#if os(macOS)
 struct EpisodeDownloadItems: SwiftUI.View {
     let ids: [String]
     @Bindable var app: ApplicationModel

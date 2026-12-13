@@ -25,6 +25,7 @@ public struct PodListPhoneRoot: View {
 struct PhoneLibrary: View {
     let app: ApplicationModel
     @State private var sections: [BrowseSection] = []
+    @State private var playlists: [BrowseItem] = []
     @State private var libraryEmpty = false
     /// Selection is keyed by destination and Episode ID; the held values are the rebuilt ones.
     @State private var destination: Destination?
@@ -35,6 +36,7 @@ struct PhoneLibrary: View {
     @State private var nowPlaying = false
     @State private var addingPodcast = false
     @State private var showingSettings = false
+    @State private var episodeToAdd: BrowseEpisode?
     @State private var feedAddress = ""
 
     var body: some View {
@@ -60,15 +62,23 @@ struct PhoneLibrary: View {
                 }
         } content: {
             PhoneEpisodeList(app: app, list: list, item: item, selection: $episodeID,
-                             swipes: app.episodeSwipePreferences.settings)
+                             swipes: app.episodeSwipePreferences.settings) { episodeToAdd = $0 }
         } detail: {
             if let episode { PhoneEpisodeDetails(app: app, episode: episode) }
             else { ContentUnavailableView("No Episode Selected", systemImage: "waveform") }
         }
         .safeAreaInset(edge: .bottom, spacing: 0) {
-            if let playback = app.playback { CompactMiniPlayer(playback: playback) { nowPlaying = true } }
+            VStack(spacing: 0) {
+                if let editing = app.editing { PhoneEpisodeEditStatus(app: app, editing: editing) }
+                if let playback = app.playback { CompactMiniPlayer(playback: playback) { nowPlaying = true } }
+            }
         }
         .sheet(isPresented: $showingSettings) { PhoneSettings(app: app) }
+        .sheet(item: $episodeToAdd) { episode in
+            if let editing = app.editing {
+                PhoneAddToPlaylist(episode: episode, playlists: playlists, editing: editing)
+            }
+        }
         .sheet(isPresented: $nowPlaying) {
             if let playback = app.playback {
                 CompactNowPlaying(playback: playback).presentationDetents([.large]).presentationDragIndicator(.visible)
@@ -84,6 +94,7 @@ struct PhoneLibrary: View {
         }
         .onChange(of: app.library?.snapshotIdentity, initial: true) {
             sections = app.browseSections([.views, .playlists, .subscriptions])
+            playlists = sections.first { $0.kind == .playlists }?.items ?? []
             libraryEmpty = sections.allSatisfy { $0.items.isEmpty }
             item = LibraryBrowse.item(destination, in: sections)
             if item == nil { destination = nil }
@@ -212,12 +223,9 @@ struct PhoneEpisodeList: View {
     let item: BrowseItem?
     @Binding var selection: String?
     let swipes: EpisodeSwipeSettings
-    @Environment(\.layoutDirection) private var layoutDirection
+    let addToPlaylist: (BrowseEpisode) -> Void
 
     var body: some View {
-        let canPlay = app.playback != nil
-        let leadingPlay = canPlay && swipes.action(on: .leading, layout: layoutDirection) == .play
-        let trailingPlay = canPlay && swipes.action(on: .trailing, layout: layoutDirection) == .play
         Group {
             if item == nil {
                 ContentUnavailableView("Choose a View or Playlist", systemImage: "sidebar.left")
@@ -228,12 +236,7 @@ struct PhoneEpisodeList: View {
                 else { ContentUnavailableView(list.failed ? "Episodes Unavailable" : "No Episodes", systemImage: "waveform") }
             } else {
                 List(list.episodes, selection: $selection) { episode in
-                    NavigationLink(value: episode.id) { CompactEpisodeRow(episode: episode) }
-                        .swipeActions(edge: .leading) { swipeButton(leadingPlay, episode: episode) }
-                        .swipeActions(edge: .trailing) { swipeButton(trailingPlay, episode: episode) }
-                        .contextMenu {
-                            Button("Play", systemImage: "play.fill") { play(episode) }
-                        }
+                    PhoneEpisodeLink(app: app, episode: episode, swipes: swipes, addToPlaylist: addToPlaylist)
                 }
             }
         }
@@ -244,14 +247,6 @@ struct PhoneEpisodeList: View {
             await list.follow(destination, app: app)
         }
     }
-
-    @ViewBuilder private func swipeButton(_ show: Bool, episode: BrowseEpisode) -> some View {
-        if show {
-            EpisodeSwipeButton(label: .play) { play(episode) }
-        }
-    }
-
-    private func play(_ episode: BrowseEpisode) { app.play(episode) }
 }
 
 struct PhoneEpisodeDetails: View {

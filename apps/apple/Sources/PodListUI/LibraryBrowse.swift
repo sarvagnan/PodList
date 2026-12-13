@@ -30,6 +30,7 @@ public struct BrowseEpisode: Identifiable, Hashable, Sendable {
     public let detail: String
     public let artworkURL: URL?
     public let played: Bool
+    public let starred: Bool
     /// The Playlist this row is an Entry of. Playing it plays that Entry; otherwise it plays now.
     public let playlistID: String?
 }
@@ -82,7 +83,7 @@ public enum LibraryBrowse {
             BrowseEpisode(id: summary.id, title: summary.title,
                           detail: detail(podcast: summary.podcast, published: summary.published, duration: summary.duration),
                           artworkURL: summary.artworkURL.flatMap(URL.init(string:)), played: summary.played,
-                          playlistID: playlistID)
+                          starred: summary.starred, playlistID: playlistID)
         }
     }
 
@@ -161,7 +162,7 @@ public final class BrowseEpisodeList {
     }
 
     /// Loads, then reloads whenever the Library change feed changes these rows (new Episodes from
-    /// a sync or feed refresh, Played marks, Entry order) until the calling task is cancelled.
+    /// a sync or feed refresh, Played and Starred marks, Entry order) until the calling task is cancelled.
     public func follow(_ destination: Destination, app: ApplicationModel) async {
         guard let library = app.library, let database = app.database else { clear(); return }
         await follow(destination, state: library.state, now: library.now, database: database)

@@ -94,6 +94,11 @@ struct CompactEpisodeRow: View {
                 Text(episode.detail).font(.caption).foregroundStyle(.secondary).lineLimit(1)
             }
             Spacer(minLength: 0)
+            #if os(iOS)
+            if episode.starred {
+                Image(systemName: "star.fill").foregroundStyle(.secondary).accessibilityLabel("Starred")
+            }
+            #endif
             if episode.played {
                 Image(systemName: "checkmark.circle.fill").foregroundStyle(.secondary).accessibilityLabel("Played")
             }

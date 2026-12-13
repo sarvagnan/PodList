@@ -252,7 +252,7 @@ public final class ApplicationModel {
         }
     }
     @ObservationIgnored private var downloads: DownloadStore?
-    #if os(macOS)
+    #if os(macOS) || os(iOS)
     var supportsManualDownloads: Bool { downloads != nil }
     #endif
     @ObservationIgnored private var cleanupTask: Task<Void, Never>?
@@ -1039,7 +1039,7 @@ public final class ApplicationModel {
         let origin = origin.flatMap(URL.init(string:))
         Task { [weak self] in
             do {
-                let audioURL = try await database.episodeAudioURL(id).flatMap(URL.init(string:))
+                let audioURL = try await database.episodeStore.audioURL(id).flatMap(URL.init(string:))
                 try await downloads.request(id, sources: PlaybackPolicy.sources(stored: nil, host: audioURL, proxy: origin.map { AudioSource.proxy($0, episodeID: id) }))
                 self?.downloadError = nil; self?.downloadRetry = nil
             } catch {
