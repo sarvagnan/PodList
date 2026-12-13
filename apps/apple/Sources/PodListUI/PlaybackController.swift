@@ -349,7 +349,10 @@ public final class PlaybackController {
                     let after = try await controller.db.readPlayback(currentID: controller.episodeID)
                     let targetChanged = before.entry != after.entry || (after.entry != nil && before.playlistID != after.playlistID)
                     let playedChanged = before.current?.played != after.current?.played
-                    if start && !targetChanged && !controller.ended && controller.error == nil && controller.session?.finished == false {
+                    // Sync can advance the cursor while the playing device holds its loaded Entry.
+                    let targetIsLoaded = after.entry?.episodeId == controller.episodeID && after.playlistID == controller.playlistID
+                    if start && !targetChanged && targetIsLoaded && !controller.ended &&
+                        controller.error == nil && controller.session?.finished == false {
                         try await controller.start()
                     } else if start || (reload && (targetChanged || playedChanged)) {
                         try await controller.follow(force: true, play: start || controller.wantsPlayback, using: after)

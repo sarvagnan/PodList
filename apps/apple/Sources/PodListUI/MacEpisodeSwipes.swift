@@ -11,19 +11,6 @@ extension EnvironmentValues {
     let perform: () -> Void
 }
 
-extension EpisodeDownloadAction {
-    var swipeLabel: EpisodeSwipeLabel {
-        let symbol: String
-        switch self {
-        case .download: symbol = "arrow.down.circle"
-        case .retry: symbol = "arrow.clockwise.circle"
-        case .cancel: symbol = "xmark.circle"
-        case .remove: symbol = "minus.circle"
-        }
-        return .init(title: title, symbol: symbol)
-    }
-}
-
 /// The variable-height reading layout uses SwiftUI's native List row actions.
 /// Resolve the two labels outside body and update only when the row or its actions change.
 struct ReadingEpisodeSwipes<Row: Equatable>: ViewModifier {

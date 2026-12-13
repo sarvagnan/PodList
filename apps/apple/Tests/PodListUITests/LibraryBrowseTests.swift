@@ -48,6 +48,7 @@ import PodListDomain
     #expect(list.episodes.map(\.id) == ["b", "a", "pending"])
     #expect(list.episodes.allSatisfy { $0.playlistID == active })
     #expect(list.episodes.map(\.played) == [true, false, false])
+    #expect(list.episodes.map(\.starred) == [true, false, false])
     #expect(list.episodes[1].title == "Alpha")
     #expect(list.episodes[1].detail.hasPrefix("Science · "))
     #expect(list.episodes[1].detail.hasSuffix(" · 5:00"))
@@ -129,7 +130,7 @@ import PodListDomain
 }
 
 @MainActor
-@Test func anOpenListShowsEpisodesThatArriveLater() async throws {
+@Test func anOpenListShowsNewEpisodesAndReversibleEdits() async throws {
     let db = try await fixtureDatabase()
     let library = LibraryModel(snapshot: try await db.readLibraryMetadata(), deviceID: "this")
     let all = library.state.views[0]
@@ -140,9 +141,27 @@ import PodListDomain
 
     try await db.upsertLibrary(subscriptions: [subscription()], episodes: [episode("new", title: "New", published: 900)])
     #expect(try await waitForMainActor(budget: .seconds(30), poll: .milliseconds(2)) { list.episodes.first?.id == "new" })
-    try await db.record(.markPlayed(episodeId: "a", source: .user), at: 1)
+    let editing = PlaylistEditingModel(database: db, drafts: PlaylistDrafts(scope: UUID().uuidString))
+    #expect(await editing.setStar(["a"], starred: true))
+    #expect(editing.undoTitle == "Undo Star")
+    #expect(try await waitForMainActor(budget: .seconds(30), poll: .milliseconds(2)) {
+        list.episodes.first { $0.id == "a" }?.starred == true
+    })
+    #expect(await editing.markPlayed(["a"], played: true))
+    #expect(editing.undoTitle == "Undo Mark Played")
     #expect(try await waitForMainActor(budget: .seconds(30), poll: .milliseconds(2)) {
         list.episodes.first { $0.id == "a" }?.played == true
+    })
+    #expect(try await db.outbox().map(\.change) == [
+        .setStar(episodeId: "a", starred: true), .markPlayed(episodeId: "a", source: .user)
+    ])
+
+    await editing.reverse()
+    await editing.reverse()
+    #expect(editing.redoTitle == "Redo Star")
+    #expect(try await waitForMainActor(budget: .seconds(30), poll: .milliseconds(2)) {
+        guard let row = list.episodes.first(where: { $0.id == "a" }) else { return false }
+        return !row.played && !row.starred
     })
 }
 

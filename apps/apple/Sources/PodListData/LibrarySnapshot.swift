@@ -111,10 +111,6 @@ extension LocalDatabase {
         try !storage.read("SELECT 1 FROM episode WHERE id = ?", [.text(id)]) { _ in true }.isEmpty
     }
 
-    package func episodeAudioURL(_ id: String) throws -> String? {
-        try storage.read("SELECT audio_url FROM episode WHERE id = ?", [.text(id)]) { $0.text(0)! }.first
-    }
-
     func knownSubscriptionIDs(_ ids: Set<String>) throws -> Set<String> {
         let ids = Array(ids)
         var known = Set<String>()
