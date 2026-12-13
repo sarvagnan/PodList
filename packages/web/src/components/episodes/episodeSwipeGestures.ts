@@ -30,9 +30,9 @@ function startSwipe(
   const visual = reveal(row, direction, command)
   let armed = false
   return {
-    move(offset: number) {
+    move(offset: number, hasHorizontalIntent = true) {
       const distance = directionOf(offset) === direction ? Math.abs(offset) : 0
-      armed = distance >= commitDistance
+      armed = hasHorizontalIntent && distance >= commitDistance
       visual.move(Math.min(distance, 140) * (direction === "right" ? 1 : -1), armed)
     },
     end(commit: boolean) {
@@ -79,10 +79,7 @@ export function listenForEpisodeSwipes(
   const hasSelectedText = () => window.getSelection()?.isCollapsed === false
   const trackpad =
     onTrackpadScroll &&
-    trackpadSwipe(
-      (x, y) => rowFor(document.elementFromPoint(x, y), `${sharedIgnore}, [draggable="true"]`),
-      begin
-    )
+    trackpadSwipe((x, y) => rowFor(document.elementFromPoint(x, y), sharedIgnore), begin)
   const detachTrackpad =
     trackpad &&
     onTrackpadScroll?.((sample) => {

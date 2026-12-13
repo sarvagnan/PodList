@@ -21,7 +21,7 @@ describe("trackpad Episode swipes", () => {
     scroll("changed", sign, 0, 300)
     expect(begin).toHaveBeenCalledExactlyOnceWith("episode", 10 * sign)
     scroll("changed", 90 * sign, 2, 300)
-    expect(move).toHaveBeenLastCalledWith(100 * sign)
+    expect(move).toHaveBeenLastCalledWith(100 * sign, true)
     expect(end).not.toHaveBeenCalled()
     scroll("ended")
     scroll("changed", 200 * sign)
@@ -49,7 +49,7 @@ describe("trackpad Episode swipes", () => {
     scroll("began", -40)
     scroll("changed", -60)
     scroll("changed", 95)
-    expect(move).toHaveBeenLastCalledWith(-5)
+    expect(move).toHaveBeenLastCalledWith(-5, true)
     scroll("cancelled")
     scroll("ended")
     scroll("began", 100)
@@ -60,12 +60,17 @@ describe("trackpad Episode swipes", () => {
     expect(end.mock.calls).toEqual([[false], [false], [false]])
   })
 
-  it("does not commit a gesture that turns mostly vertical", () => {
+  it("updates horizontal intent as the same swipe changes direction", () => {
     const { scroll, move, end } = fixture()
     scroll("began", 100)
     scroll("changed", 10, 120)
+    scroll("changed", 0, -120)
+    expect(move.mock.calls).toEqual([
+      [100, true],
+      [110, false],
+      [110, true]
+    ])
     scroll("ended")
-    expect(move).toHaveBeenLastCalledWith(110)
-    expect(end).toHaveBeenCalledExactlyOnceWith(false)
+    expect(end).toHaveBeenCalledExactlyOnceWith(true)
   })
 })

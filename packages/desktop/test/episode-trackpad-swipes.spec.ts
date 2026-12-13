@@ -7,7 +7,7 @@ import { startDemo } from "../../web/ui-flows/demo.mjs"
 import { appDir, test } from "./electron-fixture.ts"
 
 // CGScrollPhase and CGMomentumScrollPhase from CoreGraphics.
-const phase = { none: 0, began: 1, changed: 2, ended: 4, mayBegin: 128 }
+const phase = { none: 0, began: 1, changed: 2, ended: 4 }
 const momentum = { began: 1, changed: 2, ended: 3 }
 type Sample = readonly [dx: number, dy: number, phase: number, momentum?: number]
 
@@ -31,7 +31,8 @@ test("phased trackpad swipes play or star a row, with Undo and no momentum actio
     await expect(first).toBeVisible()
     const title = (await first.innerText()).trim()
     const row = rows.filter({ has: page.getByRole("link", { name: title, exact: true }) })
-    const cell = row.locator("[data-cell=title]")
+    const titleLink = row.getByRole("link", { name: title, exact: true })
+    await expect(titleLink).toHaveAttribute("draggable", "true")
     const hint = page.locator("[data-episode-swipe-hint]")
     const armed = page.locator("[data-episode-swipe-hint][data-armed]")
     const player = page.getByRole("region", { name: "Now playing" })
@@ -39,10 +40,17 @@ test("phased trackpad swipes play or star a row, with Undo and no momentum actio
     const addon = join(appDir, "build/podlist-trackpad.node")
     let origin: { x: number; y: number } | undefined
     const send = async (...samples: Sample[]) => {
-      if (samples[0]?.[2] === phase.began || samples[0]?.[2] === phase.mayBegin) {
-        const box = await cell.boundingBox()
-        if (!box) throw new Error("The Episode title is outside the window")
-        origin = { x: box.x + 18, y: box.y + box.height / 2 }
+      if (samples[0]?.[2] === phase.began) {
+        await titleLink.scrollIntoViewIfNeeded()
+        origin = await titleLink.evaluate((link) => {
+          const box = link.getBoundingClientRect()
+          const x = box.left + Math.min(18, box.width / 2)
+          const y = box.top + box.height / 2
+          if (!link.contains(document.elementFromPoint(x, y))) {
+            throw new Error("The swipe must start on the Episode title link")
+          }
+          return { x, y }
+        })
       }
       if (!origin) throw new Error("No test gesture has started")
       await app.evaluate(
@@ -66,12 +74,10 @@ test("phased trackpad swipes play or star a row, with Undo and no momentum actio
       )
     }
 
-    // A touch mouse can report precise, phased scrolls without the trackpad prelude.
-    await send([0, 0, phase.began], [-120, 0, phase.changed], [0, 0, phase.ended])
     await send(
-      [0, 0, phase.mayBegin],
       [0, 0, phase.began],
       [-20, 0, phase.changed],
+      [-120, 0, phase.none],
       [0, 0, phase.ended]
     )
     await send(
@@ -79,18 +85,11 @@ test("phased trackpad swipes play or star a row, with Undo and no momentum actio
       [-110, 0, phase.none, momentum.changed],
       [0, 0, phase.none, momentum.ended]
     )
-    await send(
-      [0, 0, phase.mayBegin],
-      [0, -20, phase.began],
-      [-7, -100, phase.changed],
-      [0, 0, phase.ended]
-    )
+    await send([0, -20, phase.began], [-7, -100, phase.changed], [0, 0, phase.ended])
     await expect(hint).toHaveCount(0)
     await expect(row.getByLabel("Starred", { exact: true })).toHaveCount(0)
     await expect(playing).toHaveCount(0)
-    await cell.scrollIntoViewIfNeeded()
-
-    await send([0, 0, phase.mayBegin], [0, 0, phase.began], [-1, 0, phase.changed])
+    await send([0, 0, phase.began], [-1, 0, phase.changed])
     // A pause below the intent threshold must still belong to this physical gesture.
     await page.waitForTimeout(300)
     await send(...Array.from({ length: 12 }, (): Sample => [-2, 0, phase.changed]))
@@ -117,12 +116,12 @@ test("phased trackpad swipes play or star a row, with Undo and no momentum actio
     await app.evaluate(({ Menu }) => Menu.getApplicationMenu()?.getMenuItemById("undo")?.click())
     await expect(row.getByLabel("Starred", { exact: true })).toHaveCount(0)
 
-    await send(
-      [0, 0, phase.mayBegin],
-      [0, 0, phase.began],
-      [50, 0, phase.changed],
-      [60, 0, phase.changed]
-    )
+    await send([0, 0, phase.began], [50, 0, phase.changed], [60, 0, phase.changed])
+    await expect(armed).toHaveText("Play Now")
+    await send([10, 120, phase.changed])
+    await expect(hint).toHaveText("Play Now")
+    await expect(armed).toHaveCount(0)
+    await send([0, -120, phase.changed])
     await expect(armed).toHaveText("Play Now")
     await expect(playing).toHaveCount(0)
     await send([0, 0, phase.ended])

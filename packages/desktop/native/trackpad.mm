@@ -6,15 +6,12 @@
 #include <cstdlib>
 #include <cstring>
 #include <memory>
-#include <utility>
 
 namespace {
 id monitor = nil;
 __weak NSView *contentView = nil;
 napi_threadsafe_function listener = nullptr;
 NSEvent *injectedEvent = nil;
-enum class TrackpadPhase { idle, mayBegin, scrolling };
-TrackpadPhase trackpadPhase = TrackpadPhase::idle;
 
 struct Scroll {
   const char *phase;
@@ -27,7 +24,6 @@ void RemoveMonitor(void *) {
   if (monitor) [NSEvent removeMonitor:monitor];
   monitor = nil;
   contentView = nil;
-  trackpadPhase = TrackpadPhase::idle;
   if (listener) napi_release_threadsafe_function(listener, napi_tsfn_abort);
   listener = nullptr;
 }
@@ -71,23 +67,15 @@ void Forward(NSEvent *event) {
   const char *phase;
   const bool precise = event.hasPreciseScrollingDeltas;
   switch (event.phase) {
-    // Two fingers on a trackpad send MayBegin before Began. A Magic Mouse can
-    // also send precise phased events, but does not send MayBegin.
-    case NSEventPhaseMayBegin:
-      trackpadPhase = TrackpadPhase::mayBegin;
-      return;
     case NSEventPhaseBegan:
-      if (std::exchange(trackpadPhase, TrackpadPhase::idle) != TrackpadPhase::mayBegin) return;
-      trackpadPhase = TrackpadPhase::scrolling;
       phase = "began";
       break;
     case NSEventPhaseChanged:
-      if (trackpadPhase != TrackpadPhase::scrolling || !precise) return;
+      if (!precise) return;
       phase = "changed";
       break;
     case NSEventPhaseEnded:
     case NSEventPhaseCancelled:
-      if (std::exchange(trackpadPhase, TrackpadPhase::idle) != TrackpadPhase::scrolling) return;
       phase = event.phase == NSEventPhaseEnded ? "ended" : "cancelled";
       break;
     default: return;

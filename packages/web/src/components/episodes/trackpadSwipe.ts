@@ -9,7 +9,10 @@ export type TrackpadScroll = {
 export const intentDistance = 10
 export const horizontal = (x: number, y: number) => Math.abs(x) > Math.abs(y) * 1.2
 
-type Swipe = { move: (offset: number) => void; end: (commit: boolean) => void }
+type Swipe = {
+  move: (offset: number, hasHorizontalIntent: boolean) => void
+  end: (commit: boolean) => void
+}
 
 export function trackpadSwipe<Row>(
   rowAt: (x: number, y: number) => Row | undefined,
@@ -27,7 +30,7 @@ export function trackpadSwipe<Row>(
     cancel: () => end(false),
     scroll({ phase, x, y, dx, dy }: TrackpadScroll) {
       if (phase === "ended" || phase === "cancelled") {
-        end(phase === "ended" && !!gesture && horizontal(gesture.x, gesture.y))
+        end(phase === "ended")
         return
       }
       if (phase === "began") {
@@ -39,16 +42,17 @@ export function trackpadSwipe<Row>(
       // Cocoa deltas follow the content, like the offset of the row.
       gesture.x += dx
       gesture.y += dy
+      const hasHorizontalIntent = horizontal(gesture.x, gesture.y)
       if (!gesture.swipe) {
         if (Math.max(Math.abs(gesture.x), Math.abs(gesture.y)) < intentDistance) return
-        const swipe = horizontal(gesture.x, gesture.y) ? begin(gesture.row, gesture.x) : undefined
+        const swipe = hasHorizontalIntent ? begin(gesture.row, gesture.x) : undefined
         if (!swipe) {
           end(false)
           return
         }
         gesture.swipe = swipe
       }
-      gesture.swipe.move(gesture.x)
+      gesture.swipe.move(gesture.x, hasHorizontalIntent)
     }
   }
 }
