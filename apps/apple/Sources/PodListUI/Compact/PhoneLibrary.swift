@@ -82,7 +82,7 @@ struct PhoneLibrary: View {
         .sheet(isPresented: $showingSettings) { PhoneSettings(app: app) }
         .sheet(item: $episodeToAdd) { episode in
             if let editing = app.editing {
-                PhoneAddToPlaylist(episode: episode, playlists: playlists, editing: editing)
+                PhoneAddToPlaylist(episode: episode, playlists: playlists, library: app.library, editing: editing)
             }
         }
         .sheet(isPresented: $nowPlaying) {

@@ -747,3 +747,38 @@ func nowPlayingAddPreservesTheCurrentEpisodeAndDetails(placement: Placement) asy
     await player.shutdown()
     #expect(!player.isClockTimerActive)
 }
+
+@MainActor @Test(arguments: [false, true])
+func phoneQueueEditsPreserveBothPlaylistsAndLoadedAudio(paused: Bool) async throws {
+    let (database, player, audio, clock) = try await playbackFixture()
+    let editor = PlaylistEditingModel(database: database, drafts: PlaylistDrafts(scope: UUID().uuidString), player: { player })
+    player.play(); await player.settle()
+    clock.advance(12); audio.tick(12); await player.settle()
+    if paused { player.pause(); await player.settle() }
+    let id = try #require(await editor.add(["b"], newName: "Workshop", placement: .last, preserveTargetCursor: true))
+    _ = await editor.add(["c"], to: id, placement: .last, preserveTargetCursor: true)
+    _ = await editor.add(["a"], to: id, placement: .last, preserveTargetCursor: true)
+    let timestamp = Int64(Date().timeIntervalSince1970 * 1000) + 1
+    try await database.record(.reportPosition(playlistId: id, episodeId: "a", position: 39, listenedAt: timestamp), at: timestamp)
+    let seeded = try await database.loadState()
+    #expect(seeded.playlists.first { $0.id == id }?.entries.last?.position == 39)
+    _ = await editor.add(["a"], to: id, placement: .next, preserveTargetCursor: true)
+    let before = try await database.loadState()
+    let workshop = try #require(before.playlists.first { $0.id == id })
+    #expect(workshop.entries.map(\.episodeId) == ["b", "a", "c"])
+    #expect(workshop.entries[1].position == 39)
+    #expect(workshop.cursor == "b")
+    // Attempting to queue the current Entry again must not move it or consume an Undo.
+    _ = await editor.add(["b"], to: id, placement: .last, preserveTargetCursor: true)
+    #expect(try await database.loadState().playlists == before.playlists)
+    await editor.reverse()
+    let undone = try await database.loadState()
+    #expect(undone.playlists.first { $0.id == id }?.entries.map(\.episodeId) == ["b", "c", "a"])
+    await editor.reverse(redo: true)
+    let after = try await database.loadState()
+    #expect(after.playlists.first { $0.id == id }?.entries == workshop.entries)
+    #expect(after.activePlaylistId == defaultPlaylistId)
+    #expect(player.display?.episodeID == "a" && player.display?.position == 12)
+    #expect(audio.isPlaying == !paused && audio.loads.count == 1)
+    await player.shutdown()
+}

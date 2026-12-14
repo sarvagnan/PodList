@@ -406,7 +406,7 @@ public final class PlaylistEditingModel {
     func settleIntentUndo() async { await intentUndoTask?.value }
     @discardableResult
     public func add(_ ids: [String], to target: String? = nil, newName: String? = nil, placement: Placement, undoManager: UndoManager? = nil,
-                    preserveActiveCursor: Bool = false) async -> String? {
+                    preserveActiveCursor: Bool = false, preserveTargetCursor: Bool = false) async -> String? {
         guard !ids.isEmpty else { return nil }
         let newID = UUID().uuidString
         let targetScope: LocalDatabase.PlaylistEditTarget? = newName == nil ? target.map { .id($0) } ?? .active : nil
@@ -424,7 +424,8 @@ public final class PlaylistEditingModel {
                 guard let existing = state.playlists.first(where: { $0.id == id }) else { throw DatabaseFailure(description: "Playlist unavailable.") }
                 playlist = existing
             }
-            let preservesCursor = preserveActiveCursor && placement != .now && id == state.activePlaylistId
+            // Resolve against the committed Cursor, even if it changed while the picker was open.
+            let preservesCursor = placement != .now && (preserveTargetCursor || (preserveActiveCursor && id == state.activePlaylistId))
             let additions = preservesCursor ? ids.filter { $0 != playlist.cursor } : ids
             changes += EpisodeActions.addMany(additions, playlist: playlist, placement: placement)
             if placement == .now { changes.append(.setActivePlaylist(playlistId: id)) }

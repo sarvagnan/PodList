@@ -1,5 +1,6 @@
 #if os(iOS)
 import Observation
+import enum PodListDomain.Placement
 import SwiftUI
 
 struct PhoneEpisodeLink: View {
@@ -68,57 +69,112 @@ struct PhoneEpisodeLink: View {
 struct PhoneAddToPlaylist: View {
     let episode: BrowseEpisode
     let playlists: [BrowseItem]
+    let library: LibraryModel?
     let editing: PlaylistEditingModel
     @Environment(\.dismiss) private var dismiss
-    @State private var target: Destination?
-    @State private var submitted = false
+    private enum Target: Equatable { case existing(Destination), new }
+    @State private var target: Target?
+    @State private var name = ""
     @State private var submissionFailure: String?
+    @State private var submitting = false
+    @FocusState private var naming: Bool
+    @State private var isCurrent = false
+
+    private func checkCursor() {
+        guard case let .existing(.playlist(id)) = target else { isCurrent = false; return }
+        isCurrent = library?.playlist(id)?.cursor == episode.id
+    }
 
     var body: some View {
         NavigationStack {
             Form {
-                Section(episode.title) {
-                    Picker("Playlist", selection: $target) {
-                        ForEach(playlists) { playlist in
-                            Text(playlist.title).tag(Optional(playlist.destination))
-                        }
-                    }
-                    .disabled(editing.busy)
-                    if submitted, let error = submissionFailure ?? editing.error { Text(error).foregroundStyle(.red) }
+                Section {
+                    CompactEpisodeRow(episode: episode)
                 }
+                Section("Playlist") {
+                    ForEach(playlists) { playlist in
+                        choice(.existing(playlist.destination), title: playlist.title, active: playlist.active)
+                    }
+                    choice(.new, title: "New Playlist", active: false)
+                    if target == .new {
+                        TextField("Playlist Name", text: $name).focused($naming)
+                    }
+                }
+                Section {
+                    if isCurrent {
+                        Text("Already current in this Playlist").foregroundStyle(.secondary)
+                    } else {
+                        Button("Play Next", systemImage: "text.insert") { submit(.next) }
+                        Button("Play Last", systemImage: "text.append") { submit(.last) }
+                    }
+                    Button("Play Now", systemImage: "play.fill") { submit(.now) }
+                } footer: {
+                    if let submissionFailure { Text(submissionFailure).foregroundStyle(.red) }
+                    else { Text("Play Now switches to the selected Playlist.") }
+                }
+                .disabled(target == nil || (target == .new && name.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty))
             }
+            .disabled(submitting || editing.busy)
             .navigationTitle("Add to Playlist")
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {
                 ToolbarItem(placement: .cancellationAction) {
-                    Button("Cancel") { dismiss() }.disabled(editing.busy)
-                }
-                ToolbarItem(placement: .confirmationAction) {
-                    Button("Add", action: submit).disabled(target == nil || editing.busy)
+                    Button("Cancel") { dismiss() }.disabled(submitting)
                 }
             }
+            .onChange(of: target) { checkCursor() }
+            .onChange(of: library?.snapshotIdentity) { checkCursor() }
             .onChange(of: playlists, initial: true) {
-                if !playlists.contains(where: { $0.destination == target }) {
-                    target = (playlists.first { $0.active } ?? playlists.first)?.destination
+                if target == nil, let initial = playlists.first(where: { $0.active }) ?? playlists.first {
+                    target = .existing(initial.destination)
+                } else if case let .existing(destination) = target, !playlists.contains(where: { $0.destination == destination }) {
+                    target = nil
+                    submissionFailure = "That Playlist is no longer available. Choose another."
                 }
             }
         }
-        .interactiveDismissDisabled(editing.busy)
+        .interactiveDismissDisabled(submitting)
     }
 
-    private func submit() {
-        guard case let .playlist(id) = target else { return }
-        submitted = true
+    private func choice(_ value: Target, title: String, active: Bool) -> some View {
+        Button {
+            target = value
+            submissionFailure = nil
+            naming = value == .new
+        } label: {
+            HStack {
+                Label(title, systemImage: value == .new ? "plus" : "music.note.list")
+                if active { Text("Active").font(.caption).foregroundStyle(.secondary) }
+                Spacer()
+                if target == value { Image(systemName: "checkmark").foregroundStyle(Color.accentColor) }
+            }
+            .contentShape(Rectangle())
+        }
+        .foregroundStyle(.primary)
+        .accessibilityAddTraits(target == value ? .isSelected : [])
+    }
+
+    private func submit(_ placement: Placement) {
+        guard let target, !submitting else { return }
+        let id: String?
+        switch target {
+        case let .existing(.playlist(value)): id = value
+        case .new: id = nil
+        default: return
+        }
+        submitting = true
         submissionFailure = nil
         Task {
+            defer { submitting = false }
             guard !editing.busy else {
                 submissionFailure = PhoneEpisodeCommands.busyMessage
                 return
             }
-            if await editing.add([episode.id], to: id, placement: .last) != nil {
+            if await editing.add([episode.id], to: id, newName: id == nil ? name : nil,
+                                 placement: placement, preserveTargetCursor: true) != nil {
                 dismiss()
-            } else if editing.error == nil {
-                submissionFailure = "The Episode could not be added. Try again."
+            } else {
+                submissionFailure = editing.error ?? "The Episode could not be added. Try again."
             }
         }
     }
