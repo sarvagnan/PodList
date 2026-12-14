@@ -9,6 +9,7 @@
 /* Begin PBXBuildFile section */
 		1AAF9F7F76204ABF9F6A8FD5 /* PodListPhoneApp.swift in Sources */ = {isa = PBXBuildFile; fileRef = 2349A3A509141474EB681225 /* PodListPhoneApp.swift */; };
 		39B347CA2B4A71A7CE6177F1 /* Assets.xcassets in Resources */ = {isa = PBXBuildFile; fileRef = A17DE6AB72B0910B5EF8820A /* Assets.xcassets */; };
+		4400429872E2A5EE063ADEBB /* Assets.xcassets in Resources */ = {isa = PBXBuildFile; fileRef = DC5F16314F6721779FF15B8D /* Assets.xcassets */; };
 		440E7422B1404A9FB8C248AA /* Assets.xcassets in Resources */ = {isa = PBXBuildFile; fileRef = A17DE6AB72B0910B5EF8820A /* Assets.xcassets */; };
 		9CFA7D5474E3F068330C0E85 /* PodListUI in Frameworks */ = {isa = PBXBuildFile; productRef = 34CA496FFA489C9441898428 /* PodListUI */; };
 		A62BF508A3D2468E4B6F44F5 /* PodListUI in Frameworks */ = {isa = PBXBuildFile; productRef = 9F3DB549CF77CD2B915A506E /* PodListUI */; };
@@ -23,6 +24,7 @@
 		A17DE6AB72B0910B5EF8820A /* Assets.xcassets */ = {isa = PBXFileReference; lastKnownFileType = folder.assetcatalog; path = Assets.xcassets; sourceTree = "<group>"; };
 		C13DCB629319F3B204BCA6CA /* CarPlaySceneDelegate.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = CarPlaySceneDelegate.swift; sourceTree = "<group>"; };
 		C9044755470502FBCE47F626 /* apple */ = {isa = PBXFileReference; lastKnownFileType = folder; name = apple; path = ..; sourceTree = SOURCE_ROOT; };
+		DC5F16314F6721779FF15B8D /* Assets.xcassets */ = {isa = PBXFileReference; lastKnownFileType = folder.assetcatalog; path = Assets.xcassets; sourceTree = "<group>"; };
 		F81B2012F62DDDEED1DAE0FC /* PodListPhone.app */ = {isa = PBXFileReference; includeInIndex = 0; lastKnownFileType = wrapper.application; path = PodListPhone.app; sourceTree = BUILT_PRODUCTS_DIR; };
 /* End PBXFileReference section */
 
@@ -85,6 +87,7 @@
 		A2297CAEED7909500A6D307D /* iOS */ = {
 			isa = PBXGroup;
 			children = (
+				DC5F16314F6721779FF15B8D /* Assets.xcassets */,
 				C13DCB629319F3B204BCA6CA /* CarPlaySceneDelegate.swift */,
 				2349A3A509141474EB681225 /* PodListPhoneApp.swift */,
 			);
@@ -187,6 +190,7 @@
 			isa = PBXResourcesBuildPhase;
 			buildActionMask = 2147483647;
 			files = (
+				4400429872E2A5EE063ADEBB /* Assets.xcassets in Resources */,
 				39B347CA2B4A71A7CE6177F1 /* Assets.xcassets in Resources */,
 			);
 			runOnlyForDeploymentPostprocessing = 0;
@@ -225,7 +229,7 @@
 		712B3C3B20C1301CFC5270FA /* Release */ = {
 			isa = XCBuildConfiguration;
 			buildSettings = {
-				ASSETCATALOG_COMPILER_APPICON_NAME = "";
+				ASSETCATALOG_COMPILER_APPICON_NAME = AppIcon;
 				CODE_SIGN_ENTITLEMENTS = iOS/PodList.entitlements;
 				CODE_SIGN_IDENTITY = "iPhone Developer";
 				INFOPLIST_FILE = iOS/Info.plist;
@@ -326,7 +330,7 @@
 		C9DE9DD5BAB7774A9194C584 /* Debug */ = {
 			isa = XCBuildConfiguration;
 			buildSettings = {
-				ASSETCATALOG_COMPILER_APPICON_NAME = "";
+				ASSETCATALOG_COMPILER_APPICON_NAME = AppIcon;
 				CODE_SIGN_ENTITLEMENTS = iOS/PodList.entitlements;
 				CODE_SIGN_IDENTITY = "iPhone Developer";
 				INFOPLIST_FILE = iOS/Info.plist;
