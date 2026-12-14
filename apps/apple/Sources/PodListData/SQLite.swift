@@ -405,7 +405,10 @@ final class SQLite {
             statement = prepared
         } else {
             var prepared: OpaquePointer?
-            guard sqlite3_prepare_v2(connection, sql, -1, &prepared, nil) == SQLITE_OK, let prepared else { throw failure() }
+            // The deadline also covers SQL compilation, before the first step.
+            let status = sqlite3_prepare_v2(connection, sql, -1, &prepared, nil)
+            if status == SQLITE_INTERRUPT { throw CancellationError() }
+            guard status == SQLITE_OK, let prepared else { throw failure() }
             // Bound the cache, including statements with dynamically sized IN clauses.
             if statements.count >= 128, let key = statements.keys.first,
                let evicted = statements.removeValue(forKey: key) {
