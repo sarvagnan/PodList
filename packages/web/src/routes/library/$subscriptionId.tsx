@@ -1,15 +1,16 @@
+import { Popover } from "@base-ui/react/popover"
 import { Toast } from "@base-ui/react/toast"
 import { useAtomSet, useAtomValue } from "@effect/atom-react"
 import { Operation, type PlaybackSettings } from "@podlist/domain"
 import { createFileRoute, Link, useLocation } from "@tanstack/react-router"
 import { Schema } from "effect"
 import { AsyncResult } from "effect/reactivity"
-import { ChevronRight } from "lucide-react"
+import { ChevronRight, X } from "lucide-react"
 import { useCallback, useEffect, useId, useMemo, useState } from "react"
 import { localClient } from "#client"
 import { filterEpisodesAtom, subscriptionAtom } from "../../app/data.ts"
 import { bulkActionAtom } from "../../app/episodeActions.ts"
-import { useAppState } from "../../app/hooks.ts"
+import { useAppState, useCanEdit } from "../../app/hooks.ts"
 import { subscribeAtom, unsubscribeAtom } from "../../app/library.ts"
 import { deviceIdAtom, recordAtom } from "../../app/runtime.ts"
 import { BulkBar } from "../../components/episodes/BulkBar.tsx"
@@ -49,6 +50,53 @@ export const Route = createFileRoute("/library/$subscriptionId")({
   validateSearch: (search: Record<string, unknown>): { episode?: string } =>
     typeof search.episode === "string" ? { episode: search.episode } : {}
 })
+
+// The popover is portalled outside the main edit fieldset. Keep its controls
+// subject to the same readiness and sync restrictions.
+function PodcastSettings({
+  title,
+  children
+}: {
+  readonly title: string
+  readonly children: React.ReactNode
+}) {
+  const canEdit = useCanEdit()
+  return (
+    <Popover.Root>
+      <Popover.Trigger
+        data-podcast-settings=""
+        className="min-h-10 rounded-full bg-secondary px-4 text-row font-medium hover:bg-input data-popup-open:bg-accent data-popup-open:text-primary"
+      >
+        Podcast settings
+      </Popover.Trigger>
+      <Popover.Portal>
+        <Popover.Positioner
+          align="end"
+          sideOffset={8}
+          collisionPadding={{ bottom: 112, left: 16, right: 16, top: 12 }}
+          className="z-50"
+        >
+          <Popover.Popup className="max-h-(--available-height) w-[min(500px,var(--available-width))] overflow-y-auto overscroll-contain rounded-2xl border bg-card p-4 shadow-xl">
+            <div className="flex items-center justify-between gap-3">
+              <Popover.Title className="font-heading text-lg font-semibold">
+                Settings for {title}
+              </Popover.Title>
+              <Popover.Close
+                aria-label="Close podcast settings"
+                className="grid size-10 shrink-0 place-items-center rounded-full hover:bg-secondary"
+              >
+                <X aria-hidden="true" className="size-5" />
+              </Popover.Close>
+            </div>
+            <fieldset disabled={!canEdit} className="min-w-0 space-y-3">
+              {children}
+            </fieldset>
+          </Popover.Popup>
+        </Popover.Positioner>
+      </Popover.Portal>
+    </Popover.Root>
+  )
+}
 
 const decodeChange = Schema.decodeUnknownSync(Operation.Change)
 const speeds = [0.8, 1, 1.2, 1.5, 1.75, 2, 2.5, 3]
@@ -118,7 +166,13 @@ function SubscriptionScreen() {
       }
       const again = () => runBulk({ actions, message: `Marked ${subscription.title} Played` })
       // Undo puts focus back here, where the step was taken.
-      confirm(await again(), again, () => document.querySelector<HTMLElement>("[data-mark-all]"))
+      confirm(
+        await again(),
+        again,
+        () =>
+          document.querySelector<HTMLElement>("[data-mark-all]") ??
+          document.querySelector<HTMLElement>("[data-podcast-settings]")
+      )
     } catch {
       toasts.add({
         description: "Couldn’t load every Episode. Try Mark all Played again.",
@@ -149,7 +203,12 @@ function SubscriptionScreen() {
     if (!wide || !selected) return
     const onKey = (event: KeyboardEvent) => {
       if (event.key !== "Escape" || event.defaultPrevented) return
-      if (document.querySelector('[data-sheet], [role="alertdialog"], [role="menu"]')) return
+      if (
+        document.querySelector(
+          '[data-sheet], [data-podcast-settings][aria-expanded="true"], [role="alertdialog"], [role="menu"]'
+        )
+      )
+        return
       closePanel()
     }
     document.addEventListener("keydown", onKey)
@@ -227,10 +286,11 @@ function SubscriptionScreen() {
     setOverrides(next as PlaybackSettings.PlaybackSettingsOverride)
   }
 
+  const settingsInHeader = wide && Boolean(selected)
   const podcastActions = (
     <>
       <div className="mt-4 flex flex-wrap gap-2">
-        {!desktopBuild && subscription.subscribed && (
+        {!desktopBuild && !settingsInHeader && subscription.subscribed && (
           <RefreshPodcastButton id={subscriptionId} title={subscription.title} />
         )}
         <button
@@ -279,8 +339,12 @@ function SubscriptionScreen() {
               }
             }
             try {
-              confirm(await again(), again, () =>
-                document.querySelector<HTMLElement>("[data-subscription-control]")
+              confirm(
+                await again(),
+                again,
+                () =>
+                  document.querySelector<HTMLElement>("[data-subscription-control]") ??
+                  document.querySelector<HTMLElement>("[data-podcast-settings]")
               )
             } catch {
               setSubscriptionProblem(
@@ -298,6 +362,165 @@ function SubscriptionScreen() {
         </p>
       )}
     </>
+  )
+
+  const settingsCard = (
+    <div
+      id={`${id}-settings-card`}
+      hidden={!wide && !showSettings}
+      className="rounded-xl border bg-card"
+    >
+      {localClient && (
+        <SettingsRow
+          label="Downloads on this Device"
+          htmlFor={`${id}-rule`}
+          help={
+            rule.mode === "never"
+              ? "Episodes play from the internet"
+              : rule.mode === "onEntry"
+                ? "Stored while they’re in a Playlist"
+                : "Stored as they’re published, until Played"
+          }
+        >
+          <select
+            id={`${id}-rule`}
+            disabled={deviceId === ""}
+            value={rule.mode}
+            onChange={(event) =>
+              setRule(event.target.value as "never" | "onEntry" | "allNew", rule.keepAtMost)
+            }
+            className={fieldControl}
+          >
+            <option value="never">{ruleNames.never}</option>
+            <option value="onEntry">{ruleNames.onEntry}</option>
+            <option value="allNew">{ruleNames.allNew}</option>
+          </select>
+          {rule.mode === "allNew" && (
+            <select
+              aria-label="Keep at most"
+              value={rule.keepAtMost === null ? "" : String(rule.keepAtMost)}
+              onChange={(event) =>
+                setRule("allNew", event.target.value === "" ? null : Number(event.target.value))
+              }
+              className={`${fieldControl} mt-2`}
+            >
+              {[3, 5, 10, 20].map((n) => (
+                <option key={n} value={n}>
+                  Keep the newest {n}
+                </option>
+              ))}
+              <option value="">Keep all new ones</option>
+            </select>
+          )}
+        </SettingsRow>
+      )}
+      <SettingsRow
+        label="Played"
+        htmlFor={`${id}-threshold`}
+        help="How close to the end counts as finished"
+      >
+        <select
+          id={`${id}-threshold`}
+          value={subscription.playedThreshold === null ? "" : String(subscription.playedThreshold)}
+          onChange={(event) =>
+            setOverrides(overrides, event.target.value === "" ? null : Number(event.target.value))
+          }
+          className={fieldControl}
+        >
+          <option value="">Default (30 seconds)</option>
+          {thresholds.map((s) => (
+            <option key={s} value={s}>
+              {s === 0 ? "At the very end" : `Last ${s} seconds`}
+            </option>
+          ))}
+        </select>
+      </SettingsRow>
+      <SettingsRow label="Speed" htmlFor={`${id}-speed`}>
+        <select
+          id={`${id}-speed`}
+          value={overrides.speed === undefined ? "" : String(overrides.speed)}
+          onChange={(event) =>
+            withOverride(
+              "speed",
+              event.target.value === "" ? undefined : Number(event.target.value)
+            )
+          }
+          className={fieldControl}
+        >
+          <option value="">Default</option>
+          {speeds.map((s) => (
+            <option key={s} value={s}>
+              {s}×
+            </option>
+          ))}
+        </select>
+      </SettingsRow>
+      <SettingsRow label="Skip intro" htmlFor={`${id}-intro`}>
+        <select
+          id={`${id}-intro`}
+          value={overrides.skipIntro === undefined ? "" : String(overrides.skipIntro)}
+          onChange={(event) =>
+            withOverride(
+              "skipIntro",
+              event.target.value === ""
+                ? undefined
+                : (Number(
+                    event.target.value
+                  ) as PlaybackSettings.PlaybackSettingsOverride["skipIntro"])
+            )
+          }
+          className={fieldControl}
+        >
+          <option value="">Default</option>
+          {skips.map((s) => (
+            <option key={s} value={s}>
+              {s === 0 ? "Off" : `${s} seconds`}
+            </option>
+          ))}
+        </select>
+      </SettingsRow>
+      <SettingsRow label="Skip outro" htmlFor={`${id}-outro`}>
+        <select
+          id={`${id}-outro`}
+          value={overrides.skipOutro === undefined ? "" : String(overrides.skipOutro)}
+          onChange={(event) =>
+            withOverride(
+              "skipOutro",
+              event.target.value === ""
+                ? undefined
+                : (Number(
+                    event.target.value
+                  ) as PlaybackSettings.PlaybackSettingsOverride["skipOutro"])
+            )
+          }
+          className={fieldControl}
+        >
+          <option value="">Default</option>
+          {skips.map((s) => (
+            <option key={s} value={s}>
+              {s === 0 ? "Off" : `${s} seconds`}
+            </option>
+          ))}
+        </select>
+      </SettingsRow>
+      <SettingsRow label="Volume boost" htmlFor={`${id}-boost`}>
+        <select
+          id={`${id}-boost`}
+          value={overrides.volumeBoost === undefined ? "" : String(overrides.volumeBoost)}
+          onChange={(event) =>
+            withOverride(
+              "volumeBoost",
+              event.target.value === "" ? undefined : event.target.value === "true"
+            )
+          }
+          className={fieldControl}
+        >
+          <option value="">Default</option>
+          <option value="true">On</option>
+          <option value="false">Off</option>
+        </select>
+      </SettingsRow>
+    </div>
   )
 
   return (
@@ -326,233 +549,78 @@ function SubscriptionScreen() {
         actions={
           checkedEpisodes.size > 0 ? (
             <BulkBar selected={[...checkedEpisodes]} onClear={() => setChecked(new Set())} />
-          ) : wide && selected && subscription.subscribed ? (
-            <RefreshPodcastButton id={subscriptionId} title={subscription.title} />
+          ) : settingsInHeader ? (
+            <div className="flex flex-wrap items-center gap-2">
+              {subscription.subscribed && (
+                <RefreshPodcastButton id={subscriptionId} title={subscription.title} />
+              )}
+              <PodcastSettings title={subscription.title}>
+                {podcastActions}
+                {settingsCard}
+              </PodcastSettings>
+            </div>
           ) : undefined
         }
       />
       <div
         className={`grid gap-6 px-5 md:px-8 ${desktopBuild ? "max-w-[960px] pb-8" : "pb-8 lg:min-h-0 lg:flex-1 lg:grid-cols-[minmax(0,1fr)_400px] lg:pb-0 lg:[&>aside]:h-full"}`}
       >
-        <section
-          aria-labelledby={`${id}-settings`}
-          className={
-            wide ? (selected ? "hidden" : "overflow-y-auto overscroll-contain pb-8") : undefined
-          }
-        >
-          <div className="flex items-center gap-4">
-            <Artwork url={subscription.artworkUrl} name={subscription.title} size={72} />
-            <div className="min-w-0 space-y-2">
-              {subscription.description && (
-                <p className="line-clamp-4 text-small text-muted-foreground">
-                  {subscription.description}
-                </p>
-              )}
-              {website && (
-                <a
-                  href={website}
-                  className="text-small font-medium text-primary underline underline-offset-2"
-                >
-                  Podcast Website
-                </a>
-              )}
-            </div>
-          </div>
-          {!desktopBuild && podcastActions}
-          {wide ? (
-            <h2
-              id={`${id}-settings`}
-              className="mt-5 pb-1.5 text-xs font-semibold tracking-[0.08em] text-muted-foreground uppercase"
-            >
-              Settings for this podcast
-            </h2>
-          ) : (
-            // Narrow: the Episodes lead; the settings fold away, their rule still in sight.
-            <h2 id={`${id}-settings`} className="mt-4">
-              <button
-                type="button"
-                aria-expanded={showSettings}
-                aria-controls={`${id}-settings-card`}
-                onClick={() => setShowSettings(!showSettings)}
-                className="flex min-h-11 w-full items-center gap-2 rounded-xl px-1 text-left hover:bg-secondary/60"
-              >
-                <ChevronRight
-                  aria-hidden="true"
-                  className={`size-4 shrink-0 text-muted-foreground transition-transform motion-reduce:transition-none ${showSettings ? "rotate-90" : ""}`}
-                />
-                <span className="text-row font-medium">Settings for this podcast</span>
-                <span className="ml-auto text-small text-muted-foreground">
-                  {localClient ? ruleNames[rule.mode] : "Playback settings"}
-                </span>
-              </button>
-            </h2>
-          )}
-          <div
-            id={`${id}-settings-card`}
-            hidden={!wide && !showSettings}
-            className="rounded-xl border bg-card"
+        {!settingsInHeader && (
+          <section
+            aria-labelledby={`${id}-settings`}
+            className={wide ? "overflow-y-auto overscroll-contain pb-8" : undefined}
           >
-            {localClient && (
-              <SettingsRow
-                label="Downloads on this Device"
-                htmlFor={`${id}-rule`}
-                help={
-                  rule.mode === "never"
-                    ? "Episodes play from the internet"
-                    : rule.mode === "onEntry"
-                      ? "Stored while they’re in a Playlist"
-                      : "Stored as they’re published, until Played"
-                }
-              >
-                <select
-                  id={`${id}-rule`}
-                  disabled={deviceId === ""}
-                  value={rule.mode}
-                  onChange={(event) =>
-                    setRule(event.target.value as "never" | "onEntry" | "allNew", rule.keepAtMost)
-                  }
-                  className={fieldControl}
-                >
-                  <option value="never">{ruleNames.never}</option>
-                  <option value="onEntry">{ruleNames.onEntry}</option>
-                  <option value="allNew">{ruleNames.allNew}</option>
-                </select>
-                {rule.mode === "allNew" && (
-                  <select
-                    aria-label="Keep at most"
-                    value={rule.keepAtMost === null ? "" : String(rule.keepAtMost)}
-                    onChange={(event) =>
-                      setRule(
-                        "allNew",
-                        event.target.value === "" ? null : Number(event.target.value)
-                      )
-                    }
-                    className={`${fieldControl} mt-2`}
-                  >
-                    {[3, 5, 10, 20].map((n) => (
-                      <option key={n} value={n}>
-                        Keep the newest {n}
-                      </option>
-                    ))}
-                    <option value="">Keep all new ones</option>
-                  </select>
+            <div className="flex items-center gap-4">
+              <Artwork url={subscription.artworkUrl} name={subscription.title} size={72} />
+              <div className="min-w-0 space-y-2">
+                {subscription.description && (
+                  <p className="line-clamp-4 text-small text-muted-foreground">
+                    {subscription.description}
+                  </p>
                 )}
-              </SettingsRow>
+                {website && (
+                  <a
+                    href={website}
+                    className="text-small font-medium text-primary underline underline-offset-2"
+                  >
+                    Podcast Website
+                  </a>
+                )}
+              </div>
+            </div>
+            {!desktopBuild && podcastActions}
+            {wide ? (
+              <h2
+                id={`${id}-settings`}
+                className="mt-5 pb-1.5 text-xs font-semibold tracking-[0.08em] text-muted-foreground uppercase"
+              >
+                Settings for this podcast
+              </h2>
+            ) : (
+              // Narrow: the Episodes lead; the settings fold away, their rule still in sight.
+              <h2 id={`${id}-settings`} className="mt-4">
+                <button
+                  type="button"
+                  aria-expanded={showSettings}
+                  aria-controls={`${id}-settings-card`}
+                  onClick={() => setShowSettings(!showSettings)}
+                  className="flex min-h-11 w-full items-center gap-2 rounded-xl px-1 text-left hover:bg-secondary/60"
+                >
+                  <ChevronRight
+                    aria-hidden="true"
+                    className={`size-4 shrink-0 text-muted-foreground transition-transform motion-reduce:transition-none ${showSettings ? "rotate-90" : ""}`}
+                  />
+                  <span className="text-row font-medium">Settings for this podcast</span>
+                  <span className="ml-auto text-small text-muted-foreground">
+                    {localClient ? ruleNames[rule.mode] : "Playback settings"}
+                  </span>
+                </button>
+              </h2>
             )}
-            <SettingsRow
-              label="Played"
-              htmlFor={`${id}-threshold`}
-              help="How close to the end counts as finished"
-            >
-              <select
-                id={`${id}-threshold`}
-                value={
-                  subscription.playedThreshold === null ? "" : String(subscription.playedThreshold)
-                }
-                onChange={(event) =>
-                  setOverrides(
-                    overrides,
-                    event.target.value === "" ? null : Number(event.target.value)
-                  )
-                }
-                className={fieldControl}
-              >
-                <option value="">Default (30 seconds)</option>
-                {thresholds.map((s) => (
-                  <option key={s} value={s}>
-                    {s === 0 ? "At the very end" : `Last ${s} seconds`}
-                  </option>
-                ))}
-              </select>
-            </SettingsRow>
-            <SettingsRow label="Speed" htmlFor={`${id}-speed`}>
-              <select
-                id={`${id}-speed`}
-                value={overrides.speed === undefined ? "" : String(overrides.speed)}
-                onChange={(event) =>
-                  withOverride(
-                    "speed",
-                    event.target.value === "" ? undefined : Number(event.target.value)
-                  )
-                }
-                className={fieldControl}
-              >
-                <option value="">Default</option>
-                {speeds.map((s) => (
-                  <option key={s} value={s}>
-                    {s}×
-                  </option>
-                ))}
-              </select>
-            </SettingsRow>
-            <SettingsRow label="Skip intro" htmlFor={`${id}-intro`}>
-              <select
-                id={`${id}-intro`}
-                value={overrides.skipIntro === undefined ? "" : String(overrides.skipIntro)}
-                onChange={(event) =>
-                  withOverride(
-                    "skipIntro",
-                    event.target.value === ""
-                      ? undefined
-                      : (Number(
-                          event.target.value
-                        ) as PlaybackSettings.PlaybackSettingsOverride["skipIntro"])
-                  )
-                }
-                className={fieldControl}
-              >
-                <option value="">Default</option>
-                {skips.map((s) => (
-                  <option key={s} value={s}>
-                    {s === 0 ? "Off" : `${s} seconds`}
-                  </option>
-                ))}
-              </select>
-            </SettingsRow>
-            <SettingsRow label="Skip outro" htmlFor={`${id}-outro`}>
-              <select
-                id={`${id}-outro`}
-                value={overrides.skipOutro === undefined ? "" : String(overrides.skipOutro)}
-                onChange={(event) =>
-                  withOverride(
-                    "skipOutro",
-                    event.target.value === ""
-                      ? undefined
-                      : (Number(
-                          event.target.value
-                        ) as PlaybackSettings.PlaybackSettingsOverride["skipOutro"])
-                  )
-                }
-                className={fieldControl}
-              >
-                <option value="">Default</option>
-                {skips.map((s) => (
-                  <option key={s} value={s}>
-                    {s === 0 ? "Off" : `${s} seconds`}
-                  </option>
-                ))}
-              </select>
-            </SettingsRow>
-            <SettingsRow label="Volume boost" htmlFor={`${id}-boost`}>
-              <select
-                id={`${id}-boost`}
-                value={overrides.volumeBoost === undefined ? "" : String(overrides.volumeBoost)}
-                onChange={(event) =>
-                  withOverride(
-                    "volumeBoost",
-                    event.target.value === "" ? undefined : event.target.value === "true"
-                  )
-                }
-                className={fieldControl}
-              >
-                <option value="">Default</option>
-                <option value="true">On</option>
-                <option value="false">Off</option>
-              </select>
-            </SettingsRow>
-          </div>
-          {desktopBuild && podcastActions}
-        </section>
+            {settingsCard}
+            {desktopBuild && podcastActions}
+          </section>
+        )}
         <section
           aria-label="Episodes"
           data-list-scroll={wide ? "" : undefined}
