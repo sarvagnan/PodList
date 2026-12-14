@@ -28,6 +28,11 @@ enum PhoneTourFixture {
                                     artwork: nil, chapters: [.init(start: 0, title: "Introduction", artwork: nil, url: nil)], audioUpdatedAt: nil))
         }
         try await db.upsertLibrary(subscriptions: subscriptions, episodes: episodes, catalogueComplete: true)
+        if !standalone {
+            // A cached server Library is ready only after both sync cursors exist.
+            try await db.setMeta("initialCatalogueComplete", "true")
+            try await db.setMeta("userCursor", "0")
+        }
         let active = try await db.loadState().activePlaylistId
         _ = try await db.recordAll([
             .saveView(view: .init(id: "all", name: "All Episodes", filter: .init(), sort: .publishedDesc, limit: nil)),

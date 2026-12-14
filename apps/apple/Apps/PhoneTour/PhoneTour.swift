@@ -4,6 +4,7 @@ import SwiftUI
 @main
 struct PhoneTour: App {
     private let app: ApplicationModel
+    @State private var link: URL?
 
     init() {
         // A previous aborted test can leave drafts and navigation in this host.
@@ -11,6 +12,7 @@ struct PhoneTour: App {
             UserDefaults.standard.removePersistentDomain(forName: "app.podlist.ios.uitour")
         }
         app = ApplicationModel(automaticSync: false)
+        _link = State(initialValue: ProcessInfo.processInfo.environment["PODLIST_TOUR_LINK"].flatMap(URL.init(string:)))
     }
     var body: some Scene {
         WindowGroup {
@@ -19,7 +21,7 @@ struct PhoneTour: App {
                     .dynamicTypeSize(.accessibility2)
                     .preferredColorScheme(.dark)
             } else {
-                PodListPhoneRoot(app: app)
+                PodListPhoneRoot(app: app, sharedURL: $link)
             }
         }
     }

@@ -77,6 +77,51 @@ import XCTest
         capture("Playlist activity")
     }
 
+    func testEmptyLibrary() {
+        launch("empty")
+        XCTAssertTrue(button("New this week").exists)
+        capture("Starter Views")
+        button("Skip").tap()
+        XCTAssertFalse(app.buttons["Skip"].exists)
+        app.tabBars.buttons["Playlists"].tap()
+        XCTAssertTrue(button("Default").exists)
+        capture("Protected Default")
+    }
+
+    func testBatchUndo() {
+        launch("standalone")
+        button("All Episodes").tap()
+        button("Select").tap()
+        button("The ice telescope, Science").tap()
+        button("Episode 2, Design").tap()
+        button("Episode Actions").tap()
+        app.buttons["Star"].tap()
+        XCTAssertTrue(button("Undo Star").exists)
+        capture("Batch Star")
+        button("Undo Star").tap()
+        XCTAssertTrue(button("Redo Star").exists)
+    }
+
+    func testIncomingEpisodeDoesNotPlay() {
+        app.launchEnvironment["PODLIST_TOUR_LINK"] = "podlist://episode/ep215"
+        continueAfterFailure = false
+        app.launchEnvironment["PODLIST_TOUR"] = "server"
+        app.launch()
+        XCTAssertTrue(app.navigationBars["Episode"].waitForExistence(timeout: 10), app.debugDescription)
+        XCTAssertTrue(app.staticTexts["Episode 215"].waitForExistence(timeout: 5), app.debugDescription)
+        capture("Incoming episode beyond page one")
+        button("Close").tap()
+        XCTAssertTrue(button("Now Playing, The ice telescope").exists)
+        XCTAssertTrue(app.buttons["Play"].exists)
+    }
+
+    func testEpisodeListAccessibility() throws {
+        launch("standalone")
+        button("All Episodes").tap()
+        XCTAssertTrue(button("The ice telescope, Science").exists)
+        try app.performAccessibilityAudit(for: [.contrast, .hitRegion, .sufficientElementDescription, .textClipped])
+    }
+
     func testStandaloneDetails() {
         launch("standalone")
         button("All Episodes").tap()
