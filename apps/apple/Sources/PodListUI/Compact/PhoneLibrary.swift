@@ -17,6 +17,11 @@ public struct PodListPhoneRoot: View {
             else if app.starting { ProgressView() }
             else { NavigationStack { CompactConnectForm(app: app, offersStandalone: true) } }
         }
+        .onChange(of: PhoneAlerts.shared.opened, initial: true) {
+            guard let request = PhoneAlerts.shared.opened else { return }
+            incoming = request
+            PhoneAlerts.shared.opened = nil
+        }
         .onOpenURL { incoming = PhoneIncoming(url: $0, device: app.library?.deviceID) }
         .onContinueUserActivity(CSSearchableItemActionType) { activity in
             guard let value = activity.userInfo?[CSSearchableItemActivityIdentifier] as? String,
@@ -34,6 +39,14 @@ public struct PodListPhoneRoot: View {
 struct PhoneLibrary: View {
     let app: ApplicationModel
     @Binding var incoming: PhoneIncoming?
+    @AppStorage private var alertView: String
+
+    init(app: ApplicationModel, incoming: Binding<PhoneIncoming?>) {
+        self.app = app
+        _incoming = incoming
+        _alertView = AppStorage(wrappedValue: "", "PodList.alertView." + (app.library?.deviceID ?? ""))
+    }
+
     @State private var linkedDestination: Destination?
     @State private var sharedEpisode: BrowseEpisode?
     @State private var sections: [BrowseSection] = []
@@ -64,6 +77,11 @@ struct PhoneLibrary: View {
                 tablet
             }
         }
+        .task(id: alertView) {
+            if let library = app.library, let database = app.database {
+                await PhoneAlerts.shared.observe(database, library: library, viewID: alertView)
+            }
+        }
         .task(id: pendingLink) {
             guard let request = pendingLink, let library = app.library, let db = app.database else { return }
             let result = await request.resolve(library: library, store: db.episodeStore)
@@ -81,7 +99,7 @@ struct PhoneLibrary: View {
         .sheet(item: $sharedEpisode) { row in
             PhoneSharedEpisode(app: app, episode: row, playlists: playlists)
         }
-        .sheet(isPresented: $showingSettings) { PhoneSettings(app: app) }
+        .sheet(isPresented: $showingSettings) { PhoneSettings(app: app, alertView: $alertView) }
         .sheet(item: $episodeToAdd) { episode in
             if let editing = app.editing {
                 PhoneAddToPlaylist(episode: episode, playlists: playlists, library: app.library, editing: editing)
@@ -106,6 +124,9 @@ struct PhoneLibrary: View {
             Text(message)
         }
         .onChange(of: app.library?.snapshotIdentity, initial: true) {
+            if !alertView.isEmpty, let library = app.library, library.snapshot.isReady, library.savedView(alertView) == nil {
+                alertView = ""
+            }
             sections = app.browseSections([.views, .playlists, .subscriptions])
             playlists = sections.first { $0.kind == .playlists }?.items ?? []
             libraryEmpty = sections.allSatisfy { $0.items.isEmpty }
@@ -198,6 +219,7 @@ struct PhoneLibrary: View {
 /// Device preferences and Publisher Feeds settings for iPhone and iPad.
 struct PhoneSettings: View {
     let app: ApplicationModel
+    @Binding var alertView: String
     @Environment(\.dismiss) private var dismiss
 
     var body: some View {
@@ -205,6 +227,7 @@ struct PhoneSettings: View {
             Form {
                 Section {
                     if let library = app.library {
+                        NavigationLink("New Episode Notifications") { PhoneAlertSettings(library: library, selected: $alertView) }
                         NavigationLink("Downloads") { PhoneDownloads(app: app, library: library) }
                     }
                     NavigationLink("Listening Stats") { PhoneStatistics(app: app) }

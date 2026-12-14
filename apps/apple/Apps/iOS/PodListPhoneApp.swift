@@ -37,6 +37,7 @@ struct PodListPhoneApp: App {
     @Environment(\.scenePhase) private var scenePhase
 
     init() {
+        PhoneAlerts.shared.install()
         CompactAudioSession.configure()
         _ = PodListSession.app
     }

@@ -309,3 +309,18 @@ func phonePagesThroughTheCatalogueWithoutTruncation(count: Int) async throws {
     history.apply(nil, device: "d", sections: sections, navigation: &navigation)
     #expect(navigation == original)
 }
+
+@Test func newEpisodeAlertRespectsViewBeforeConsideringInsertedRows() async throws {
+    let db = try LocalDatabase(path: ":memory:")
+    let rows = [episode("a", title: "Mars", published: 1), episode("b", title: "Mars", published: 2),
+                episode("c", title: "Pluto", published: 3)]
+    try await db.upsertLibrary(subscriptions: [subscription()], episodes: rows)
+    let store = db.episodeStore
+    let found = try await store.summaries(ids: ["a", "b", "c"], generation: 0).value
+    let view = PodListDomain.View(id: "mars", name: "Mars", filter: .init(text: "Mars"), sort: .publishedDesc, limit: 1)
+    let all = Set(found.map(\.rowID))
+    #expect(try await store.newestAlert(in: view, inserted: all, now: 4)?.id == "b")
+    let other = Set(found.filter { $0.id != "b" }.map(\.rowID))
+    #expect(try await store.newestAlert(in: view, inserted: other, now: 4) == nil)
+    #expect(try await store.newestAlert(in: view, inserted: [], now: 4) == nil)
+}

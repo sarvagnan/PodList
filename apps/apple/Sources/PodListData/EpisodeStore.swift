@@ -256,6 +256,23 @@ package struct EpisodeStore: Sendable {
         return try await read(query)
     }
 
+    /// Apply the saved View (including ordering and limit) before intersecting
+    /// with the newly inserted catalogue rows. One alert per published batch.
+    package func newestAlert(in view: View, inserted: Set<Int64>, now: Int64) async throws -> EpisodeSummary? {
+        guard !inserted.isEmpty else { return nil }
+        let candidates = String(decoding: try JSONEncoder().encode(Array(inserted)), as: UTF8.self)
+        let list = EpisodeListQuery.view(view, now: now)
+        let ids = list.ids
+        return try await read { db in
+            let matches = try db.read("""
+                SELECT e.rowid FROM (\(ids.sql)) v JOIN episode e ON e.rowid = v.row_id
+                WHERE v.row_id IN (SELECT value FROM json_each(?))
+                ORDER BY e.published DESC, e.rowid DESC LIMIT 1
+                """, ids.params + [.text(candidates)]) { $0.int(0)! }
+            return try db.episodeSummaries(list, rowIDs: matches).first
+        }
+    }
+
     /// Only match an exact publisher or enclosure URL in this Library. Two
     /// matches are enough to establish ambiguity without loading the catalogue.
     package func sharedEpisodeIDs(url: URL) async throws -> [String] {
