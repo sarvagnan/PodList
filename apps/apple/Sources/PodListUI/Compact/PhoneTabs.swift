@@ -397,7 +397,23 @@ private struct PhoneTabContent: View {
         .navigationBarTitleDisplayMode(.inline)
     }
 
-    @ViewBuilder private func rows(_ destination: Destination) -> some View {
+    private func rows(_ destination: Destination) -> some View {
+        // Reserve Select's space while the first page loads. Otherwise a tap
+        // intended for Edit View can land on Select as the toolbar shifts.
+        rowContent(destination)
+            .toolbar {
+                if tab != .playlists {
+                    Button(selecting ? "Cancel" : "Select", systemImage: selecting ? "xmark" : "checkmark.circle") {
+                        searching = false
+                        if selecting { endSelection() } else { selecting = true }
+                    }
+                    .labelStyle(.iconOnly)
+                    .disabled(!selecting && (list.destination != destination || list.search != query || list.episodes.isEmpty))
+                }
+            }
+    }
+
+    @ViewBuilder private func rowContent(_ destination: Destination) -> some View {
         if list.destination != destination || list.search != query {
             ProgressView()
         } else if list.episodes.isEmpty {
@@ -482,15 +498,6 @@ private struct PhoneTabContent: View {
             // Keep scrolling text above the translucent transport and tab bar.
             .padding(.bottom, 4)
             .id(destination)
-            .toolbar {
-                if tab != .playlists {
-                    Button(selecting ? "Cancel" : "Select", systemImage: selecting ? "xmark" : "checkmark.circle") {
-                        searching = false
-                        if selecting { endSelection() } else { selecting = true }
-                    }
-                    .labelStyle(.iconOnly)
-                }
-            }
             .safeAreaInset(edge: .bottom) {
                 if selecting, let editing = app.editing {
                     PhoneSelectionBar(app: app, editing: editing, playlists: targets, rows: list.episodes,

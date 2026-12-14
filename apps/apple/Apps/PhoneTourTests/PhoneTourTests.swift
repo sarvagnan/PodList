@@ -179,6 +179,29 @@ import XCTest
         capture("Per-Playlist positions")
     }
 
+    func testViewMembershipFilterAndUndo() {
+        launch("standalone")
+        button("All Episodes").tap()
+        // Editing should be safe immediately, even while the list populates.
+        app.navigationBars["All Episodes"].buttons["Edit View"].tap()
+        let toggle = app.switches["Not in Any Playlist"].firstMatch
+        XCTAssertTrue(toggle.waitForExistence(timeout: 5), app.debugDescription)
+        let control = toggle.switches.firstMatch
+        (control.exists ? control : toggle).tap()
+        XCTAssertTrue(app.staticTexts["213 matching Episodes"].waitForExistence(timeout: 5), app.debugDescription)
+        capture("Exclude Episodes in Playlists")
+        app.navigationBars["Edit View"].buttons["Close"].tap()
+        XCTAssertTrue(button("Episode 3, Science").exists)
+        XCTAssertFalse(app.buttons.matching(NSPredicate(format: "label BEGINSWITH %@", "The ice telescope, Science")).firstMatch.exists)
+        app.navigationBars["All Episodes"].buttons["Edit View"].tap()
+        XCTAssertTrue(toggle.waitForExistence(timeout: 5))
+        XCTAssertEqual(toggle.value as? String, "1")
+        app.navigationBars["Edit View"].buttons["Undo Edit View"].tap()
+        XCTAssertTrue(app.staticTexts["215 matching Episodes"].waitForExistence(timeout: 5), app.debugDescription)
+        XCTAssertEqual(toggle.value as? String, "0")
+        capture("Undo membership filter")
+    }
+
     func testOfflineSearchAndSave() {
         launch("server")
         app.tabBars.buttons["Search"].tap()
