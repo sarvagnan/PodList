@@ -68,6 +68,8 @@ public struct NamedEdit: Sendable {
     public var message: String? = nil
     var origin: EditOrigin? = nil
     var changesCatalogue = false
+    // Play Now also changes the local transport. Other edits leave playback intent alone.
+    var restorePlayback: Bool? = nil
 }
 
 /// Entries newly present after a successful Undo or Redo, in Playlist order.
@@ -191,6 +193,7 @@ public final class PlaylistEditingModel {
     private struct StalePlaylistEntry: Error {}
 
     private func performEdit(name: String, message: String?, reload: Bool, start: Bool, undoManager: UndoManager?,
+                             capturePlayback: Bool = false,
                              factChanges: [Change]? = nil, playlistTarget: LocalDatabase.PlaylistEditTarget? = nil,
                              rewindChanged: ((RewindPreview?) -> Void)? = nil,
                              build: @escaping @Sendable (State) throws -> [Change]) async -> Bool {
@@ -203,11 +206,13 @@ public final class PlaylistEditingModel {
         if !facts.isEmpty { for observer in episodeFactObservers.values { observer(intent, facts, nil) } }
         do {
             let action: @MainActor () async throws -> Void = {
+                // Inside the player's queue, after any preceding pause or play has settled.
+                let playback = capturePlayback ? self.player()?.wantsPlayback : nil
                 let (inverse, revision) = try await self.database.reversibleEditWithRevision(
                     at: Self.now, changes: factChanges, playlistTarget: playlistTarget, build: build)
                 if !facts.isEmpty { for observer in self.episodeFactObservers.values { observer(intent, [:], revision) } }
                 if !inverse.isEmpty {
-                    let step = NamedEdit(name: name, changes: inverse, reload: reload || start, origin: origin)
+                    let step = NamedEdit(name: name, changes: inverse, reload: reload || start, origin: origin, restorePlayback: playback)
                     self.history.record(step)
                     if let undoManager { self.registerIntentUndo(undoManager, id: step.id, name: step.name, redo: false) }
                 }
@@ -237,7 +242,7 @@ public final class PlaylistEditingModel {
             retryAction = { [weak self] in
                 await EditOrigin.$current.withValue(origin) {
                     _ = await self?.performEdit(name: name, message: message, reload: reload, start: start, undoManager: undoManager,
-                                                factChanges: factChanges, playlistTarget: playlistTarget, build: build)
+                                                capturePlayback: capturePlayback, factChanges: factChanges, playlistTarget: playlistTarget, build: build)
                 }
             }
             await changed(); return false
@@ -340,8 +345,10 @@ public final class PlaylistEditingModel {
                         self.status = feedback
                         return
                     }
+                    let playback = step.restorePlayback == nil ? nil : self.player()?.wantsPlayback
                     let result = try await self.database.reverseEdit(step.changes, at: Self.now, collectRestoredEntries: restored != nil)
-                    self.history.completeReverse(with: NamedEdit(id: step.id, name: step.name, changes: result.inverse, reload: step.reload, origin: step.origin), redo: redo)
+                    self.history.completeReverse(with: NamedEdit(id: step.id, name: step.name, changes: result.inverse,
+                        reload: step.reload, origin: step.origin, restorePlayback: playback), redo: redo)
                     restoredByUndo = result.restoredEntries.map(RestoredEntries.init)
                     var messages = [feedback]
                     if !result.restoredPlaylistNames.isEmpty {
@@ -352,7 +359,7 @@ public final class PlaylistEditingModel {
                     self.status = messages.joined(separator: " · ")
                 }
                 if step.action != nil { try await action() }
-                else if let player = player() { try await player.performUserEdit(reload: step.reload, action: action) }
+                else if let player = player() { try await player.performUserEdit(reload: step.reload, restorePlayback: step.restorePlayback, action: action) }
                 else { try await action() }
                 let externalRestoration: [RestoredEntries]?
                 if let before, let after = try? await self.database.loadState() {
@@ -405,7 +412,7 @@ public final class PlaylistEditingModel {
         let targetScope: LocalDatabase.PlaylistEditTarget? = newName == nil ? target.map { .id($0) } ?? .active : nil
         let succeeded = await performEdit(name: placement == .now ? "Play Now" : placement == .next ? "Play Next" : "Play Last",
                                           message: nil, reload: false, start: placement == .now, undoManager: undoManager,
-                                          playlistTarget: targetScope) { state in
+                                          capturePlayback: placement == .now, playlistTarget: targetScope) { state in
             let id = newName != nil ? newID : target ?? state.activePlaylistId
             var changes: [Change] = []
             let playlist: Playlist

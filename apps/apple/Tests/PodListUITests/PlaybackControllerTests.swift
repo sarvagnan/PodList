@@ -311,6 +311,29 @@ func phoneEpisodePlayLoadsTheChosenEpisodeWhenTheStoredCursorIsAlreadyThere(inPl
 }
 #endif
 
+@MainActor @Test(arguments: [false, true])
+func undoPlayNowRestoresPlaybackIntentAndPosition(paused: Bool) async throws {
+    let (db, player, audio, clock) = try await playbackFixture()
+    let defaults = UserDefaults(suiteName: "PodListUndoPlayNow-" + UUID().uuidString)!
+    let editing = PlaylistEditingModel(database: db, drafts: PlaylistDrafts(scope: "test", defaults: defaults), player: { player })
+    player.play(); await player.settle()
+    clock.advance(12); audio.tick(12); await player.settle()
+    if paused { player.pause() } // The queued pause must take effect before capturing the inverse.
+    _ = await editing.add(["b"], placement: .now)
+    #expect(player.display?.episodeID == "b" && audio.isPlaying)
+    for _ in 0..<2 {
+        let loadCount = audio.loads.count
+        await editing.reverse()
+        #expect(player.display?.episodeID == "a" && player.display?.position == 12)
+        #expect(player.wantsPlayback == !paused)
+        #expect(audio.isPlaying == !paused)
+        if paused { #expect(audio.loads.count == loadCount) }
+        await editing.reverse(redo: true)
+        #expect(player.display?.episodeID == "b" && audio.isPlaying)
+    }
+    await player.shutdown()
+}
+
 @MainActor @Test func userEditsFlushPositionBeforeUndoAndKeepUnrelatedAudioLoaded() async throws {
     let (db, player, audio, clock) = try await playbackFixture()
     let defaults = UserDefaults(suiteName: "PodListPlaybackEdits-" + UUID().uuidString)!

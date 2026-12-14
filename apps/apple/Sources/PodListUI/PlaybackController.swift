@@ -333,7 +333,7 @@ public final class PlaybackController {
     }
     /// Serialize user edits with reporting and track loads. Flush before capturing an inverse,
     /// then reload only for edits that deliberately change the current playback context.
-    public func performUserEdit(reload: Bool, start: Bool = false,
+    public func performUserEdit(reload: Bool, start: Bool = false, restorePlayback: Bool? = nil,
                                 action: @escaping @MainActor () async throws -> Void) async throws {
         guard !closed else { throw CancellationError() }
         try await withCheckedThrowingContinuation { (continuation: CheckedContinuation<Void, any Error>) in
@@ -351,7 +351,13 @@ public final class PlaybackController {
                     let playedChanged = before.current?.played != after.current?.played
                     // Sync can advance the cursor while the playing device holds its loaded Entry.
                     let targetIsLoaded = after.entry?.episodeId == controller.episodeID && after.playlistID == controller.playlistID
-                    if start && !targetChanged && targetIsLoaded && !controller.ended &&
+                    if let restorePlayback {
+                        // Restore directly. Loading with Play and then pausing can briefly emit audio.
+                        if targetChanged || !targetIsLoaded || playedChanged {
+                            try await controller.follow(force: true, play: restorePlayback, using: after)
+                        } else if restorePlayback { try await controller.start() }
+                        else { try await controller.pauseAudio() }
+                    } else if start && !targetChanged && targetIsLoaded && !controller.ended &&
                         controller.error == nil && controller.session?.finished == false {
                         try await controller.start()
                     } else if start || (reload && (targetChanged || playedChanged)) {
