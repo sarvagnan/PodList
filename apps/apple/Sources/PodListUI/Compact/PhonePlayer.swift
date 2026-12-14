@@ -21,7 +21,7 @@ struct PhonePlayerBar: View {
                                 if let playlist { Text(playlist) }
                                 Text(playback.positionText.elapsed).monospacedDigit().layoutPriority(1)
                             }
-                            .font(.caption).foregroundStyle(.secondary)
+                            .font(.caption).foregroundStyle(.primary)
                         }
                         .lineLimit(1)
                         .dynamicTypeSize(...DynamicTypeSize.xxxLarge)

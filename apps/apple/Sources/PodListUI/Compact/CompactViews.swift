@@ -111,7 +111,7 @@ struct CompactEpisodeRow: View {
             CompactArtwork(url: episode.artworkURL, size: .standard).frame(width: 48)
             VStack(alignment: .leading, spacing: 2) {
                 Text(episode.title).lineLimit(typeSize.isAccessibilitySize ? nil : 3)
-                Text(episode.detail).font(.caption).foregroundStyle(.secondary)
+                Text(episode.detail).font(.caption).foregroundStyle(.primary.opacity(0.78))
                     .lineLimit(typeSize.isAccessibilitySize ? nil : 2)
             }
             Spacer(minLength: 0)
