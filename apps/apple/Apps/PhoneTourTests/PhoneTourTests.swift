@@ -70,11 +70,27 @@ import XCTest
     func testActivity() {
         launch("standalone")
         app.tabBars.buttons["Playlists"].tap()
-        button("Walk").tap()
+        button("Walk, 1 Entry").tap()
         button("History and Timeline").tap()
-        button("Timeline").tap()
-        XCTAssertTrue(button("Done").exists)
+        let timeline = app.segmentedControls.buttons["Timeline"]
+        XCTAssertTrue(timeline.waitForExistence(timeout: 5))
+        timeline.tap()
+        XCTAssertTrue(app.navigationBars["Listening Timeline"].waitForExistence(timeout: 5))
+        XCTAssertTrue(button("Rewind to Here").exists)
         capture("Playlist activity")
+        button("Rewind to Here").tap()
+        XCTAssertTrue(app.staticTexts["The ice telescope · 0:45"].waitForExistence(timeout: 5), app.debugDescription)
+        capture("Rewind preview")
+        button("Cancel").tap()
+        XCTAssertFalse(app.buttons["Undo Rewind"].exists)
+        button("Rewind to Here").tap()
+        app.buttons["Rewind to Here"].tap()
+        XCTAssertTrue(button("Undo Rewind").exists)
+        button("Done").tap()
+        button("Position 0:45").tap()
+        XCTAssertTrue(button("Walk, Resume at 0:45").exists)
+        XCTAssertTrue(button("Default, Resume at 2:00").exists)
+        capture("Rewound one Playlist")
     }
 
     func testEmptyLibrary() {

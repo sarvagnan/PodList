@@ -34,13 +34,13 @@ struct PhoneEpisodeLink: View {
                     Button(action: open) {
                         VStack(alignment: .leading) {
                             CompactEpisodeRow(episode: episode)
-                            if let id = episode.playlistID, let lookup = app.library?.playlistEntries(id),
-                               let index = lookup.index(of: episode.id) {
+                            if let id = episode.playlistID, let library = app.library,
+                               let entry = library.memberships(episode.id).first(where: { $0.id == id }) {
                                 HStack {
-                                    if lookup.playlist.cursor == episode.id {
-                                        Text(app.library?.state.activePlaylistId == id ? "Current" : "Resume Here").bold()
+                                    if library.playlist(id)?.cursor == episode.id {
+                                        Text(library.state.activePlaylistId == id ? "Current" : "Resume Here").bold()
                                     }
-                                    Text("Position \(Presentation.time(lookup.playlist.entries[index].position))")
+                                    Text("Position \(Presentation.time(entry.position))")
                                         .monospacedDigit()
                                 }.font(.caption).foregroundStyle(.secondary)
                             }

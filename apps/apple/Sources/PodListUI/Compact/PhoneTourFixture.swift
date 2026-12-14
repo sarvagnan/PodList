@@ -42,8 +42,9 @@ enum PhoneTourFixture {
             .addEntry(playlistId: active, episodeId: "ep2", placement: .last),
             .reportPosition(playlistId: active, episodeId: "ep1", position: 120, listenedAt: now - 10000),
             .addEntry(playlistId: "walk", episodeId: "ep1", placement: .now),
+            .reportPosition(playlistId: "walk", episodeId: "ep1", position: 45, listenedAt: now - 260000),
             .reportPosition(playlistId: "walk", episodeId: "ep1", position: 300, listenedAt: now - 5000)
-        ], at: now - 20000)
+        ], at: now - 300000)
         return db
     }
 }

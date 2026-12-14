@@ -5,19 +5,12 @@ import SwiftUI
 /// The detail read only uses the local Episode record. In particular, a visit
 /// must never fetch the publisher’s chapter file or audio.
 struct PhoneDetailContent: Sendable {
-    struct Membership: Identifiable, Sendable {
-        let id: String
-        let name: String
-        let position: String
-    }
-
     let row: BrowseEpisode
     let podcast: String
     let subscriptionID: String?
     let notes: PlaybackShowNotes.Document
     let shareURL: URL?
     let chapters: [ChapterRow]
-    let entries: [Membership]
     let playable: Bool
 
     @concurrent static func load(_ id: String, playlist: String?, store: EpisodeStore, library: LibraryModel) async -> Self? {
@@ -28,14 +21,10 @@ struct PhoneDetailContent: Sendable {
         let fact = library.episodeFact(id)
         let row = BrowseEpisode(id: id, title: details.title, detail: details.detail, artworkURL: details.artworkURL,
                                 played: fact?.played != nil, starred: fact?.starred == true, playlistID: playlist)
-        let entries = library.state.playlists.compactMap { list -> Membership? in
-            guard let lookup = library.playlistEntries(list.id), let index = lookup.index(of: id) else { return nil }
-            return Membership(id: list.id, name: list.name, position: Presentation.time(lookup.playlist.entries[index].position))
-        }
         return Self(row: row, podcast: details.podcast, subscriptionID: show?.unsubscribedAt == nil ? show?.id : nil,
                     notes: PlaybackShowNotes.document(episode.description, duration: episode.duration, base: ShareLinks.web(record.websiteURL)),
                     shareURL: ShareLinks.episode(page: record.websiteURL, enclosure: episode.audioUrl),
-                    chapters: ChapterRow.rows(episode.chapters), entries: entries, playable: ShareLinks.web(episode.audioUrl) != nil)
+                    chapters: ChapterRow.rows(episode.chapters), playable: ShareLinks.web(episode.audioUrl) != nil)
     }
 }
 
@@ -72,16 +61,17 @@ struct PhoneEpisodeDetails: View {
                     }
                     if let content {
                         commands(content)
-                        if !content.entries.isEmpty {
+                        let entries = app.library?.memberships(episode.id) ?? []
+                        if !entries.isEmpty {
                             Divider()
                             Text("In Your Playlists").font(.headline)
-                            ForEach(content.entries) { entry in
+                            ForEach(entries, id: \.id) { entry in
                                 Button {
                                     Task { await app.editing?.playFromHere(playlistID: entry.id, episodeID: episode.id) }
                                 } label: {
-                                    LabeledContent(entry.name, value: "Resume at \(entry.position)")
+                                    LabeledContent(entry.name, value: "Resume at \(Presentation.time(entry.position))")
+                                        .frame(minHeight: 44).contentShape(Rectangle())
                                 }
-                                .frame(minHeight: 44)
                                 .disabled(app.editing?.busy != false || !content.playable)
                             }
                         }
