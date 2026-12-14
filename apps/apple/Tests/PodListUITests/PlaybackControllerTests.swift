@@ -782,3 +782,24 @@ func phoneQueueEditsPreserveBothPlaylistsAndLoadedAudio(paused: Bool) async thro
     #expect(audio.isPlaying == !paused && audio.loads.count == 1)
     await player.shutdown()
 }
+
+@MainActor @Test func routeLossImmediatelySilencesPlaybackAndRejectsQueuedRestarts() async throws {
+    let (_, player, audio, clock) = try await playbackFixture()
+    player.play()
+    await player.settle()
+    clock.advance(5)
+    audio.tick(5)
+    await player.settle()
+    #expect(audio.isPlaying)
+    player.play()
+    player.pauseForOutputChange()
+    #expect(!audio.isPlaying && !player.wantsPlayback)
+    audio.event?(.playing)
+    audio.event?(.ended)
+    await player.settle()
+    #expect(!audio.isPlaying && !player.wantsPlayback)
+    #expect(player.display?.episodeID == "a" && player.display?.position == 5)
+    player.play()
+    await player.settle()
+    #expect(audio.isPlaying)
+}

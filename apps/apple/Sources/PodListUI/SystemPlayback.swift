@@ -1,5 +1,8 @@
 import Foundation
 import MediaPlayer
+#if os(iOS)
+import AVFAudio
+#endif
 #if os(macOS)
 import AppKit
 #endif
@@ -40,8 +43,31 @@ public enum NowPlayingMapping {
     private var artwork: MPMediaItemArtwork?
     private var artworkTask: Task<Void, Never>?
     private var latest: PlaybackDisplay?
+    #if os(iOS)
+    private var audioObservers: [NSObjectProtocol] = []
+
+    private func observeOutput() {
+        let notifications = NotificationCenter.default
+        let session = AVAudioSession.sharedInstance()
+        audioObservers.append(notifications.addObserver(forName: AVAudioSession.routeChangeNotification,
+            object: session, queue: .main) { [weak self] note in
+            guard let reason = note.userInfo?[AVAudioSessionRouteChangeReasonKey] as? UInt,
+                  reason == AVAudioSession.RouteChangeReason.oldDeviceUnavailable.rawValue else { return }
+            MainActor.assumeIsolated { self?.controller?.pauseForOutputChange() }
+        })
+        audioObservers.append(notifications.addObserver(forName: AVAudioSession.interruptionNotification,
+            object: session, queue: .main) { [weak self] note in
+            guard let type = note.userInfo?[AVAudioSessionInterruptionTypeKey] as? UInt,
+                  type == AVAudioSession.InterruptionType.began.rawValue else { return }
+            MainActor.assumeIsolated { self?.controller?.pauseForOutputChange() }
+        })
+    }
+    #endif
     init(controller: PlaybackController) {
         self.controller = controller
+        #if os(iOS)
+        observeOutput()
+        #endif
         remote.skipForwardCommand.preferredIntervals = [30]
         remote.skipBackwardCommand.preferredIntervals = [15]
         bind(remote.playCommand) { $0.play() }
@@ -103,6 +129,10 @@ public enum NowPlayingMapping {
         center.playbackState = latest.playing ? .playing : .paused
     }
     func close() {
+        #if os(iOS)
+        for observer in audioObservers { NotificationCenter.default.removeObserver(observer) }
+        audioObservers.removeAll()
+        #endif
         targets.forEach { $0.0.removeTarget($0.1) }; targets = []
         artworkTask?.cancel(); center.nowPlayingInfo = nil; center.playbackState = .stopped
     }

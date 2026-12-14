@@ -247,6 +247,22 @@ public final class PlaybackController {
     public func play() { announcements.error(nil); enqueue { try await $0.start(); $0.donatePlay() } }
     private func donatePlay() { if wantsPlayback, error == nil { donate(.play) } }
     public func pause() { enqueue { try await $0.pauseAudio() } }
+
+    @ObservationIgnored private var outputPauses = 0
+
+    /// Silence the adapter immediately, before any queued database work.
+    /// A pending source load must not start on the replacement route.
+    func pauseForOutputChange() {
+        guard !closed else { return }
+        outputPauses += 1
+        audio.pause()
+        wantsPlayback = false
+        loadingAt = nil
+        enqueue { controller in
+            defer { controller.outputPauses -= 1 }
+            try await controller.pauseAudio()
+        }
+    }
     public func stop() { enqueue { try await $0.pauseAudio(); $0.audio.stop(); $0.prepared = false; $0.publish() } }
     public func seek(_ seconds: Double) { enqueue { try await $0.seekAudio(seconds) } }
     public func skip(_ delta: Double) { enqueue { try await $0.seekAudio($0.position + delta) } }
@@ -263,7 +279,7 @@ public final class PlaybackController {
     private func applySpeed(_ speed: Double) async throws {
         guard speed != settings.speed else { return }
         try await sample(); try await event(.speed(speed)); settings.speed = speed
-        if wantsPlayback { audio.play(speed: speed) }
+        if wantsPlayback && outputPauses == 0 { audio.play(speed: speed) }
         publish()
     }
     public func setSleep(_ timer: SleepTimer?) { enqueue { $0.applySleep(timer) } }
@@ -524,7 +540,8 @@ public final class PlaybackController {
             proxy: episodeID.flatMap { id in origin.map { AudioSource.proxy($0, episodeID: id) } })
         sourceIndex = 0
     }
-    private func loadSource(play: Bool) {
+    private func loadSource(play requested: Bool) {
+        let play = requested && outputPauses == 0
         guard sources.indices.contains(sourceIndex) else { error = "Audio is unavailable. Retry playback."; wantsPlayback = false; return }
         prepared = true; wantsPlayback = play; loadingAt = play ? clock.uptime() : nil
         audio.load(sources[sourceIndex], position: position, speed: settings.speed, boost: settings.volumeBoost, play: play)
@@ -545,6 +562,7 @@ public final class PlaybackController {
             try await follow(force: true)
         } else { try await follow() }
         guard episodeID != nil else { return }
+        guard outputPauses == 0 else { return }
         wantsPlayback = true
         if prepared { audio.play(speed: settings.speed) } else { try await prepareAndPlay() }
         resolveChapters(); publish()
