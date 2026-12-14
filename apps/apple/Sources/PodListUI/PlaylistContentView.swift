@@ -476,23 +476,5 @@ struct RewindSheet: SwiftUI.View {
             }
         }
     }
-
-    private struct RewindDisplay: Sendable {
-        let effects: RewindPreview
-        let date: String
-        let cursor: String
-        let unplayed: String
-        let restored: String
-
-        @concurrent static func prepare(_ result: EpisodeRewind?, target: Int64) async -> Self? {
-            guard let result else { return nil }
-            func title(_ id: String) -> String { result.titles[id] ?? "Episode details pending sync" }
-            func titles(_ ids: [String]) -> String { ids.isEmpty ? "None" : ids.map(title).joined(separator: "\n") }
-            let preview = result.preview
-            let cursor = preview.cursor.map(title) ?? "No Current Entry"
-            return .init(effects: preview, date: Presentation.timelineDate(target), cursor: "\(cursor) · \(Presentation.time(preview.position))",
-                         unplayed: titles(preview.unplayed), restored: titles(preview.restored))
-        }
-    }
 }
 #endif

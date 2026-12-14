@@ -54,6 +54,7 @@ struct PhoneTabs: View {
                         PhonePlaylistEditor(app: app, editing: editing, playlist: nil) { navigation.showPlaylist($0) }
                     case .settings(let playlist):
                         PhonePlaylistEditor(app: app, editing: editing, playlist: playlist) { navigation.showPlaylist($0) }
+                    case let .activity(id): PhoneActivity(app: app, editing: editing, id: id)
                     case .trash: PhonePlaylistTrash(app: app, editing: editing)
                     }
                 }
@@ -316,6 +317,7 @@ private struct PhoneTabContent: View {
                 rows(destination).navigationTitle(titles[destination] ?? tab.rawValue)
                     .toolbar {
                         if case let .playlist(id) = destination, let playlist = app.library?.playlist(id) {
+                            Button("History and Timeline", systemImage: "clock.arrow.circlepath") { playlistPanel(.activity(id)) }
                             if !playlist.entries.isEmpty { EditButton() }
                             Button("Playlist Settings", systemImage: "gearshape") { playlistPanel(.settings(playlist)) }
                         }

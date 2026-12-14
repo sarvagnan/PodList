@@ -3,12 +3,13 @@ import SwiftUI
 import PodListDomain
 
 enum PhonePlaylistPanel: Identifiable {
-    case create, settings(Playlist), trash
+    case create, settings(Playlist), trash, activity(String)
     var id: String {
         switch self {
         case .create: "create"
         case .settings(let playlist): "settings/" + playlist.id
         case .trash: "trash"
+        case let .activity(id): "activity/" + id
         }
     }
 }
