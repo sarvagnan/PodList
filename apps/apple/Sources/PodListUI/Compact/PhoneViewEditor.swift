@@ -66,8 +66,9 @@ struct PhoneViewEditor: SwiftUI.View {
 
     private func field<T>(_ id: ViewEditorDraft.Field, _ key: WritableKeyPath<PodListDomain.View, T>) -> Binding<T> {
         Binding(get: { value[keyPath: key] }, set: { input in
+            let before = value
             draft.edit(id) { $0[keyPath: key] = input }
-            changed()
+            if before != value { changed() }
         })
     }
 
@@ -276,7 +277,7 @@ struct PhoneViewEditor: SwiftUI.View {
             defer { saving = false }
             do {
                 try await editor.saveViewDraft(submitted, creating: creating)
-                if stamp != revision { revision += 1; return }
+                if !creating && stamp != revision { revision += 1; return }
                 if close {
                     discard()
                     finished(value.id)
