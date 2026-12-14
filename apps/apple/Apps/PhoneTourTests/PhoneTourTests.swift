@@ -27,6 +27,56 @@ import XCTest
         return item
     }
 
+    func testLandscapeSelectionSurvivesRotation() {
+        launch("standalone")
+        defer { XCUIDevice.shared.orientation = .portrait }
+        button("All Episodes").tap()
+        XCTAssertTrue(button("The ice telescope, Science").exists)
+        XCUIDevice.shared.orientation = .landscapeLeft
+        XCTAssertTrue(button("Hide Sidebar").exists)
+        capture("Landscape lists")
+        button("The ice telescope, Science").tap()
+        XCTAssertTrue(button("Show Sidebar").exists)
+        capture("Landscape detail")
+        XCUIDevice.shared.orientation = .portrait
+        XCTAssertTrue(button("Walk, Resume at 5:00").exists)
+    }
+
+    func testLargeTextAndDarkMode() {
+        app.launchEnvironment["PODLIST_TOUR_APPEARANCE"] = "accessible"
+        launch("standalone")
+        button("All Episodes").tap()
+        XCTAssertTrue(button("The ice telescope, Science").exists)
+        capture("Dark large type")
+        for name in ["Back 15 Seconds", "Forward 30 Seconds"] {
+            let target = button(name)
+            XCTAssertGreaterThanOrEqual(target.frame.width, 44)
+            XCTAssertGreaterThanOrEqual(target.frame.height, 44)
+        }
+    }
+
+    func testSettingsAndDownloads() {
+        launch("server")
+        app.tabBars.buttons["Library"].tap()
+        button("Settings").tap()
+        XCTAssertTrue(button("New Episode Notifications").exists)
+        capture("Server Settings")
+        button("Downloads").tap()
+        button("Storage and Transfers").tap()
+        XCTAssertTrue(app.navigationBars["Storage and Transfers"].waitForExistence(timeout: 5), app.debugDescription)
+        capture("Storage and Transfers")
+    }
+
+    func testActivity() {
+        launch("standalone")
+        app.tabBars.buttons["Playlists"].tap()
+        button("Walk").tap()
+        button("History and Timeline").tap()
+        button("Timeline").tap()
+        XCTAssertTrue(button("Done").exists)
+        capture("Playlist activity")
+    }
+
     func testStandaloneDetails() {
         launch("standalone")
         button("All Episodes").tap()

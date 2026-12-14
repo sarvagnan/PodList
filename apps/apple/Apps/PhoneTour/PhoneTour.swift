@@ -13,6 +13,14 @@ struct PhoneTour: App {
         app = ApplicationModel(automaticSync: false)
     }
     var body: some Scene {
-        WindowGroup { PodListPhoneRoot(app: app) }
+        WindowGroup {
+            if ProcessInfo.processInfo.environment["PODLIST_TOUR_APPEARANCE"] == "accessible" {
+                PodListPhoneRoot(app: app)
+                    .dynamicTypeSize(.accessibility2)
+                    .preferredColorScheme(.dark)
+            } else {
+                PodListPhoneRoot(app: app)
+            }
+        }
     }
 }
