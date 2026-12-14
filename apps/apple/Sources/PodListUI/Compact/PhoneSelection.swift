@@ -70,7 +70,8 @@ struct PhoneUndoBridge: ViewModifier {
         content.onChange(of: editing?.history.undo?.id) { previous, next in
             guard let editing, let manager else { return }
             defer { lastRedo = editing.history.redo?.id }
-            if next == lastRedo || previous == editing.history.redo?.id { return }
+            if let next, next == lastRedo { return }
+            if let previous, previous == editing.history.redo?.id { return }
             editing.registerIntentUndo(manager, since: previous)
         }
         .onDisappear { if let editing { manager?.removeAllActions(withTarget: editing) } }

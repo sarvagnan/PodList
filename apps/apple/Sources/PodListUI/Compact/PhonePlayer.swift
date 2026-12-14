@@ -33,16 +33,20 @@ struct PhonePlayerBar: View {
                 .buttonStyle(.plain)
                 .accessibilityLabel("Now Playing, \(metadata.title)")
                 .accessibilityValue("\(playlist ?? metadata.podcast), \(playback.positionText.elapsed)")
-                Button("Back 15 Seconds", systemImage: "gobackward.15") { playback.skip(-15) }
-                    .labelStyle(.iconOnly).frame(width: 44, height: 44)
+                Button { playback.skip(-15) } label: {
+                    Image(systemName: "gobackward.15").frame(width: 44, height: 44).contentShape(Rectangle())
+                }
+                .accessibilityLabel("Back 15 Seconds")
                 Button { playback.toggle() } label: {
                     Image(systemName: playback.wantsPlayback ? "pause.fill" : "play.fill")
                         .font(.title3).frame(width: 44, height: 44).contentShape(Rectangle())
                 }
                 .buttonStyle(.borderless)
                 .accessibilityLabel(playback.wantsPlayback ? "Pause" : "Play")
-                Button("Forward 30 Seconds", systemImage: "goforward.30") { playback.skip(30) }
-                    .labelStyle(.iconOnly).frame(width: 44, height: 44)
+                Button { playback.skip(30) } label: {
+                    Image(systemName: "goforward.30").frame(width: 44, height: 44).contentShape(Rectangle())
+                }
+                .accessibilityLabel("Forward 30 Seconds")
             }
             .padding(.horizontal, 12)
             .overlay(alignment: .bottom) { PhonePositionLine(playback: playback) }

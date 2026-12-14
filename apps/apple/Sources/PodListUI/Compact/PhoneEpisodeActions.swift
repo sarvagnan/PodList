@@ -279,10 +279,14 @@ struct PhoneEpisodeEditStatus: View {
             Button("Retry Download") { app.retryDownloadFailure() }.frame(minHeight: 44)
         }
         if let undoTitle {
-            Button(undoTitle) { Task { await editing.reverse() } }.disabled(editing.busy).frame(minHeight: 44)
+            Button { Task { await editing.reverse() } } label: {
+                Text(undoTitle).frame(minHeight: 44).contentShape(Rectangle())
+            }.disabled(editing.busy)
         }
         if let redoTitle {
-            Button(redoTitle) { Task { await editing.reverse(redo: true) } }.disabled(editing.busy).frame(minHeight: 44)
+            Button { Task { await editing.reverse(redo: true) } } label: {
+                Text(redoTitle).frame(minHeight: 44).contentShape(Rectangle())
+            }.disabled(editing.busy)
         }
     }
 }
