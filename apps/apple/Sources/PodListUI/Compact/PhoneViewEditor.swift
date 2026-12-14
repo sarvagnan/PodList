@@ -45,6 +45,7 @@ struct PhoneViewEditor: SwiftUI.View {
     @State private var draft: ViewEditorDraft
     @State private var saving = false
     @State private var error: String?
+    @State private var nameProblem: String?
     @State private var rename = ""
     @State private var renaming = false
     @State private var revision = 0
@@ -81,12 +82,18 @@ struct PhoneViewEditor: SwiftUI.View {
 
     private func changed() {
         error = nil
+        validateName()
         editor.stageViewDraft(draft, in: "phone")
         revision += 1
     }
 
+    private func validateName() {
+        nameProblem = creating || draft.touched.contains(.name)
+            ? ViewNames.problem(value.name, views: app.library?.state.views ?? [], excluding: value.id) : nil
+    }
+
     private var problem: String? {
-        if creating || draft.touched.contains(.name), let issue = ViewNames.problem(value.name, views: app.library?.state.views ?? [], excluding: value.id) { return issue }
+        if let nameProblem { return nameProblem }
         if dateMode == "days", let text = draft.numbers[.published],
            let issue = FormNumbers.lastDaysProblem(text, locale: locale) { return issue }
         if let text = draft.numbers[.limit], let issue = FormNumbers.countProblem(text, locale: locale) { return issue }
@@ -159,7 +166,9 @@ struct PhoneViewEditor: SwiftUI.View {
             .toolbar {
                 ToolbarItem(placement: .cancellationAction) {
                     Button(creating ? "Cancel" : "Close") {
-                        if creating || problem != nil || error != nil || draft.touched.isEmpty { discard() } else { save(close: true) }
+                        if creating || draft.touched.isEmpty { discard() }
+                        else if problem != nil || error != nil { dismiss() }
+                        else { save(close: true) }
                     }.disabled(saving)
                 }
                 if !creating, let editing = app.editing, editing.history.undo?.name == "Edit View" {
@@ -182,7 +191,7 @@ struct PhoneViewEditor: SwiftUI.View {
                     field(.name, \.name).wrappedValue = rename
                 }
             }
-            .onChange(of: app.library?.snapshotIdentity) { receive() }
+            .onChange(of: app.library?.snapshotIdentity, initial: true) { receive(); validateName() }
             .task(id: revision) {
                 guard !creating, !draft.touched.isEmpty, problem == nil else { return }
                 do { try await Task.sleep(for: .milliseconds(420)) } catch { return }
