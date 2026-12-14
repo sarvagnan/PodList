@@ -199,6 +199,41 @@ import XCTest
         capture("Saved View")
     }
 
+    func testBatchQueueInInactivePlaylist() {
+        launch("standalone")
+        button("All Episodes").tap()
+        button("Select").tap()
+        button("Episode 4, Design").tap()
+        button("Episode 3, Science").tap()
+        let add = app.buttons["Add to Playlist"]
+        XCTAssertTrue(add.waitForExistence(timeout: 5), app.debugDescription)
+        add.tap()
+        XCTAssertTrue(app.staticTexts["2 Episodes in list order"].waitForExistence(timeout: 5))
+        button("Walk").tap()
+        app.navigationBars["Add to Playlist"].buttons["Cancel"].tap()
+        XCTAssertTrue(app.staticTexts["2 Selected"].waitForExistence(timeout: 5))
+        add.tap()
+        button("Walk").tap()
+        XCTAssertFalse(app.buttons["Play Now"].exists)
+        app.buttons["Play Next"].tap()
+        XCTAssertTrue(button("Undo Play Next").exists)
+        app.tabBars.buttons["Playlists"].tap()
+        XCTAssertTrue(button("Default, 2 Entries").label.contains("Active"))
+        button("Walk, 3 Entries").tap()
+        let cursor = button("Resume Here, Position 5:00")
+        let third = button("Episode 3, Science")
+        let fourth = button("Episode 4, Design")
+        XCTAssertLessThan(cursor.frame.midY, third.frame.midY)
+        XCTAssertLessThan(third.frame.midY, fourth.frame.midY)
+        XCTAssertTrue(app.buttons["Play"].exists)
+        capture("Batch Next in inactive Playlist")
+        button("Undo Play Next").tap()
+        XCTAssertTrue(button("Redo Play Next").exists)
+        XCTAssertFalse(third.exists)
+        XCTAssertFalse(fourth.exists)
+        XCTAssertTrue(cursor.exists)
+    }
+
     func testPlaylistUndo() {
         launch("standalone")
         app.tabBars.buttons["Playlists"].tap()
