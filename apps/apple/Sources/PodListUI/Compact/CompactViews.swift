@@ -165,6 +165,16 @@ struct CompactProgress: View {
                 if !editing, let scrubbing { playback.seek(scrubbing); self.scrubbing = nil }
             }
             .accessibilityLabel("Position")
+            .overlay {
+                Canvas { context, size in
+                    for row in playback.chapterRows where row.chapter.start > 0 && row.chapter.start < duration {
+                        let x = 14 + (size.width - 28) * row.chapter.start / duration
+                        context.fill(Path(CGRect(x: x, y: size.height / 2 - 4, width: 1, height: 8)), with: .color(.primary.opacity(0.55)))
+                    }
+                }
+                .allowsHitTesting(false).accessibilityHidden(true)
+            }
+            .onChange(of: playback.displayedEpisodeID) { scrubbing = nil }
             #else
             ProgressView(value: position, total: duration)
             #endif

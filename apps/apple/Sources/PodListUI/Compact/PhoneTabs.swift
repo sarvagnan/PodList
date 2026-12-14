@@ -15,6 +15,7 @@ struct PhoneTabs: View {
     @State private var restored = false
     @State private var nowPlaying = false
     @State private var playlist: BrowseItem?
+    @State private var playerChoices: [BrowseItem] = []
     @State private var panel: PhonePlaylistPanel?
     @State private var viewRequest: PhoneViewRequest?
 
@@ -69,10 +70,7 @@ struct PhoneTabs: View {
         }
         .sheet(isPresented: $nowPlaying) {
             if let playback = app.playback {
-                PhonePlayerDrawer(app: app, playback: playback, playlist: playlist) { id in
-                    nowPlaying = false
-                    navigation.showPlaylist(id)
-                }
+                PhonePlayerDrawer(app: app, playback: playback, playlist: playlist, playlists: playerChoices)
             }
         }
         .onChange(of: sections, initial: true) {
@@ -82,6 +80,7 @@ struct PhoneTabs: View {
                    snapshot.device == app.library?.deviceID { navigation = snapshot.navigation }
                 restored = true
             }
+            playerChoices = sections.first { $0.kind == .playlists }?.items ?? []
             navigation.reconcile(sections)
             updatePlaylist()
         }
