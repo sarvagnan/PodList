@@ -133,8 +133,12 @@ private struct PhoneSubscriptionSettings: SwiftUI.View {
 
     private func amount(_ title: String, value: Binding<Double?>, fallback: Double?) -> some SwiftUI.View {
         LabeledContent(title) {
-            TextField(fallback.map { "Default (\($0.formatted()))" } ?? "Default", value: value, format: .number)
-                .keyboardType(.decimalPad).multilineTextAlignment(.trailing)
+            HStack(spacing: 4) {
+                TextField(fallback.map { "Default (\($0.formatted()))" } ?? "Default", value: value, format: .number)
+                    .keyboardType(.decimalPad).multilineTextAlignment(.trailing)
+                    .accessibilityLabel("\(title) in seconds")
+                Text("sec").fixedSize().accessibilityHidden(true)
+            }
         }
     }
 

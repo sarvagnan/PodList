@@ -57,8 +57,12 @@ struct PhonePreferences: SwiftUI.View {
     }
 
     private func seconds(_ title: String, _ value: Binding<Double>) -> some SwiftUI.View {
-        LabeledContent("\(title) (seconds)") {
-            TextField(title, value: value, format: .number).keyboardType(.decimalPad).multilineTextAlignment(.trailing)
+        LabeledContent(title) {
+            HStack(spacing: 4) {
+                TextField(title, value: value, format: .number).keyboardType(.decimalPad).multilineTextAlignment(.trailing)
+                    .accessibilityLabel("\(title) in seconds")
+                Text("sec").fixedSize().accessibilityHidden(true)
+            }
         }
     }
 
