@@ -21,7 +21,7 @@ public struct PodListPhoneRoot: View {
     }
 }
 
-/// Sidebar, Episodes and Episode details. On iPhone the split view collapses into one stack.
+/// Shared presentation and edit commands. Each device owns its navigation.
 struct PhoneLibrary: View {
     let app: ApplicationModel
     @State private var sections: [BrowseSection] = []
@@ -41,6 +41,53 @@ struct PhoneLibrary: View {
     @State private var feedAddress = ""
 
     var body: some View {
+        Group {
+            if sections.isEmpty { ProgressView() }
+            else if UIDevice.current.userInterfaceIdiom == .phone {
+                PhoneTabs(app: app, sections: sections, settings: { showingSettings = true },
+                          subscribe: { feedAddress = ""; addingPodcast = true }) { action, episode in
+                    perform(action.id, for: episode, downloadLabel: action.label)
+                }
+                .id(app.library?.deviceID)
+            } else {
+                tablet
+            }
+        }
+        .sheet(isPresented: $showingSettings) { PhoneSettings(app: app) }
+        .sheet(item: $episodeToAdd) { episode in
+            if let editing = app.editing {
+                PhoneAddToPlaylist(episode: episode, playlists: playlists, library: app.library, editing: editing)
+            }
+        }
+        .sheet(isPresented: $nowPlaying) {
+            if let playback = app.playback {
+                CompactNowPlaying(playback: playback).presentationDetents([.large]).presentationDragIndicator(.visible)
+            }
+        }
+        .alert("Add Podcast", isPresented: $addingPodcast) {
+            TextField("Feed Address", text: $feedAddress)
+                .keyboardType(.URL).textInputAutocapitalization(.never).autocorrectionDisabled()
+            Button("Cancel", role: .cancel) {}
+            Button("Subscribe") { subscribe(feedAddress) }
+        } message: {
+            Text("Enter the address of a podcast’s feed.")
+        }
+        .alert("Episode Action Unavailable", isPresented: Binding(
+            get: { episodeActionFailure != nil },
+            set: { if !$0 { episodeActionFailure = nil } }
+        ), presenting: episodeActionFailure) { _ in
+            Button("OK", role: .cancel) {}
+        } message: { message in
+            Text(message)
+        }
+        .onChange(of: app.library?.snapshotIdentity, initial: true) {
+            sections = app.browseSections([.views, .playlists, .subscriptions])
+            playlists = sections.first { $0.kind == .playlists }?.items ?? []
+            libraryEmpty = sections.allSatisfy { $0.items.isEmpty }
+        }
+    }
+
+    private var tablet: some View {
         NavigationSplitView {
             PhoneSidebar(sections: sections, isEmpty: libraryEmpty, selection: $destination)
                 .navigationTitle("PodList")
@@ -79,37 +126,7 @@ struct PhoneLibrary: View {
                 if let playback = app.playback { CompactMiniPlayer(playback: playback) { nowPlaying = true } }
             }
         }
-        .sheet(isPresented: $showingSettings) { PhoneSettings(app: app) }
-        .sheet(item: $episodeToAdd) { episode in
-            if let editing = app.editing {
-                PhoneAddToPlaylist(episode: episode, playlists: playlists, library: app.library, editing: editing)
-            }
-        }
-        .sheet(isPresented: $nowPlaying) {
-            if let playback = app.playback {
-                CompactNowPlaying(playback: playback).presentationDetents([.large]).presentationDragIndicator(.visible)
-            }
-        }
-        .alert("Add Podcast", isPresented: $addingPodcast) {
-            TextField("Feed Address", text: $feedAddress)
-                .keyboardType(.URL).textInputAutocapitalization(.never).autocorrectionDisabled()
-            Button("Cancel", role: .cancel) {}
-            Button("Subscribe") { subscribe(feedAddress) }
-        } message: {
-            Text("Enter the address of a podcast’s feed.")
-        }
-        .alert("Episode Action Unavailable", isPresented: Binding(
-            get: { episodeActionFailure != nil },
-            set: { if !$0 { episodeActionFailure = nil } }
-        ), presenting: episodeActionFailure) { _ in
-            Button("OK", role: .cancel) {}
-        } message: { message in
-            Text(message)
-        }
-        .onChange(of: app.library?.snapshotIdentity, initial: true) {
-            sections = app.browseSections([.views, .playlists, .subscriptions])
-            playlists = sections.first { $0.kind == .playlists }?.items ?? []
-            libraryEmpty = sections.allSatisfy { $0.items.isEmpty }
+        .onChange(of: sections, initial: true) {
             item = LibraryBrowse.item(destination, in: sections)
             if item == nil { destination = nil }
         }
@@ -288,6 +305,7 @@ struct PhoneEpisodeList: View {
 struct PhoneEpisodeDetails: View {
     let app: ApplicationModel
     let episode: BrowseEpisode
+    var add: (() -> Void)? = nil
     let play: () -> Void
     @State private var details: BrowseEpisodeDetails?
 
@@ -302,9 +320,13 @@ struct PhoneEpisodeDetails: View {
                         Text(details?.detail ?? episode.detail).font(.caption).foregroundStyle(.secondary)
                     }
                 }
-                Button("Play", systemImage: "play.fill", action: play)
+                Button(episode.playlistID == nil ? "Play Now" : "Play from Here", systemImage: "play.fill", action: play)
                     .buttonStyle(.borderedProminent)
                     .disabled(!PhoneEpisodeCommands(editing: app.editing, playback: app.playback).canPlay)
+                if let add {
+                    Button("Add to Playlist", systemImage: "plus", action: add)
+                        .buttonStyle(.bordered).disabled(app.editing?.busy != false)
+                }
                 if let notes = details?.notes, !notes.isEmpty {
                     Text(notes).textSelection(.enabled)
                 }

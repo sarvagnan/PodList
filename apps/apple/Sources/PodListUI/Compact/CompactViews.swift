@@ -208,6 +208,7 @@ struct CompactMiniPlayer: View {
 /// The large Now Playing: the sheet on iPhone and iPad, full screen on Apple TV.
 struct CompactNowPlaying: View {
     let playback: PlaybackController
+    var artworkWidth: CGFloat = 320
 
     var body: some View {
         VStack(spacing: 24) {
@@ -215,7 +216,7 @@ struct CompactNowPlaying: View {
                 #if os(tvOS)
                 .frame(maxWidth: 512)
                 #else
-                .frame(maxWidth: 320)
+                .frame(maxWidth: artworkWidth)
                 #endif
             VStack(spacing: 4) {
                 Text(playback.metadata?.title ?? "Not Playing").font(.title2.bold()).multilineTextAlignment(.center)

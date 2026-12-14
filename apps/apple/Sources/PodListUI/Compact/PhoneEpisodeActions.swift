@@ -7,6 +7,7 @@ struct PhoneEpisodeLink: View {
     let app: ApplicationModel
     let episode: BrowseEpisode
     let swipes: EpisodeSwipeSettings
+    var open: (() -> Void)? = nil
     let perform: (BrowseEpisodeActions.Item) -> Void
     @Environment(\.layoutDirection) private var layout
 
@@ -27,7 +28,24 @@ struct PhoneEpisodeLink: View {
     var body: some View {
         let input = Input(episode: episode, swipes: swipes, layout: layout)
         let actions = resolved?.0 == input ? resolved?.1 : nil
-        NavigationLink(value: episode.id) { CompactEpisodeRow(episode: episode) }
+        Group {
+            if let open {
+                HStack(spacing: 4) {
+                    Button(action: open) { CompactEpisodeRow(episode: episode).contentShape(Rectangle()) }
+                        .buttonStyle(.plain)
+                    Button {
+                        perform(.init(id: .addToPlaylist, label: .add))
+                    } label: {
+                        Image(systemName: "plus").font(.title3).frame(width: 44, height: 44).contentShape(Rectangle())
+                    }
+                    .buttonStyle(.borderless)
+                    .accessibilityLabel("Add to Playlist, \(episode.title)")
+                    .disabled(app.editing?.busy != false)
+                }
+            } else {
+                NavigationLink(value: episode.id) { CompactEpisodeRow(episode: episode) }
+            }
+        }
             .swipeActions(edge: .leading) { swipeButton(actions?.leading) }
             .swipeActions(edge: .trailing) { swipeButton(actions?.trailing) }
             .contextMenu { actionButtons(actions?.items ?? []) }

@@ -211,3 +211,26 @@ func phonePagesThroughTheCatalogueWithoutTruncation(count: Int) async throws {
     await list.load(.search, state: fixtureState(), now: 1, store: db.episodeStore, search: "unmatched")
     #expect(list.episodes.isEmpty && !list.hasMore)
 }
+
+@Test func phoneTabsRestoreIndependentHistoriesAndRespectWidePaneChoices() throws {
+    var navigation = PhoneNavigation()
+    navigation[.views].open(.view("all"))
+    navigation[.views].anchor = "a"
+    navigation[.views].inspect("b")
+    navigation[.search].search = "Science"
+    navigation.showPlaylist("default")
+    let data = try JSONEncoder().encode(navigation)
+    var restored = try JSONDecoder().decode(PhoneNavigation.self, from: data)
+    #expect(restored == navigation)
+    #expect(restored.tab == .playlists)
+    #expect(restored[.views].compactPath == [.list(.view("all")), .episode("b")])
+    restored[.views].compactPath.removeLast()
+    #expect(restored[.views].anchor == "a" && restored[.views].sidebarHidden)
+    restored[.views].inspect("a")
+    restored[.views].showSidebar()
+    #expect(restored[.views].episodeID == nil && !restored[.views].sidebarHidden)
+    restored[.playlists].open(.playlist("removed"))
+    restored.reconcile(LibraryBrowse.sections([.views, .playlists], state: fixtureState(), subscriptions: []))
+    #expect(restored[.playlists].compactPath.isEmpty)
+    #expect(restored[.views].destination == .view("all") && restored[.search].search == "Science")
+}
