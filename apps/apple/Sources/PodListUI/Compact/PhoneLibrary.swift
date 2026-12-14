@@ -179,6 +179,10 @@ struct PhoneSettings: View {
     var body: some View {
         NavigationStack {
             Form {
+                PhoneConnection(app: app)
+                if let editor = app.libraryEditing {
+                    Button("Show Getting Started in Views") { editor.showGettingStarted = true; dismiss() }
+                }
                 Section("Episode Swipes") {
                     EpisodeSwipePickers(preferences: app.episodeSwipePreferences)
                 }

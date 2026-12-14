@@ -244,7 +244,11 @@ private struct PhoneTabContent: View {
     }
 
     private var sidebar: some View {
-        List(items) { item in
+        List {
+            if tab == .views, let editor = app.libraryEditing, editor.showGettingStarted {
+                PhoneIntroduction(editor: editor, subscribe: subscribe)
+            }
+            ForEach(items) { item in
             Button {
                 trail.open(item.destination)
             } label: {
@@ -267,10 +271,11 @@ private struct PhoneTabContent: View {
             .buttonStyle(.plain)
             .listRowBackground(item.destination == trail.destination ? Color.accentColor.opacity(0.14) : nil)
             .accessibilityAddTraits(item.destination == trail.destination ? .isSelected : [])
+            }
         }
         .navigationTitle(tab.rawValue)
         .overlay {
-            if items.isEmpty {
+            if items.isEmpty && !(tab == .views && app.libraryEditing?.showGettingStarted == true) {
                 ContentUnavailableView(tab == .library ? "No Podcasts" : "No \(tab.rawValue)", systemImage: tab.symbol)
             }
         }
@@ -291,7 +296,7 @@ private struct PhoneTabContent: View {
             if app.isStandalone { await app.refreshFeeds(.all) } else { await app.sync() }
         }
         .safeAreaInset(edge: .bottom) {
-            if let status = app.feedRefreshIssue?.message ?? app.feedRefreshStatus {
+            if let status = app.feedRefreshIssue?.message ?? app.feedRefreshStatus ?? app.syncError {
                 Text(status).font(.footnote).foregroundStyle(.secondary).padding(.horizontal)
             }
         }
