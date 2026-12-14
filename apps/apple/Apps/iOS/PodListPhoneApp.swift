@@ -44,7 +44,7 @@ struct PodListPhoneApp: App {
 
     var body: some Scene {
         WindowGroup {
-            PodListPhoneRoot(app: PodListSession.app)
+            PhoneWindow()
         }
         .onChange(of: scenePhase) { _, phase in
             // Keep the listening tail when the app leaves the screen.

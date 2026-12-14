@@ -9,7 +9,12 @@ public struct PodListPhoneRoot: View {
 
     @State private var incoming: PhoneIncoming?
 
-    public init(app: ApplicationModel) { self.app = app }
+    @Binding private var sharedURL: URL?
+
+    public init(app: ApplicationModel, sharedURL: Binding<URL?> = .constant(nil)) {
+        self.app = app
+        _sharedURL = sharedURL
+    }
 
     public var body: some View {
         Group {
@@ -21,6 +26,11 @@ public struct PodListPhoneRoot: View {
             guard let request = PhoneAlerts.shared.opened else { return }
             incoming = request
             PhoneAlerts.shared.opened = nil
+        }
+        .onChange(of: sharedURL, initial: true) {
+            guard let url = sharedURL else { return }
+            incoming = PhoneIncoming(url: url, device: app.library?.deviceID)
+            sharedURL = nil
         }
         .onOpenURL { incoming = PhoneIncoming(url: $0, device: app.library?.deviceID) }
         .onContinueUserActivity(CSSearchableItemActionType) { activity in

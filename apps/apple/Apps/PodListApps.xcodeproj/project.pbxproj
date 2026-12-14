@@ -7,14 +7,19 @@
 	objects = {
 
 /* Begin PBXBuildFile section */
+		10D22C89BAAFF70BEFCBAD69 /* PhoneWindow.swift in Sources */ = {isa = PBXBuildFile; fileRef = 73EDD1A69E8D222DB0523F08 /* PhoneWindow.swift */; };
 		187A1B288C1C1294A82A97DA /* PhoneTourTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = 3F4B28F7263D393CD7A0346B /* PhoneTourTests.swift */; };
+		19D54ED2C718EF1601329A68 /* PhoneExchange.swift in Sources */ = {isa = PBXBuildFile; fileRef = C2E4B72A952B9B75FD57D68B /* PhoneExchange.swift */; };
 		19F9B0CB2AA55235311467EE /* AppIntents.swift in Sources */ = {isa = PBXBuildFile; fileRef = 55E621A4679297B0101ED34A /* AppIntents.swift */; };
 		1AAF9F7F76204ABF9F6A8FD5 /* PodListPhoneApp.swift in Sources */ = {isa = PBXBuildFile; fileRef = 2349A3A509141474EB681225 /* PodListPhoneApp.swift */; };
+		1E1ACD0A862A956811FA2E5F /* PhoneExchange.swift in Sources */ = {isa = PBXBuildFile; fileRef = C2E4B72A952B9B75FD57D68B /* PhoneExchange.swift */; };
 		290151C4E71600FC74055724 /* LibraryFocus.swift in Sources */ = {isa = PBXBuildFile; fileRef = 3D34C2A098DE25189F30741B /* LibraryFocus.swift */; };
+		2E0CC45685A45AF908DF09A8 /* ShareController.swift in Sources */ = {isa = PBXBuildFile; fileRef = 91478E19E5FF90E303E33E83 /* ShareController.swift */; };
 		3950C89443FE2D549012D612 /* SpotlightIndex.swift in Sources */ = {isa = PBXBuildFile; fileRef = 9990E0A369DED3AC03CF3E88 /* SpotlightIndex.swift */; };
 		39B347CA2B4A71A7CE6177F1 /* Assets.xcassets in Resources */ = {isa = PBXBuildFile; fileRef = A17DE6AB72B0910B5EF8820A /* Assets.xcassets */; };
 		4400429872E2A5EE063ADEBB /* Assets.xcassets in Resources */ = {isa = PBXBuildFile; fileRef = DC5F16314F6721779FF15B8D /* Assets.xcassets */; };
 		440E7422B1404A9FB8C248AA /* Assets.xcassets in Resources */ = {isa = PBXBuildFile; fileRef = A17DE6AB72B0910B5EF8820A /* Assets.xcassets */; };
+		60AEA8F76736107BD78C59D1 /* PodListSharePhone.appex in Embed Foundation Extensions */ = {isa = PBXBuildFile; fileRef = 8E952471F4CEFCCCE5270F78 /* PodListSharePhone.appex */; settings = {ATTRIBUTES = (RemoveHeadersOnCopy, ); }; };
 		63EDC24433D65DDF4C440FF6 /* PodListUI in Frameworks */ = {isa = PBXBuildFile; productRef = EEC8A5FA4A353F09105D6599 /* PodListUI */; };
 		7A9E773F0F3E54C22D07E0E1 /* NowPlayingSnippet.swift in Sources */ = {isa = PBXBuildFile; fileRef = FA68A857F3A8700FF6A76841 /* NowPlayingSnippet.swift */; };
 		91C18B7E03DE1F1947E62752 /* Assets.xcassets in Resources */ = {isa = PBXBuildFile; fileRef = A17DE6AB72B0910B5EF8820A /* Assets.xcassets */; };
@@ -28,6 +33,13 @@
 /* End PBXBuildFile section */
 
 /* Begin PBXContainerItemProxy section */
+		6CDC052C18F6C0049F887AE7 /* PBXContainerItemProxy */ = {
+			isa = PBXContainerItemProxy;
+			containerPortal = 56CE994AB699DC26B3ACE71E /* Project object */;
+			proxyType = 1;
+			remoteGlobalIDString = 5487905993EDB3B1EC40B0E4;
+			remoteInfo = PodListSharePhone;
+		};
 		D5106C36C0941252A90BDB4F /* PBXContainerItemProxy */ = {
 			isa = PBXContainerItemProxy;
 			containerPortal = 56CE994AB699DC26B3ACE71E /* Project object */;
@@ -36,6 +48,20 @@
 			remoteInfo = PodListPhoneTour;
 		};
 /* End PBXContainerItemProxy section */
+
+/* Begin PBXCopyFilesBuildPhase section */
+		D2EAD188BDC0CD51EFE3A1C3 /* Embed Foundation Extensions */ = {
+			isa = PBXCopyFilesBuildPhase;
+			buildActionMask = 2147483647;
+			dstPath = "";
+			dstSubfolderSpec = 13;
+			files = (
+				60AEA8F76736107BD78C59D1 /* PodListSharePhone.appex in Embed Foundation Extensions */,
+			);
+			name = "Embed Foundation Extensions";
+			runOnlyForDeploymentPostprocessing = 0;
+		};
+/* End PBXCopyFilesBuildPhase section */
 
 /* Begin PBXFileReference section */
 		0152ADBBF983FAB03001965D /* IntentDonations.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = IntentDonations.swift; sourceTree = "<group>"; };
@@ -48,9 +74,13 @@
 		449022E245349451A8141CFE /* PodListPhoneTourTests.xctest */ = {isa = PBXFileReference; includeInIndex = 0; lastKnownFileType = wrapper.cfbundle; path = PodListPhoneTourTests.xctest; sourceTree = BUILT_PRODUCTS_DIR; };
 		55E621A4679297B0101ED34A /* AppIntents.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = AppIntents.swift; sourceTree = "<group>"; };
 		5FEFCDA926965BABBEAE08B5 /* PhoneTour.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = PhoneTour.swift; sourceTree = "<group>"; };
+		73EDD1A69E8D222DB0523F08 /* PhoneWindow.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = PhoneWindow.swift; sourceTree = "<group>"; };
+		8E952471F4CEFCCCE5270F78 /* PodListSharePhone.appex */ = {isa = PBXFileReference; includeInIndex = 0; lastKnownFileType = "wrapper.app-extension"; path = PodListSharePhone.appex; sourceTree = BUILT_PRODUCTS_DIR; };
+		91478E19E5FF90E303E33E83 /* ShareController.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ShareController.swift; sourceTree = "<group>"; };
 		9990E0A369DED3AC03CF3E88 /* SpotlightIndex.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = SpotlightIndex.swift; sourceTree = "<group>"; };
 		A17DE6AB72B0910B5EF8820A /* Assets.xcassets */ = {isa = PBXFileReference; lastKnownFileType = folder.assetcatalog; path = Assets.xcassets; sourceTree = "<group>"; };
 		C13DCB629319F3B204BCA6CA /* CarPlaySceneDelegate.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = CarPlaySceneDelegate.swift; sourceTree = "<group>"; };
+		C2E4B72A952B9B75FD57D68B /* PhoneExchange.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = PhoneExchange.swift; sourceTree = "<group>"; };
 		C9044755470502FBCE47F626 /* apple */ = {isa = PBXFileReference; lastKnownFileType = folder; name = apple; path = ..; sourceTree = SOURCE_ROOT; };
 		DC5F16314F6721779FF15B8D /* Assets.xcassets */ = {isa = PBXFileReference; lastKnownFileType = folder.assetcatalog; path = Assets.xcassets; sourceTree = "<group>"; };
 		F81B2012F62DDDEED1DAE0FC /* PodListPhone.app */ = {isa = PBXFileReference; includeInIndex = 0; lastKnownFileType = wrapper.application; path = PodListPhone.app; sourceTree = BUILT_PRODUCTS_DIR; };
@@ -85,12 +115,21 @@
 /* End PBXFrameworksBuildPhase section */
 
 /* Begin PBXGroup section */
+		0081EA79BC812052799172A8 /* PhoneShare */ = {
+			isa = PBXGroup;
+			children = (
+				91478E19E5FF90E303E33E83 /* ShareController.swift */,
+			);
+			path = PhoneShare;
+			sourceTree = "<group>";
+		};
 		15E4B9758AD237ADC6712348 /* Products */ = {
 			isa = PBXGroup;
 			children = (
 				F81B2012F62DDDEED1DAE0FC /* PodListPhone.app */,
 				41889B712B472CC83F133C89 /* PodListPhoneTour.app */,
 				449022E245349451A8141CFE /* PodListPhoneTourTests.xctest */,
+				8E952471F4CEFCCCE5270F78 /* PodListSharePhone.appex */,
 				2E1BF87F68C9977EAC78E31F /* PodListTV.app */,
 			);
 			name = Products;
@@ -102,6 +141,7 @@
 				95C34EEC93731187D4A09C3B /* apple */,
 				A2297CAEED7909500A6D307D /* iOS */,
 				9B95C9F7F46B7BCCE9F16262 /* Packages */,
+				0081EA79BC812052799172A8 /* PhoneShare */,
 				A3D42F8803CDF1B3B3BBC119 /* PhoneTour */,
 				BCC253F98F2D5E7C4FAA5CBE /* PhoneTourTests */,
 				7385BFFEBBE7BC3179DF6149 /* Shared */,
@@ -122,6 +162,7 @@
 			isa = PBXGroup;
 			children = (
 				A17DE6AB72B0910B5EF8820A /* Assets.xcassets */,
+				C2E4B72A952B9B75FD57D68B /* PhoneExchange.swift */,
 			);
 			path = Shared;
 			sourceTree = "<group>";
@@ -149,6 +190,7 @@
 				DC5F16314F6721779FF15B8D /* Assets.xcassets */,
 				C13DCB629319F3B204BCA6CA /* CarPlaySceneDelegate.swift */,
 				3D34C2A098DE25189F30741B /* LibraryFocus.swift */,
+				73EDD1A69E8D222DB0523F08 /* PhoneWindow.swift */,
 				2349A3A509141474EB681225 /* PodListPhoneApp.swift */,
 			);
 			path = iOS;
@@ -250,6 +292,23 @@
 			productReference = 449022E245349451A8141CFE /* PodListPhoneTourTests.xctest */;
 			productType = "com.apple.product-type.bundle.ui-testing";
 		};
+		5487905993EDB3B1EC40B0E4 /* PodListSharePhone */ = {
+			isa = PBXNativeTarget;
+			buildConfigurationList = 32260513A7CD02129717E284 /* Build configuration list for PBXNativeTarget "PodListSharePhone" */;
+			buildPhases = (
+				0352EF5515399DE0996E7076 /* Sources */,
+			);
+			buildRules = (
+			);
+			dependencies = (
+			);
+			name = PodListSharePhone;
+			packageProductDependencies = (
+			);
+			productName = PodListSharePhone;
+			productReference = 8E952471F4CEFCCCE5270F78 /* PodListSharePhone.appex */;
+			productType = "com.apple.product-type.app-extension";
+		};
 		7A8313566FDF61FB6F79C31A /* PodListPhone */ = {
 			isa = PBXNativeTarget;
 			buildConfigurationList = D98CAAFB5E6DCF5BE2627C7B /* Build configuration list for PBXNativeTarget "PodListPhone" */;
@@ -257,10 +316,12 @@
 				DF806860F7D7D44AC022F8C4 /* Sources */,
 				1FFF59FC06813883B5190399 /* Resources */,
 				BEAD7E004103EC42BDCDEF72 /* Frameworks */,
+				D2EAD188BDC0CD51EFE3A1C3 /* Embed Foundation Extensions */,
 			);
 			buildRules = (
 			);
 			dependencies = (
+				E7E66DF840701BE0F9207B9F /* PBXTargetDependency */,
 			);
 			name = PodListPhone;
 			packageProductDependencies = (
@@ -289,6 +350,9 @@
 						ProvisioningStyle = Automatic;
 						TestTargetID = 291B2062D63B366FA2CB40A2;
 					};
+					5487905993EDB3B1EC40B0E4 = {
+						ProvisioningStyle = Automatic;
+					};
 					7A8313566FDF61FB6F79C31A = {
 						ProvisioningStyle = Automatic;
 					};
@@ -312,6 +376,7 @@
 			projectRoot = "";
 			targets = (
 				7A8313566FDF61FB6F79C31A /* PodListPhone */,
+				5487905993EDB3B1EC40B0E4 /* PodListSharePhone */,
 				291B2062D63B366FA2CB40A2 /* PodListPhoneTour */,
 				3FBD3628D55FC5BFE07073BB /* PodListPhoneTourTests */,
 				225022F0965D9786B9EB0F83 /* PodListTV */,
@@ -349,6 +414,15 @@
 /* End PBXResourcesBuildPhase section */
 
 /* Begin PBXSourcesBuildPhase section */
+		0352EF5515399DE0996E7076 /* Sources */ = {
+			isa = PBXSourcesBuildPhase;
+			buildActionMask = 2147483647;
+			files = (
+				19D54ED2C718EF1601329A68 /* PhoneExchange.swift in Sources */,
+				2E0CC45685A45AF908DF09A8 /* ShareController.swift in Sources */,
+			);
+			runOnlyForDeploymentPostprocessing = 0;
+		};
 		1A299B09D339426C1830BEA0 /* Sources */ = {
 			isa = PBXSourcesBuildPhase;
 			buildActionMask = 2147483647;
@@ -374,6 +448,8 @@
 				F0B79E660A770A6BAC02E01A /* IntentDonations.swift in Sources */,
 				290151C4E71600FC74055724 /* LibraryFocus.swift in Sources */,
 				7A9E773F0F3E54C22D07E0E1 /* NowPlayingSnippet.swift in Sources */,
+				1E1ACD0A862A956811FA2E5F /* PhoneExchange.swift in Sources */,
+				10D22C89BAAFF70BEFCBAD69 /* PhoneWindow.swift in Sources */,
 				1AAF9F7F76204ABF9F6A8FD5 /* PodListPhoneApp.swift in Sources */,
 				3950C89443FE2D549012D612 /* SpotlightIndex.swift in Sources */,
 			);
@@ -395,9 +471,34 @@
 			target = 291B2062D63B366FA2CB40A2 /* PodListPhoneTour */;
 			targetProxy = D5106C36C0941252A90BDB4F /* PBXContainerItemProxy */;
 		};
+		E7E66DF840701BE0F9207B9F /* PBXTargetDependency */ = {
+			isa = PBXTargetDependency;
+			target = 5487905993EDB3B1EC40B0E4 /* PodListSharePhone */;
+			targetProxy = 6CDC052C18F6C0049F887AE7 /* PBXContainerItemProxy */;
+		};
 /* End PBXTargetDependency section */
 
 /* Begin XCBuildConfiguration section */
+		151A47C672F72E1BC033B3FB /* Debug */ = {
+			isa = XCBuildConfiguration;
+			buildSettings = {
+				APPLICATION_EXTENSION_API_ONLY = YES;
+				CODE_SIGN_ENTITLEMENTS = Shared/Extension.entitlements;
+				GENERATE_INFOPLIST_FILE = YES;
+				INFOPLIST_FILE = PhoneShare/Info.plist;
+				LD_RUNPATH_SEARCH_PATHS = (
+					"$(inherited)",
+					"@executable_path/Frameworks",
+					"@executable_path/../../Frameworks",
+				);
+				PRODUCT_BUNDLE_IDENTIFIER = "$(PODLIST_PHONE_ID).share";
+				PRODUCT_NAME = PodListSharePhone;
+				SDKROOT = iphoneos;
+				SKIP_INSTALL = YES;
+				TARGETED_DEVICE_FAMILY = "1,2";
+			};
+			name = Debug;
+		};
 		1B4AB757719740BBDB805932 /* Release */ = {
 			isa = XCBuildConfiguration;
 			buildSettings = {
@@ -417,6 +518,26 @@
 			};
 			name = Release;
 		};
+		2CE7EC3B5018CB73F4C43403 /* Release */ = {
+			isa = XCBuildConfiguration;
+			buildSettings = {
+				APPLICATION_EXTENSION_API_ONLY = YES;
+				CODE_SIGN_ENTITLEMENTS = Shared/Extension.entitlements;
+				GENERATE_INFOPLIST_FILE = YES;
+				INFOPLIST_FILE = PhoneShare/Info.plist;
+				LD_RUNPATH_SEARCH_PATHS = (
+					"$(inherited)",
+					"@executable_path/Frameworks",
+					"@executable_path/../../Frameworks",
+				);
+				PRODUCT_BUNDLE_IDENTIFIER = "$(PODLIST_PHONE_ID).share";
+				PRODUCT_NAME = PodListSharePhone;
+				SDKROOT = iphoneos;
+				SKIP_INSTALL = YES;
+				TARGETED_DEVICE_FAMILY = "1,2";
+			};
+			name = Release;
+		};
 		712B3C3B20C1301CFC5270FA /* Release */ = {
 			isa = XCBuildConfiguration;
 			buildSettings = {
@@ -429,7 +550,7 @@
 					"@executable_path/Frameworks",
 				);
 				OTHER_SWIFT_FLAGS = "$(inherited) -package-name apple";
-				PRODUCT_BUNDLE_IDENTIFIER = app.podlist.ios;
+				PRODUCT_BUNDLE_IDENTIFIER = "$(PODLIST_PHONE_ID)";
 				SDKROOT = iphoneos;
 				TARGETED_DEVICE_FAMILY = "1,2";
 			};
@@ -495,6 +616,7 @@
 				MTL_ENABLE_DEBUG_INFO = INCLUDE_SOURCE;
 				MTL_FAST_MATH = YES;
 				ONLY_ACTIVE_ARCH = YES;
+				PODLIST_PHONE_ID = app.podlist.ios;
 				PRODUCT_NAME = PodList;
 				SWIFT_ACTIVE_COMPILATION_CONDITIONS = DEBUG;
 				SWIFT_OPTIMIZATION_LEVEL = "-Onone";
@@ -594,7 +716,7 @@
 					"@executable_path/Frameworks",
 				);
 				OTHER_SWIFT_FLAGS = "$(inherited) -package-name apple";
-				PRODUCT_BUNDLE_IDENTIFIER = app.podlist.ios;
+				PRODUCT_BUNDLE_IDENTIFIER = "$(PODLIST_PHONE_ID)";
 				SDKROOT = iphoneos;
 				TARGETED_DEVICE_FAMILY = "1,2";
 			};
@@ -653,6 +775,7 @@
 				MARKETING_VERSION = 0.1.0;
 				MTL_ENABLE_DEBUG_INFO = NO;
 				MTL_FAST_MATH = YES;
+				PODLIST_PHONE_ID = app.podlist.ios;
 				PRODUCT_NAME = PodList;
 				SWIFT_COMPILATION_MODE = wholemodule;
 				SWIFT_OPTIMIZATION_LEVEL = "-O";
@@ -680,6 +803,15 @@
 /* End XCBuildConfiguration section */
 
 /* Begin XCConfigurationList section */
+		32260513A7CD02129717E284 /* Build configuration list for PBXNativeTarget "PodListSharePhone" */ = {
+			isa = XCConfigurationList;
+			buildConfigurations = (
+				151A47C672F72E1BC033B3FB /* Debug */,
+				2CE7EC3B5018CB73F4C43403 /* Release */,
+			);
+			defaultConfigurationIsVisible = 0;
+			defaultConfigurationName = Debug;
+		};
 		3DF052D750B6CEC54E5DB870 /* Build configuration list for PBXNativeTarget "PodListPhoneTourTests" */ = {
 			isa = XCConfigurationList;
 			buildConfigurations = (
