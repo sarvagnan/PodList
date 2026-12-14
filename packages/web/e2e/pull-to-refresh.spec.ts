@@ -24,6 +24,45 @@ const fullPull = [4, 8, 14, 25, 42, 60, 80, 100]
 const feedRequest = /\/api\/subscriptions\/[^/]+\/refresh(\?.*)?$/
 
 for (const width of [390, 1440]) {
+  test(`Reduce Motion keeps the list still and names the touch threshold at ${width}px`, async ({
+    page,
+    context
+  }) => {
+    const demo: { base: string; stop: () => void } = await startDemo()
+    try {
+      await page.emulateMedia({ reducedMotion: "reduce" })
+      await page.setViewportSize({ width, height: 740 })
+      await page.goto(`${demo.base}/library`)
+      await page.getByRole("link", { name: "Deep Field", exact: true }).click()
+      const rows = page.locator("[data-pull-content]")
+      await expect(rows.locator('[data-row="0"]')).toBeVisible()
+      const before = (await rows.boundingBox())!
+      const cue = page.locator("[data-pull-indicator]")
+      const pull = await touchPull(context, page, before.x + 30, before.y + 50)
+      await pull.move([4, 8, 14, 25, 42, 60])
+      await expect(cue.getByText("Keep pulling")).toBeInViewport()
+      await expect(cue.getByText("Release to refresh")).toBeHidden()
+      expect((await rows.boundingBox())!.y).toBe(before.y)
+      const position = await cue.boundingBox()
+      await pull.release()
+      await expect(cue).toBeHidden()
+      await pull.move(fullPull)
+      await expect(cue.getByText("Release to refresh")).toBeInViewport()
+      await expect(cue.getByText("Keep pulling")).toBeHidden()
+      expect(await cue.boundingBox()).toEqual(position)
+      expect((await rows.boundingBox())!.y).toBe(before.y)
+      await pull.release()
+      await expect(cue).toBeHidden()
+      await expect(
+        page.getByRole("status").filter({ hasText: "Deep Field is up to date" })
+      ).toBeVisible()
+    } finally {
+      demo.stop()
+    }
+  })
+}
+
+for (const width of [390, 1440]) {
   test(`refresh feedback stays in view at the bottom of the Library at ${width}px`, async ({
     page
   }) => {
@@ -150,6 +189,26 @@ async function wheelSamples(page: Page, samples: number[]) {
 
 test.describe("wide browser", () => {
   test.use({ viewport: { width: 1440, height: 800 }, isMobile: false })
+
+  test("a reduced-motion trackpad pull refreshes without waiting for release", async ({ page }) => {
+    const demo: { base: string; stop: () => void } = await startDemo()
+    try {
+      await page.emulateMedia({ reducedMotion: "reduce" })
+      await page.goto(`${demo.base}/library`)
+      await expect(page.getByRole("link", { name: "Deep Field", exact: true })).toBeVisible()
+      const rows = page.locator("[data-pull-content]")
+      const before = await rows.boundingBox()
+      await wheelSamples(page, [-21, -23])
+      await expect(page.getByText("Keep pulling")).toBeInViewport()
+      expect(await rows.boundingBox()).toEqual(before)
+      const request = page.waitForRequest(feedRequest)
+      await wheelSamples(page, [-21, -23, -25, -31])
+      await request
+      await expect(page.locator("[data-pull-indicator]")).toBeHidden()
+    } finally {
+      demo.stop()
+    }
+  })
 
   test("only the list scrolls and pulls, and wheel notches don't refresh", async ({
     page,

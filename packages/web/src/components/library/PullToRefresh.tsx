@@ -46,16 +46,19 @@ export function PullListContents({ children }: { readonly children: ReactNode })
   if (desktopBuild) return children
   return (
     <div data-pull-motion="" className="relative">
-      <div
-        aria-hidden="true"
-        className="pointer-events-none absolute inset-x-0 top-0 z-10 h-(--pull-distance) overflow-clip data-pinned:fixed motion-reduce:overflow-visible"
-      >
+      <div className="pointer-events-none absolute inset-x-0 top-0 z-10 h-(--pull-distance) overflow-clip data-pinned:fixed motion-reduce:overflow-visible">
         <div
           data-pull-indicator=""
           hidden
-          className="absolute bottom-1 left-1/2 grid size-8 -translate-x-1/2 place-items-center rounded-full border bg-card text-muted-foreground shadow data-armed:border-primary data-armed:text-primary motion-reduce:top-0"
+          className="group absolute bottom-1 left-1/2 grid size-8 -translate-x-1/2 place-items-center rounded-full border bg-card text-muted-foreground shadow data-armed:border-primary data-armed:text-primary motion-reduce:fixed motion-reduce:inset-auto motion-reduce:top-(--cue-top) motion-reduce:right-(--cue-right) motion-reduce:flex motion-reduce:h-auto motion-reduce:w-max motion-reduce:translate-x-0 motion-reduce:items-center motion-reduce:gap-1.5 motion-reduce:px-3 motion-reduce:py-1.5 motion-reduce:text-small motion-reduce:font-medium"
         >
-          <ArrowDown className="size-4" />
+          <ArrowDown aria-hidden="true" className="size-4" />
+          <span className="hidden motion-reduce:grid" aria-live="polite">
+            <span className="col-start-1 row-start-1 group-data-armed:invisible">Keep pulling</span>
+            <span className="invisible col-start-1 row-start-1 group-data-armed:visible">
+              Release to refresh
+            </span>
+          </span>
         </div>
       </div>
       <div data-pull-content="">{children}</div>
@@ -107,6 +110,8 @@ export function PullToRefresh({ root }: { readonly root: RefObject<HTMLElement |
       if (hint) hint.hidden = true
       motion?.removeAttribute("data-pulling")
       motion?.style.removeProperty("--pull-distance")
+      motion?.style.removeProperty("--cue-top")
+      motion?.style.removeProperty("--cue-right")
       browserHint?.parentElement?.removeAttribute("data-pinned")
       motion = undefined
       browserHint = undefined
@@ -124,6 +129,16 @@ export function PullToRefresh({ root }: { readonly root: RefObject<HTMLElement |
           const bottom =
             scroll === viewport ? window.innerHeight - stack : scroll.getBoundingClientRect().bottom
           const top = motion.getBoundingClientRect().top
+          if (window.matchMedia("(prefers-reduced-motion: reduce)").matches) {
+            // Anchor the reduced-motion cue to the header, even when expanded settings
+            // put the list off screen. Measure once, never on each move.
+            const header = area.querySelector("header")?.getBoundingClientRect()
+            motion.style.setProperty("--cue-top", `${Math.max(8, (header?.bottom ?? top) - 38)}px`)
+            motion.style.setProperty(
+              "--cue-right",
+              `${viewport.clientWidth - (header?.right ?? viewport.clientWidth) + 20}px`
+            )
+          }
           // Expanded podcast settings can push the Episodes below the visible page.
           browserHint?.parentElement?.toggleAttribute(
             "data-pinned",
