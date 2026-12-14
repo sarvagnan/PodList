@@ -29,7 +29,10 @@ struct PhoneTabs: View {
                 Tab(tab.rawValue, systemImage: tab.symbol, value: tab) {
                     PhoneTabContent(app: app, tab: tab, sections: sections, trail: $navigation[tab],
                                     settings: settings, subscribe: subscribe, perform: perform,
-                                    playlistPanel: { panel = $0 }, findEpisodes: { navigation.tab = .search },
+                                    playlistPanel: { panel = $0 }, showPodcast: { id in
+                                        navigation[.library].open(.subscription(id))
+                                        navigation.tab = .library
+                                    }, findEpisodes: { navigation.tab = .search },
                                     editView: { id, search in
                                         guard let editor = app.libraryEditing else { return }
                                         viewRequest = .make(editor: editor, existing: id.flatMap { app.library?.savedView($0) }, search: search)
@@ -133,6 +136,7 @@ private struct PhoneTabContent: View {
     let perform: (BrowseEpisodeActions.Item, BrowseEpisode) -> Void
 
     let playlistPanel: (PhonePlaylistPanel) -> Void
+    let showPodcast: (String) -> Void
     let findEpisodes: () -> Void
     let editView: (String?, String?) -> Void
     @State private var summary = ""
@@ -431,7 +435,7 @@ private struct PhoneTabContent: View {
         if let held, held.id == trail.episodeID {
             PhoneEpisodeDetails(app: app, episode: held, add: {
                 perform(.init(id: .addToPlaylist, label: .add), held)
-            }) {
+            }, showPodcast: showPodcast) {
                 perform(.init(id: .play, label: held.playlistID == nil ? .playNow : .playFromHere), held)
             }
             .id(held.id)

@@ -268,6 +268,11 @@ private struct ShowNotesResource: NSViewRepresentable {
     }
 }
 
+#endif
+
+#if os(macOS) || os(iOS)
+import Foundation
+
 /// Preserve publisher link text without importing HTML or loading its resources.
 enum PlaybackShowNotes {
     static let seekScheme = "podlist-seek"

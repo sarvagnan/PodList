@@ -302,44 +302,4 @@ struct PhoneEpisodeList: View {
     }
 }
 
-struct PhoneEpisodeDetails: View {
-    let app: ApplicationModel
-    let episode: BrowseEpisode
-    var add: (() -> Void)? = nil
-    let play: () -> Void
-    @State private var details: BrowseEpisodeDetails?
-
-    var body: some View {
-        ScrollView {
-            VStack(alignment: .leading, spacing: 16) {
-                HStack(alignment: .top, spacing: 16) {
-                    CompactArtwork(url: details?.artworkURL ?? episode.artworkURL, size: .standard).frame(width: 96)
-                    VStack(alignment: .leading, spacing: 4) {
-                        Text(episode.title).font(.title3.bold())
-                        Text(details?.podcast ?? "").foregroundStyle(.secondary)
-                        Text(details?.detail ?? episode.detail).font(.caption).foregroundStyle(.secondary)
-                    }
-                }
-                Button(episode.playlistID == nil ? "Play Now" : "Play from Here", systemImage: "play.fill", action: play)
-                    .buttonStyle(.borderedProminent)
-                    .disabled(!PhoneEpisodeCommands(editing: app.editing, playback: app.playback).canPlay)
-                if let add {
-                    Button("Add to Playlist", systemImage: "plus", action: add)
-                        .buttonStyle(.bordered).disabled(app.editing?.busy != false)
-                }
-                if let notes = details?.notes, !notes.isEmpty {
-                    Text(notes).textSelection(.enabled)
-                }
-            }
-            .padding()
-            .frame(maxWidth: .infinity, alignment: .leading)
-        }
-        .navigationTitle("Episode")
-        .navigationBarTitleDisplayMode(.inline)
-        .task(id: episode.id) {
-            details = nil
-            details = await BrowseEpisodeList.details(episode.id, app: app)
-        }
-    }
-}
 #endif
