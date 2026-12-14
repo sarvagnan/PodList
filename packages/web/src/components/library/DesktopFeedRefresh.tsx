@@ -71,11 +71,13 @@ export function FeedRefreshStatus({ className }: { readonly className?: string }
   const message =
     status.kind === "finished"
       ? status.message
-      : status.podcast
-        ? `Refreshing ${status.podcast.title}…`
-        : status.checked === status.total
-          ? "Refreshing feeds…"
-          : `Checking feed ${status.checked + 1} of ${status.total}…`
+      : status.podcast?.checked
+        ? "Syncing Library…"
+        : status.podcast
+          ? `Refreshing ${status.podcast.title}…`
+          : status.checked === status.total
+            ? "Refreshing feeds…"
+            : `Checking feed ${status.checked + 1} of ${status.total}…`
   const error = status.kind === "finished" && status.error
   const actionClass = desktopBuild
     ? buttonClass

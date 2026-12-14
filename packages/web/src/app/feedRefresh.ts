@@ -31,9 +31,18 @@ const refreshAtom = runtime
         context.set(feedRefreshAtom, { kind: "running", checked: 0, total: 1, podcast })
         yield* Effect.gen(function* () {
           const status = yield* SubscriptionRef.get(data.status)
-          if (!status.ready) yield* data.sync
-          const result = yield* library.refreshSubscription(subscriptionId, { force: true })
-          if (result._tag === "Checked") yield* data.sync
+          if (!status.ready && !podcast.checked) yield* data.sync
+          const result =
+            podcast.checked ?? (yield* library.refreshSubscription(subscriptionId, { force: true }))
+          if (result._tag === "Checked" && (yield* Effect.result(data.sync))._tag === "Failure") {
+            context.set(feedRefreshAtom, {
+              kind: "finished",
+              message: `Feed checked, but the Library couldn’t sync. Retry to sync ${title}.`,
+              error: true,
+              podcast: { ...podcast, checked: result }
+            })
+            return
+          }
           const added = result._tag === "Checked" ? (result.added ?? 0) : 0
           const message =
             result._tag === "NotDue"

@@ -2,9 +2,14 @@ import { Effect, SubscriptionRef } from "effect"
 import type { DataLayer } from "../data/DataLayer.ts"
 import { pageControls } from "../data/PagedRead.ts"
 import { feedRefreshMessage } from "../lib/feedRefreshMessage.ts"
-import type { LibraryClient } from "../library/LibraryClient.ts"
+import type { FeedRefreshResult, LibraryClient } from "../library/LibraryClient.ts"
 
-export type PodcastRefresh = { readonly subscriptionId: string; readonly title: string }
+export type PodcastRefresh = {
+  readonly subscriptionId: string
+  readonly title: string
+  /** A failed sync can be retried without contacting the publisher a second time. */
+  readonly checked?: Extract<FeedRefreshResult, { _tag: "Checked" }>
+}
 
 export type FeedRefresh =
   | { readonly kind: "idle" }

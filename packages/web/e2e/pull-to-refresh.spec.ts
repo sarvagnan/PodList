@@ -438,3 +438,32 @@ test("dragging a zoomed page pans it and does not refresh", async ({ page, conte
     demo.stop()
   }
 })
+
+test("a checked podcast retries only the failed Library sync", async ({ page }) => {
+  const demo: { base: string; stop: () => void } = await startDemo()
+  try {
+    let checks = 0
+    let failSync = false
+    await page.route(feedRequest, async (route) => {
+      checks++
+      failSync = true
+      await route.fulfill({ json: { _tag: "Updated", added: 2, changed: 0 } })
+    })
+    await page.route("**/api/sync/pull?**", (route) =>
+      failSync ? route.fulfill({ status: 503 }) : route.continue()
+    )
+    await page.goto(`${demo.base}/library`)
+    await page.getByRole("button", { name: "Refresh Deep Field" }).click()
+    const feedback = page.locator("[data-feedback-region]")
+    await expect(feedback.getByRole("alert")).toContainText(
+      "Feed checked, but the Library couldn’t sync"
+    )
+    failSync = false
+    await feedback.getByRole("button", { name: "Retry" }).click()
+    await expect(feedback.getByRole("status")).toContainText("2 new Episodes in Deep Field")
+    expect(checks).toBe(1)
+  } finally {
+    await page.unrouteAll({ behavior: "wait" })
+    demo.stop()
+  }
+})
