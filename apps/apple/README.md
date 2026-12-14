@@ -145,9 +145,10 @@ for text entry.
 
 ## iPhone, iPad, Apple TV and CarPlay
 
-A first, bare-minimum version (pod-apx.21), built but not yet run on a simulator or device.
-SwiftPM can't make iOS or tvOS app bundles, so `Apps/project.yml` describes two thin app targets
-over the local package's `PodListUI`. Regenerate `Apps/PodListApps.xcodeproj` with
+The iPhone uses [four tabs](../../docs/design/iphone.md). The iPad, Apple TV and CarPlay
+interfaces still have separate parity and verification work. The Xcode project packages the
+apps, the phone simulator test host, the Share extension and the widget bundle.
+Regenerate `Apps/PodListApps.xcodeproj` with
 `xcodegen generate` in `Apps/` after changing it. With the module-cache environment above:
 
 ```sh
@@ -157,14 +158,17 @@ xcodebuild build -project Apps/PodListApps.xcodeproj -scheme PodListTV \
   -destination 'generic/platform=tvOS Simulator' -derivedDataPath .build/xcode-apps CODE_SIGNING_ALLOWED=NO
 ```
 
-- **PodListPhone** (`app.podlist.ios`, iPhone and iPad): Welcome connects to a server or starts
-  a Standalone Device, then a split view of Views, Playlists and Subscriptions, Episodes and
-  Episode details that collapses into one stack on iPhone. A bar shows the playing Episode;
-  it opens a Now Playing sheet. Audio continues in the background. A Standalone Device adds
-  podcasts by feed address.
-- **CarPlay** is an audio scene in the same app: Playlists and Views as lists, each Episode list,
-  then the system Now Playing. It needs the `com.apple.developer.carplay-audio` entitlement
-  (in `Apps/iOS/PodList.entitlements`) and a signing team before it can run.
+- **PodListPhone** (`app.podlist.ios`) opens a Standalone or server Library. The iPhone
+  has Views, Playlists, Library and Search tabs with separate navigation history, a mini
+  player and a Now Playing drawer. The iPad uses a split view. The [isolated phone
+  tour](../../docs/ui-grade/iphone-tour.md) explains the fixtures and evidence.
+- **Signing** requires a team, the app and extension identifiers (`.share` and `.widgets`)
+  and a shared App Group named `group.app.podlist.ios`. Set `PODLIST_PHONE_ID` for
+  another bundle identity. Both extensions and the App Group follow that setting.
+- **CarPlay** presents Playlists, Views, Episodes and system Now Playing. Ordinary
+  builds need only the App Group. For a team approved for
+  `com.apple.developer.carplay-audio`, pass
+  `PODLIST_PHONE_ENTITLEMENTS=iOS/PodList.entitlements` to xcodebuild.
 - **PodListTV** (`app.podlist.tv`): connects to a server, browses Views and Playlists, and plays
   in a full-screen Now Playing. It doesn't download, and keeps its database in Caches.
 

@@ -48,7 +48,9 @@ targets:
         # The shared integration files use package-scoped Library APIs.
         OTHER_SWIFT_FLAGS: "$(inherited) -package-name apple"
         INFOPLIST_FILE: iOS/Info.plist
-        CODE_SIGN_ENTITLEMENTS: iOS/PodList.entitlements
+        # Opt into the audio entitlement only with an approved CarPlay team.
+        PODLIST_PHONE_ENTITLEMENTS: Shared/Extension.entitlements
+        CODE_SIGN_ENTITLEMENTS: "$(PODLIST_PHONE_ENTITLEMENTS)"
         TARGETED_DEVICE_FAMILY: "1,2"
         ASSETCATALOG_COMPILER_APPICON_NAME: AppIcon
   PodListSharePhone:
