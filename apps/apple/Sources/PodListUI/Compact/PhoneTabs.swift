@@ -13,6 +13,8 @@ struct PhoneTabs: View {
     @AppStorage("phone.lastNavigation") private var lastNavigation: Data?
     @Environment(\.scenePhase) private var phase
     @State private var navigation = PhoneNavigation()
+    @AppStorage("PodList.focus") private var focusData: Data?
+    @State private var focus = PhoneFocusHistory()
     @State private var restored = false
     @State private var nowPlaying = false
     @State private var playlist: BrowseItem?
@@ -23,6 +25,7 @@ struct PhoneTabs: View {
     private struct Snapshot: Codable {
         let device: String
         let navigation: PhoneNavigation
+        var focus: PhoneFocusHistory?
     }
 
     var body: some View {
@@ -81,11 +84,15 @@ struct PhoneTabs: View {
             guard !sections.isEmpty else { return }
             if !restored {
                 if let saved = saved ?? lastNavigation, let snapshot = try? JSONDecoder().decode(Snapshot.self, from: saved),
-                   snapshot.device == app.library?.deviceID { navigation = snapshot.navigation }
+                   snapshot.device == app.library?.deviceID {
+                    navigation = snapshot.navigation
+                    focus = snapshot.focus ?? PhoneFocusHistory()
+                }
                 restored = true
             }
             playerChoices = sections.first { $0.kind == .playlists }?.items ?? []
             navigation.reconcile(sections)
+            applyFocus()
             updatePlaylist()
         }
         .onChange(of: linkedDestination, initial: true) {
@@ -100,9 +107,10 @@ struct PhoneTabs: View {
             navigation[navigation.tab] = PhoneTrail(destination: value)
         }
         .onChange(of: app.playback?.queueTarget) { updatePlaylist() }
-        .onChange(of: navigation) {
+        .onChange(of: focusData) { applyFocus() }
+        .onChange(of: SnapshotState(navigation: navigation, focus: focus)) {
             guard restored, let device = app.library?.deviceID else { return }
-            saved = try? JSONEncoder().encode(Snapshot(device: device, navigation: navigation))
+            saved = try? JSONEncoder().encode(Snapshot(device: device, navigation: navigation, focus: focus))
         }
         // A fresh scene after a cold launch may have no restoration data. Coalesce
         // scroll and search changes before writing the fallback to this Device.
@@ -114,6 +122,17 @@ struct PhoneTabs: View {
         .onChange(of: phase) {
             if phase == .background, restored, let saved { lastNavigation = saved }
         }
+    }
+
+    private struct SnapshotState: Equatable {
+        let navigation: PhoneNavigation
+        let focus: PhoneFocusHistory
+    }
+
+    private func applyFocus() {
+        guard restored, let device = app.library?.deviceID else { return }
+        let request = focusData.flatMap { try? JSONDecoder().decode(PhoneFocus.self, from: $0) }
+        focus.apply(request, device: device, sections: sections, navigation: &navigation)
     }
 
     private func updatePlaylist() {

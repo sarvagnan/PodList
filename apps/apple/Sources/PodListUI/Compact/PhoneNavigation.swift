@@ -86,3 +86,41 @@ struct PhoneTrail: Codable, Equatable {
         sidebarHidden = false
     }
 }
+
+/// A Focus changes the visible list only. Keep the pre-Focus navigation across
+/// relaunches and transitions between Focus modes, scoped to this Library.
+package struct PhoneFocus: Codable, Equatable, Sendable {
+    let device: String
+    let link: URL
+    package init(device: String, link: URL) { self.device = device; self.link = link }
+}
+
+struct PhoneFocusHistory: Codable, Equatable {
+    private(set) var previous: PhoneNavigation?
+    private(set) var active: PhoneFocus?
+
+    mutating func apply(_ request: PhoneFocus?, device: String, sections: [BrowseSection],
+                        navigation: inout PhoneNavigation) {
+        let destination: Destination?
+        switch request.flatMap({ PodListLink(url: $0.link) }) {
+        case .view(let id): destination = .view(id)
+        case .playlist(let id): destination = .playlist(id)
+        default: destination = nil
+        }
+        guard let request, request.device == device, let destination,
+              LibraryBrowse.item(destination, in: sections) != nil else {
+            if var original = previous {
+                original.reconcile(sections)
+                navigation = original
+            }
+            self = Self()
+            return
+        }
+        guard request != active else { return }
+        if previous == nil { previous = navigation }
+        active = request
+        if case .view = destination { navigation.tab = .views }
+        else { navigation.tab = .playlists }
+        navigation[navigation.tab] = PhoneTrail(destination: destination)
+    }
+}

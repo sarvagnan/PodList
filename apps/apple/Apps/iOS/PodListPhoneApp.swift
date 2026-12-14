@@ -47,6 +47,7 @@ struct PodListPhoneApp: App {
         }
         .onChange(of: scenePhase) { _, phase in
             // Keep the listening tail when the app leaves the screen.
+            if phase == .active { Task { await LibraryFocus.refresh() } }
             if phase == .background { PodListSession.app.playback?.flush() }
         }
     }

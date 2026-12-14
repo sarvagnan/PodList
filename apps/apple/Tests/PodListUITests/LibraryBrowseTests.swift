@@ -282,3 +282,30 @@ func phonePagesThroughTheCatalogueWithoutTruncation(count: Int) async throws {
     #expect(try await store.sharedEpisodeIDs(url: URL(string: a.audioUrl)!) == ["a"])
     #expect(try await store.sharedEpisodeIDs(url: URL(string: a.audioUrl + "?other")!).isEmpty)
 }
+
+@Test func phoneFocusRestoresOriginalBrowseStateAcrossModeChangesAndDeletion() throws {
+    let state = fixtureState()
+    let sections = LibraryBrowse.sections([.views, .playlists], state: state, subscriptions: [])
+    var history = PhoneFocusHistory()
+    var navigation = PhoneNavigation()
+    navigation.tab = .search
+    navigation[.search].search = "Saturn"
+    let original = navigation
+    let focus = PhoneFocus(device: "d", link: PodListLink.view("all").url)
+    history.apply(focus, device: "other", sections: sections, navigation: &navigation)
+    #expect(navigation == original)
+    history.apply(focus, device: "d", sections: sections, navigation: &navigation)
+    #expect(navigation.tab == .views && navigation[.views].destination == .view("all"))
+    navigation.tab = .library
+    history.apply(focus, device: "d", sections: sections, navigation: &navigation)
+    #expect(navigation.tab == .library)
+    let second = PhoneFocus(device: "d", link: PodListLink.playlist(state.activePlaylistId).url)
+    history.apply(second, device: "d", sections: sections, navigation: &navigation)
+    #expect(navigation.tab == .playlists)
+    history = try JSONDecoder().decode(PhoneFocusHistory.self, from: JSONEncoder().encode(history))
+    history.apply(second, device: "d", sections: sections.filter { $0.kind != .playlists }, navigation: &navigation)
+    #expect(navigation == original)
+    history.apply(focus, device: "d", sections: sections, navigation: &navigation)
+    history.apply(nil, device: "d", sections: sections, navigation: &navigation)
+    #expect(navigation == original)
+}
