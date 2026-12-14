@@ -493,6 +493,7 @@ private struct PhoneTabContent: View {
                     }
                 }
                 .onMove { offsets, target in reorder(offsets, to: target) }
+                .listRowInsets(.vertical, 6)
                 CompactPageFooter(app: app, list: list)
             }
             // Keep scrolling text above the translucent transport and tab bar.
