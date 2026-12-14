@@ -434,7 +434,7 @@ private struct PhoneTabContent: View {
                 if case let .view(id) = destination, let view = app.library?.savedView(id) {
                     VStack(alignment: .leading) {
                         PhoneViewCount(app: app, filter: view.filter, limit: view.limit)
-                        Text(summary).font(.footnote).foregroundStyle(.secondary)
+                        Text(summary).font(.footnote).foregroundStyle(.primary.opacity(0.8))
                     }
                 } else if destination == .search {
                     PhoneViewCount(app: app, filter: .init(text: query), limit: nil)
@@ -458,7 +458,7 @@ private struct PhoneTabContent: View {
                                 Image(systemName: selected.contains(episode.id) ? "checkmark.circle.fill" : "circle")
                                     .foregroundStyle(Color.accentColor).font(.title2)
                                 CompactEpisodeRow(episode: episode)
-                            }.contentShape(Rectangle())
+                            }.frame(minHeight: 56).contentShape(Rectangle())
                         }
                         .buttonStyle(.plain)
                         .accessibilityAddTraits(selected.contains(episode.id) ? .isSelected : [])
@@ -472,19 +472,23 @@ private struct PhoneTabContent: View {
                             searching = false
                             perform(action, episode)
                         }
+                        .frame(minHeight: 56)
                         .moveDisabled(tab != .playlists)
                     }
                 }
                 .onMove { offsets, target in reorder(offsets, to: target) }
                 CompactPageFooter(app: app, list: list)
             }
+            // Keep scrolling text above the translucent transport and tab bar.
+            .padding(.bottom, 4)
             .id(destination)
             .toolbar {
                 if tab != .playlists {
-                    Button(selecting ? "Cancel" : "Select") {
+                    Button(selecting ? "Cancel" : "Select", systemImage: selecting ? "xmark" : "checkmark.circle") {
                         searching = false
                         if selecting { endSelection() } else { selecting = true }
                     }
+                    .labelStyle(.iconOnly)
                 }
             }
             .safeAreaInset(edge: .bottom) {

@@ -9,7 +9,7 @@ struct PhoneViewCount: SwiftUI.View {
     @State private var label = "Counting…"
     private struct Request: Equatable { let filter: ViewFilter; let limit: Int64? }
     var body: some SwiftUI.View {
-        Text(label).font(.subheadline.monospacedDigit()).foregroundStyle(.secondary)
+        Text(label).font(.subheadline.monospacedDigit()).foregroundStyle(.primary.opacity(0.8))
             .task(id: Request(filter: filter, limit: limit)) {
                 guard let database = app.database else { return }
                 label = "Counting…"

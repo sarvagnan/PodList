@@ -16,12 +16,16 @@ struct PhonePlayerBar: View {
                     HStack(spacing: 10) {
                         CompactArtwork(url: metadata.artwork, size: .standard).frame(width: 36)
                         VStack(alignment: .leading, spacing: 1) {
-                            Text(metadata.title).font(.subheadline.weight(.semibold))
+                            ViewThatFits(in: .horizontal) {
+                                Text(metadata.title).fixedSize()
+                                Text(metadata.title).font(.caption.bold()).lineLimit(1)
+                            }
+                            .font(.subheadline.weight(.semibold))
                             HStack(spacing: 6) {
                                 if let playlist { Text(playlist) }
                                 Text(playback.positionText.elapsed).monospacedDigit().layoutPriority(1)
                             }
-                            .font(.caption).foregroundStyle(.primary)
+                            .font(.caption.weight(.medium)).foregroundStyle(Color(uiColor: .label))
                         }
                         .lineLimit(1)
                         .dynamicTypeSize(...DynamicTypeSize.xxxLarge)
