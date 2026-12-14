@@ -15,6 +15,7 @@ struct PhoneTabs: View {
     @State private var restored = false
     @State private var nowPlaying = false
     @State private var playlist: BrowseItem?
+    @State private var panel: PhonePlaylistPanel?
     @State private var viewRequest: PhoneViewRequest?
 
     private struct Snapshot: Codable {
@@ -28,6 +29,7 @@ struct PhoneTabs: View {
                 Tab(tab.rawValue, systemImage: tab.symbol, value: tab) {
                     PhoneTabContent(app: app, tab: tab, sections: sections, trail: $navigation[tab],
                                     settings: settings, subscribe: subscribe, perform: perform,
+                                    playlistPanel: { panel = $0 }, findEpisodes: { navigation.tab = .search },
                                     editView: { id, search in
                                         guard let editor = app.libraryEditing else { return }
                                         viewRequest = .make(editor: editor, existing: id.flatMap { app.library?.savedView($0) }, search: search)
@@ -40,6 +42,19 @@ struct PhoneTabs: View {
             }
         }
         .modifier(PhonePlayerAccessory(enabled: app.playback?.hasDisplay == true, player: miniPlayer))
+        .sheet(item: $panel) { panel in
+            if let editing = app.editing {
+                NavigationStack {
+                    switch panel {
+                    case .create:
+                        PhonePlaylistEditor(app: app, editing: editing, playlist: nil) { navigation.showPlaylist($0) }
+                    case .settings(let playlist):
+                        PhonePlaylistEditor(app: app, editing: editing, playlist: playlist) { navigation.showPlaylist($0) }
+                    case .trash: PhonePlaylistTrash(app: app, editing: editing)
+                    }
+                }
+            }
+        }
         .sheet(item: $viewRequest) { request in
             if let editor = app.libraryEditing {
                 PhoneViewEditor(app: app, editor: editor, request: request) { id in
@@ -117,6 +132,8 @@ private struct PhoneTabContent: View {
     let subscribe: () -> Void
     let perform: (BrowseEpisodeActions.Item, BrowseEpisode) -> Void
 
+    let playlistPanel: (PhonePlaylistPanel) -> Void
+    let findEpisodes: () -> Void
     let editView: (String?, String?) -> Void
     @State private var summary = ""
 
@@ -218,7 +235,15 @@ private struct PhoneTabContent: View {
                 trail.open(item.destination)
             } label: {
                 HStack {
-                    Label(item.title, systemImage: PhoneSidebar.symbol(tab.section ?? .views, active: item.active))
+                    VStack(alignment: .leading) {
+                        Label(item.title, systemImage: PhoneSidebar.symbol(tab.section ?? .views, active: item.active))
+                        if case let .playlist(id) = item.destination, let playlist = app.library?.playlist(id) {
+                            HStack {
+                                Text("\(playlist.entries.count) Entries")
+                                if playlist.clearOnPlayed { Text("Clear on Played") }
+                            }.font(.caption).foregroundStyle(.secondary)
+                        }
+                    }
                     Spacer()
                     if item.active { Text("Active").font(.caption).foregroundStyle(.secondary) }
                     Image(systemName: "chevron.right").font(.caption.weight(.semibold)).foregroundStyle(.tertiary)
@@ -236,6 +261,10 @@ private struct PhoneTabContent: View {
             }
         }
         .toolbar {
+            if tab == .playlists {
+                Button("Trash", systemImage: "trash") { playlistPanel(.trash) }
+                Button("New Playlist", systemImage: "plus") { playlistPanel(.create) }
+            }
             if tab == .views {
                 Button("New View", systemImage: "plus") { editView(nil, nil) }
             }
@@ -283,6 +312,10 @@ private struct PhoneTabContent: View {
             if let destination {
                 rows(destination).navigationTitle(titles[destination] ?? tab.rawValue)
                     .toolbar {
+                        if case let .playlist(id) = destination, let playlist = app.library?.playlist(id) {
+                            if !playlist.entries.isEmpty { EditButton() }
+                            Button("Playlist Settings", systemImage: "gearshape") { playlistPanel(.settings(playlist)) }
+                        }
                         if case let .view(id) = destination {
                             Button("Edit View", systemImage: "slider.horizontal.3") { editView(id, nil) }
                         }
@@ -300,6 +333,14 @@ private struct PhoneTabContent: View {
         } else if list.episodes.isEmpty {
             if list.loading { ProgressView() }
             else if list.failed { CompactPageFooter(app: app, list: list) }
+            else if case let .playlist(id) = destination {
+                VStack {
+                    playlistHeader(id).padding()
+                    ContentUnavailableView {
+                        Label("Empty Playlist", systemImage: "music.note.list")
+                    } description: { Text("No current Entry.") } actions: { Button("Find Episodes", action: findEpisodes) }
+                }
+            }
             else if tab != .playlists, sections.first(where: { $0.kind == .subscriptions })?.items.isEmpty == true {
                 ContentUnavailableView {
                     Label("No Podcasts", systemImage: "books.vertical")
@@ -313,7 +354,12 @@ private struct PhoneTabContent: View {
             }
             else { ContentUnavailableView("No Episodes", systemImage: "waveform") }
         } else {
-            ScrollViewReader { proxy in
+            populated(destination)
+        }
+    }
+
+    private func populated(_ destination: Destination) -> some View {
+        ScrollViewReader { proxy in
                 List {
                     if case let .view(id) = destination, let view = app.library?.savedView(id) {
                         VStack(alignment: .leading) {
@@ -324,6 +370,7 @@ private struct PhoneTabContent: View {
                         PhoneViewCount(app: app, filter: .init(text: query), limit: nil)
                         Button("Save as View") { searching = false; editView(nil, query) }
                     }
+                    if case let .playlist(id) = destination { playlistHeader(id) }
                     ForEach(list.episodes) { episode in
                         PhoneEpisodeLink(app: app, episode: episode, swipes: app.episodeSwipePreferences.settings, open: {
                             searching = false
@@ -333,7 +380,9 @@ private struct PhoneTabContent: View {
                             searching = false
                             perform(action, episode)
                         }
+                        .moveDisabled(tab != .playlists)
                     }
+                    .onMove { offsets, target in reorder(offsets, to: target) }
                     CompactPageFooter(app: app, list: list)
                 }
                 .id(destination)
@@ -342,8 +391,34 @@ private struct PhoneTabContent: View {
                 .onScrollTargetVisibilityChange(idType: String.self) { ids in
                     if let first = ids.first { trail.anchor = first }
                 }
+        }
+    }
+
+    @ViewBuilder private func playlistHeader(_ id: String) -> some View {
+        if let library = app.library, let playlist = library.playlist(id) {
+            HStack {
+                if library.state.activePlaylistId == id {
+                    Label("Active", systemImage: "speaker.wave.2")
+                } else {
+                    Button(playlist.entries.isEmpty ? "Make Active" : "Play This") {
+                        Task { await app.editing?.playFromHere(playlistID: id, episodeID: playlist.cursor ?? playlist.entries.first?.episodeId) }
+                    }
+                    .buttonStyle(.borderedProminent)
+                }
+                Spacer()
+                if playlist.cursor == nil && !playlist.entries.isEmpty { Text("No current Entry").foregroundStyle(.secondary) }
             }
         }
+    }
+
+    private func reorder(_ offsets: IndexSet, to boundary: Int) {
+        guard case let .playlist(id) = trail.destination, let entries = app.library?.playlist(id)?.entries,
+              boundary <= entries.count, offsets.allSatisfy({ list.episodes.indices.contains($0) }) else { return }
+        let moved = Set(offsets.map { list.episodes[$0].id })
+        // The boundary after a partial page is still before the next unloaded Entry.
+        let before = boundary < list.episodes.count ? list.episodes[boundary].id
+            : boundary < entries.count ? entries[boundary].episodeId : nil
+        Task { await app.editing?.move(moved, playlistID: id, before: before) }
     }
 
     private func updateDetails() {

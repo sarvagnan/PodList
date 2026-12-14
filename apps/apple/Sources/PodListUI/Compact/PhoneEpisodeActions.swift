@@ -31,7 +31,21 @@ struct PhoneEpisodeLink: View {
         Group {
             if let open {
                 HStack(spacing: 4) {
-                    Button(action: open) { CompactEpisodeRow(episode: episode).contentShape(Rectangle()) }
+                    Button(action: open) {
+                        VStack(alignment: .leading) {
+                            CompactEpisodeRow(episode: episode)
+                            if let id = episode.playlistID, let lookup = app.library?.playlistEntries(id),
+                               let index = lookup.index(of: episode.id) {
+                                HStack {
+                                    if lookup.playlist.cursor == episode.id {
+                                        Text(app.library?.state.activePlaylistId == id ? "Current" : "Resume Here").bold()
+                                    }
+                                    Text("Position \(Presentation.time(lookup.playlist.entries[index].position))")
+                                        .monospacedDigit()
+                                }.font(.caption).foregroundStyle(.secondary)
+                            }
+                        }.contentShape(Rectangle())
+                    }
                         .buttonStyle(.plain)
                     Button {
                         perform(.init(id: .addToPlaylist, label: .add))
@@ -48,9 +62,23 @@ struct PhoneEpisodeLink: View {
         }
             .swipeActions(edge: .leading) { swipeButton(actions?.leading) }
             .swipeActions(edge: .trailing) { swipeButton(actions?.trailing) }
-            .contextMenu { actionButtons(actions?.items ?? []) }
-            .accessibilityActions { actionButtons(actions?.items ?? []) }
+            .contextMenu { actionButtons(actions?.items ?? []); entryActions }
+            .accessibilityActions { actionButtons(actions?.items ?? []); entryActions }
             .task(id: input) { await resolve(input) }
+    }
+
+    @ViewBuilder private var entryActions: some View {
+        if let id = episode.playlistID, let editing = app.editing, let lookup = app.library?.playlistEntries(id) {
+            if lookup.canMove([episode.id], down: false) {
+                Button("Move Up", systemImage: "arrow.up") { Task { await editing.move([episode.id], playlistID: id, down: false) } }
+            }
+            if lookup.canMove([episode.id], down: true) {
+                Button("Move Down", systemImage: "arrow.down") { Task { await editing.move([episode.id], playlistID: id, down: true) } }
+            }
+            Button("Remove from Playlist", systemImage: "minus.circle", role: .destructive) {
+                Task { await editing.remove([episode.id], playlistID: id) }
+            }
+        }
     }
 
     private func resolve(_ input: Input) async {
@@ -202,6 +230,7 @@ struct PhoneAddToPlaylist: View {
 struct PhoneEpisodeEditStatus: View {
     let app: ApplicationModel
     let editing: PlaylistEditingModel
+    @State private var notice: String?
     @State private var undoTitle: String?
     @State private var redoTitle: String?
 
@@ -209,6 +238,7 @@ struct PhoneEpisodeEditStatus: View {
 
     var body: some View {
         VStack(spacing: 0) {
+            if let notice { Text(notice).padding(.horizontal).padding(.top, 6) }
             if let error = editing.error ?? app.downloadError {
                 Text(error).foregroundStyle(.red).frame(maxWidth: .infinity, alignment: .leading)
                     .padding(.horizontal).padding(.top, 8)
@@ -224,6 +254,12 @@ struct PhoneEpisodeEditStatus: View {
         .buttonStyle(.borderless)
         .frame(maxWidth: .infinity)
         .background(.bar)
+        .task(id: editing.feedbackNotice?.id) {
+            guard let feedback = editing.feedbackNotice, feedback.expiresAt > Date() else { notice = nil; return }
+            notice = feedback.message
+            do { try await Task.sleep(for: .seconds(max(0, feedback.expiresAt.timeIntervalSinceNow))) } catch { return }
+            notice = nil
+        }
         .onChange(of: editing.history.undo?.id, initial: true) { _, id in
             undoTitle = id == nil ? nil : editing.undoTitle
         }
