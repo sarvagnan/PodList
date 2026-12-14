@@ -93,3 +93,25 @@ struct ListeningStatsScreenContent: Sendable {
         chartAccessibility = "Daily listening in \(projection.usesSeconds ? "seconds" : "minutes") for the last 30 days. Use Show Daily Table for exact values."
     }
 }
+
+#if os(macOS) || os(iOS)
+import PodListData
+
+@MainActor
+func observeListeningStats(in database: LocalDatabase, publish: @MainActor (ListeningStatsScreenContent) -> Void) async {
+    let store = database.episodeStore
+    await observeLibraryResults(in: database, affects: { $0.affectsListeningStats }) { minimum, _ in
+        guard let result = try? await store.listeningStatsSnapshot(), result.revision >= minimum else { return nil }
+        let data = result.value
+        let built = await prepareListeningStats(log: data.log, played: data.played, podcastTitles: data.podcastTitles)
+        guard !Task.isCancelled else { return nil }
+        publish(built)
+        return (result.revision, Int64(ceil(built.refreshAt.timeIntervalSince1970 * 1000)))
+    }
+}
+
+@concurrent private func prepareListeningStats(log: ListeningLog, played: [Played], podcastTitles: [String: String])
+    async -> ListeningStatsScreenContent {
+    ListeningStatsScreenContent(log: log, played: played, podcastTitles: podcastTitles)
+}
+#endif

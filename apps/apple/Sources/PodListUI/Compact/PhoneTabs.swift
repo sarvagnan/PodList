@@ -296,6 +296,9 @@ private struct PhoneTabContent: View {
             if app.isStandalone { await app.refreshFeeds(.all) } else { await app.sync() }
         }
         .safeAreaInset(edge: .bottom) {
+            if tab == .library, let editor = app.libraryEditing, editor.busy && editor.importTotal > 0 {
+                Button("Importing \(editor.importCompleted) of \(editor.importTotal) podcasts", action: settings)
+            }
             if let status = app.feedRefreshIssue?.message ?? app.feedRefreshStatus ?? app.syncError {
                 Text(status).font(.footnote).foregroundStyle(.secondary).padding(.horizontal)
             }
@@ -438,7 +441,7 @@ private struct PhoneTabContent: View {
                 .scrollDismissesKeyboard(.immediately)
                 .onAppear { if let anchor = trail.anchor { proxy.scrollTo(anchor, anchor: .top) } }
                 .onScrollTargetVisibilityChange(idType: String.self) { ids in
-                    if let first = ids.first { trail.anchor = first }
+                    if let first = ids.first, trail.anchor != first { trail.anchor = first }
                 }
         }
     }

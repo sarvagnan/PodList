@@ -169,6 +169,15 @@ struct PhoneSettings: View {
     var body: some View {
         NavigationStack {
             Form {
+                Section {
+                    NavigationLink("Listening Stats") { PhoneStatistics(app: app) }
+                    if let editor = app.libraryEditing, let library = app.library {
+                        NavigationLink("Import and Export OPML") { PhoneOPML(editor: editor, library: library) }
+                    }
+                }
+                if let library = app.library, let editing = app.editing {
+                    PhonePreferences(library: library, editing: editing).id(library.deviceID)
+                }
                 PhoneConnection(app: app)
                 if let editor = app.libraryEditing {
                     Button("Show Getting Started in Views") { editor.showGettingStarted = true; dismiss() }
