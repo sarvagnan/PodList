@@ -4,7 +4,9 @@ The PodListPhoneTour scheme installs a separate simulator app. Most tests open a
 
 For the offline playback test, the tour app creates a fresh on-disk Library and imports a ten-minute silent WAV into its own download store. It reopens those files after termination. The publisher URL is deliberately unreachable and there is no server. Check the displayed position to confirm the audio clock advances. This test does not exercise the network transfer or physical audio output.
 
-Run from `apps/apple/Apps` with Xcode and a disposable iPhone simulator. Regenerate with `xcodegen generate` after changing project.yml. Supply the simulator identifier in SIMULATOR_ID. The script uses a copy of the generated test configuration to retain system recordings for successful tests. Each run gets its own folder under `apps/apple/.build/iphone-evidence`.
+Run from `apps/apple/Apps` with Xcode and a disposable iPhone simulator. Use one simulator at a time. Verify the previous device is shut down before switching. The script blocks concurrent tours sharing the same user temporary directory. It cannot detect a simulator started separately in Xcode.
+
+Regenerate with `xcodegen generate` after changing project.yml. Supply the simulator identifier in SIMULATOR_ID. The script uses a copy of the generated test configuration to retain system recordings for successful tests. Each run gets its own folder under `apps/apple/.build/iphone-evidence`.
 
 ```sh
 ../scripts/iphone-tour.sh "$SIMULATOR_ID"
@@ -50,6 +52,7 @@ The tour host uses `app.podlist.ios.uitour`. The disposable production build abo
 | New Playlist | Select the current Episode. Check that Play Last is unavailable for its current Playlist. Choose New Playlist, enter the duplicate Walk, correct it to Walk home, then use Play Last. Undo removes only Walk home. |
 | Trash | Confirm Default has no rename or delete controls. Delete Walk, check its expiry in Trash and restore it with its position intact. |
 | Offline playback | Play Default, switch to Walk, skip 30 seconds, pause, terminate and relaunch. Check the exact paused time, resume and switch back to Default at its own position. |
+| Now Playing | Open the player from All Episodes, set 1.5× and End of Episode, remove the only upcoming entry and undo. Close the drawer and verify All Episodes returns with Default paused at 2:00. |
 | Playlists | Create and undo an empty Playlist. Select the Timeline segment, preview and cancel Rewind, then confirm it. Walk must show 0:45 in its row and in details while Default stays at 2:00. |
 | Episode | Read the two saved positions for the same Episode. Open a link to Episode 215 and check that the original Episode remains paused. |
 | Rotation | Show and hide the sidebar in landscape. Return to the same details in portrait. |
@@ -64,7 +67,11 @@ The cold link is injected into the same review binding used for incoming shared 
 
 All 12 recorded tests passed with no skips on the build containing the Rewind fix. The result bundle contains 12 recordings and 18 accessibility trees. During review, the application screenshots for landscape showed a portrait crop and the Skip Outro setting was truncated. Both affected tests passed again with a full-display landscape capture and the shorter unit beside the numeric field. Use the focused rerun for those screenshots. The separately installed PodListPhone build reopened the Workshop Playlist with the disposable cached Library intact.
 
-Xcode 27.2 ran the tour on the available iPhone 18 Pro simulator with iOS 27.2. The production Release build targeted generic iOS without signing. The app, Share and widget bundles all declare iOS 26 as their minimum. Repeat the tour on an iPhone SE (3rd generation) running iOS 26 and an iPhone 18 Pro Max running iOS 27.2 to check the smallest and largest layouts.
+Xcode 27.2 ran the original tour on the iPhone 18 Pro simulator with iOS 27.2. The production Release build targeted generic iOS without signing. The app, Share and widget bundles all declare iOS 26 as their minimum.
+
+On iPhone SE (3rd generation) with iOS 26.5, 16 of 17 tests passed on the first run. The contrast finding reproduced when the SE ran alone. The new Now Playing test passed separately. Reducing vertical row padding brought five full rows above the player at standard text size. A focused rerun passed the same accessibility audit without exclusions. These results span several builds.
+
+On iPhone 18 Pro Max with iOS 27.2, the focused accessibility audit passed. The run stopped during rotation when Apple simulator services crashed even with only this simulator running. Rotation, large text in dark mode, scrolling and Now Playing remain unverified on this size.
 
 Focused reruns verified View membership, batch queueing, Trash recovery and offline playback. The membership test activates the switch itself. Tapping the row label left the filter unchanged. Select now keeps its toolbar space during loading so a tap on Edit View reaches the intended control. The list accessibility audit passed again after this change.
 
