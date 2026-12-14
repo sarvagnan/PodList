@@ -197,3 +197,20 @@ private actor HeldAudioTransport: AudioDownloadTransport {
     #expect(await store.stored("manual") != nil)
     #expect(await store.stored(starred) != nil)
 }
+
+@MainActor @Test func backgroundAudioCompletionsStayWithTheirSessionInEitherOrder() {
+    let events = AudioBackgroundEvents()
+    var results: [Int] = []
+    events.register("a") { results.append(1) }
+    events.register("a") { results.append(2) }
+    events.finish("b")
+    #expect(results.isEmpty)
+    events.register("b") { results.append(3) }
+    #expect(results == [3])
+    events.finish("a")
+    events.register("a") { results.append(4) }
+    #expect(results == [3, 1, 2])
+    events.abandon("a")
+    events.abandon("a")
+    #expect(results == [3, 1, 2, 4])
+}

@@ -252,6 +252,7 @@ public final class ApplicationModel {
         }
     }
     @ObservationIgnored private var downloads: DownloadStore?
+    package var downloadSessionIdentifier: String? { downloads?.identifier }
     #if os(macOS) || os(iOS)
     var supportsManualDownloads: Bool { downloads != nil }
     #endif

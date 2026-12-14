@@ -21,6 +21,7 @@ private struct DownloadManifest: Codable {
 public actor DownloadStore {
     public let files: AudioFiles
     private let transport: any AudioDownloadTransport
+    public nonisolated let identifier: String
     private let manifestURL: URL
     private var manifest: DownloadManifest
     private var running: [String: (UUID, Task<Void, Never>)] = [:]
@@ -31,6 +32,7 @@ public actor DownloadStore {
 
     public init(directory: URL, identifier: String, transport: (any AudioDownloadTransport)? = nil,
                 changed: @escaping @Sendable ([String: DownloadStatus]) -> Void = { _ in }) throws {
+        self.identifier = identifier
         files = try AudioFiles(directory: directory)
         manifestURL = directory.appendingPathComponent("downloads.json")
         if FileManager.default.fileExists(atPath: manifestURL.path) {
@@ -174,7 +176,10 @@ public actor DownloadStore {
                 let result = try await transport.fetch(url) { [weak self] received, total in
                     Task { await self?.progress(id, token: token, received: received, total: total) }
                 }
-                defer { try? FileManager.default.removeItem(at: result.file) }
+                defer {
+                    try? FileManager.default.removeItem(at: result.file)
+                    result.retainUntilCommit()
+                }
                 guard running[id]?.0 == token, !Task.isCancelled else { return }
                 let bytes = try files.commit(result.file, id: id, expected: result.expectedBytes)
                 manifest.statuses[id]?.phase = .stored; manifest.statuses[id]?.received = bytes; manifest.statuses[id]?.total = bytes

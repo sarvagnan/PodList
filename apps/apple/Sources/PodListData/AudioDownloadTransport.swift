@@ -3,6 +3,14 @@ import Foundation
 public struct AudioTransfer: Sendable {
     public let file: URL
     public let expectedBytes: Int64
+    // Retain the session's delivery until DownloadStore commits or discards this file.
+    fileprivate var delivery: Delivery?
+    fileprivate final class Delivery: Sendable {
+        let group: DispatchGroup
+        init(_ group: DispatchGroup) { self.group = group; group.enter() }
+        deinit { group.leave() }
+    }
+    func retainUntilCommit() { withExtendedLifetime(delivery) {} }
     public init(file: URL, expectedBytes: Int64) { self.file = file; self.expectedBytes = expectedBytes }
 }
 public protocol AudioDownloadTransport: Sendable {
@@ -27,6 +35,7 @@ public final class URLSessionAudioTransport: NSObject, AudioDownloadTransport, U
     private var cancelled: Set<UUID> = []
     private var session: URLSession!
     private let temporaryDirectory: URL
+    private let deliveries = DispatchGroup()
 
     public init(identifier: String, directory: URL, background: Bool = Bundle.main.bundleIdentifier != nil) {
         temporaryDirectory = directory
@@ -91,9 +100,22 @@ public final class URLSessionAudioTransport: NSObject, AudioDownloadTransport, U
             }
             let file = temporaryDirectory.appendingPathComponent(UUID().uuidString + ".part")
             try FileManager.default.moveItem(at: location, to: file)
-            request.continuation.resume(returning: AudioTransfer(file: file, expectedBytes: response.expectedContentLength))
+            var transfer = AudioTransfer(file: file, expectedBytes: response.expectedContentLength)
+            #if os(iOS)
+            transfer.delivery = AudioTransfer.Delivery(deliveries)
+            #endif
+            request.continuation.resume(returning: transfer)
         } catch { request.continuation.resume(throwing: error) }
     }
+    #if os(iOS)
+    public func urlSessionDidFinishEvents(forBackgroundURLSession session: URLSession) {
+        guard let identifier = session.configuration.identifier else { return }
+        deliveries.notify(queue: .main) {
+            MainActor.assumeIsolated { AudioBackgroundEvents.shared.finish(identifier) }
+        }
+    }
+    #endif
+
     public func urlSession(_ session: URLSession, task: URLSessionTask, didCompleteWithError error: (any Error)?) {
         if let request = take(task) { request.continuation.resume(throwing: error ?? SyncResponseFailure("Incomplete download")) }
     }

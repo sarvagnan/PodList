@@ -1,3 +1,4 @@
+import PodListData
 import PodListAutomation
 import OSLog
 import PodListUI
@@ -34,8 +35,21 @@ import SwiftUI
     }
 }
 
+final class PhoneDelegate: NSObject, UIApplicationDelegate {
+    func application(_ application: UIApplication, handleEventsForBackgroundURLSession identifier: String,
+                     completionHandler: @escaping () -> Void) {
+        AudioBackgroundEvents.shared.register(identifier, completion: completionHandler)
+        Task {
+            let app = PodListSession.app
+            await app.prepareForIntent()
+            if app.downloadSessionIdentifier != identifier { AudioBackgroundEvents.shared.abandon(identifier) }
+        }
+    }
+}
+
 @main
 struct PodListPhoneApp: App {
+    @UIApplicationDelegateAdaptor(PhoneDelegate.self) private var delegate
     @Environment(\.scenePhase) private var scenePhase
 
     init() {
