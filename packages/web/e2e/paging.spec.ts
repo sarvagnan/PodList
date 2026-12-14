@@ -229,3 +229,27 @@ test("Mark all Played includes Episodes beyond the first server page", async ({ 
     demo.stop()
   }
 })
+
+test("opening and closing a View episode keeps the list at the same position", async ({ page }) => {
+  const demo = await startDemo({ large: true })
+  try {
+    await page.setViewportSize({ width: 1440, height: 800 })
+    await page.goto(`${demo.base}/views/short`)
+    await expect(page.getByRole("button", { name: "Load more" })).toBeVisible()
+    const list = page.locator("[data-list-scroll]")
+    await list.evaluate((element) => element.scrollTo(0, 3000))
+    const row = list.locator('[data-row="39"] [data-cell="title"]')
+    await expect(row).toBeInViewport()
+    const top = () => list.evaluate((element) => element.scrollTop)
+    const before = await top()
+    await row.click()
+    const close = page.getByRole("button", { name: "Close Episode" })
+    await expect(close).toBeVisible()
+    expect(await top()).toBe(before)
+    await close.click()
+    await expect(row).toBeFocused()
+    expect(await top()).toBe(before)
+  } finally {
+    demo.stop()
+  }
+})

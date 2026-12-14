@@ -132,7 +132,11 @@ function ViewDetail() {
   const open = useCallback(
     (episodeId: string, how?: { readonly replace: boolean }) => {
       if (desktopBuild) setSelection({ viewId, ids: emptySet })
-      return navigate({ search: { episode: episodeId }, replace: how?.replace ?? desktopBuild })
+      return navigate({
+        search: { episode: episodeId },
+        replace: how?.replace ?? desktopBuild,
+        ...(desktopBuild ? {} : { resetScroll: false })
+      })
     },
     [viewId, navigate]
   )
@@ -143,7 +147,7 @@ function ViewDetail() {
   }
   // Closing the panel puts focus back on the row it showed (WKEY-03).
   const closePanel = () => {
-    void navigate({ search: {} }).then(() => focusEpisodeRow(selected))
+    void navigate({ search: {}, resetScroll: false }).then(() => focusEpisodeRow(selected))
   }
   // The button goes away as the editor opens, so focus goes to the editor's heading.
   const startEditing = () => {
