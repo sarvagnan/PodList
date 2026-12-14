@@ -303,10 +303,29 @@ public final class ApplicationModel {
         return try await Task.detached { try open(id) }.value
     }
 
+    @ObservationIgnored private var launchWaiters: [CheckedContinuation<Void, Never>] = []
+
+    /// Shortcuts may start the same session concurrently with the window.
+    /// Wait for the cached Library, without waiting for the network refresh.
+    package func prepareForIntent() async {
+        guard starting else { return }
+        await withCheckedContinuation { waiter in
+            launchWaiters.append(waiter)
+            if !started { Task { await self.start() } }
+        }
+    }
+
+    private func finishLaunch() {
+        starting = false
+        let waiters = launchWaiters
+        launchWaiters.removeAll()
+        for waiter in waiters { waiter.resume() }
+    }
+
     public func start() async {
         guard !started else { return }
         started = true
-        defer { starting = false }
+        defer { if starting { finishLaunch() } }
         #if DEBUG && os(iOS) && targetEnvironment(simulator)
         if Bundle.main.bundleIdentifier == PhoneTourFixture.bundle, !automaticSync {
             do {
@@ -333,7 +352,7 @@ public final class ApplicationModel {
             connectionError = ConnectionValidation.message(for: error)
             return
         }
-        starting = false
+        finishLaunch()
         await sync()
         await offerBringOver(showPreview: false)
     }

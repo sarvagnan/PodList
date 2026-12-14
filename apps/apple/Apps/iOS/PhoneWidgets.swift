@@ -55,7 +55,7 @@ import WidgetKit
 
     static func perform(_ command: WidgetCommand, playlist: WidgetPlaylist?, expected: String?) async throws {
         let app = PodListSession.app
-        await app.start()
+        await app.prepareForIntent()
         guard let library = app.library, let editor = app.editing else { throw WidgetFailure.missing }
         let state = library.state
         switch command {

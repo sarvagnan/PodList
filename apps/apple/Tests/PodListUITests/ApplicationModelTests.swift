@@ -762,3 +762,22 @@ func factOnlyEditsWakeTheDownloadPlanner(protectedInCatalogue: Bool) async throw
     app.disconnect()
 }
 #endif
+
+@MainActor @Test func concurrentShortcutsOpenTheCacheBeforeTheFirstSyncCompletes() async throws {
+    let db = try await fixtureDatabase()
+    try await db.setMeta("registered", "true")
+    let store = MemoryConnectionStore(), transport = FakeTransport()
+    store.currentOrigin = "https://example.com"
+    await transport.holdNextPull()
+    let app = ApplicationModel(store: store, automaticSync: false, databaseFactory: { _ in db }, transportFactory: { _ in transport })
+    let first = Task { await app.prepareForIntent() }
+    let second = Task { await app.prepareForIntent() }
+    await transport.waitForPausedPull()
+    await first.value
+    await second.value
+    #expect(!app.starting)
+    #expect(app.library?.state == fixtureState())
+    await transport.releasePull()
+    while app.syncing { await Task.yield() }
+    #expect(await transport.paths.filter { $0.hasPrefix("/api/sync/pull") }.count == 1)
+}

@@ -41,7 +41,7 @@ public final class AutomationActions {
 
     public func resolveEpisodes(_ identifiers: [String]) async throws -> [AutomationEpisode] {
         guard let app else { throw AutomationFailure("PodList is not running.") }
-        await app.start()
+        await app.prepareForIntent()
         guard let database = app.database else { throw AutomationFailure("Open a Library in PodList first.") }
         return try await database.episodeStore.automationEpisodes(identifiers)
     }
@@ -53,9 +53,9 @@ public final class AutomationActions {
     public func perform(_ name: String, arguments: JSONValue = [:], undoManager: UndoManager? = nil) async throws -> JSONValue {
         try Self.validate(name, arguments)
         guard let app else { throw AutomationFailure("PodList is not running.") }
-        await app.start()
+        await app.prepareForIntent()
         guard let database = app.database else {
-            throw AutomationFailure("Open PodList and start on this Mac or connect to a Library first.")
+            throw AutomationFailure("Open PodList and choose a Library first.")
         }
         let editing = app.editing
         let player = app.playback

@@ -238,8 +238,10 @@ struct SubscriptionEntity: IndexedEntity {
     var displayRepresentation: DisplayRepresentation { .init(title: "\(title)") }
 }
 struct SubscriptionQuery: EntityStringQuery {
-    @MainActor private func all() -> [SubscriptionEntity] {
-        (AutomationRuntime.app?.library?.subscriptions ?? []).map { SubscriptionEntity(id: $0.id, title: $0.title, feed: $0.feedUrl) }
+    @MainActor private func all() async -> [SubscriptionEntity] {
+        guard let app = AutomationRuntime.app else { return [] }
+        await app.prepareForIntent()
+        return (app.library?.subscriptions ?? []).filter { $0.unsubscribedAt == nil }.map { SubscriptionEntity(id: $0.id, title: $0.title, feed: $0.feedUrl) }
     }
     func entities(for identifiers: [String]) async throws -> [SubscriptionEntity] { await all().filter { identifiers.contains($0.id) } }
     func entities(matching string: String) async throws -> [SubscriptionEntity] { await all().filter { $0.title.localizedStandardContains(string) } }

@@ -25,7 +25,7 @@ struct LibraryDestination: AppEntity {
 struct DestinationQuery: EntityStringQuery {
     @MainActor private func all() async -> [LibraryDestination] {
         let app = PodListSession.app
-        await app.start()
+        await app.prepareForIntent()
         guard let library = app.library else { return [] }
         let state = library.state
         return state.views.map { LibraryDestination(device: library.deviceID, link: .view($0.id), title: $0.name) }
