@@ -284,28 +284,28 @@ private struct PhoneTabContent: View {
                 PhoneIntroduction(editor: editor, subscribe: subscribe)
             }
             ForEach(items) { item in
-            Button {
-                trail.open(item.destination)
-            } label: {
-                HStack {
-                    VStack(alignment: .leading) {
-                        Label(item.title, systemImage: PhoneSidebar.symbol(tab.section ?? .views, active: item.active))
-                        if case let .playlist(id) = item.destination, let playlist = app.library?.playlist(id) {
-                            HStack {
-                                Text("\(playlist.entries.count) Entries")
-                                if playlist.clearOnPlayed { Text("Clear on Played") }
-                            }.font(.caption).foregroundStyle(.secondary)
+                Button {
+                    trail.open(item.destination)
+                } label: {
+                    HStack {
+                        VStack(alignment: .leading) {
+                            Label(item.title, systemImage: PhoneSidebar.symbol(tab.section ?? .views, active: item.active))
+                            if case let .playlist(id) = item.destination, let playlist = app.library?.playlist(id) {
+                                HStack {
+                                    Text("\(playlist.entries.count) Entries")
+                                    if playlist.clearOnPlayed { Text("Clear on Played") }
+                                }.font(.caption).foregroundStyle(.secondary)
+                            }
                         }
+                        Spacer()
+                        if item.active { Text("Active").font(.caption).foregroundStyle(.secondary) }
+                        Image(systemName: "chevron.right").font(.caption.weight(.semibold)).foregroundStyle(.tertiary)
                     }
-                    Spacer()
-                    if item.active { Text("Active").font(.caption).foregroundStyle(.secondary) }
-                    Image(systemName: "chevron.right").font(.caption.weight(.semibold)).foregroundStyle(.tertiary)
+                    .contentShape(Rectangle())
                 }
-                .contentShape(Rectangle())
-            }
-            .buttonStyle(.plain)
-            .listRowBackground(item.destination == trail.destination ? Color.accentColor.opacity(0.14) : nil)
-            .accessibilityAddTraits(item.destination == trail.destination ? .isSelected : [])
+                .buttonStyle(.plain)
+                .listRowBackground(item.destination == trail.destination ? Color.accentColor.opacity(0.14) : nil)
+                .accessibilityAddTraits(item.destination == trail.destination ? .isSelected : [])
             }
         }
         .navigationTitle(tab.rawValue)
@@ -430,41 +430,41 @@ private struct PhoneTabContent: View {
 
     private func populated(_ destination: Destination) -> some View {
         ScrollViewReader { proxy in
-                List {
-                    if case let .view(id) = destination, let view = app.library?.savedView(id) {
-                        VStack(alignment: .leading) {
-                            PhoneViewCount(app: app, filter: view.filter, limit: view.limit)
-                            Text(summary).font(.footnote).foregroundStyle(.secondary)
-                        }
-                    } else if destination == .search {
-                        PhoneViewCount(app: app, filter: .init(text: query), limit: nil)
-                        Button("Save as View") { searching = false; editView(nil, query) }
+            List {
+                if case let .view(id) = destination, let view = app.library?.savedView(id) {
+                    VStack(alignment: .leading) {
+                        PhoneViewCount(app: app, filter: view.filter, limit: view.limit)
+                        Text(summary).font(.footnote).foregroundStyle(.secondary)
                     }
-                    if case let .subscription(id) = destination, let podcast = app.library?.activeSubscription(id) {
-                        DisclosureGroup("About This Podcast") {
-                            HStack(alignment: .top) {
-                                CompactArtwork(url: ShareLinks.web(podcast.artwork?.url), size: .standard).frame(width: 80)
-                                Text(podcast.description ?? podcast.title).font(.callout)
-                            }
+                } else if destination == .search {
+                    PhoneViewCount(app: app, filter: .init(text: query), limit: nil)
+                    Button("Save as View") { searching = false; editView(nil, query) }
+                }
+                if case let .subscription(id) = destination, let podcast = app.library?.activeSubscription(id) {
+                    DisclosureGroup("About This Podcast") {
+                        HStack(alignment: .top) {
+                            CompactArtwork(url: ShareLinks.web(podcast.artwork?.url), size: .standard).frame(width: 80)
+                            Text(podcast.description ?? podcast.title).font(.callout)
                         }
                     }
-                    if case let .playlist(id) = destination { playlistHeader(id) }
-                    ForEach(list.episodes) { episode in
-                        if selecting {
-                            Button {
-                                if !selected.insert(episode.id).inserted { selected.remove(episode.id) }
-                            } label: {
-                                HStack {
-                                    Image(systemName: selected.contains(episode.id) ? "checkmark.circle.fill" : "circle")
-                                        .foregroundStyle(Color.accentColor).font(.title2)
-                                    CompactEpisodeRow(episode: episode)
-                                }.contentShape(Rectangle())
-                            }
-                            .buttonStyle(.plain)
-                            .accessibilityAddTraits(selected.contains(episode.id) ? .isSelected : [])
-                            .moveDisabled(true)
-                        } else {
-                            PhoneEpisodeLink(app: app, episode: episode, swipes: app.episodeSwipePreferences.settings, open: {
+                }
+                if case let .playlist(id) = destination { playlistHeader(id) }
+                ForEach(list.episodes) { episode in
+                    if selecting {
+                        Button {
+                            if !selected.insert(episode.id).inserted { selected.remove(episode.id) }
+                        } label: {
+                            HStack {
+                                Image(systemName: selected.contains(episode.id) ? "checkmark.circle.fill" : "circle")
+                                    .foregroundStyle(Color.accentColor).font(.title2)
+                                CompactEpisodeRow(episode: episode)
+                            }.contentShape(Rectangle())
+                        }
+                        .buttonStyle(.plain)
+                        .accessibilityAddTraits(selected.contains(episode.id) ? .isSelected : [])
+                        .moveDisabled(true)
+                    } else {
+                        PhoneEpisodeLink(app: app, episode: episode, swipes: app.episodeSwipePreferences.settings, open: {
                             searching = false
                             held = episode
                             trail.inspect(episode.id)
@@ -472,32 +472,32 @@ private struct PhoneTabContent: View {
                             searching = false
                             perform(action, episode)
                         }
-                            .moveDisabled(tab != .playlists)
-                        }
-                    }
-                    .onMove { offsets, target in reorder(offsets, to: target) }
-                    CompactPageFooter(app: app, list: list)
-                }
-                .id(destination)
-                .toolbar {
-                    if tab != .playlists {
-                        Button(selecting ? "Cancel" : "Select") {
-                            searching = false
-                            if selecting { endSelection() } else { selecting = true }
-                        }
+                        .moveDisabled(tab != .playlists)
                     }
                 }
-                .safeAreaInset(edge: .bottom) {
-                    if selecting, let editing = app.editing {
-                        PhoneSelectionBar(app: app, editing: editing, playlists: targets, rows: list.episodes,
-                                          selection: selected, done: endSelection)
+                .onMove { offsets, target in reorder(offsets, to: target) }
+                CompactPageFooter(app: app, list: list)
+            }
+            .id(destination)
+            .toolbar {
+                if tab != .playlists {
+                    Button(selecting ? "Cancel" : "Select") {
+                        searching = false
+                        if selecting { endSelection() } else { selecting = true }
                     }
                 }
-                .scrollDismissesKeyboard(.immediately)
-                .onAppear { if let anchor = trail.anchor { proxy.scrollTo(anchor, anchor: .top) } }
-                .onScrollTargetVisibilityChange(idType: String.self) { ids in
-                    if let first = ids.first, trail.anchor != first { trail.anchor = first }
+            }
+            .safeAreaInset(edge: .bottom) {
+                if selecting, let editing = app.editing {
+                    PhoneSelectionBar(app: app, editing: editing, playlists: targets, rows: list.episodes,
+                                      selection: selected, done: endSelection)
                 }
+            }
+            .scrollDismissesKeyboard(.immediately)
+            .onAppear { if let anchor = trail.anchor { proxy.scrollTo(anchor, anchor: .top) } }
+            .onScrollTargetVisibilityChange(idType: String.self) { ids in
+                if let first = ids.first, trail.anchor != first { trail.anchor = first }
+            }
         }
     }
 

@@ -104,13 +104,15 @@ struct CompactPageFooter: View {
 
 struct CompactEpisodeRow: View {
     let episode: BrowseEpisode
+    @Environment(\.dynamicTypeSize) private var typeSize
 
     var body: some View {
         HStack(spacing: 12) {
             CompactArtwork(url: episode.artworkURL, size: .standard).frame(width: 48)
             VStack(alignment: .leading, spacing: 2) {
-                Text(episode.title).lineLimit(2)
-                Text(episode.detail).font(.caption).foregroundStyle(.secondary).lineLimit(1)
+                Text(episode.title).lineLimit(typeSize.isAccessibilitySize ? nil : 3)
+                Text(episode.detail).font(.caption).foregroundStyle(.secondary)
+                    .lineLimit(typeSize.isAccessibilitySize ? nil : 2)
             }
             Spacer(minLength: 0)
             #if os(iOS)
