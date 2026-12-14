@@ -286,6 +286,36 @@ import XCTest
         capture("Restored inactive Playlist")
     }
 
+    func testNowPlayingQueueAndReturn() {
+        launch("standalone")
+        button("All Episodes").tap()
+        XCTAssertTrue(button("Episode 2, Design").exists)
+        let player = app.buttons["Now Playing, The ice telescope"]
+        player.tap()
+        let drawer = app.navigationBars["Now Playing"]
+        XCTAssertTrue(drawer.waitForExistence(timeout: 5))
+        capture("Now Playing on opening")
+        button("Playback Speed").tap()
+        app.buttons["1.5×"].tap()
+        XCTAssertTrue(button("Playback Speed, 1.5×").exists)
+        button("Sleep Off").tap()
+        app.buttons["End of Episode"].tap()
+        XCTAssertTrue(button("End of Episode").exists)
+        XCTAssertTrue(app.staticTexts["Up Next (1)"].waitForExistence(timeout: 5))
+        button("Entry Actions").tap()
+        app.buttons["Remove from Playlist"].tap()
+        XCTAssertTrue(app.staticTexts["End of Playlist"].waitForExistence(timeout: 5))
+        XCTAssertTrue(app.staticTexts["Up Next (0)"].exists)
+        capture("Empty Up Next")
+        button("Undo Remove from Playlist").tap()
+        XCTAssertTrue(app.staticTexts["Up Next (1)"].waitForExistence(timeout: 5))
+        XCTAssertTrue(button("Entry Actions").exists)
+        drawer.buttons["Close"].tap()
+        XCTAssertTrue(app.navigationBars["All Episodes"].waitForExistence(timeout: 5))
+        XCTAssertEqual(player.value as? String, "Default, 2:00")
+        XCTAssertTrue(app.buttons["Play"].exists)
+    }
+
     func testOfflinePlaylistSwitchAndRelaunch() {
         launch("playback")
         let bar = app.buttons["Now Playing, The ice telescope"]
