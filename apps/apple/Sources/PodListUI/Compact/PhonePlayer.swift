@@ -205,7 +205,9 @@ struct PhonePlayerDrawer: View {
                 ForEach([0.5, 0.75, 1, 1.25, 1.5, 1.75, 2, 2.5, 3], id: \.self) { speed in
                     Button("\(speed.formatted())×") { playback.setSpeed(speed) }
                 }
-            } label: { Text(playback.speedTitle) }
+            } label: {
+                Text(playback.speedTitle).frame(minWidth: 44, minHeight: 44).contentShape(Rectangle())
+            }
             .accessibilityLabel("Playback Speed, \(playback.speedTitle)")
             Menu {
                 ForEach([5, 10, 15, 30, 45, 60], id: \.self) { minutes in
@@ -214,7 +216,10 @@ struct PhonePlayerDrawer: View {
                 if !playback.chapterRows.isEmpty { Button("End of Chapter") { playback.sleepAtChapterEnd() } }
                 Button("End of Episode") { playback.setSleep(.episodeEnd) }
                 Button("Sleep Off") { playback.setSleep(nil) }
-            } label: { Label(playback.sleepValue.title, systemImage: "moon") }
+            } label: {
+                Label(playback.sleepValue.title, systemImage: "moon")
+                    .frame(minWidth: 44, minHeight: 44).contentShape(Rectangle())
+            }
             PhoneAudioRoute().frame(width: 44, height: 44)
         }.padding(.horizontal)
         if !playback.chapterRows.isEmpty {
@@ -224,7 +229,7 @@ struct PhonePlayerDrawer: View {
                 Text(playback.chapterNavigation.title).multilineTextAlignment(.center)
                 Button("Next Chapter", systemImage: "forward.end.fill") { playback.chapter(1) }
                     .disabled(!playback.chapterNavigation.canGoForward)
-            }.labelStyle(.iconOnly).padding(.horizontal)
+            }.labelStyle(PlayerIconLabel()).padding(.horizontal)
             DisclosureGroup("Chapters") {
                 PhoneChapters(rows: playback.chapterRows, fallback: playback.metadata?.artwork, seek: playback.seek)
             }.padding(.horizontal)

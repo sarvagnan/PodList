@@ -133,7 +133,6 @@ struct CompactPlayPause: View {
     var body: some View {
         Button(playback.wantsPlayback ? "Pause" : "Play",
                systemImage: playback.wantsPlayback ? "pause.fill" : "play.fill") { playback.toggle() }
-            .labelStyle(.iconOnly)
     }
 }
 
@@ -186,6 +185,14 @@ struct CompactProgress: View {
 }
 
 #if os(iOS)
+/// Size the label inside the control so the padding is also tappable.
+struct PlayerIconLabel: LabelStyle {
+    func makeBody(configuration: Configuration) -> some View {
+        Label(configuration).labelStyle(.iconOnly)
+            .frame(minWidth: 44, minHeight: 44).contentShape(Rectangle())
+    }
+}
+
 /// The bar above the bottom edge on iPhone and iPad: artwork, title, position and Play/Pause.
 struct CompactMiniPlayer: View {
     let playback: PlaybackController
@@ -207,7 +214,7 @@ struct CompactMiniPlayer: View {
                 }
                 .buttonStyle(.plain)
                 .accessibilityLabel("Now Playing, \(metadata.title)")
-                CompactPlayPause(playback: playback).font(.title2)
+                CompactPlayPause(playback: playback).labelStyle(PlayerIconLabel()).font(.title2)
             }
             .padding(.horizontal)
             .padding(.vertical, 8)
@@ -240,7 +247,11 @@ struct CompactNowPlaying: View {
                 CompactPlayPause(playback: playback)
                 Button("Forward 30 Seconds", systemImage: "goforward.30") { playback.skip(30) }
             }
+            #if os(iOS)
+            .labelStyle(PlayerIconLabel())
+            #else
             .labelStyle(.iconOnly)
+            #endif
             .font(.largeTitle)
             if let error = playback.error { Text(error).foregroundStyle(.red).font(.callout) }
         }

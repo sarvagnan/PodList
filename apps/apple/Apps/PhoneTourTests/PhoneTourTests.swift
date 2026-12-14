@@ -323,6 +323,12 @@ import XCTest
         XCTAssertTrue(app.staticTexts["The detector"].waitForExistence(timeout: 5))
         let next = button("Next Chapter")
         let previous = button("Previous Chapter")
+        let controls = app.scrollViews.buttons
+        for target in [previous, next, controls["Play"], controls["Back 15 Seconds"], controls["Forward 30 Seconds"],
+                       button("Playback Speed"), button("Sleep Off")] {
+            XCTAssertGreaterThanOrEqual(target.frame.width, 44, target.label)
+            XCTAssertGreaterThanOrEqual(target.frame.height, 44, target.label)
+        }
         next.tap()
         XCTAssertTrue(app.staticTexts["First light"].waitForExistence(timeout: 5))
         XCTAssertFalse(next.isEnabled)
@@ -334,7 +340,6 @@ import XCTest
         app.buttons["End of Chapter"].tap()
         XCTAssertTrue(app.buttons["End of Chapter"].waitForExistence(timeout: 5))
         capture("Chapter timer armed while paused")
-        let controls = app.scrollViews.buttons
         controls["Play"].tap()
         XCTAssertTrue(controls["Pause"].waitForExistence(timeout: 5))
         XCTAssertTrue(app.staticTexts["First light"].waitForExistence(timeout: 12))
