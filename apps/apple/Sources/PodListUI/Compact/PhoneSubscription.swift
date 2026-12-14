@@ -8,7 +8,8 @@ struct PhoneSubscriptionControls: SwiftUI.View {
     let editor: LibraryEditingModel
     @State private var settings = false
     @State private var mark = false
-    @State private var armed = false
+    @State private var confirmation = UnsubscribeControl()
+    @Environment(\.scenePhase) private var phase
     @State private var failure: String?
     @State private var saving = false
 
@@ -22,7 +23,9 @@ struct PhoneSubscriptionControls: SwiftUI.View {
                 }
             }
             .disabled(saving || editor.edits.busy)
-            .onDisappear { armed = false }
+            .onDisappear { confirmation.reset() }
+            .onChange(of: phase) { if phase != .active { confirmation.reset() } }
+            .onChange(of: podcast.unsubscribedAt) { confirmation.reset() }
             .confirmationDialog("Mark all Episodes of “\(podcast.title)” Played?", isPresented: $mark, titleVisibility: .visible) {
                 Button("Mark All Played") { perform { try await editor.edit(.markSubscriptionPlayed(subscriptionId: id)) } }
                 Button("Cancel", role: .cancel) {}
@@ -40,17 +43,20 @@ struct PhoneSubscriptionControls: SwiftUI.View {
 
     @ViewBuilder private func subscribedControls(_ podcast: Subscription) -> some SwiftUI.View {
         Button {
-            guard armed else { armed = true; return }
-            armed = false
+            guard confirmation.click() else { return }
             perform { try await editor.unsubscribe(podcast) }
         } label: {
-            if armed { Text("Unsubscribe").foregroundStyle(.red) }
+            if confirmation.isArmed {
+                Text("Unsubscribe").foregroundStyle(.red)
+                    .frame(minHeight: 44).contentShape(Rectangle())
+                    .background(OutsideTouch { confirmation.reset() })
+            }
             else { Image(systemName: "checkmark.circle.fill").foregroundStyle(.green).accessibilityLabel("Subscribed") }
         }
-        .task(id: armed) {
-            if armed {
+        .task(id: confirmation.isArmed) {
+            if confirmation.isArmed {
                 do { try await Task.sleep(for: .seconds(4)) } catch { return }
-                armed = false
+                confirmation.reset()
             }
         }
         Menu("Podcast Options", systemImage: "ellipsis.circle") {
@@ -60,7 +66,6 @@ struct PhoneSubscriptionControls: SwiftUI.View {
             Button("Mark All Played", systemImage: "checkmark.circle") { mark = true }
             if let url = ShareLinks.podcast(page: podcast.websiteUrl ?? nil, feed: podcast.feedUrl) { ShareLink(item: url) }
         }
-        .simultaneousGesture(TapGesture().onEnded { armed = false })
     }
 
     private func perform(_ action: @escaping @MainActor () async throws -> Void) {
@@ -68,6 +73,37 @@ struct PhoneSubscriptionControls: SwiftUI.View {
         Task {
             defer { saving = false }
             do { try await action() } catch { failure = LibraryMessages.failure(error) }
+        }
+    }
+}
+
+/// Observe the start of an outside touch, including scrolls and touches in
+/// other panes. Always decline the gesture so the original control handles it.
+private struct OutsideTouch: UIViewRepresentable {
+    let reset: () -> Void
+
+    func makeUIView(context: Context) -> Probe {
+        let probe = Probe()
+        probe.isUserInteractionEnabled = false
+        return probe
+    }
+
+    func updateUIView(_ probe: Probe, context: Context) { probe.reset = reset }
+
+    final class Probe: UIView, UIGestureRecognizerDelegate {
+        var reset: (() -> Void)?
+        private let observer = UITapGestureRecognizer()
+
+        override func willMove(toWindow window: UIWindow?) {
+            observer.view?.removeGestureRecognizer(observer)
+            super.willMove(toWindow: window)
+            observer.delegate = self
+            window?.addGestureRecognizer(observer)
+        }
+
+        func gestureRecognizer(_ gestureRecognizer: UIGestureRecognizer, shouldReceive touch: UITouch) -> Bool {
+            if !bounds.contains(touch.location(in: self)) { reset?() }
+            return false
         }
     }
 }

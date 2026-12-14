@@ -257,6 +257,27 @@ import XCTest
         XCTAssertTrue(cursor.exists)
     }
 
+    func testUnsubscribeDisarmsOnScrollAndNavigation() {
+        launch("standalone")
+        app.tabBars.buttons["Library"].tap()
+        app.buttons["Science"].tap()
+        let page = app.navigationBars["Science"]
+        let check = page.buttons["Subscribed"]
+        let confirm = page.buttons["Unsubscribe"]
+        XCTAssertTrue(check.waitForExistence(timeout: 5))
+        check.tap()
+        XCTAssertTrue(confirm.waitForExistence(timeout: 2))
+        app.collectionViews.firstMatch.swipeUp(velocity: .slow)
+        XCTAssertTrue(check.waitForExistence(timeout: 1), app.debugDescription)
+        check.tap()
+        XCTAssertTrue(confirm.waitForExistence(timeout: 2))
+        page.buttons["Library"].tap()
+        app.buttons["Science"].tap()
+        XCTAssertTrue(check.waitForExistence(timeout: 3))
+        XCTAssertFalse(confirm.exists)
+        XCTAssertFalse(app.buttons["Undo Unsubscribe"].exists)
+    }
+
     func testUnsubscribeKeepsPodcastAndPlaybackThroughUndo() {
         launch("standalone")
         app.tabBars.buttons["Library"].tap()
