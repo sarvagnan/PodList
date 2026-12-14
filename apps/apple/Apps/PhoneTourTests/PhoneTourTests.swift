@@ -316,6 +316,37 @@ import XCTest
         XCTAssertTrue(app.buttons["Play"].exists)
     }
 
+    func testDownloadedChapterNavigationAndSleep() {
+        launch("playback")
+        let bar = button("Now Playing, The ice telescope")
+        bar.tap()
+        XCTAssertTrue(app.staticTexts["The detector"].waitForExistence(timeout: 5))
+        let next = button("Next Chapter")
+        let previous = button("Previous Chapter")
+        next.tap()
+        XCTAssertTrue(app.staticTexts["First light"].waitForExistence(timeout: 5))
+        XCTAssertFalse(next.isEnabled)
+        XCTAssertTrue(app.staticTexts["2:06"].exists)
+        previous.tap()
+        XCTAssertTrue(app.staticTexts["The detector"].waitForExistence(timeout: 5))
+        XCTAssertTrue(app.staticTexts["2:00"].exists)
+        button("Sleep Off").tap()
+        app.buttons["End of Chapter"].tap()
+        XCTAssertTrue(app.buttons["End of Chapter"].waitForExistence(timeout: 5))
+        capture("Chapter timer armed while paused")
+        let controls = app.scrollViews.buttons
+        controls["Play"].tap()
+        XCTAssertTrue(controls["Pause"].waitForExistence(timeout: 5))
+        XCTAssertTrue(app.staticTexts["First light"].waitForExistence(timeout: 12))
+        XCTAssertTrue(app.buttons["Sleep Off"].waitForExistence(timeout: 5))
+        XCTAssertTrue(controls["Play"].waitForExistence(timeout: 5))
+        XCTAssertFalse(controls["Pause"].exists)
+        capture("Automatic pause at chapter boundary")
+        app.navigationBars["Now Playing"].buttons["Close"].tap()
+        XCTAssertTrue(app.buttons["Play"].waitForExistence(timeout: 5))
+        XCTAssertTrue(["Default, 2:06", "Default, 2:07"].contains(bar.value as? String ?? ""), bar.debugDescription)
+    }
+
     func testOfflinePlaylistSwitchAndRelaunch() {
         launch("playback")
         let bar = app.buttons["Now Playing, The ice telescope"]

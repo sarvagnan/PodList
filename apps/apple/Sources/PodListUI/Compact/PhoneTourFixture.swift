@@ -58,11 +58,16 @@ enum PhoneTourFixture {
         let count = mode == "large" ? 10_000 : 215
         for index in 1...count {
             let title = index == 1 ? "The ice telescope" : "Episode \(index)"
+            var chapters = [Chapter(start: 0, title: "Introduction", artwork: nil, url: nil)]
+            if persistent && index == 1 {
+                chapters.append(Chapter(start: 120, title: "The detector", artwork: nil, url: nil))
+                chapters.append(Chapter(start: 126, title: "First light", artwork: nil, url: nil))
+            }
             episodes.append(Episode(id: "ep\(index)", subscriptionId: index.isMultiple(of: 2) ? "Design" : "Science",
                                     guid: "guid\(index)", title: title, description: "Show notes about \(index == 215 ? "Saturn" : "light").",
                                     published: now - Int64(index * 60000), duration: persistent && index == 1 ? 600 : 1800,
                                     audioUrl: "https://example.invalid/\(index).mp3",
-                                    artwork: nil, chapters: [.init(start: 0, title: "Introduction", artwork: nil, url: nil)], audioUpdatedAt: nil))
+                                    artwork: nil, chapters: chapters, audioUpdatedAt: nil))
         }
         try await db.upsertLibrary(subscriptions: subscriptions, episodes: episodes, catalogueComplete: true)
         if !standalone {
