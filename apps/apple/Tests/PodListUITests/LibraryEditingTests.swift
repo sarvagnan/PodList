@@ -99,6 +99,35 @@ private actor PublisherFixture: PublisherReader {
     #expect(ViewEdits.problem(view) != nil)
 }
 
+@MainActor @Test func savedPhoneViewReopensWithCombinedConditionsAndUndoesMembershipEdit() async throws {
+    let db = try await fixtureDatabase()
+    let editor = editing(db)
+    var original = PodListDomain.View(id: "two-shows", name: "Two shows", filter: .init(), sort: .publishedAsc, limit: nil)
+    original.filter.podcasts = .init(mode: .include, subscriptionIds: ["s", "t"])
+    original.filter.text = "details"
+    original.filter.published = .between(from: 50, to: 250)
+    try await editor.saveViewDraft(ViewEditorDraft(original), creating: true)
+
+    let reopened = editing(db)
+    let saved = try #require(try await reopened.savedView(original.id))
+    #expect(saved == original)
+    var draft = reopened.viewDraft(for: saved, in: "phone", creating: false)
+    draft.edit(.played) { $0.filter.played = .unplayed }
+    draft.edit(.starred) { $0.filter.starred = false }
+    draft.setNumber("4", for: .minimumLength, locale: Locale(identifier: "en_US"))
+    draft.setNumber("6", for: .maximumLength, locale: Locale(identifier: "en_US"))
+    draft.edit(.playlist) { $0.filter.notInAnyPlaylist = true }
+    try await reopened.saveViewDraft(draft, creating: false)
+
+    let filtered = try #require(try await editor.savedView(original.id))
+    #expect(filtered == draft.value)
+    let library = LibraryModel(fixture: try await db.readCatalogueFixture(), deviceID: "this", now: 1000)
+    #expect(library.viewEpisodes(filtered).map(\.id) == ["t1"])
+    await reopened.undo()
+    #expect(try await editor.savedView(original.id) == original)
+    #expect(Set(library.viewEpisodes(original).map(\.id)) == ["a", "b", "t1"])
+}
+
 @MainActor @Test func searchPromotionUsesMentionsAndRefusesDuplicateNames() async throws {
     let db = try await fixtureDatabase(), actions = editing(db)
     let model = LibraryModel(fixture: try await db.readCatalogueFixture(), deviceID: "this")
