@@ -176,3 +176,38 @@ import PodListDomain
     #expect(list.destination == .view("gone"))
     #expect(list.episodes.isEmpty && !list.loading && !list.failed)
 }
+
+@MainActor @Test(arguments: [0, 200, 201, 511])
+func phonePagesThroughTheCatalogueWithoutTruncation(count: Int) async throws {
+    let db = try LocalDatabase(path: ":memory:")
+    let rows = (0..<count).map { episode("e\($0)", title: "Match \($0)", published: Int64($0 + 1)) }
+    var state = fixtureState()
+    state.playlists[0].entries = rows.map { Entry(episodeId: $0.id, position: 0, positionAt: 0) }
+    state.playlists[0].cursor = rows.first?.id
+    try await db.saveState(state)
+    try await db.upsertLibrary(subscriptions: [subscription()], episodes: rows)
+    let list = BrowseEpisodeList()
+    for destination in [Destination.view("all"), .subscription("s"), .playlist(state.activePlaylistId), .search] {
+        let text = destination == .search ? "Match" : ""
+        await list.load(destination, state: state, now: 1, store: db.episodeStore, search: text)
+        #expect(list.episodes.count == min(200, count))
+        #expect(list.hasMore == (count > 200))
+        for _ in 0..<3 where list.hasMore { await list.loadMore(store: db.episodeStore) }
+        let ids = rows.map(\.id)
+        #expect(list.episodes.map(\.id) == (destination == .playlist(state.activePlaylistId) ? ids : Array(ids.reversed())))
+        #expect(!list.failed && !list.hasMore)
+    }
+}
+
+@MainActor @Test func phonePagingRebasesWhenANewEpisodeChangesOffsets() async throws {
+    let db = try LocalDatabase(path: ":memory:")
+    let rows = (0..<240).map { episode("e\($0)", published: Int64($0 + 1)) }
+    try await db.upsertLibrary(subscriptions: [subscription()], episodes: rows)
+    let list = BrowseEpisodeList()
+    await list.load(.subscription("s"), state: fixtureState(), now: 1, store: db.episodeStore)
+    try await db.upsertLibrary(subscriptions: [], episodes: [episode("new", published: 500)])
+    await list.loadMore(store: db.episodeStore)
+    #expect(list.episodes.map(\.id) == ["new"] + rows.reversed().map(\.id))
+    await list.load(.search, state: fixtureState(), now: 1, store: db.episodeStore, search: "unmatched")
+    #expect(list.episodes.isEmpty && !list.hasMore)
+}

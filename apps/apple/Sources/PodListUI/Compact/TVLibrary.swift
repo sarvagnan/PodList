@@ -66,10 +66,14 @@ struct TVEpisodeList: View {
                 ProgressView()
             } else if list.episodes.isEmpty {
                 if list.loading { ProgressView() }
-                else { ContentUnavailableView(list.failed ? "Episodes Unavailable" : "No Episodes", systemImage: "waveform") }
+                else if list.failed { CompactPageFooter(app: app, list: list) }
+                else { ContentUnavailableView("No Episodes", systemImage: "waveform") }
             } else {
-                List(list.episodes) { episode in
-                    Button { app.play(episode); open() } label: { CompactEpisodeRow(episode: episode) }
+                List {
+                    ForEach(list.episodes) { episode in
+                        Button { app.play(episode); open() } label: { CompactEpisodeRow(episode: episode) }
+                    }
+                    CompactPageFooter(app: app, list: list)
                 }
             }
         }

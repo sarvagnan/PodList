@@ -140,81 +140,134 @@ public enum LibraryBrowse {
     }
 }
 
-/// The first page of a destination's Episodes. Reads go to the catalogue reader, never the writer,
+/// A paged list of a destination’s Episodes. Reads go to the catalogue reader, never the writer,
 /// and rows are formatted off the main actor.
 @MainActor @Observable
 public final class BrowseEpisodeList {
-    /// Enough for a compact list; the rest of a long View is for the Mac's table.
-    public static let pageSize = 200
+    public nonisolated static let pageSize = 200
     /// The destination the rows belong to. Rows never outlive a switch to another destination.
     public private(set) var destination: Destination?
     public private(set) var episodes: [BrowseEpisode] = []
     public private(set) var loading = false
     public private(set) var failed = false
     @ObservationIgnored private var generation: UInt64 = 0
+    @ObservationIgnored private var query: EpisodeListQuery?
+    @ObservationIgnored private var revision: Int64?
+    public private(set) var hasMore = false
+    public private(set) var search = ""
 
     public init() {}
 
-    /// Loads once, as CarPlay's Episode list does.
+    /// CarPlay uses a single page and applies its own template limits.
     public func load(_ destination: Destination, app: ApplicationModel) async {
         guard let library = app.library, let store = app.database?.episodeStore else { clear(); return }
         await load(destination, state: library.state, now: library.now, store: store)
     }
 
-    /// Loads, then reloads whenever the Library change feed changes these rows (new Episodes from
-    /// a sync or feed refresh, Played and Starred marks, Entry order) until the calling task is cancelled.
-    public func follow(_ destination: Destination, app: ApplicationModel) async {
+    public func follow(_ destination: Destination, app: ApplicationModel, search: String = "") async {
         guard let library = app.library, let database = app.database else { clear(); return }
-        await follow(destination, state: library.state, now: library.now, database: database)
+        await follow(destination, state: library.state, now: library.now, database: database, search: search)
     }
 
-    func follow(_ destination: Destination, state: State, now: Int64, database: LocalDatabase) async {
+    func follow(_ destination: Destination, state: State, now: Int64, database: LocalDatabase, search: String = "") async {
         let store = database.episodeStore
-        guard let revision = await load(destination, state: state, now: now, store: store) else { return }
-        let entries = LibraryBrowse.query(destination, state: state, now: now)?.usesEntryIdentity == true
-        await Self.watch(database, from: revision, entries: entries) { [weak self] in
-            await self?.load(destination, state: state, now: now, store: store)
+        guard let revision = await load(destination, state: state, now: now, store: store, search: search),
+              let query, !Task.isCancelled else { return }
+        let current = generation
+        await Self.watch(database, from: revision, entries: query.usesEntryIdentity) { [weak self] in
+            guard let self, current == self.generation else { return nil }
+            return await self.readPages(store: store, append: false)
         }
     }
 
     private func clear() {
         generation &+= 1
-        destination = nil; episodes = []; loading = false; failed = false
+        destination = nil; query = nil; search = ""; revision = nil
+        episodes = []; loading = false; failed = false; hasMore = false
     }
 
-    /// The revision the rows were read at (-1 after a failed read), or nil when the destination has no
-    /// Episode list or a later load took over.
     @discardableResult
-    func load(_ destination: Destination, state: State, now: Int64, store: EpisodeStore) async -> Int64? {
+    func load(_ destination: Destination, state: State, now: Int64, store: EpisodeStore, search: String = "") async -> Int64? {
+        if self.destination != destination || self.search != search { clear() }
         generation &+= 1
-        let current = generation
-        if self.destination != destination {
-            self.destination = destination; episodes = []; failed = false
-        }
-        guard let query = LibraryBrowse.query(destination, state: state, now: now) else {
-            loading = false; return nil
-        }
+        self.destination = destination
+        self.search = search
+        query = destination == .search && !search.isEmpty ? .search(search)
+            : LibraryBrowse.query(destination, state: state, now: now)
+        guard query != nil else { clear(); self.destination = destination; return nil }
+        return await readPages(store: store, append: false)
+    }
+
+    func loadMore(store: EpisodeStore) async {
+        guard !loading, hasMore || failed else { return }
+        await readPages(store: store, append: hasMore)
+    }
+
+    /// A refresh supersedes any pending append. Offset paging is safe only while the
+    /// underlying order is unchanged. Re-read the visible prefix on a newer revision.
+    @ObservationIgnored private var readID: UInt64 = 0
+
+    @discardableResult
+    private func readPages(store: EpisodeStore, append: Bool) async -> Int64? {
+        guard let query else { return nil }
+        readID &+= 1
+        let request = readID, current = generation
         let playlistID: String? = if case let .playlist(id) = destination { id } else { nil }
         loading = true
-        defer { if current == generation { loading = false } }
+        defer { if current == generation, request == readID { loading = false } }
         do {
-            let read = try await Self.read(query, playlistID: playlistID, store: store, generation: current)
-            guard current == generation else { return nil }
-            // A change that leaves the rows as they were redraws nothing.
-            if episodes != read.rows { episodes = read.rows }
+            let read = try await Self.read(query, playlistID: playlistID, store: store, generation: current,
+                                           count: episodes.count, appendingTo: append ? revision : nil)
+            guard current == generation, request == readID, !Task.isCancelled else { return nil }
+            if read.append { episodes += read.rows }
+            else if episodes != read.rows { episodes = read.rows }
+            revision = read.listRevision
+            hasMore = read.more
             failed = false
             return read.revision
         } catch {
-            guard current == generation else { return nil }
-            failed = !(error is CancellationError)
+            guard current == generation, request == readID, !Task.isCancelled else { return nil }
+            failed = true
             return -1
         }
     }
 
+    private struct Page: Sendable {
+        let rows: [BrowseEpisode]
+        let revision: Int64
+        let listRevision: Int64
+        let more: Bool
+        let append: Bool
+    }
+
+    private enum PageError: Error { case changingOrder }
+
     @concurrent nonisolated private static func read(_ query: EpisodeListQuery, playlistID: String?, store: EpisodeStore,
-                                                     generation: UInt64) async throws -> (rows: [BrowseEpisode], revision: Int64) {
-        let result = try await store.rows(query, range: 0..<pageSize, generation: generation)
-        return (LibraryBrowse.episodes(result.value, playlistID: playlistID), result.revision)
+                                                     generation: UInt64, count: Int, appendingTo: Int64?) async throws -> Page {
+        let size = pageSize
+        let limit = appendingTo == nil ? max(size, count) : count + size
+        // One extra row distinguishes exactly a full page from another page to come.
+        for attempt in 0..<3 {
+            let append = attempt == 0 && appendingTo != nil
+            var expected = append ? appendingTo : nil
+            var offset = append ? count : 0
+            var rows = [BrowseEpisode]()
+            while offset < limit {
+                try Task.checkCancellation()
+                let end = min(offset + size, limit)
+                let result = try await store.rows(query, range: offset..<(end + 1), generation: generation)
+                if let expected, expected != result.episodeListRevision { break }
+                expected = result.episodeListRevision
+                let more = result.value.count > end - offset
+                rows += LibraryBrowse.episodes(Array(result.value.prefix(end - offset)), playlistID: playlistID)
+                if !more || end == limit {
+                    return Page(rows: rows, revision: result.revision, listRevision: result.episodeListRevision,
+                                more: more, append: append)
+                }
+                offset = end
+            }
+        }
+        throw PageError.changingOrder
     }
 
     /// The Mac's change-feed loop: catch up on what was committed since the read, then reload on

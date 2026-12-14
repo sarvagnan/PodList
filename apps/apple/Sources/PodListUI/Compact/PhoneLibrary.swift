@@ -265,10 +265,14 @@ struct PhoneEpisodeList: View {
                 ProgressView()
             } else if list.episodes.isEmpty {
                 if list.loading { ProgressView() }
-                else { ContentUnavailableView(list.failed ? "Episodes Unavailable" : "No Episodes", systemImage: "waveform") }
+                else if list.failed { CompactPageFooter(app: app, list: list) }
+                else { ContentUnavailableView("No Episodes", systemImage: "waveform") }
             } else {
-                List(list.episodes, selection: $selection) { episode in
-                    PhoneEpisodeLink(app: app, episode: episode, swipes: swipes) { perform($0, episode) }
+                List(selection: $selection) {
+                    ForEach(list.episodes) { episode in
+                        PhoneEpisodeLink(app: app, episode: episode, swipes: swipes) { perform($0, episode) }
+                    }
+                    CompactPageFooter(app: app, list: list)
                 }
             }
         }

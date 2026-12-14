@@ -83,6 +83,25 @@ struct CompactConnectForm: View {
     }
 }
 
+/// Mounted at the end of a lazy List. Failure requires a deliberate retry.
+struct CompactPageFooter: View {
+    let app: ApplicationModel
+    let list: BrowseEpisodeList
+
+    var body: some View {
+        if list.failed {
+            Button("Retry Loading Episodes") { Task { await fetch() } }.disabled(list.loading)
+        } else if list.hasMore {
+            ProgressView().frame(maxWidth: .infinity)
+                .task(id: list.episodes.count) { await fetch() }
+        }
+    }
+
+    private func fetch() async {
+        if let store = app.database?.episodeStore { await list.loadMore(store: store) }
+    }
+}
+
 struct CompactEpisodeRow: View {
     let episode: BrowseEpisode
 
