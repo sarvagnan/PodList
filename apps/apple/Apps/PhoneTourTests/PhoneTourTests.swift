@@ -234,6 +234,35 @@ import XCTest
         XCTAssertTrue(cursor.exists)
     }
 
+    func testProtectedDefaultAndTrashRestore() {
+        launch("standalone")
+        app.tabBars.buttons["Playlists"].tap()
+        button("Default, 2 Entries").tap()
+        button("Playlist Settings").tap()
+        XCTAssertTrue(app.staticTexts["The Default Playlist cannot be renamed or deleted."].waitForExistence(timeout: 5))
+        XCTAssertFalse(app.textFields["Playlist Name"].exists)
+        XCTAssertFalse(app.buttons["Delete Playlist"].exists)
+        app.navigationBars["Playlist Settings"].buttons["Cancel"].tap()
+        app.navigationBars["Default"].buttons["Playlists"].tap()
+        button("Walk, 1 Entry").tap()
+        button("Playlist Settings").tap()
+        app.buttons["Delete Playlist"].tap()
+        button("Move to Trash").tap()
+        XCTAssertTrue(button("Undo Delete Playlist").exists)
+        XCTAssertFalse(app.navigationBars["Walk"].exists)
+        app.navigationBars["Playlists"].buttons["Trash"].tap()
+        XCTAssertTrue(app.staticTexts["Walk"].waitForExistence(timeout: 5))
+        XCTAssertTrue(app.staticTexts.matching(NSPredicate(format: "label BEGINSWITH 'Expires '")).firstMatch.exists)
+        capture("Trashed Playlist with expiry")
+        app.buttons["Restore"].tap()
+        XCTAssertTrue(app.staticTexts["Trash Is Empty"].waitForExistence(timeout: 5))
+        app.navigationBars["Trash"].buttons["Done"].tap()
+        button("Walk, 1 Entry").tap()
+        XCTAssertTrue(button("Resume Here, Position 5:00").exists)
+        XCTAssertTrue(button("Play This").exists)
+        capture("Restored inactive Playlist")
+    }
+
     func testPlaylistUndo() {
         launch("standalone")
         app.tabBars.buttons["Playlists"].tap()
