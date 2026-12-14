@@ -292,7 +292,7 @@ private struct PhoneTabContent: View {
                             Label(item.title, systemImage: PhoneSidebar.symbol(tab.section ?? .views, active: item.active))
                             if case let .playlist(id) = item.destination, let playlist = app.library?.playlist(id) {
                                 HStack {
-                                    Text("\(playlist.entries.count) Entries")
+                                    Text(CountText.format(playlist.entries.count, .entry))
                                     if playlist.clearOnPlayed { Text("Clear on Played") }
                                 }.font(.caption).foregroundStyle(.secondary)
                             }
