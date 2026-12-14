@@ -328,6 +328,37 @@ import XCTest
         capture("Default retains its own position")
     }
 
+    func testSingleSelectionPlayLastInNewPlaylist() {
+        launch("standalone")
+        button("All Episodes").tap()
+        button("Select").tap()
+        button("The ice telescope, Science").tap()
+        app.buttons["Add to Playlist"].tap()
+        XCTAssertTrue(app.staticTexts["Already current in this Playlist"].waitForExistence(timeout: 5))
+        XCTAssertFalse(app.buttons["Play Last"].exists)
+        XCTAssertFalse(app.staticTexts["1 Episodes in list order"].exists)
+        button("New Playlist").tap()
+        let name = app.textFields["Playlist Name"]
+        XCTAssertTrue(name.waitForExistence(timeout: 5))
+        name.tap()
+        name.typeText("Walk")
+        XCTAssertTrue(app.staticTexts["A Playlist named “Walk” already exists."].waitForExistence(timeout: 5))
+        XCTAssertFalse(app.buttons["Play Last"].isEnabled)
+        name.typeText(" home")
+        let last = app.buttons["Play Last"]
+        XCTAssertTrue(last.wait(for: \.isEnabled, toEqual: true, timeout: 5))
+        last.tap()
+        XCTAssertTrue(button("Undo Play Last").exists)
+        app.tabBars.buttons["Playlists"].tap()
+        XCTAssertTrue(button("Default, 2 Entries").label.contains("Active"))
+        XCTAssertTrue(button("Walk home, 1 Entry").exists)
+        capture("Play Last creates a separate Playlist")
+        button("Undo Play Last").tap()
+        XCTAssertTrue(button("Redo Play Last").exists)
+        XCTAssertFalse(app.buttons.matching(NSPredicate(format: "label BEGINSWITH 'Walk home,'")).firstMatch.exists)
+        XCTAssertTrue(button("Walk, 1 Entry").exists)
+    }
+
     func testPlaylistUndo() {
         launch("standalone")
         app.tabBars.buttons["Playlists"].tap()

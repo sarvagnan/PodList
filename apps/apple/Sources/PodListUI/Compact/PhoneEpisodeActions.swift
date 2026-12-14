@@ -1,6 +1,7 @@
 #if os(iOS)
 import Observation
 import enum PodListDomain.Placement
+import enum PodListDomain.PlaylistNames
 import SwiftUI
 
 struct PhoneEpisodeLink: View {
@@ -123,6 +124,7 @@ struct PhoneAddToPlaylist: View {
     private enum Target: Equatable { case existing(Destination), new }
     @State private var target: Target?
     @State private var name = ""
+    @State private var nameProblem: String?
     @State private var submissionFailure: String?
     @State private var submitting = false
     @FocusState private var naming: Bool
@@ -130,14 +132,18 @@ struct PhoneAddToPlaylist: View {
 
     private func checkCursor() {
         guard case let .existing(.playlist(id)) = target else { isCurrent = false; return }
-        isCurrent = batch == nil && library?.playlist(id)?.cursor == episode.id
+        isCurrent = (batch?.count ?? 1) == 1 && library?.playlist(id)?.cursor == episode.id
+    }
+
+    private func validateName() {
+        nameProblem = PlaylistNames.problem(name, playlists: library?.state.playlists ?? [])
     }
 
     var body: some View {
         NavigationStack {
             Form {
                 Section {
-                    if let batch { Text("\(batch.count) Episodes in list order") }
+                    if let batch, batch.count > 1 { Text("\(batch.count) Episodes in list order") }
                     else { CompactEpisodeRow(episode: episode) }
                 }
                 Section("Playlist") {
@@ -147,6 +153,11 @@ struct PhoneAddToPlaylist: View {
                     choice(.new, title: "New Playlist", active: false)
                     if target == .new {
                         TextField("Playlist Name", text: $name).focused($naming)
+                            .onChange(of: name, initial: true) {
+                                submissionFailure = nil
+                                validateName()
+                            }
+                        if !name.isEmpty, let nameProblem { Text(nameProblem).foregroundStyle(.red) }
                     }
                 }
                 Section {
@@ -161,7 +172,7 @@ struct PhoneAddToPlaylist: View {
                     if let submissionFailure { Text(submissionFailure).foregroundStyle(.red) }
                     else if batch == nil { Text("Play Now switches to the selected Playlist.") }
                 }
-                .disabled(target == nil || (target == .new && name.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty))
+                .disabled(target == nil || (target == .new && (name.isEmpty || nameProblem != nil)))
             }
             .disabled(submitting || editing.busy)
             .navigationTitle("Add to Playlist")
@@ -172,7 +183,10 @@ struct PhoneAddToPlaylist: View {
                 }
             }
             .onChange(of: target) { checkCursor() }
-            .onChange(of: library?.snapshotIdentity) { checkCursor() }
+            .onChange(of: library?.snapshotIdentity) {
+                checkCursor()
+                if target == .new { validateName() }
+            }
             .onChange(of: playlists, initial: true) {
                 if target == nil, let initial = playlists.first(where: { $0.active }) ?? playlists.first {
                     target = .existing(initial.destination)
