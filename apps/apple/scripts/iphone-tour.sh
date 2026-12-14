@@ -33,7 +33,15 @@ fi
 run="$products/Recorded-$(basename "$out").xctestrun"
 cp -f "${runs[0]}" "$run"
 plutil -replace PodListPhoneTourTests.SystemAttachmentLifetime -string keepAlways "$run"
+result=0
 xcodebuild test-without-building -xctestrun "$run" -destination "$destination" \
     "${test_options[@]}" \
-    -resultBundlePath "$out/PhoneTour.xcresult" 2>&1 | tee "$out/test.log"
-xcrun xcresulttool get test-results summary --path "$out/PhoneTour.xcresult" > "$out/summary.json"
+    -resultBundlePath "$out/PhoneTour.xcresult" 2>&1 | tee "$out/test.log" || result=$?
+# A failed audit still has a usable result bundle. Preserve the test failure
+# even if Xcode could not finish the bundle after an interruption.
+if summary=$(xcrun xcresulttool get test-results summary --path "$out/PhoneTour.xcresult"); then
+    printf '%s\n' "$summary" > "$out/summary.json"
+elif [[ $result -eq 0 ]]; then
+    exit 1
+fi
+exit "$result"
