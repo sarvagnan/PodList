@@ -164,14 +164,15 @@ public final class BrowseEpisodeList {
         await load(destination, state: library.state, now: library.now, store: store)
     }
 
-    public func follow(_ destination: Destination, app: ApplicationModel, search: String = "") async {
+    public func follow(_ destination: Destination, app: ApplicationModel, search: String = "", restoring: String? = nil) async {
         guard let library = app.library, let database = app.database else { clear(); return }
-        await follow(destination, state: library.state, now: library.now, database: database, search: search)
+        await follow(destination, state: library.state, now: library.now, database: database, search: search, restoring: restoring)
     }
 
-    func follow(_ destination: Destination, state: State, now: Int64, database: LocalDatabase, search: String = "") async {
+    func follow(_ destination: Destination, state: State, now: Int64, database: LocalDatabase,
+                search: String = "", restoring: String? = nil) async {
         let store = database.episodeStore
-        guard let revision = await load(destination, state: state, now: now, store: store, search: search),
+        guard let revision = await load(destination, state: state, now: now, store: store, search: search, restoring: restoring),
               let query, !Task.isCancelled else { return }
         let current = generation
         await Self.watch(database, from: revision, entries: query.usesEntryIdentity) { [weak self] in
@@ -187,7 +188,8 @@ public final class BrowseEpisodeList {
     }
 
     @discardableResult
-    func load(_ destination: Destination, state: State, now: Int64, store: EpisodeStore, search: String = "") async -> Int64? {
+    func load(_ destination: Destination, state: State, now: Int64, store: EpisodeStore,
+              search: String = "", restoring: String? = nil) async -> Int64? {
         if self.destination != destination || self.search != search { clear() }
         generation &+= 1
         self.destination = destination
@@ -195,7 +197,7 @@ public final class BrowseEpisodeList {
         query = destination == .search && !search.isEmpty ? .search(search)
             : LibraryBrowse.query(destination, state: state, now: now)
         guard query != nil else { clear(); self.destination = destination; return nil }
-        return await readPages(store: store, append: false)
+        return await readPages(store: store, append: false, restoring: episodes.isEmpty ? restoring : nil)
     }
 
     func loadMore(store: EpisodeStore) async {
@@ -208,7 +210,7 @@ public final class BrowseEpisodeList {
     @ObservationIgnored private var readID: UInt64 = 0
 
     @discardableResult
-    private func readPages(store: EpisodeStore, append: Bool) async -> Int64? {
+    private func readPages(store: EpisodeStore, append: Bool, restoring: String? = nil) async -> Int64? {
         guard let query else { return nil }
         readID &+= 1
         let request = readID, current = generation
@@ -217,7 +219,7 @@ public final class BrowseEpisodeList {
         defer { if current == generation, request == readID { loading = false } }
         do {
             let read = try await Self.read(query, playlistID: playlistID, store: store, generation: current,
-                                           count: episodes.count, appendingTo: append ? revision : nil)
+                                           count: episodes.count, appendingTo: append ? revision : nil, restoring: restoring)
             guard current == generation, request == readID, !Task.isCancelled else { return nil }
             if read.append { episodes += read.rows }
             else if episodes != read.rows { episodes = read.rows }
@@ -243,9 +245,13 @@ public final class BrowseEpisodeList {
     private enum PageError: Error { case changingOrder }
 
     @concurrent nonisolated private static func read(_ query: EpisodeListQuery, playlistID: String?, store: EpisodeStore,
-                                                     generation: UInt64, count: Int, appendingTo: Int64?) async throws -> Page {
+                                                     generation: UInt64, count: Int, appendingTo: Int64?,
+                                                     restoring: String?) async throws -> Page {
         let size = pageSize
-        let limit = appendingTo == nil ? max(size, count) : count + size
+        var limit = appendingTo == nil ? max(size, count) : count + size
+        if let restoring, let position = try await store.position(of: restoring, in: query, generation: generation).value {
+            limit = max(limit, (position / size + 1) * size)
+        }
         // One extra row distinguishes exactly a full page from another page to come.
         for attempt in 0..<3 {
             let append = attempt == 0 && appendingTo != nil

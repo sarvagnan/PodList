@@ -208,6 +208,9 @@ func phonePagesThroughTheCatalogueWithoutTruncation(count: Int) async throws {
     try await db.upsertLibrary(subscriptions: [], episodes: [episode("new", published: 500)])
     await list.loadMore(store: db.episodeStore)
     #expect(list.episodes.map(\.id) == ["new"] + rows.reversed().map(\.id))
+    let restored = BrowseEpisodeList()
+    await restored.load(.subscription("s"), state: fixtureState(), now: 1, store: db.episodeStore, restoring: "e2")
+    #expect(restored.episodes == list.episodes)
     await list.load(.search, state: fixtureState(), now: 1, store: db.episodeStore, search: "unmatched")
     #expect(list.episodes.isEmpty && !list.hasMore)
 }

@@ -9,6 +9,8 @@ struct PhoneTabs: View {
     let perform: (BrowseEpisodeActions.Item, BrowseEpisode) -> Void
 
     @SceneStorage("phone.navigation") private var saved: Data?
+    @AppStorage("phone.lastNavigation") private var lastNavigation: Data?
+    @Environment(\.scenePhase) private var phase
     @State private var navigation = PhoneNavigation()
     @State private var restored = false
     @State private var nowPlaying = false
@@ -44,7 +46,7 @@ struct PhoneTabs: View {
         .onChange(of: sections, initial: true) {
             guard !sections.isEmpty else { return }
             if !restored {
-                if let saved, let snapshot = try? JSONDecoder().decode(Snapshot.self, from: saved),
+                if let saved = saved ?? lastNavigation, let snapshot = try? JSONDecoder().decode(Snapshot.self, from: saved),
                    snapshot.device == app.library?.deviceID { navigation = snapshot.navigation }
                 restored = true
             }
@@ -55,6 +57,16 @@ struct PhoneTabs: View {
         .onChange(of: navigation) {
             guard restored, let device = app.library?.deviceID else { return }
             saved = try? JSONEncoder().encode(Snapshot(device: device, navigation: navigation))
+        }
+        // A fresh scene after a cold launch may have no restoration data. Coalesce
+        // scroll and search changes before writing the fallback to this Device.
+        .task(id: saved) {
+            guard let saved, restored else { return }
+            do { try await Task.sleep(for: .milliseconds(350)) } catch { return }
+            lastNavigation = saved
+        }
+        .onChange(of: phase) {
+            if phase == .background, restored, let saved { lastNavigation = saved }
         }
     }
 
@@ -124,9 +136,9 @@ private struct PhoneTabContent: View {
             if tab == .search {
                 guard !query.isEmpty else { return }
                 do { try await Task.sleep(for: .milliseconds(180)) } catch { return }
-                await list.follow(.search, app: app, search: query)
+                await list.follow(.search, app: app, search: query, restoring: trail.episodeID ?? trail.anchor)
             } else if let destination = trail.destination {
-                await list.follow(destination, app: app)
+                await list.follow(destination, app: app, restoring: trail.episodeID ?? trail.anchor)
             }
         }
     }
