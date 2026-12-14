@@ -63,6 +63,7 @@ The tour host uses `app.podlist.ios.uitour`. The disposable production build abo
 | Rotation | Show and hide the sidebar in landscape. Return to the same details in portrait. |
 | Appearance | Check the episode list at accessibility size 2 in dark mode and measure both skip buttons. |
 | Settings | Open Storage and Transfers from the cached server Library. |
+| Listening Stats | Saved positions alone show No Listening Yet. With 90 seconds of listening today, one playback finish and one manual Played, check that the week, month and all-time totals each show 1:30 and one finish. Verify a one-day streak and the Science total. |
 | OPML | Preview four outlines containing a duplicate and a known feed. Verify three distinct feeds, one skipped, one added and one failed. Retry and check both new podcasts appear exactly once. |
 | Accessibility | Run the system contrast, hit-region, description and clipped-text checks on the populated Episode list. |
 | Scrolling | Measure a swipe up and back in the 10,000-Episode Library. Confirm the first Episode is reachable again. |
@@ -70,6 +71,18 @@ The tour host uses `app.podlist.ios.uitour`. The disposable production build abo
 The cold link is injected into the same review binding used for incoming shared URLs. It exercises Library readiness, exact ID lookup, preview and cancellation. It does not launch Safari, a share host or Spotlight. The large-text test overrides the fixture's SwiftUI environment. VoiceOver, Voice Control, Reduce Motion and the system-wide text-size setting require separate runs.
 
 ## Simulator evidence from 14 December 2026
+
+### Latest iPhone SE run
+
+Xcode 27.2 ran 25 tests on the iPhone SE (3rd generation) with iOS 26.5. The full run passed 24 with no skips. The remaining test looked for a separate value where SwiftUI exposed a combined label such as “This week, 1:30 listened · 1 Episode finished”. The recorded hierarchy showed the correct totals. The test now checks each complete label.
+
+The focused rerun passed all six tests on the corrected build. It covered listening totals, batch Undo, cross-page selection, large text in dark mode, chapter seeking and sleep, and Now Playing queue edits. It also checked 44-point targets in the selection bar and drawer after the icon padding moved inside the controls. Each of the 25 tests has a passing result across the two runs.
+
+Three measured swipe pairs over 10,000 Episodes on the SE averaged 5.65 seconds elapsed, 0.84 seconds of app CPU time and 72,365 kB peak physical memory. These measurements include XCTest gesture synthesis and idle waits.
+
+After the target changes in fb82ee3b, unsigned Release builds succeeded for generic iOS and tvOS devices. The iOS app contained both the Share and widget extensions. The tvOS build skipped App Intents metadata extraction because that target has no AppIntents framework dependency. These builds leave iPad and Apple TV interaction testing open.
+
+### Earlier runs
 
 All 12 recorded tests passed with no skips on the build containing the Rewind fix. The result bundle contains 12 recordings and 18 accessibility trees. During review, the application screenshots for landscape showed a portrait crop and the Skip Outro setting was truncated. Both affected tests passed again with a full-display landscape capture and the shorter unit beside the numeric field. Use the focused rerun for those screenshots. The separately installed PodListPhone build reopened the Workshop Playlist with the disposable cached Library intact.
 
