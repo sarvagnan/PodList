@@ -2,7 +2,9 @@
 
 The PodListPhoneTour scheme installs a separate simulator app. Most tests open a fresh in-memory Library with two shows, 215 Episodes and two Playlists. First run starts empty. The scrolling test uses 10,000 Episodes. The server case uses locally cached data and disables automatic sync. The test host clears only its own preferences at launch, including unfinished drafts. Ordinary PodList builds ignore the fixture.
 
-For the offline playback test, the tour app creates a fresh on-disk Library and imports a ten-minute silent WAV into its own download store. It reopens those files after termination. The publisher URL is deliberately unreachable and there is no server. Check the displayed position to confirm the audio clock advances. This test does not exercise the network transfer or physical audio output.
+For the offline playback tests, the tour app creates a fresh on-disk Library and imports a ten-minute silent WAV into its own download store. It reopens those files after termination. The publisher URL is deliberately unreachable and there is no server. Check the displayed position to confirm the audio clock advances. These tests do not exercise the network transfer or physical audio output.
+
+The OPML test supplies XML directly to the editor. Its local publisher returns one timeout followed by a valid feed. This covers parsing, preview, subscription and retry. The Files picker, security-scoped URLs and a round trip through a real document provider require separate checks.
 
 Run from `apps/apple/Apps` with Xcode and a disposable iPhone simulator. Use one simulator at a time. Verify the previous device is shut down before switching. The script blocks concurrent tours sharing the same user temporary directory. It cannot detect a simulator started separately in Xcode.
 
@@ -48,6 +50,7 @@ The tour host uses `app.podlist.ios.uitour`. The disposable production build abo
 | Search | The cached server Library finds Episode 215 through show notes and saves the match as a View. |
 | View membership | Tap the switch in Edit View, close and reopen the editor, then undo. The count goes from 215 to 213 and back to 215. |
 | Selection | Star two Episodes together, undo once, then check that Redo is available. |
+| Selection across pages | Select Episode 3, scroll past the first 200 and select Episode 215. Add both to Walk with Play Next. Verify their order, Default's paused position and the result of one Undo. |
 | Queue | Select 4 then 3, cancel the picker, then add both with Play Next to Walk. Verify the order is 3 then 4, Default stays active and a single Undo removes both. |
 | New Playlist | Select the current Episode. Check that Play Last is unavailable for its current Playlist. Choose New Playlist, enter the duplicate Walk, correct it to Walk home, then use Play Last. Undo removes only Walk home. |
 | Trash | Confirm Default has no rename or delete controls. Delete Walk, check its expiry in Trash and restore it with its position intact. |
@@ -60,6 +63,7 @@ The tour host uses `app.podlist.ios.uitour`. The disposable production build abo
 | Rotation | Show and hide the sidebar in landscape. Return to the same details in portrait. |
 | Appearance | Check the episode list at accessibility size 2 in dark mode and measure both skip buttons. |
 | Settings | Open Storage and Transfers from the cached server Library. |
+| OPML | Preview four outlines containing a duplicate and a known feed. Verify three distinct feeds, one skipped, one added and one failed. Retry and check both new podcasts appear exactly once. |
 | Accessibility | Run the system contrast, hit-region, description and clipped-text checks on the populated Episode list. |
 | Scrolling | Measure a swipe up and back in the 10,000-Episode Library. Confirm the first Episode is reachable again. |
 
@@ -77,7 +81,7 @@ On iPhone 18 Pro Max with iOS 27.2, the focused accessibility audit passed. The 
 
 Focused reruns verified View membership, batch queueing, Trash recovery and offline playback. The membership test activates the switch itself. Tapping the row label left the filter unchanged. Select now keeps its toolbar space during loading so a tap on Edit View reaches the intended control. The list accessibility audit passed again after this change.
 
-The host Swift suite passed 475 tests. Those tests include a saved two-podcast View with text, dates, Played, Starred, duration and Playlist membership conditions, reopening via a second editor and Undo. They also verify that AVFoundation reads MP3 and M4A downloads under their hashed filenames. Before the fix the simulator player stalled at 2:00. It now identifies local audio from the file contents, plays the downloaded WAV and restores each Playlist's own position after relaunch.
+The host Swift suite passed 476 tests. Those tests include a saved two-podcast View with text, dates, Played, Starred, duration and Playlist membership conditions, reopening via a second editor and Undo. They also verify that AVFoundation reads MP3 and M4A downloads under their hashed filenames. Before the fix the simulator player stalled at 2:00. It now identifies local audio from the file contents, plays the downloaded WAV and restores each Playlist's own position after relaunch.
 
 The initial system audit reported five contrast failures and one clipped title. The list now stops above the player, the Select action has a labelled symbol, and player text adapts to the space available. The same four audit categories passed on the populated list without exclusions. That evidence covers this screen and configuration only.
 
