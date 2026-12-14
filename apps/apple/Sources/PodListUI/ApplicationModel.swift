@@ -307,6 +307,18 @@ public final class ApplicationModel {
         guard !started else { return }
         started = true
         defer { starting = false }
+        #if DEBUG && os(iOS) && targetEnvironment(simulator)
+        if Bundle.main.bundleIdentifier == PhoneTourFixture.bundle, !automaticSync {
+            do {
+                let mode = ProcessInfo.processInfo.environment["PODLIST_TOUR"] ?? "standalone"
+                let db = try await PhoneTourFixture.prepare(mode: mode)
+                let server = mode == "server" ? try ConnectionValidation.address("https://example.invalid") : nil
+                try await install(db: db, address: server, token: generation)
+                if mode == "empty" { try await libraryEditing?.initialize() }
+            } catch { connectionError = String(describing: error) }
+            return
+        }
+        #endif
         guard let saved = store.currentOrigin else { return }
         if saved == "standalone" { await startStandalone(); return }
         serverInput = saved

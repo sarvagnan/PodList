@@ -38,6 +38,39 @@ targets:
         CODE_SIGN_ENTITLEMENTS: iOS/PodList.entitlements
         TARGETED_DEVICE_FAMILY: "1,2"
         ASSETCATALOG_COMPILER_APPICON_NAME: AppIcon
+  PodListPhoneTour:
+    type: application
+    platform: iOS
+    sources: [PhoneTour, iOS/Assets.xcassets, Shared/Assets.xcassets]
+    dependencies:
+      - package: PodList
+        product: PodListUI
+    settings:
+      base:
+        PRODUCT_NAME: PodListPhoneTour
+        PRODUCT_BUNDLE_IDENTIFIER: app.podlist.ios.uitour
+        GENERATE_INFOPLIST_FILE: YES
+        INFOPLIST_KEY_UILaunchScreen_Generation: YES
+        INFOPLIST_KEY_UIApplicationSceneManifest_Generation: YES
+        INFOPLIST_KEY_UISupportedInterfaceOrientations: "UIInterfaceOrientationPortrait UIInterfaceOrientationLandscapeLeft UIInterfaceOrientationLandscapeRight"
+        SUPPORTED_PLATFORMS: iphonesimulator
+        TARGETED_DEVICE_FAMILY: "1"
+        ASSETCATALOG_COMPILER_APPICON_NAME: AppIcon
+        SKIP_INSTALL: YES
+  PodListPhoneTourTests:
+    type: bundle.ui-testing
+    platform: iOS
+    sources: [PhoneTourTests]
+    dependencies:
+      - target: PodListPhoneTour
+    settings:
+      base:
+        PRODUCT_NAME: PodListPhoneTourTests
+        PRODUCT_BUNDLE_IDENTIFIER: app.podlist.ios.uitour.tests
+        GENERATE_INFOPLIST_FILE: YES
+        TEST_TARGET_NAME: PodListPhoneTour
+        SUPPORTED_PLATFORMS: iphonesimulator
+        TARGETED_DEVICE_FAMILY: "1"
   PodListTV:
     type: application
     platform: tvOS
@@ -64,3 +97,9 @@ schemes:
     build:
       targets:
         PodListTV: all
+  PodListPhoneTour:
+    build:
+      targets:
+        PodListPhoneTour: all
+    test:
+      targets: [PodListPhoneTourTests]
