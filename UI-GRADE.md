@@ -6,6 +6,10 @@ PodList graded against `~/Documents/UI_Guidelines` (`CRITIQUE.md`), as a **web a
 
 **Owner decisions (graded, not targeted):** (Correction, 12 Nov 2026: “light only” was never an owner decision; the web dark theme is simply not designed yet, so grading covers light appearance only.) Layout variant A (Views and Playlists as equal halves; lists, never capsules). Inter and Space Grotesk; blue primary #2b50c8; dark player bar. Unsubscribe asks for confirmation first, and can still be undone afterwards (8 Nov). A Playlist's Entries have a side panel like a View's (the open Episode, else the current one); Library, Trash and the other list pages stop at a reading width (8 Nov). "Rewind to here" shows on hover or focus, and always on touch (8 Nov).
 
+## Native iPhone
+
+The [iPhone functional tour](docs/ui-grade/iphone-tour.md) records the 14 December 2026 simulator checks for [the four-tab design](docs/design/iphone.md). The [original parity review](docs/ui-grade/iphone-parity.md) predates that implementation. Independent grading and physical-device evaluation are still open. The Android and Mac scores below apply only to those clients.
+
 ## Android phone
 
 Graded as its own target against the guide's Android phone signals, with two fresh independent graders on one brief. Evidence: every screen on the emulator in light, dark and 200% text.
