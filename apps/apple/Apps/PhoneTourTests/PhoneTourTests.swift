@@ -119,7 +119,30 @@ import XCTest
         launch("standalone")
         button("All Episodes").tap()
         XCTAssertTrue(button("The ice telescope, Science").exists)
-        try app.performAccessibilityAudit(for: [.contrast, .hitRegion, .sufficientElementDescription, .textClipped])
+        XCTAssertTrue(app.staticTexts["215 matching Episodes"].waitForExistence(timeout: 5))
+        capture("All Episodes before accessibility audit")
+        continueAfterFailure = true
+        try app.performAccessibilityAudit(for: [.contrast, .hitRegion, .sufficientElementDescription, .textClipped]) { issue in
+            print("Accessibility issue", issue.compactDescription, issue.element?.description ?? "unlabelled")
+            return false
+        }
+    }
+
+    func testLargeLibraryScrolling() {
+        launch("large")
+        button("All Episodes").tap()
+        XCTAssertTrue(button("The ice telescope, Science").exists)
+        let list = app.collectionViews.firstMatch
+        XCTAssertTrue(list.waitForExistence(timeout: 5))
+        let options = XCTMeasureOptions()
+        options.iterationCount = 3
+        measure(metrics: [XCTClockMetric(), XCTCPUMetric(application: app), XCTMemoryMetric(application: app)],
+                options: options) {
+            list.swipeUp()
+            list.swipeDown()
+        }
+        XCTAssertTrue(button("The ice telescope, Science").isHittable)
+        capture("Ten thousand Episodes")
     }
 
     func testStandaloneDetails() {

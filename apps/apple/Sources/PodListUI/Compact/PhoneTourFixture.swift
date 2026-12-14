@@ -20,7 +20,8 @@ enum PhoneTourFixture {
                          unsubscribedAt: nil, playedThreshold: nil, playbackSettings: .init())
         }
         var episodes: [Episode] = []
-        for index in 1...215 {
+        let count = mode == "large" ? 10_000 : 215
+        for index in 1...count {
             let title = index == 1 ? "The ice telescope" : "Episode \(index)"
             episodes.append(Episode(id: "ep\(index)", subscriptionId: index.isMultiple(of: 2) ? "Design" : "Science",
                                     guid: "guid\(index)", title: title, description: "Show notes about \(index == 215 ? "Saturn" : "light").",
