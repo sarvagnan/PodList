@@ -11,7 +11,14 @@ import XCTest
     }
 
     private func capture(_ name: String) {
-        let image = XCTAttachment(screenshot: app.screenshot())
+        guard app.state == .runningForeground else {
+            XCTFail("Tour host left the foreground at \(name)")
+            return
+        }
+        // An application-element capture can crop the landscape window to
+        // portrait bounds after rotation. Capture the simulator display.
+        let screenshot = XCUIDevice.shared.orientation.isLandscape ? XCUIScreen.main.screenshot() : app.screenshot()
+        let image = XCTAttachment(screenshot: screenshot)
         image.name = name
         image.lifetime = .keepAlways
         add(image)
@@ -29,7 +36,9 @@ import XCTest
 
     func testLandscapeSelectionSurvivesRotation() {
         launch("standalone")
-        defer { XCUIDevice.shared.orientation = .portrait }
+        defer {
+            if XCUIDevice.shared.orientation != .portrait { XCUIDevice.shared.orientation = .portrait }
+        }
         button("All Episodes").tap()
         XCTAssertTrue(button("The ice telescope, Science").exists)
         XCUIDevice.shared.orientation = .landscapeLeft
