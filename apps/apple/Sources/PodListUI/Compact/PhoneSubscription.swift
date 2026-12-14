@@ -13,30 +13,13 @@ struct PhoneSubscriptionControls: SwiftUI.View {
     @State private var saving = false
 
     var body: some SwiftUI.View {
-        if let library = app.library, let podcast = library.activeSubscription(id) {
+        if let library = app.library, let podcast = library.subscription(id) {
             HStack {
-                Button {
-                    guard armed else { armed = true; return }
-                    armed = false
-                    perform { try await editor.unsubscribe(podcast) }
-                } label: {
-                    if armed { Text("Unsubscribe").foregroundStyle(.red) }
-                    else { Image(systemName: "checkmark.circle.fill").foregroundStyle(.green).accessibilityLabel("Subscribed") }
+                if podcast.unsubscribedAt != nil {
+                    Button("Subscribe") { perform { try await editor.subscribe(podcast.feedUrl) } }
+                } else {
+                    subscribedControls(podcast)
                 }
-                .task(id: armed) {
-                    if armed {
-                        do { try await Task.sleep(for: .seconds(4)) } catch { return }
-                        armed = false
-                    }
-                }
-                Menu("Podcast Options", systemImage: "ellipsis.circle") {
-                    Button("Podcast Settings", systemImage: "gearshape") { settings = true }
-                    let refresh = app.feedRefreshAction(.subscription(id))
-                    Button("Refresh Podcast", systemImage: "arrow.clockwise") { refresh?() }.disabled(refresh == nil)
-                    Button("Mark All Played", systemImage: "checkmark.circle") { mark = true }
-                    if let url = ShareLinks.podcast(page: podcast.websiteUrl ?? nil, feed: podcast.feedUrl) { ShareLink(item: url) }
-                }
-                .simultaneousGesture(TapGesture().onEnded { armed = false })
             }
             .disabled(saving || editor.edits.busy)
             .onDisappear { armed = false }
@@ -53,6 +36,31 @@ struct PhoneSubscriptionControls: SwiftUI.View {
                 }
             }
         }
+    }
+
+    @ViewBuilder private func subscribedControls(_ podcast: Subscription) -> some SwiftUI.View {
+        Button {
+            guard armed else { armed = true; return }
+            armed = false
+            perform { try await editor.unsubscribe(podcast) }
+        } label: {
+            if armed { Text("Unsubscribe").foregroundStyle(.red) }
+            else { Image(systemName: "checkmark.circle.fill").foregroundStyle(.green).accessibilityLabel("Subscribed") }
+        }
+        .task(id: armed) {
+            if armed {
+                do { try await Task.sleep(for: .seconds(4)) } catch { return }
+                armed = false
+            }
+        }
+        Menu("Podcast Options", systemImage: "ellipsis.circle") {
+            Button("Podcast Settings", systemImage: "gearshape") { settings = true }
+            let refresh = app.feedRefreshAction(.subscription(id))
+            Button("Refresh Podcast", systemImage: "arrow.clockwise") { refresh?() }.disabled(refresh == nil)
+            Button("Mark All Played", systemImage: "checkmark.circle") { mark = true }
+            if let url = ShareLinks.podcast(page: podcast.websiteUrl ?? nil, feed: podcast.feedUrl) { ShareLink(item: url) }
+        }
+        .simultaneousGesture(TapGesture().onEnded { armed = false })
     }
 
     private func perform(_ action: @escaping @MainActor () async throws -> Void) {

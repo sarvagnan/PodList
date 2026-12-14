@@ -70,7 +70,10 @@ enum PhoneTourFixture {
                                     artwork: nil, chapters: chapters, audioUpdatedAt: nil))
         }
         try await db.upsertLibrary(subscriptions: subscriptions, episodes: episodes, catalogueComplete: true)
-        if !standalone {
+        if standalone {
+            // The complete local feeds can be restored by Undo without a publisher request.
+            for sub in subscriptions { try await db.setMeta("feedComplete:" + sub.id, "true") }
+        } else {
             // A cached server Library is ready only after both sync cursors exist.
             try await db.setMeta("initialCatalogueComplete", "true")
             try await db.setMeta("userCursor", "0")

@@ -37,8 +37,11 @@ struct PhoneNavigation: Codable, Equatable {
         tab = .playlists
     }
 
-    mutating func reconcile(_ sections: [BrowseSection]) {
+    mutating func reconcile(_ sections: [BrowseSection], hasPodcast: (String) -> Bool = { _ in false }) {
         for (tab, trail) in trails where trail.destination != nil {
+            // Unsubscribing removes the sidebar item, but the open podcast
+            // and its cached Episodes remain available until the user goes back.
+            if tab == .library, case let .subscription(id) = trail.destination, hasPodcast(id) { continue }
             if LibraryBrowse.item(trail.destination, in: sections) == nil { trails[tab] = nil }
         }
     }

@@ -239,6 +239,23 @@ func phonePagesThroughTheCatalogueWithoutTruncation(count: Int) async throws {
     #expect(restored[.views].destination == .view("all") && restored[.search].search == "Science")
 }
 
+@Test func phoneKeepsAnOpenPodcastAfterUnsubscribeUntilBack() {
+    var navigation = PhoneNavigation()
+    navigation.tab = .library
+    navigation[.library].open(.subscription("science"))
+    navigation[.library].search = "stars"
+    let sections = LibraryBrowse.sections([.subscriptions], state: fixtureState(), subscriptions: [])
+    navigation.reconcile(sections) { $0 == "science" }
+    #expect(navigation[.library].compactPath == [.list(.subscription("science"))])
+    #expect(navigation[.library].search == "stars")
+    navigation[.library].compactPath.removeLast()
+    navigation.reconcile(sections) { $0 == "science" }
+    #expect(navigation[.library].destination == nil)
+    navigation[.library].open(.subscription("gone"))
+    navigation.reconcile(sections) { $0 == "science" }
+    #expect(navigation[.library].compactPath.isEmpty)
+}
+
 @MainActor @Test func phoneFailedAppendRetainsItsPageAndCanRetry() async throws {
     let db = try LocalDatabase(path: ":memory:")
     let rows = (0..<201).map { episode("e\($0)", published: Int64($0 + 1)) }

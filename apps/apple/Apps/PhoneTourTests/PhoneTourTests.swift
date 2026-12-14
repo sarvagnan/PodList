@@ -257,6 +257,31 @@ import XCTest
         XCTAssertTrue(cursor.exists)
     }
 
+    func testUnsubscribeKeepsPodcastAndPlaybackThroughUndo() {
+        launch("standalone")
+        app.tabBars.buttons["Library"].tap()
+        app.buttons["Science"].tap()
+        let page = app.navigationBars["Science"]
+        let check = page.buttons["Subscribed"]
+        XCTAssertTrue(check.waitForExistence(timeout: 5), app.debugDescription)
+        check.tap()
+        let confirm = page.buttons["Unsubscribe"]
+        XCTAssertTrue(confirm.waitForExistence(timeout: 2))
+        confirm.tap()
+        XCTAssertTrue(page.buttons["Subscribe"].waitForExistence(timeout: 5), app.debugDescription)
+        XCTAssertTrue(button("The ice telescope, Science").exists)
+        let player = button("Now Playing, The ice telescope")
+        XCTAssertEqual(player.value as? String, "Default, 2:00")
+        XCTAssertTrue(app.buttons["Play"].exists)
+        capture("Unsubscribed on the original podcast page")
+        button("Undo Unsubscribe").tap()
+        XCTAssertTrue(check.waitForExistence(timeout: 5), app.debugDescription)
+        XCTAssertTrue(button("Redo Unsubscribe").exists)
+        page.buttons["Library"].tap()
+        XCTAssertTrue(app.buttons["Science"].waitForExistence(timeout: 5))
+        XCTAssertEqual(player.value as? String, "Default, 2:00")
+    }
+
     func testProtectedDefaultAndTrashRestore() {
         launch("standalone")
         app.tabBars.buttons["Playlists"].tap()

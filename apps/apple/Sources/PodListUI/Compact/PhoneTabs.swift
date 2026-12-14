@@ -91,7 +91,7 @@ struct PhoneTabs: View {
                 restored = true
             }
             playerChoices = sections.first { $0.kind == .playlists }?.items ?? []
-            navigation.reconcile(sections)
+            navigation.reconcile(sections) { app.library?.subscription($0) != nil }
             applyFocus()
             updatePlaylist()
         }
@@ -368,10 +368,12 @@ private struct PhoneTabContent: View {
         Group {
             if case let .subscription(id) = destination, let editor = app.libraryEditing {
                 rows(.subscription(id))
-                    .navigationTitle(titles[.subscription(id)] ?? "Podcast")
+                    .navigationTitle(app.library?.subscription(id)?.title ?? "Podcast")
                     .searchable(text: $trail.search, prompt: "Search this podcast")
                     .searchFocused($searching)
-                    .refreshable { await app.refreshFeeds(.subscription(id)) }
+                    .refreshable {
+                        if app.library?.activeSubscription(id) != nil { await app.refreshFeeds(.subscription(id)) }
+                    }
                     .toolbar { PhoneSubscriptionControls(app: app, id: id, editor: editor).id(id) }
                     .safeAreaInset(edge: .bottom) {
                         if let text = app.feedRefreshProgress ?? app.feedRefreshIssue?.message ?? app.feedRefreshStatus {
@@ -456,7 +458,7 @@ private struct PhoneTabContent: View {
                     PhoneViewCount(app: app, filter: .init(text: query), limit: nil)
                     Button("Save as View") { searching = false; editView(nil, query) }
                 }
-                if case let .subscription(id) = destination, let podcast = app.library?.activeSubscription(id) {
+                if case let .subscription(id) = destination, let podcast = app.library?.subscription(id) {
                     DisclosureGroup("About This Podcast") {
                         HStack(alignment: .top) {
                             CompactArtwork(url: ShareLinks.web(podcast.artwork?.url), size: .standard).frame(width: 80)
