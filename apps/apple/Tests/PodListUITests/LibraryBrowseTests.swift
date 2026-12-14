@@ -269,3 +269,16 @@ func phonePagesThroughTheCatalogueWithoutTruncation(count: Int) async throws {
     #expect(list.episodes.isEmpty)
     #expect(!list.failed)
 }
+
+@Test func sharedEpisodeLookupRequiresAnExactUnambiguousLibraryURL() async throws {
+    let db = try LocalDatabase(path: ":memory:")
+    var a = episode("a"), b = episode("b")
+    let shared = URL(string: "https://example.com/series")!
+    a.websiteUrl = .some(shared.absoluteString)
+    b.websiteUrl = .some(shared.absoluteString)
+    try await db.upsertLibrary(subscriptions: [subscription()], episodes: [a, b])
+    let store = db.episodeStore
+    #expect(try await store.sharedEpisodeIDs(url: shared).count == 2)
+    #expect(try await store.sharedEpisodeIDs(url: URL(string: a.audioUrl)!) == ["a"])
+    #expect(try await store.sharedEpisodeIDs(url: URL(string: a.audioUrl + "?other")!).isEmpty)
+}

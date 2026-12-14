@@ -4,6 +4,7 @@ import SwiftUI
 struct PhoneTabs: View {
     let app: ApplicationModel
     let sections: [BrowseSection]
+    @Binding var linkedDestination: Destination?
     let settings: () -> Void
     let subscribe: () -> Void
     let perform: (BrowseEpisodeActions.Item, BrowseEpisode) -> Void
@@ -86,6 +87,17 @@ struct PhoneTabs: View {
             playerChoices = sections.first { $0.kind == .playlists }?.items ?? []
             navigation.reconcile(sections)
             updatePlaylist()
+        }
+        .onChange(of: linkedDestination, initial: true) {
+            guard let value = linkedDestination else { return }
+            linkedDestination = nil
+            switch value {
+            case .view: navigation.tab = .views
+            case .playlist: navigation.tab = .playlists
+            case .subscription: navigation.tab = .library
+            default: return
+            }
+            navigation[navigation.tab] = PhoneTrail(destination: value)
         }
         .onChange(of: app.playback?.queueTarget) { updatePlaylist() }
         .onChange(of: navigation) {

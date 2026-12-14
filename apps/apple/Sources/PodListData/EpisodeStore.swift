@@ -256,6 +256,19 @@ package struct EpisodeStore: Sendable {
         return try await read(query)
     }
 
+    /// Only match an exact publisher or enclosure URL in this Library. Two
+    /// matches are enough to establish ambiguity without loading the catalogue.
+    package func sharedEpisodeIDs(url: URL) async throws -> [String] {
+        try await read { db in
+            try db.read("""
+                SELECT e.id FROM episode e JOIN subscription s ON s.id = e.subscription_id
+                LEFT JOIN episode_state st ON st.episode_id = e.id
+                WHERE (e.website_url = ? OR e.audio_url = ?) AND \(ViewQuery.eligible)
+                LIMIT 2
+                """, [.text(url.absoluteString), .text(url.absoluteString)]) { $0.text(0)! }
+        }
+    }
+
     package func containsInLibrary(_ id: String) async throws -> Bool {
         try await read { db in
             try db.read("""

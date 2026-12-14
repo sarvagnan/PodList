@@ -1,4 +1,5 @@
 #if os(iOS)
+import CoreSpotlight
 import PodListData
 import SwiftUI
 
@@ -6,13 +7,21 @@ import SwiftUI
 public struct PodListPhoneRoot: View {
     let app: ApplicationModel
 
+    @State private var incoming: PhoneIncoming?
+
     public init(app: ApplicationModel) { self.app = app }
 
     public var body: some View {
         Group {
-            if app.library != nil { PhoneLibrary(app: app) }
+            if app.library != nil { PhoneLibrary(app: app, incoming: $incoming).id(app.library?.deviceID) }
             else if app.starting { ProgressView() }
             else { NavigationStack { CompactConnectForm(app: app, offersStandalone: true) } }
+        }
+        .onOpenURL { incoming = PhoneIncoming(url: $0, device: app.library?.deviceID) }
+        .onContinueUserActivity(CSSearchableItemActionType) { activity in
+            guard let value = activity.userInfo?[CSSearchableItemActivityIdentifier] as? String,
+                  let url = URL(string: value), PodListLink(url: url) != nil else { return }
+            incoming = PhoneIncoming(url: url, device: app.library?.deviceID)
         }
         .task {
             HttpTransport.scheduleLegacyCacheCleanup()
@@ -24,6 +33,9 @@ public struct PodListPhoneRoot: View {
 /// Shared presentation and edit commands. Each device owns its navigation.
 struct PhoneLibrary: View {
     let app: ApplicationModel
+    @Binding var incoming: PhoneIncoming?
+    @State private var linkedDestination: Destination?
+    @State private var sharedEpisode: BrowseEpisode?
     @State private var sections: [BrowseSection] = []
     @State private var playlists: [BrowseItem] = []
     @State private var libraryEmpty = false
@@ -44,14 +56,30 @@ struct PhoneLibrary: View {
         Group {
             if sections.isEmpty { ProgressView() }
             else if UIDevice.current.userInterfaceIdiom == .phone {
-                PhoneTabs(app: app, sections: sections, settings: { showingSettings = true },
+                PhoneTabs(app: app, sections: sections, linkedDestination: $linkedDestination, settings: { showingSettings = true },
                           subscribe: { feedAddress = ""; addingPodcast = true }) { action, episode in
                     perform(action.id, for: episode, downloadLabel: action.label)
                 }
-                .id(app.library?.deviceID)
             } else {
                 tablet
             }
+        }
+        .task(id: pendingLink) {
+            guard let request = pendingLink, let library = app.library, let db = app.database else { return }
+            let result = await request.resolve(library: library, store: db.episodeStore)
+            guard !Task.isCancelled, request == incoming, app.database === db else { return }
+            incoming = nil
+            switch result {
+            case .destination(let value):
+                if UIDevice.current.userInterfaceIdiom == .phone { linkedDestination = value }
+                else { destination = value }
+            case .preview(let row): sharedEpisode = row
+            case .podcast(let feed): feedAddress = feed; addingPodcast = true
+            case .failure(let message): episodeActionFailure = message
+            }
+        }
+        .sheet(item: $sharedEpisode) { row in
+            PhoneSharedEpisode(app: app, episode: row, playlists: playlists)
         }
         .sheet(isPresented: $showingSettings) { PhoneSettings(app: app) }
         .sheet(item: $episodeToAdd) { episode in
@@ -82,6 +110,12 @@ struct PhoneLibrary: View {
             playlists = sections.first { $0.kind == .playlists }?.items ?? []
             libraryEmpty = sections.allSatisfy { $0.items.isEmpty }
         }
+    }
+
+    private var pendingLink: PhoneIncoming? {
+        guard app.library?.snapshot.isReady == true, !sections.isEmpty, !showingSettings,
+              !addingPodcast, !nowPlaying, sharedEpisode == nil, episodeToAdd == nil else { return nil }
+        return incoming
     }
 
     private var tablet: some View {
