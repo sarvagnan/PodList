@@ -9,6 +9,37 @@ import PodListData
 enum PhoneTourFixture {
     static let bundle = "app.podlist.ios.uitour"
 
+    static let opml = """
+        <opml version="2.0"><body>
+        <outline xmlUrl="https://example.invalid/Science"/>
+        <outline xmlUrl="https://example.invalid/History"/>
+        <outline xmlUrl="https://example.invalid/History"/>
+        <outline xmlUrl="https://example.invalid/Music"/>
+        </body></opml>
+        """
+
+    /// No real publisher requests. One feed recovers on the first retry.
+    actor Publisher: PublisherReader {
+        private var failedOnce = false
+
+        func read(_ url: URL) throws -> Data {
+            let title = url.lastPathComponent
+            guard url.host == "example.invalid", ["History", "Music"].contains(title) else {
+                throw URLError(.unsupportedURL)
+            }
+            if title == "Music" && !failedOnce {
+                failedOnce = true
+                throw URLError(.timedOut)
+            }
+            return Data("""
+                <rss version="2.0"><channel><title>\(title)</title>
+                <item><title>\(title) today</title><guid>\(title)-1</guid>
+                <enclosure type="audio/mpeg" url="https://example.invalid/\(title).mp3" length="1234"/>
+                </item></channel></rss>
+                """.utf8)
+        }
+    }
+
     private static let playbackDirectory = URL.applicationSupportDirectory.appending(path: "PhoneTourPlayback")
 
     // Persist just this scenario across process launches. Use a real local file

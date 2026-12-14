@@ -375,8 +375,10 @@ public final class LibraryEditingModel {
         group.subscriptions.append(try await source.subscribe(feed))
         await changed()
     }
+    var importAdded: Int { importResults.values.filter { $0 == "Added" }.count }
+    var importSkipped: Int { importResults.values.filter { $0 == "Already in the Library" }.count }
     private var importSummary: String {
-        "Imported \(importResults.values.filter { $0 == "Added" }.count); already in the Library \(importResults.values.filter { $0 == "Already in the Library" }.count); failed \(importFailed.count)."
+        "Imported \(importAdded); already in the Library \(importSkipped); failed \(importFailed.count)."
     }
     var cancelledImportSummary: String {
         "Import cancelled after \(importCompleted) of \(importTotal). \(importSummary) Completed imports remain in the Library."

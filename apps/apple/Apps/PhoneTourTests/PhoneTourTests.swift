@@ -76,6 +76,32 @@ import XCTest
         capture("Storage and Transfers")
     }
 
+    func testOPMLPreviewAndRetryOnlyFailedFeeds() {
+        launch("opml")
+        app.tabBars.buttons["Library"].tap()
+        XCTAssertFalse(app.buttons["History"].exists)
+        XCTAssertFalse(app.buttons["Music"].exists)
+        button("Settings").tap()
+        button("Import and Export OPML").tap()
+        XCTAssertTrue(app.staticTexts["3 podcasts, 1 already in your Library."].waitForExistence(timeout: 5), app.debugDescription)
+        capture("OPML preview with duplicate removed")
+        app.buttons["Import"].tap()
+        let retry = app.buttons["Retry Failed Imports"]
+        XCTAssertTrue(retry.waitForExistence(timeout: 8), app.debugDescription)
+        XCTAssertTrue(app.staticTexts["1 added, 1 already in the Library, 1 failed."].exists)
+        capture("OPML after one timeout")
+        retry.tap()
+        XCTAssertTrue(app.staticTexts["2 added, 1 already in the Library, 0 failed."].waitForExistence(timeout: 8), app.debugDescription)
+        XCTAssertFalse(retry.exists)
+        capture("OPML after retry")
+        app.navigationBars["Import and Export"].buttons["Settings"].tap()
+        app.navigationBars["Settings"].buttons["Done"].tap()
+        XCTAssertTrue(app.buttons["Music"].waitForExistence(timeout: 5))
+        for title in ["History", "Science", "Music", "Design"] {
+            XCTAssertEqual(app.buttons.matching(NSPredicate(format: "label == %@", title)).count, 1, title)
+        }
+    }
+
     func testActivity() {
         launch("standalone")
         app.tabBars.buttons["Playlists"].tap()

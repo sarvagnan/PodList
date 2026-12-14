@@ -337,8 +337,11 @@ public final class ApplicationModel {
                 }
                 let db = try await PhoneTourFixture.prepare(mode: mode)
                 let server = mode == "server" ? try ConnectionValidation.address("https://example.invalid") : nil
-                try await install(db: db, address: server, token: generation)
+                try await install(db: db, address: server, token: generation, publisher: PhoneTourFixture.Publisher())
                 if mode == "empty" { try await libraryEditing?.initialize() }
+                if mode == "opml" {
+                    await libraryEditing?.selectOPML(PhoneTourFixture.opml, name: "Subscriptions.opml")
+                }
             } catch { connectionError = String(describing: error) }
             return
         }
@@ -423,7 +426,8 @@ public final class ApplicationModel {
         }
     }
 
-    private func install(db: LocalDatabase, address: ServerAddress?, token: UUID, checkedClient: SyncClient? = nil) async throws {
+    private func install(db: LocalDatabase, address: ServerAddress?, token: UUID, checkedClient: SyncClient? = nil,
+                         publisher: any PublisherReader = PublisherHTTP()) async throws {
         try await db.ensureStateExists()
         let device = try await db.installation()
         let initial = try await db.readLibraryUpdate(since: nil)
@@ -440,7 +444,7 @@ public final class ApplicationModel {
         guard generation == token else { return }
         origin = address?.origin.absoluteString
         ArtworkImages.shared.origin = address?.origin
-        let source = PodcastLibrary(database: db, transport: address.map { transportFactory($0) })
+        let source = PodcastLibrary(database: db, transport: address.map { transportFactory($0) }, publisher: publisher)
         libraryRevision = initial.revision
         lastLibraryPageReload = nil
         library = prepared

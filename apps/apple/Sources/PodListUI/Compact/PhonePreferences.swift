@@ -165,6 +165,8 @@ struct PhoneOPML: SwiftUI.View {
                         Text("Importing \(editor.importCompleted) of \(editor.importTotal)")
                         Button("Cancel Import", role: .destructive) { editor.cancelImport() }
                             .disabled(editor.importCancellationRequested)
+                    } else if editor.importCompleted > 0 {
+                        Text("\(editor.importAdded) added, \(editor.importSkipped) already in the Library, \(editor.importFailed.count) failed.")
                     }
                     if !editor.importFailed.isEmpty {
                         Button("Retry Failed Imports") { Task { await editor.retryImport() } }.disabled(editor.busy)
