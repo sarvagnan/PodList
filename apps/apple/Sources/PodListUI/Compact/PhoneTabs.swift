@@ -64,6 +64,7 @@ struct PhoneTabs: View {
         .sheet(item: $viewRequest) { request in
             if let editor = app.libraryEditing {
                 PhoneViewEditor(app: app, editor: editor, request: request) { id in
+                    viewRequest = nil
                     if let id { navigation[.views].open(.view(id)) }
                     else { navigation[.views] = PhoneTrail() }
                     navigation.tab = .views

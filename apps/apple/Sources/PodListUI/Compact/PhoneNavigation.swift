@@ -71,7 +71,7 @@ struct PhoneTrail: Codable, Equatable {
     }
 
     mutating func open(_ value: Destination) {
-        if destination != value { anchor = nil }
+        if destination != value { anchor = nil; search = "" }
         destination = value
         episodeID = nil
     }
