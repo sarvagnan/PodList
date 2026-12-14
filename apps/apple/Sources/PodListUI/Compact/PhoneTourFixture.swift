@@ -120,6 +120,14 @@ enum PhoneTourFixture {
             .reportPosition(playlistId: "walk", episodeId: "ep1", position: 45, listenedAt: now - 260000),
             .reportPosition(playlistId: "walk", episodeId: "ep1", position: 300, listenedAt: now - 5000)
         ], at: now - 300000)
+        if mode == "stats" {
+            let today = Date.now.formatted(Date.ISO8601FormatStyle(timeZone: .current).year().month().day())
+            _ = try await db.recordAll([
+                .recordListening(amounts: [.init(day: today, subscriptionId: "Science", seconds: 90)]),
+                .markPlayed(episodeId: "ep2", source: .user),
+                .markPlayed(episodeId: "ep3", source: .playback(playlistId: active))
+            ], at: now)
+        }
         return db
     }
 }

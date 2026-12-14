@@ -76,6 +76,32 @@ import XCTest
         capture("Storage and Transfers")
     }
 
+    private func openListeningStats() {
+        app.tabBars.buttons["Library"].tap()
+        button("Settings").tap()
+        button("Listening Stats").tap()
+        XCTAssertTrue(app.navigationBars["Listening Stats"].waitForExistence(timeout: 5))
+    }
+
+    func testEmptyListeningStats() {
+        launch("standalone")
+        openListeningStats()
+        XCTAssertTrue(app.staticTexts["No Listening Yet"].waitForExistence(timeout: 5))
+        capture("Empty listening stats with saved positions")
+    }
+
+    func testListeningStatsExcludeManuallyPlayed() {
+        launch("stats")
+        openListeningStats()
+        let total = "1:30 listened · 1 Episode finished"
+        for label in ["This week", "This month", "All time"] {
+            XCTAssertTrue(app.staticTexts["\(label), \(total)"].waitForExistence(timeout: 5), app.debugDescription)
+        }
+        XCTAssertTrue(app.staticTexts["Listening Streak, 1 day"].exists)
+        XCTAssertTrue(app.staticTexts["Science, 1:30"].exists)
+        capture("Listening totals exclude manual Played")
+    }
+
     func testOPMLPreviewAndRetryOnlyFailedFeeds() {
         launch("opml")
         app.tabBars.buttons["Library"].tap()
