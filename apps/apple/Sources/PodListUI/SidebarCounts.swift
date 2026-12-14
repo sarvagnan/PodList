@@ -1,4 +1,4 @@
-#if os(macOS)
+#if os(macOS) || os(iOS)
 import Observation
 import PodListData
 import PodListDomain
@@ -99,6 +99,7 @@ func observeDraftEpisodeCount(in database: LocalDatabase, filter: ViewFilter, li
     }
 }
 
+#if os(macOS)
 extension Destination {
     var episodeCountID: EpisodeCountID? {
         switch self {
@@ -235,6 +236,8 @@ final class SidebarCounts {
 
 }
 
+#endif
+
 extension EpisodeStore {
     func countResultIsPublished<T: Sendable>(_ result: EpisodeQueryResult<T>, opening: Int64?) -> Bool {
         guard let opening else { return true }
@@ -242,6 +245,7 @@ extension EpisodeStore {
     }
 }
 
+#if os(macOS)
 struct SavedViewCountLabel: SwiftUI.View {
     let counts: SidebarCounts
     let id: String
@@ -254,4 +258,5 @@ struct SavedViewCountLabel: SwiftUI.View {
             .task(id: id) { source = counts.value(for: .view(id)) }
     }
 }
+#endif
 #endif

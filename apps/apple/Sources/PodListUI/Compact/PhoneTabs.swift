@@ -15,6 +15,7 @@ struct PhoneTabs: View {
     @State private var restored = false
     @State private var nowPlaying = false
     @State private var playlist: BrowseItem?
+    @State private var viewRequest: PhoneViewRequest?
 
     private struct Snapshot: Codable {
         let device: String
@@ -26,7 +27,11 @@ struct PhoneTabs: View {
             ForEach(PhoneTab.allCases, id: \.self) { tab in
                 Tab(tab.rawValue, systemImage: tab.symbol, value: tab) {
                     PhoneTabContent(app: app, tab: tab, sections: sections, trail: $navigation[tab],
-                                    settings: settings, subscribe: subscribe, perform: perform)
+                                    settings: settings, subscribe: subscribe, perform: perform,
+                                    editView: { id, search in
+                                        guard let editor = app.libraryEditing else { return }
+                                        viewRequest = .make(editor: editor, existing: id.flatMap { app.library?.savedView($0) }, search: search)
+                                    })
                         .safeAreaInset(edge: .bottom, spacing: 0) {
                             if let editing = app.editing { PhoneEpisodeEditStatus(app: app, editing: editing) }
                             if #unavailable(iOS 26.1) { miniPlayer.background(.bar) }
@@ -35,6 +40,15 @@ struct PhoneTabs: View {
             }
         }
         .modifier(PhonePlayerAccessory(enabled: app.playback?.hasDisplay == true, player: miniPlayer))
+        .sheet(item: $viewRequest) { request in
+            if let editor = app.libraryEditing {
+                PhoneViewEditor(app: app, editor: editor, request: request) { id in
+                    if let id { navigation[.views].open(.view(id)) }
+                    else { navigation[.views] = PhoneTrail() }
+                    navigation.tab = .views
+                }
+            }
+        }
         .sheet(isPresented: $nowPlaying) {
             if let playback = app.playback {
                 PhonePlayerDrawer(app: app, playback: playback, playlist: playlist) { id in
@@ -103,6 +117,9 @@ private struct PhoneTabContent: View {
     let subscribe: () -> Void
     let perform: (BrowseEpisodeActions.Item, BrowseEpisode) -> Void
 
+    let editView: (String?, String?) -> Void
+    @State private var summary = ""
+
     @Environment(\.dynamicTypeSize) private var typeSize
     @State private var items: [BrowseItem] = []
     @State private var titles: [Destination: String] = [:]
@@ -138,6 +155,10 @@ private struct PhoneTabContent: View {
                 do { try await Task.sleep(for: .milliseconds(180)) } catch { return }
                 await list.follow(.search, app: app, search: query, restoring: trail.episodeID ?? trail.anchor)
             } else if let destination = trail.destination {
+                if case let .view(id) = destination, let library = app.library, let view = library.savedView(id) {
+                    summary = await ViewDescription.prepare(.init(view: view, subscriptionTitle: { library.subscription($0)?.title }))
+                    guard !Task.isCancelled else { return }
+                }
                 await list.follow(destination, app: app, restoring: trail.episodeID ?? trail.anchor)
             }
         }
@@ -215,6 +236,9 @@ private struct PhoneTabContent: View {
             }
         }
         .toolbar {
+            if tab == .views {
+                Button("New View", systemImage: "plus") { editView(nil, nil) }
+            }
             if tab == .library {
                 Button("Settings", systemImage: "gearshape", action: settings)
                 if app.isStandalone { Button("Add Podcast", systemImage: "plus", action: subscribe) }
@@ -240,6 +264,11 @@ private struct PhoneTabContent: View {
             }
         }
         .navigationTitle("Search")
+        .toolbar {
+            if !query.isEmpty {
+                Button("Save as View", systemImage: "bookmark") { searching = false; editView(nil, query) }
+            }
+        }
         .searchable(text: $trail.search, placement: .navigationBarDrawer(displayMode: .always),
                     prompt: "Episodes or podcasts")
         .searchFocused($searching)
@@ -253,6 +282,11 @@ private struct PhoneTabContent: View {
         Group {
             if let destination {
                 rows(destination).navigationTitle(titles[destination] ?? tab.rawValue)
+                    .toolbar {
+                        if case let .view(id) = destination {
+                            Button("Edit View", systemImage: "slider.horizontal.3") { editView(id, nil) }
+                        }
+                    }
             } else {
                 ContentUnavailableView("Select a List", systemImage: tab.symbol)
             }
@@ -266,11 +300,30 @@ private struct PhoneTabContent: View {
         } else if list.episodes.isEmpty {
             if list.loading { ProgressView() }
             else if list.failed { CompactPageFooter(app: app, list: list) }
+            else if tab != .playlists, sections.first(where: { $0.kind == .subscriptions })?.items.isEmpty == true {
+                ContentUnavailableView {
+                    Label("No Podcasts", systemImage: "books.vertical")
+                } actions: { Button("Add Podcast", action: subscribe) }
+            }
             else if tab == .search { ContentUnavailableView.search(text: query) }
+            else if case let .view(id) = destination {
+                ContentUnavailableView {
+                    Label("No Matching Episodes", systemImage: "waveform")
+                } description: { Text(summary) } actions: { Button("Edit Conditions") { editView(id, nil) } }
+            }
             else { ContentUnavailableView("No Episodes", systemImage: "waveform") }
         } else {
             ScrollViewReader { proxy in
                 List {
+                    if case let .view(id) = destination, let view = app.library?.savedView(id) {
+                        VStack(alignment: .leading) {
+                            PhoneViewCount(app: app, filter: view.filter, limit: view.limit)
+                            Text(summary).font(.footnote).foregroundStyle(.secondary)
+                        }
+                    } else if destination == .search {
+                        PhoneViewCount(app: app, filter: .init(text: query), limit: nil)
+                        Button("Save as View") { searching = false; editView(nil, query) }
+                    }
                     ForEach(list.episodes) { episode in
                         PhoneEpisodeLink(app: app, episode: episode, swipes: app.episodeSwipePreferences.settings, open: {
                             searching = false
