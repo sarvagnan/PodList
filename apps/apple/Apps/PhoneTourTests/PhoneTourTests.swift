@@ -222,6 +222,39 @@ import XCTest
         capture("Saved View")
     }
 
+    func testSelectionAcrossPagesQueuesOnceAndUndoes() {
+        launch("standalone")
+        button("All Episodes").tap()
+        button("Select").tap()
+        button("Episode 3, Science").tap()
+        let list = app.collectionViews.firstMatch
+        let last = list.buttons.matching(NSPredicate(format: "label BEGINSWITH %@", "Episode 215, Science")).firstMatch
+        for _ in 0..<12 {
+            if last.exists && last.isHittable { break }
+            list.swipeUp(velocity: XCUIGestureVelocity(rawValue: 7400))
+        }
+        XCTAssertTrue(last.waitForExistence(timeout: 5), app.debugDescription)
+        last.tap()
+        XCTAssertTrue(app.staticTexts["2 Selected"].waitForExistence(timeout: 5))
+        capture("Selection past the first 200 Episodes")
+        app.buttons["Add to Playlist"].tap()
+        button("Walk").tap()
+        app.buttons["Play Next"].tap()
+        XCTAssertTrue(button("Undo Play Next").exists)
+        app.tabBars.buttons["Playlists"].tap()
+        button("Walk, 3 Entries").tap()
+        let third = button("Episode 3, Science")
+        let final = button("Episode 215, Science")
+        XCTAssertLessThan(third.frame.midY, final.frame.midY)
+        XCTAssertEqual(button("Now Playing, The ice telescope").value as? String, "Default, 2:00")
+        capture("Playlist after cross-page Play Next")
+        button("Undo Play Next").tap()
+        XCTAssertTrue(button("Redo Play Next").exists)
+        XCTAssertFalse(third.exists)
+        XCTAssertFalse(final.exists)
+        XCTAssertTrue(button("Resume Here, Position 5:00").exists)
+    }
+
     func testBatchQueueInInactivePlaylist() {
         launch("standalone")
         button("All Episodes").tap()
