@@ -1,8 +1,14 @@
 import { useAtomSet, useAtomValue } from "@effect/atom-react"
+import { Atom } from "effect/reactivity"
 import { RefreshCw } from "lucide-react"
 import { feedRefreshAtom, refreshFeedsAtom } from "../../app/feedRefresh.ts"
 import { useCanEdit } from "../../app/hooks.ts"
 import { Tip } from "../feedback/Tip.tsx"
+
+// Share one busy flag across the Library. Progress belongs to the status message.
+const refreshBusyAtom = Atom.make(
+  (get) => get(feedRefreshAtom).kind === "running" || get(refreshFeedsAtom).waiting
+)
 
 export function RefreshPodcastButton({
   id,
@@ -14,10 +20,9 @@ export function RefreshPodcastButton({
   readonly compact?: boolean
 }) {
   const refresh = useAtomSet(refreshFeedsAtom)
-  const pending = useAtomValue(refreshFeedsAtom).waiting
-  const running = useAtomValue(feedRefreshAtom).kind === "running"
+  const busy = useAtomValue(refreshBusyAtom)
   const canEdit = useCanEdit()
-  const disabled = pending || running || !canEdit
+  const disabled = busy || !canEdit
   const label = `Refresh ${title}`
   const button = (
     <button
