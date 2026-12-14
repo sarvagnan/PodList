@@ -8,17 +8,21 @@
 
 /* Begin PBXBuildFile section */
 		187A1B288C1C1294A82A97DA /* PhoneTourTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = 3F4B28F7263D393CD7A0346B /* PhoneTourTests.swift */; };
+		19F9B0CB2AA55235311467EE /* AppIntents.swift in Sources */ = {isa = PBXBuildFile; fileRef = 55E621A4679297B0101ED34A /* AppIntents.swift */; };
 		1AAF9F7F76204ABF9F6A8FD5 /* PodListPhoneApp.swift in Sources */ = {isa = PBXBuildFile; fileRef = 2349A3A509141474EB681225 /* PodListPhoneApp.swift */; };
+		3950C89443FE2D549012D612 /* SpotlightIndex.swift in Sources */ = {isa = PBXBuildFile; fileRef = 9990E0A369DED3AC03CF3E88 /* SpotlightIndex.swift */; };
 		39B347CA2B4A71A7CE6177F1 /* Assets.xcassets in Resources */ = {isa = PBXBuildFile; fileRef = A17DE6AB72B0910B5EF8820A /* Assets.xcassets */; };
 		4400429872E2A5EE063ADEBB /* Assets.xcassets in Resources */ = {isa = PBXBuildFile; fileRef = DC5F16314F6721779FF15B8D /* Assets.xcassets */; };
 		440E7422B1404A9FB8C248AA /* Assets.xcassets in Resources */ = {isa = PBXBuildFile; fileRef = A17DE6AB72B0910B5EF8820A /* Assets.xcassets */; };
 		63EDC24433D65DDF4C440FF6 /* PodListUI in Frameworks */ = {isa = PBXBuildFile; productRef = EEC8A5FA4A353F09105D6599 /* PodListUI */; };
+		7A9E773F0F3E54C22D07E0E1 /* NowPlayingSnippet.swift in Sources */ = {isa = PBXBuildFile; fileRef = FA68A857F3A8700FF6A76841 /* NowPlayingSnippet.swift */; };
 		91C18B7E03DE1F1947E62752 /* Assets.xcassets in Resources */ = {isa = PBXBuildFile; fileRef = A17DE6AB72B0910B5EF8820A /* Assets.xcassets */; };
 		97CCB49CEDD904794E044574 /* Assets.xcassets in Resources */ = {isa = PBXBuildFile; fileRef = DC5F16314F6721779FF15B8D /* Assets.xcassets */; };
 		9CFA7D5474E3F068330C0E85 /* PodListUI in Frameworks */ = {isa = PBXBuildFile; productRef = 34CA496FFA489C9441898428 /* PodListUI */; };
 		A62BF508A3D2468E4B6F44F5 /* PodListUI in Frameworks */ = {isa = PBXBuildFile; productRef = 9F3DB549CF77CD2B915A506E /* PodListUI */; };
 		C7F150BBD532B3B1FC800843 /* CarPlaySceneDelegate.swift in Sources */ = {isa = PBXBuildFile; fileRef = C13DCB629319F3B204BCA6CA /* CarPlaySceneDelegate.swift */; };
 		E32AA4231DC1A587E8C51767 /* PodListTVApp.swift in Sources */ = {isa = PBXBuildFile; fileRef = 13C38B2FBCCB994D867989F1 /* PodListTVApp.swift */; };
+		F0B79E660A770A6BAC02E01A /* IntentDonations.swift in Sources */ = {isa = PBXBuildFile; fileRef = 0152ADBBF983FAB03001965D /* IntentDonations.swift */; };
 		F6F85DE533455EC345512831 /* PhoneTour.swift in Sources */ = {isa = PBXBuildFile; fileRef = 5FEFCDA926965BABBEAE08B5 /* PhoneTour.swift */; };
 /* End PBXBuildFile section */
 
@@ -33,18 +37,22 @@
 /* End PBXContainerItemProxy section */
 
 /* Begin PBXFileReference section */
+		0152ADBBF983FAB03001965D /* IntentDonations.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = IntentDonations.swift; sourceTree = "<group>"; };
 		13C38B2FBCCB994D867989F1 /* PodListTVApp.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = PodListTVApp.swift; sourceTree = "<group>"; };
 		2349A3A509141474EB681225 /* PodListPhoneApp.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = PodListPhoneApp.swift; sourceTree = "<group>"; };
 		2E1BF87F68C9977EAC78E31F /* PodListTV.app */ = {isa = PBXFileReference; includeInIndex = 0; lastKnownFileType = wrapper.application; path = PodListTV.app; sourceTree = BUILT_PRODUCTS_DIR; };
 		3F4B28F7263D393CD7A0346B /* PhoneTourTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = PhoneTourTests.swift; sourceTree = "<group>"; };
 		41889B712B472CC83F133C89 /* PodListPhoneTour.app */ = {isa = PBXFileReference; includeInIndex = 0; lastKnownFileType = wrapper.application; path = PodListPhoneTour.app; sourceTree = BUILT_PRODUCTS_DIR; };
 		449022E245349451A8141CFE /* PodListPhoneTourTests.xctest */ = {isa = PBXFileReference; includeInIndex = 0; lastKnownFileType = wrapper.cfbundle; path = PodListPhoneTourTests.xctest; sourceTree = BUILT_PRODUCTS_DIR; };
+		55E621A4679297B0101ED34A /* AppIntents.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = AppIntents.swift; sourceTree = "<group>"; };
 		5FEFCDA926965BABBEAE08B5 /* PhoneTour.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = PhoneTour.swift; sourceTree = "<group>"; };
+		9990E0A369DED3AC03CF3E88 /* SpotlightIndex.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = SpotlightIndex.swift; sourceTree = "<group>"; };
 		A17DE6AB72B0910B5EF8820A /* Assets.xcassets */ = {isa = PBXFileReference; lastKnownFileType = folder.assetcatalog; path = Assets.xcassets; sourceTree = "<group>"; };
 		C13DCB629319F3B204BCA6CA /* CarPlaySceneDelegate.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = CarPlaySceneDelegate.swift; sourceTree = "<group>"; };
 		C9044755470502FBCE47F626 /* apple */ = {isa = PBXFileReference; lastKnownFileType = folder; name = apple; path = ..; sourceTree = SOURCE_ROOT; };
 		DC5F16314F6721779FF15B8D /* Assets.xcassets */ = {isa = PBXFileReference; lastKnownFileType = folder.assetcatalog; path = Assets.xcassets; sourceTree = "<group>"; };
 		F81B2012F62DDDEED1DAE0FC /* PodListPhone.app */ = {isa = PBXFileReference; includeInIndex = 0; lastKnownFileType = wrapper.application; path = PodListPhone.app; sourceTree = BUILT_PRODUCTS_DIR; };
+		FA68A857F3A8700FF6A76841 /* NowPlayingSnippet.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = NowPlayingSnippet.swift; sourceTree = "<group>"; };
 /* End PBXFileReference section */
 
 /* Begin PBXFrameworksBuildPhase section */
@@ -89,6 +97,7 @@
 		436B270C7C7F02815692FB8E = {
 			isa = PBXGroup;
 			children = (
+				95C34EEC93731187D4A09C3B /* apple */,
 				A2297CAEED7909500A6D307D /* iOS */,
 				9B95C9F7F46B7BCCE9F16262 /* Packages */,
 				A3D42F8803CDF1B3B3BBC119 /* PhoneTour */,
@@ -99,12 +108,29 @@
 			);
 			sourceTree = "<group>";
 		};
+		6D1FE882CD5F8FD132592275 /* Sources */ = {
+			isa = PBXGroup;
+			children = (
+				A72BEDE1DD971907A4F52A5D /* PodListMac */,
+			);
+			path = Sources;
+			sourceTree = "<group>";
+		};
 		7385BFFEBBE7BC3179DF6149 /* Shared */ = {
 			isa = PBXGroup;
 			children = (
 				A17DE6AB72B0910B5EF8820A /* Assets.xcassets */,
 			);
 			path = Shared;
+			sourceTree = "<group>";
+		};
+		95C34EEC93731187D4A09C3B /* apple */ = {
+			isa = PBXGroup;
+			children = (
+				6D1FE882CD5F8FD132592275 /* Sources */,
+			);
+			name = apple;
+			path = ..;
 			sourceTree = "<group>";
 		};
 		9B95C9F7F46B7BCCE9F16262 /* Packages */ = {
@@ -131,6 +157,17 @@
 				5FEFCDA926965BABBEAE08B5 /* PhoneTour.swift */,
 			);
 			path = PhoneTour;
+			sourceTree = "<group>";
+		};
+		A72BEDE1DD971907A4F52A5D /* PodListMac */ = {
+			isa = PBXGroup;
+			children = (
+				55E621A4679297B0101ED34A /* AppIntents.swift */,
+				0152ADBBF983FAB03001965D /* IntentDonations.swift */,
+				FA68A857F3A8700FF6A76841 /* NowPlayingSnippet.swift */,
+				9990E0A369DED3AC03CF3E88 /* SpotlightIndex.swift */,
+			);
+			path = PodListMac;
 			sourceTree = "<group>";
 		};
 		BCC253F98F2D5E7C4FAA5CBE /* PhoneTourTests */ = {
@@ -329,8 +366,12 @@
 			isa = PBXSourcesBuildPhase;
 			buildActionMask = 2147483647;
 			files = (
+				19F9B0CB2AA55235311467EE /* AppIntents.swift in Sources */,
 				C7F150BBD532B3B1FC800843 /* CarPlaySceneDelegate.swift in Sources */,
+				F0B79E660A770A6BAC02E01A /* IntentDonations.swift in Sources */,
+				7A9E773F0F3E54C22D07E0E1 /* NowPlayingSnippet.swift in Sources */,
 				1AAF9F7F76204ABF9F6A8FD5 /* PodListPhoneApp.swift in Sources */,
+				3950C89443FE2D549012D612 /* SpotlightIndex.swift in Sources */,
 			);
 			runOnlyForDeploymentPostprocessing = 0;
 		};
@@ -383,6 +424,7 @@
 					"$(inherited)",
 					"@executable_path/Frameworks",
 				);
+				OTHER_SWIFT_FLAGS = "$(inherited) -package-name apple";
 				PRODUCT_BUNDLE_IDENTIFIER = app.podlist.ios;
 				SDKROOT = iphoneos;
 				TARGETED_DEVICE_FAMILY = "1,2";
@@ -547,6 +589,7 @@
 					"$(inherited)",
 					"@executable_path/Frameworks",
 				);
+				OTHER_SWIFT_FLAGS = "$(inherited) -package-name apple";
 				PRODUCT_BUNDLE_IDENTIFIER = app.podlist.ios;
 				SDKROOT = iphoneos;
 				TARGETED_DEVICE_FAMILY = "1,2";

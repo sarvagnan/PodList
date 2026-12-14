@@ -28,12 +28,18 @@ targets:
       - path: iOS
         excludes: [Info.plist, PodList.entitlements]
       - path: Shared/Assets.xcassets
+      - path: ../Sources/PodListMac/AppIntents.swift
+      - path: ../Sources/PodListMac/NowPlayingSnippet.swift
+      - path: ../Sources/PodListMac/SpotlightIndex.swift
+      - path: ../Sources/PodListMac/IntentDonations.swift
     dependencies:
       - package: PodList
         product: PodListUI
     settings:
       base:
         PRODUCT_BUNDLE_IDENTIFIER: app.podlist.ios
+        # The shared integration files use package-scoped Library APIs.
+        OTHER_SWIFT_FLAGS: "$(inherited) -package-name apple"
         INFOPLIST_FILE: iOS/Info.plist
         CODE_SIGN_ENTITLEMENTS: iOS/PodList.entitlements
         TARGETED_DEVICE_FAMILY: "1,2"

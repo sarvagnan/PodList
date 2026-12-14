@@ -1,16 +1,45 @@
+import PodListAutomation
+import OSLog
 import PodListUI
 import SwiftUI
 
 /// One app-wide session, shared by the phone or iPad window and the CarPlay scene.
 @MainActor enum PodListSession {
-    static let app = ApplicationModel()
+    static let app = configure()
+
+    private static func configure() -> ApplicationModel {
+        let model = ApplicationModel()
+        AutomationRuntime.app = model
+        if SpotlightIndex.enabled, let directory = try? ApplicationStorage.directory() {
+            let journal = SpotlightJournal(directory: directory)
+            let spotlight = SpotlightIndex(journal: journal)
+            model.libraryWillDisconnect = {
+                do { try journal.enqueue(.deletion) }
+                catch { Logger(subsystem: "app.podlist", category: "Spotlight").error("Could not record Library deletion") }
+            }
+            var request = 0
+            model.libraryChanged = { database, ready in
+                request += 1
+                let current = request
+                Task { await spotlight.update(database, ready: ready, request: current) }
+            }
+            Task { await spotlight.start() }
+        }
+        model.donations.handler = { [weak model] action in
+            if let model { IntentDonations.donate(action, app: model) }
+        }
+        return model
+    }
 }
 
 @main
 struct PodListPhoneApp: App {
     @Environment(\.scenePhase) private var scenePhase
 
-    init() { CompactAudioSession.configure() }
+    init() {
+        CompactAudioSession.configure()
+        _ = PodListSession.app
+    }
 
     var body: some Scene {
         WindowGroup {
