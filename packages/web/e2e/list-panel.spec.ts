@@ -113,7 +113,13 @@ for (const width of [1600, 390]) {
     const row = page.locator('[data-row="0"]')
     const podcast = row.locator('a[href^="/library/"]')
     const name = (await podcast.textContent()) ?? ""
-    await podcast.click()
+    if (width === 390) {
+      const box = (await podcast.boundingBox())!
+      expect(box.height).toBeGreaterThanOrEqual(44)
+      expect(box.width).toBeGreaterThanOrEqual(44)
+      // The padding at the edge must activate the podcast, not the episode behind it.
+      await podcast.click({ position: { x: 3, y: box.height - 3 } })
+    } else await podcast.click()
     await expect(page).toHaveURL(/\/library\/[^/?]+$/)
     await expect(page.getByRole("heading", { level: 1, name, exact: true })).toBeVisible()
     await expect(page.getByRole("grid", { name: `${name} Episodes` })).toBeVisible()

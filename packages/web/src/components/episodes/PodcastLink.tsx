@@ -1,4 +1,5 @@
 import { type HistoryState, Link } from "@tanstack/react-router"
+import { desktopBuild } from "../shell/DesktopPanes.tsx"
 
 declare module "@tanstack/react-router" {
   interface HistoryState {
@@ -27,6 +28,8 @@ export function PodcastLink({
   readonly onOpen?: ((subscriptionId: string) => void) | undefined
 }) {
   if (subscriptionId === undefined) return podcast
+  // A separate touch target above the stretched episode link, including short names.
+  const touchTarget = inRow && !desktopBuild
   return (
     <Link
       {...podcastLocation(subscriptionId)}
@@ -45,9 +48,9 @@ export function PodcastLink({
         event.preventDefault()
         onOpen(subscriptionId)
       }}
-      className={`${inRow ? "relative z-10 " : ""}underline underline-offset-2`}
+      className={`${inRow ? "relative z-10 " : ""}${touchTarget ? "max-md:inline-flex max-md:min-h-11 max-md:min-w-11 max-md:max-w-full max-md:items-center max-md:align-middle " : ""}underline underline-offset-2`}
     >
-      {podcast}
+      {touchTarget ? <span className="max-md:truncate">{podcast}</span> : podcast}
     </Link>
   )
 }
