@@ -52,7 +52,11 @@ for (const width of [1440, 412]) {
       await expect(page.getByRole("heading", { name: "Settings", exact: true })).toBeVisible()
       await page.goBack()
       await expect(page.getByRole("heading", { name: "Long listening", exact: true })).toBeVisible()
-      await expect.poll(() => page.evaluate(() => window.scrollY)).toBeGreaterThan(saved - 200)
+      // Check after podcast links have their full touch height, not during loading.
+      await expect(page.locator('main [data-row] a[href*="/library/"]').first()).toBeVisible()
+      await expect
+        .poll(() => page.evaluate((y) => Math.abs(window.scrollY - y), saved))
+        .toBeLessThan(200)
       expect(await page.locator('main [role="row"]').count()).toBeLessThan(30)
     } finally {
       demo.stop()

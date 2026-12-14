@@ -126,7 +126,8 @@ function PlaylistDetail() {
   const ready = useLibraryReady()
   const canEdit = useCanEdit()
   const wide = useMinWidth("64rem")
-  const episodes = AsyncResult.getOrElse(useAtomValue(entryEpisodesAtom), () => new Map())
+  const summaries = useAtomValue(entryEpisodesAtom)
+  const episodes = AsyncResult.getOrElse(summaries, () => new Map())
   const record = useAtomSet(recordAtom)
   const recordMove = useAtomSet(recordAtom, { mode: "promise" })
   const control = useAtomSet(playbackAtom)
@@ -169,8 +170,17 @@ function PlaylistDetail() {
     if (invalidSelection)
       void navigate({ search: ({ episode: _, ...rest }) => rest, replace: true })
   }, [invalidSelection, navigate])
-  // Web emits State.initial before its first pull; it has no list height to restore yet.
-  useScrollMemory(state !== null && playlist !== undefined && (localClient || ready))
+  // Measuring short "unavailable" rows before the first summaries arrive overwrites
+  // saved row heights and shifts the restored viewport, especially on phones.
+  const loadingEntries =
+    !desktopBuild &&
+    tab === undefined &&
+    Boolean(playlist?.entries.length) &&
+    episodes.size === 0 &&
+    (AsyncResult.isInitial(summaries) || summaries.waiting)
+  useScrollMemory(
+    state !== null && playlist !== undefined && (localClient || ready) && !loadingEntries
+  )
   // The Entries: one Tab stop, arrows between Entries and their buttons (lib/rowGrid.ts).
   const listRef = useRef<HTMLDivElement>(null)
   const search = useEpisodeListSearch(playlistId, tab === undefined)
@@ -486,6 +496,8 @@ function PlaylistDetail() {
         <div className="max-w-[960px]">
           <PlaylistTimeline playlist={playlist} />
         </div>
+      ) : loadingEntries ? (
+        <LoadingRows label="Loading Entries" />
       ) : search.waiting ? (
         <LoadingRows label="Searching this list" />
       ) : search.query && entries.length === 0 ? (
