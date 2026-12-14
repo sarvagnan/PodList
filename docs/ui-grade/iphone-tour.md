@@ -52,6 +52,8 @@ The tour host uses `app.podlist.ios.uitour`. The disposable production build abo
 | New Playlist | Select the current Episode. Check that Play Last is unavailable for its current Playlist. Choose New Playlist, enter the duplicate Walk, correct it to Walk home, then use Play Last. Undo removes only Walk home. |
 | Trash | Confirm Default has no rename or delete controls. Delete Walk, check its expiry in Trash and restore it with its position intact. |
 | Offline playback | Play Default, switch to Walk, skip 30 seconds, pause, terminate and relaunch. Check the exact paused time, resume and switch back to Default at its own position. |
+| Chapters | On the downloaded Episode, seek forward from 2:00 to 2:06 and back. Arm End of Chapter while paused, then play. Confirm the timer clears and playback stops on the same Episode at the boundary. Check that the main transport, chapter, speed and sleep controls are at least 44 points in both dimensions. |
+| Unsubscribe | Tap the green check and scroll. Verify it resets. Repeat with Back. Two consecutive taps keep the podcast open with Subscribe available and the paused Episode intact. Undo restores the cached subscription without a network request. |
 | Now Playing | Open the player from All Episodes, set 1.5× and End of Episode, remove the only upcoming entry and undo. Close the drawer and verify All Episodes returns with Default paused at 2:00. |
 | Playlists | Create and undo an empty Playlist. Select the Timeline segment, preview and cancel Rewind, then confirm it. Walk must show 0:45 in its row and in details while Default stays at 2:00. |
 | Episode | Read the two saved positions for the same Episode. Open a link to Episode 215 and check that the original Episode remains paused. |
@@ -78,6 +80,8 @@ Focused reruns verified View membership, batch queueing, Trash recovery and offl
 The host Swift suite passed 475 tests. Those tests include a saved two-podcast View with text, dates, Played, Starred, duration and Playlist membership conditions, reopening via a second editor and Undo. They also verify that AVFoundation reads MP3 and M4A downloads under their hashed filenames. Before the fix the simulator player stalled at 2:00. It now identifies local audio from the file contents, plays the downloaded WAV and restores each Playlist's own position after relaunch.
 
 The initial system audit reported five contrast failures and one clipped title. The list now stops above the player, the Select action has a labelled symbol, and player text adapts to the space available. The same four audit categories passed on the populated list without exclusions. That evidence covers this screen and configuration only.
+
+On the SE, the recorded chapter, Now Playing and offline relaunch tests passed together after enlarging the controls. The chapter test uses AVPlayer's clock and checks for a pause at 2:06 with one second of tolerance. Separate runs verified cancelling an armed Unsubscribe, keeping the podcast page open and undoing the change. The two complete feeds in this fixture are already cached.
 
 The original Timeline selector matched a button behind the sheet. Checking the selected segment and the Rewind preview exposed a stale position in both the Playlist row and Episode details after confirmation. Both now read current membership positions. The recorded run checks that cancelling leaves no Rewind edit, confirming offers Undo and only the chosen Playlist moves.
 
