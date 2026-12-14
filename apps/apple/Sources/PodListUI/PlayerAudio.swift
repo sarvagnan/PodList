@@ -1,5 +1,6 @@
 import Foundation
 import AVFoundation
+import AudioToolbox
 
 @MainActor
 public protocol PlayerAudio: AnyObject {
@@ -73,6 +74,33 @@ public final class AVPlayerAudio: PlayerAudio {
         notifications.forEach(NotificationCenter.default.removeObserver)
         preparing?.cancel()
     }
+    // Downloads have hashed .audio names. AVFoundation needs a container
+    // hint for those URLs, even when Core Audio can read the file header.
+    @concurrent nonisolated static func storedMIMEType(_ url: URL) async -> String? {
+        guard url.isFileURL, url.pathExtension == "audio" else { return nil }
+        var handle: AudioFileID?
+        guard AudioFileOpenURL(url as CFURL, .readPermission, 0, &handle) == noErr, let handle else { return nil }
+        defer { AudioFileClose(handle) }
+        var format: AudioFileTypeID = 0
+        var size = UInt32(MemoryLayout.size(ofValue: format))
+        guard AudioFileGetProperty(handle, kAudioFilePropertyFileFormat, &size, &format) == noErr else { return nil }
+        switch format {
+        case kAudioFileMP3Type, kAudioFileMP2Type, kAudioFileMP1Type: return "audio/mpeg"
+        case kAudioFileM4AType, kAudioFileMPEG4Type: return "audio/mp4"
+        case kAudioFileAAC_ADTSType: return "audio/aac"
+        case kAudioFileWAVEType: return "audio/wav"
+        case kAudioFileAIFFType, kAudioFileAIFCType: return "audio/aiff"
+        case kAudioFileFLACType: return "audio/flac"
+        case kAudioFileCAFType: return "audio/x-caf"
+        default: return nil
+        }
+    }
+
+    static func item(for url: URL) async -> AVPlayerItem {
+        guard url.isFileURL, let mime = await storedMIMEType(url) else { return AVPlayerItem(url: url) }
+        return AVPlayerItem(asset: AVURLAsset(url: url, options: [AVURLAssetOverrideMIMETypeKey: mime]))
+    }
+
     public func load(_ url: URL, position: Double, speed: Double, boost: Bool, play: Bool) {
         stop()
         let token = generation
@@ -80,7 +108,8 @@ public final class AVPlayerAudio: PlayerAudio {
         // Restoring a paused bar performs no network IO. Prepare only when Play is requested.
         preparing = Task { [weak self] in
             guard let self else { return }
-            let item = AVPlayerItem(url: url)
+            let item = await Self.item(for: url)
+            guard !Task.isCancelled, self.generation == token else { return }
             item.audioTimePitchAlgorithm = .spectral
             if boost { await VolumeBoost.attach(to: item) }
             guard !Task.isCancelled, self.generation == token else { return }

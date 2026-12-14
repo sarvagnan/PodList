@@ -286,6 +286,48 @@ import XCTest
         capture("Restored inactive Playlist")
     }
 
+    func testOfflinePlaylistSwitchAndRelaunch() {
+        launch("playback")
+        let bar = app.buttons["Now Playing, The ice telescope"]
+        func waitForPosition(_ pattern: String) {
+            let predicate = NSPredicate(format: "value MATCHES %@", pattern)
+            let ready = XCTNSPredicateExpectation(predicate: predicate, object: bar)
+            XCTAssertEqual(XCTWaiter.wait(for: [ready], timeout: 12), .completed, bar.debugDescription)
+        }
+
+        waitForPosition("Default, 2:00")
+        app.buttons["Play"].tap()
+        waitForPosition("Default, 2:[0-5][1-9]")
+        app.tabBars.buttons["Playlists"].tap()
+        button("Walk, 1 Entry").tap()
+        button("Play This").tap()
+        waitForPosition("Walk, 5:[0-5][1-9]")
+        app.buttons["Forward 30 Seconds"].tap()
+        waitForPosition("Walk, 5:[3-5][0-9]")
+        app.buttons["Pause"].tap()
+        XCTAssertTrue(app.buttons["Play"].waitForExistence(timeout: 5))
+        let paused = bar.value as? String
+        XCTAssertNotNil(paused)
+        capture("Walk paused after seeking offline")
+
+        app.terminate()
+        launch("resume")
+        XCTAssertTrue(bar.waitForExistence(timeout: 6))
+        XCTAssertTrue(app.buttons["Play"].exists)
+        XCTAssertEqual(bar.value as? String, paused)
+        capture("Cold launch restores paused Walk")
+        app.buttons["Play"].tap()
+        let advanced = XCTNSPredicateExpectation(predicate: NSPredicate(format: "value != %@", paused ?? ""), object: bar)
+        XCTAssertEqual(XCTWaiter.wait(for: [advanced], timeout: 10), .completed)
+        app.buttons["Pause"].tap()
+        app.tabBars.buttons["Playlists"].tap()
+        button("Default, 2 Entries").tap()
+        button("Play This").tap()
+        waitForPosition("Default, 2:[0-5][1-9]")
+        app.buttons["Pause"].tap()
+        capture("Default retains its own position")
+    }
+
     func testPlaylistUndo() {
         launch("standalone")
         app.tabBars.buttons["Playlists"].tap()

@@ -331,6 +331,10 @@ public final class ApplicationModel {
         if Bundle.main.bundleIdentifier == PhoneTourFixture.bundle, !automaticSync {
             do {
                 let mode = ProcessInfo.processInfo.environment["PODLIST_TOUR"] ?? "standalone"
+                if let store = try await PhoneTourFixture.audio(mode: mode) {
+                    downloads = store
+                    await receiveDownloadStatuses(store.statuses())
+                }
                 let db = try await PhoneTourFixture.prepare(mode: mode)
                 let server = mode == "server" ? try ConnectionValidation.address("https://example.invalid") : nil
                 try await install(db: db, address: server, token: generation)

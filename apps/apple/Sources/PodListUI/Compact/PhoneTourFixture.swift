@@ -1,16 +1,51 @@
 #if DEBUG && os(iOS) && targetEnvironment(simulator)
+import AVFAudio
 import Foundation
 import PodListDomain
 import PodListData
 
-/// Isolated tour app only. Both modes use local fixtures. The server case
+/// Isolated tour app only. All modes use local fixtures. The server case
 /// exercises a cached server Library while offline, with no personal origin.
 enum PhoneTourFixture {
     static let bundle = "app.podlist.ios.uitour"
 
+    private static let playbackDirectory = URL.applicationSupportDirectory.appending(path: "PhoneTourPlayback")
+
+    // Persist just this scenario across process launches. Use a real local file
+    // so the test observes AVPlayer's clock without contacting a publisher.
+    @concurrent static func audio(mode: String) async throws -> DownloadStore? {
+        guard mode == "playback" || mode == "resume" else { return nil }
+        if mode == "playback", FileManager.default.fileExists(atPath: playbackDirectory.path) {
+            try FileManager.default.removeItem(at: playbackDirectory)
+        }
+        let store = try DownloadStore(directory: playbackDirectory.appending(path: "audio"), identifier: bundle + ".audio")
+        try await store.start()
+        if mode == "playback" {
+            let file = playbackDirectory.appending(path: "silence.wav")
+            defer { try? FileManager.default.removeItem(at: file) }
+            try makeSilence(at: file)
+            let size = try file.resourceValues(forKeys: [.fileSizeKey]).fileSize
+            try await store.importStored(file, id: "ep1", bytes: Int64(size ?? 0))
+        }
+        return store
+    }
+
+    private static func makeSilence(at url: URL) throws {
+        guard let format = AVAudioFormat(commonFormat: .pcmFormatInt16, sampleRate: 8000, channels: 1, interleaved: true),
+              let buffer = AVAudioPCMBuffer(pcmFormat: format, frameCapacity: 8000),
+              let samples = buffer.int16ChannelData else { throw CocoaError(.fileWriteUnknown) }
+        buffer.frameLength = buffer.frameCapacity
+        samples[0].update(repeating: 0, count: Int(buffer.frameLength))
+        let output = try AVAudioFile(forWriting: url, settings: format.settings, commonFormat: .pcmFormatInt16, interleaved: true)
+        for _ in 0..<600 { try output.write(from: buffer) }
+    }
+
     @concurrent static func prepare(mode: String) async throws -> LocalDatabase {
         let standalone = mode != "server"
-        let db = try LocalDatabase.open(path: ":memory:", standalone: standalone)
+        let persistent = mode == "playback" || mode == "resume"
+        let path = persistent ? playbackDirectory.appending(path: "library.sqlite").path : ":memory:"
+        let db = try LocalDatabase.open(path: path, standalone: standalone)
+        if mode == "resume" { return db }
         try await db.ensureStateExists()
         guard mode != "empty" else { return db }
         let now = Int64(Date().timeIntervalSince1970 * 1_000)
@@ -25,7 +60,8 @@ enum PhoneTourFixture {
             let title = index == 1 ? "The ice telescope" : "Episode \(index)"
             episodes.append(Episode(id: "ep\(index)", subscriptionId: index.isMultiple(of: 2) ? "Design" : "Science",
                                     guid: "guid\(index)", title: title, description: "Show notes about \(index == 215 ? "Saturn" : "light").",
-                                    published: now - Int64(index * 60000), duration: 1800, audioUrl: "https://example.invalid/\(index).mp3",
+                                    published: now - Int64(index * 60000), duration: persistent && index == 1 ? 600 : 1800,
+                                    audioUrl: "https://example.invalid/\(index).mp3",
                                     artwork: nil, chapters: [.init(start: 0, title: "Introduction", artwork: nil, url: nil)], audioUpdatedAt: nil))
         }
         try await db.upsertLibrary(subscriptions: subscriptions, episodes: episodes, catalogueComplete: true)
