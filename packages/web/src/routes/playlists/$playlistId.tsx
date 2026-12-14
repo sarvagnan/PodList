@@ -15,6 +15,7 @@ import { AddToPlaylist } from "../../components/episodes/AddToPlaylist.tsx"
 import { DesktopEpisodeInspector } from "../../components/episodes/DesktopEpisodeInspector.tsx"
 import { EpisodeDetail } from "../../components/episodes/EpisodeDetail.tsx"
 import { episodeToggleCommands } from "../../components/episodes/episodeSwipeCommands.ts"
+import { PodcastLink } from "../../components/episodes/PodcastLink.tsx"
 import { useEpisodeActions } from "../../components/episodes/useEpisodeActions.ts"
 import { Tip } from "../../components/feedback/Tip.tsx"
 import { useConfirm } from "../../components/feedback/useConfirm.ts"
@@ -780,21 +781,40 @@ function PlaylistDetail() {
                                 {title}
                               </Link>
                             )}
-                            {live ? (
-                              <LiveEntryProgress
-                                playlistId={playlist.id}
-                                episodeId={entry.episodeId}
-                                fallbackPosition={entry.position}
-                                fallbackDuration={episode?.duration}
-                                loading={title === undefined && !ready}
-                              />
-                            ) : (
-                              <EntryProgress
-                                position={entry.position}
-                                duration={episode?.duration}
-                                loading={title === undefined && !ready}
-                              />
-                            )}
+                            <div
+                              className={
+                                desktopBuild ? "contents" : "flex flex-wrap items-baseline gap-x-3"
+                              }
+                            >
+                              {!desktopBuild && episode && (
+                                <span className="max-w-full truncate text-small text-muted-foreground">
+                                  <PodcastLink
+                                    podcast={episode.podcast}
+                                    subscriptionId={episode.subscriptionId}
+                                    inRow
+                                  />
+                                </span>
+                              )}
+                              <div
+                                className={desktopBuild ? "contents" : "min-w-0 flex-1 basis-24"}
+                              >
+                                {live ? (
+                                  <LiveEntryProgress
+                                    playlistId={playlist.id}
+                                    episodeId={entry.episodeId}
+                                    fallbackPosition={entry.position}
+                                    fallbackDuration={episode?.duration}
+                                    loading={title === undefined && !ready}
+                                  />
+                                ) : (
+                                  <EntryProgress
+                                    position={entry.position}
+                                    duration={episode?.duration}
+                                    loading={title === undefined && !ready}
+                                  />
+                                )}
+                              </div>
+                            </div>
                           </div>
                         </GridCell>
                         {/* Inert until the Entry's details arrive: nothing to act on yet. */}

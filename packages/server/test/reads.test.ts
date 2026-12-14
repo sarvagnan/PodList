@@ -259,10 +259,17 @@ it.effect(
       expect(episode.override).toEqual({ speed: 1.5 })
       expect(episode.threshold).toBe(10)
       expect(episode.chapters).toEqual([])
+      const payload = new Reads.SummaryRequest({ ids: ["e", "missing"] })
+      for (const headers of [{}, { [Protocol.versionHeader]: "10" }]) {
+        const legacy = yield* client.reads.summaries({ payload, headers })
+        expect(legacy.map((e) => e.id)).toEqual(["e"])
+        expect(legacy[0]).not.toHaveProperty("subscriptionId")
+      }
       const summaries = yield* client.reads.summaries({
-        payload: new Reads.SummaryRequest({ ids: ["e", "missing"] })
+        payload,
+        headers: { [Protocol.versionHeader]: "11" }
       })
-      expect(summaries.map((e) => e.id)).toEqual(["e"])
+      expect(summaries.map((e) => [e.id, e.subscriptionId])).toEqual([["e", "gone"]])
       const removed = yield* client.reads.subscription({ params: { id: "gone" } })
       expect(removed.subscribed).toBe(false)
       expect(removed.episodes).toBe(3)

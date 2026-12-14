@@ -1,7 +1,7 @@
 {
   "name": "duplicate-operation-applies-once",
   "description": "An operation delivered twice takes effect once.",
-  "protocolVersion": 10,
+  "protocolVersion": 11,
   "initial": {
     "playlists": [
       {

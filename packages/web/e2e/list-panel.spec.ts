@@ -254,3 +254,38 @@ test("Escape clears Subscription ticks before closing the open episode", async (
   await page.keyboard.press("Escape")
   await expect(tick).not.toBeChecked()
 })
+
+for (const width of [390, 1440]) {
+  test(`Playlist podcast links open the correct Library page at ${width}px`, async ({ page }) => {
+    await page.setViewportSize({ width, height: 800 })
+    await page.goto(`${demo.base}/playlists/default`)
+    const row = page.locator('main [data-row="0"]')
+    const podcast = row.getByRole("link", { name: "Deep Field", exact: true })
+    await expect(podcast).toBeInViewport()
+    if (width === 390) {
+      expect((await podcast.boundingBox())!.height).toBeGreaterThanOrEqual(44)
+      await podcast.click()
+    } else {
+      await row.locator('[data-cell="title"]').focus()
+      await page.keyboard.press("ArrowRight")
+      await expect(podcast).toBeFocused()
+      await page.keyboard.press("Enter")
+    }
+    await expect(page).toHaveURL(/\/library\/[^/?]+$/)
+    await expect(page.getByRole("heading", { level: 1, name: "Deep Field" })).toBeVisible()
+  })
+}
+
+test("older servers leave the Playlist podcast name as text", async ({ page }) => {
+  await page.route("**/api/reads/episodes", async (route) => {
+    const header = Protocol.versionHeader
+    const headers = route.request().headers()
+    expect(headers[header]).toBe(String(Protocol.version))
+    const response = await route.fetch({ headers: { ...headers, [header]: "10" } })
+    await route.fulfill({ response })
+  })
+  await page.goto(`${demo.base}/playlists/default`)
+  const row = page.locator('main [data-row="0"]')
+  await expect(row.getByText("Deep Field", { exact: true })).toBeVisible()
+  await expect(row.locator('a[href^="/library/"]')).toHaveCount(0)
+})

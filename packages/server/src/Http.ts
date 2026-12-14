@@ -258,7 +258,12 @@ export const ReadHandlers = HttpApiBuilder.group(
       search: ({ payload, headers }) =>
         reads.search(payload, readsEpisodeSubscriptionId(headers[Protocol.versionHeader])),
       counts: () => reads.counts,
-      summaries: ({ payload }) => reads.summaries(payload.ids),
+      summaries: ({ payload, headers }) =>
+        reads.summaries(
+          payload.ids,
+          Protocol.readerVersion(headers[Protocol.versionHeader]) >=
+            Protocol.summarySubscriptionIdVersion
+        ),
       episode: ({ params }) => reads.episode(params.id),
       subscriptions: ({ query }) => reads.subscriptions(query),
       subscription: ({ params }) => reads.subscription(params.id),

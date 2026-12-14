@@ -38,6 +38,7 @@ export const recordBatch = <A>(
       })
 
 export interface EpisodeSummary {
+  readonly subscriptionId?: string
   readonly id: string
   readonly title: string
   readonly podcast: string

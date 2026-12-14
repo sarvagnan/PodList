@@ -693,6 +693,7 @@ export const serverDataLayer = (options: {
             const fetched = new Map<string, Reads.EpisodeSummary>()
             for (let i = 0; i < missing.length; i += 200) {
               const rows = yield* client.reads.summaries({
+                headers: readHeaders,
                 payload: new Reads.SummaryRequest({ ids: missing.slice(i, i + 200) })
               })
               for (const row of rows) {

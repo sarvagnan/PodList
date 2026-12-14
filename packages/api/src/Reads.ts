@@ -88,7 +88,12 @@ export class EpisodeSummary extends Schema.Class<EpisodeSummary>("@podlist/api/E
   title: Schema.String,
   podcast: Schema.String,
   duration: Schema.NullOr(Schema.Number),
-  artworkUrl: Schema.NullOr(Schema.String)
+  artworkUrl: Schema.NullOr(Schema.String),
+  subscriptionId: Schema.optionalKey(
+    Schema.String.annotate({
+      description: "Sent in Episode summaries to readers declaring protocol version 11 or later."
+    })
+  )
 }) {}
 export class ViewEpisode extends Schema.Class<ViewEpisode>("@podlist/api/ViewEpisode")({
   ...EpisodeSummary.fields,
@@ -192,6 +197,7 @@ export class ReadsApi extends HttpApiGroup.make("reads")
   .add(
     HttpApiEndpoint.post("summaries", "/reads/episodes", {
       payload: SummaryRequest,
+      headers: versionHeaders,
       success: Schema.Array(EpisodeSummary)
     })
   )

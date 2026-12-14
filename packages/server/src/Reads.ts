@@ -431,14 +431,21 @@ export const make = Effect.gen(function* () {
         return result
       }).pipe(sql.withTransaction)
     }).pipe(Effect.catchTag("SqlError", Effect.die)),
-    summaries: (ids: ReadonlyArray<string>) =>
+    summaries: (ids: ReadonlyArray<string>, includeSubscriptionId = false) =>
       Effect.gen(function* () {
         if (ids.length === 0) return []
-        const rows =
-          yield* sql<EpisodeRow>`SELECT e.id, e.title, s.title AS podcast, e.duration, e.artwork_url,
+        const rows = yield* sql<
+          EpisodeRow & { subscription_id: string }
+        >`SELECT e.id, e.subscription_id, e.title, s.title AS podcast, e.duration, e.artwork_url,
         s.artwork_url AS podcast_artwork_url FROM episode e JOIN subscription s ON s.id = e.subscription_id
         WHERE ${sql.in("e.id", [...ids])}`.pipe(Effect.orDie)
-        return rows.map((r) => new Api.EpisodeSummary(summary(r)))
+        return rows.map(
+          (r) =>
+            new Api.EpisodeSummary({
+              ...summary(r),
+              ...(includeSubscriptionId ? { subscriptionId: r.subscription_id } : {})
+            })
+        )
       }),
     episode: (id: string) =>
       Effect.gen(function* () {
