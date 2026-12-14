@@ -1,6 +1,8 @@
 # iPhone functional tour
 
-The PodListPhoneTour scheme installs a separate simulator app. It opens a fresh in-memory Library with two shows, 215 Episodes and two Playlists. First run starts empty. The scrolling test uses 10,000 Episodes. The server case uses locally cached data and disables automatic sync. The test host clears only its own preferences at launch, including unfinished drafts. Ordinary PodList builds ignore the fixture.
+The PodListPhoneTour scheme installs a separate simulator app. Most tests open a fresh in-memory Library with two shows, 215 Episodes and two Playlists. First run starts empty. The scrolling test uses 10,000 Episodes. The server case uses locally cached data and disables automatic sync. The test host clears only its own preferences at launch, including unfinished drafts. Ordinary PodList builds ignore the fixture.
+
+For the offline playback test, the tour app creates a fresh on-disk Library and imports a ten-minute silent WAV into its own download store. It reopens those files after termination. The publisher URL is deliberately unreachable and there is no server. Check the displayed position to confirm the audio clock advances. This test does not exercise the network transfer or physical audio output.
 
 Run from `apps/apple/Apps` with Xcode and a disposable iPhone simulator. Regenerate with `xcodegen generate` after changing project.yml. Supply the simulator identifier in SIMULATOR_ID. The script uses a copy of the generated test configuration to retain system recordings for successful tests. Each run gets its own folder under `apps/apple/.build/iphone-evidence`.
 
@@ -42,7 +44,12 @@ The tour host uses `app.podlist.ios.uitour`. The disposable production build abo
 | --- | --- |
 | First run | An empty Standalone Library offers starter Views and a skippable introduction. Default is visible after skipping. |
 | Search | The cached server Library finds Episode 215 through show notes and saves the match as a View. |
+| View membership | Tap the switch in Edit View, close and reopen the editor, then undo. The count goes from 215 to 213 and back to 215. |
 | Selection | Star two Episodes together, undo once, then check that Redo is available. |
+| Queue | Select 4 then 3, cancel the picker, then add both with Play Next to Walk. Verify the order is 3 then 4, Default stays active and a single Undo removes both. |
+| New Playlist | Select the current Episode. Check that Play Last is unavailable for its current Playlist. Choose New Playlist, enter the duplicate Walk, correct it to Walk home, then use Play Last. Undo removes only Walk home. |
+| Trash | Confirm Default has no rename or delete controls. Delete Walk, check its expiry in Trash and restore it with its position intact. |
+| Offline playback | Play Default, switch to Walk, skip 30 seconds, pause, terminate and relaunch. Check the exact paused time, resume and switch back to Default at its own position. |
 | Playlists | Create and undo an empty Playlist. Select the Timeline segment, preview and cancel Rewind, then confirm it. Walk must show 0:45 in its row and in details while Default stays at 2:00. |
 | Episode | Read the two saved positions for the same Episode. Open a link to Episode 215 and check that the original Episode remains paused. |
 | Rotation | Show and hide the sidebar in landscape. Return to the same details in portrait. |
@@ -57,7 +64,11 @@ The cold link is injected into the same review binding used for incoming shared 
 
 All 12 recorded tests passed with no skips on the build containing the Rewind fix. The result bundle contains 12 recordings and 18 accessibility trees. During review, the application screenshots for landscape showed a portrait crop and the Skip Outro setting was truncated. Both affected tests passed again with a full-display landscape capture and the shorter unit beside the numeric field. Use the focused rerun for those screenshots. The separately installed PodListPhone build reopened the Workshop Playlist with the disposable cached Library intact.
 
-Xcode 27.2 ran the tour on the available iPhone 18 Pro simulator with iOS 27.2. The production Release build targeted generic iOS without signing. The app, Share and widget bundles all declare iOS 26 as their minimum. The host Swift suite passed 473 tests. Those tests include a saved two-podcast View with text, dates, Played, Starred, duration and Playlist membership conditions, reopening via a second editor and Undo. The physical switch interaction still needs a check. Two simulator taps on the membership row did not change the switch.
+Xcode 27.2 ran the tour on the available iPhone 18 Pro simulator with iOS 27.2. The production Release build targeted generic iOS without signing. The app, Share and widget bundles all declare iOS 26 as their minimum. Repeat the tour on an iPhone SE (3rd generation) running iOS 26 and an iPhone 18 Pro Max running iOS 27.2 to check the smallest and largest layouts.
+
+Focused reruns verified View membership, batch queueing, Trash recovery and offline playback. The membership test activates the switch itself. Tapping the row label left the filter unchanged. Select now keeps its toolbar space during loading so a tap on Edit View reaches the intended control. The list accessibility audit passed again after this change.
+
+The host Swift suite passed 475 tests. Those tests include a saved two-podcast View with text, dates, Played, Starred, duration and Playlist membership conditions, reopening via a second editor and Undo. They also verify that AVFoundation reads MP3 and M4A downloads under their hashed filenames. Before the fix the simulator player stalled at 2:00. It now identifies local audio from the file contents, plays the downloaded WAV and restores each Playlist's own position after relaunch.
 
 The initial system audit reported five contrast failures and one clipped title. The list now stops above the player, the Select action has a labelled symbol, and player text adapts to the space available. The same four audit categories passed on the populated list without exclusions. That evidence covers this screen and configuration only.
 
