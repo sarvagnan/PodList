@@ -6,6 +6,14 @@ if [[ $# -lt 1 || ! "$1" =~ ^[a-fA-F0-9-]+$ ]]; then
     exit 2
 fi
 
+# Xcode's parallel-testing flag covers one invocation only. Hold the same
+# lock across checkouts, destinations and DerivedData directories.
+exec 9>>"${TMPDIR:-/tmp}/podlist-iphone-tour-$UID.lock"
+if ! lockf -t 0 9; then
+    echo "Cannot lock the iPhone tour. Run only one simulator at a time." >&2
+    exit 75
+fi
+
 apple="$(cd "$(dirname "$0")/.." && pwd)"
 derived="${PODLIST_TOUR_DERIVED_DATA:-$apple/.build/iphone-tour}"
 evidence="$apple/.build/iphone-evidence"
