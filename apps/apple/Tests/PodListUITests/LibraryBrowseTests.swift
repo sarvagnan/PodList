@@ -237,3 +237,21 @@ func phonePagesThroughTheCatalogueWithoutTruncation(count: Int) async throws {
     #expect(restored[.playlists].compactPath.isEmpty)
     #expect(restored[.views].destination == .view("all") && restored[.search].search == "Science")
 }
+
+@MainActor @Test func phoneFailedAppendRetainsItsPageAndCanRetry() async throws {
+    let db = try LocalDatabase(path: ":memory:")
+    let rows = (0..<201).map { episode("e\($0)", published: Int64($0 + 1)) }
+    try await db.upsertLibrary(subscriptions: [subscription()], episodes: rows)
+    let list = BrowseEpisodeList()
+    await list.load(.subscription("s"), state: fixtureState(), now: 1, store: db.episodeStore)
+    let firstPage = list.episodes
+    // Temporarily shadow the in-memory table to force a SQL read failure.
+    try await db.execute("CREATE TEMP VIEW episode AS SELECT * FROM unavailable_fixture")
+    await list.loadMore(store: db.episodeStore)
+    #expect(list.failed && !list.loading && list.hasMore)
+    #expect(list.episodes == firstPage)
+    try await db.execute("DROP VIEW temp.episode")
+    await list.loadMore(store: db.episodeStore)
+    #expect(!list.failed && !list.loading && !list.hasMore)
+    #expect(list.episodes.map(\.id) == rows.reversed().map(\.id))
+}
