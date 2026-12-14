@@ -194,8 +194,11 @@ public final class BrowseEpisodeList {
         generation &+= 1
         self.destination = destination
         self.search = search
-        query = destination == .search && !search.isEmpty ? .search(search)
-            : LibraryBrowse.query(destination, state: state, now: now)
+        switch destination {
+        case .search where !search.isEmpty: query = .search(search)
+        case let .subscription(id): query = .podcast(id, search: search)
+        default: query = LibraryBrowse.query(destination, state: state, now: now)
+        }
         guard query != nil else { clear(); self.destination = destination; return nil }
         return await readPages(store: store, append: false, restoring: episodes.isEmpty ? restoring : nil)
     }

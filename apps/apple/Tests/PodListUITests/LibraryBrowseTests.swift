@@ -255,3 +255,16 @@ func phonePagesThroughTheCatalogueWithoutTruncation(count: Int) async throws {
     #expect(!list.failed && !list.loading && !list.hasMore)
     #expect(list.episodes.map(\.id) == rows.reversed().map(\.id))
 }
+
+@MainActor @Test func phonePodcastSearchDoesNotMixShowsWithTheSameTitle() async throws {
+    let db = try await fixtureDatabase()
+    let list = BrowseEpisodeList()
+    for (id, expected) in [("s", ["a"]), ("t", ["t1"])] {
+        await list.load(.subscription(id), state: fixtureState(), now: 500, store: db.episodeStore, search: "Alpha")
+        #expect(list.episodes.map(\.id) == expected)
+        #expect(!list.failed)
+    }
+    await list.load(.subscription("s"), state: fixtureState(), now: 500, store: db.episodeStore, search: "Unmatched")
+    #expect(list.episodes.isEmpty)
+    #expect(!list.failed)
+}

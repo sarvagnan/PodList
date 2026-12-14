@@ -190,7 +190,10 @@ private struct PhoneTabContent: View {
                     summary = await ViewDescription.prepare(.init(view: view, subscriptionTitle: { library.subscription($0)?.title }))
                     guard !Task.isCancelled else { return }
                 }
-                await list.follow(destination, app: app, restoring: trail.episodeID ?? trail.anchor)
+                if tab == .library && !query.isEmpty {
+                    do { try await Task.sleep(for: .milliseconds(180)) } catch { return }
+                }
+                await list.follow(destination, app: app, search: query, restoring: trail.episodeID ?? trail.anchor)
             }
         }
     }
@@ -331,7 +334,19 @@ private struct PhoneTabContent: View {
 
     private func episodes(_ destination: Destination?) -> some View {
         Group {
-            if let destination {
+            if case let .subscription(id) = destination, let editor = app.libraryEditing {
+                rows(.subscription(id))
+                    .navigationTitle(titles[.subscription(id)] ?? "Podcast")
+                    .searchable(text: $trail.search, prompt: "Search this podcast")
+                    .searchFocused($searching)
+                    .refreshable { await app.refreshFeeds(.subscription(id)) }
+                    .toolbar { PhoneSubscriptionControls(app: app, id: id, editor: editor).id(id) }
+                    .safeAreaInset(edge: .bottom) {
+                        if let text = app.feedRefreshProgress ?? app.feedRefreshIssue?.message ?? app.feedRefreshStatus {
+                            Text(text).font(.footnote).padding(.horizontal)
+                        }
+                    }
+            } else if let destination {
                 rows(destination).navigationTitle(titles[destination] ?? tab.rawValue)
                     .toolbar {
                         if case let .playlist(id) = destination, let playlist = app.library?.playlist(id) {
@@ -369,7 +384,7 @@ private struct PhoneTabContent: View {
                     Label("No Podcasts", systemImage: "books.vertical")
                 } actions: { Button("Add Podcast", action: subscribe) }
             }
-            else if tab == .search { ContentUnavailableView.search(text: query) }
+            else if tab == .search || !query.isEmpty { ContentUnavailableView.search(text: query) }
             else if case let .view(id) = destination {
                 ContentUnavailableView {
                     Label("No Matching Episodes", systemImage: "waveform")
@@ -392,6 +407,14 @@ private struct PhoneTabContent: View {
                     } else if destination == .search {
                         PhoneViewCount(app: app, filter: .init(text: query), limit: nil)
                         Button("Save as View") { searching = false; editView(nil, query) }
+                    }
+                    if case let .subscription(id) = destination, let podcast = app.library?.activeSubscription(id) {
+                        DisclosureGroup("About This Podcast") {
+                            HStack(alignment: .top) {
+                                CompactArtwork(url: ShareLinks.web(podcast.artwork?.url), size: .standard).frame(width: 80)
+                                Text(podcast.description ?? podcast.title).font(.callout)
+                            }
+                        }
                     }
                     if case let .playlist(id) = destination { playlistHeader(id) }
                     ForEach(list.episodes) { episode in
