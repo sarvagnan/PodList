@@ -10,10 +10,12 @@ export function focusEpisodeRow(episodeId: string | undefined) {
 export function EpisodePanelContent({
   episodeId,
   summary,
+  currentSubscriptionId,
   onClose
 }: {
   readonly episodeId: string
   readonly summary: ViewEpisode | undefined
+  readonly currentSubscriptionId?: string
   readonly onClose: () => void
 }) {
   return (
@@ -28,7 +30,11 @@ export function EpisodePanelContent({
           <X aria-hidden="true" className="size-5" />
         </button>
       </div>
-      <EpisodeDetail episodeId={episodeId} summary={summary} />
+      <EpisodeDetail
+        episodeId={episodeId}
+        summary={summary}
+        currentSubscriptionId={currentSubscriptionId}
+      />
     </>
   )
 }

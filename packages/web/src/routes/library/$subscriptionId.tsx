@@ -668,6 +668,7 @@ function SubscriptionScreen() {
             <EpisodePanelContent
               episodeId={selected}
               summary={selectedSummary}
+              currentSubscriptionId={subscriptionId}
               onClose={closePanel}
             />
           </DetailColumn>

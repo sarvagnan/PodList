@@ -145,6 +145,7 @@ const ShowNotesSection = memo(function ShowNotesSection({
 export const EpisodeDetail = memo(function EpisodeDetail({
   episodeId,
   summary,
+  currentSubscriptionId,
   tone = "light",
   heading: Heading = "h2",
   onPlay,
@@ -153,6 +154,7 @@ export const EpisodeDetail = memo(function EpisodeDetail({
   readonly episodeId: string
   /** Already loaded list facts; never show a previous row while the detail is pending. */
   readonly summary?: ViewEpisode | undefined
+  readonly currentSubscriptionId?: string | undefined
   readonly tone?: Tone
   /** h1 on the Episode's own screen; h2 in a panel beside a list. */
   readonly heading?: "h1" | "h2"
@@ -241,7 +243,9 @@ export const EpisodeDetail = memo(function EpisodeDetail({
           <p className={`text-small ${t.muted}`}>
             <PodcastLink
               podcast={detail.podcast}
-              subscriptionId={detail.subscriptionId}
+              subscriptionId={
+                detail.subscriptionId === currentSubscriptionId ? undefined : detail.subscriptionId
+              }
               onOpen={onOpenPodcast}
             />
           </p>

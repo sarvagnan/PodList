@@ -153,6 +153,8 @@ test("a Subscription opens an Episode beside the list and keeps it open when nar
   await title.click()
   const panel = page.getByRole("complementary", { name: "Episode", exact: true })
   await expect(panel.getByRole("heading", { name, exact: true })).toBeVisible()
+  await expect(panel.getByText("Deep Field", { exact: true })).toBeVisible()
+  await expect(panel.getByRole("link", { name: "Deep Field", exact: true })).toHaveCount(0)
   await expect(page).toHaveURL((url) => {
     const subscription = new URL(subscriptionUrl)
     return url.pathname === subscription.pathname && url.searchParams.has("episode")
@@ -161,6 +163,8 @@ test("a Subscription opens an Episode beside the list and keeps it open when nar
   await page.setViewportSize({ width: 390, height: 900 })
   const sheet = page.getByRole("dialog", { name: "Episode", exact: true })
   await expect(sheet.getByRole("heading", { name, exact: true })).toBeVisible()
+  await expect(sheet.getByText("Deep Field", { exact: true })).toBeVisible()
+  await expect(sheet.getByRole("link", { name: "Deep Field", exact: true })).toHaveCount(0)
   await sheet.getByRole("button", { name: "Close Episode" }).click()
   await expect(sheet).toHaveCount(0)
   await expect(page).toHaveURL(subscriptionUrl)
