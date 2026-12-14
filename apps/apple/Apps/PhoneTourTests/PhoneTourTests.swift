@@ -34,6 +34,11 @@ import XCTest
         return item
     }
 
+    private func assertTapTarget(_ target: XCUIElement, file: StaticString = #filePath, line: UInt = #line) {
+        XCTAssertGreaterThanOrEqual(target.frame.width, 44, target.label, file: file, line: line)
+        XCTAssertGreaterThanOrEqual(target.frame.height, 44, target.label, file: file, line: line)
+    }
+
     func testLandscapeSelectionSurvivesRotation() {
         launch("standalone")
         defer {
@@ -58,9 +63,7 @@ import XCTest
         XCTAssertTrue(button("The ice telescope, Science").exists)
         capture("Dark large type")
         for name in ["Back 15 Seconds", "Forward 30 Seconds"] {
-            let target = button(name)
-            XCTAssertGreaterThanOrEqual(target.frame.width, 44)
-            XCTAssertGreaterThanOrEqual(target.frame.height, 44)
+            assertTapTarget(button(name))
         }
     }
 
@@ -289,6 +292,8 @@ import XCTest
         last.tap()
         XCTAssertTrue(app.staticTexts["2 Selected"].waitForExistence(timeout: 5))
         capture("Selection past the first 200 Episodes")
+        assertTapTarget(app.buttons["Add to Playlist"])
+        assertTapTarget(app.buttons["Episode Actions"])
         app.buttons["Add to Playlist"].tap()
         button("Walk").tap()
         app.buttons["Play Next"].tap()
@@ -433,7 +438,12 @@ import XCTest
         app.buttons["End of Episode"].tap()
         XCTAssertTrue(button("End of Episode").exists)
         XCTAssertTrue(app.staticTexts["Up Next (1)"].waitForExistence(timeout: 5))
-        button("Entry Actions").tap()
+        let actions = button("Entry Actions")
+        assertTapTarget(actions)
+        assertTapTarget(app.buttons["Episode Details"])
+        assertTapTarget(app.buttons["Open Default"])
+        assertTapTarget(app.buttons["Chapters"])
+        actions.tap()
         app.buttons["Remove from Playlist"].tap()
         XCTAssertTrue(app.staticTexts["End of Playlist"].waitForExistence(timeout: 5))
         XCTAssertTrue(app.staticTexts["Up Next (0)"].exists)
@@ -457,8 +467,7 @@ import XCTest
         let controls = app.scrollViews.buttons
         for target in [previous, next, controls["Play"], controls["Back 15 Seconds"], controls["Forward 30 Seconds"],
                        button("Playback Speed"), button("Sleep Off")] {
-            XCTAssertGreaterThanOrEqual(target.frame.width, 44, target.label)
-            XCTAssertGreaterThanOrEqual(target.frame.height, 44, target.label)
+            assertTapTarget(target)
         }
         next.tap()
         XCTAssertTrue(app.staticTexts["First light"].waitForExistence(timeout: 5))

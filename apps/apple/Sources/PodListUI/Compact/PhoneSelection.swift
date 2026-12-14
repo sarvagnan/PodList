@@ -23,7 +23,7 @@ struct PhoneSelectionBar: View {
             Button("Add to Playlist", systemImage: "plus") {
                 let selected = rows.filter { selection.contains($0.id) }
                 if let first = selected.first { batch = Batch(first: first, ids: selected.map(\.id)) }
-            }.labelStyle(.iconOnly).frame(width: 44, height: 44)
+            }.labelStyle(CompactIconLabel())
             Menu("Episode Actions", systemImage: "ellipsis.circle") {
                 Button("Star") { edit { await editing.setStar($0, starred: true) } }
                 Button("Unstar") { edit { await editing.setStar($0, starred: false) } }
@@ -40,7 +40,7 @@ struct PhoneSelectionBar: View {
                         done()
                     }
                 }
-            }.labelStyle(.iconOnly).frame(width: 44, height: 44)
+            }.labelStyle(CompactIconLabel())
         }
         .disabled(selection.isEmpty || editing.busy)
         .padding(.horizontal).background(.bar)

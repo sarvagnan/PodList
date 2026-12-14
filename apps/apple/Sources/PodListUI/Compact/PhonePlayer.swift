@@ -97,11 +97,15 @@ struct PhonePlayerDrawer: View {
                     CompactNowPlaying(playback: playback, artworkWidth: height == .compact ? 96 : 260)
                     controls
                     if let current {
-                        Button("Episode Details", systemImage: "info.circle") { path.append(.details(current)) }
+                        Button { path.append(.details(current)) } label: {
+                            Label("Episode Details", systemImage: "info.circle")
+                                .frame(minHeight: 44).contentShape(Rectangle())
+                        }
                     }
                     if let playlist {
                         Button { path.append(.entries) } label: {
                             Label("Open \(playlist.title)", systemImage: "music.note.list")
+                                .frame(minHeight: 44).contentShape(Rectangle())
                         }
                         .buttonStyle(.bordered)
                     }
@@ -229,9 +233,11 @@ struct PhonePlayerDrawer: View {
                 Text(playback.chapterNavigation.title).multilineTextAlignment(.center)
                 Button("Next Chapter", systemImage: "forward.end.fill") { playback.chapter(1) }
                     .disabled(!playback.chapterNavigation.canGoForward)
-            }.labelStyle(PlayerIconLabel()).padding(.horizontal)
-            DisclosureGroup("Chapters") {
+            }.labelStyle(CompactIconLabel()).padding(.horizontal)
+            DisclosureGroup {
                 PhoneChapters(rows: playback.chapterRows, fallback: playback.metadata?.artwork, seek: playback.seek)
+            } label: {
+                Text("Chapters").frame(minHeight: 44).contentShape(Rectangle())
             }.padding(.horizontal)
         }
     }
@@ -252,7 +258,7 @@ struct PhonePlayerDrawer: View {
                         Button("Move Down") { Task { await editing.moveInQueue(playlistID: id, episodeID: row.id, loaded: playback.queueTarget, down: true) } }
                     }
                     Button("Remove from Playlist", role: .destructive) { Task { await editing.removeFromQueue(playlistID: id, episodeID: row.id) } }
-                }.labelStyle(.iconOnly).frame(width: 44, height: 44)
+                }.labelStyle(CompactIconLabel())
             }.disabled(editing.busy)
         }
     }

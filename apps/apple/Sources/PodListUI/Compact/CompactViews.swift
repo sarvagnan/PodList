@@ -186,7 +186,7 @@ struct CompactProgress: View {
 
 #if os(iOS)
 /// Size the label inside the control so the padding is also tappable.
-struct PlayerIconLabel: LabelStyle {
+struct CompactIconLabel: LabelStyle {
     func makeBody(configuration: Configuration) -> some View {
         Label(configuration).labelStyle(.iconOnly)
             .frame(minWidth: 44, minHeight: 44).contentShape(Rectangle())
@@ -214,7 +214,7 @@ struct CompactMiniPlayer: View {
                 }
                 .buttonStyle(.plain)
                 .accessibilityLabel("Now Playing, \(metadata.title)")
-                CompactPlayPause(playback: playback).labelStyle(PlayerIconLabel()).font(.title2)
+                CompactPlayPause(playback: playback).labelStyle(CompactIconLabel()).font(.title2)
             }
             .padding(.horizontal)
             .padding(.vertical, 8)
@@ -248,7 +248,7 @@ struct CompactNowPlaying: View {
                 Button("Forward 30 Seconds", systemImage: "goforward.30") { playback.skip(30) }
             }
             #if os(iOS)
-            .labelStyle(PlayerIconLabel())
+            .labelStyle(CompactIconLabel())
             #else
             .labelStyle(.iconOnly)
             #endif
