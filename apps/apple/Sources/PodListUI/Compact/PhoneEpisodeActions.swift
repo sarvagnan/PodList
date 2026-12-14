@@ -117,6 +117,8 @@ struct PhoneAddToPlaylist: View {
     let playlists: [BrowseItem]
     let library: LibraryModel?
     let editing: PlaylistEditingModel
+    var batch: [String]? = nil
+    var added: (() -> Void)? = nil
     @Environment(\.dismiss) private var dismiss
     private enum Target: Equatable { case existing(Destination), new }
     @State private var target: Target?
@@ -128,14 +130,15 @@ struct PhoneAddToPlaylist: View {
 
     private func checkCursor() {
         guard case let .existing(.playlist(id)) = target else { isCurrent = false; return }
-        isCurrent = library?.playlist(id)?.cursor == episode.id
+        isCurrent = batch == nil && library?.playlist(id)?.cursor == episode.id
     }
 
     var body: some View {
         NavigationStack {
             Form {
                 Section {
-                    CompactEpisodeRow(episode: episode)
+                    if let batch { Text("\(batch.count) Episodes in list order") }
+                    else { CompactEpisodeRow(episode: episode) }
                 }
                 Section("Playlist") {
                     ForEach(playlists) { playlist in
@@ -153,10 +156,10 @@ struct PhoneAddToPlaylist: View {
                         Button("Play Next", systemImage: "text.insert") { submit(.next) }
                         Button("Play Last", systemImage: "text.append") { submit(.last) }
                     }
-                    Button("Play Now", systemImage: "play.fill") { submit(.now) }
+                    if batch == nil { Button("Play Now", systemImage: "play.fill") { submit(.now) } }
                 } footer: {
                     if let submissionFailure { Text(submissionFailure).foregroundStyle(.red) }
-                    else { Text("Play Now switches to the selected Playlist.") }
+                    else if batch == nil { Text("Play Now switches to the selected Playlist.") }
                 }
                 .disabled(target == nil || (target == .new && name.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty))
             }
@@ -216,8 +219,9 @@ struct PhoneAddToPlaylist: View {
                 submissionFailure = PhoneEpisodeCommands.busyMessage
                 return
             }
-            if await editing.add([episode.id], to: id, newName: id == nil ? name : nil,
+            if await editing.add(batch ?? [episode.id], to: id, newName: id == nil ? name : nil,
                                  placement: placement, preserveTargetCursor: true) != nil {
+                added?()
                 dismiss()
             } else {
                 submissionFailure = editing.error ?? "The Episode could not be added. Try again."

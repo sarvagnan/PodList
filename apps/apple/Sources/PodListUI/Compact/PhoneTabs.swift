@@ -45,6 +45,7 @@ struct PhoneTabs: View {
                 }
             }
         }
+        .modifier(PhoneUndoBridge(editing: app.editing))
         .modifier(PhonePlayerAccessory(enabled: app.playback?.hasDisplay == true, player: miniPlayer))
         .sheet(item: $panel) { panel in
             if let editing = app.editing {
@@ -148,6 +149,9 @@ private struct PhoneTabContent: View {
     @State private var list = BrowseEpisodeList()
     @State private var held: BrowseEpisode?
     @State private var query = ""
+    @State private var selecting = false
+    @State private var selected: Set<String> = []
+    @State private var targets: [BrowseItem] = []
 
     private struct Request: Equatable {
         let destination: Destination?
@@ -164,12 +168,18 @@ private struct PhoneTabContent: View {
             }
         }
         .onChange(of: sections, initial: true) {
+            targets = sections.first { $0.kind == .playlists }?.items ?? []
             items = sections.first { $0.kind == tab.section }?.items ?? []
             titles = Dictionary(uniqueKeysWithValues: items.map { ($0.destination, $0.title) })
         }
         .onChange(of: trail.search, initial: true) { query = trail.search.trimmingCharacters(in: .whitespacesAndNewlines) }
         .onChange(of: trail.episodeID, initial: true) { updateDetails() }
-        .onChange(of: list.episodes) { updateDetails() }
+        .onChange(of: list.episodes) {
+            updateDetails()
+            if selecting && !list.loading { selected.formIntersection(list.episodes.map(\.id)) }
+        }
+        .onChange(of: trail.destination) { endSelection() }
+        .onChange(of: query) { endSelection() }
         .task(id: Request(destination: trail.destination, search: query, library: app.library?.snapshotIdentity)) {
             if tab == .search {
                 guard !query.isEmpty else { return }
@@ -377,7 +387,21 @@ private struct PhoneTabContent: View {
                     }
                     if case let .playlist(id) = destination { playlistHeader(id) }
                     ForEach(list.episodes) { episode in
-                        PhoneEpisodeLink(app: app, episode: episode, swipes: app.episodeSwipePreferences.settings, open: {
+                        if selecting {
+                            Button {
+                                if !selected.insert(episode.id).inserted { selected.remove(episode.id) }
+                            } label: {
+                                HStack {
+                                    Image(systemName: selected.contains(episode.id) ? "checkmark.circle.fill" : "circle")
+                                        .foregroundStyle(Color.accentColor).font(.title2)
+                                    CompactEpisodeRow(episode: episode)
+                                }.contentShape(Rectangle())
+                            }
+                            .buttonStyle(.plain)
+                            .accessibilityAddTraits(selected.contains(episode.id) ? .isSelected : [])
+                            .moveDisabled(true)
+                        } else {
+                            PhoneEpisodeLink(app: app, episode: episode, swipes: app.episodeSwipePreferences.settings, open: {
                             searching = false
                             held = episode
                             trail.inspect(episode.id)
@@ -385,12 +409,27 @@ private struct PhoneTabContent: View {
                             searching = false
                             perform(action, episode)
                         }
-                        .moveDisabled(tab != .playlists)
+                            .moveDisabled(tab != .playlists)
+                        }
                     }
                     .onMove { offsets, target in reorder(offsets, to: target) }
                     CompactPageFooter(app: app, list: list)
                 }
                 .id(destination)
+                .toolbar {
+                    if tab != .playlists {
+                        Button(selecting ? "Cancel" : "Select") {
+                            searching = false
+                            if selecting { endSelection() } else { selecting = true }
+                        }
+                    }
+                }
+                .safeAreaInset(edge: .bottom) {
+                    if selecting, let editing = app.editing {
+                        PhoneSelectionBar(app: app, editing: editing, playlists: targets, rows: list.episodes,
+                                          selection: selected, done: endSelection)
+                    }
+                }
                 .scrollDismissesKeyboard(.immediately)
                 .onAppear { if let anchor = trail.anchor { proxy.scrollTo(anchor, anchor: .top) } }
                 .onScrollTargetVisibilityChange(idType: String.self) { ids in
@@ -414,6 +453,11 @@ private struct PhoneTabContent: View {
                 if playlist.cursor == nil && !playlist.entries.isEmpty { Text("No current Entry").foregroundStyle(.secondary) }
             }
         }
+    }
+
+    private func endSelection() {
+        selected.removeAll()
+        selecting = false
     }
 
     private func reorder(_ offsets: IndexSet, to boundary: Int) {
