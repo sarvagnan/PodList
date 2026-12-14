@@ -84,7 +84,7 @@ struct PhoneEpisodeLink: View {
     private func resolve(_ input: Input) async {
         let changes = Observations {
             let commands = PhoneEpisodeCommands(editing: app.editing, playback: app.playback)
-            let download: EpisodeDownloadAction? = commands.canEdit && app.supportsManualDownloads
+            let download: EpisodeDownloadAction? = commands.canEdit && app.supportsManualDownloads && !input.episode.isPlaceholder
                 ? .primary(for: app.downloadStatus(for: input.episode.id)?.phase) : nil
             return Availability(canEdit: commands.canEdit, canPlay: commands.canPlay, download: download)
         }

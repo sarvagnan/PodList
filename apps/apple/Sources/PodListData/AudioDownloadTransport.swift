@@ -49,7 +49,11 @@ public final class URLSessionAudioTransport: NSObject, AudioDownloadTransport, U
         return try await withTaskCancellationHandler {
             try Task.checkCancellation()
             return try await withCheckedThrowingContinuation { continuation in
-                let task = session.downloadTask(with: url)
+                var request = URLRequest(url: url)
+                #if os(iOS)
+                request.allowsCellularAccess = !UserDefaults.standard.bool(forKey: "PodList.downloads.wifiOnly")
+                #endif
+                let task = session.downloadTask(with: request)
                 task.taskDescription = id.uuidString
                 lock.lock()
                 if cancelled.remove(id) != nil {

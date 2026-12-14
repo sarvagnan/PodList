@@ -31,7 +31,11 @@ struct PhoneSelectionBar: View {
                 Button("Mark Unplayed") { edit { await editing.markPlayed($0, played: false) } }
                 if app.supportsManualDownloads {
                     Button("Download") {
-                        let ids = selectedIDs.filter { app.downloadStatus(for: $0)?.phase != .stored }
+                        let ids = rows.compactMap { row -> String? in
+                            guard selection.contains(row.id), !row.isPlaceholder else { return nil }
+                            let phase = app.downloadStatus(for: row.id)?.phase
+                            return phase == nil || phase == .failed ? row.id : nil
+                        }
                         if !ids.isEmpty { app.download(ids) }
                         done()
                     }

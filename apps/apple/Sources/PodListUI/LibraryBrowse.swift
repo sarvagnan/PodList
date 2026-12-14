@@ -33,6 +33,7 @@ public struct BrowseEpisode: Identifiable, Hashable, Sendable {
     public let starred: Bool
     /// The Playlist this row is an Entry of. Playing it plays that Entry; otherwise it plays now.
     public let playlistID: String?
+    var isPlaceholder = false
 }
 
 /// An Episode's details for the details screen. Chapters are not read here: they are read only
@@ -83,7 +84,7 @@ public enum LibraryBrowse {
             BrowseEpisode(id: summary.id, title: summary.title,
                           detail: detail(podcast: summary.podcast, published: summary.published, duration: summary.duration),
                           artworkURL: summary.artworkURL.flatMap(URL.init(string:)), played: summary.played,
-                          starred: summary.starred, playlistID: playlistID)
+                          starred: summary.starred, playlistID: playlistID, isPlaceholder: summary.isPlaceholder)
         }
     }
 

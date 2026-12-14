@@ -47,6 +47,7 @@ import PodListDomain
     await list.load(.playlist(active), state: library.state, now: library.now, store: db.episodeStore)
     #expect(list.episodes.map(\.id) == ["b", "a", "pending"])
     #expect(list.episodes.allSatisfy { $0.playlistID == active })
+    #expect(list.episodes.map(\.isPlaceholder) == [false, false, true])
     #expect(list.episodes.map(\.played) == [true, false, false])
     #expect(list.episodes.map(\.starred) == [true, false, false])
     #expect(list.episodes[1].title == "Alpha")

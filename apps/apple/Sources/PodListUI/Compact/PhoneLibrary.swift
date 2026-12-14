@@ -170,6 +170,9 @@ struct PhoneSettings: View {
         NavigationStack {
             Form {
                 Section {
+                    if let library = app.library {
+                        NavigationLink("Downloads") { PhoneDownloads(app: app, library: library) }
+                    }
                     NavigationLink("Listening Stats") { PhoneStatistics(app: app) }
                     if let editor = app.libraryEditing, let library = app.library {
                         NavigationLink("Import and Export OPML") { PhoneOPML(editor: editor, library: library) }
