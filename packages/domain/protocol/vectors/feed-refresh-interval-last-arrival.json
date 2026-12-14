@@ -1,7 +1,7 @@
 {
   "name": "feed-refresh-interval-last-arrival",
   "description": "The Library-wide feed check interval is absent (30 minutes) until set; the later arrival wins even when it was recorded earlier, and a duplicate delivery changes nothing.",
-  "protocolVersion": 9,
+  "protocolVersion": 10,
   "initial": {
     "playlists": [
       {

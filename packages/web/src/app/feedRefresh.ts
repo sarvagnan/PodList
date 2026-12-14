@@ -32,9 +32,7 @@ const refreshAtom = runtime
         yield* Effect.gen(function* () {
           const status = yield* SubscriptionRef.get(data.status)
           if (!status.ready) yield* data.sync
-          // The server needs any pending change to the Library's refresh interval first.
-          else if (status.pending > 0) yield* data.sync.pipe(Effect.ignore)
-          const result = yield* library.refreshSubscription(subscriptionId)
+          const result = yield* library.refreshSubscription(subscriptionId, { force: true })
           if (result._tag === "Checked") yield* data.sync
           const added = result._tag === "Checked" ? (result.added ?? 0) : 0
           const message =

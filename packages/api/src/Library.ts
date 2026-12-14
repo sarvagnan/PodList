@@ -93,6 +93,14 @@ export class LibraryApi extends HttpApiGroup.make("library")
     HttpApiEndpoint.post("refreshSubscription", "/subscriptions/:id/refresh", {
       params: { id: Schema.String },
       headers: versionHeaders,
+      query: {
+        force: Schema.optionalKey(
+          Schema.Literal("true").annotate({
+            description:
+              "Protocol v10 or later. Check this active feed now, even during the interval or failure backoff."
+          })
+        )
+      },
       success: RefreshResult,
       error: [FeedFailed, SubscriptionNotFound]
     })

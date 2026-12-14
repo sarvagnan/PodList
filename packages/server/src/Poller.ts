@@ -42,9 +42,10 @@ export class Poller extends Context.Service<
   {
     /** Checks every active Subscription that is due under the Library's interval and backoff. */
     readonly refreshAll: Effect.Effect<RefreshSummary>
-    /** Checks one active Subscription if it is due. */
+    /** An explicit single-feed request can bypass scheduling for an active Subscription. */
     readonly refreshOne: (
-      subscriptionId: string
+      subscriptionId: string,
+      options?: { readonly force: boolean }
     ) => Effect.Effect<RefreshOneResult, FeedError | SubscriptionNotFound>
   }
 >()("@podlist/server/Poller") {
@@ -54,7 +55,7 @@ export class Poller extends Context.Service<
       const sql = yield* SqlClient.SqlClient
       const library = yield* Library
 
-      // Only a feed never checked (a new Subscription's first fetch) is due regardless.
+      // For scheduled checks, only a feed never checked (a new Subscription's first fetch) is due regardless.
       const isDue = (row: FeedRow, intervalMillis: number, now: number) =>
         feedPollDecision({
           checkedAt: row.checked_at,
@@ -70,12 +71,13 @@ export class Poller extends Context.Service<
 
       /**
        * One check of one feed: under the feed's lock, decide from fresh state and the current
-       * setting, then fetch. A check that overlaps another of the same feed waits for it and
+       * setting, then fetch. An ordinary check that overlaps another of the same feed waits for it and
        * then finds the feed not due, so a feed is never fetched twice at once.
        */
       const check = (
         subscriptionId: string,
-        fetch: Effect.Effect<RefreshResult, FeedError | SubscriptionNotFound>
+        fetch: Effect.Effect<RefreshResult, FeedError | SubscriptionNotFound>,
+        force = false
       ) =>
         library.exclusive(subscriptionId)(
           Effect.gen(function* () {
@@ -87,7 +89,7 @@ export class Poller extends Context.Service<
             if (row === undefined) return yield* new SubscriptionNotFound({ subscriptionId })
             if (
               row.checked_at !== null &&
-              (row.unsubscribed_at !== null || !isDue(row, interval, Date.now()))
+              (row.unsubscribed_at !== null || (!force && !isDue(row, interval, Date.now())))
             )
               return { _tag: "NotDue", checkedAt: row.checked_at } as const
             // A stale client can still name an unfollowed feed that has never been checked.
@@ -132,12 +134,13 @@ export class Poller extends Context.Service<
       }).pipe(LibraryCursor.feedCheck, Effect.provideService(SqlClient.SqlClient, sql))
 
       // Refreshing one Subscription is a person-made change: announced at once.
-      const refreshOne = (subscriptionId: string) =>
+      const refreshOne: Poller["Service"]["refreshOne"] = (subscriptionId, options) =>
         check(
           subscriptionId,
           library
             .refresh(subscriptionId)
-            .pipe(LibraryCursor.personMade, Effect.provideService(SqlClient.SqlClient, sql))
+            .pipe(LibraryCursor.personMade, Effect.provideService(SqlClient.SqlClient, sql)),
+          options?.force
         )
 
       return Poller.of({ refreshAll, refreshOne })

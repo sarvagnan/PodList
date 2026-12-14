@@ -1,7 +1,7 @@
 import * as Operation from "./Operation.ts"
 
 /** Every wire or reducer change increments this version (ADR 0014). */
-export const version = 9
+export const version = 10
 export const legacyVersion = 4
 export const versionHeader = "x-podlist-protocol-version"
 export const websiteUrlsVersion = 6
@@ -9,6 +9,7 @@ export const referencedSubscriptionsVersion = 7
 /** Refresh responses that name the feeds a refresh skipped because they weren’t due. */
 export const feedRefreshIntervalVersion = 8
 export const episodeSubscriptionIdVersion = 9
+export const forceRefreshVersion = 10
 
 export const readerVersion = (declared: string | undefined): number => {
   if (declared === undefined) return legacyVersion
@@ -281,6 +282,37 @@ export const versions = [
       "SetFeedRefreshInterval"
     ],
     added: "Online View, filter and Search Episode rows include their Subscription IDs"
+  },
+  {
+    version: 10,
+    operations: [
+      "AddEntry",
+      "MoveEntry",
+      "RemoveEntry",
+      "SetCursor",
+      "ReportPosition",
+      "RecordListening",
+      "MarkPlayed",
+      "MarkUnplayed",
+      "MarkSubscriptionPlayed",
+      "SetStar",
+      "CreatePlaylist",
+      "RenamePlaylist",
+      "SetClearOnPlayed",
+      "DeletePlaylist",
+      "RestorePlaylist",
+      "PurgePlaylist",
+      "SetTrashDays",
+      "SetActivePlaylist",
+      "Rewind",
+      "SaveView",
+      "DeleteView",
+      "SetDownloadRule",
+      "SetPlaybackSettings",
+      "SetSubscriptionOverrides",
+      "SetFeedRefreshInterval"
+    ],
+    added: "Explicit single-podcast refresh can bypass the interval and failure backoff"
   }
 ] as const
 

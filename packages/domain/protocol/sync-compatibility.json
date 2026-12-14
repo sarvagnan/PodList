@@ -1,5 +1,5 @@
 {
-  "protocolVersion": 9,
+  "protocolVersion": 10,
   "versions": [
     {
       "version": 1,
@@ -263,6 +263,37 @@
         "SetFeedRefreshInterval"
       ],
       "added": "Online View, filter and Search Episode rows include their Subscription IDs"
+    },
+    {
+      "version": 10,
+      "operations": [
+        "AddEntry",
+        "MoveEntry",
+        "RemoveEntry",
+        "SetCursor",
+        "ReportPosition",
+        "RecordListening",
+        "MarkPlayed",
+        "MarkUnplayed",
+        "MarkSubscriptionPlayed",
+        "SetStar",
+        "CreatePlaylist",
+        "RenamePlaylist",
+        "SetClearOnPlayed",
+        "DeletePlaylist",
+        "RestorePlaylist",
+        "PurgePlaylist",
+        "SetTrashDays",
+        "SetActivePlaylist",
+        "Rewind",
+        "SaveView",
+        "DeleteView",
+        "SetDownloadRule",
+        "SetPlaybackSettings",
+        "SetSubscriptionOverrides",
+        "SetFeedRefreshInterval"
+      ],
+      "added": "Explicit single-podcast refresh can bypass the interval and failure backoff"
     }
   ],
   "cases": [
@@ -310,7 +341,7 @@
     },
     {
       "name": "future reader accepts current log",
-      "clientVersion": 10,
+      "clientVersion": 11,
       "operations": ["PurgePlaylist"],
       "minimumProtocolVersion": 5,
       "allowed": true

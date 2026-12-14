@@ -4,7 +4,7 @@ import { Protocol } from "../src/index.ts"
  * The version the Swift and Kotlin clients implement. A new protocol version can land
  * before them; they declare the older one until they implement it.
  */
-export const nativeVersion: number = 9
+export const nativeVersion: number = 10
 const native = Protocol.versions.find((v) => v.version === nativeVersion)
 if (native === undefined) throw new Error(`Unknown native protocol version ${nativeVersion}`)
 

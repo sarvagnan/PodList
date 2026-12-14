@@ -188,6 +188,28 @@ describe("refreshAll", () => {
     )
   )
 
+  it.effect("a forced check retries a failing feed and updates its next ordinary check", () =>
+    withClock(10 * hour, (at) =>
+      Effect.gen(function* () {
+        const sql = yield* SqlClient.SqlClient
+        yield* sql`INSERT INTO subscription ${sql.insert([sub("bad")])}`
+        const poller = yield* Poller
+        assert.strictEqual((yield* poller.refreshAll).failed, 1)
+        at(10 * hour + minute)
+        const retry = yield* poller.refreshOne("bad", { force: true }).pipe(Effect.result)
+        assert.strictEqual(retry._tag, "Failure")
+        // The second failure doubles the delay to an hour, starting at the retry.
+        at(11 * hour)
+        assert.deepStrictEqual(yield* poller.refreshOne("bad"), {
+          _tag: "NotDue",
+          checkedAt: 10 * hour + minute
+        })
+        at(11 * hour + minute)
+        assert.strictEqual((yield* poller.refreshAll).failed, 1)
+      }).pipe(Effect.provide(services))
+    )
+  )
+
   it.effect("uses the synced interval for the sweep, Refresh All and one refresh", () =>
     withClock(10 * hour, (at) =>
       Effect.gen(function* () {

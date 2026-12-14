@@ -21,7 +21,7 @@ async function touchPull(context: BrowserContext, page: Page, x: number, y: numb
 }
 
 const fullPull = [4, 8, 14, 25, 42, 60, 80, 100]
-const feedRequest = "**/api/subscriptions/*/refresh"
+const feedRequest = /\/api\/subscriptions\/[^/]+\/refresh(\?.*)?$/
 
 for (const width of [390, 1440]) {
   test(`refresh feedback stays in view at the bottom of the Library at ${width}px`, async ({
@@ -83,11 +83,11 @@ test("a Subscription pull shows its indicator above expanded Settings on a phone
     await pull.move(fullPull)
     await expect(page.locator("[data-pull-indicator][data-armed]")).toBeInViewport()
     const request = page.waitForRequest(
-      (request) => request.method() === "POST" && request.url().endsWith("/refresh")
+      (request) => request.method() === "POST" && feedRequest.test(request.url())
     )
     await pull.release()
     const id = new URL(page.url()).pathname.split("/").at(-1)
-    expect(new URL((await request).url()).pathname).toBe(`/api/subscriptions/${id}/refresh`)
+    expect((await request).url()).toBe(`${demo.base}/api/subscriptions/${id}/refresh?force=true`)
   } finally {
     demo.stop()
   }
@@ -159,7 +159,7 @@ test.describe("wide browser", () => {
     try {
       const requests: string[] = []
       await page.route(feedRequest, (route) => {
-        requests.push(new URL(route.request().url()).pathname)
+        requests.push(route.request().url().slice(demo.base.length))
         return route.continue()
       })
       await page.goto(`${demo.base}/views/short`)
@@ -222,6 +222,7 @@ test.describe("wide browser", () => {
       expect((await grid.boundingBox())!.y).toBeGreaterThan(beforeWheel + 15)
       await wheelSamples(page, [-25, -31])
       await expect.poll(() => requests.length).toBe(8)
+      expect(requests.every((url) => url.endsWith("/refresh"))).toBe(true)
     } finally {
       await page.unrouteAll({ behavior: "wait" })
       demo.stop()
@@ -238,7 +239,7 @@ test.describe("wide browser", () => {
       const requests: string[] = []
       await page.route(feedRequest, async (route) => {
         expect(route.request().method()).toBe("POST")
-        requests.push(new URL(route.request().url()).pathname)
+        requests.push(route.request().url().slice(demo.base.length))
         await held.promise
         await route.fulfill({ json: { _tag: "Updated", added: 2, changed: 0 } })
       })
@@ -246,7 +247,7 @@ test.describe("wide browser", () => {
       const url = await page
         .getByRole("link", { name: "Deep Field", exact: true })
         .getAttribute("href")
-      const request = `/api/subscriptions/${url?.split("/").at(-1)}/refresh`
+      const request = `/api/subscriptions/${url?.split("/").at(-1)}/refresh?force=true`
       await page.getByRole("button", { name: "Refresh Deep Field" }).click()
       await expect.poll(() => requests).toEqual([request])
       await expect(page.getByRole("button", { name: "Refresh Market Hours" })).toBeDisabled()
@@ -275,21 +276,21 @@ test.describe("wide browser", () => {
       const requests: string[] = []
       await page.route(feedRequest, (route) => {
         expect(route.request().method()).toBe("POST")
-        requests.push(new URL(route.request().url()).pathname)
+        requests.push(route.request().url().slice(demo.base.length))
         return route.continue()
       })
       await page.goto(`${demo.base}/library`)
       await page.getByRole("link", { name: "Deep Field", exact: true }).click()
       await expect(page.getByRole("grid", { name: "Deep Field Episodes" })).toBeVisible()
       const id = new URL(page.url()).pathname.split("/").at(-1)
-      const request = `/api/subscriptions/${id}/refresh`
+      const request = `/api/subscriptions/${id}/refresh?force=true`
       const box = (await page.locator("[data-list-scroll]").boundingBox())!
       const pull = await touchPull(context, page, box.x + 12, box.y + 110)
       await pull.move(fullPull)
       await expect(page.locator("[data-pull-indicator]")).toHaveAttribute("data-armed")
       await pull.release()
       await expect(
-        page.getByRole("status").filter({ hasText: "Deep Field was checked" })
+        page.getByRole("status").filter({ hasText: "Deep Field is up to date" })
       ).toBeVisible()
       expect(requests).toEqual([request])
       await page.getByRole("button", { name: "Refresh", exact: true }).click()

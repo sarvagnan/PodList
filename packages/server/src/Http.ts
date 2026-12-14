@@ -157,19 +157,26 @@ export const LibraryHandlers = HttpApiBuilder.group(
               : new LibraryApi.RefreshSummary(summary)
           )
         ),
-      refreshSubscription: ({ params, headers }) =>
-        poller.refreshOne(params.id).pipe(
-          Effect.map((result) =>
-            result._tag === "NotDue" && !readsFeedRefreshInterval(headers[Protocol.versionHeader])
-              ? ({ _tag: "NotModified" } as const)
-              : result
-          ),
-          Effect.mapError((e) =>
-            e._tag === "SubscriptionNotFound"
-              ? new LibraryApi.SubscriptionNotFound()
-              : new LibraryApi.FeedFailed({ message: e.message })
+      refreshSubscription: ({ params, headers, query }) =>
+        poller
+          .refreshOne(params.id, {
+            force:
+              query.force === "true" &&
+              Protocol.readerVersion(headers[Protocol.versionHeader]) >=
+                Protocol.forceRefreshVersion
+          })
+          .pipe(
+            Effect.map((result) =>
+              result._tag === "NotDue" && !readsFeedRefreshInterval(headers[Protocol.versionHeader])
+                ? ({ _tag: "NotModified" } as const)
+                : result
+            ),
+            Effect.mapError((e) =>
+              e._tag === "SubscriptionNotFound"
+                ? new LibraryApi.SubscriptionNotFound()
+                : new LibraryApi.FeedFailed({ message: e.message })
+            )
           )
-        )
     })
   })
 )

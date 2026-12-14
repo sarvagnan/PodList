@@ -11,7 +11,7 @@ export const feedRefreshIntervals: ReadonlyArray<readonly [Units.FeedRefreshMinu
   [1440, "Once a day"]
 ]
 
-/** The Library-wide, synced feed check interval: every check of every feed obeys it. */
+/** The Library-wide, synced feed check interval: applies to scheduled checks and Refresh All. */
 export function FeedRefreshInterval({
   minutes,
   onChange
@@ -24,7 +24,7 @@ export function FeedRefreshInterval({
     <SettingsRow
       label="Check feeds"
       htmlFor={id}
-      help="Each podcast at most this often, on every Device"
+      help="Applies to automatic checks and Refresh All on every Device"
     >
       <select
         id={id}

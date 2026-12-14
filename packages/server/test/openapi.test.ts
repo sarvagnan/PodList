@@ -155,7 +155,24 @@ it("reports feeds a refresh skipped only to readers declaring protocol v8 or lat
         failed: 0
       })
     }
+    const refresh = `subscriptions/${followed.id}/refresh`
+    const forced = `${refresh}?force=true`
+    for (const version of [undefined, "9"]) {
+      await request(forced, version)
+    }
+    expect(await request(refresh, "10").then((r) => r.json())).toMatchObject({ _tag: "NotDue" })
     expect(fetches).toBe(1)
+    for (const count of [2, 3]) {
+      expect(await request(forced, "10").then((r) => r.json())).toMatchObject({
+        _tag: "Updated",
+        added: 0
+      })
+      expect(fetches).toBe(count)
+    }
+    expect(await request("library/refresh", "10").then((r) => r.json())).toMatchObject({
+      checked: 0
+    })
+    expect(fetches).toBe(3)
   } finally {
     await dispose()
   }
@@ -199,6 +216,10 @@ it("skips a due but unfollowed feed when a stale client asks for a refresh", asy
     expect(await refresh.json()).toEqual({ _tag: "NotDue", checkedAt })
     expect(await request("POST", `/${id}/refresh`, "7").then((r) => r.json())).toEqual({
       _tag: "NotModified"
+    })
+    expect(await request("POST", `/${id}/refresh?force=true`, "10").then((r) => r.json())).toEqual({
+      _tag: "NotDue",
+      checkedAt
     })
     expect((await request("POST", "/missing/refresh", "8")).status).toBe(404)
     expect(fetches).toBe(1)

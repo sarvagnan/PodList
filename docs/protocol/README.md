@@ -1,4 +1,4 @@
-# PodList sync protocol (version 9)
+# PodList sync protocol (version 10)
 
 Implementations in every language must pass these JSON vectors. No TypeScript execution or SQL parsing is needed to consume them. Use the language in [CONTEXT.md](../../CONTEXT.md). The online-only web client uses server reads and tab-memory pending edits; Android, Mac and Electron keep local databases (ADR 0011).
 
@@ -14,14 +14,14 @@ semantics, increments the protocol version. A bug fix that restores already
 specified behavior is not a wire change. Versions are cumulative and frozen;
 never infer compatibility from a new discriminator or skip an unknown operation.
 
-Clients send `x-podlist-protocol-version: 9` on sync, Library catalogue,
+Clients send `x-podlist-protocol-version: 10` on sync, Library catalogue,
 Subscription, feed refresh, podcast preview, and online View, filter, and Search requests. The declaration identifies the version
 they can read. Missing means **4**, the deployed baseline before PurgePlaylist.
 Invalid or pre-v4 declarations receive the structured pull refusal below; v1–v3
 are archival inventories, not supported negotiation targets. A future client can
 read the current log. The declaration does not grant authorization (ADR 0004).
 
-`GET /api/health` returns `{ "status": "ok", "protocolVersion": 9 }`, with an
+`GET /api/health` returns `{ "status": "ok", "protocolVersion": 10 }`, with an
 optional `release`. `supportedOperations` is removed: it duplicates the frozen
 version registry and previously let PurgePlaylist ship under version 4. Clients
 ignore that old extension list and require server version 5 or later for PurgePlaylist.
@@ -124,10 +124,10 @@ other settings, the later arrival wins, whatever its recorded time. The State ke
 only arises from this operation, so the v8 operation gate on pulls (including
 initial snapshots) already keeps it from older readers.
 
-Every check of a feed obeys one rule, in
+By default, feed checks follow the rule in
 [feed-polling.json](../../packages/domain/protocol/feed-polling.json): the scheduled
 sweep, the sweep when a server starts, Refresh All, pull to refresh and refreshing
-one podcast. There is no manual bypass. A feed never checked is due at once; that
+one podcast without the v10 override. A feed never checked is due at once. That
 is a new Subscription's first fetch, including Subscribe and OPML import. Otherwise:
 
 ```
@@ -148,8 +148,16 @@ For readers declaring v8 or later, `POST /api/library/refresh` adds `skipped`: o
 `checked` counts only the feeds fetched. `POST /api/subscriptions/{id}/refresh`
 answers `{ "_tag": "NotDue", "checkedAt": … }` when that feed isn't due. Readers
 declaring v7 or earlier, or nothing, get no `skipped` key and `NotModified` in place
-of `NotDue`. Either way, a feed that isn't due is not fetched. Clients show when a
+of `NotDue`. Clients show when a
 skipped feed was last checked, for example “Checked 12 minutes ago”.
+
+Starting in v10, a browser explicitly refreshing one podcast sends
+`POST /api/subscriptions/{id}/refresh?force=true`. This includes pulling on that
+podcast's page. With a v10 or later declaration, the server checks the active feed
+even within the interval or failure backoff. The per-feed lock, HTTP validators
+and recording of the attempt still apply. Unsubscribed feeds stay excluded.
+Refresh All omits the flag on each request. Earlier declarations cannot force a
+check. Older servers ignore the flag and can return the ordinary skipped result.
 
 Updated clients need a v8 server to record the setting. Once the log holds a
 `SetFeedRefreshInterval`, pulls from v7 readers are refused with HTTP 426 until
@@ -213,6 +221,9 @@ Version 9 adds `ViewEpisode.subscriptionId` to online View, filter, and Search p
 Servers include it for readers declaring v9 or later. Older responses omit it, and
 the browser shows the podcast name as text when the field is absent. The operation
 registry matches version 8.
+Version 10 adds the optional `force=true` query to a single Subscription refresh.
+The operation registry matches version 9. Deploy the server with or before the
+browser. No database migration is required.
 
 <!-- BEGIN GENERATED SYNC VERSIONS -->
 | Version | Change | Readable operation types |
@@ -226,6 +237,7 @@ registry matches version 8.
 | 7 | Library change pages include the Subscriptions their Episodes reference | `AddEntry`, `MoveEntry`, `RemoveEntry`, `SetCursor`, `ReportPosition`, `RecordListening`, `MarkPlayed`, `MarkUnplayed`, `MarkSubscriptionPlayed`, `SetStar`, `CreatePlaylist`, `RenamePlaylist`, `SetClearOnPlayed`, `DeletePlaylist`, `RestorePlaylist`, `PurgePlaylist`, `SetTrashDays`, `SetActivePlaylist`, `Rewind`, `SaveView`, `DeleteView`, `SetDownloadRule`, `SetPlaybackSettings`, `SetSubscriptionOverrides` |
 | 8 | SetFeedRefreshInterval; every feed check obeys the interval and refresh responses report skipped feeds | `AddEntry`, `MoveEntry`, `RemoveEntry`, `SetCursor`, `ReportPosition`, `RecordListening`, `MarkPlayed`, `MarkUnplayed`, `MarkSubscriptionPlayed`, `SetStar`, `CreatePlaylist`, `RenamePlaylist`, `SetClearOnPlayed`, `DeletePlaylist`, `RestorePlaylist`, `PurgePlaylist`, `SetTrashDays`, `SetActivePlaylist`, `Rewind`, `SaveView`, `DeleteView`, `SetDownloadRule`, `SetPlaybackSettings`, `SetSubscriptionOverrides`, `SetFeedRefreshInterval` |
 | 9 | Online View, filter and Search Episode rows include their Subscription IDs | `AddEntry`, `MoveEntry`, `RemoveEntry`, `SetCursor`, `ReportPosition`, `RecordListening`, `MarkPlayed`, `MarkUnplayed`, `MarkSubscriptionPlayed`, `SetStar`, `CreatePlaylist`, `RenamePlaylist`, `SetClearOnPlayed`, `DeletePlaylist`, `RestorePlaylist`, `PurgePlaylist`, `SetTrashDays`, `SetActivePlaylist`, `Rewind`, `SaveView`, `DeleteView`, `SetDownloadRule`, `SetPlaybackSettings`, `SetSubscriptionOverrides`, `SetFeedRefreshInterval` |
+| 10 | Explicit single-podcast refresh can bypass the interval and failure backoff | `AddEntry`, `MoveEntry`, `RemoveEntry`, `SetCursor`, `ReportPosition`, `RecordListening`, `MarkPlayed`, `MarkUnplayed`, `MarkSubscriptionPlayed`, `SetStar`, `CreatePlaylist`, `RenamePlaylist`, `SetClearOnPlayed`, `DeletePlaylist`, `RestorePlaylist`, `PurgePlaylist`, `SetTrashDays`, `SetActivePlaylist`, `Rewind`, `SaveView`, `DeleteView`, `SetDownloadRule`, `SetPlaybackSettings`, `SetSubscriptionOverrides`, `SetFeedRefreshInterval` |
 <!-- END GENERATED SYNC VERSIONS -->
 
 ## Adding an operation or changing the wire
@@ -253,7 +265,7 @@ registry matches version 8.
 - For [View vectors](../../packages/domain/protocol/views.json), load the full `subscriptions`, `episodes` and `state` fixture, and evaluate every `cases[].view` at the supplied `now`. `expected` is the exact array of matching Episode ids in exact order. Reset to the fixture between cases; when a case supplies `episodes`, use that array instead of the shared Episodes (the binary-order cases); a case-level `now` overrides the shared clock for rolling-date boundaries. The TypeScript suite executes the real View compiler against real SQLite with the shared migrations and indexes. [client-contract.test.ts](../../packages/domain/test/client-contract.test.ts).
 - For [Listening measurement vectors](../../packages/domain/protocol/listening.json), evaluate each `samples[]` independently. A null `before` means the boundary was reset (first sample, pause, seek, discontinuity, or speed change). `offsetMinutes` has the sign of UTC minus local, e.g. India is -330. Attach `subscriptionId` to each measured amount and compare the exact array. Separately run every `thresholds[]` Position/duration/Subscription-threshold triple and compare its boolean `expected`. `sessions[]` additionally specifies player lifecycle actions at milliseconds relative to a local-noon start (the calendar date is arbitrary for lifecycle cases), with a report interval of zero for deterministic assertions. Load the given initial Episode as the Default Playlist Cursor, unplayed, with the supplied settings and Entry Position. Compare cumulative seconds after each step and final Played/Entry Position; the real browser Playback service runs these cases. End-of-audio always finishes, even when duration is unknown; the boolean tests cover Position-based finishing only. [Listening.ts](../../packages/domain/src/Listening.ts), [PlayedRules.ts](../../packages/domain/src/PlayedRules.ts), [Playback.ts](../../packages/web/src/playback/Playback.ts).
 - For [server vectors](../../packages/domain/protocol/server.json), start each vector with its Library and `initial` State. Push each `batches[].operations` array in turn. Compare accepted count, server cursor, the entire logged concrete operations array, State and Subscriptions after each batch. `expectedOperations` includes the original intention followed by its server-generated operations. Retried batches reuse ids. These exercise Library-dependent intentions which intentionally do nothing in the shared State reducer. A native client replays the returned concrete operations; it must not expand the intention a second time. [SyncStore.ts](../../packages/server/src/SyncStore.ts), [server conformance runner](../../packages/server/test/protocol.test.ts).
-- For the [feed polling vectors](../../packages/domain/protocol/feed-polling.json), evaluate each `decisions[]` case with the rule above and compare `due` and `nextCheckAt`. Then replay `steps[]` against one feed in order: set the interval to the step's `intervalMinutes` (minutes; `defaultMinutes` before any is set), set the clock to `now`, and run the `trigger`: `subscribe` is the first fetch, `scheduled` a scheduled check, `manual` Refresh All, pull to refresh or a single refresh. When `due`, the publisher answers `status` with the given validators, and the request must carry `headers`; otherwise nothing is fetched. Compare the stored `checkedAt`, `failures`, `etag` and `lastModified`, the `backoff`, and `nextCheckAt` at that step's interval with `expected`.
+- For the [feed polling vectors](../../packages/domain/protocol/feed-polling.json), evaluate each `decisions[]` case with the rule above and compare `due` and `nextCheckAt`. Then replay `steps[]` against one feed in order: set the interval to the step's `intervalMinutes` (minutes; `defaultMinutes` before any is set), set the clock to `now`, and run the `trigger`: `subscribe` is the first fetch, `scheduled` a scheduled check, `manual` Refresh All, pull to refresh or an ordinary single refresh without the override. When `due`, the publisher answers `status` with the given validators, and the request must carry `headers`; otherwise nothing is fetched. Compare the stored `checkedAt`, `failures`, `etag` and `lastModified`, the `backoff`, and `nextCheckAt` at that step's interval with `expected`.
 - For the [Library page fixture](../../packages/domain/protocol/catalogue-pages.json), apply the first page to an empty Library and confirm that the Episode, its referenced Subscription and the page cursor commit together. Resume from that cursor to apply the later Subscription change.
 
 Regenerate with `pnpm --filter @podlist/domain protocol`. The generated protocol JSON keeps the exporter’s formatting. The suite compares committed documents with generation output, checks every Operation.Change member has a replay vector, and checks the coverage table is current. Expected View and measurement outcomes are authored as data, independently of the compiler and sampler. Sync State outcomes and checkpoints are exported from the reference reducer and committed for independent implementations; review changes to those expected States as changes to the contract. Server expansion lists are authored independently of the server. [exporter](../../packages/domain/scripts/export-protocol.ts), [protocol tests](../../packages/domain/test/protocol.test.ts).

@@ -1,4 +1,5 @@
 import { expect, test } from "@playwright/test"
+import { Protocol } from "@podlist/domain"
 // @ts-expect-error: shared demo server fixture
 import { startDemo } from "../ui-flows/demo.mjs"
 
@@ -182,13 +183,13 @@ test("a narrow Subscription opens an Episode on its own page", async ({ page }) 
 })
 
 test("a v8 server leaves the row podcast name as text", async ({ page }) => {
-  const header = "x-podlist-protocol-version"
+  const header = Protocol.versionHeader
   await page.route("**/api/health", (route) =>
     route.fulfill({ json: { status: "ok", protocolVersion: 8 } })
   )
   await page.route("**/api/reads/views/short?**", async (route) => {
     const headers = route.request().headers()
-    expect(headers[header]).toBe("9")
+    expect(headers[header]).toBe(String(Protocol.version))
     const response = await route.fetch({ headers: { ...headers, [header]: "8" } })
     await route.fulfill({ response })
   })
