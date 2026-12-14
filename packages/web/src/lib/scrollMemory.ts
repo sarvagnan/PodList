@@ -81,12 +81,18 @@ export function useScrollMemory(ready: boolean, target: Window | HTMLElement | n
   }, [ready, entry, target])
   useEffect(() => {
     if (!target) return
-    return router.subscribe("onRendered", (event) => {
+    let cancel: (() => void) | undefined
+    const unsubscribe = router.subscribe("onRendered", (event) => {
+      cancel?.()
       const policy = router.options.scrollRestoration
       if (typeof policy === "function" && !policy({ location: event.toLocation })) return
       const key = scrollEntry(event.toLocation.state)
-      if (key === entry && readyNow.current) restore(entry, target, () => {})
+      if (key === entry && readyNow.current) cancel = restore(entry, target, () => {})
     })
+    return () => {
+      unsubscribe()
+      cancel?.()
+    }
   }, [router, entry, target])
 }
 
@@ -105,21 +111,28 @@ const restore = (entry: string, target: Window | HTMLElement, settled: () => voi
     settled()
     return
   }
-  let frames = 30
+  // Phone lists first paint with estimated row heights. The virtualizer can
+  // shift the window when ResizeObserver reports the real heights after paint.
+  const waitForMeasurement = target === window && import.meta.env.MODE !== "desktop"
+  let attempts = 0
   let frame = 0
   const stop = () => {
     settled()
     cancelAnimationFrame(frame)
     window.removeEventListener("wheel", stop)
+    window.removeEventListener("pointerdown", stop)
     window.removeEventListener("touchstart", stop)
     window.removeEventListener("keydown", stop)
   }
   const attempt = () => {
     target.scrollTo(0, saved)
-    if (Math.abs(scrollPosition(target) - saved) < 2 || --frames === 0) stop()
+    attempts++
+    const measured = !waitForMeasurement || attempts >= 3
+    if ((measured && Math.abs(scrollPosition(target) - saved) < 2) || attempts >= 30) stop()
     else frame = requestAnimationFrame(attempt)
   }
   window.addEventListener("wheel", stop, { passive: true })
+  window.addEventListener("pointerdown", stop, { passive: true })
   window.addEventListener("touchstart", stop, { passive: true })
   window.addEventListener("keydown", stop)
   attempt()

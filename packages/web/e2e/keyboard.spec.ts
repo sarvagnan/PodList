@@ -90,6 +90,12 @@ test("Back returns a list to where it was scrolled", async ({ page }) => {
   await page.locator('[data-row="3"] [data-cell="title"]').click()
   await expect(page).toHaveURL(/\/episodes\//)
   await page.goBack()
+  // A transient match before virtual rows have been measured can hide a jump.
+  await page.locator('[data-row="3"] [data-cell="title"]').waitFor()
+  await page.evaluate(
+    () =>
+      new Promise<void>((done) => requestAnimationFrame(() => requestAnimationFrame(() => done())))
+  )
   // Within a few pixels: the list may settle by a row's measured height difference.
   await expect
     .poll(async () => Math.abs((await page.evaluate(() => window.scrollY)) - 150))
