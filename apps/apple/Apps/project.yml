@@ -30,11 +30,14 @@ targets:
         excludes: [Info.plist, PodList.entitlements]
       - path: Shared/Assets.xcassets
       - path: Shared/PhoneExchange.swift
+      - path: Shared/WidgetLibrary.swift
       - path: ../Sources/PodListMac/AppIntents.swift
       - path: ../Sources/PodListMac/NowPlayingSnippet.swift
       - path: ../Sources/PodListMac/SpotlightIndex.swift
       - path: ../Sources/PodListMac/IntentDonations.swift
     dependencies:
+      - target: PodListWidgets
+        embed: true
       - target: PodListSharePhone
         embed: true
       - package: PodList
@@ -63,6 +66,25 @@ targets:
         GENERATE_INFOPLIST_FILE: YES
         CODE_SIGN_ENTITLEMENTS: Shared/Extension.entitlements
         TARGETED_DEVICE_FAMILY: "1,2"
+        SKIP_INSTALL: YES
+        APPLICATION_EXTENSION_API_ONLY: YES
+  PodListWidgets:
+    type: app-extension
+    platform: iOS
+    sources:
+      - path: PhoneWidgets
+        excludes: [Info.plist]
+      - path: Shared/PhoneExchange.swift
+      - path: Shared/WidgetLibrary.swift
+    settings:
+      base:
+        PRODUCT_NAME: PodListWidgets
+        PRODUCT_BUNDLE_IDENTIFIER: "$(PODLIST_PHONE_ID).widgets"
+        INFOPLIST_FILE: PhoneWidgets/Info.plist
+        GENERATE_INFOPLIST_FILE: YES
+        CODE_SIGN_ENTITLEMENTS: Shared/Extension.entitlements
+        TARGETED_DEVICE_FAMILY: "1,2"
+        SWIFT_ACTIVE_COMPILATION_CONDITIONS: "$(inherited) WIDGET_EXTENSION"
         SKIP_INSTALL: YES
         APPLICATION_EXTENSION_API_ONLY: YES
   PodListPhoneTour:

@@ -3,6 +3,7 @@ import SwiftUI
 
 struct PhoneWindow: View {
     @Environment(\.scenePhase) private var phase
+    @State private var selectedLink: URL?
     @State private var sharedURL: URL?
     @State private var pending: [PhoneExchange.Link] = []
     @State private var reviewing = false
@@ -11,6 +12,9 @@ struct PhoneWindow: View {
 
     var body: some View {
         PodListPhoneRoot(app: app, sharedURL: $sharedURL)
+            .task(id: app.library?.snapshot.isReady == true ? app.library?.deviceID : nil) {
+                await PhoneWidgets.follow(app)
+            }
             .task(id: phase == .active && app.library?.snapshot.isReady == true) {
                 guard phase == .active, app.library?.snapshot.isReady == true else { return }
                 let links = await PhoneExchange.links()
@@ -18,7 +22,10 @@ struct PhoneWindow: View {
                 pending = links
                 reviewing = !links.isEmpty
             }
-            .sheet(isPresented: $reviewing) {
+            .sheet(isPresented: $reviewing, onDismiss: {
+                sharedURL = selectedLink
+                selectedLink = nil
+            }) {
                 NavigationStack {
                     List {
                         if let error { Text(error).foregroundStyle(.red) }
@@ -41,7 +48,7 @@ struct PhoneWindow: View {
             try PhoneExchange.remove(item)
             pending.removeAll { $0.id == item.id }
             if pending.isEmpty || open { reviewing = false }
-            if open { sharedURL = item.url }
+            if open { selectedLink = item.url }
         } catch { self.error = "Couldn’t open this saved link. Try sharing it again." }
     }
 }

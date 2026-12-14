@@ -10,10 +10,12 @@ import SwiftUI
     private static func configure() -> ApplicationModel {
         let model = ApplicationModel()
         AutomationRuntime.app = model
+        model.libraryWillDisconnect = { PhoneWidgets.clear() }
         if SpotlightIndex.enabled, let directory = try? ApplicationStorage.directory() {
             let journal = SpotlightJournal(directory: directory)
             let spotlight = SpotlightIndex(journal: journal)
             model.libraryWillDisconnect = {
+                PhoneWidgets.clear()
                 do { try journal.enqueue(.deletion) }
                 catch { Logger(subsystem: "app.podlist", category: "Spotlight").error("Could not record Library deletion") }
             }
