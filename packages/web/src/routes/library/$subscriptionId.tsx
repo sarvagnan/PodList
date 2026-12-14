@@ -199,21 +199,6 @@ function SubscriptionScreen() {
   const closePanel = useCallback(() => {
     void navigate({ search: {}, resetScroll: false }).then(() => focusEpisodeRow(selected))
   }, [navigate, selected])
-  useEffect(() => {
-    if (!wide || !selected) return
-    const onKey = (event: KeyboardEvent) => {
-      if (event.key !== "Escape" || event.defaultPrevented) return
-      if (
-        document.querySelector(
-          '[data-sheet], [data-podcast-settings][aria-expanded="true"], [role="alertdialog"], [role="menu"]'
-        )
-      )
-        return
-      closePanel()
-    }
-    document.addEventListener("keydown", onKey)
-    return () => document.removeEventListener("keydown", onKey)
-  }, [closePanel, selected, wide])
   // Remembered on this Device, so a reload or the next podcast keeps it as left.
   const [showSettings, setShowSettingsState] = useState(subscriptionSettingsOpen.get)
   const setShowSettings = (open: boolean) => {
@@ -227,6 +212,22 @@ function SubscriptionScreen() {
     for (const episode of episodes) if (checked.has(episode.id)) next.add(episode.id)
     return next
   }, [episodes, checked])
+  useEffect(() => {
+    if (desktopBuild || (!checkedEpisodes.size && !(wide && selected))) return
+    const onKey = (event: KeyboardEvent) => {
+      if (event.key !== "Escape" || event.defaultPrevented) return
+      if (
+        document.querySelector(
+          '[data-sheet], [data-podcast-settings][aria-expanded="true"], [role="alertdialog"], [role="menu"]'
+        )
+      )
+        return
+      if (checkedEpisodes.size > 0) setChecked(new Set())
+      else closePanel()
+    }
+    document.addEventListener("keydown", onKey)
+    return () => document.removeEventListener("keydown", onKey)
+  }, [checkedEpisodes.size, closePanel, selected, wide])
   const clearSelection = () => {
     forget()
     setChecked(new Set())
