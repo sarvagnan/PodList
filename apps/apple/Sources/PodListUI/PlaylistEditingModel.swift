@@ -307,7 +307,7 @@ public final class PlaylistEditingModel {
         TourEditHistoryTrace.record("\(trace) result=started")
         #endif
         busy = true; error = nil; retryAction = nil; retryKind = nil
-        return Task { @MainActor in
+        return Task { @MainActor [self] in
             defer { self.busy = false }
             do {
                 #if DEBUG || PODLIST_UI_TOUR
