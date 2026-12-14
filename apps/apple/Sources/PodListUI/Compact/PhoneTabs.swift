@@ -289,7 +289,7 @@ private struct PhoneTabContent: View {
             }
             if tab == .library {
                 Button("Settings", systemImage: "gearshape", action: settings)
-                if app.isStandalone { Button("Add Podcast", systemImage: "plus", action: subscribe) }
+                Button("Add Podcast", systemImage: "plus", action: subscribe)
             }
         }
         .refreshable {

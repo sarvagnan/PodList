@@ -64,13 +64,10 @@ struct PhoneLibrary: View {
                 CompactNowPlaying(playback: playback).presentationDetents([.large]).presentationDragIndicator(.visible)
             }
         }
-        .alert("Add Podcast", isPresented: $addingPodcast) {
-            TextField("Feed Address", text: $feedAddress)
-                .keyboardType(.URL).textInputAutocapitalization(.never).autocorrectionDisabled()
-            Button("Cancel", role: .cancel) {}
-            Button("Subscribe") { subscribe(feedAddress) }
-        } message: {
-            Text("Enter the address of a podcast’s feed.")
+        .sheet(isPresented: $addingPodcast) {
+            if let editor = app.libraryEditing {
+                PhoneDiscovery(app: app, editor: editor, initial: feedAddress)
+            }
         }
         .alert("Episode Action Unavailable", isPresented: Binding(
             get: { episodeActionFailure != nil },
@@ -143,13 +140,6 @@ struct PhoneLibrary: View {
         guard let episodeID else { episode = nil; return }
         if let current = list.episodes.first(where: { $0.id == episodeID }) { episode = current }
         else if episode?.id != episodeID { episode = nil }
-    }
-
-    private func subscribe(_ address: String) {
-        guard let editor = app.libraryEditing else { return }
-        let feed = address.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !feed.isEmpty else { return }
-        editor.run { try await editor.subscribe(feed) }
     }
 
     private func perform(_ action: EpisodeSwipeAction, for episode: BrowseEpisode, downloadLabel: EpisodeSwipeLabel? = nil) {
