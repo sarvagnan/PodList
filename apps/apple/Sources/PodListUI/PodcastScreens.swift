@@ -102,6 +102,18 @@ final class PodcastSettingsPresentation {
     func didDismiss() { pageTextScale = nil }
 }
 
+extension LibraryEditingModel {
+    func performPublisherAction(in app: ApplicationModel, play: Bool,
+                                prepare: () async throws -> String, present: (String) -> Void) async rethrows {
+        guard app.libraryEditing === self else { return }
+        let id = try await prepare()
+        // The originating window can outlive its Library while the publisher responds.
+        guard app.libraryEditing === self, !Task.isCancelled else { return }
+        if play { _ = await edits.add([id], placement: .now) }
+        else { present(id) }
+    }
+}
+
 struct PodcastPageScreen: SwiftUI.View {
     @Environment(\.libraryEditOrigin) private var origin
     let feedURL: String
@@ -622,11 +634,12 @@ struct PodcastPageScreen: SwiftUI.View {
         control.reset(); bringing.ids.insert(episode.guid)
         EditOrigin.start(origin) {
             do {
-                let id: String
-                if let local = episode.localID { id = local }
-                else { id = try await editor.prepareEpisode(feedURL, guid: episode.guid) }
-                if play { _ = await app.editing?.add([id], placement: .now) }
-                else { addPresentation.present(.add([id], false), from: origin) }
+                try await editor.performPublisherAction(in: app, play: play) {
+                    if let local = episode.localID { return local }
+                    return try await editor.prepareEpisode(feedURL, guid: episode.guid)
+                } present: { id in
+                    addPresentation.present(.add([id], false), from: origin)
+                }
             } catch { editor.error = LibraryMessages.failure(error) }
             bringing.ids.remove(episode.guid)
         }

@@ -131,3 +131,25 @@ private struct PodcastPagePublisher: PublisherReader {
         #expect((try await db.readLibraryMetadata().subscriptions.first?.unsubscribedAt == nil) == subscribed)
     }
 }
+
+@MainActor @Test func publisherActionCannotCrossLibrarySwitchDuringPreparation() async throws {
+    let app = ApplicationModel(store: MemoryConnectionStore(), automaticSync: false,
+        databaseFactory: { _ in try LocalDatabase(path: ":memory:", standalone: true) })
+    await app.startStandalone()
+    defer { app.disconnect() }
+    for play in [true, false] {
+        let original = try #require(app.libraryEditing)
+        var presented: String?
+        await original.performPublisherAction(in: app, play: play) {
+            // Complete a switch while the old publisher request is suspended.
+            app.disconnect()
+            await app.startStandalone()
+            return "old-episode"
+        } present: { presented = $0 }
+        let replacement = try #require(app.libraryEditing)
+        #expect(original !== replacement)
+        #expect(presented == nil)
+        #expect(replacement.edits.history.undo == nil)
+        #expect(original.edits.history.undo == nil)
+    }
+}
