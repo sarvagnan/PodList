@@ -6,8 +6,10 @@ import androidx.compose.foundation.verticalScroll
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.material3.*
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.compose.runtime.*
 import androidx.compose.runtime.saveable.rememberSaveable
+import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusRequester
@@ -30,7 +32,7 @@ internal fun PlaylistSettingsScreen(playlist: Playlist, data: ScreenData, done: 
     val drafts = LocalFormDrafts.current
     val prefix = "playlist:${playlist.id}/"
     val listState = rememberBrowsingListState()
-    val reveal by model.settingReveal.collectAsState()
+    val reveal by model.settingReveal.collectAsStateWithLifecycle()
     var revealed by rememberSaveable { mutableLongStateOf(0L) }
     LaunchedEffect(reveal) {
         val target = reveal
@@ -90,14 +92,32 @@ internal fun NewPlaylistScreen(model: AppModel, data: ScreenData, created: (Stri
             }
         }
     }
-    Column(Modifier.fillMaxSize().imePadding()) {
-        Column(Modifier.verticalScroll(rememberScrollState()).padding(16.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
-            var fieldValue by rememberDraftFieldValue("new-playlist/name", name)
-            OutlinedTextField(fieldValue, { if (!busy) { fieldValue = it; name = it.text; interacted = "true"; rejected = null } }, label = { Text(stringResource(R.string.m4_name)) }, singleLine = true, readOnly = busy, isError = shownProblem != null, supportingText = shownProblem?.let { error -> ({ InlineError(playlistProblem(error, name, data.state.playlists.map { it.name })) }) }, keyboardOptions = KeyboardOptions(imeAction = ImeAction.Done), keyboardActions = KeyboardActions(onDone = { submit() }), modifier = Modifier.fillMaxWidth().then(FocusedInputModifier()))
-            CommitActions(gap = 24.dp) {
-                if (name.isNotEmpty()) TextButton(modifier = Modifier.heightIn(min = 48.dp), enabled = !busy, onClick = { model.discardDraft(drafts, "new-playlist/", restored = { model.requestReveal(Reveal("new-playlist")) }, discarded = { model.requestReveal(Reveal("playlists-root")) }) }) { Text(stringResource(R.string.discard_draft)) }
-                CommitButton(enabled = !busy && problem == null, onClick = ::submit) { Text(stringResource(R.string.m4_create_playlist)) }
-            }
+    PlaylistDraftLayout(field = {
+        var fieldValue by rememberDraftFieldValue("new-playlist/name", name)
+        OutlinedTextField(fieldValue, { if (!busy) { fieldValue = it; name = it.text; interacted = "true"; rejected = null } }, label = { Text(stringResource(R.string.m4_name)) }, singleLine = true, readOnly = busy, isError = shownProblem != null, supportingText = shownProblem?.let { error -> ({ InlineError(playlistProblem(error, name, data.state.playlists.map { it.name })) }) }, keyboardOptions = KeyboardOptions(imeAction = ImeAction.Done), keyboardActions = KeyboardActions(onDone = { submit() }), modifier = Modifier.fillMaxWidth().then(FocusedInputModifier()))
+    }) {
+        if (name.isNotEmpty()) TextButton(modifier = Modifier.heightIn(min = 48.dp), enabled = !busy, onClick = { model.discardDraft(drafts, "new-playlist/", restored = { model.requestReveal(Reveal("new-playlist")) }, discarded = { model.requestReveal(Reveal("playlists-root")) }) }) { Text(stringResource(R.string.discard_draft)) }
+        CommitButton(enabled = !busy && problem == null, onClick = ::submit) { Text(stringResource(R.string.m4_create_playlist)) }
+    }
+}
+
+// Measure after the keyboard and system bars. Keep the same scroll state when the IME animates.
+@Composable
+internal fun PlaylistDraftLayout(field: @Composable () -> Unit, actions: @Composable FlowRowScope.() -> Unit) {
+    BoxWithConstraints(Modifier.fillMaxSize().imePadding()) {
+        val inline = maxHeight < 160.dp && maxWidth >= 520.dp && androidx.compose.ui.platform.LocalDensity.current.fontScale <= 1.1f
+        // Keep the field in the same composition as the IME animates so it retains input focus.
+        val actionsWidth = if (inline) 288.dp else maxWidth
+        val fieldWidth = if (inline) maxWidth - actionsWidth - 48.dp else maxWidth
+        FlowRow(
+            Modifier.fillMaxWidth().verticalScroll(rememberScrollState())
+                .padding(horizontal = 16.dp, vertical = if (maxHeight < 160.dp) 4.dp else 16.dp),
+            horizontalArrangement = Arrangement.spacedBy(16.dp),
+            verticalArrangement = Arrangement.spacedBy(12.dp)
+        ) {
+            Box(Modifier.width(fieldWidth)
+                .align(Alignment.CenterVertically)) { field() }
+            CommitActions(Modifier.width(actionsWidth).align(Alignment.CenterVertically), gap = 24.dp, content = actions)
         }
     }
 }

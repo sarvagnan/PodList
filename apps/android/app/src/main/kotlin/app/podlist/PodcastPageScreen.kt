@@ -25,6 +25,7 @@ import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.text.selection.SelectionContainer
 import app.podlist.domain.PodcastBrowsing
 import androidx.compose.material3.*
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.compose.runtime.*
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.ui.Modifier
@@ -47,6 +48,17 @@ import kotlinx.coroutines.flow.first
 import kotlinx.serialization.encodeToString
 import java.net.URLDecoder
 import java.net.URLEncoder
+
+@Composable
+private fun PodcastSearchField(query: String, autofocus: Boolean = false, onFocus: () -> Unit = {}, change: (String) -> Unit) {
+    var fieldValue by rememberFieldValue(query)
+    OutlinedTextField(
+        fieldValue, onValueChange = { fieldValue = it; change(it.text) },
+        singleLine = true, label = { Text(stringResource(R.string.podcast_search_episodes)) },
+        trailingIcon = { SearchClearButton(query) { change("") } },
+        modifier = Modifier.fillMaxWidth().onFocusChanged { if (it.isFocused) onFocus() }.then(if (autofocus) FocusedInputModifier() else Modifier)
+    )
+}
 
 internal fun podcastRoute(result: DirectoryResult) = "podcast:" + URLEncoder.encode(ProtocolJson.encodeToString(result), "UTF-8")
 internal fun podcastFromRoute(route: String): DirectoryResult = ProtocolJson.decodeFromString(URLDecoder.decode(route.substringAfter(':'), "UTF-8"))
@@ -150,10 +162,10 @@ internal fun PodcastPageScreen(result: DirectoryResult, data: ScreenData, sessio
     val subscribed = podcastIsSubscribed(subscription)
     val id = subscription?.get("id") as? String
     val refreshTarget = id?.let { FeedRefreshTarget.Podcast(it) }
-    val feedRefresh by session.feedRefresh.state.collectAsState()
+    val feedRefresh by session.feedRefresh.state.collectAsStateWithLifecycle()
     val refreshing = (feedRefresh as? FeedRefreshState.Refreshing)?.target
     val refreshingPodcast = refreshing != null && refreshing == refreshTarget
-    val revision by model.revision.collectAsState()
+    val revision by model.revision.collectAsStateWithLifecycle()
     var localRows by remember { mutableStateOf<List<Row>>(emptyList()) }
     var localLoaded by remember { mutableStateOf(false) }
     var feed by remember { mutableStateOf<ParsedFeed?>(null) }
@@ -164,9 +176,9 @@ internal fun PodcastPageScreen(result: DirectoryResult, data: ScreenData, sessio
     val episodeFailures = remember(result.feedUrl) { mutableStateMapOf<String, Pair<LookupError, () -> Unit>>() }
     var revealGuid by remember { mutableStateOf<String?>(null) }
     var busy by remember { mutableStateOf(false) }
-    val subscriptionFailures by model.subscriptionFailures.collectAsState()
+    val subscriptionFailures by model.subscriptionFailures.collectAsStateWithLifecycle()
     val subscriptionFailure = subscriptionFailures[result.feedUrl]
-    val transitions by model.subscriptionTransitions.collectAsState()
+    val transitions by model.subscriptionTransitions.collectAsStateWithLifecycle()
     val transition = transitions[result.feedUrl]
     val changingSubscription = transition?.pending == true
     val shownSubscribed = transition?.target ?: subscribed
@@ -359,16 +371,18 @@ internal fun PodcastPageScreen(result: DirectoryResult, data: ScreenData, sessio
     val inspected = remember(rows, inspectingGuid) { inspectingGuid?.let { guid -> rows?.find { it["guid"] == guid } } }
     if (inspected != null) {
         BackHandler { inspectingGuid = null }
+        val resolvePreview = if (inspected["id"] in localIds) null else ::resolve
+        val detail = data.copy(episodes = listOf(inspected))
         val episodeScroll = TopAppBarDefaults.pinnedScrollBehavior()
         val episodeTitle = remember(inspectingGuid) { CollapsingTitle() }
         Scaffold(modifier = Modifier.nestedScroll(episodeScroll.nestedScrollConnection), topBar = {
             PodListTopAppBar(scrollBehavior = episodeScroll, titleVisible = !episodeTitle.headlineVisible, title = { Text(if (episodeTitle.headlineVisible) "" else inspected["title"] as? String ?: "", maxLines = 2, overflow = androidx.compose.ui.text.style.TextOverflow.Ellipsis) }, navigationIcon = {
                 ActionIcon(R.drawable.ic_back, stringResource(R.string.back)) { inspectingGuid = null }
-            }, actions = { EpisodeOverflow(data.copy(episodes = listOf(inspected)), session) })
+            }, actions = { EpisodeOverflow(detail, session, resolvePreview, actionsEnabled = !busy) })
         }) { padding ->
             Box(Modifier.fillMaxSize().padding(padding)) {
                 CompositionLocalProvider(LocalCollapsingTitle provides episodeTitle) {
-                    EpisodeDetail(data.copy(episodes = listOf(inspected)), session, resolve = if (inspected["id"] in localIds) null else ::resolve,
+                    EpisodeDetail(detail, session, resolve = resolvePreview,
                         actionsEnabled = !busy, actionBusy = resolvingGuid == inspected["guid"], actionError = {
                             episodeFailures[inspected["guid"]]?.let { (error, retry) ->
                                 EpisodeActionFailure(inspected["title"] as String, error, !busy, retry)
@@ -381,7 +395,7 @@ internal fun PodcastPageScreen(result: DirectoryResult, data: ScreenData, sessio
     }
     BackHandler(enabled = armed) { confirmation = confirmation.disarm() }
     val selection = LocalEpisodeSelection.current.takeIf { feed == null }
-    val swipeSettings by model.episodeSwipes.collectAsState()
+    val swipeSettings by model.episodeSwipes.collectAsStateWithLifecycle()
     val resolveSwipeEpisode: (Row, (String, Boolean) -> Unit) -> Unit = { row, action ->
         val episode = row["id"] as String
         if (episode in localIds) action(episode, false) else resolve(row) { action(it, true) }
@@ -422,13 +436,30 @@ internal fun PodcastPageScreen(result: DirectoryResult, data: ScreenData, sessio
         expanded = !expanded
         if (expanded) scope.launch { list.animateScrollToItem(0) }
     }
+    val tabletop = LocalShortTabletop.current
+    val short = compactHeight() || tabletop
+    var searchOpen by rememberSaveable(result.feedUrl) { mutableStateOf(false) }
+    // Keep the search editor above the IME even if the keyboard covers the entire lower pane.
+    if (searchOpen) {
+        AlertDialog(
+            onDismissRequest = { searchOpen = false },
+            text = { PodcastSearchField(query, autofocus = true) { query = it } },
+            confirmButton = { ContentTextButton(onClick = { searchOpen = false }) { Text(stringResource(R.string.m4_done)) } }
+        )
+    }
     Scaffold(modifier = disarmOnOtherTap.nestedScroll(scrollBehavior.nestedScrollConnection), topBar = {
         Column {
             if (selection != null && selection.ids.isNotEmpty()) SelectionToolbar(selection)
-            else PodListTopAppBar(scrollBehavior = scrollBehavior, titleVisible = !collapsingTitle.headlineVisible, title = { Text(if (collapsingTitle.headlineVisible) "" else title, Modifier.semantics { heading() }, maxLines = 2, overflow = androidx.compose.ui.text.style.TextOverflow.Ellipsis) }, navigationIcon = {
+            else PodListTopAppBar(scrollBehavior = scrollBehavior, titleVisible = short || !collapsingTitle.headlineVisible, title = { Text(if (!short && collapsingTitle.headlineVisible) "" else title, Modifier.semantics { heading() }, maxLines = 2, overflow = androidx.compose.ui.text.style.TextOverflow.Ellipsis) }, navigationIcon = {
                 ActionIcon(R.drawable.ic_back, stringResource(R.string.back), modifier = Modifier.onGloballyPositioned { backBounds = it.boundsInWindow() }, action = ::pageBack)
             }, actions = {
                 if (!armed) UndoAction()
+                if (tabletop && !armed) {
+                    ActionIcon(R.drawable.ic_search, stringResource(R.string.podcast_search_episodes)) {
+                        searchOpen = true
+                        scope.launch { list.scrollToItem(0) }
+                    }
+                }
                 if (shownSubscribed) {
                     if (!armed) ActionIcon(R.drawable.ic_settings, stringResource(R.string.m4_subscription_settings), enabled = !busy && !changingSubscription && id != null) { openPage("subscription-settings:$id") }
                     val label = if (changingSubscription) stringResource(R.string.subscribing) else if (armed) stringResource(R.string.unsubscribe) else stringResource(R.string.podcast_subscribed_unsubscribe, title)
@@ -470,8 +501,12 @@ internal fun PodcastPageScreen(result: DirectoryResult, data: ScreenData, sessio
                     }
                 }
                 Box {
-                    ActionIcon(R.drawable.ic_entry_actions, stringResource(R.string.more_actions), enabled = !armed) { confirmation = confirmation.disarm(); moreMenu = true }
+                    ActionIcon(R.drawable.ic_entry_actions, stringResource(R.string.podcast_actions), enabled = !armed) { confirmation = confirmation.disarm(); moreMenu = true }
                     DropdownMenu(moreMenu, onDismissRequest = { moreMenu = false }) {
+                        if (tabletop) DropdownMenuItem(
+                            text = { Text(stringResource(if (expanded) R.string.hide_podcast_details else R.string.show_podcast_details)) },
+                            onClick = { moreMenu = false; toggleDetails() }
+                        )
                         if (subscribed) DropdownMenuItem(text = { Text(stringResource(R.string.refresh_podcast)) },
                             enabled = refreshing == null && !busy && !changingSubscription, onClick = {
                                 moreMenu = false
@@ -522,19 +557,25 @@ internal fun PodcastPageScreen(result: DirectoryResult, data: ScreenData, sessio
             customActions = listOf(CustomAccessibilityAction(detailsLabel) { toggleDetails(); true })
         }) {
             item(key = "header", contentType = "header") {
-                Column(Modifier.padding(start = 16.dp, end = 16.dp, top = 16.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
-                    Text(title, headlineVisibility(collapsingTitle).semantics { heading() }, style = MaterialTheme.typography.titleLarge)
-                    author?.let { Text(it, style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurfaceVariant) }
+                Column(Modifier.padding(start = 16.dp, end = 16.dp, top = if (short) 0.dp else 16.dp), verticalArrangement = Arrangement.spacedBy(if (short) 0.dp else 12.dp)) {
+                    if (!short) Text(title, headlineVisibility(collapsingTitle).semantics { heading() }, style = MaterialTheme.typography.titleLarge)
+                    if (!short || expanded) author?.let { Text(it, style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurfaceVariant) }
                     if (expanded) Column(Modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(16.dp)) {
                         ArtworkImage(session, artwork, size = 120.dp, direct = !subscribed, placeholderTitle = title)
                         description?.let { SelectionContainer { Text(showNotes(it)) } }
                     }
                     Column(verticalArrangement = Arrangement.spacedBy(0.dp)) {
-                        ContentTextButton(onClick = ::toggleDetails) { Text(stringResource(if (expanded) R.string.hide_podcast_details else R.string.show_podcast_details)) }
+                        if (!tabletop || expanded) ContentTextButton(onClick = ::toggleDetails) { Text(stringResource(if (expanded) R.string.hide_podcast_details else R.string.show_podcast_details)) }
                         if (subscribed && subscription != null) SubscriptionRefreshStatus(subscription, session, onRefresh = { confirmation = confirmation.disarm() })
-                        var fieldValue by rememberFieldValue(query)
-                        OutlinedTextField(fieldValue, onValueChange = { confirmation = confirmation.disarm(); fieldValue = it; query = it.text }, singleLine = true, label = { Text(stringResource(R.string.podcast_search_episodes)) }, trailingIcon = { SearchClearButton(query) { query = "" } }, modifier = Modifier.fillMaxWidth().onFocusChanged { if (it.isFocused) confirmation = confirmation.disarm() })
-                        Spacer(Modifier.height(16.dp))
+                        if (!tabletop) {
+                            PodcastSearchField(query, onFocus = { confirmation = confirmation.disarm() }) { confirmation = confirmation.disarm(); query = it }
+                            Spacer(Modifier.height(if (short) 4.dp else 16.dp))
+                        } else if (query.isNotEmpty()) {
+                            Row(verticalAlignment = Alignment.CenterVertically) {
+                                Text(query, Modifier.weight(1f), maxLines = 1, overflow = androidx.compose.ui.text.style.TextOverflow.Ellipsis)
+                                SearchClearButton(query) { query = "" }
+                            }
+                        }
                         Text(if (count.filtered) pluralStringResource(R.plurals.podcast_filtered_count, count.total, count.shown, count.total)
                         else pluralStringResource(R.plurals.episode_count, count.total, count.total), style = MaterialTheme.typography.titleSmall, modifier = Modifier.semantics { liveRegion = LiveRegionMode.Polite })
                         Box(Modifier.fillMaxWidth().height(ListHeaderGap), contentAlignment = Alignment.Center) {

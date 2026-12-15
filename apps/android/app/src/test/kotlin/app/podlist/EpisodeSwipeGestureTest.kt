@@ -90,6 +90,42 @@ class EpisodeSwipeGestureTest {
         }
     }
 
+    @Test fun `disabled direction consumes a horizontal drag without opening the row`() {
+        var taps = 0
+        compose.setContent {
+            EpisodeSwipeSurface("episode", null, starActionDisplay(false), { error("Unexpected swipe") }) { modifier ->
+                Text("Episode", modifier.testTag("row").fillMaxWidth().height(120.dp)
+                    .combinedClickable(onClick = { taps++ }))
+            }
+        }
+        compose.onNodeWithTag("row").performTouchInput {
+            down(center)
+            moveBy(Offset(110f, 0f))
+            up()
+        }
+        compose.runOnIdle { assertEquals(0, taps) }
+    }
+
+    @Test fun `download finishing on the other side preserves the active gesture`() {
+        var stored by mutableStateOf(false)
+        val actions = mutableListOf<EpisodeSwipeDirection>()
+        compose.setContent {
+            Box(Modifier.testTag("area")) {
+                val download = if (stored) DownloadPhase.Stored else DownloadPhase.Transferring
+                EpisodeSwipeSurface("episode", EpisodeActionDisplay(downloadActionLabel(download), downloadActionIcon(download)),
+                    starActionDisplay(false), { actions += it }) { modifier ->
+                    Text("Episode", modifier.fillMaxWidth().height(120.dp))
+                }
+            }
+        }
+        val area = compose.onNodeWithTag("area")
+        area.performTouchInput { down(center); moveBy(Offset(-120f, 0f)) }
+        compose.runOnIdle { stored = true }
+        compose.waitForIdle()
+        area.performTouchInput { up() }
+        compose.runOnIdle { assertEquals(listOf(EpisodeSwipeDirection.Left), actions) }
+    }
+
     @Test fun `disabling swipes on release keeps row state and lets it spring back`() {
         var enabled by mutableStateOf(true)
         var contentIdentity: Any? = null

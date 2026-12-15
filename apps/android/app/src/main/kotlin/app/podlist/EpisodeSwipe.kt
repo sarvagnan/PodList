@@ -121,6 +121,8 @@ internal fun EpisodeSwipeSurface(
     val motion = remember { SwipeMotion() }
     val scope = rememberCoroutineScope()
     val latestAction by rememberUpdatedState(onAction)
+    val latestRight by rememberUpdatedState(right)
+    val latestLeft by rememberUpdatedState(left)
     val rightLabel = right?.let { stringResource(it.label) }
     val leftLabel = left?.let { stringResource(it.label) }
     val actions = remember(rightLabel, leftLabel) {
@@ -145,9 +147,13 @@ internal fun EpisodeSwipeSurface(
     val rightEdge = gestures.getRight(density, layoutDirection)
     // The row never settles at a dismissed position. Its distance at release alone decides the action.
     val swipeInput = if (right == null && left == null) Modifier else Modifier.onGloballyPositioned { motion.coordinates = it }
-        .pointerInput(episode, right, left, leftEdge, rightEdge) {
+        .pointerInput(episode, right != null, left != null, leftEdge, rightEdge) {
             awaitEachGesture {
                 val down = awaitFirstDown(requireUnconsumed = false)
+                // Freeze labels for this drag. A change on the other side must not
+                // cancel it, and Cancel Download must never turn into Remove on release.
+                val startRight = latestRight
+                val startLeft = latestLeft
                 val coordinates = motion.coordinates?.takeIf { it.isAttached }
                 if (coordinates != null) {
                     val x = coordinates.localToRoot(down.position).x
@@ -165,7 +171,9 @@ internal fun EpisodeSwipeSurface(
                         if (!change.pressed) {
                             if (dragging) {
                                 change.consume()
-                                released = releasedEpisodeSwipe(delta.x, threshold, right != null, left != null)
+                                released = releasedEpisodeSwipe(delta.x, threshold,
+                                    startRight != null && startRight == latestRight,
+                                    startLeft != null && startLeft == latestLeft)
                             }
                             break
                         }
@@ -175,11 +183,16 @@ internal fun EpisodeSwipeSurface(
                                 if (awaitPointerEvent(PointerEventPass.Final).changes.any { it.isConsumed }) break
                                 continue
                             }
-                            if (abs(delta.y) >= abs(delta.x) || episodeSwipeOffset(delta.x, right != null, left != null) == 0f) break
+                            if (abs(delta.y) >= abs(delta.x)) break
+                            // Cancel the child's click even when this direction has no action.
+                            if (episodeSwipeOffset(delta.x, startRight != null, startLeft != null) == 0f) {
+                                change.consume()
+                                break
+                            }
                             motion.start()
                             dragging = true
                         }
-                        motion.moveTo(episodeSwipeOffset(delta.x, right != null, left != null), right, left)
+                        motion.moveTo(episodeSwipeOffset(delta.x, startRight != null, startLeft != null), startRight, startLeft)
                         change.consume()
                     }
                 } finally {

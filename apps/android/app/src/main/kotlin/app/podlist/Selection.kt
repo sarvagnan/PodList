@@ -42,6 +42,14 @@ internal fun SelectionProvider(key: String?, data: ScreenData?, session: Session
         }
     }
     ContextualMode(key == "select-subscriptions" || selection.ids.isNotEmpty() || key?.startsWith("view-edit:") == true || key?.startsWith("new-view:") == true)
+    // A long press need not focus a row. Let the Activity handle unconsumed keys
+    // only while this screen owns a selection, after text fields have had first refusal.
+    val activity = androidx.activity.compose.LocalActivity.current as? MainActivity
+    val selecting = selection.ids.isNotEmpty()
+    DisposableEffect(activity, selection, selecting) {
+        if (selecting) activity?.activeSelection = selection
+        onDispose { if (activity?.activeSelection === selection) activity.activeSelection = null }
+    }
     CompositionLocalProvider(LocalEpisodeSelection provides selection) { content() }
     BackHandler(selection.ids.isNotEmpty()) { selection.ids = emptySet() }
 }
@@ -80,7 +88,7 @@ internal fun ActionGrid(content: @Composable FlowRowScope.() -> Unit) {
 }
 
 @Composable
-internal fun RowScope.LabelledAction(icon: Int, label: String, enabled: Boolean = true, accessibilityLabel: String? = null, labelColor: androidx.compose.ui.graphics.Color = androidx.compose.ui.graphics.Color.Unspecified, action: () -> Unit) {
+internal fun RowScope.LabelledAction(icon: Int, label: String, enabled: Boolean = true, accessibilityLabel: String? = null, action: () -> Unit) {
     TextButton(onClick = action, enabled = enabled,
         contentPadding = PaddingValues(horizontal = 4.dp, vertical = if (androidx.compose.ui.platform.LocalDensity.current.fontScale >= 1.5f) 4.dp else 8.dp),
         // Own the full name and role on the clickable node at every text size. Passive
@@ -89,7 +97,17 @@ internal fun RowScope.LabelledAction(icon: Int, label: String, enabled: Boolean 
             .iconControlSemantics(accessibilityLabel ?: label, enabled, action)) {
         Column(Modifier.fillMaxWidth(), horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.spacedBy(4.dp)) {
             Icon(painterResource(icon), contentDescription = null, modifier = Modifier.size(24.dp))
-            Text(label, style = MaterialTheme.typography.labelLarge, color = labelColor, textAlign = TextAlign.Center)
+            Text(label, style = MaterialTheme.typography.labelLarge, textAlign = TextAlign.Center)
+        }
+    }
+}
+
+@Composable
+private fun SelectionBarSurface(content: @Composable () -> Unit) {
+    Surface(color = MaterialTheme.colorScheme.secondaryContainer) {
+        Box {
+            content()
+            HorizontalDivider(color = MaterialTheme.colorScheme.outline)
         }
     }
 }
@@ -104,7 +122,7 @@ internal fun SelectionActionBar(selection: EpisodeSelection, data: ScreenData, s
     }
     val allPlayed = ordered.isNotEmpty() && ordered.all { data.state.episodeStates[it]?.played != null }
     val allStarred = ordered.isNotEmpty() && ordered.all { data.state.episodeStates[it]?.starred == true }
-    Surface(color = MaterialTheme.colorScheme.secondaryContainer, tonalElevation = 3.dp) {
+    SelectionBarSurface {
         ActionGrid {
             LabelledAction(R.drawable.ic_playlist_add, stringResource(R.string.add), accessibilityLabel = stringResource(R.string.add_to_playlist)) { adding = true }
             LabelledAction(if (allPlayed) R.drawable.ic_unplayed else R.drawable.ic_played, stringResource(if (allPlayed) R.string.mark_unplayed else R.string.mark_played)) {
@@ -124,7 +142,7 @@ internal fun SelectionActionBar(selection: EpisodeSelection, data: ScreenData, s
             }
         }
     }
-    if (adding) PlaylistAddSheet(ordered, data.state, model, { adding = false }) { selection.ids = emptySet(); adding = false }
+    if (adding) PlaylistAddSheet(ordered, data.state, model, data.episodesById[ordered.singleOrNull()]?.get("title") as? String, { adding = false }) { selection.ids = emptySet(); adding = false }
 }
 
 @Composable
@@ -155,7 +173,7 @@ internal fun SelectSubscriptionsScreen(data: ScreenData, session: Session, addPo
 internal fun SubscriptionSelectionActionBar(selection: EpisodeSelection, data: ScreenData, session: Session) {
     val model = LocalAppModel.current
     var choosing by rememberSaveable { mutableStateOf(false) }
-    Surface(color = MaterialTheme.colorScheme.secondaryContainer, tonalElevation = 3.dp) {
+    SelectionBarSurface {
         Row(Modifier.fillMaxWidth().padding(horizontal = 8.dp)) {
             LabelledAction(R.drawable.ic_download, stringResource(R.string.change_download_rule)) { choosing = true }
         }

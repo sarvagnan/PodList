@@ -5,6 +5,7 @@ import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.material3.*
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.compose.runtime.*
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.ui.Alignment
@@ -50,7 +51,7 @@ internal fun ViewEditor(view: View, data: ScreenData, session: Session, done: ()
     val hasInvalidName = nameProblem != null
     LaunchedEffect(data.state.views) { rejectedName = null }
     var mentions by rememberDraftText(draftPrefix + "mentions", restored.filter.text.orEmpty())
-    val undoRevision by model.undoRevision.collectAsState()
+    val undoRevision by model.undoRevision.collectAsStateWithLifecycle()
     val initialUndo = remember { undoRevision }
     LaunchedEffect(undoRevision) {
         if (undoRevision != initialUndo) {
@@ -63,7 +64,7 @@ internal fun ViewEditor(view: View, data: ScreenData, session: Session, done: ()
     }
     var count by remember { mutableStateOf<Int?>(null) }
     var completing by remember { mutableStateOf(false) }
-    val revision by model.revision.collectAsState()
+    val revision by model.revision.collectAsStateWithLifecycle()
     LaunchedEffect(draft, revision) { count = withContext(Dispatchers.IO) { session.db.evaluate(draft, System.currentTimeMillis()).size } }
     fun update(next: View, typingGroup: String? = null) {
         drafts.put(draftPrefix + "view", ProtocolJson.encodeToString(next))

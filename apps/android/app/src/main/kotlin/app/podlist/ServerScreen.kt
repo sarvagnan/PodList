@@ -5,6 +5,7 @@ import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.*
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.compose.runtime.*
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.res.stringResource
@@ -17,15 +18,20 @@ import kotlinx.coroutines.launch
 
 @Composable
 internal fun ServerScreen(model: AppModel, current: String?, connected: (() -> Unit)? = null) {
-    val draft by model.serverAddressDraft.collectAsState()
-    val selection by model.serverAddressSelection.collectAsState()
+    val draft by model.serverAddressDraft.collectAsStateWithLifecycle()
+    val selection by model.serverAddressSelection.collectAsStateWithLifecycle()
     val input = draft ?: current.orEmpty()
+    val focus = androidx.compose.ui.platform.LocalFocusManager.current
+    fun checkAddress() {
+        focus.clearFocus()
+        model.connect(input) { connected?.invoke() }
+    }
     val snackbar = remember { SnackbarHostState() }
     val scope = rememberCoroutineScope()
     val discarded = stringResource(R.string.draft_discarded)
     val undoLabel = stringResource(R.string.undo)
-    val checking by model.connecting.collectAsState()
-    val error by model.connectionError.collectAsState()
+    val checking by model.connecting.collectAsStateWithLifecycle()
+    val error by model.connectionError.collectAsStateWithLifecycle()
     DisposableEffect(model) { onDispose { model.flushDrafts() } }
     Column(Modifier.fillMaxSize().imePadding()
         .verticalScroll(rememberScrollState()).padding(16.dp), verticalArrangement = Arrangement.spacedBy(20.dp)) {
@@ -42,7 +48,7 @@ internal fun ServerScreen(model: AppModel, current: String?, connected: (() -> U
                 ConnectionError.Server -> R.string.server_error
                 ConnectionError.Response -> R.string.response_error
             })) },
-            keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Uri, imeAction = ImeAction.Go), keyboardActions = KeyboardActions(onGo = { if (!checking && input.isNotBlank()) model.connect(input) { connected?.invoke() } }), modifier = Modifier.fillMaxWidth().then(FocusedInputModifier()))
+            keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Uri, imeAction = ImeAction.Go), keyboardActions = KeyboardActions(onGo = { if (!checking && input.isNotBlank()) checkAddress() }), modifier = Modifier.fillMaxWidth().then(FocusedInputModifier()))
         if (snackbar.currentSnackbarData != null) FeedbackSnackbarHost(snackbar)
         CommitActions(gap = 24.dp) {
             if (draft != null && draft != current.orEmpty()) TextButton(onClick = { scope.launch {
@@ -51,7 +57,7 @@ internal fun ServerScreen(model: AppModel, current: String?, connected: (() -> U
             } }, enabled = !checking, modifier = Modifier.heightIn(min = 48.dp)) {
                 Text(stringResource(R.string.discard_draft))
             }
-            CommitButton(onClick = { model.connect(input) { connected?.invoke() } }, enabled = !checking && input.isNotBlank()) {
+            CommitButton(onClick = ::checkAddress, enabled = !checking && input.isNotBlank()) {
                 Text(stringResource(if (checking) R.string.checking else R.string.connect))
             }
         }

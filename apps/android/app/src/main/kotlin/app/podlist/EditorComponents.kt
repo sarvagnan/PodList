@@ -2,6 +2,11 @@
 package app.podlist
 
 import androidx.compose.foundation.background
+import androidx.compose.foundation.border
+import androidx.compose.ui.draw.drawWithContent
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.unit.LayoutDirection
+import androidx.compose.ui.composed
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.foundation.clickable
@@ -91,6 +96,8 @@ internal fun ContentActionButton(
         content = content)
 }
 
+private val LocalTooltipPosition = staticCompositionLocalOf { TooltipAnchorPosition.Above }
+
 /** Only bars with page actions split at large text sizes; history-only controls stay inline. */
 @Composable
 internal fun PodListTopAppBar(
@@ -101,7 +108,7 @@ internal fun PodListTopAppBar(
     scrollBehavior: TopAppBarScrollBehavior? = null,
     separateActions: Boolean = true,
     titleVisible: Boolean = true
-) {
+) = CompositionLocalProvider(LocalTooltipPosition provides TooltipAnchorPosition.Below) {
     if (androidx.compose.ui.platform.LocalDensity.current.fontScale >= 1.5f && separateActions && titleVisible) {
         val colors = TopAppBarDefaults.topAppBarColors()
         val fraction = scrollBehavior?.state?.overlappedFraction ?: 0f
@@ -234,6 +241,23 @@ internal fun FocusedInputModifier(once: Boolean = false): Modifier {
     return Modifier.focusRequester(focus).then(textFieldHistoryShortcuts())
 }
 
+internal fun Modifier.keyboardOutline() = composed {
+    var focused by remember { mutableStateOf(false) }
+    onFocusChanged { focused = it.isFocused }
+        .then(if (focused) Modifier.border(2.dp, MaterialTheme.colorScheme.primary, MaterialTheme.shapes.small) else Modifier)
+}
+
+@Composable
+internal fun Modifier.selectionMark(selected: Boolean): Modifier {
+    if (!selected) return this
+    val color = MaterialTheme.colorScheme.primary
+    return drawWithContent {
+        drawContent()
+        val x = if (layoutDirection == LayoutDirection.Ltr) 2.dp.toPx() else size.width - 2.dp.toPx()
+        drawLine(color, Offset(x, 8.dp.toPx()), Offset(x, size.height - 8.dp.toPx()), 4.dp.toPx())
+    }
+}
+
 @Composable
 internal fun ActionIcon(icon: Int, label: String, modifier: Modifier = Modifier, enabled: Boolean = true, action: () -> Unit) {
     ActionTooltip(label) {
@@ -254,7 +278,7 @@ internal fun Modifier.iconControlSemantics(label: String, enabled: Boolean = tru
     val focus = remember { FocusRequester() }
     var isFocused by remember { mutableStateOf(false) }
     val tooltip = LocalActionTooltip.current
-    return focusRequester(focus).onFocusChanged { isFocused = it.isFocused }
+    return keyboardOutline().focusRequester(focus).onFocusChanged { isFocused = it.isFocused }
         .semantics(mergeDescendants = true) {}
         .clearAndSetSemantics {
             contentDescription = label
@@ -273,7 +297,7 @@ internal fun ActionTooltip(label: String, content: @Composable () -> Unit) {
     val state = rememberTooltipState()
     val scope = rememberCoroutineScope()
     val showTooltip = remember(scope, state) { { scope.launch { state.show() }; Unit } }
-    TooltipBox(positionProvider = TooltipDefaults.rememberTooltipPositionProvider(TooltipAnchorPosition.Above), tooltip = { PlainTooltip { Text(label) } }, state = state) {
+    TooltipBox(positionProvider = TooltipDefaults.rememberTooltipPositionProvider(LocalTooltipPosition.current), tooltip = { PlainTooltip { Text(label) } }, state = state) {
         CompositionLocalProvider(LocalActionTooltip provides showTooltip) { content() }
     }
 }

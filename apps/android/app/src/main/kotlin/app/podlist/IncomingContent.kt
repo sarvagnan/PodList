@@ -5,6 +5,7 @@ import android.content.Intent
 import android.net.Uri
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.compose.runtime.*
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.runtime.saveable.rememberSaveable
@@ -27,7 +28,7 @@ internal fun incomingContent(intent: Intent): IncomingContent? {
 
 @Composable
 internal fun DownloadNotificationPermission(model: AppModel) {
-    val request by model.downloadNotificationRequest.collectAsState()
+    val request by model.downloadNotificationRequest.collectAsStateWithLifecycle()
     val launcher = rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) { }
     var explaining by rememberSaveable { mutableStateOf(false) }
     LaunchedEffect(request) {

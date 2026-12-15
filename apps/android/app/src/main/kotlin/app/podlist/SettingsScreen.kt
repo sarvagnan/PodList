@@ -3,9 +3,17 @@ package app.podlist
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.clickable
+import androidx.activity.compose.LocalActivity
+import androidx.compose.foundation.draganddrop.dragAndDropTarget
+import androidx.compose.foundation.border
+import androidx.compose.ui.draganddrop.DragAndDropEvent
+import androidx.compose.ui.draganddrop.DragAndDropTarget
+import androidx.compose.ui.draganddrop.mimeTypes
+import androidx.compose.ui.draganddrop.toAndroidDragEvent
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.material3.*
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.compose.runtime.*
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.ui.Modifier
@@ -29,17 +37,17 @@ internal fun SettingsScreen(data: ScreenData, session: Session, open: (String) -
     var retention by rememberSaveable { mutableStateOf(false) }
     var feedCheck by rememberSaveable { mutableStateOf(false) }
     val actions = remember(session) { model.opml(session) }
-    val opml by actions.state.collectAsState()
+    val opml by actions.state.collectAsStateWithLifecycle()
     val busy = opml.busy
     val error = opml.error
     val summary = opml.summary
-    val bringOver by model.bringOver.collectAsState()
-    val appearance by model.appearance.collectAsState()
-    val episodeSwipes by model.episodeSwipes.collectAsState()
+    val bringOver by model.bringOver.collectAsStateWithLifecycle()
+    val appearance by model.appearance.collectAsStateWithLifecycle()
+    val episodeSwipes by model.episodeSwipes.collectAsStateWithLifecycle()
     val picker = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri -> if (uri != null) actions.read(uri) }
     val export = rememberLauncherForActivityResult(ActivityResultContracts.CreateDocument("text/x-opml")) { uri -> if (uri != null) actions.export(uri) }
     val listState = rememberBrowsingListState()
-    val reveal by model.settingReveal.collectAsState()
+    val reveal by model.settingReveal.collectAsStateWithLifecycle()
     var revealed by rememberSaveable { mutableLongStateOf(0L) }
     val playbackKeys = listOf(SettingKey.Speed, SettingKey.SkipIntro, SettingKey.SkipOutro, SettingKey.VolumeBoost)
     LaunchedEffect(reveal) {
@@ -55,7 +63,32 @@ internal fun SettingsScreen(data: ScreenData, session: Session, open: (String) -
             revealed = reveal!!.token
         }
     }
-    LazyColumn(modifier = Modifier.semantics {
+    val activity = LocalActivity.current
+    var hovering by remember { mutableStateOf(false) }
+    val drop = remember(activity, actions) {
+        object : DragAndDropTarget {
+            override fun onEntered(event: DragAndDropEvent) { hovering = true }
+            override fun onExited(event: DragAndDropEvent) { hovering = false }
+            override fun onEnded(event: DragAndDropEvent) { hovering = false }
+            override fun onDrop(event: DragAndDropEvent): Boolean {
+                val androidEvent = event.toAndroidDragEvent()
+                val clip = androidEvent.clipData ?: return false
+                if (clip.itemCount != 1 || actions.state.value.busy) return false
+                val uri = clip.getItemAt(0).uri?.takeIf { it.scheme == "content" } ?: return false
+                val grant = activity?.requestDragAndDropPermissions(androidEvent)
+                actions.read(uri) { grant?.release() }
+                return true
+            }
+        }
+    }
+    LaunchedEffect(opml.selection, error) {
+        if (opml.selection != null || error != null) listState.animateScrollToItem(9)
+    }
+    LazyColumn(modifier = Modifier.fillMaxSize().dragAndDropTarget(
+        shouldStartDragAndDrop = { event -> !busy && event.mimeTypes().any {
+            it.startsWith("text/") || it in setOf("application/xml", "application/opml+xml", "application/octet-stream")
+        } }, target = drop
+    ).then(if (hovering) Modifier.border(2.dp, MaterialTheme.colorScheme.primary) else Modifier).semantics {
         this[SettingsScrollPosition] = listState.firstVisibleItemIndex to listState.firstVisibleItemScrollOffset
     }, state = listState, contentPadding = PaddingValues(bottom = 24.dp)) {
         item { Section(stringResource(R.string.playback_settings)) }

@@ -9,6 +9,7 @@ import androidx.compose.foundation.clickable
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.material3.*
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.compose.runtime.*
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.ui.input.nestedscroll.nestedScroll
@@ -48,7 +49,7 @@ internal fun WelcomeScreen(model: AppModel) {
 @Composable
 internal fun AddPodcastsScreen(model: AppModel, session: Session, open: (String) -> Unit) {
     var input by rememberDraftText("add-podcasts/query")
-    val incomingFeed by model.incomingFeed.collectAsState()
+    val incomingFeed by model.incomingFeed.collectAsStateWithLifecycle()
     LaunchedEffect(incomingFeed) { incomingFeed?.let { input = it; model.incomingFeed.compareAndSet(it, null) } }
     var results by rememberSaveable(stateSaver = Saver<List<DirectoryResult>, String>(save = { ProtocolJson.encodeToString(it) }, restore = { ProtocolJson.decodeFromString(it) })) { mutableStateOf(emptyList()) }
     var busy by remember { mutableStateOf(false) }
@@ -59,7 +60,7 @@ internal fun AddPodcastsScreen(model: AppModel, session: Session, open: (String)
     val failures = remember { mutableStateMapOf<String, LookupError>() }
     var subscribing by remember { mutableStateOf<Set<String>>(emptySet()) }
     var subscribed by remember { mutableStateOf<Set<String>>(emptySet()) }
-    val revision by model.revision.collectAsState()
+    val revision by model.revision.collectAsStateWithLifecycle()
     val scope = rememberCoroutineScope()
     LaunchedEffect(session, revision) {
         subscribed = withContext(Dispatchers.IO) { session.db.query("SELECT feed_url FROM subscription WHERE unsubscribed_at IS NULL").map { it["feed_url"] as String }.toSet() }
@@ -82,7 +83,6 @@ internal fun AddPodcastsScreen(model: AppModel, session: Session, open: (String)
         }
     }
     LazyColumn(Modifier.fillMaxSize().imePadding()) {
-        item(key = "hint", contentType = "hint") { Hint(stringResource(R.string.opml_lifecycle)) }
         item(key = "search-input", contentType = "search-input") {
             Column {
                 var fieldValue by rememberFieldValue(input)

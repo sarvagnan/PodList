@@ -22,6 +22,13 @@ import androidx.compose.ui.unit.dp
 import app.podlist.domain.ListeningPresentation
 import java.time.ZoneId
 
+// The minutes axis uses whole numbers. Only draw the midpoint when it is exact.
+internal fun chartMinuteTicks(maxSeconds: Double, largeText: Boolean): List<Long> {
+    val minutes = (maxSeconds / 60).toLong()
+    return if (!largeText && minutes % 2L == 0L) listOf(minutes, minutes / 2, 0L)
+        else listOf(minutes, 0L)
+}
+
 @Composable internal fun listened(seconds: Double): String {
     val time = ListeningPresentation.time(seconds)
     return when {
@@ -91,9 +98,11 @@ internal fun ListeningStatsScreen(data: ScreenData, session: Session, findEpisod
             val baseline = MaterialTheme.colorScheme.outlineVariant
             Row(Modifier.fillMaxWidth()) {
                 Column(Modifier.height(144.dp).width(IntrinsicSize.Max).padding(end = 8.dp), verticalArrangement = Arrangement.SpaceBetween) {
-                    Text(stringResource(R.string.chart_tick, (max / 60).toLong()), style = MaterialTheme.typography.bodyMedium, softWrap = false, maxLines = 1)
-                    if (androidx.compose.ui.platform.LocalDensity.current.fontScale < 1.5f) Text(stringResource(R.string.chart_tick, (max / 120).toLong()), style = MaterialTheme.typography.bodyMedium, softWrap = false, maxLines = 1)
-                    Text(stringResource(R.string.chart_tick, 0L), style = MaterialTheme.typography.bodyMedium, softWrap = false, maxLines = 1)
+                    val largeText = androidx.compose.ui.platform.LocalDensity.current.fontScale >= 1.5f
+                    for (minutes in chartMinuteTicks(max, largeText)) {
+                        Text(stringResource(R.string.chart_tick, minutes), style = MaterialTheme.typography.bodyMedium,
+                            softWrap = false, maxLines = 1)
+                    }
                 }
                 Column(Modifier.weight(1f)) {
                     androidx.compose.foundation.Canvas(Modifier.fillMaxWidth().height(144.dp).pointerInput(stats.days) { detectTapGestures { offset -> choose((offset.x / (size.width.toFloat() / stats.days.size)).toInt().coerceIn(stats.days.indices)) } }.semantics { contentDescription = chartLabel }) {

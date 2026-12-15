@@ -130,6 +130,22 @@ class Id3ChaptersTest {
             assertNotNull(fetchedAt(db))
         }
     }
+    @Test fun `connected empty result survives a sync until audio changes`() = connected({ "[]" }) { db, library, requests ->
+        assertTrue(library.chapters("e").isEmpty())
+        db.upsertLibrary(emptyList(), listOf(connectedEpisode.copy(title = "Edited")))
+        assertTrue(library.chapters("e").isEmpty())
+        withStored(ByteArray(64)) { assertTrue(library.chapters("e", it).isEmpty()) }
+        assertEquals(1, requests())
+        db.upsertLibrary(emptyList(), listOf(connectedEpisode.copy(audioUpdatedAt = 100)))
+        assertTrue(library.chapters("e").isEmpty())
+        assertEquals(2, requests())
+    }
+    @Test fun `a later download can supply chapters after an empty server answer`() = connected({ "[]" }) { _, library, requests ->
+        assertTrue(library.chapters("e").isEmpty())
+        withStored(id3(3) + ByteArray(64)) { assertEquals("Chapter café", library.chapters("e", it).single().title) }
+        assertEquals("Chapter café", library.chapters("e").single().title)
+        assertEquals(1, requests())
+    }
     @Test fun `connected lookup that could not ask a source stays retryable`() {
         connected({ "[]" }) { db, library, _ ->
             // The file can't be read and the server has none: not an answer.

@@ -1,5 +1,8 @@
 <resources>
     <string name="app_name">PodList</string>
+    <string name="choose_view_detail">Choose a View to see its Episodes</string>
+    <string name="choose_playlist_detail">Choose a Playlist to see its Entries and History</string>
+    <string name="choose_podcast_detail">Choose a podcast to see its Episodes</string>
     <string name="views">Views</string>
     <string name="playlists">Playlists</string>
     <string name="library">Library</string>
@@ -9,7 +12,7 @@
     <string name="back">Back</string>
     <string name="connect_title">Connect to a server</string>
     <string name="connect_help">Enter the HTTPS address of your PodList server. If it uses a private network, connect to that network first.</string>
-    <string name="server_scope">Each server address keeps its own Library on this Device. Returning to a saved address reopens its local data.</string>
+    <string name="server_scope">Each server address has its own Library on this device. Return to a saved address to reopen its Library.</string>
     <string name="server_address">Server address</string>
     <string name="server_example">For example, https://podlist.example</string>
     <string name="connect">Check and connect</string>
@@ -45,7 +48,7 @@
     <string name="trash">Trash</string>
     <string name="no_trash">No deleted Playlists</string>
     <string name="deleted">Deleted %1$s</string>
-    <string name="cursor_now">Now playing</string>
+    <string name="cursor_now">Now Playing</string>
     <string name="cursor_here">Current Entry</string>
     <string name="metadata_pending">Episode details are still syncing</string>
     <string name="missing_view">This View is no longer available. Return to Views.</string>
@@ -83,6 +86,7 @@
     <string name="pause">Pause</string>
     <string name="back_15">Back 15 seconds</string>
     <string name="forward_30">Forward 30 seconds</string>
+    <string name="open_player">Open Now Playing</string>
     <string name="open_now_playing">Now Playing: %1$s · %2$s</string>
     <string name="now_playing_playlist">Now Playing · “%1$s”</string>
     <string name="collapse_player">Collapse Now Playing</string>
@@ -123,6 +127,8 @@
     <string name="move_up">Move up</string>
     <string name="move_down">Move down</string>
     <string name="entry_actions">Entry actions</string>
+    <string name="entry_move_stale">This Playlist changed. Check the order before moving the Entry again.</string>
+    <string name="entry_move_failed">Couldn’t save the new Entry order. Try again.</string>
     <string name="entry_moved">Moved “%1$s” in “%2$s”</string>
     <string name="undo">Undo</string>
     <string name="mark_played">Mark Played</string>
@@ -149,11 +155,11 @@
     <string name="volume_boost">Volume boost</string>
     <string name="settings_inheritance">Subscription overrides apply to these defaults.</string>
     <string name="skip_number">%1$d</string>
-    <string name="welcome_phone">Find Episodes with Views and listen through Playlists, all on this phone.</string>
-    <string name="start_phone">Start on this phone</string>
+    <string name="welcome_phone">Find Episodes with Views and listen through Playlists, all on this device.</string>
+    <string name="start_phone">Start on this device</string>
     <string name="connect_to_server">Connect to a server</string>
-    <string name="server_later">A server keeps your other Devices in sync. You can add one later.</string>
-    <string name="server_none">None. This phone keeps everything itself.</string>
+    <string name="server_later">A server keeps your devices in sync. You can add one later.</string>
+    <string name="server_none">None. This device keeps everything itself.</string>
     <string name="add_podcasts">Add podcasts</string>
     <string name="podcast_name_address">Podcast name or feed address</string>
     <string name="find_podcasts">Find podcasts</string>
@@ -262,7 +268,7 @@
     <string name="stats_definition">About %1$s</string>
     <string name="m4_your_listening">Your listening</string>
     <string name="m4_listening_stats">Listening stats</string>
-    <string name="m4_stats_hint">Time listened, Episodes finished and your Listening streak</string>
+    <string name="m4_stats_hint">Time listened, Episodes finished and your listening streak</string>
     <string name="m4_your_podcasts">Your podcasts</string>
     <string name="m4_import_opml">Import OPML</string>
     <string name="m4_export_opml">Export OPML</string>
@@ -305,40 +311,40 @@
     <plurals name="entry_count"><item quantity="one">%1$d Entry</item><item quantity="other">%1$d Entries</item></plurals>
     <plurals name="episode_count"><item quantity="one">%1$d Episode</item><item quantity="other">%1$d Episodes</item></plurals>
     <plurals name="m4_matching"><item quantity="one">%1$d Episode matches</item><item quantity="other">%1$d Episodes match</item></plurals>
-    <plurals name="m4_streak"><item quantity="one">Current Listening streak: %1$d day</item><item quantity="other">Current Listening streak: %1$d days</item></plurals>
+    <plurals name="m4_streak"><item quantity="one">Current listening streak: %1$d day</item><item quantity="other">Current listening streak: %1$d days</item></plurals>
     <plurals name="active_playlist_next"><item quantity="one">“%1$s” · %2$d Entry after the current one</item><item quantity="other">“%1$s” · %2$d Entries after the current one</item></plurals>
     <string name="m4_download_rule">Download Rule</string>
     <string name="m4_episodes_finished">Episodes finished</string>
     <string name="m4_step_done">Done</string>
     <string name="bring_over_title">Bring your Library over</string>
-    <string name="bring_over_available">Bring this phone’s Standalone Library to this server</string>
+    <string name="bring_over_available">Bring this device’s Standalone Library to this server</string>
     <string name="bring_over_in_settings">See saved progress and try again with anything still waiting</string>
     <string name="bring_over_not_now">Not now</string>
     <string name="bring_over_action">Bring it over</string>
     <string name="bring_over_keep_using">Keep using the app</string>
-    <string name="bring_over_offer">This phone has its own Library. Bring it to %1$s?</string>
+    <string name="bring_over_offer">This device has its own Library. Bring it to %1$s?</string>
     <string name="bring_over_complete">Your Library is on the server</string>
-    <string name="bring_over_complete_help">This phone now syncs with %1$s. The old Standalone Library is still stored on this phone.</string>
+    <string name="bring_over_complete_help">This device now syncs with %1$s. The old Standalone Library is still stored on this device.</string>
     <string name="bring_over_moving">Bringing your Library over</string>
     <string name="bring_over_partial">Some of your Library is still waiting</string>
     <plurals name="bring_over_subscription_progress"><item quantity="one">%1$d of %2$d Subscription ready on the server.</item><item quantity="other">%1$d of %2$d Subscriptions ready on the server.</item></plurals>
     <string name="bring_over_resumable">You can keep using the app. Progress is saved and resumes after a lost connection or a restart.</string>
     <string name="bring_over_replaying">Merging your edits with the server, in their original order.</string>
-    <string name="bring_over_copying_downloads">Keeping stored downloads available in the connected Library on this phone.</string>
+    <string name="bring_over_copying_downloads">Keeping stored downloads available in the connected Library on this device.</string>
     <string name="bring_over_error">Couldn’t finish this time. Progress is saved. Check the connection and try again.</string>
-    <string name="bring_over_download_error">Couldn’t copy a stored download. Progress is saved. Check this phone’s free space and that its original downloads are still available, then try again.</string>
+    <string name="bring_over_download_error">Couldn’t copy a stored download. Progress is saved. Check this device’s free space and that its original downloads are still available, then try again.</string>
     <string name="bring_over_subscription_help">With their Download Rules and settings</string>
     <string name="bring_over_playlist_help">%1$s, with Positions, History and Listening Timelines, including Playlists in Trash</string>
     <string name="bring_over_marks">Played and Starred marks</string>
     <string name="bring_over_mark_counts">%1$s · %2$s</string>
     <string name="bring_over_listening_log">Your Listening log</string>
     <string name="bring_over_waiting">Waiting for these feeds and Episodes</string>
-    <string name="bring_over_waiting_help">Subscriptions that succeeded are kept. Your remaining edits and downloads wait on this phone until the Library can be matched, so their order and listening records stay correct.</string>
+    <string name="bring_over_waiting_help">Subscriptions that succeeded are kept. Your remaining edits and downloads wait on this device until the Library can be matched, so their order and listening records stay correct.</string>
     <string name="bring_over_unmatched_episode">The server has no matching Episode with this feed guid. It may have left the publisher’s feed. Nothing has been discarded.</string>
-    <string name="bring_over_removed_subscription">This removed Subscription is missing from the server. It stays removed on this phone; bringing it over must not Subscribe again.</string>
+    <string name="bring_over_removed_subscription">This removed Subscription is missing from the server. It stays removed on this device; bringing it over must not Subscribe again.</string>
     <string name="bring_over_failed_feed">Couldn’t subscribe to this feed on the server. Check the feed and try again.</string>
     <string name="bring_over_what_happens">What happens</string>
-    <string name="bring_over_explanation">Anything already on the server is kept and edits merge as they do after listening offline. Downloads stay on this phone as Manual Downloads, so they remain available. Podcasts are matched by feed address and Episodes by feed guid.</string>
+    <string name="bring_over_explanation">Anything already on the server is kept and edits merge as they do after listening offline. Downloads stay on this device as Manual Downloads, so they remain available. Podcasts are matched by feed address and Episodes by feed guid.</string>
     <string name="bring_over_other_edits">Views and settings come too. Not now connects to the server and keeps the Standalone Library separate. This offer stays in Settings under This Device.</string>
     <plurals name="bring_over_subscriptions"><item quantity="one">%1$d Subscription</item><item quantity="other">%1$d Subscriptions</item></plurals>
     <plurals name="bring_over_played"><item quantity="one">%1$d Played mark</item><item quantity="other">%1$d Played marks</item></plurals>
@@ -505,7 +511,10 @@
     <string name="trash_retention_changed">Updated deleted Playlist retention</string>
     <string name="clear_on_played_changed">Updated Clear on Played</string>
     <string name="new_view_draft_kept">Your conditions are kept until you create the View.</string>
-    <string name="more_actions">More actions</string>
+    <string name="library_actions">Library actions</string>
+    <string name="podcast_actions">Podcast actions</string>
+    <string name="episode_actions">Episode actions</string>
+    <string name="switch_to_playlist">Switch to “%1$s”</string>
     <string name="appearance">Appearance</string>
     <string name="appearance_changed">Updated Appearance</string>
     <string name="appearance_system">System default</string>

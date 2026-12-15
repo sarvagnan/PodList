@@ -16,6 +16,7 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Typography
 import androidx.compose.material3.darkColorScheme
 import androidx.compose.material3.lightColorScheme
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.compose.runtime.*
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.TextStyle
@@ -45,7 +46,7 @@ class MainActivity : ComponentActivity() {
         }
         if (savedInstanceState == null) handleIncoming(intent)
         setContent {
-            val appearance by model.appearance.collectAsState()
+            val appearance by model.appearance.collectAsStateWithLifecycle()
             val dark = appearance.isDark(isSystemInDarkTheme())
             SideEffect {
                 // uiMode is handled in place. Refresh the native window too; the persisted
@@ -75,7 +76,15 @@ class MainActivity : ComponentActivity() {
 
     // At the Activity, not a focusable root composable, which would make the whole screen one
     // screen reader item. This only sees keys nothing handled, so fields keep their own text undo.
+    internal var activeSelection: EpisodeSelection? = null
+
     override fun onKeyDown(keyCode: Int, event: KeyEvent): Boolean {
+        if (keyCode == KeyEvent.KEYCODE_A && event.hasModifiers(KeyEvent.META_CTRL_ON)) {
+            activeSelection?.takeIf { it.ids.isNotEmpty() && it.order.isNotEmpty() }?.let {
+                it.ids = it.order.toSet()
+                return true
+            }
+        }
         if (keyCode != KeyEvent.KEYCODE_Z || !event.isCtrlPressed) return super.onKeyDown(keyCode, event)
         val model = (application as PodListApplication).model
         if (event.isShiftPressed) model.redoEdit() else model.undoEdit()
@@ -85,6 +94,7 @@ class MainActivity : ComponentActivity() {
     // Android's own Keyboard Shortcuts panel (Meta+/) lists these; the app never shows a shortcut list itself.
     override fun onProvideKeyboardShortcuts(data: MutableList<KeyboardShortcutGroup>, menu: Menu?, deviceId: Int) {
         data += KeyboardShortcutGroup(getString(R.string.app_name), listOf(
+            KeyboardShortcutInfo(getString(R.string.select_all), KeyEvent.KEYCODE_A, KeyEvent.META_CTRL_ON),
             KeyboardShortcutInfo(getString(R.string.undo), KeyEvent.KEYCODE_Z, KeyEvent.META_CTRL_ON),
             KeyboardShortcutInfo(getString(R.string.m4_redo), KeyEvent.KEYCODE_Z, KeyEvent.META_CTRL_ON or KeyEvent.META_SHIFT_ON),
         ))

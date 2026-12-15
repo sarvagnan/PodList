@@ -3,6 +3,7 @@ package app.podlist
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.material3.*
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.compose.runtime.*
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.ui.Modifier
@@ -27,7 +28,7 @@ internal fun SubscriptionSettingsScreen(subscription: Row, data: ScreenData, ses
     val ruleHelp = listOf(R.string.m4_stream_help, R.string.m4_entry_help, R.string.m4_published_help)
     val modeIndex = when (rule.mode) { DownloadMode.Never -> 0; DownloadMode.OnEntry -> 1; DownloadMode.AllNew -> 2 }
     val listState = rememberBrowsingListState()
-    val reveal by model.settingReveal.collectAsState()
+    val reveal by model.settingReveal.collectAsStateWithLifecycle()
     var revealed by rememberSaveable { mutableLongStateOf(0L) }
     LaunchedEffect(reveal) {
         val target = reveal

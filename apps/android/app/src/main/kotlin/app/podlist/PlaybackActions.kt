@@ -9,6 +9,7 @@ import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material3.*
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.compose.runtime.*
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.ui.Alignment
@@ -32,7 +33,7 @@ internal fun PlaylistPage(playlist: Playlist, data: ScreenData, session: Session
     var tab by rememberPlaylistTab(playlist.id)
     var revealEpisode by rememberSaveable(playlist.id) { mutableStateOf<String?>(null) }
     var revealToken by rememberSaveable(playlist.id) { mutableLongStateOf(0L) }
-    val reveal by model.entryReveal.collectAsState()
+    val reveal by model.entryReveal.collectAsStateWithLifecycle()
     LaunchedEffect(reveal?.token) {
         reveal?.takeIf { it.route == "playlist:${playlist.id}" }?.let { target ->
             revealEpisode = target.episode
@@ -55,7 +56,7 @@ internal fun PlaylistPage(playlist: Playlist, data: ScreenData, session: Session
         }
         if (tab == 2) TimelineScreen(playlist, data, session, open) { tab = 0 }
         else if (tab == 0) {
-            val swipeSettings by model.episodeSwipes.collectAsState()
+            val swipeSettings by model.episodeSwipes.collectAsStateWithLifecycle()
             EntryList(playlist, data, session, { id -> open("episode:$id") },
                 reveal = revealEpisode?.let { Reveal("playlist:${playlist.id}", it, revealToken) },
                 swipeSettings = swipeSettings, revealConsumed = { revealEpisode = null })
@@ -121,7 +122,7 @@ internal fun performDownloadAction(downloads: AndroidDownloads, episode: String,
 @Composable
 internal fun DownloadMenuItem(episode: String, session: Session, close: () -> Unit) {
     val downloads = LocalAppModel.current.downloads(session)
-    val statuses = downloads.status.collectAsState()
+    val statuses = downloads.status.collectAsStateWithLifecycle()
     val phase by remember(statuses, episode) { derivedStateOf { statuses.value[episode]?.phase } }
     DropdownMenuItem(text = { Text(stringResource(downloadActionLabel(phase))) }, onClick = {
         close()
@@ -132,7 +133,7 @@ internal fun DownloadMenuItem(episode: String, session: Session, close: () -> Un
 @Composable
 internal fun RowScope.DownloadAction(episode: String, session: Session) {
     val downloads = LocalAppModel.current.downloads(session)
-    val statuses = downloads.status.collectAsState()
+    val statuses = downloads.status.collectAsStateWithLifecycle()
     val phase by remember(statuses, episode) { derivedStateOf { statuses.value[episode]?.phase } }
     LabelledAction(downloadActionIcon(phase), stringResource(downloadActionLabel(phase))) { performDownloadAction(downloads, episode, phase) }
 }
@@ -140,7 +141,7 @@ internal fun RowScope.DownloadAction(episode: String, session: Session) {
 @Composable
 internal fun DownloadStatus(episode: String, session: Session, modifier: Modifier = Modifier) {
     val downloads = LocalAppModel.current.downloads(session)
-    val statuses = downloads.status.collectAsState()
+    val statuses = downloads.status.collectAsStateWithLifecycle()
     val status by remember(statuses, episode) { derivedStateOf { statuses.value[episode] } }
     val current = status ?: return
     Column(modifier, verticalArrangement = Arrangement.spacedBy(8.dp)) {

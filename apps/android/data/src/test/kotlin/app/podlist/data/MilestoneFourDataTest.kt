@@ -5,6 +5,32 @@ import org.junit.jupiter.api.Test
 import kotlin.test.*
 
 class MilestoneFourDataTest {
+    @Test fun `subscription snapshots keep their counts, timestamps and pending overrides across reads`() {
+        LocalDatabase(":memory:").use { db ->
+            db.ensureState()
+            val sub = Subscription("s", "https://podcast.test/rss", "Podcast", null, null, null, 0, null, 30.0, PlaybackSettingsOverride())
+            db.upsertLibrary(listOf(sub), emptyList())
+            db.setMeta("feedRefreshed:s", "123")
+            val settings = PlaybackSettingsOverride(speed = 1.5)
+            db.record(Change.SetSubscriptionOverrides("s", settings, 10.0), 100)
+            val first = db.subscriptionRows().single()
+
+            db.setMeta("feedRefreshed:s", "invalid")
+            db.upsertLibrary(emptyList(), listOf(Episode("e", "s", "g", "Episode", "", 0, 100.0, "https://podcast.test/audio", null, emptyList(), null)))
+            db.record(Change.SetSubscriptionOverrides("s", PlaybackSettingsOverride(), null), 200)
+            val latest = db.subscriptionRows().single()
+            assertEquals(0L, first["episode_count"])
+            assertEquals(123L, first["refreshed_at"])
+            assertEquals(10.0, first["played_threshold"])
+            assertEquals(settings, ProtocolJson.decodeFromString<PlaybackSettingsOverride>(first["playback_settings"] as String))
+            assertEquals(1L, latest["episode_count"])
+            assertNull(latest.getValue("refreshed_at"))
+            assertNull(latest.getValue("played_threshold"))
+            assertEquals(PlaybackSettingsOverride(), ProtocolJson.decodeFromString<PlaybackSettingsOverride>(latest["playback_settings"] as String))
+            assertEquals(30.0, db.query("SELECT played_threshold FROM subscription").single()["played_threshold"])
+        }
+    }
+
     @Test fun `pending server overrides work without sync and Default clears the override`() {
         LocalDatabase(":memory:").use { db ->
             db.ensureState()

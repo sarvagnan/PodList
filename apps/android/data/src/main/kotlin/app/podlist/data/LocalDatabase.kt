@@ -242,12 +242,15 @@ class LocalDatabase(path: String, private val standalone: Boolean = false) : Aut
     }
 
     @Synchronized
-    fun query(sql: String, params: List<Any?> = emptyList()): List<Row> = withStatement(sql) { statement ->
+    fun query(sql: String, params: List<Any?> = emptyList()): List<Row> = queryRows(sql, params)
+
+    // Each call owns fresh rows. Only mutate them here, before publishing the read-only result.
+    private fun queryRows(sql: String, params: List<Any?> = emptyList()): List<MutableMap<String, Any?>> = withStatement(sql) { statement ->
         bind(statement, params)
         if (!statement.step()) return@withStatement emptyList()
         val colCount = statement.getColumnCount()
         val colNames = Array(colCount) { statement.getColumnName(it) }
-        val rows = ArrayList<Row>()
+        val rows = ArrayList<MutableMap<String, Any?>>()
         do {
             val row = LinkedHashMap<String, Any?>(colCount * 2)
             for (index in 0 until colCount) {
@@ -758,6 +761,27 @@ class LocalDatabase(path: String, private val standalone: Boolean = false) : Aut
             }
             setMeta("starterViewsMade", "true")
         }
+    }
+
+    @Synchronized
+    fun subscriptionRows(): List<Row> {
+        val rows = queryRows("""
+            SELECT s.*, f.failures AS refresh_failures, f.checked_at AS refresh_checked_at,
+              COALESCE(ec.cnt, 0) AS episode_count, rm.value AS refreshed_at
+            FROM subscription s
+            LEFT JOIN feed_state f ON f.subscription_id = s.id
+            LEFT JOIN (SELECT subscription_id, count(*) AS cnt FROM episode GROUP BY subscription_id) ec ON ec.subscription_id = s.id
+            LEFT JOIN sync_meta rm ON rm.key = 'feedRefreshed:' || s.id
+            ORDER BY s.title COLLATE NOCASE, s.id
+        """.trimIndent())
+        val overrides = pendingSubscriptionOverrides().associateBy { it.subscriptionId }
+        for (row in rows) {
+            row["refreshed_at"] = (row["refreshed_at"] as? String)?.toLongOrNull()
+            val override = overrides[row["id"] as String] ?: continue
+            row["playback_settings"] = ProtocolJson.encodeToString(PlaybackSettingsOverride.serializer(), override.playbackSettings)
+            row["played_threshold"] = override.playedThreshold
+        }
+        return rows
     }
 
     @Synchronized

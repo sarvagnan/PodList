@@ -2,6 +2,7 @@ package app.podlist
 
 import androidx.compose.foundation.layout.*
 import androidx.compose.material3.*
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.compose.runtime.*
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.semantics.clearAndSetSemantics
@@ -17,7 +18,7 @@ import app.podlist.data.SyncCompatibilityFailure
 internal fun SubscriptionRefreshStatus(subscription: Row, session: Session, onRefresh: () -> Unit = {}) {
     val recordedFailure = session.source.server == null && ((subscription["refresh_failures"] as? Number)?.toInt() ?: 0) > 0
     val subId = subscription["id"] as String
-    val stateHolder = session.feedRefresh.state.collectAsState()
+    val stateHolder = session.feedRefresh.state.collectAsStateWithLifecycle()
     val result by remember(stateHolder, subId) {
         derivedStateOf {
             (stateHolder.value as? FeedRefreshState.Finished)?.takeIf { it.target == FeedRefreshTarget.Podcast(subId) }
@@ -66,8 +67,8 @@ internal fun FeedRefreshErrors(result: FeedRefreshState.Finished) {
 @Composable
 internal fun UndoAction() {
     val model = LocalAppModel.current
-    val undo by model.latestUndo.collectAsState()
-    val description by model.undoDescription.collectAsState()
+    val undo by model.latestUndo.collectAsStateWithLifecycle()
+    val description by model.undoDescription.collectAsStateWithLifecycle()
     val snackbarUndo = LocalSheetFeedback.current?.visibleSnackbar?.currentSnackbarData?.visuals?.actionLabel == stringResource(R.string.undo)
     // Reserve the slot even before the first edit and while snackbar Undo owns the command.
     // No invisible clickable/focusable node is left in the accessibility tree.

@@ -98,12 +98,16 @@ class ServerLibrary(private val db: LocalDatabase, override val server: ServerAd
     override fun exportOpml(): String = http.request("GET", "/api/subscriptions/export", null)
     override fun chapters(episodeId: String, stored: File?): List<Chapter> {
         // Saved Chapters (the server's, with art and links, or an earlier lookup's) already answer.
-        val saved = db.query("SELECT chapters FROM episode WHERE id = ?", listOf(episodeId)).firstOrNull()?.get("chapters") as? String
+        val row = db.query("SELECT chapters, chapters_fetched_at FROM episode WHERE id = ?", listOf(episodeId)).firstOrNull()
+        val saved = row?.get("chapters") as? String
         saved?.let { ProtocolJson.decodeFromString<List<Chapter>>(it) }?.takeIf { it.isNotEmpty() }?.let { return it }
         // A stored file answers first; the server is asked only when the file holds none. Catalogue
         // rows carry no chapters_url to tell feed JSON apart (pod-b91).
         val fromFile = stored?.let { runCatching { storedChapters(it) } }
         val chapters = fromFile?.getOrNull().orEmpty().ifEmpty {
+            // A later download can add embedded Chapters, but an empty server answer
+            // remains valid until catalogue sync invalidates it for replacement audio.
+            if (row?.get("chapters_fetched_at") != null) return emptyList()
             // Nothing found because a source couldn't be asked is not an answer: retry at the next play or download.
             ProtocolJson.decodeFromString<List<Chapter>>(http.request("GET", episodePath(episodeId) + "/chapters", null))
                 .ifEmpty { fromFile?.getOrThrow().orEmpty() }

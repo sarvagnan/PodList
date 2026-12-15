@@ -14,6 +14,7 @@ import androidx.compose.foundation.gestures.scrollBy
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.*
 import androidx.compose.material3.*
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.compose.runtime.*
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.ui.Modifier
@@ -27,6 +28,7 @@ import androidx.compose.ui.unit.dp
 import app.podlist.data.EpisodeSwipeSettings
 import app.podlist.domain.Playlist
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.isActive
 
 @Stable
 internal class EntryDragState(val list: LazyListState) {
@@ -51,7 +53,7 @@ internal val LocalEntryDrag = staticCompositionLocalOf<EntryDragState?> { null }
 @Composable
 internal fun EntryList(playlist: Playlist, data: ScreenData, session: Session, openEpisode: (String) -> Unit, header: (LazyListScope.() -> Unit)? = null, reveal: Reveal? = null, swipeSettings: EpisodeSwipeSettings? = null, revealConsumed: () -> Unit = {}) {
     val model = LocalAppModel.current
-    val playback = model.playback.collectAsState()
+    val playback = model.playback.collectAsStateWithLifecycle()
     val playingPlaylist by remember(playback) {
         derivedStateOf { playback.value?.takeIf { it.playing }?.playlistId }
     }
@@ -152,6 +154,7 @@ internal fun EntryDragHandle(playlist: Playlist, episode: String, entryIndex: In
     val model = LocalAppModel.current
     val haptic = androidx.compose.ui.platform.LocalHapticFeedback.current
     val drag = LocalEntryDrag.current ?: return
+    val scope = rememberCoroutineScope()
     val currentPlaylist by rememberUpdatedState(playlist)
     val currentIndex by rememberUpdatedState(entryIndex)
     val container = LocalPinnableContainer.current
@@ -169,10 +172,18 @@ internal fun EntryDragHandle(playlist: Playlist, episode: String, entryIndex: In
             drag.locate(currentPlaylist)
         }, onDrag = { change, amount -> change.consume(); drag.pointer += amount.y; drag.locate(currentPlaylist) }, onDragEnd = {
             val sourceIndex = drag.entryIndexById[episode] ?: currentPlaylist.entries.indexOfFirst { it.episodeId == episode }
-            val destination = (drag.boundary - if (sourceIndex < drag.boundary) 1 else 0).coerceIn(0, currentPlaylist.entries.lastIndex)
-            if (sourceIndex != destination) model.moveEntry(playlist.id, episode, destination)
-            haptic.performHapticFeedback(androidx.compose.ui.hapticfeedback.HapticFeedbackType.TextHandleMove)
-            drag.retained = episode
+            val boundary = drag.boundary
+            if (sourceIndex < 0 || boundary !in 0..currentPlaylist.entries.size) {
+                model.messages.trySend(AppMessage(R.string.entry_move_stale, feedbackSheet = model.feedbackSheet))
+            } else {
+                val destination = if (sourceIndex < boundary) boundary - 1 else boundary
+                if (sourceIndex != destination) model.moveEntry(playlist.id, episode, destination) {
+                    if (scope.isActive) {
+                        haptic.performHapticFeedback(androidx.compose.ui.hapticfeedback.HapticFeedbackType.TextHandleMove)
+                        drag.retained = episode
+                    }
+                }
+            }
             drag.source = null; drag.boundary = -1; pin?.release(); pin = null
         }, onDragCancel = { drag.source = null; drag.boundary = -1; pin?.release(); pin = null })
     }
@@ -183,7 +194,7 @@ internal fun EntryDragHandle(playlist: Playlist, episode: String, entryIndex: In
         contentDescription = dragLabel
         customActions = listOf(
             CustomAccessibilityAction(up) { val index = if (currentIndex >= 0) currentIndex else drag.entryIndexById[episode] ?: playlist.entries.indexOfFirst { it.episodeId == episode }; if (index > 0) { model.moveEntry(playlist.id, episode, index - 1); true } else false },
-            CustomAccessibilityAction(down) { val index = if (currentIndex >= 0) currentIndex else drag.entryIndexById[episode] ?: playlist.entries.indexOfFirst { it.episodeId == episode }; if (index < playlist.entries.lastIndex) { model.moveEntry(playlist.id, episode, index + 1); true } else false }
+            CustomAccessibilityAction(down) { val index = if (currentIndex >= 0) currentIndex else drag.entryIndexById[episode] ?: playlist.entries.indexOfFirst { it.episodeId == episode }; if (index in 0 until playlist.entries.lastIndex) { model.moveEntry(playlist.id, episode, index + 1); true } else false }
         )
     }, contentAlignment = androidx.compose.ui.Alignment.Center) {
         Icon(androidx.compose.ui.res.painterResource(R.drawable.ic_drag), null)

@@ -46,6 +46,35 @@ private class ReviewTestLibrarySource(override val server: ServerAddress? = null
 class UiPerfReviewFixesTest {
     @get:Rule val compose = createComposeRule()
 
+    @Test fun chartAxisNeverTruncatesAHalfMinute() {
+        fun ticks(seconds: Double, large: Boolean = false) =
+            chartMinuteTicks(ListeningPresentation.chartMaximum(seconds), large)
+        assertEquals(listOf(1L, 0L), ticks(45.0))
+        assertEquals(listOf(2L, 1L, 0L), ticks(95.0))
+        assertEquals(listOf(3L, 0L), ticks(145.0))
+        assertEquals(listOf(2L, 0L), ticks(95.0, large = true))
+    }
+
+    @Test fun entryMovesResolveInBothDirectionsAndUndoRestoresTheOriginalOrder() {
+        val entries = listOf("a", "b", "c", "d").map { Entry(it, 0.0, 0L) }
+        val playlist = Playlist("p", "Test", false, false, entries, "a", emptyList(), emptyList())
+        for (entry in entries) for (index in entries.indices) {
+            val move = playlist.entryMove(entry.episodeId, index)
+            if (entries[index] == entry) {
+                assertNull(move)
+                continue
+            }
+            requireNotNull(move)
+            val moved = PlaylistRules.moveEntry(playlist, move.change.episodeId, move.change.after)
+            assertEquals(entry, moved.entries[index])
+            assertEquals(playlist, PlaylistRules.moveEntry(moved, move.undo.episodeId, move.undo.after))
+        }
+        assertNull(playlist.entryMove("removed", 0))
+        assertNull(playlist.entryMove("b", -1))
+        assertNull(playlist.entryMove("b", entries.size))
+        assertNull(playlist.copy(entries = emptyList()).entryMove("a", 0))
+    }
+
     @Test
     fun `ShowNotes preserves angle brackets and decodes full HTML entities and Windows-1252 numeric refs`() {
         clearShowNotesCache()
@@ -202,5 +231,15 @@ class UiPerfReviewFixesTest {
         assertEquals("ep-1", model.playbackProgress.value.episodeId)
         assertEquals(15.0, model.playbackProgress.value.position, 0.0)
         assertSame(ui, model.playback.value)
+    }
+
+    @Test
+    fun playerDurationAppliesOnlyToItsEpisodeWhenKnown() {
+        val loaded = MediaDuration("episode-a", 2239.5)
+        assertEquals(2239.5, loaded.forEpisode("episode-a")!!, 0.0)
+        assertNull(loaded.forEpisode("episode-b"))
+        for (invalid in listOf(0.0, -1.0, Double.NaN, Double.POSITIVE_INFINITY)) {
+            assertNull(loaded.copy(seconds = invalid).forEpisode("episode-a"))
+        }
     }
 }

@@ -2,6 +2,7 @@ package app.podlist
 
 import androidx.compose.foundation.layout.*
 import androidx.compose.material3.*
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.compose.runtime.*
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.ui.Modifier
@@ -54,7 +55,7 @@ internal fun SearchScreen(data: ScreenData, session: Session, open: (String) -> 
     }
     val normalizedQuery = remember(text) { text.takeUnless { it.isBlank() } }
     val search = remember(normalizedQuery) { View("search", "", ViewFilter(text = normalizedQuery), ViewSort.PublishedDesc, null) }
-    val revision by model.revision.collectAsState()
+    val revision by model.revision.collectAsStateWithLifecycle()
     var lastEvaluatedQuery by remember { mutableStateOf<String?>(normalizedQuery) }
     var lastSubmitted by remember { mutableIntStateOf(submitted) }
     LaunchedEffect(normalizedQuery, revision, submitted) {

@@ -37,6 +37,19 @@ data class AppMessage(
     val feedbackSheet: String? = null
 )
 
+internal data class EntryMove(val change: Change.MoveEntry, val undo: Change.MoveEntry)
+
+// Resolve both anchors against the same Playlist snapshot inside the transaction.
+internal fun Playlist.entryMove(episode: String, destination: Int): EntryMove? {
+    val source = entries.indexOfFirst { it.episodeId == episode }
+    if (source < 0 || source == destination || destination !in entries.indices) return null
+    val anchor = if (source < destination) destination else destination - 1
+    return EntryMove(
+        Change.MoveEntry(id, episode, entries.getOrNull(anchor)?.episodeId),
+        Change.MoveEntry(id, episode, entries.getOrNull(source - 1)?.episodeId)
+    )
+}
+
 enum class ConnectionError { Address, Offline, Tls, Server, Response }
 enum class SyncStatus { Loading, Ready, Offline, Error, UpdateRequired }
 @Stable
@@ -229,26 +242,39 @@ class AppModel(application: Application) : AndroidViewModel(application) {
             finished?.invoke()
         } }
     }
-    fun moveEntry(playlistId: String, episode: String, destination: Int) {
+    fun moveEntry(playlistId: String, episode: String, destination: Int, onMoved: () -> Unit = {}) {
         val current = session.value ?: return
+        val sheet = feedbackSheet
         viewModelScope.launch { editLock.withLock {
             if (session.value !== current) return@withLock
-            val inverse = withContext(Dispatchers.IO) { current.db.transaction {
-                val playlist = loadState().playlists.find { it.id == playlistId } ?: return@transaction emptyList<Change>()
-                val index = playlist.entries.indexOfFirst { it.episodeId == episode }
-                if (index < 0) return@transaction emptyList<Change>()
-                val without = playlist.entries.filterNot { it.episodeId == episode }
-                val after = without.getOrNull(destination.coerceIn(0, without.size) - 1)?.episodeId
-                record(Change.MoveEntry(playlistId, episode, after), System.currentTimeMillis())
-                listOf<Change>(Change.MoveEntry(playlistId, episode, playlist.entries.getOrNull(index - 1)?.episodeId))
-            } }
-            if (inverse.isNotEmpty()) {
-                val names = withContext(Dispatchers.IO) { listOf(
-                    current.db.query("SELECT title FROM episode WHERE id = ?", listOf(episode)).firstOrNull()?.get("title") ?: getApplication<Application>().getString(R.string.episode),
-                    current.db.loadState().playlists.find { it.id == playlistId }?.name.orEmpty()) }
-                recordHistory(current, AppMessage(R.string.entry_moved, formatArgs = names), changesStep(current, inverse))
-                requestReveal(Reveal("playlist:$playlistId", episode))
+            val result = try {
+                withContext(Dispatchers.IO) {
+                    current.db.transaction {
+                        val playlist = loadState().playlists.find { it.id == playlistId } ?: return@transaction null
+                        val move = playlist.entryMove(episode, destination) ?: return@transaction null
+                        val title = query("SELECT title FROM episode WHERE id = ?", listOf(episode))
+                            .firstOrNull()?.get("title") ?: getApplication<Application>().getString(R.string.episode)
+                        record(move.change, System.currentTimeMillis())
+                        move.undo to listOf(title, playlist.name)
+                    }
+                }
+            } catch (error: CancellationException) {
+                throw error
+            } catch (error: Exception) {
+                android.util.Log.e("PodList", "Could not move Entry", error)
+                if (session.value === current) messages.trySend(AppMessage(R.string.entry_move_failed, feedbackSheet = sheet))
+                return@withLock
             }
+            if (session.value !== current) return@withLock
+            if (result == null) {
+                messages.trySend(AppMessage(R.string.entry_move_stale, feedbackSheet = sheet))
+                return@withLock
+            }
+            val (inverse, names) = result
+            recordHistory(current, AppMessage(R.string.entry_moved, formatArgs = names, feedbackSheet = sheet),
+                changesStep(current, listOf(inverse)))
+            requestReveal(Reveal("playlist:$playlistId", episode))
+            onMoved()
         } }
     }
 

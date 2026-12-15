@@ -72,16 +72,16 @@ internal class OpmlActions(private val model: AppModel, private val session: Ses
             }
         }
     }
-    fun read(uri: Uri) = submit(Request.Read(uri))
+    fun read(uri: Uri, finished: () -> Unit = {}) = submit(Request.Read(uri), finished)
     fun export(uri: Uri) = submit(Request.Export(uri))
-    fun retry() { last?.let(::submit) }
+    fun retry() { last?.let { submit(it) } }
     fun retryFailed() {
         val failed = mutable.value.summary?.failed.orEmpty()
         if (failed.isEmpty()) return
         submit(Request.Import(Opml.generate(failed.map { Subscription(it.feedUrl, it.feedUrl, it.feedUrl, null, null, null, 0, null, null, PlaybackSettingsOverride()) }), preserve = true))
     }
-    private fun submit(request: Request) {
-        if (mutable.value.busy) return
+    private fun submit(request: Request, finished: () -> Unit = {}) {
+        if (mutable.value.busy) return finished()
         val previous = if (request is Request.Import && request.preserve) mutable.value.progress else null
         last = request
         stopped.set(false)
@@ -145,6 +145,6 @@ internal class OpmlActions(private val model: AppModel, private val session: Ses
             }
             catch (_: Exception) { mutable.update { it.copy(error = AppMessage(failureResource)) } }
             finally { mutable.update { it.copy(busy = false) } }
-        }
+        }.invokeOnCompletion { finished() }
     }
 }
