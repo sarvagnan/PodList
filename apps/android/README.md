@@ -1,4 +1,4 @@
-# PodList for Android — milestone 4
+# PodList for Android
 
 An ordinary Gradle project, outside the pnpm workspace. `:domain` is pure Kotlin/JVM
 and owns wire models, Played/Position/listening accounting, sleep and advancement
@@ -15,17 +15,33 @@ context (destination, stacks, Playlist tab, Search, stats presentation and scrol
 anchors) is stored per local Library, restored on cold launch and validated against
 retained objects. Missing routes fall back through their stack without starting audio.
 
+The [adaptive layout](../../docs/design/android.md#window-size-and-folds) uses
+the same destination stacks on a phone, a foldable and a tablet. Resizing keeps
+the current detail open. Expanded windows show its directory alongside it,
+with the parent still selected when you open an Episode. Compact-height phones
+use a single pane. In short landscape windows New Playlist can put its actions
+beside the name field above the keyboard. Wide tabletop windows place the
+directory above the hinge and detail below it in matching columns. A short lower pane moves podcast
+search into the app bar. The rail keeps its space during selection and View editing.
+Now Playing separates Artwork and controls across a book or tabletop hinge.
+On a flat display they sit side by side when the player has at least 760dp.
+
 The 72dp mini player shows Artwork, back 15, Play/Pause, forward 30 and Active
-Playlist, with 48dp controls and a progress line. Names are accessible descriptions
+Playlist. Its 48dp controls form a centred group up to 560dp wide. The progress
+line clears the system navigation area. Names are accessible descriptions
 and system metadata; they are absent from the mini player and main Now Playing
 presentation. The persistent player sheet lives inside the navigation content
 bounds, keeping the bottom destinations reachable. It has Chapter navigation,
-Chapter ticks, 80dp skip / 112×88dp Play controls, transient Episode speed, sleep,
-and nested Episode, Chapters and Entries pages. Back closes Add, then a player
+Chapter ticks, 80dp skip and 112dp wide Play controls, temporary Episode speed, sleep,
+and nested Episode, Chapters and Entries pages. These pages use the same 592dp
+maximum column width as other detail pages. The loaded Episode uses the player’s
+media duration when available. Each Playlist keeps its own Position. Back closes Add, then a player
 page, then the player, then the destination stack, without controlling audio.
 
-Episode rows support Play Now and the half-height Add sheet (Active preselected,
-New Playlist, Play Next / Play Last). New Playlist + Add commits atomically to the
+A secondary click on an Episode opens its action menu. Long press starts
+selection and Ctrl+A selects all rows in that list. The Add sheet identifies
+the Episode or batch and offers New Playlist, Play Next and Play Last with the
+Active Playlist preselected. New Playlist + Add commits atomically to the
 outbox. Entries support Play from here, drag/discrete moves and Switch Playlist;
 Add and move offer Undo. Playlists include Entries, History and Listening Timeline.
 Episode detail includes Artwork, metadata, show notes, Chapters, Played/Star,
@@ -77,6 +93,16 @@ lock-screen/media notifications with Episode and podcast names, back 15 / forwar
 30 commands, and an Android Auto tree of Playlists → Entries. Library subscriptions
 are invalidated after local State/Library changes. Media buttons can resume the
 saved Active Playlist. No new emulator or Android Auto checks have been performed for Standalone Device support.
+
+Compose screens collect UI state while their lifecycle is at least STARTED.
+When the Activity stops, the player stops updating its progress bar and Sleep
+countdown. The service continues playback, timer enforcement and listening
+reports. On return, the UI reads the latest position and library revision.
+
+`ScreenData.read` takes ownership of the fresh rows from one database snapshot.
+Subscription overrides and refresh timestamps are applied before the rows leave
+the database. Keep these results private to the read until publication. The
+constructor and `copy` still snapshot rows supplied by other callers.
 
 `ListeningSession` emits durable batches with the final Position before Played,
 15-second reports, explicit seek/rate/pause/failure/lifecycle flushing, and
@@ -156,14 +182,18 @@ pnpm check:android
 pnpm check
 ```
 
-From `apps/android`:
+`pnpm check:android` covers the domain and data modules. For Compose tests,
+both debug APKs and lint as well, run from `apps/android`:
 
 ```sh
-./gradlew :domain:test :data:test
-./gradlew assembleDebug
+./gradlew :domain:test :data:test :app:testDebugUnitTest
+./gradlew :app:assembleDebug :app:assembleDebugAndroidTest :app:lintDebug
 ```
 
-The APK is `app/build/outputs/apk/debug/app-debug.apk`. These commands use no device.
+The app APK is `app/build/outputs/apk/debug/app-debug.apk`. These commands use no device.
+`AdaptiveLayoutTest` uses Robolectric and simulated WindowManager folds to check
+live resizing, selected Episodes, navigation and player geometry. Run it alone
+with `./gradlew :app:testDebugUnitTest --tests '*AdaptiveLayoutTest'`.
 Tests discover the committed JSON files directly under `../../packages/domain/protocol`;
 there are no copied fixtures and no TypeScript execution in the Kotlin tests. A new
 sync file runs automatically, an unknown protocol document fails the inventory guard,
@@ -192,7 +222,7 @@ end-of-sample timezone behavior are preserved.
 
 ## Connection and sync
 
-First run presents the agreed welcome: Start on this phone or Connect to a server. Starting on this phone persists a Standalone Device
+First run presents the agreed welcome: Start on this device or Connect to a server. Starting on this device persists a Standalone Device
 session, creates its Default Playlist and creates the three FirstRun.tsx starter
 Views once. Their creation and once-only marker commit atomically; deleting them
 does not recreate them on restart. A fresh server Library also creates the starter
@@ -208,7 +238,7 @@ the existing HTTP/sync behavior; `DeviceLibrary` does that work locally. The
 Standalone Library uses a separate hashed database/file namespace (`standalone`)
 from every normalized server origin. Existing server database filenames, download
 paths/tags, preferences, cursors and pending outbox operations are preserved.
-Settings → This Device → Server says “None. This phone keeps everything itself.”
+Settings → This Device → Server says “None. This device keeps everything itself.”
 and opens the server connection screen with Back. Connecting offers **Bring it over**
 or **Not now**. Declining connects without uploading Standalone edits, keeps the two
 Libraries separate, and leaves the offer in Settings → This Device.
@@ -460,7 +490,7 @@ Device and with a connected server; also repeat durable State edits with that se
 stopped and check their replay after reconnecting. No milestone 4 emulator checks
 were performed in this worktree.
 
-1. Start fresh with no network: Start on this phone, three starter Views, Default
+1. Start fresh with no network: Start on this device, three starter Views, Default
    Playlist, and Getting started above Views. Subscribe, open a View, add Entries,
    then remove Entries and relaunch: completed steps stay ticked. Hide, reopen from
    Settings → Help, delete a starter View and relaunch. On a server, delay the initial
@@ -518,7 +548,7 @@ Run `:app:lintDebug` in the main environment; it was intentionally not run here.
 No emulator checks were performed for this implementation. Check these on a Device:
 
 1. Clear app data and launch with no server or network. Verify the welcome copy,
-   Start on this phone, Connect to a server, and both button/system Back routes.
+   Start on this device, Connect to a server, and both button/system Back routes.
    Start, relaunch and confirm three starter Views plus Default Playlist, no sync
    banner, and Settings' exact Server text. Delete a starter View and relaunch.
 2. Open Library +. Search a name and paste a valid feed address. Check Artwork,
@@ -589,11 +619,79 @@ belong to that Device; this new Android Device therefore starts with Stream grou
 Stop the demo server to check offline browsing, then restart/reconnect to exercise
 retry. A fresh demo invocation uses a new origin and a fresh local Library.
 
+## Android UI milestone
+
+The [round 22 review](../../UI-GRADE.md#android-round-22--phone-tablet-and-foldable--15-december-2026)
+met the 8.0 goal on phone, tablet and foldable. The review covered a single
+debug APK. Its [brief](../../docs/ui-grade/android-round-22/BRIEF.md) records the
+APK and capture hashes, the two runtimes and the Fold orientation fallback.
+
+After the review we aligned the tabletop columns, separated the selection bar
+from selected rows, and moved top-bar tooltips below their controls. The chart
+shows a midpoint only when it represents whole minutes. A failed reorder now
+explains what happened, and the app confirms the move only after saving it.
+These changes have local test coverage. The recorded grades apply to the
+reviewed APK.
+
+## Quick layout checks with APKsim
+
+For the [round 21 hybrid capture pilot](../../docs/ui-grade/android-round-21/README.md)
+use the [three-profile runner](../../scripts/android-ui/README.md). It matches the
+emulator display sizes and densities and isolates the fixture for each instance.
+The commands below use the stock profiles from the initial feasibility trial.
+
+On 14 December 2026 we ran the [round 20 debug APK](../../docs/ui-grade/android-round-20/BRIEF.md)
+in three simultaneous APKsim instances on one disposable Boat small Linux x86_64 VM
+(2 vCPUs, 4 GB). The Android CLI was 1.1.17205650 with experimental APKsim on API 37.
+The VM had 2,204 MiB available and zero swap used at the final sample after rotation
+and resizing. This trial used a prebuilt APK. It did not measure build memory or
+time a full grading run.
+
+With the Android CLI executable at `./android` and the debug build at `app.apk`,
+run these commands in a fresh VM with no credentials or personal data.
+
+```sh
+export ANDROID_CLI_APKSIM=1
+for profile in phone tablet foldable; do
+  ./android --no-metrics apksim -- app.apk --instance "$profile" --profile "$profile" \
+    --headless --system-bars --renderer software --audio null > "$profile.log" 2>&1 &
+done
+./android --no-metrics apksim -- instances
+```
+
+Once each screen has settled, use the profile name to address the instance.
+The JSON includes Compose labels and bounds in pixels. Capture with the simulator's
+own commands. For example, to save the tablet screen and inspect its controls, run
+
+```sh
+./android --no-metrics apksim -- ctl tablet dump-views > tablet.json
+./android --no-metrics apksim -- screenshot tablet tablet.png
+```
+
+For populated screens we bound the offline fixture to a loopback alias
+(`10.0.2.2:8765`) on that VM. APKsim shares the host network, so the usual
+emulator gateway mapping is absent. The demo media URL on `127.0.0.1` failed
+and all three instances fell back to the server audio endpoint. We observed the
+player clock advance and pause with silent media and audio output disabled.
+Use **Settings → Appearance → Dark** for dark captures. The simulator accepted
+`ctl phone night yes` but the screenshot remained byte-for-byte identical.
+
+Use these captures for quick layout checks alongside the emulator suite. The
+foldable preset was a flat 2208 × 1840 display at 420 dpi. Resizing it to
+1080 × 2424 exercised compact layout without generating a hinge event. Keep
+API 36 emulator evidence for grading fold transitions, keyboard occlusion,
+system bar insets and process recovery. Use hardware for accessibility,
+physical hinge usability, audio routing and performance. Stop the disposable
+VM after collecting the PNGs and JSON.
+
 ## Instrumented playback smoke test
 
 `FlowRunSmokeTest` connects to a disposable demo server, plays an Episode from the
 Default Playlist, opens and collapses the Now Playing drawer, and pauses playback.
-Use a disposable installation. `PodListTestRunner` clears app storage before launch,
+At expanded width it also checks the empty detail prompt, the selected Playlist,
+Back after reselection, and navigation away from and back to Playlists.
+Use only disposable devices for this run. Disconnect personal devices first.
+`PodListTestRunner` clears app storage before launch,
 and the test clears app data left by earlier component tests.
 
 Start the default demo seed from the repository root:

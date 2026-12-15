@@ -1,14 +1,107 @@
 # UI grade log
 
-PodList graded against `~/Documents/UI_Guidelines` (`CRITIQUE.md`), as a **web app**: an Android-first PWA, with the Mac app being the same build in an Electron window.
+PodList uses the full audit in `~/Documents/UI_Guidelines/CRITIQUE.md`. Each native client has its own platform criteria. The original web grades cover the Android-first PWA and its Electron wrapper.
 
 **Goal:** 9.0 overall (set by the owner, 7 Nov). Work through the checklist failures in the guide's order: blockers, then majors in the lowest-scoring category, then the lowest category, re-grading with a fresh agent after each batch.
 
-**Owner decisions (graded, not targeted):** (Correction, 12 Nov 2026: “light only” was never an owner decision; the web dark theme is simply not designed yet, so grading covers light appearance only.) Layout variant A (Views and Playlists as equal halves; lists, never capsules). Inter and Space Grotesk; blue primary #2b50c8; dark player bar. Unsubscribe asks for confirmation first, and can still be undone afterwards (8 Nov). A Playlist's Entries have a side panel like a View's (the open Episode, else the current one); Library, Trash and the other list pages stop at a reading width (8 Nov). "Rewind to here" shows on hover or focus, and always on touch (8 Nov).
+**Web design decisions** (8 November, clarified 12 November). Grade the owner's choices and preserve them when proposing changes. Variant A gives Views and Playlists equal halves and uses lists throughout. The typefaces are Inter and Space Grotesk, with blue primary `#2b50c8` and a dark player bar. Unsubscribe asks for confirmation and supports Undo. Playlist Entries have a side panel for the open Episode or current Entry, as in Views. Library, Trash and other lists stop at a reading width. “Rewind to here” appears on hover or focus and stays visible on touch. The web grades cover light appearance because the web dark theme was still undesigned.
+
+## Android tablets and foldables — 14 December 2026
+
+The [adaptive layout](docs/design/android.md#window-size-and-folds) passed 22 Android layout tests, including simulated book and tabletop hinges and live window resizing. The Pixel Tablet and Pixel 9 Pro Fold emulators (API 35) passed the Playlist navigation and playback smoke test against a disposable server. Five additional UI stability and sheet feedback tests passed on the tablet.
+
+## Android round 22 · phone, tablet and foldable · 15 December 2026
+
+All three independent [round 22 audits](docs/ui-grade/android-round-22/BRIEF.md) are complete. The median Overall reached **8.2 on phone, 8.1 on tablet and 8.0 on foldable**. Each layout met the 8.0 milestone. Median Platform fit was 8.5, 8.6 and 8.6 respectively. No reviewer confirmed a major checklist failure or blocker. The longer-term 9.0 goal remains separate.
+
+| Report | Target | Overall | Platform fit | Coverage |
+| --- | --- | ---: | ---: | ---: |
+| [Astra](docs/ui-grade/android-round-22/astra.md) | Phone | 8.2 | 8.5 | 51/75 (68.0%) |
+| [Astra](docs/ui-grade/android-round-22/astra.md) | Tablet | 8.5 | 8.8 | 52/76 (68.4%) |
+| [Astra](docs/ui-grade/android-round-22/astra.md) | Foldable | 8.1 | 8.6 | 52/76 (68.4%) |
+| [Fable](docs/ui-grade/android-round-22/fable.md) | Phone | 8.3 | 8.9 | 50/71 (70.4%) |
+| [Fable](docs/ui-grade/android-round-22/fable.md) | Tablet | 8.1 | 8.6 | 54/74 (73.0%) |
+| [Fable](docs/ui-grade/android-round-22/fable.md) | Foldable | 8.0 | 8.8 | 54/74 (73.0%) |
+| [Neon](docs/ui-grade/android-round-22/neon.md) | Phone | 7.8 | 8.1 | 50/70 (71.4%) |
+| [Neon](docs/ui-grade/android-round-22/neon.md) | Tablet | 7.7 | 8.0 | 53/72 (73.6%) |
+| [Neon](docs/ui-grade/android-round-22/neon.md) | Foldable | 7.6 | 8.2 | 53/72 (73.6%) |
+
+All three reviewers flagged the duplicate zero on the one-minute Listening stats chart and tight spacing in tabletop or enlarged layouts. Fable and Neon identified inconsistent first-run terminology and different left margins above and below the fold. Neon also found that top-bar tooltips covered focus outlines and the tablet selection bar blended into selected rows. Astra identified premature drag feedback in source. No failed drag was captured. The cause of the first Entry's movement when playback starts remains uncertain.
+
+Two evidence clarifications apply. The Fold Library frame labelled `behaviour/07-0-book` shows tabletop. Use `probes/01b-half-open` for book posture. A pixel recount in `probes/02-f7-02-selected` on each profile gives 7.24:1 for metadata text and 4.39:1 for the progress track against the same selected background. Those readings cover different elements.
+
+The phone landscape draft shows the full Name label at 18.3dp, up from 9.1dp. The field and both actions clear the keyboard. The keyboard still covers the Library rail item. On the tablet, the gap from Commute to its Switch action fell from 1,002dp to 394dp at normal size and from 842dp to 264dp at 200% type. On the tabletop Fold, the first Episode's Add and Play Now controls are fully visible below the hinge before and after scrolling. All three profiles recovered the draft in F9 after the process stopped. In F6 the original process was still running.
+
+All 566 JVM tests, 15 emulator tests and five capture verifier tests passed. Lint reported 43 warnings and no errors. Of 616 verified screenshot and tree pairs, 177 came from APKsim and 439 from API 36 emulators. The light Library tour needed a replay because the runner looked for Library in a stale menu tree. The Fold replay used the opposite flat orientation. Two of 93 measurements differed by 15.59dp, so all nine frames for that flow use emulator evidence. The other 91 matched within a pixel. This run retained the full emulator tours and provides no measured time saving.
+
+**After grading.** The working tree now omits fractional midpoint ticks on the whole-minute axis, waits for a committed move before confirming a drop, and uses consistent welcome and Playlist wording. Both tabletop panes use one width. Top-bar tooltips open below their controls, and a divider separates selection actions from the list. Both APKs built, 568 JVM tests passed and lint reported 43 warnings with no errors. These subsequent changes have not had another emulator tour or independent grade. Hardware input, TalkBack, physical hinge usability, release performance and production playback still need verification.
+
+## Android round 21 · phone, tablet and foldable · 15 December 2026
+
+All three independent audits of the [round 21 build](docs/ui-grade/android-round-21/BRIEF.md) are complete. The median Overall was **7.9 on phone, 8.1 on tablet and 7.6 on foldable**. Tablet reached the 8.0 milestone. Phone and foldable still need work under `pod-apx.35`.
+
+| Report | Target | Overall | Platform fit | Coverage |
+| --- | --- | ---: | ---: | ---: |
+| [Astra](docs/ui-grade/android-round-21/astra.md) | Phone | 7.8 | 6.9 | 49/73 (67.1%) |
+| [Astra](docs/ui-grade/android-round-21/astra.md) | Tablet | 8.1 | 8.5 | 51/75 (68.0%) |
+| [Astra](docs/ui-grade/android-round-21/astra.md) | Foldable | 7.7 | 8.4 | 51/75 (68.0%) |
+| [Fable](docs/ui-grade/android-round-21/fable.md) | Phone | 7.9 | 8.2 | 52/73 (71.2%) |
+| [Fable](docs/ui-grade/android-round-21/fable.md) | Tablet | 7.7 | 8.1 | 56/76 (73.7%) |
+| [Fable](docs/ui-grade/android-round-21/fable.md) | Foldable | 7.6 | 8.0 | 56/76 (73.7%) |
+| [Neon](docs/ui-grade/android-round-21/neon.md) | Phone | 7.9 | 6.9 | 64/74 (86.5%) |
+| [Neon](docs/ui-grade/android-round-21/neon.md) | Tablet | 8.1 | 8.1 | 64/76 (84.2%) |
+| [Neon](docs/ui-grade/android-round-21/neon.md) | Foldable | 7.4 | 6.9 | 64/76 (84.2%) |
+
+All three reviewers saw the phone's Name label clipped by about half in landscape. Astra and Neon capped Platform fit for this. Fable passed WIN-03 because the text, caret and actions remained visible. All three saw no Episode in the 150 dp tabletop list even after a short scroll. Neon also capped foldable Platform fit for this. Astra and Fable found the tablet Entries list too wide. The gap from Commute to its Switch action measured 1,002 dp. The reviewers also flagged identical menu names in adjacent panes, inconsistent capitalization, a heavy seek track and cramped Entry titles at 200% type.
+
+One source correction to Neon's KEY-08 finding applies to all three layouts. [MainActivity](apps/android/app/src/main/kotlin/app/podlist/MainActivity.kt#L94) already registers Select All, Undo and Redo with Android's keyboard shortcut panel. The captures did not show the panel. The table retains each reviewer's original scores and coverage.
+
+The new build changes compact landscape navigation and editing, hinge layout, rail selection, player spacing, input handling and control contrast. All 560 JVM tests passed, including 28 adaptive layout tests. Lint reported 43 warnings and no errors. Each of the three API 36 profiles passed five instrumentation tests and recovered its local draft after verified process death.
+
+This review uses 177 new APKsim pairs and 412 new emulator pairs from the same APK. Of the emulator captures, 247 cover platform behaviour, 36 are paired references and 129 are supporting controls. All 93 control measurements agreed within one physical pixel. The phone selection and Playlist history sequences used a fresh connection after the first attempt remained in a draft. The moving player lacked a stable still at F1 step 13, so the review includes a paused sequence and a separate playing sequence. Physical input, hinge feel, TalkBack, release performance and production playback remain unverified.
+
+## Android round 21 · hybrid capture pilot
+
+The [capture pilot](docs/ui-grade/android-round-21/README.md) paired 177 new APKsim screenshots and Compose trees with the same build's frozen API 36 emulator evidence. All 93 control comparisons across 36 reference screens were within one physical pixel. The emulator remains authoritative for system bars, keyboard, 200% text, input, lifecycle and fold transitions. This was a capture-method check on the round 20 build. No new grades were assigned.
+
+## Android round 20 · phone, tablet and foldable
+
+The [joint audit brief](docs/ui-grade/android-round-20/BRIEF.md) uses one debug APK on API 36 and 409 screenshot and accessibility-tree pairs. Each profile passed four UI stability tests and one sheet feedback test. The earlier rounds below cover the phone only.
+
+All three independent reviews are complete (`pod-apx.33`). The median Overall was **7.3 on phone, 6.7 on tablet and 7.0 on foldable**. Every reviewer scored Platform fit at 6.9 or lower on all three targets. No reviewer confirmed a blocker. Keyboard-only operation and drop reversal remain unverified.
+
+Grades are out of ten. Coverage counts applicable checklist items with a pass or fail verdict. Each reviewer decided which of the 81 checks applied. The table uses their raw counts, rounded to one decimal place.
+
+| Report | Target | Overall | Platform fit | Coverage |
+| --- | --- | ---: | ---: | ---: |
+| [Astra](docs/ui-grade/android-round-20/astra.md) | Phone | 7.1 | 6.9 | 46/77 (59.7%) |
+| [Astra](docs/ui-grade/android-round-20/astra.md) | Tablet | 6.8 | 6.8 | 48/77 (62.3%) |
+| [Astra](docs/ui-grade/android-round-20/astra.md) | Foldable | 7.0 | 6.9 | 48/77 (62.3%) |
+| [Fable](docs/ui-grade/android-round-20/fable.md) | Phone | 7.3 | 6.9 | 49/75 (65.3%) |
+| [Fable](docs/ui-grade/android-round-20/fable.md) | Tablet | 6.7 | 6.9 | 50/76 (65.8%) |
+| [Fable](docs/ui-grade/android-round-20/fable.md) | Foldable | 7.1 | 6.9 | 50/76 (65.8%) |
+| [Neon](docs/ui-grade/android-round-20/neon.md) | Phone | 7.4 | 6.9 | 42/70 (60.0%) |
+| [Neon](docs/ui-grade/android-round-20/neon.md) | Tablet | 6.7 | 6.5 | 42/70 (60.0%) |
+| [Neon](docs/ui-grade/android-round-20/neon.md) | Foldable | 7.0 | 6.9 | 42/70 (60.0%) |
+
+### Findings checked against the captures
+
+All three reviewers found the same two highest-priority problems. The landscape phone keyboard hides the Playlist editor (`pod-apx.4.43`). On tablet and foldable, the system gesture handle crosses the mini player's Play/Pause target (`pod-apx.4.44`). The captures show the overlap, but no missed tap. Drafts survived phone and tablet rotation, folding and reopening, and verified process death on all three profiles.
+
+- **Navigation and input.** Opening an Episode clears the parent podcast's selected state on both wider layouts. Injected Ctrl+A leaves one Episode selected on all three targets. Secondary click opens an Episode on both wider layouts. Track these under `pod-apx.4.45` through `pod-apx.4.47`. The OPML drop gap is based on source inspection (`pod-apx.4.49`).
+- **Contrast.** All three found legible enabled text. Fable passed APPEAR-04. Astra and Neon also measured the inactive seek track at 1.17:1 in light and 1.84:1 in dark. Keep the failure for the actionable track because the Android guide requires 3:1 for essential non-text detail (`pod-apx.4.48`).
+- **Rail and folds.** The Subscriptions heading shifts 80 dp when selection removes the rail. Neon counted a stability failure and Fable treated it as user-triggered. Keep the layout issue either way. At 200% the rail grows to about 98 dp and the label reaches its edge. There is still a gap before Default. In `fold/behaviour/03-1-tabletop`, the tree includes both Episode and Entries, with just 7 px of each visible. The first Play Now target crosses the fold midpoint in `07-1-tabletop`. See `pod-apx.4.50` and `pod-apx.4.51`.
+- **Sizing and context.** Sleep repeats its heading and stretches a short numeric field. On tablet the Name field, Search Episodes and the Episode page's Play Now button each span 732 dp. On the landscape phone only 28 px of Search Episodes are visible, with no Episode row. The Add to a Playlist sheet omits the Episode title. See `pod-apx.4.52` through `pod-apx.4.55`.
+
+### Evidence limits
+
+Fable opened 133/133 phone, 74/135 tablet and 66/141 foldable screenshots and used the UI trees alone for the remaining 136 captures. Hardware checks still need to establish physical keyboard and pointer behaviour, TalkBack traversal around the clipped Fold search result, the seek control's effective touch area and physical hinge usability.
+
+The demo Episode lists 45:12, while the silent file measures about 37:20. The mismatch needs a real-media check before drawing conclusions about playback. Timed interactions and release performance remain unmeasured. The separate [APKsim trial](apps/android/README.md#quick-layout-checks-with-apksim) did not contribute to these grades.
 
 ## Native iPhone
 
-The [iPhone functional tour](docs/ui-grade/iphone-tour.md) records the 14 December 2026 simulator checks for [the four-tab design](docs/design/iphone.md). The [original parity review](docs/ui-grade/iphone-parity.md) predates that implementation. Independent grading and physical-device evaluation are still open. The Android and Mac scores below apply only to those clients.
+iPhone work is paused. The [iPhone functional tour](docs/ui-grade/iphone-tour.md) records the 14 December 2026 simulator checks for [the four-tab design](docs/design/iphone.md). The [original parity review](docs/ui-grade/iphone-parity.md) predates that implementation. Independent grading and physical-device evaluation are still open. The Android and Mac scores below apply only to those clients.
 
 ## Android phone
 

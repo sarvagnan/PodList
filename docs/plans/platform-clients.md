@@ -1,10 +1,18 @@
 # Platform clients plan
 
-Status: agreed with the owner on 8 Nov 2026. Decision record: [ADR 0011](../adr/0011-a-client-per-platform-and-an-online-only-web-client.md). Work is tracked under bead `pod-apx`.
+The original [platform decision](../adr/0011-a-client-per-platform-and-an-online-only-web-client.md) dates from 8 November 2026. Beads tracks platform work under `pod-apx`.
+
+## Release status · 15 December 2026
+
+**V1 covers native Android, native Mac and their sync server.** The current focus is testing everyday use on hardware (`pod-6jf.2`). iPhone work is paused after the [simulator tour](../ui-grade/iphone-tour.md). Its unfinished work remains deferred under `pod-apx.28`.
+
+The [Android app](../../apps/android/README.md#build-and-test) now adapts to phones, tablets and both foldable displays. The [round 22 UI audit](../../UI-GRADE.md#android-round-22--phone-tablet-and-foldable--15-december-2026) met the 8.0 milestone with medians of 8.2 on phone, 8.1 on tablet and 8.0 on foldable. The subsequent chart, drag feedback, wording and layout fixes passed local tests. A device pass is still needed for those changes. The [functional checks](../../UI-GRADE.md#android-tablets-and-foldables--14-december-2026) cover simulated hinge geometry and emulator playback. Physical folding during playback, TalkBack, lock-screen controls, audio routing and interrupted downloads still need device checks (`pod-apx.4.6`).
+
+Mac and Android automated tests cover the latest playback, swipe and chapter fixes. Mac release checks still include real publisher transfers, sleep and wake, VoiceOver and media keys. Keep the Web upgrade from an installed PWA behind its separate real-device and HTTPS proxy checks (`pod-apx.2`). Electron packaging and other Apple targets are outside v1.
 
 ## What we're building
 
-This is the full set of clients. **The Android phone app comes first, then the Mac app, and only then the other screen sizes** (see Phases).
+The table describes the intended clients and integrations. The phases below record the original delivery plan.
 
 | Client | Stack | Screens | Local data, offline | Automation |
 |---|---|---|---|---|
@@ -44,7 +52,7 @@ The usual costs of one repository are handled by each client having its own buil
 
 - **The sync contract:** clients push operations and pull everyone else's (`/sync/push`, `/sync/pull`), and pull catalogue changes (`/library/changes`).
 - **The rules a native client must reimplement:** about 840 lines of TypeScript (`State`, `PlaylistRules`, `PlayedRules`, `TimelineRules`, `ViewQuery`, `Listening`).
-- **11 conformance vectors** define correct merge behaviour in any language (ADR 0007). They don't yet cover every change or View filtering.
+- **[Shared conformance vectors](../../packages/domain/protocol)** cover sync, View filtering, listening and server replay (ADR 0007).
 - **The product design:** about 10,000 lines of React and `docs/design/product-behaviour.md`. These describe what the product does. They are not a layout for the native apps to copy.
 - **Toolchains on this Mac:** Xcode 27.2 with an iPhone Duo simulator, and the Android SDK with API 37 and emulator profiles for phones, foldables, tablets and resizable desktop windows.
 
@@ -73,7 +81,7 @@ Each client gets its own UI grading, as its own target. The brief names that pla
 
 ## Screen sizes
 
-This is where each native app ends up. The Android phone and Mac layouts come first. They are built on the adaptive structures below from the first screen, so later sizes extend them without a rewrite, but only the current target is designed and checked until the others' turn. Layouts respond to the window and not to the device type.
+The available window and fold posture determine the [Android layout](../design/android.md). The Apple targets share domain and data code.
 
 **Android** is one adaptive app:
 
@@ -128,10 +136,10 @@ The same milestones in SwiftUI, in `apps/apple`. The project is set up as one mu
 
 ### 3. The other screen sizes
 
-Extends the two apps above. The order is chosen when phase 2 finishes.
+Android foldables and tablets came first in this phase (`pod-apx.32`).
 
-- **Android:** foldables, tablets, split screen and desktop windows.
-- **Apple:** iPhone, iPhone Duo and iPad, then CarPlay once the entitlement is granted.
+- Android now uses the same navigation stacks across phones, tablets and foldables. Desktop pointer, keyboard and window behaviour still need separate evaluation.
+- Apple has [initial builds](../../apps/apple/README.md#iphone-ipad-apple-tv-and-carplay) for iPhone, iPad, Apple TV and CarPlay. CarPlay requires an entitlement for use in a vehicle.
 
 Each new size gets its layout document, mock-ups and regrade.
 
@@ -143,7 +151,7 @@ Each new size gets its layout document, mock-ups and regrade.
 - Many tabs, with Play in one stopping the others (`BroadcastChannel`).
 - Remove the service worker, install manifest and tab lock from the web build.
 
-This doesn't wait for the native apps. It can be built alongside phase 1 and ships when it's ready, and the PWA retires with it (owner, 8 Nov 2026).
+The online client is implemented. Rollout still requires validating migration of pending offline work from the old PWA (`pod-apx.2`).
 
 ### 5. Electron for other desktops
 
@@ -158,4 +166,4 @@ Windows and Linux packaging, and the MCP server. The local data layer stays, and
 
 ## Not on the roadmap
 
-Watches, TVs and Vision Pro (owner, 8 Nov 2026: not at the moment). On 8 Dec 2026 the owner asked for a bare-minimum Apple TV app alongside the first iPhone, iPad and CarPlay builds (pod-apx.21); it is compiled, not yet run.
+Watches and Vision Pro remain out of scope. The initial Apple TV target is covered in phase 3.

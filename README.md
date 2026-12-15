@@ -28,12 +28,14 @@ Each platform gets its own client, built to feel at home on that platform.
 | Client | Built with | Works offline | Where it stands |
 |---|---|---|---|
 | Web | React, talks to the server | No, online only | Working. Any number of tabs. |
-| Android | Kotlin, Compose, Media3 | Yes | Phone app is feature complete and being polished. Tablets, foldables and Android Auto come later. |
-| Mac | SwiftUI | Yes | Main features are built. Final checks on a real Mac are in progress. |
+| Android | Kotlin, Compose, Media3 | Yes | One app for phones, foldables and tablets. Adaptive layouts and playback tested on emulators. Hardware checks remain. |
+| Mac | SwiftUI | Yes | Main features are built. Everyday playback and accessibility checks remain. |
 | Desktop (Electron) | The web UI with a local database | Yes | Runs on the Mac today. Windows and Linux packaging is planned. |
-| iPhone and iPad | SwiftUI, shared with the Mac app | Yes | Planned. |
+| iPhone and iPad | SwiftUI, shared with the Mac app | Yes | iPhone development paused after the simulator tour. iPad has an initial build. |
 
-The reasoning behind this split is in [ADR 0011](docs/adr/0011-a-client-per-platform-and-an-online-only-web-client.md), and the order of work is in the [platform plan](docs/plans/platform-clients.md).
+**V1 focuses on Android, the native Mac app and their sync server.** The [platform plan](docs/plans/platform-clients.md) records what has been tested and which release checks still need hardware.
+
+The reasoning behind this split is in [ADR 0011](docs/adr/0011-a-client-per-platform-and-an-online-only-web-client.md).
 
 ## How it fits together
 
@@ -46,7 +48,7 @@ packages/
   desktop/   Electron shell around the web UI.
 apps/
   android/   Native Android app (Gradle project).
-  apple/     Native Mac app, later iPhone and iPad (Swift package).
+  apple/     Swift package for Mac and the other Apple targets.
 deploy/      How the server is deployed, plus its systemd unit.
 docs/        Decision records, design notes, the sync protocol, UI grading reports.
 ```

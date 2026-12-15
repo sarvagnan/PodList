@@ -145,6 +145,8 @@ for text entry.
 
 ## iPhone, iPad, Apple TV and CarPlay
 
+iPhone development paused on 14 December 2026 after the [simulator tour](../../docs/ui-grade/iphone-tour.md). The native Mac app remains in the [v1 release scope](../../docs/plans/platform-clients.md).
+
 The iPhone uses [four tabs](../../docs/design/iphone.md). The iPad, Apple TV and CarPlay
 interfaces still have separate parity and verification work. The Xcode project packages the
 apps, the phone simulator test host, the Share extension and the widget bundle.

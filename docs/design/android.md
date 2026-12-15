@@ -1,6 +1,6 @@
-# Android phone layout (v1)
+# Android layout (v1)
 
-The selected Android phone presentation. Shared behaviour is authoritative in [product-behaviour.md](product-behaviour.md); [CONTEXT.md](../../CONTEXT.md) defines the domain language and [client duties](../protocol/client-duties.md) define what the client must do.
+The phone layout and its adaptations for foldables and tablets. Shared behaviour is authoritative in [product-behaviour.md](product-behaviour.md); [CONTEXT.md](../../CONTEXT.md) defines the domain language and [client duties](../protocol/client-duties.md) define what the client must do.
 
 Chosen by the owner on 9 Nov 2026 from four mocked variants: **A — Separate stacks**, **B — Shared directory**, **C — Last open**, and **D — Recommended mix**, which takes A's navigation and row actions and C's Now Playing sheet. D was then revised in review so that playback is built around its controls and not around names.
 
@@ -10,13 +10,23 @@ Prototype (throwaway, not production code): variant D, on branch `prototype/andr
 
 Material 3 components, Roboto through the system font, PodList blue `#2b50c8` as the seed colour, light and dark following the system. Material roles throughout, with dark surfaces toned independently and not inverted from light. Interactive targets are at least 48 × 48dp. Edge to edge.
 
-Build on `NavigationSuiteScaffold` and `ListDetailPaneScaffold` from the first screen. Only compact phone windows are designed here; other sizes are later work (see the [platform plan](../plans/platform-clients.md)).
+## Window size and folds
+
+Use a navigation rail when the window is at least 600dp wide and 320dp tall, except in tabletop posture. Other windows use a bottom bar. Selection and View editing leave the rail in place and disable its destinations. Only the bottom bar hides. The rail layout reserves the system navigation inset below the player.
+
+`ListDetailPaneScaffold` shows the directory and its detail together when Material allows two panes, normally at 840dp of window width. At the root, the detail area asks the reader to choose a View, Playlist or podcast. The directory highlights the parent item through Episode and settings pages and exposes its selected state to accessibility services. An empty directory provides its own creation action and omits the detail prompt. Choosing it again leaves Back history unchanged. Narrowing the window keeps the current detail visible. Widening it brings the directory back alongside it. Each destination keeps its own history.
+
+Below 480dp of window height, show one pane and keep the podcast title in the app bar. When typing in this layout, hide the mini player and give new Playlist and View editors the space used by their app bar. If the keyboard leaves less than 160dp of height, the New Playlist editor places its actions beside Name when at least 520dp wide at up to 110% type. Narrow windows and larger text keep a scrollable stack.
+
+The detail column and the nested Entries, Chapters and Episode pages in Now Playing have a maximum width of 592dp, including 16dp margins on each side. The Library, Podcast and Episode overflow buttons announce which pane they affect. In wide tabletop layouts the directory sits above the separating fold and detail below it. Both use the same centred column so their app bars and content edges align. When the lower pane has less than 320dp of height, the Podcast page puts Search Episodes in the app bar and Show podcast details in its menu so listeners can reach Episodes immediately.
+
+Expanded Now Playing uses the available space inside navigation. With at least 760dp of player width on a flat window, Artwork and controls sit side by side. Smaller flat windows stack them. A separating book hinge divides the two regions at the actual fold. In tabletop posture Artwork stays above the fold while controls scroll below it. Controls and setup forms are capped at 560dp for readability.
 
 ## Navigation
 
-- Bottom navigation bar: **Views · Playlists · Library**, three equal destinations. Each keeps its own back stack and place. All three use matching 24dp Material Symbols style vector pairs: outlined when unselected, filled when selected. Selected labels use onSurface and selected icons use onSecondaryContainer.
+- Bottom bar or navigation rail with **Views · Playlists · Library**, three equal destinations. Each keeps its own back stack and place. All three use matching 24dp Material Symbols style vector pairs: outlined when unselected, filled when selected. Selected labels use onSurface and selected icons use onSecondaryContainer.
 - Views and Playlists each open on a list of names. Opening one drills in; Back returns to that list. Playlists also lists Trash.
-- **Top app bar actions on the three destinations:** + (new View, new Playlist, Add podcasts) and a gear for **Settings**. The gear means app Settings on these roots; the Podcast page also uses it for Subscription settings. Views and Library offer Search in their top bars as well.
+- **Top app bar actions on the three destinations:** + (new View, new Playlist, Add podcasts) and a gear for **Settings**. The gear means app Settings on these roots; the Podcast page also uses it for Subscription settings. Views and Library offer Search in their top bars as well. Show tooltips below top-bar buttons to keep their focus outlines visible.
 - A single View or Playlist has Back, its name, and a pencil to edit it (the View's conditions, or the Playlist's settings).
 
 ## Episode rows
@@ -25,8 +35,8 @@ Artwork, title (wrapping; never truncated to one line), then a metadata line wit
 
 - Tap the title or row: Episode detail.
 - Play: Play Now in the Active Playlist.
-- Add: a half-height modal bottom sheet. Choose a Playlist (Active preselected, New Playlist at the end of the list), then **Play Next** or **Play Last**.
-- Long press starts selection. Selected rows replace Artwork with checkboxes and trailing buttons disappear. A contextual top bar shows the count; a bottom action bar offers Add to Playlist, Mark Played, Star and Download. When all selected Episodes are Played or Starred, that slot offers Mark Unplayed or Unstar.
+- Add opens a modal bottom sheet naming the Episode or giving the count for a batch. Its content can use up to three quarters of the window height. Choose a Playlist (Active preselected, New Playlist at the end of the list), then **Play Next** or **Play Last**.
+- A secondary click opens playback, Add and selection actions at the pointer. Long press starts selection. Ctrl+A selects the whole active list while editing controls retain their own text shortcuts. Selected rows replace Artwork with checkboxes and trailing buttons disappear. A contextual top bar shows the count; a bottom action bar offers Add to Playlist, Mark Played, Star and Download. When all selected Episodes are Played or Starred, that slot offers Mark Unplayed or Unstar.
 - After an action: a snackbar with Undo, above the player and navigation.
 - Toggle icons show current state: outline Star and download arrow until Starred or downloaded; filled Star or downloaded check once set. Mark Played uses double checks, Mark Unplayed a replay arrow; the green check circle belongs to Subscribed. Labels name the action (Mark Played / Mark Unplayed, Download / Remove download).
 - Episode metadata uses bodyMedium (14sp). Selected rows use secondaryContainer and a checkbox; the list itself never becomes a focusable accessibility node.
@@ -43,7 +53,7 @@ Subscriptions grouped by their Download Rule on this Device. A titleMedium/onSur
 
 ## Mini player
 
-Sits above the navigation bar on every screen whenever the Active Playlist has a current Entry, including straight after launch, when it shows that Entry paused at its Position (owner, 9 Nov 2026). Audio never starts by itself. 72dp high with a progress line along its bottom edge.
+Sits above the navigation bar on every screen whenever the Active Playlist has a current Entry, including straight after launch, when it shows that Entry paused at its Position (owner, 9 Nov 2026). Audio never starts by itself. The bar is 72dp high with a progress line along its bottom edge. The controls stay together in a centred group up to 560dp wide.
 
 Left to right: **Artwork · back 15 · Play/Pause · forward 30 · Playlist**. Controls are 48dp.
 
@@ -58,7 +68,7 @@ A persistent bottom sheet that expands from the mini player and leaves the navig
 
 Top to bottom: handle, "Now Playing · {Playlist}" and collapse; Artwork; previous Chapter, Chapter name and number, next Chapter; seek bar with Chapter ticks and elapsed/remaining; **back 15 · Play/Pause · forward 30**, the largest controls on the screen; a two-column grid of equal-width icon-over-label actions for speed, Sleep, **Episode**, **Chapters** and **Entries · N next**. Chapters uses its own chapter-list/bookmark glyph. End of Chapter is offered in Sleep only when the current Episode has Chapters; the last Chapter may stop at the Episode boundary.
 
-Artwork is capped at the smaller of 320dp, 45% of the viewport height and the available width. Keep the artwork/control group together with a 16dp gap and give transport generous vertical space; retain the scroll fallback at enlarged text sizes.
+In a stacked player, cap Artwork at the smallest of 320dp, 45% of the viewport height and the available width. When Artwork has its own pane, it can use up to 400dp within that pane. Keep the artwork and controls together with a 16dp gap and let controls scroll at enlarged text sizes.
 
 The podcast and Episode names are left out here too. The Chapter name stays, because many podcasts have no Chapter Artwork. The Episode button leads to the full details.
 
@@ -68,7 +78,7 @@ Predictive back in this order: close any Add sheet, then nested player pages (Ep
 
 ## Settings
 
-A full screen reached from the gear. Sections: **Playback** (Speed, Skip intro, Skip outro, Volume boost), **Your listening** (Listening stats), **Your podcasts** (Import OPML, Export OPML), **Playlists** (Keep deleted Playlists), **This Device** (Server), **Help** (Getting started). Setting values sit 8dp below their labels at every text size, including OPML. Help explains each section once; choice sheets carry longer explanations. Settings rows use text without leading icons, including OPML, so every label shares the content keyline. Appearance changes update Compose and the native window in place, keeping the same live list index and pixel offset. The application night override remains persisted for the next launch/splash. Keyboard shortcuts appear in Android’s system panel only.
+A full screen reached from the gear. Sections include **Playback Settings** (Speed, Skip intro, Skip outro, Volume boost), **Your listening** (Listening stats), **Your podcasts** (Import OPML, Export OPML), **Playlists** (Keep deleted Playlists), **This Device** (Server), **Help** (Getting started). Setting values sit 8dp below their labels at every text size, including OPML. Help explains each section once; choice sheets carry longer explanations. Settings rows use text without leading icons, including OPML, so every label shares the content keyline. Appearance changes update Compose and the native window in place, keeping the same live list index and pixel offset. The application night override remains persisted for the next launch/splash. Keyboard shortcuts appear in Android’s system panel only.
 
 ## Agreed for milestone 4
 
@@ -81,8 +91,8 @@ Chosen by the owner on 9 Nov 2026. Prototype (throwaway, not production code): b
 - **Podcast page** (owner, 10 Nov 2026): compact header with who makes the podcast, a Search Episodes bar and the Episode count. Pulling down reveals artwork and description. Before subscribing the top bar has Subscribe; once subscribed its actions are gear · green check · overflow (last, disabled while Unsubscribe is armed), and tapping the check turns it into an Unsubscribe button that a second tap confirms, with no dialog (owner, 10 Nov 2026). Gear, check and overflow sit at standard 48dp pitch. The check and pending spinner use the same 48dp slot. Arming hides the gear and expands the Unsubscribe button to the left over its space (and the hidden Undo space when enlarged text needs it); its right edge and overflow stay anchored. Disarming restores the gear at exactly its original position. Keep the Subscribe-to-pending transition synchronous with the tap, and retain the fixed header busy seam so delayed responses never move content. Keyboard shortcuts are never shown in the phone app; Undo (Ctrl+Z) and Redo (Ctrl+Shift+Z) are registered with Android's own Keyboard Shortcuts panel (Meta+/) (owner, 10 Nov 2026).
 - **Subscription settings:** opened with the gear on the Podcast page. Unsubscribe isn't here. Unchanged values read Default and name what they inherit.
 - **Listening stats:** one scrolling page reached from Settings, with all three periods visible at once, a 30-day chart that can be tapped and a table view. Short stat labels each have a 48dp info button revealing a concise definition beside that stat; Episodes finished also explains Rewind/Unplayed effects. There is no long About section. The selected date, per-screen Episode selections and explicit selection clears persist in the local browsing context; restoration prunes missing Episodes and never transfers a batch to another screen.
-- **First run** ([ADR 0012](../adr/0012-a-device-can-work-without-a-server.md)): a Welcome screen offers **Start on this phone** or **Connect to a server**. Either leads to the Getting started card above the starter Views on Views. Getting started appears only on the screen the app opens to, not on other Views. It is a skippable introduction with three numbered points: adding podcasts, what Views do and what Playlists hold. The wording stays visible, with no completed states, check marks or “(done)” labels. It hides once the loaded Library has a Subscription, after any open Add flow closes; subscribing never closes that flow or clears its input. Settings can reopen it until dismissed, even with Subscriptions. Loading preserves the last visibility decision and never counts as an empty Library. Android’s landing screen is the Views overview. Individual empty Views keep their short empty state, with **Add podcasts** when the Library is empty. Connecting a Standalone Device shows what will move before offering **Bring it over** or **Not now**, and the offer stays in Settings.
-- **OPML:** a **Your podcasts** section in Settings, after Your listening, holds **Import OPML** and **Export OPML**, aligned with the other text-only Settings rows. Both use Android's file picker.
+- **First run** ([ADR 0012](../adr/0012-a-device-can-work-without-a-server.md)): a Welcome screen offers **Start on this device** or **Connect to a server**. Either leads to the Getting started card above the starter Views on Views. Getting started appears only on the screen the app opens to, not on other Views. It is a skippable introduction with three numbered points: adding podcasts, what Views do and what Playlists hold. The wording stays visible, with no completed states, check marks or “(done)” labels. It hides once the loaded Library has a Subscription, after any open Add flow closes; subscribing never closes that flow or clears its input. Settings can reopen it until dismissed, even with Subscriptions. Loading preserves the last visibility decision and never counts as an empty Library. Android’s landing screen is the Views overview. Individual empty Views keep their short empty state, with **Add podcasts** when the Library is empty. Connecting a Standalone Device shows what will move before offering **Bring it over** or **Not now**, and the offer stays in Settings.
+- **OPML:** a **Your podcasts** section in Settings, after Your listening, holds **Import OPML** and **Export OPML**, aligned with the other text-only Settings rows. Both use Android's file picker. Settings also accepts a single dropped content URI for an OPML file. Both import paths show the same preview before confirmation.
 
 Undo in the top bar; Redo on the snackbar after Undo and Ctrl+Shift+Z. The reversal snackbar says “Undone: <action>”.
 
