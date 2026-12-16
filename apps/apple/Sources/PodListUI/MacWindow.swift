@@ -20,7 +20,7 @@ public struct PodListWindow: SwiftUI.View {
     @State private var podcastEpisodes = PodcastEpisodeSelectionSource()
     @State private var playbackBarHeight: CGFloat = 0
     @State private var columns = NavigationSplitViewVisibility.all
-    @State private var windowWidth: Double?
+    @State private var paneLayoutWidth: Double?
     @State private var sceneInspectorEnabled: Bool?
     @State private var inspectorExplicitlyOpened = false
     @SceneStorage("PodList.windowContext.v1") private var savedContext: Data?
@@ -57,7 +57,12 @@ public struct PodListWindow: SwiftUI.View {
         .frame(minWidth: 760, minHeight: 500)
         .onGeometryChange(for: Double.self) { $0.size.width } action: { width in
             guard width.isFinite, width > 0 else { return }
-            windowWidth = width
+            // Only the pane and toolbar breakpoints affect this root. Leave
+            // per-pixel sizing to the table and split view during a resize.
+            if let old = paneLayoutWidth,
+               (old >= LibraryPanes.threePaneWidth) == (width >= LibraryPanes.threePaneWidth),
+               (old <= 1_100) == (width <= 1_100) { return }
+            paneLayoutWidth = width
             if contextLoaded { updatePanes(.layoutChanged) }
         }
         .alert("Cannot Open PodList Link", isPresented: Binding(get: { linkError != nil }, set: { if !$0 { linkError = nil } })) {
@@ -117,7 +122,7 @@ public struct PodListWindow: SwiftUI.View {
     private func setInspectorVisible(_ visible: Bool) {
         let preferenceChanged = visible != inspectorEnabled
         sceneInspectorEnabled = visible
-        if !visible || (windowWidth ?? .infinity) < LibraryPanes.threePaneWidth {
+        if !visible || (paneLayoutWidth ?? .infinity) < LibraryPanes.threePaneWidth {
             updatePanes(.inspector(visible))
         }
         if preferenceChanged { defaultInspectorVisible = visible }
@@ -128,7 +133,7 @@ public struct PodListWindow: SwiftUI.View {
     }
 
     private func updatePanes(_ action: LibraryPanes.Action, requestedColumns: NavigationSplitViewVisibility? = nil) {
-        let panes = paneState.applying(action, width: windowWidth ?? .infinity)
+        let panes = paneState.applying(action, width: paneLayoutWidth ?? .infinity)
         if !panes.inspector {
             if inspectorExplicitlyOpened, case .sidebar(true) = action {
                 // Revealing the sidebar can widen the native window. Preserve the
@@ -144,14 +149,14 @@ public struct PodListWindow: SwiftUI.View {
 
     private func inspectorPresentation(hasSelection: Bool) -> Binding<Bool> {
         window.inspectorPresentation(Binding(get: {
-            guard let windowWidth else { return false }
-            return paneState.presentsInspector(width: windowWidth, hasSelection: hasSelection, enabled: inspectorEnabled)
+            guard let paneLayoutWidth else { return false }
+            return paneState.presentsInspector(width: paneLayoutWidth, hasSelection: hasSelection, enabled: inspectorEnabled)
         }, set: { presented in
             // The framework can report a dismissal after selection or layout
             // has already hidden the pane. Only an open pane can be dismissed.
-            guard !presented, let windowWidth,
-                  paneState.presentsInspector(width: windowWidth, hasSelection: hasSelection, enabled: inspectorEnabled),
-                  windowWidth < LibraryPanes.threePaneWidth || !window.selection.isEmpty else { return }
+            guard !presented, let paneLayoutWidth,
+                  paneState.presentsInspector(width: paneLayoutWidth, hasSelection: hasSelection, enabled: inspectorEnabled),
+                  paneLayoutWidth < LibraryPanes.threePaneWidth || !window.selection.isEmpty else { return }
             setInspectorVisible(false)
         }))
     }
@@ -179,7 +184,7 @@ public struct PodListWindow: SwiftUI.View {
         let stored = storeRequest == nil ? nil : storeRows
         let episodeSelection = LibraryEpisodeSelection(window: window, library: library,
                                                        deletedPlaylist: deletedPlaylist, podcastEpisodes: podcastEpisodes, stored: stored)
-        let inspectorState = EpisodeInspectorState(width: windowWidth, enabled: inspectorEnabled,
+        let inspectorState = EpisodeInspectorState(width: paneLayoutWidth, enabled: inspectorEnabled,
                                                    presentation: inspectorPresentation, setVisible: setInspectorVisible)
         let followUp = window.followUpActions(in: library) { app.library }
         return NavigationSplitView(columnVisibility: sidebarPresentation) {
@@ -324,7 +329,7 @@ public struct PodListWindow: SwiftUI.View {
         let showsEpisodeInspector = window.supportsEpisodeInspector
         let playlist = toolbarPlaylist(library)
         let hasPlaylistSections = app.editing != nil && (playlist != nil || deletedPlaylist != nil)
-        let sectionsBelowToolbar = hasPlaylistSections && (windowWidth ?? .infinity) <= 1_100
+        let sectionsBelowToolbar = hasPlaylistSections && (paneLayoutWidth ?? .infinity) <= 1_100
         let title = podcastFeed == nil ? deletedPlaylist?.name ?? library.title(window.destination) : "Podcast"
         return VStack(spacing: 0) {
             if sectionsBelowToolbar {
@@ -1167,6 +1172,7 @@ private struct EpisodeInspectorToggle: SwiftUI.View {
 }
 
 private struct EpisodeInspectorHost: ViewModifier {
+    @State private var recorder = PaneWidthRecorder(range: PaneWidths.inspectorMinimum...PaneWidths.inspectorMaximum)
     let selection: LibraryEpisodeSelection
     let inspector: EpisodeInspectorState
     let app: ApplicationModel
@@ -1183,11 +1189,12 @@ private struct EpisodeInspectorHost: ViewModifier {
                 .inspectorColumnWidth(min: PaneWidths.inspectorMinimum,
                                       ideal: window.initialPaneWidths.inspector, max: PaneWidths.inspectorMaximum)
                 .onGeometryChange(for: Double.self) { $0.size.width } action: { width in
-                    if width != window.paneWidths.inspector,
-                       (PaneWidths.inspectorMinimum...PaneWidths.inspectorMaximum).contains(width) {
-                        window.paneWidths.inspector = width
+                    recorder.changed = { value in
+                        if window.paneWidths.inspector != value { window.paneWidths.inspector = value }
                     }
+                    recorder.record(width)
                 }
+                .onDisappear { recorder.flush() }
         }
     }
 }

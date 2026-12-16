@@ -247,7 +247,7 @@ private func restoreEpisodeRows(_ context: WindowContext, in library: LibraryMod
     window.restore(WindowContext(paneWidths: .init(sidebar: 270, inspector: 360)))
     #expect(window.initialPaneWidths.sidebar == 270)
 
-    let recorder = SidebarWidthRecorder()
+    let recorder = PaneWidthRecorder()
     recorder.changed = { window.paneWidths.sidebar = $0 }
     recorder.record(305)
     #expect(window.paneWidths.sidebar == 270)
@@ -267,8 +267,19 @@ private func restoreEpisodeRows(_ context: WindowContext, in library: LibraryMod
     #expect(WindowModel().initialPaneWidths.sidebar == 225)
 }
 
+@MainActor @Test func inspectorRecordingCoalescesAndKeepsTheLastValidSize() {
+    let recorder = PaneWidthRecorder(range: PaneWidths.inspectorMinimum...PaneWidths.inspectorMaximum)
+    var values: [Double] = []
+    recorder.changed = { values.append($0) }
+    for width in [350.0, 369, 389, 0, .infinity, 900] { recorder.record(width) }
+    #expect(values.isEmpty)
+    recorder.flush()
+    recorder.flush()
+    #expect(values == [389])
+}
+
 @MainActor @Test func sidebarRecordingAcceptsBoundsAndIgnoresCollapsedOrInvalidWidths() {
-    let recorder = SidebarWidthRecorder()
+    let recorder = PaneWidthRecorder()
     var recorded: [Double] = []
     recorder.changed = { recorded.append($0) }
     for width in [180.0, 225, 320] {
