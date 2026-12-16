@@ -389,24 +389,40 @@ final class NativeEpisodeTitleCell: NativeEpisodeCell {
         ordinal.font = .monospacedDigitSystemFont(ofSize: NSFont.systemFontSize, weight: .regular)
         ordinal.isHidden = true
 
-        container.setContentHuggingPriority(.defaultLow, for: .horizontal)
-        container.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
-
         configure(add, image: Symbols.add, help: "Add to a playlist", action: #selector(addEpisode))
         configure(play, image: Symbols.play, help: "Play now", action: #selector(playEpisode))
-        let row = NSStackView(views: [ordinal, container, playback, downloaded, add, play])
-        row.spacing = 8
-        row.alignment = .centerY
-        row.distribution = .fill
-        row.setHuggingPriority(.defaultLow, for: .horizontal)
-        addSubview(row)
-        row.translatesAutoresizingMaskIntoConstraints = false
-        NSLayoutConstraint.activate([
-            row.leadingAnchor.constraint(equalTo: leadingAnchor),
-            // Keep the row buttons clear of the column edge and the next column.
-            row.trailingAnchor.constraint(equalTo: trailingAnchor, constant: -4),
-            row.centerYAnchor.constraint(equalTo: centerYAnchor)
-        ])
+        for view in [ordinal, container, playback, downloaded, add, play] { addSubview(view) }
+    }
+
+    // NSTableView provides the cell size. Lay out the fixed accessories once per
+    // resize without building and solving a stack of constraints for every row.
+    override func layout() {
+        super.layout()
+        let rtl = userInterfaceLayoutDirection == .rightToLeft
+        var trailing = max(0, bounds.width - 4)
+        func place(_ view: NSView, x: CGFloat, width: CGFloat, height: CGFloat) {
+            view.frame = NSRect(x: rtl ? bounds.width - x - width : x,
+                                y: floor((bounds.height - height) / 2), width: width, height: height)
+        }
+        func accessory(_ view: NSView, size: NSSize) {
+            let width = min(trailing, ceil(size.width))
+            trailing -= width
+            place(view, x: trailing, width: width, height: ceil(size.height))
+            trailing = max(0, trailing - 8)
+        }
+        let buttonSize = NSSize(width: 28, height: 28)
+        if !play.isHidden { accessory(play, size: buttonSize) }
+        if !add.isHidden { accessory(add, size: buttonSize) }
+        if !downloaded.isHidden { accessory(downloaded, size: downloaded.intrinsicContentSize) }
+        if !playback.isHidden { accessory(playback, size: playback.intrinsicContentSize) }
+        var leading: CGFloat = 0
+        if !ordinal.isHidden {
+            let size = ordinal.intrinsicContentSize
+            let width = min(trailing, ceil(size.width))
+            place(ordinal, x: 0, width: width, height: ceil(size.height))
+            leading = min(trailing, width + 8)
+        }
+        place(textContainer, x: leading, width: trailing - leading, height: textContainer.intrinsicContentSize.height)
     }
 
     required init?(coder: NSCoder) { nil }
@@ -418,8 +434,6 @@ final class NativeEpisodeTitleCell: NativeEpisodeCell {
         button.toolTip = help
         button.target = self
         button.action = action
-        button.widthAnchor.constraint(equalToConstant: 28).isActive = true
-        button.heightAnchor.constraint(equalToConstant: 28).isActive = true
     }
 
     func present(_ row: any NativeEpisodeRow, podcast name: String, podcastPage: Bool, inPlaylist: Bool,
@@ -434,6 +448,7 @@ final class NativeEpisodeTitleCell: NativeEpisodeCell {
         }
         let number = row.ordinal
         if lastOrdinal != number {
+            needsLayout = true
             lastOrdinal = number
             if let number {
                 ordinal.stringValue = Presentation.ordinal(number)
@@ -502,9 +517,9 @@ final class NativeEpisodeTitleCell: NativeEpisodeCell {
 
     func setActions(visible: Bool, enabled: Bool, showBorders: Bool, inPlaylist: Bool) {
         let hideAdd = !visible || inPlaylist
-        if add.isHidden != hideAdd { add.isHidden = hideAdd }
+        if add.isHidden != hideAdd { add.isHidden = hideAdd; needsLayout = true }
         let hidePlay = !visible
-        if play.isHidden != hidePlay { play.isHidden = hidePlay }
+        if play.isHidden != hidePlay { play.isHidden = hidePlay; needsLayout = true }
         if add.isEnabled != enabled { add.isEnabled = enabled }
         if play.isEnabled != enabled { play.isEnabled = enabled }
         if add.showBorder != showBorders { add.showBorder = showBorders }
@@ -515,13 +530,14 @@ final class NativeEpisodeTitleCell: NativeEpisodeCell {
         let previous = live
         guard previous != value else { return }
         live = value
-        if previous.downloaded != value.downloaded { downloaded.isHidden = !value.downloaded }
+        if previous.downloaded != value.downloaded { downloaded.isHidden = !value.downloaded; needsLayout = true }
         if previous.mark != value.mark { updatePlaybackMark() }
     }
 
     private func updatePlaybackMark() {
         let mark = showsPlaybackMark ? live.mark : nil
         guard mark != lastDisplayedMark else { return }
+        needsLayout = true
         lastDisplayedMark = mark
         let hide = mark == nil
         if playback.isHidden != hide { playback.isHidden = hide }

@@ -15,6 +15,32 @@ func nativeTableFixture(_ rows: any NativeEpisodeRows, width: CGFloat = 660, pod
 }
 
 @MainActor
+@Test func titleCellReclaimsHiddenActionsAndPreservesHitAreasOnReuse() async throws {
+    let library = try await fixtureModel()
+    let cell = NativeEpisodeTitleCell()
+    cell.frame = NSRect(x: 0, y: 0, width: EpisodeTableLayout.minimumTitleWidth, height: 43)
+    cell.present(library.row("a"), podcast: "Podcast", podcastPage: false, inPlaylist: false,
+                 showsPlaybackMark: true, selected: false, isDownloaded: { _ in true })
+    let text = try #require(cell.label.superview)
+    for (visible, playlist, count) in [(true, false, 2), (true, true, 1), (false, false, 0), (true, false, 2)] {
+        cell.setActions(visible: visible, enabled: true, showBorders: true, inPlaylist: playlist)
+        cell.layoutSubtreeIfNeeded()
+        let buttons = cell.subviews.filter { $0 is NSButton && !$0.isHidden }
+        #expect(buttons.count == count)
+        #expect(text.frame.width > 0)
+        let visibleViews = cell.subviews.filter { !$0.isHidden }
+        for view in visibleViews {
+            #expect(cell.bounds.contains(view.frame))
+            #expect(!visibleViews.contains { $0 !== view && $0.frame.intersects(view.frame) })
+        }
+        for button in buttons {
+            #expect(button.frame.size == NSSize(width: 28, height: 28))
+        }
+        if let play = buttons.last { #expect(play.frame.maxX == cell.bounds.maxX - 4) }
+    }
+}
+
+@MainActor
 @Test func sameWidthDestinationChangeUpdatesColumnsWithoutReloadingRows() async throws {
     let library = try await fixtureModel()
     let scroll = NativeEpisodeScrollView(podcast: false)
@@ -254,8 +280,7 @@ private func flushNativeTableUpdate() async {
     #expect(chapters.item(withTitle: "Start")?.isEnabled == true)
 
     let cell = try #require(table.view(atColumn: 0, row: 0, makeIfNecessary: false))
-    let stack = try #require(cell.subviews.first as? NSStackView)
-    let button = try #require(stack.arrangedSubviews.first { $0 is NSButton && !$0.isHidden })
+    let button = try #require(cell.subviews.first { $0 is NSButton && !$0.isHidden })
     let buttonPoint = button.convert(NSPoint(x: button.bounds.midX, y: button.bounds.midY), to: nil)
     #expect(try button.menu(for: rightClick(at: buttonPoint))?.items.map(\.title) == rowMenu.items.map(\.title))
 }
