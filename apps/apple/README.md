@@ -736,6 +736,12 @@ window supplies the target time of that refresh.
 This measures input to first presented frame at the VM display cadence, with
 SwiftUI appearance and AppKit visibility as the result markers.
 
+For New Playlist the tour also records when the key sheet owns an editable
+field editor. This focus timestamp is independent of the first displayed
+frame. The test then types a character without clicking the field, verifies
+the value and deletes it. The automation delay before typing is excluded
+from both measurements. Neither timestamp measures animation completion.
+
 For each Inspector path, `timings.txt` also reports input to selection handling,
 selection handling to shell body evaluation, and shell body evaluation to the
 first frame. Each phase has its own sample count, p75 and maximum. The final
@@ -773,19 +779,48 @@ with `response_ms` on measured results. The profiler perturbs that run's timings
 
 #### Release timing check on 16 December 2026
 
-The local demo run on macOS 27.2 used a 4-CPU, 8 GiB Tart guest in Light
-appearance. The guest settled after 717 seconds. All seven interactions
-produced five samples after warm-up. Filtering reached 152 ms at p75. Sidebar
-navigation to New this week took 514 ms, Settings 281 ms and New Playlist
-846 ms. The Inspector title appeared in 285 ms when opening the pane, 379 ms
-when changing selection and 255 ms during playback. Only filtering met the
-200 ms target. Settings completed each time without reproducing the earlier hang.
+The Light demo tour ran on macOS 27.2 in disposable Tart guests with four
+virtual CPUs and 8 GiB RAM. Both builds used the same timing probes, three
+warm-ups and five measured samples per action. Values below are p75 in ms.
+The baseline used `912f1399` with the new editor probe. The final build
+includes the native row layout and pane changes.
 
-This run included the native table layout changes and preceded the final
-Refresh All message correction. It used neither a large Library nor a physical
-display. The New Playlist sheet result includes system presentation. Measure
-first usable input separately on matched builds before attributing the delay
-to app code (`pod-apx.5.154`). Large-library navigation remains open in `pod-xyp`.
+| Action | Baseline | Final |
+| --- | ---: | ---: |
+| Sidebar to New this week | 930 | 544 |
+| Open Inspector | 413 | 235 |
+| Select another Episode | 432 | 298 |
+| Select during playback | 810 | 217 |
+| New Playlist keyboard focus | 266 | 163 |
+| New Playlist first displayed frame | 804 | 621 |
+| Open Settings | 431 | 498 |
+| Filter Episodes | 191 | 118 |
+
+Only filtering and the separate keyboard focus measurement met 200 ms on
+the final run. The focus test entered and deleted a character without a
+click on every visit. Opening the Inspector spent 120 ms at p75 reaching
+selection handling. Changing selection took 216 ms to reach that point.
+Inspector body evaluation after handling took 4 and 12 ms respectively.
+These are independent percentiles.
+
+The baseline hit the guest settle timeout at load 1.32. The final guest
+settled after 708 seconds. Earlier on the same day the sidebar measured
+514 ms and Settings 281 ms. Guest variability limits conclusions about the
+change in end-to-end times. Settings opened on every attempt. A separate
+trial storing built sheet content measured 913 ms to the New Playlist
+frame and 592 ms for Settings. That experiment was removed. The prior
+system sheet and Reduce Motion comparisons are recorded in `pod-apx.5.146`.
+
+In a paired debug test on the host, creating, populating and resizing
+20 Episode title cells from 410 to 234 pt took 74.7 ms at p75 with the
+original stack and 34.3 ms with direct placement. The test alternated the
+order of the two implementations for 30 trials after four warm-ups.
+This isolates cell cost. It excludes window presentation and scrolling.
+The final build also coalesces Inspector width persistence and updates
+the window layout only across pane or toolbar breakpoints. Large-Library
+navigation (`pod-xyp`), Inspector response (`pod-apx.5.148`) and Settings
+(`pod-apx.5.89`) remain open. These runs used a small fixture and virtual
+displays.
 
 #### Compare with Electron in the same VM
 

@@ -1930,6 +1930,13 @@ final class PodListUITour: XCTestCase {
             try ready(library.buttons["Open Market Hours, Subscription"])
 
             if perform("playlist", until: newPlaylist, input: { app.typeKey("n", modifierFlags: [.command, .shift]) }) {
+                // Verify the initial editor really accepts input without a click.
+                // Do not charge the automation delay to either in-app timing.
+                let name = newPlaylist.textFields["Playlist Name"]
+                try ready(name)
+                app.typeKey("x", modifierFlags: [])
+                assertValue("x", of: name)
+                app.typeKey(.delete, modifierFlags: [])
                 try dismissSheet("Cancel")
             }
 
@@ -2041,6 +2048,7 @@ final class PodListUITour: XCTestCase {
             summary("inspector", "Select Episode → Episode Inspector (pane opens)", phases: true),
             summary("inspector-open", "Select Episode → Episode Inspector (pane stays open)", loggedAs: "inspector", phases: true),
             summary("playlist", "Shift-Cmd-N → New Playlist sheet"),
+            summary("playlist", "Shift-Cmd-N → editable Name field owns keyboard focus", loggedAs: "playlist-editor"),
             summary("settings", "Cmd-, → Settings window"),
             summary("filter", "Final e in rice → filtered Episode list"),
         ]

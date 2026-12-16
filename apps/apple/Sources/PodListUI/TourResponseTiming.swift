@@ -94,6 +94,7 @@ public final class TourResponseTiming {
     private var lastInput: NSEvent?
     private var inputIntervals: [Step: OSSignpostIntervalState] = [:]
     private var lastMeasuredInput: [Step: TimeInterval] = [:]
+    private var lastPlaylistEditorInput: TimeInterval?
     private var pending: (step: Step, input: TimeInterval, appeared: TimeInterval, interval: OSSignpostIntervalState?, inspectorID: String?)?
     private var inspectorPhases: InspectorPhases?
     private var displayLink: CADisplayLink?
@@ -122,6 +123,18 @@ public final class TourResponseTiming {
         for step in Step.allCases where step.matches(event) {
             inputIntervals[step] = signposter.beginInterval(step.signpostName, id: signposter.makeSignpostID())
         }
+    }
+
+    // New Playlist has one field. Record when it actually owns the key window's
+    // editable field editor, independently of the sheet's first visible frame.
+    fileprivate func checkPlaylistEditor(in window: NSWindow) {
+        guard let event = lastInput, Step.playlist.matches(event),
+              lastPlaylistEditorInput != event.timestamp, window.isKeyWindow,
+              let editor = window.firstResponder as? NSTextView, editor.isEditable,
+              editor.isFieldEditor else { return }
+        let ready = CACurrentMediaTime()
+        lastPlaylistEditorInput = event.timestamp
+        append("playlist-editor\t\(event.timestamp)\t\(ready)\t\((ready - event.timestamp) * 1_000)\n")
     }
 
     fileprivate func appeared(_ step: Step, in window: NSWindow, inspectorID: String? = nil) {
@@ -230,7 +243,14 @@ private struct TourWindowAppearance: NSViewRepresentable {
             for name in [NSWindow.didBecomeKeyNotification, NSWindow.didChangeOcclusionStateNotification] {
                 center.addObserver(self, selector: #selector(visibilityChanged(_:)), name: name, object: window)
             }
+            if step == .playlist {
+                center.addObserver(self, selector: #selector(editorChanged(_:)), name: NSWindow.didUpdateNotification, object: window)
+            }
             recordIfVisible()
+        }
+
+        @objc private func editorChanged(_ notification: Notification) {
+            if let window { TourResponseTiming.active?.checkPlaylistEditor(in: window) }
         }
 
         @objc private func visibilityChanged(_ notification: Notification) { recordIfVisible() }
@@ -238,6 +258,7 @@ private struct TourWindowAppearance: NSViewRepresentable {
         private func recordIfVisible() {
             guard let window, window.isKeyWindow || window.occlusionState.contains(.visible) else { return }
             TourResponseTiming.active?.appeared(step, in: window)
+            if step == .playlist { TourResponseTiming.active?.checkPlaylistEditor(in: window) }
         }
     }
 }
