@@ -10,9 +10,407 @@ PodList uses the full audit in `~/Documents/UI_Guidelines/CRITIQUE.md`. Each nat
 
 The [adaptive layout](docs/design/android.md#window-size-and-folds) passed 22 Android layout tests, including simulated book and tabletop hinges and live window resizing. The Pixel Tablet and Pixel 9 Pro Fold emulators (API 35) passed the Playlist navigation and playback smoke test against a disposable server. Five additional UI stability and sheet feedback tests passed on the tablet.
 
+## Android round 35 · phone, tablet and foldable · 16 December 2026
+
+**Three of nine scores confirmed above 8.0.** [Astra](docs/ui-grade/android-round-35/astra.md) reviewed all 799 indexed screens and three diagnostics for the [round 35 APK](docs/ui-grade/android-round-35/BRIEF.md), with no prior score exposure. All three of Astra’s Overall scores exceed 8.0. Neon and Fable still need to independently exceed 8.0 on each target using this same build. Their reviews are scheduled after quota resets on 17 and 18 December, respectively.
+
+| Reviewer | Target | Overall | Platform fit | Coverage |
+| --- | --- | ---: | ---: | ---: |
+| Astra | Phone | 8.2 | 8.5 | 50/73 (68.5%) |
+| Astra | Tablet | 8.4 | 8.7 | 52/75 (69.3%) |
+| Astra | Foldable | 8.3 | 8.8 | 52/75 (69.3%) |
+
+Astra found no blocker or major failure. The only failed check was PTR-04 (minor) on all three targets. The mini player’s Playlist tooltip names the Playlist and remaining count but omits the action. Both mini-player trees per target confirm this. Follow-up `pod-apx.4.81` covers the wording and icon.
+
+Other observations concern distinguishing Episodes with identical covers, locating Undo and Redo across panes, and associating actions with partially scrolled titles in tabletop mode. The Redo command still names Outdoors and works after moving to Settings. Its position changes between panes on tablet and Fold.
+
+**Verification**
+
+- Ctrl+F now retains an explicit focus request while Now Playing collapses. On all three emulators, Search accepted R without a tap and Delete cleared it. Entries and the switch to Commute kept the keyboard closed, including a second visit to Entries on Fold.
+- On phone at 200% text the first guide step offers Add podcasts, which also works after Hide. The Playlist switcher explains when switching starts playback. Redo names the Playlist being created. The shorter tabletop header leaves room for three Episode rows in the captured Fold posture.
+- Play next kept Entry two current and inserted the chosen Episode third. Switching to Commute started its first Entry. On every target the Outdoors draft survived a verified process kill, and 11 controls stayed in place through a sync failure and successful retry.
+- The first Fold setup lost characters and duplicated one in a scripted URL despite a two-second pause on either side. Grouped input worked on retry. The original build then accepted ten rapid key sequences and ten pastes each on the phone and Fold after capture. Those checks did not reproduce the cold setup failure. Three diagnostic frames remain separate from the grade inventory. The cause is open under `pod-apx.4.79`.
+- All 607 JVM tests, six verifier tests and six instrumentation tests per target passed. Lint reported 42 warnings and zero errors. Verified 799 image and tree pairs (177 APKsim, 549 primary emulator and 73 supplemental). All 93 reference comparisons matched within 0.41 dp. Live TalkBack, physical hinge handling, release performance and production playback remain unverified.
+
+### Rotation supplement · 16 December 2026
+
+A fresh [Astra review](docs/ui-grade/android-round-35/astra-rotation.md) covered all 20 recordings and 60 screenshot and UI tree pairs in the [rotation gallery](https://generatedpages.burmese-mountain.ts.net/podlist-android-rotation/). The same APK ran in light mode at default text size. These scores cover five scenarios through portrait → landscape → portrait. They leave the full-app grades above unchanged.
+
+| Target | Overall for these scenarios | Portrait including return | Landscape | Stability during rotation |
+| --- | ---: | ---: | ---: | ---: |
+| Phone | 6.6 | 7.1 | 6.1 | 5.8 |
+| Tablet | 7.6 | 7.7 | 8.2 | 7.2 |
+| Foldable combined | 7.2 | 7.9 | 7.4 | 6.5 |
+| Fold inner | 7.5 | 8.1 | 7.9 | 7.0 |
+| Fold cover | 7.0 | 7.7 | 7.0 | 6.5 |
+
+All 12 editing runs restored the draft, focus and keyboard at each checkpoint. Playback time advanced on the same Episode on every display. The phone clipped the New View Name label in landscape and after returning upright (WIN-03). The form scrolled unexpectedly on the phone and Fold cover (FLOW-02). Both major findings are tracked in `pod-apx.4.43`. The compact editors also put Create in different places (FLOW-07, minor). On every display Library briefly showed zero Episodes while loading five (APPEAR-11, minor, `pod-apx.4.82`). The recordings cannot establish physical-device performance, uninterrupted audio or continuity while opening and closing the Fold.
+
+#### Rotation fixes and verification · 16 December 2026
+
+The follow-up used debug APK `6577c3e791c44ff93c82709d2015ee073e6732f69a94574e8644ffbf2cec29b4` on the same four displays. The original gallery and independent grades above still describe the earlier build. The local archive is `podlist-grading/android-rotation-fix/result/PodList-Android-rotation.zip`.
+
+The [rotation verifier](scripts/android-ui/verify_rotation.py) reproduced the original clipped label and form movement. The new recordings passed all 20 runs and 60 checkpoints. The verifier decoded 1,910 frames for visual inspection. All 12 editor runs kept the named draft, focus and keyboard at the checkpoints. The phone's Name label stayed 48 px high, and the first condition returned to its original pixel position in all eight View runs. Create and Discard sit beside the field in compact landscape. The Library recordings showed five Episodes without the temporary zero. Playback advanced on the same Entry on each display.
+
+In separate tests on the phone and Fold cover, inserting a letter after rotating both ways changed “Travel” to “TraQvel” at the expected caret position. Tabletop showed the full Name label and both actions above the split keyboard. The scripted tests used light appearance, default font size and silent fixture audio.
+
+The keyboard briefly disappears and returns in some compact rotations. On the Fold it also reopened after an injected Back press. In a local-only cover test, repeated swipes settled with the keyboard still visible and only 22 of the Name label's 44 px in view. The label was already clipped before the next turn and returned to the same position afterwards. This separate dismissal and scrolling case was recorded as `pod-apx.4.83`. The supplemental screenshots, UI trees and logs are in `PodList-Android-editing-probes.zip` beside the rotation archive.
+
+#### Live rotation and keyboard regrade · 16 December 2026
+
+A fresh [Astra review](docs/ui-grade/android-round-35/astra-live-input.md) covered all 24 recordings of debug APK `0cfc6b28d772e2a858c2e818f1582923aaac02f07d9fb49b1d71257ec88d5434`. The reviewer used UI_Guidelines `05ce726` and reported no prior score exposure. These scores cover the recorded tasks only. The full-app grades above stand.
+
+| Display | Overall | Portrait and return | Landscape | Rotation stability | Keyboard stability |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| Phone | 8.4 | 8.6 | 8.0 | 8.6 | 8.3 |
+| Tablet | 8.3 | 8.0 | 8.7 | 8.0 | 8.7 |
+| Foldable combined | 7.7 | 8.6 | 8.2 | 8.0 | 6.5 |
+| Fold inner | 7.8 | 8.8 | 8.7 | 7.8 | 6.6 |
+| Fold cover | 7.6 | 8.5 | 7.9 | 8.5 | 6.5 |
+
+All 20 rotation runs and four keyboard runs passed the automated checks. The verifier decoded 2,508 frames and checked 80 stills with their UI trees and state. Both Back presses dismissed the keyboard on every display. The last condition was reachable, the full Name label returned on scrolling up and tapping the field resumed editing. A regression test reproduced three editor mounts during one keyboard cycle before the fix. Keeping the visibility check inside the app bar reduced that to one. The local archive is `podlist-grading/android-rotation-fix/keyboard/PodList-Android-rotation.zip`.
+
+Astra applied FLOW-01 to the delay between the caret appearing and Create View moving above the Fold keyboard. The button stayed at its original position for at least 989 ms on the inner display and 698 ms on the cover, then moved 288 dp and 312 dp respectively. These observations come from single emulator recordings. They cannot distinguish app work from system keyboard or VM latency. Physical-device timing remains open in `pod-apx.4.84`.
+
+#### Fold posture correction and focused keyboard review · 16 December 2026
+
+Changing from book to tabletop rebuilt the editor and repeated its initial focus request. Waking the cover could also focus the first text field without a tap. New View and New Playlist now remember the initial request for the current visit, above the pane layouts. Rebuilt fields wait for a tap in touch mode while remaining available to hardware keyboards and accessibility services.
+
+Debug APK `b90ca7dce25394b9d0dcebc6958743264cecbcdfc9975acc284e1b316d0f3efc` ran on all four displays. The [focused Astra review](docs/ui-grade/android-round-35/astra-draft-keyboard.md) covers New View keyboard interaction. The local archive `podlist-grading/android-rotation-fix/keyboard/checked-input/PodList-Android-keyboard.zip` contains six clips, 884 decoded frames on timestamped sheets, 40 checkpoints, frozen app source and test logs.
+
+| Target | New View keyboard interaction |
+| --- | ---: |
+| Phone | 8.3 |
+| Tablet | 8.4 |
+| Foldable combined | 8.2 |
+| Fold inner | 8.4 |
+| Fold cover | 8.0 |
+
+Astra found no major failure or blocker in this task. The review treated the footer moving with the requested keyboard as a deliberate resize. The earlier rotation review applied the 500 ms rule to the delay before that movement. The timing question remains open. The cover can show a cursor handle on a partly visible field after scrolling, and the phone can briefly show the rail with a partially clipped Name label and match count during rotation (`pod-apx.4.86`). These narrower grades do not replace the rotation or full-app scores.
+
+The draft and process survived all 14 Fold checkpoints. Back kept the keyboard closed through book, tabletop, cover and return to flat. Tapping Name resumed input. The active keyboard survived both cover rotations at the checkpoints. A separate cover test typed “Travel”, dismissed the keyboard, tapped Name and appended “ogue” to produce “Travelogue”. Phone and tablet retained the field and keyboard through both rotations. These tests used API 36 emulators in light mode at default type size. Live TalkBack, physical hinges and hardware latency remain unverified.
+
+The six device checks passed on each display. The first cover run exposed an unnamed Episode row in the test fixture at the top of the window. Adding system insets to the fixture kept it clear of the status bar. All six cover checks passed with the same app APK and unchanged assertions (`pod-apx.4.85`).
+
+#### New View rotation and resumed typing · 16 December 2026
+
+[Astra’s independent review](docs/ui-grade/android-round-35/astra-draft-polish.md) found no unintended keyboard reopening, loss of the input target or uncommanded layout movement.
+
+| New View interaction | Phone | Tablet | Fold combined | Fold inner | Fold cover |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| Astra Overall | 8.9 | 8.9 | 8.7 | 8.7 | 8.6 |
+
+Debug APK `e42c03a79fb8f906f058000b767b808eed9f9af41ed12d8ab8ddfafa3eca9df6` ran on the same four API 36 emulator displays. The local archive `podlist-grading/android-35-polish/PodList-Android-keyboard.zip` includes the source, scripts, Android keyboard logs, eight recordings and timestamped sheets of all 1,224 encoded frames. Run the [rotation verifier](scripts/android-ui/verify_rotation.py) with `--draft-only` for this archive.
+
+New View now uses the full compact landscape width as soon as Android reports the keyboard visible. The phone entered landscape without an intermediate rail beside the field. On the Fold cover a drag with the keyboard closed left 68 of 159 px of Name visible. The field released focus without scrolling back. All four displays accepted an insertion after tapping Name again and restored “Travel” after deleting the inserted letter. The separate Fold posture sequence kept the same process and draft through all 14 checkpoints.
+
+On the Fold inner display and cover, Android logged the first keyboard request 100 ms and 105 ms after the pre-tap marker. The matching keyboard-shown callbacks followed those requests by 1,163 ms and 782 ms respectively. These single runs include injected input and emulator overhead. They do not measure touch latency on a physical Fold. That check remains open under `pod-apx.4.84`.
+
+In a separate Fold test, each display put Q in the intended position twice when End and three Left keys were sent individually, 250 ms apart. Sending all four keys together in one Android shell command produced inconsistent positions on both displays. Check physical keyboard repeat and compare with a plain Compose field (`pod-apx.4.87`). The phone hierarchy also exposes a partially visible Played row without its labels at the keyboard edge. Live TalkBack traversal remains unverified (`pod-apx.4.88`).
+
+Typing directly into a new draft appended “Travel” to “New View”. Astra recommends selecting the generated default on first entry while preserving subsequent cursor choices (`pod-apx.4.89`).
+
+All 615 Android unit tests, the 11 capture-verifier tests and six instrumentation checks on each of the four displays passed. Debug lint reported 42 warnings and no errors. These results cover the default light theme and English locale on emulators. The focused grade leaves the earlier full-app grades unchanged.
+
+#### New View input fixes · 16 December 2026
+
+Build `f306a97744e3c34336b29d42dd8e9e4d20ae95f221dbaddd4ca758e39004d51b` is an engineering recheck after the [focused Astra grade](docs/ui-grade/android-round-35/astra-draft-polish.md). The scores above belong to the earlier build. Independent grading is paused pending Fable and Neon.
+
+The old field lost arrow movements even in a local test dispatching End and three Left keys without a redraw. The state-based Compose field retained them. New View now starts with the generated name selected, uses the live text buffer for selection and retains the existing draft storage. Across phone, tablet, Fold inner and cover, typing directly produced “Travel” on first entry. All 12 batched and four paced insertion checks produced “TraQvel”. The phone restored “Travel” under a new process ID. After Tab returned focus to Name, Q went back into the same position.
+
+The phone accessibility tree now names the 11 dp strip of Played at y=1256–1285 px while the keyboard is open. The platform test verifies a visible, clickable, focusable row with its own “Played” label and “Any” value and activates it through the Android accessibility API.
+
+On the phone with TalkBack 16 running, Tab moved focus from Name through Published, Podcasts, Mentions and Played to Starred. Shift+Tab returned through Played to Mentions. Leaving Name dismissed the keyboard and it stayed closed. Injected gestures and shortcut keys did not demonstrate TalkBack traversal across the clipped row with the keyboard open. The VM had no audio output. Spoken feedback, physical keyboard repeat and physical Fold timing remain unverified.
+
+The local archive `podlist-grading/android-35-input-fixes/PodList-Android-input-fixes.zip` includes eight recordings, 1,150 decoded frames on timestamped sheets, the restart and TalkBack probes, and all 14 Fold posture checkpoints. Use `verify_rotation.py --draft-only` for the four rotations and editing sequences. The verifier now fails an incorrect insertion position, including both earlier Fold examples. All 619 Android unit tests, 11 verifier tests and seven instrumentation checks per display passed. Debug lint reported 42 warnings and no errors.
+
+### Live folding and unfolding · 16 December 2026
+
+[Astra’s focused review](docs/ui-grade/android-round-35/astra-handoff.md) scored **7.1 for closing, 6.4 for opening and 6.5 overall**. The repeated reading-position loss was a major FLOW-02 failure. It caps Consistency and polish at 6.9 for opening and the combined task. The intermediate layouts were a minor APPEAR-11 failure. These task scores leave the full-app grades above unchanged.
+
+The Pixel 9 Pro Fold emulator completed 17 round trips on the same debug APK as the keyboard follow-up (`f306a977`). Fifteen began on the inner display and two on the cover. Each included one close and one open. The app kept the same process through each trip. Playback advanced in both player runs. New View retained the draft, focus and the requested keyboard state, including after deliberately dismissing the keyboard.
+
+The initial review led to two Beads issues.
+
+- **Closing · pod-apx.4.91.** The cover briefly displays both panes at compact width. In `direct/cover-scroll/display.webm` around 15.8–16.2 s, the Views heading shrinks to a letter and the Episode title breaks into fragments before the single pane appears. The Android recording also shows the compressed layout.
+- **Opening · pod-apx.4.90.** In `runs/scroll` and both `position/runs/workshop-*` repeats, “The workshop as a notebook” starts 147 px below the results viewport, stays there on the cover and returns 36 px below it. The 111 px shift (45.5 dp) hides the preceding progress fragment. Three repeats at a different mid-list position and both cover-start trips returned exactly. A separate bottom-of-list case reached the limit of the taller viewport.
+
+On opening, Search also moved sideways as the directory appeared. In one New View recording the keyboard briefly covered the footer. The Name field remained visible. The recording cannot separate the app’s layout timing from Android’s keyboard timing.
+
+Android showed its swipe screen on every close. The capture script dismissed it without relaunching PodList. Frames behind it are unobserved. The silent fixture and software-rendered emulator leave physical timing, hinge behavior and uninterrupted audio unverified.
+
+The local archive `podlist-grading/android-35-handoff/PodList-Android-fold-handoff.zip` contains two recordings per trip, 51 native screenshot and UI tree pairs, 5,794 timestamped frames across the two recorders, logs, capture helpers, frozen source and checksums. The two recorders capture the same events with different framing and timing.
+
+#### First live Fold recheck · 16 December 2026
+
+[Astra’s independent recheck](docs/ui-grade/android-round-35/astra-handoff-fix.md) scored **8.5 closing, 7.3 opening and 7.8 combined** on debug APK `5674d2df`. The navigator now starts at the destination display’s pane count. The app keeps the route stack and pane content across the change. A regression test caught the previous intermediate widths of 221 dp on the cover and 772 dp on the inner display. The measured detail widths now go from 420 to 443 and back to 420 dp.
+
+All three Workshop trips kept the title 147 px below the results viewport. The Voyager title stayed 311 px below it in both directions. Near the end, the taller cover shifted the list by 54 px to fill its viewport. Reopening retained that shift, leaving only 5 px of the last Episode’s metadata visible.
+
+The editor kept its draft but moved sideways another 80 dp as the navigation rail appeared. One injected Back press after reopening returned to Views while the keyboard was still visible. The trip named `dismissed` therefore shows Views. A separate `keyboard-hidden` trip verifies editing with the keyboard dismissed. The local archive `podlist-grading/android-35-handoff-fix/PodList-Android-fold-recheck.zip` contains 12 round trips and two single-press recordings.
+
+#### Live Fold editor and Back recheck · 16 December 2026
+
+[Astra’s review](docs/ui-grade/android-round-35/astra-handoff-final.md) scored **8.7 closing, 8.1 opening and 8.3 combined** on debug APK `629a1c8f`. Each Overall score cleared 8.0. This is a focused review by Astra. The full Android milestone still requires independent reviews by all three graders on the same build.
+
+The editor reserves rail space on its first expanded frame. When Android delivers Back to the app with the keyboard visible, the keyboard handler takes precedence over leaving the pane. Both single-press trials kept “Travel” focused and dismissed the keyboard. The next Back returned to Views. In one opening, the Create View button moved up, down and back up as Android reset the keyboard. The field remained still.
+
+Both near-end tests exposed the limit of using window dimensions to restore a list. On reopening, the title offsets were 21 and 54 px below their starting positions. The latter briefly showed the right position before shifting again. The 12 round trips and three single-press recordings are in `podlist-grading/android-35-handoff-final/PodList-Android-fold-final.zip`. The archive preserves the failed position checks.
+
+#### Live Fold reading-position recheck · 16 December 2026
+
+[Astra’s review](docs/ui-grade/android-round-35/astra-handoff-position.md) scored **8.4 closing, 8.0 opening and 8.2 combined** on debug APK `261d68f5`. The opening score fell short of the strict threshold. Watching the list viewport restored both near-end positions exactly, including when Android updated its insets after resizing the window. The correction happened after a frame had already shown the cover offset. Astra measured the resulting movement in both recording streams.
+
+The local archive `podlist-grading/android-35-handoff-position/PodList-Android-fold-position.zip` includes ten round trips, three Back recordings, logs and 315 verified checksums. All 625 Android unit tests and seven Fold instrumentation checks passed. Debug lint reported 42 warnings and no errors.
+
+#### Live Fold viewport recheck · 16 December 2026
+
+[Astra’s review](docs/ui-grade/android-round-35/astra-handoff-viewport.md) scored **8.6 closing, 8.2 opening and 8.4 combined** on debug APK `046c7015`. All three scores cleared 8.0. The first-measure restoration and fallback brought the same ten tasks back to their original positions. The near-end rows still shifted relative to the heading in both recordings before settling. The cover and inner displays retained the draft, keyboard intent and playback position. Two first presses of Back hid the keyboard without exiting the editor. A further press left the editor.
+
+The local archive `podlist-grading/android-35-handoff-viewport/PodList-Android-fold-viewport.zip` contains 317 verified checksums. It records an editor setup interruption before typing and the continuation in the same app process. All 625 Android unit tests and seven Fold instrumentation checks passed. Debug lint reported 42 warnings and no errors.
+
+#### Live Fold final reading and editor review · 16 December 2026
+
+[Astra’s independent review](docs/ui-grade/android-round-35/astra-handoff-space.md) scored **8.6 closing, 8.4 opening and 8.5 combined** on debug APK `b262f9d7`. All three scores exceeded 8.0. This grade covers live display changes on the Pixel 9 Pro Fold emulator. The separate full Android goal still requires every grader to exceed 8.0 on every target.
+
+Small increases in list height now leave up to 64 dp below the last Episode. In five Search trips the title stayed 44, 77, 147 or 311 px below the viewport top at every stop, including both directions at 311 px. Both recordings showed the heading and results moving together as the window settled. The independent second movement seen near the end of the list is resolved (`pod-apx.4.92`). Larger height changes, intentional scrolling and the first returning measurement are covered by the adaptive layout test.
+
+The same podcast, playback progress, View draft, focus and keyboard intent survived. Two Back trials dismissed the keyboard and kept the draft. Another press left the editor. The Create View action rose roughly 300 dp as the split keyboard returned. Verify when it becomes tappable on a physical Fold (`pod-apx.4.84`). A briefly cropped Library frame appeared in both streams. Its origin, hidden lock-screen intervals, physical timing and audio continuity remain unverified.
+
+The local archive `podlist-grading/android-35-handoff-space/PodList-Android-fold-space.zip` contains ten round trips, three Back checks, both recording streams for each trip, the source snapshot and 316 verified checksums. All 625 Android unit tests and seven Fold instrumentation checks passed. Debug lint reported 42 warnings and no errors.
+
+**Capture retention.** Android round 35 and its supplements remain available locally. The earlier Android round 20–34 screenshots, matching UI trees and capture archives were retired on 16 December. The historical reports and reusable fixture inputs remain. Paths in older reports describe the evidence at review time.
+
+## Android round 34 · phone, tablet and foldable · 16 December 2026
+
+**Threshold missed.** [Astra](docs/ui-grade/android-round-34/astra.md) inspected all 794 indexed frames and three diagnostics for the [round 34 APK](docs/ui-grade/android-round-34/BRIEF.md), reporting no prior score exposure. Fable and Neon were quota-limited. The phone scored exactly 8.0, below the requirement for all nine scores to exceed 8.0 on one build.
+
+| Reviewer | Target | Overall | Platform fit | Coverage |
+| --- | --- | ---: | ---: | ---: |
+| Astra | Phone | 8.0 | 8.5 | 49/75 (65.3%) |
+| Astra | Tablet | 8.2 | 8.4 | 50/77 (64.9%) |
+| Astra | Foldable | 8.2 | 8.6 | 50/77 (64.9%) |
+
+KEY-04 capped Interaction & feedback at 6.9 on all three. Ctrl+F opened Library search from the expanded player, but the field had no focus at either sample. The initial focus attempt happened while the field was still covered. This failure is separate from keeping the keyboard closed on a passive return to Entries.
+
+- Editors using initial focus relinquish it while Now Playing covers them. A regression test reproduced focus retention before the change and now verifies that the query survives. On Fold the keyboard stayed closed during Play next, switching to Commute and reopening Entries, both on the original emulator and on a fresh VM.
+- Play next kept the current Entry at position two and inserted the selected Episode third on all three devices. Each switched to the first Entry in Commute, restored the Outdoors draft after a confirmed process kill and kept 11 controls stationary through a scripted HTTP 503 and successful retry. With the phone guide hidden, Add podcasts stayed available at 200% text after returning from the form.
+- The first phone setup received a truncated server address. The rejected input and diagnostic screenshot are preserved separately. Repeating with extra time for URL input succeeded. The cause is unresolved.
+- 605 JVM tests, six capture checks and six instrumentation tests per target passed. Lint reported 42 warnings and zero errors. All 794 pairs were verified, including 177 APKsim pairs, 547 primary emulator pairs and 70 supplemental pairs. All 93 comparisons agreed within 0.41 dp. Live TalkBack, hinge ergonomics, production playback and physical performance remain unverified.
+
+## Android round 33 · phone, tablet and foldable · 16 December 2026
+
+**Preflight only.** We withheld the [round 33 build](docs/ui-grade/android-round-33/BRIEF.md) from grading after reproducing an unexpected keyboard over the Fold player. On a populated Library, Ctrl+F focused Search. After dismissing the keyboard and opening Now Playing, opening Entries brought the keyboard back. It remained after switching Playlists and returned on a second attempt. The direct evidence is in `fallback/fold` and `focus-return/fold` under the local capture root. No scores were assigned.
+
+- After Hide on phone, Add podcasts stayed visible at normal and 200% type. Back dismissed the keyboard, then returned to the same empty Views screen with Add podcasts available.
+- On each target Play next changed the queue from four to five Entries, kept the current Entry second and inserted the selected Episode third. Switching to Commute resumed its first Entry. Drafts survived process death and 11 controls stayed in place during the injected sync interruption.
+- The single APK passed 604 JVM tests, six capture checks and six instrumentation tests per target. Lint had 42 warnings and no errors. All 794 screenshot and tree pairs were indexed and all 93 layout comparisons agreed within 0.41 dp.
+
+## Android round 32 · phone, tablet and foldable · 16 December 2026
+
+**Threshold missed.** [Astra](docs/ui-grade/android-round-32/astra.md) reviewed all 769 captures in the [frozen set](docs/ui-grade/android-round-32/BRIEF.md) and reported no prior score exposure. Phone landed exactly at 8.0. All nine Overall scores must exceed 8.0 on the same build. Fable reached its weekly limit before grading and Neon remained quota-limited. Neither provided a score for this build.
+
+| Reviewer | Target | Overall | Platform fit | Coverage |
+| --- | --- | ---: | ---: | ---: |
+| Astra | Phone | 8.0 | 8.4 | 52/72 (72.2%) |
+| Astra | Tablet | 8.4 | 8.6 | 54/74 (73.0%) |
+| Astra | Foldable | 8.3 | 8.7 | 54/74 (73.0%) |
+
+Astra found one minor COPY-03 failure. Hiding Getting started left the empty phone Views screen without guidance for adding a first podcast. The review also called out indistinct missing covers, duplicate Download actions, tabletop reading space and the lack of a completed queue insertion and switch. No major or blocker was confirmed.
+
+- The window shows one sync notice with Try again. Server settings retain the reason and retry action after dismissal. An injected HTTP 503 followed by a successful retry left 11 measured queue and transport controls at identical pixel bounds on each emulator. The first tablet probe issued no request during the interruption. Its repeat with a longer pause on Home captured both the 503 and the 200. Both sequences are indexed. The original cause of the round 31 connection interruption remains unknown.
+- The mini player places the queue fraction beside the cover. At 200% text the rendered digits and slash grew from 28 to 52 px on phone, 21 to 40 px on tablet and 26 to 49 px on Fold. The mini and expanded players expose the position with the accessible Episode identity. Both themes show one Resume action for the partly played Episode in the active Playlist. Compact directories offer up to three Episode shortcuts. Onboarding step circles grow with their numerals.
+- All 602 JVM and six verifier tests passed. Lint reported 43 warnings and no errors. All 18 emulator checks passed, including the tablet rerun after a System UI dialog interrupted two tests. Every F9 draft survived confirmed process death. F6 retained a live process.
+- The 769 screenshot and tree pairs include 177 APKsim, 543 core emulator, nine toolbar and 40 supplemental captures. Of 93 comparison anchors, 92 matched within 0.41 dp. The tablet setup Play button differed by 4.5 dp, so setup on that target uses emulator evidence. The light Playlist flow matched on all three. Production network behaviour, real audio, live TalkBack, physical hinges and timed performance remain unverified.
+
+## Android round 31 · phone, tablet and foldable · 16 December 2026
+
+**Threshold missed.** [Astra](docs/ui-grade/android-round-31/astra.md) and [Fable](docs/ui-grade/android-round-31/fable.md) found the same major FLOW-01 failure on the [tablet build](docs/ui-grade/android-round-31/BRIEF.md). When the duplicated sync warning disappeared, the bottom of the original Play target overlapped the next Entry’s new Play target. Both reviewers also found that the small queue fraction ignored font scaling on all three layouts (TYPE-03). Neither saw prior scores. Astra reviewed 750 images. Fable opened about 320 and used the Android platform summary without opening the individual app grades. Neon remained unavailable due to quota.
+
+| Reviewer | Target | Overall | Platform fit | Coverage |
+| --- | --- | ---: | ---: | ---: |
+| Astra | Phone | 8.1 | 8.3 | 45/74 (60.8%) |
+| Astra | Tablet | 7.7 | 8.5 | 46/75 (61.3%) |
+| Astra | Foldable | 8.3 | 8.6 | 46/75 (61.3%) |
+| Fable | Phone | 7.5 | 8.0 | 61/71 (85.9%) |
+| Fable | Tablet | 7.2 | 7.9 | 63/73 (86.3%) |
+| Fable | Foldable | 7.6 | 8.3 | 63/73 (86.3%) |
+
+Astra also flagged tight onboarding numerals and lengthy selected Playlist summaries on the Fold. Fable found two ways to play the same Episode in detail and large gaps below the phone directories. Both reviews respected the owner’s choice to keep Episode names out of the player.
+
+- The 200% Sleep sheet keeps every preset clear of the separate Custom duration heading and Minutes field. End of Episode now sits with immediate actions. The hidden player edge is gone during selection. Rail labels use the selected text colour from the bottom bar.
+- Queue rows share space between the podcast and current marker and reserve the progress baseline. The following Play target stayed at 323 dp on phone and 326.6 dp on Fold during the first playback transition. The tablet showed a temporary connection warning twice, once in each pane. Both panes moved up by 48 dp when the warning cleared. The Play targets maintained their relative spacing. Track the duplicated warning and movement in `pod-apx.4.74`.
+- The active Playlist preview follows the current Entry and shows progress. Empty Views leave more room for suggestions. An empty Library explains search and import once. On a wide flat Fold, Entries can replace artwork beside the transport. Queue position distinguishes repeated covers without showing Episode names.
+- Switching Entries preserved the earlier row’s measured 37:20 in all three no-cover sequences. Ctrl+P played and paused, then Ctrl+F opened Library Search on each emulator. The separate F9 run recovered the draft after confirmed process death on all three. F6 retained a live process.
+- All 600 JVM tests, six verifier tests and 18 emulator tests passed. Lint reported 43 warnings and no errors. The 750 pairs include 177 APKsim, 543 core emulator, nine toolbar and 21 no-cover and shortcut captures. Of 93 anchors, 89 matched within 0.41 dp. Four differed by 48 dp during the tablet warning, so tablet setup and the light Playlist flow use emulator evidence. Production connectivity, real audio, live TalkBack, physical hinges and timed responsiveness remain unverified.
+
+## Android round 30 · phone, tablet and foldable · 16 December 2026
+
+**Threshold missed.** [Astra](docs/ui-grade/android-round-30/astra.md) and [Fable](docs/ui-grade/android-round-30/fable.md) both found a major TYPE-05 failure on the [same build](docs/ui-grade/android-round-30/BRIEF.md). At 200% text, the floating label for custom Sleep duration overlaps the last row of presets on all three targets. Both reviewers capped Typography at 6.9. Neither reported seeing earlier scores. Neon remained unavailable due to quota.
+
+| Reviewer | Target | Overall | Platform fit | Coverage |
+| --- | --- | ---: | ---: | ---: |
+| Astra | Phone | 7.9 | 8.4 | 50/71 (70.4%) |
+| Astra | Tablet | 8.2 | 8.6 | 52/73 (71.2%) |
+| Astra | Foldable | 8.3 | 8.8 | 52/73 (71.2%) |
+| Fable | Phone | 7.6 | 8.2 | 63/72 (87.5%) |
+| Fable | Tablet | 7.4 | 7.9 | 65/74 (87.8%) |
+| Fable | Foldable | 7.5 | 8.2 | 65/74 (87.8%) |
+
+Astra measured the following Play target moving 25–33 dp when the current Entry changed. Fable observed a sliver of the hidden player below selection, a missing current marker in the preview and a faint selected rail label. Both identified the cost of reused publisher covers for player recognition.
+
+- Tablet and Fold previews now include Episode metadata, Play and Add, and a direct action for empty results. Subscription settings uses sliders. App bars and action surfaces fill their panes while controls stay grouped. The tablet gap from the selected View to its results fell from 110 to 54 dp, keeping a 592 dp reading width.
+- The phone shows two complete Episode rows in compact landscape. The dark Search Episodes field arrived unfocused, accepted the deliberate tap and then opened the keyboard. The Playlist editor returned to its original app bar colour after rotation. Undo and Redo describe the resulting Playlist state. Sleep labels distinguish immediately starting presets from custom input.
+- The paused current Episode retained the measured 37:20 on all three profiles after reopening. The local hint uses the Episode ID and a fingerprint of the enclosure URL and audio update time. Switching Entries can still leave the earlier row showing the feed length (`pod-apx.4.72`). The initials in the normal fixture are downloaded WebP images. The separate no-cover run verified 1 / 4 and 2 / 4 on fallback tiles while preserving the owner’s decision to omit player names.
+- All 598 JVM tests, six verifier tests and 18 emulator tests passed. Lint reported 43 warnings and no errors. A System UI dialog held focus on tablet during the first attempt, which had one timeout. The same installation passed all six on the rerun. The brief links the diagnostic evidence.
+- The 741 pairs comprise 177 APKsim, 543 primary emulator, nine toolbar and twelve no-cover captures. The initial comparison used the previous Sleep label. Both runtimes exposed the same new wording. After updating the verifier and checking mixed labels still trigger fallback, all 93 anchors matched within 0.41 dp. All three F9 profiles recovered Outdoors after confirmed process death. F6 retained a live process. Physical hinge use, live TalkBack, production playback and timed responsiveness remain unverified.
+
+## Android round 29 · phone, tablet and foldable · 16 December 2026
+
+**Threshold missed.** [Astra](docs/ui-grade/android-round-29/astra.md) scored all three layouts above 8.0. [Fable](docs/ui-grade/android-round-29/fable.md) scored all three below it on the [same build](docs/ui-grade/android-round-29/BRIEF.md). Neither reported an earlier score exposure or found a major failure. Neon was unavailable due to quota.
+
+| Reviewer | Target | Overall | Platform fit | Coverage |
+| --- | --- | ---: | ---: | ---: |
+| Astra | Phone | 8.3 | 8.6 | 50/72 (69.4%) |
+| Astra | Tablet | 8.4 | 8.7 | 52/74 (70.3%) |
+| Astra | Foldable | 8.4 | 8.8 | 52/74 (70.3%) |
+| Fable | Phone | 7.4 | 8.0 | 47/71 (66%) |
+| Fable | Tablet | 7.0 | 7.4 | 49/73 (67%) |
+| Fable | Foldable | 7.3 | 7.9 | 49/73 (67%) |
+
+Both reviews found that placeholder initials obscure which Episode is playing. Astra highlighted Sleep preset intent, generic action names and tablet spacing. Fable highlighted empty previews, duplicate gears, floating bars and the duration change on relaunch. The phone's dark Search Episodes field received focus while the keyboard stayed closed. Astra inspected 729 images and Fable opened 261, using the corresponding trees for additional checks.
+
+- Shared buttons now draw a focus ring using their foreground colour. In `feedback/11a-light-next` and `12-dark-next`, Find Episodes had keyboard focus on every emulator. Its outline against the button fill measured 10.87:1 in light and 5.61:1 in dark. The dark Switch Playlist border measured 5.15:1 against its fill on all three.
+- The playing Entry exposes Pause Episode at the previous Play position. Entries keeps transport controls below the queue on the phone and flat Fold, beside it on the tablet. On a separating hinge the queue replaces artwork and the transport stays opposite it. The larger layouts show four playable preview rows in the fixture’s active Playlist. The rail stays enabled while drafting.
+- All 596 JVM tests, six verifier tests and 18 emulator tests passed. Lint reported 43 warnings and no errors. On the first phone attempt four tests timed out while an Android System UI dialog held focus. The same APK passed all six after dismissal. The brief preserves the first attempt separately.
+- The 729 verified pairs include 177 APKsim images, 543 primary emulator images and nine additional toolbar checks. All 93 comparison anchors matched within 0.41 dp. All targets recovered Outdoors after confirmed process death in F9. F6 retained a process. Physical accessibility, performance, production playback and the paused duration discrepancy remain open.
+
+## Android round 28 · phone, tablet and foldable · 16 December 2026
+
+**Threshold missed.** [Astra](docs/ui-grade/android-round-28/astra.md) scored the phone exactly 8.0. [Fable](docs/ui-grade/android-round-28/fable.md) scored all three layouts below 8.0 on the [frozen build](docs/ui-grade/android-round-28/BRIEF.md). Neon was unavailable due to quota. The milestone requires all nine Overall scores strictly above 8.0 on the same build.
+
+| Reviewer | Target | Overall | Platform fit | Coverage |
+| --- | --- | ---: | ---: | ---: |
+| Astra | Phone | 8.0 | 8.3 | 45/70 (64.3%) |
+| Astra | Tablet | 8.2 | 8.3 | 47/72 (65.3%) |
+| Astra | Foldable | 8.2 | 8.6 | 47/72 (65.3%) |
+| Fable | Phone | 7.4 | 7.7 | 63/71 (88.7%) |
+| Fable | Tablet | 7.1 | 7.5 | 65/73 (89.0%) |
+| Fable | Foldable | 7.3 | 7.9 | 65/73 (89.0%) |
+
+Astra opened all 726 captures and Fable opened 319. Both reported no prior score exposure. Both found that KEY-04 (major) capped Interaction & feedback at 6.9 on every target. Astra also applied the APPEAR-04 cap to Color & contrast for the same defect and flagged the Fold’s partially obscured tabletop buttons for live accessibility checks. In the dark Find Episodes captures, sampling the same point inside each button before and after focus confirmed the change from `#434659` to `#535669`, only 1.29:1. The light button estimate was calculated. The dark Switch Playlist menu also blended into its backdrop (APPEAR-10, minor). Fable flagged the Play icon beside a playing Entry, missing transport on the compact Entries page, the disabled rail beside an active directory while drafting, and unused tablet space.
+
+Wide directories now preview the active Playlist, recent Episodes or View results without adding a navigation step. The first-run guide uses the spare pane. On the unfolded display its body text spans 319 dp at normal size and 329 dp at 200%, up from 228 dp at normal size. Hide returned to the View preview. On the tablet and Fold, Redo from scrolled Settings now produces the same Playlist header colour as keyboard Redo (`#FAF8FF`).
+
+The tapped Play control stayed at the same coordinates before playback, while playing and after pausing on all three layouts. Rows below it still moved by up to 33 dp as the current Entry changed. The expanded player’s Episode action includes the publication date where available, preserving the owner’s rule against visible titles. The four Sleep presets, custom duration and End of Episode were visible at 200% on all three targets. Running-timer feedback and the discrepancy between feed and measured duration remain open.
+
+All 594 JVM tests and six capture verifier tests passed. Android lint found 43 warnings and no errors. The phone and Fold each passed six instrumentation tests. Four tablet tests initially timed out while an Android System UI dialog held focus. After dismissal all six passed on the same tablet and APK. The tablet tour restarted with cleared app data. The brief identifies the first attempt separately.
+
+The 726 verified pairs comprise 177 APKsim captures, 540 primary emulator captures and nine toolbar checks. All 93 comparison anchors agreed within 0.41 dp. F9 restored the Outdoors draft after a verified process death on all three targets. F6 retained a live process on each. Keyboard Undo focused New Playlist and toolbar Redo restored Outdoors on every layout. Physical hinge feel, live TalkBack, real-device timing and production playback remain unverified.
+
+## Android round 27 · phone, tablet and foldable · 15 December 2026
+
+**Threshold missed.** [Astra](docs/ui-grade/android-round-27/astra.md) scored every layout above 8.0 and [Fable](docs/ui-grade/android-round-27/fable.md) scored each below it on the [same frozen build](docs/ui-grade/android-round-27/BRIEF.md). Neon was unavailable due to quota. The milestone requires all nine Overall scores **strictly above 8.0 on one build**.
+
+| Reviewer | Target | Overall | Platform fit | Coverage |
+| --- | --- | ---: | ---: | ---: |
+| Astra | Phone | 8.1 | 8.4 | 43/73 (58.9%) |
+| Astra | Tablet | 8.4 | 8.6 | 46/76 (60.5%) |
+| Astra | Foldable | 8.2 | 8.6 | 46/76 (60.5%) |
+| Fable | Phone | 7.7 | 8.2 | 62/70 (88.6%) |
+| Fable | Tablet | 7.3 | 7.7 | 64/72 (88.9%) |
+| Fable | Foldable | 7.5 | 8.0 | 64/72 (88.9%) |
+
+Astra opened all 720 images. Fable opened 322 and inspected 543 emulator trees. Both reported no exposure to prior scores. Fable saw that earlier reviews existed. Neither found a major or blocker. The reviewers counted different numbers of applicable and observed checks. Their coverage figures are independent.
+
+- Astra’s only checklist failure was minor TYPE-06 on the Fold. The first-run guide’s body column was 228 dp wide and averaged 31.3 characters per full line. Changing the current Entry moved the Play target 12.5–16.4 dp, while subsequent progress ticks held steady. The evidence did not establish a late shift.
+- Fable’s only checklist failure was minor APPEAR-11 on tablet and Fold. After Redo from scrolled Settings, the Playlist bar kept the tint of the page it replaced. Sampling both layouts confirmed `#EFEDF7` in `supplement/*/20-settled` versus `#FAF8FF` in `feedback/05-redo`. The one-line directory prompt left about 60% of the tablet and 49% of the Fold with little useful content.
+- Both questioned how to distinguish Episodes with shared artwork and saw limited space for tabletop browsing. The artwork-led design remains an owner decision. Remaining issues include restored media duration, missing Search and playback shortcuts, and movement of the Fold player’s Collapse button.
+
+The 720 verified pairs include 177 APKsim pairs, 534 primary emulator pairs and nine extra toolbar checks on the same devices. Of the 93 comparison anchors, 89 matched within 0.41 dp. The Fold initially reported an 88 px status inset and later 136 px. The light player’s collapse control differed by 49 px and three controls by 24 px. The whole Fold light player flow uses emulator evidence.
+
+The Playlist tab outline against the tab fill measured 5.55:1 at normal and 200% text, 8.98:1 in dark mode and 10.25:1 with increased contrast on each target. Tab and Shift+Tab moved focus independently of the selected tab. Keyboard Undo returned focus to New Playlist on every target. After the snackbar closed, the toolbar offered Redo. Tapping it restored Outdoors on every target. Settings showed all three keyboard commands. At 200% text the two adjacent Switch Playlist choices have about 16 dp between their text boxes.
+
+All 590 JVM tests and six instrumentation tests per emulator passed. Lint reported 42 warnings and no errors. The local draft survived verified process death on each emulator. The dark phone Podcast page still shows focus on Search Episodes with the keyboard closed. The replay still uses one silent MP3 for Episodes with different declared lengths. Live TalkBack, physical hinge use, release performance and production playback remain unverified.
+
+**Follow-up after the freeze.** The working tree now previews Episodes in the spare pane without pushing history or highlighting a directory row. A horizontal divider marks the tabletop fold. The app bar and list save their state together. On both emulators, Redo from scrolled Settings produced the fresh Playlist tint immediately and after settling. The first pass verified 81 screenshot and tree pairs and six instrumentation tests per profile. The final build also separates Latest Episodes from an empty View or Playlist. The playback smoke test and the preview → Episode → Back check passed on tablet and Fold, with six more verified pairs. Local evidence is under `podlist-grading/wide-preview-check/`. All 593 JVM tests passed. Lint reported 43 warnings and no errors. These targeted checks do not count toward the round 27 grades.
+
+## Android round 26 · phone, tablet and foldable · 15 December 2026
+
+**Six of nine scores confirmed above 8.0.** [Astra](docs/ui-grade/android-round-26/astra.md) and [Fable](docs/ui-grade/android-round-26/fable.md) cleared the threshold on all three layouts. Neon was unavailable due to quota. Round 27 supersedes this build. The Android milestone requires Astra, Fable and Neon each to score the phone, tablet and foldable **strictly above 8.0 Overall on the same build**.
+
+| Reviewer | Target | Overall | Platform fit | Coverage |
+| --- | --- | ---: | ---: | ---: |
+| Astra | Phone | 8.1 | 8.4 | 49/72 (68.1%) |
+| Astra | Tablet | 8.4 | 8.7 | 51/74 (68.9%) |
+| Astra | Foldable | 8.2 | 8.7 | 51/74 (68.9%) |
+| Fable | Phone | 8.4 | 8.7 | 62/72 (86.1%) |
+| Fable | Tablet | 8.3 | 8.5 | 64/73 (87.7%) |
+| Fable | Foldable | 8.6 | 8.9 | 64/73 (87.7%) |
+
+Astra reviewed all 687 images, inspected selected frames at full resolution and reported no prior score exposure. Fable inspected 165 images. Startup memory exposed earlier phone scores and a target to Fable before grading, so that phone review was only partly blind. Coverage measures the share of applicable checklist items evaluated. Neither reviewer found a blocker.
+
+Both reviewers measured the same Playlist tab focus issue (APPEAR-04). A separate pixel check of `feedback/09-tab` confirmed that the History tab’s focus tint (`#E5E7F9`) measures 1.16:1 against `#FAF8FF`, below the 3:1 target. Fable rated it minor because other controls have clear outlines. Astra rated it major and capped Color & contrast at 6.9 on all three layouts. We prioritized the fix as P1 (`pod-apx.4.64`) because the underline stays on the selected tab and only the tint shows which tab Enter would activate. Both grades stand as submitted.
+
+Astra also recorded a minor KEY-08 failure. Android’s shortcut panel lists Select all, Undo and Redo, which Fable credited. The app has no shortcut reference of its own (`pod-apx.4.65`). Both reviewers noted that Redo loses its visible action when the snackbar disappears. At 200% text the Switch Playlist menu leaves no gap between one Playlist’s count and the next name. The phone’s dark Podcast arrival gives Search Episodes focus with the keyboard closed. The light and enlarged captures show the field unfocused (`pod-apx.4.59`).
+
+The [brief](docs/ui-grade/android-round-26/BRIEF.md) records the APK and manifest hashes. The 687 verified screenshot and tree pairs include 177 from APKsim and 510 from the emulators. All 93 comparison anchors matched within 0.41 dp. No flow required fallback. The phone’s initial status area was clear in this run. The Fold cover probes include dark mode, 200% text, one Search result and a no-match state after the script appended the same query a second time.
+
+All 587 JVM tests passed, including 48 adaptive layout tests. Lint reported 42 warnings and no errors. Six instrumentation tests passed on each emulator. Each local draft survived a verified process kill in F9. F6 retained a live process on each profile. Live TalkBack, hinge ergonomics, production media, external displays and physical performance remain unverified.
+
+Search results now reach the top of the keyboard at y = 1,517 px on the phone, 864 px on the tablet and 1,372 px on the Fold. The two creation forms put their primary actions at matching heights on each device. The tablet player swaps artwork for Entries while Play, Sleep and the seek control stay in place in both themes.
+
+Enter and Redo focus Entries on all three devices. Undo restores the directory but focuses Views on the tablet and Fold, compared with New Playlist on the phone (`pod-apx.4.59`). The difference between the fixture’s measured and declared duration still appears after reopening on all three (`pod-apx.4.63`).
+
+## Android round 25 · phone, tablet and foldable · 15 December 2026
+
+**Below the milestone.** Five of the six available Overall scores exceeded 8.0 on the [same build](docs/ui-grade/android-round-25/BRIEF.md). [Astra](docs/ui-grade/android-round-25/astra.md) cleared the threshold on all three targets. [Fable](docs/ui-grade/android-round-25/fable.md) scored the tablet 7.9. Neon was unavailable due to quota. The milestone requires all nine Overall scores to exceed 8.0 on one build.
+
+| Reviewer | Target | Overall | Platform fit | Coverage |
+| --- | --- | ---: | ---: | ---: |
+| Astra | Phone | 8.1 | 8.3 | 46/70 (65.7%) |
+| Astra | Tablet | 8.3 | 8.5 | 48/72 (66.7%) |
+| Astra | Foldable | 8.2 | 8.6 | 48/72 (66.7%) |
+| Fable | Phone | 8.2 | 8.4 | 56/69 (81.2%) |
+| Fable | Tablet | 7.9 | 8.1 | 59/71 (83.1%) |
+| Fable | Foldable | 8.3 | 8.6 | 59/71 (83.1%) |
+
+Both reviewers saw keyboard focus move to Views on the tablet and Fold after creating a Playlist with Enter. Fable’s only checklist failure was minor, for inconsistent creation actions (FLOW-07). Search lost 152 dp on the phone and 72 dp on larger layouts above the keyboard. Other findings concerned progress visibility and the space used for the tablet player. Fable inspected 207 images and disclosed that a session hook showed earlier phone scores and a target before the review.
+
+Astra inspected all 681 images. The same paused Entry kept its position after reopening, but its displayed duration changed from 37:20 to 45:12. The fixture serves the same 2,240.028-second MP3 for every Episode. The feed declares 2,712 seconds for “The quiet edge of the solar system”. Media3 measures the file during playback. A paused restore skips preparation to avoid network traffic and falls back to the feed. This reproduces a discrepancy when metadata and media disagree, with no evidence of lost listening time.
+
+All three emulators passed six instrumentation checks, recovered a draft after verified process death and showed the directory after Undo and the restored Playlist after Redo. On the phone, opening a Podcast in dark mode kept the keyboard closed until the separate Search Episodes tap. An additional input check filtered five Episodes to one for “Voyager”. A field may still receive pane focus.
+
+The 681 image and tree pairs include 177 from APKsim and 504 from Android emulators. Of 93 reference measurements, 89 matched within 0.41 dp. The other four triggered emulator fallback for the entire phone light player flow. The system clock and icons appear clipped on the initial emulator run. The collapse button began 24 dp above its APKsim position. In a separate 44-pair control after appearance changes and rotation it returned to within one pixel. The cause remains unresolved. No physical hinge, live TalkBack or release performance claim follows from these captures.
+
+## Android round 24 · diagnostic capture · 15 December 2026
+
+We withheld this build from grading. The phone returned to the Playlist directory after Undo, but opening a previously visited Podcast still raised the keyboard. In the dark F2 sequence the emulator reported the keyboard open both before and after the explicit Search Episodes tap. The original value-based field started a text-input session on pane focus despite the keyboard option. A regression test reproduced that behaviour and passed with the state-based field in the next build.
+
+The diagnostic APK (`eb2b82095f7a3798714d6e5476292b771eca2edd9a80cff5a0ce19f1e9b89088`) produced 681 local image and tree pairs under `podlist-grading/android-24`. All 93 reference comparisons were within 0.41 dp. Six instrumentation tests passed on each emulator. All three restored a draft after process death, returned to the directory after Undo and restored the Playlist after Redo.
+
+## Android round 23 · phone, tablet and foldable · 15 December 2026
+
+**The milestone remains open.** Each of Astra, Fable and Neon must score every target above 8.0 Overall on the same build. Two of the six reported scores clear the threshold. Astra’s 8.0 on phone falls short, as do all three of Fable’s scores. Neon hit its provider quota. The newer review build superseded this retry.
+
+| Report | Target | Overall | Platform fit | Coverage |
+| --- | --- | ---: | ---: | ---: |
+| [Astra](docs/ui-grade/android-round-23/astra.md) | Phone | 8.0 | 8.5 | 53/73 (72.6%) |
+| [Astra](docs/ui-grade/android-round-23/astra.md) | Tablet | 8.4 | 9.0 | 54/74 (73.0%) |
+| [Astra](docs/ui-grade/android-round-23/astra.md) | Foldable | 8.2 | 8.9 | 54/74 (73.0%) |
+| [Fable](docs/ui-grade/android-round-23/fable.md) | Phone | 7.6 | 8.2 | 45/68 (66.2%) |
+| [Fable](docs/ui-grade/android-round-23/fable.md) | Tablet | 7.8 | 8.2 | 48/72 (66.7%) |
+| [Fable](docs/ui-grade/android-round-23/fable.md) | Foldable | 7.9 | 8.4 | 48/72 (66.7%) |
+
+Both reviewers found the missing phone directory after Undo and cramped text on the enlarged Fold. Fable also found Search Episodes taking focus when reopening a podcast on the phone, capping Consistency & polish at 6.9. Both dark-mode scripts tap the directory row once. Both trees show focus in the editor and the emulator shows the keyboard. Fable disclosed seeing a startup memory preview with earlier phone scores, without opening any prior reports.
+
+The [review brief](docs/ui-grade/android-round-23/BRIEF.md) identifies the APK and 658 screenshot and tree pairs. All 93 comparisons between APKsim and the emulators agreed within 0.41 dp. Each emulator restored a draft after confirmed process death, rejected a duplicate name, accepted the correction and demonstrated Undo and Redo. On the phone, Undo removed the Playlist but left the directory offscreen. A separate Compose test reproduced the missing directory when the route change cancelled the return animation.
+
+All five instrumentation tests passed on each emulator. On the Fold, a launcher dialog held focus during the first run. A second run exposed a single-root assumption in the test logger. The original tests passed in touch mode. Logging all roots allowed the same assertions to pass in keyboard mode. Physical hinge use, live TalkBack and timed performance remain unverified.
+
 ## Android round 22 · phone, tablet and foldable · 15 December 2026
 
-All three independent [round 22 audits](docs/ui-grade/android-round-22/BRIEF.md) are complete. The median Overall reached **8.2 on phone, 8.1 on tablet and 8.0 on foldable**. Each layout met the 8.0 milestone. Median Platform fit was 8.5, 8.6 and 8.6 respectively. No reviewer confirmed a major checklist failure or blocker. The longer-term 9.0 goal remains separate.
+All three independent [round 22 audits](docs/ui-grade/android-round-22/BRIEF.md) are complete. **The milestone remains open.** Astra, Fable and Neon must each score the same build **above 8.0 Overall** on phone, tablet and foldable. All nine scores must pass individually. Five passed in round 22. Fable gave foldable 8.0, and Neon gave phone 7.8, tablet 7.7 and foldable 7.6. No reviewer confirmed a major checklist failure or blocker. The longer-term 9.0 goal remains separate.
 
 | Report | Target | Overall | Platform fit | Coverage |
 | --- | --- | ---: | ---: | ---: |
@@ -34,11 +432,13 @@ The phone landscape draft shows the full Name label at 18.3dp, up from 9.1dp. Th
 
 All 566 JVM tests, 15 emulator tests and five capture verifier tests passed. Lint reported 43 warnings and no errors. Of 616 verified screenshot and tree pairs, 177 came from APKsim and 439 from API 36 emulators. The light Library tour needed a replay because the runner looked for Library in a stale menu tree. The Fold replay used the opposite flat orientation. Two of 93 measurements differed by 15.59dp, so all nine frames for that flow use emulator evidence. The other 91 matched within a pixel. This run retained the full emulator tours and provides no measured time saving.
 
-**After grading.** The working tree now omits fractional midpoint ticks on the whole-minute axis, waits for a committed move before confirming a drop, and uses consistent welcome and Playlist wording. Both tabletop panes use one width. Top-bar tooltips open below their controls, and a divider separates selection actions from the list. Both APKs built, 568 JVM tests passed and lint reported 43 warnings with no errors. These subsequent changes have not had another emulator tour or independent grade. Hardware input, TalkBack, physical hinge usability, release performance and production playback still need verification.
+**Changes awaiting review.** Since round 22, the chart omits fractional midpoint ticks on the whole-minute axis, drag feedback waits for a committed move, and welcome and Playlist wording is consistent. Top-bar tooltips open below their controls. A divider separates selection actions from the list. Both tabletop panes share a width. When three destinations fit above the hinge, the rail frees the lower pane for Episodes. A compact landscape keyboard hides the rail until dismissal. The flat inner display gives more width to Episode titles, and the wide View editor puts the count beside its actions. An empty Library omits Refresh all feeds.
+
+Both debug APKs built. All 577 JVM tests passed, including 38 adaptive layout tests. The five capture verifier tests passed. Android lint reported 42 warnings and no errors. These changes have no new emulator captures or independent scores yet. Hardware input, TalkBack, physical hinge usability, release performance and production playback still need verification.
 
 ## Android round 21 · phone, tablet and foldable · 15 December 2026
 
-All three independent audits of the [round 21 build](docs/ui-grade/android-round-21/BRIEF.md) are complete. The median Overall was **7.9 on phone, 8.1 on tablet and 7.6 on foldable**. Tablet reached the 8.0 milestone. Phone and foldable still need work under `pod-apx.35`.
+All three independent audits of the [round 21 build](docs/ui-grade/android-round-21/BRIEF.md) are complete. Only Astra and Neon on tablet scored above 8.0. No layout cleared all three reviews.
 
 | Report | Target | Overall | Platform fit | Coverage |
 | --- | --- | ---: | ---: | ---: |
@@ -68,7 +468,7 @@ The [capture pilot](docs/ui-grade/android-round-21/README.md) paired 177 new APK
 
 The [joint audit brief](docs/ui-grade/android-round-20/BRIEF.md) uses one debug APK on API 36 and 409 screenshot and accessibility-tree pairs. Each profile passed four UI stability tests and one sheet feedback test. The earlier rounds below cover the phone only.
 
-All three independent reviews are complete (`pod-apx.33`). The median Overall was **7.3 on phone, 6.7 on tablet and 7.0 on foldable**. Every reviewer scored Platform fit at 6.9 or lower on all three targets. No reviewer confirmed a blocker. Keyboard-only operation and drop reversal remain unverified.
+All three independent reviews are complete (`pod-apx.33`). None of the nine Overall scores exceeded 8.0. Every reviewer scored Platform fit at 6.9 or lower on all three targets. No reviewer confirmed a blocker. Keyboard-only operation and drop reversal remain unverified.
 
 Grades are out of ten. Coverage counts applicable checklist items with a pass or fail verdict. Each reviewer decided which of the 81 checks applied. The table uses their raw counts, rounded to one decimal place.
 

@@ -59,6 +59,42 @@ class EvidenceTests(unittest.TestCase):
                         )
                         self.assertEqual(flags, expected)
 
+    def test_labels_must_match_across_runtimes(self):
+        with tempfile.TemporaryDirectory() as folder:
+            root = Path(folder)
+            (root / "light").mkdir()
+            for sim, emulator, expected in [
+                ("Resume", "Resume", set()),
+                ("Resume", "Play now", {("light", "library")}),
+                ("Play now", "Resume", {("light", "library")}),
+                ("Play Now", "Play Now", set()),
+                ("Play now", "Play now", set()),
+                ("Play Now", "Play now", {("light", "library")}),
+                ("Play now", "Play Now", {("light", "library")}),
+                ("Minutes", "Minutes", set()),
+                ("Minutes", "Custom duration (minutes)", {("light", "player")}),
+                ("Custom duration (minutes)", "Minutes", {("light", "player")}),
+                ("Duration (minutes)", "Duration (minutes)", set()),
+                ("Custom duration (minutes)", "Custom duration (minutes)", set()),
+                ("Duration (minutes)", "Custom duration (minutes)", {("light", "player")}),
+                ("Custom duration (minutes)", "Duration (minutes)", {("light", "player")}),
+            ]:
+                with self.subTest(sim=sim, emulator=emulator):
+                    if "minutes" in sim.lower():
+                        flow, screen, label = "player", "light/16-sleep", "Minutes"
+                    else:
+                        flow, screen, label = "library", "light/32-episode", "Resume"
+                    refs = [(flow, screen, "control", [label])]
+                    (root / "control.xml").write_text(
+                        f'<node package="app.podlist" text="{emulator}" bounds="[0,0][80,80]"/>'
+                    )
+                    (root / f"{screen}.json").write_text(json.dumps([
+                        {"text": sim, "shown": True, "bounds": [0, 0, 80, 80]}
+                    ]))
+                    with patch.object(verify, "REFERENCES", refs):
+                        flags = verify.compare("tablet", root, root, csv.writer(io.StringIO()))
+                        self.assertEqual(flags, expected)
+
     def test_equivalent_flows_use_the_same_key(self):
         for flow, sim, avd, _ in verify.REFERENCES:
             with self.subTest(sim=sim):

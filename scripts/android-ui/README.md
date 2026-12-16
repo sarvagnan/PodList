@@ -86,3 +86,42 @@ from `fallback`. Check `reference` pairs visually. Keep `control` and `diagnosti
 as supporting evidence. If any other discrepancy changes a verdict, use the complete
 emulator flow and record the reason. Never measure movement across runtimes or score
 a reference twice.
+
+## Checking rotation recordings
+
+Use the Boat emulator archive with a portrait → landscape → portrait run for
+each of Now Playing, Library, New Playlist, New View and a renamed draft.
+Keep the open Fold and cover separate. The verifier assumes the Round 35
+profiles, English labels, default text size and seeded Library.
+
+```sh
+python3 scripts/android-ui/verify_rotation.py path/to/rotation.zip --sheets /tmp/podlist-rotation
+```
+
+Python and Pillow check the archive hashes, screen dimensions, turn events,
+process continuity, playing Entry and elapsed time, Library count, keyboard,
+draft text and focus. Compare the Name label height and the position of the
+first condition on return with a 2dp tolerance for movement. On the phone
+and Fold cover the Create action should sit beside Name in landscape.
+
+When the archive also contains a `keyboard/` sequence, the verifier checks
+all four displays. Continue from the renamed View in portrait. Press Back,
+scroll to Show, return to the top, tap Name, and press Back again. The
+keyboard should be visible only at the tap checkpoint. The same draft and
+unclipped label should still be present when the list returns to the top.
+If the bottom of the form leaves Name partly visible after a drag, verify
+that the clipped field has lost focus and no cursor handle remains.
+
+Use `--draft-only` for the focused New View archive with four rotation
+clips and four keyboard clips. Type Travel on first entry without clearing
+the generated name. After tapping Name again, send End and three Left
+keypresses in one command, insert Q and save `4b-typed`. Delete the Q and
+dismiss the keyboard. The verifier requires `TraQvel` in the focused field
+and `Travel` after deletion. If the insertion point differs, repeat with
+individual key events to check for stale selection between frames.
+
+With FFmpeg and ffprobe installed, `--sheets` also decodes every recorded
+frame in presentation order. Inspect the timestamped sheets for transient
+zero counts, loading flashes, clipped fields and keyboard jumps. Omit that
+option to check only the saved states and file integrity. An emulator
+recording cannot establish physical frame timing or uninterrupted audio.

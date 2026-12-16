@@ -42,13 +42,13 @@ REFERENCES = [
         "player",
         "light/16-sleep",
         "player/03-f4-03-sleep",
-        ["Duration (minutes)", "Start timer"],
+        ["Minutes", "Start timer"],
     ),
     (
         "library",
         "light/32-episode",
         "light/32-f2-03-episode",
-        ["Show notes", "Mark Played", "Play Now"],
+        ["Show notes", "Mark Played", "Resume"],
     ),
     (
         "views",
@@ -60,7 +60,7 @@ REFERENCES = [
         "settings",
         "light/50-settings",
         "light/50-settings",
-        ["Playback Settings", "Skip intro"],
+        ["Playback settings", "Skip intro"],
     ),
     (
         "playlist",
@@ -74,7 +74,7 @@ REFERENCES = [
         "dark/02-f4-02-expanded",
         ["Position", "Play", "Sleep, Off"],
     ),
-    ("library", "dark/36-add", "dark/26-f2-07-add", ["Play Next", "Play Last"]),
+    ("library", "dark/36-add", "dark/26-f2-07-add", ["Play next", "Play last"]),
     (
         "views",
         "dark/41-view",
@@ -85,7 +85,7 @@ REFERENCES = [
         "settings",
         "dark/50-settings",
         "dark/33-settings",
-        ["Playback Settings", "Skip intro"],
+        ["Playback settings", "Skip intro"],
     ),
 ]
 
@@ -161,6 +161,14 @@ def compare(target, sim, emulator, report):
             if node.get("package") == "app.podlist"
         )
         for name in anchors:
+            # Replay old captures only when both runtimes use the earlier label.
+            if name not in actual and name not in expected:
+                if name == "Resume":
+                    name = "Play now" if "Play now" in actual else "Play Now"
+                elif name == "Minutes":
+                    name = "Custom duration (minutes)" if "Custom duration (minutes)" in actual else "Duration (minutes)"
+                elif name in {"Play now", "Play next", "Play last", "Playback settings"}:
+                    name = name.title()
             delta = None
             if name in actual and name in expected:
                 delta = (
