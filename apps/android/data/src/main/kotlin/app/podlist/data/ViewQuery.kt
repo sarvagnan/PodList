@@ -14,7 +14,14 @@ object ViewQuery {
 
     fun compile(view: View, now: Long): CompiledQuery = compile(view.filter, view.sort, view.limit, now)
 
-    fun compile(filter: ViewFilter, sort: ViewSort, limit: Long?, now: Long): CompiledQuery {
+    // The compact FTS index stores membership, not positions. Probe a bounded
+    // set of complete Unicode trigrams and keep LIKE as the exact phrase check.
+    private fun candidates(word: String, length: Int): String =
+        listOf(0, (length - 3) / 2, length - 3).distinct().joinToString(" AND ") { start ->
+            ftsLiteral(word.substring(word.offsetByCodePoints(0, start), word.offsetByCodePoints(0, start + 3)))
+        }
+
+    fun compile(filter: ViewFilter, sort: ViewSort, limit: Long?, now: Long, searchReady: Boolean = true): CompiledQuery {
         val where = mutableListOf("(s.unsubscribed_at IS NULL OR st.starred = 1 OR $InEntry)")
         val params = mutableListOf<Any?>()
         when (val published = filter.published) {
@@ -35,8 +42,8 @@ object ViewQuery {
             val trimmed = text.replace(trimWhitespace, "")
             for (word in trimmed.split(whitespace)) {
                 val folded = Mentions.fold(word)
-                if (folded.codePointCount(0, folded.length) >= 3 && '\u0000' !in folded) {
-                    val ftsQuery = ftsLiteral(folded)
+                val length = folded.codePointCount(0, folded.length)
+                if (searchReady && length >= 3 && '\u0000' !in folded) {
                     where += """e.rowid IN (
                         SELECT rowid FROM episode_search WHERE episode_search MATCH ?
                         UNION
@@ -44,8 +51,8 @@ object ViewQuery {
                         JOIN subscription sub ON sub.id = ep.subscription_id
                         WHERE sub.rowid IN (SELECT rowid FROM subscription_search WHERE subscription_search MATCH ?)
                     )"""
-                    params += ftsQuery
-                    params += ftsQuery
+                    params += candidates(folded, length)
+                    params += ftsLiteral(folded)
                 }
                 where += "(e.title_folded LIKE ? ESCAPE '\\' OR e.description_folded LIKE ? ESCAPE '\\' OR s.title_folded LIKE ? ESCAPE '\\')"
                 val pattern = "%${escapeLike(folded)}%"
@@ -68,10 +75,15 @@ object ViewQuery {
             ViewSort.DurationAsc -> "e.duration ASC NULLS LAST, e.id"
             ViewSort.DurationDesc -> "e.duration DESC NULLS LAST, e.id"
         }
+        // During backfill a rare word can require reading every description.
+        // Visit the table in storage order instead of fetching one record at
+        // a time through the publication index. Keep filtered Views selective.
+        val scan = if (!searchReady && filter.text != null && filter == ViewFilter(text = filter.text) &&
+            filter.text.orEmpty().trim().length >= 3) " NOT INDEXED" else ""
         var sql = """SELECT e.id, e.subscription_id, e.title, e.published, e.duration, e.artwork_url, e.audio_url <> '' AS has_audio,
             s.title AS podcast, s.artwork_url AS podcast_artwork_url, s.website_url AS podcast_website_url, s.feed_url AS feed_url,
             st.played_at, COALESCE(st.starred, 0) AS starred
-            FROM episode e JOIN subscription s ON s.id = e.subscription_id
+            FROM episode e$scan JOIN subscription s ON s.id = e.subscription_id
             LEFT JOIN episode_state st ON st.episode_id = e.id
             WHERE ${where.joinToString("\nAND ")}
             ORDER BY $order""".trimIndent()

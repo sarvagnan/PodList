@@ -38,10 +38,10 @@ object CarLibrary {
     }
 
     /** A View's page: its own query, at most [Cap] rows and the View's limit, with LIMIT and OFFSET in SQL. */
-    fun viewPage(view: View, now: Long, offset: Int, limit: Int): CompiledQuery {
+    fun viewPage(view: View, now: Long, offset: Int, limit: Int, searchReady: Boolean = true): CompiledQuery {
         val total = minOf(view.limit ?: Long.MAX_VALUE, Cap.toLong())
         val rows = (total - offset).coerceIn(0, limit.toLong())
-        val compiled = ViewQuery.compile(view.filter, view.sort, null, now)
+        val compiled = ViewQuery.compile(view.filter, view.sort, null, now, searchReady)
         return CompiledQuery(compiled.sql + "\nLIMIT ? OFFSET ?", compiled.params + listOf(rows, offset))
     }
 
@@ -79,7 +79,7 @@ class DatabaseCarSource(private val db: LocalDatabase, private val now: () -> Lo
 
     override fun viewEpisodes(id: String, offset: Int, limit: Int): List<CarEpisode>? = db.transaction {
         val view = view(id) ?: return@transaction null
-        val page = CarLibrary.viewPage(view, now(), offset, limit)
+        val page = CarLibrary.viewPage(view, now(), offset, limit, view.filter.text == null || searchReady())
         query(page.sql, page.params).map(CarLibrary::episode)
     }
 
@@ -94,8 +94,7 @@ class DatabaseCarSource(private val db: LocalDatabase, private val now: () -> Lo
 
     override fun search(query: String): List<CarEpisode> {
         val view = CarLibrary.searchView(query) ?: return emptyList()
-        val compiled = ViewQuery.compile(view, now())
-        return db.query(compiled.sql, compiled.params).map(CarLibrary::episode)
+        return db.evaluate(view, now()).map(CarLibrary::episode)
     }
 
     override fun activePlaylist(): String? =

@@ -499,18 +499,64 @@ lint registry incompatibility skipped `UnsafeLifecycleWhenUsage` and
 
 ### Search index upgrade
 
-The default `SearchUpgradeTest` opens a pre-index Library and checks that a
-description is searchable both immediately and after reopening. Run the larger
-synthetic cases from `apps/android` with
-`./gradlew -Dpodlist.bench.full=true :data:test --tests '*SearchUpgradeTest*' --info`.
-Allow several GB of temporary disk space. The test times Android migration 2,
-including the lookup and close, and measures the final database file.
+Android migration 2 builds search immediately for up to 512 Episodes. Larger
+pre-index Libraries open with a checkpoint. Search reads the original folded
+text in the meantime, including in Android Auto. A separate WAL connection
+creates the covering indexes one at a time, then commits 512 Episodes and their
+last row ID together. Edits to the indexed prefix update it in the same
+transaction. The suffix is read from the live catalogue. Only a completed
+index supplies candidates, and the original literal check still decides
+which results match. Existing fully indexed Libraries keep their index.
 
-On 16 December 2026 a single JVM run using bundled SQLite on a Mac took 5.96 s
-for 90,000 Episodes (54 MB to 150 MB) and 61.06 s for one million (604 MB to
-1,685 MB). Reopening took under 7 ms in both cases. These fixtures use short
-generated descriptions. Phone timing, peak disk use and a way to avoid blocking
-Library loading on large upgrades remain open under `pod-anu.4.13`.
+Switching Libraries cancels the worker between statements or batches. It also
+pauses at 128 MiB of available space or less, or after a SQLite failure. The
+next activation retries unfinished work. This is a reserve check between
+operations. A sort or merge can still use more space, and writes can contend
+with an index build. Slow storage and large descriptions affect both costs.
+
+`SearchUpgradeTest` covers interruption, rollback, edits, row ID reuse,
+Unicode, literal punctuation, Android Auto, reopening and legacy indexes. Run
+the larger cases from `apps/android` with
+`./gradlew -Dpodlist.bench.full=true :data:test --tests '*SearchUpgradeTest*' --info`.
+For the same fixture on Android, use **only a disposable install** with several
+GB free. The project test runner clears app storage. Run
+`./gradlew :app:connectedDebugAndroidTest -Pandroid.testInstrumentationRunnerArguments.class=app.podlist.SearchUpgradeDeviceTest -Pandroid.testInstrumentationRunnerArguments.podlistUpgradeBenchmark=true`
+and read the `PodListUpgrade` log tag. The opt-in test deletes its synthetic
+databases after each size.
+
+The benchmark measures database open, a rare description lookup, covering
+indexes, full-text batches and reopen separately. It omits the app's 16 ms
+pause between batches. Sampled peak bytes include SQLite, WAL and shared
+memory at checkpoints. Temporary sort files and spikes within a transaction
+can raise the actual peak. Generated descriptions are short.
+
+#### Upgrade measurements on 16 December 2026
+
+On the same disposable API 36 phone emulator (4 virtual CPUs, 4 GiB RAM),
+the baseline was `912f1399` with the test harness added. Open is the
+`LocalDatabase` constructor on a freshly generated pre-index database. The
+old build ran once. New timings below are medians of three runs. MB is decimal.
+
+| Episodes | Open before | Open now | First search during upgrade | Index work after open | Final MB before → now | Sampled peak MB before → now |
+| ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| 90,000 | 3.17 s | 10.0 ms | 99 ms | 1.52 s | 150 → 77 | 248 → 82 |
+| 1,000,000 | 48.62 s | 5.1 ms | 570 ms | 21.32 s | 1,685 → 867 | 2,774 → 894 |
+
+The smaller fixture ran first in each process and includes cold startup work.
+At one million Episodes the production worker also yields for 16 ms after
+each of 1,954 batches. That adds about 31 seconds to the time until the full
+index is ready, before any contention. The benefit is earlier access to the
+Library. The indexing work can finish later than the old blocking upgrade.
+The million-Episode case opened in 4.2–5.8 ms. Its first lookup took
+470–577 ms, compared with 21 ms when the old migration had already finished.
+The original databases were 54 MB and 604 MB. Completed databases reopened
+and returned the same match in under 4 ms on all three new runs. Full-text
+batch p95 was at most 32 ms and the longest batch took 81 ms. These are
+database measurements on virtual storage. Physical phone storage, listener
+startup time and simultaneous playback and sync under disk pressure remain
+separate checks.
+
+### Earlier emulator checks
 
 Before Standalone Device support, checked on an Android 16 emulator on 9 Nov 2026:
 player layout, transport, Chapters,

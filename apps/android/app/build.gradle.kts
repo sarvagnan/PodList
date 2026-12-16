@@ -24,6 +24,7 @@ android {
         }
     }
     sourceSets.getByName("androidTest").kotlin.directories.add("src/flowRun/kotlin")
+    sourceSets.getByName("androidTest").kotlin.directories.add("../data/src/benchmark/kotlin")
     buildFeatures { compose = true; buildConfig = true }
     // Robolectric layout tests read the merged resources and the test activity's manifest.
     testOptions { unitTests.isIncludeAndroidResources = true }

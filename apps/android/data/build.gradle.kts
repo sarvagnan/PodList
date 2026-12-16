@@ -2,6 +2,7 @@ import org.jetbrains.kotlin.gradle.dsl.JvmTarget
 
 plugins { `java-library`; kotlin("jvm"); kotlin("plugin.serialization") }
 kotlin {
+    sourceSets.test { kotlin.srcDir("src/benchmark/kotlin") }
     jvmToolchain(25)
     compilerOptions { jvmTarget.set(JvmTarget.JVM_17) }
 }

@@ -58,7 +58,7 @@ private const val MaxCachedStatements = 128
 /** Native bundled SQLite on both Android and JVM. A connection is serialized by this owner.
  * HTTP runs outside transactions; readers and durable commits share this lock.
  */
-class LocalDatabase(path: String, private val standalone: Boolean = false) : AutoCloseable {
+class LocalDatabase(private val path: String, private val standalone: Boolean = false) : AutoCloseable {
     // Regular sync and bring-over can create separate clients over this connection.
     internal val syncLock = Any()
     private var transactionDepth = 0
@@ -85,6 +85,7 @@ class LocalDatabase(path: String, private val standalone: Boolean = false) : Aut
                     if (query("SELECT id FROM android_migration WHERE scope = ? AND id = ?", listOf(scope, migration.id)).isEmpty()) {
                         for (statement in migration.statements) execRaw(statement)
                         if (scope == "shared" && migration.id == 4) backfillMentions()
+                        if (scope == "android" && migration.id == 2) prepareEpisodeSearch()
                         execRaw("INSERT INTO android_migration (scope, id, name) VALUES (?, ?, ?)", listOf(scope, migration.id, migration.name))
                     }
                 }
@@ -95,6 +96,70 @@ class LocalDatabase(path: String, private val standalone: Boolean = false) : Aut
             runCatching { dataVersionStmt?.close() }
             connection.close()
             throw error
+        }
+    }
+
+    private fun prepareEpisodeSearch() {
+        val large = query("SELECT 1 FROM episode LIMIT 1 OFFSET 512").isNotEmpty()
+        if (large) {
+            execRaw("CREATE TABLE android_search_progress (last_rowid INTEGER)")
+            execRaw("INSERT INTO android_search_progress VALUES (NULL)")
+        } else {
+            AndroidPerfMigrations.coveringIndexes.forEach { execRaw(it) }
+            execRaw("INSERT INTO episode_search(episode_search) VALUES ('rebuild')")
+        }
+        AndroidPerfMigrations.episodeTriggers(large).forEach { execRaw(it) }
+    }
+
+    // Old, already-indexed Libraries have no progress table and need no rebuild.
+    internal fun searchReady() =
+        query("SELECT 1 FROM sqlite_schema WHERE type='table' AND name='android_search_progress'").isEmpty()
+
+    // Use a dedicated WAL connection. Both sorting a covering index and
+    // merging FTS segments can take hundreds of milliseconds. Neither should
+    // hold the foreground connection's monitor while a listener browses.
+    fun pendingSearchUpgrade(): SearchUpgrade? =
+        if (searchReady()) null else SearchUpgrade(LocalDatabase(path))
+
+    class SearchUpgrade internal constructor(private val writer: LocalDatabase) : AutoCloseable {
+        /** CREATE INDEX cannot be paged. Allow writes between sorts and
+         * resume via IF NOT EXISTS if a previous pass stopped partway. */
+        fun prepareIndexes(canContinue: () -> Boolean): Boolean {
+            writer.execRaw("PRAGMA temp_store = FILE")
+            for (sql in AndroidPerfMigrations.coveringIndexes) {
+                if (!canContinue()) return false
+                writer.execRaw(sql)
+            }
+            return true
+        }
+
+        fun indexNextBatch() = writer.indexNextEpisodeBatch()
+        override fun close() = writer.close()
+    }
+
+    /** Commit the rows and their watermark together. Release the connection
+     * between calls so playback, browsing and sync can continue during upgrade. */
+    @Synchronized
+    private fun indexNextEpisodeBatch(): Boolean {
+        if (searchReady()) return false
+        return transaction {
+            // A second connection may have finished while we waited for the writer.
+            if (searchReady()) return@transaction false
+            val last = query("SELECT last_rowid FROM android_search_progress").single()["last_rowid"] as Long?
+            val after = if (last == null) "" else "WHERE rowid > ?"
+            val args = listOfNotNull(last)
+            val page = "FROM episode $after ORDER BY rowid LIMIT 512"
+            val end = query("SELECT MAX(rowid) AS last FROM (SELECT rowid $page)", args).single()["last"] as Long?
+            if (end != null) {
+                execRaw("""INSERT INTO episode_search(rowid, title_folded, description_folded)
+                    SELECT rowid, title_folded, description_folded $page""", args)
+                execRaw("UPDATE android_search_progress SET last_rowid = ?", listOf(end))
+                return@transaction true
+            }
+            for (suffix in listOf("ai", "ad", "au")) execRaw("DROP TRIGGER episode_search_$suffix")
+            AndroidPerfMigrations.episodeTriggers(false).forEach { execRaw(it) }
+            execRaw("DROP TABLE android_search_progress")
+            false
         }
     }
 
@@ -788,7 +853,7 @@ class LocalDatabase(path: String, private val standalone: Boolean = false) : Aut
 
     @Synchronized
     fun evaluate(view: View, now: Long): List<Row> {
-        val compiled = ViewQuery.compile(view, now)
+        val compiled = ViewQuery.compile(view.filter, view.sort, view.limit, now, view.filter.text == null || searchReady())
         return query(compiled.sql, compiled.params)
     }
 

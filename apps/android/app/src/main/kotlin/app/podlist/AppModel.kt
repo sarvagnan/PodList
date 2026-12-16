@@ -660,6 +660,26 @@ class AppModel(application: Application) : AndroidViewModel(application) {
         downloads(next)
         if (address == null) scheduleFeedRefresh(getApplication())
         worker = viewModelScope.launch {
+            // The session owns this work. Switching Libraries cancels it between
+            // commits, and opening the same Library resumes from its saved row.
+            launch(Dispatchers.IO) {
+                val storage = getApplication<Application>().filesDir
+                try {
+                    // Leave room for playback, queued edits and sync. Search still
+                    // works without the index if this volume is almost full.
+                    // Optional indexing must not reclaim cache space from other
+                    // apps. Count only bytes already free on this volume.
+                    @android.annotation.SuppressLint("UsableSpace")
+                    fun canContinue() = isActive && storage.usableSpace > 128L * 1024 * 1024
+                    if (canContinue()) db.pendingSearchUpgrade()?.use { upgrade ->
+                        if (upgrade.prepareIndexes(::canContinue)) {
+                            while (canContinue() && upgrade.indexNextBatch()) delay(16)
+                        }
+                    }
+                } catch (error: androidx.sqlite.SQLiteException) {
+                    android.util.Log.w("PodList", "Search indexing paused until the next Library open", error)
+                }
+            }
             // Startup is immediate. Thereafter timeout starts after each completed pass.
             while (isActive) {
                 if (address != null && revision.value == 0L && status.value != SyncStatus.UpdateRequired) status.value = SyncStatus.Loading
