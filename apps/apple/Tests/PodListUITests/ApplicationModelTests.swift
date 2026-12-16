@@ -29,6 +29,8 @@ private actor FakeTransport: SyncTransport {
     private var otherPodcastRefreshFails = false
     /// When set, the server answers that both podcasts weren't due (protocol v8 NotDue).
     private var notDueAt: [String: Int64] = [:]
+    private var unfollowed = false
+    func unfollowScience() { unfollowed = true }
     func setNotDue(_ value: [String: Int64]) { notDueAt = value }
     func setRefreshFailures(otherPodcast: Bool = false, podcast: Bool = false) {
         otherPodcastRefreshFails = otherPodcast; podcastRefreshFails = podcast
@@ -71,6 +73,7 @@ private actor FakeTransport: SyncTransport {
             }
             if podcastRefreshFails { throw FeedRefreshFailure.publisherFailed }
             if let checkedAt = notDueAt["s"] { return #"{"_tag":"NotDue","checkedAt":\#(checkedAt)}"# }
+            if unfollowed { throw FeedRefreshFailure.subscriptionNotFound }
             return #"{"_tag":"Updated","added":1,"changed":0}"#
         case "/api/subscriptions/t/refresh":
             if otherPodcastRefreshFails { throw FeedRefreshFailure.publisherFailed }
@@ -94,7 +97,7 @@ private actor FakeTransport: SyncTransport {
             }
             return try ProtocolJSON.encode(PullPage(cursor: 8, snapshot: snapshot, operations: []))
         case let p where p.hasPrefix("/api/library/changes"):
-            return try ProtocolJSON.encode(LibraryPage(cursor: 9, subscriptions: [subscription(), subscription("t", title: "Talk")], episodes: [episode(), episode("b")], more: false))
+            return try ProtocolJSON.encode(LibraryPage(cursor: unfollowed ? 10 : 9, subscriptions: [subscription(removed: unfollowed), subscription("t", title: "Talk")], episodes: [episode(), episode("b")], more: false))
         default: throw SyncResponseFailure("Unexpected request \(method) \(path)")
         }
     }
@@ -310,6 +313,56 @@ private func nativePullRefreshEndsItsSpinner(_ state: NativeFeedRefreshState) as
     #expect(app.libraryEditing?.notice == "Feeds refreshed.")
     app.disconnect()
     #expect(app.feedRefreshStatus == nil)
+}
+
+@MainActor @Test(arguments: [false, true])
+func manualRefreshReconcilesUnfollowedPodcast(previouslyChecked: Bool) async throws {
+    let db = try LocalDatabase(path: ":memory:")
+    let transport = FakeTransport()
+    let app = ApplicationModel(store: MemoryConnectionStore(), automaticSync: false, databaseFactory: { _ in db }, transportFactory: { _ in transport })
+    app.serverInput = "https://example.com"
+    await app.connect()
+    defer { app.disconnect() }
+    await transport.unfollowScience()
+    if previouslyChecked { await transport.setNotDue(["s": 1]) }
+    await app.refreshFeeds(.subscription("s"))
+    #expect(app.library?.activeSubscription("s") == nil)
+    #expect(app.feedRefreshIssue == nil)
+    #expect(app.feedRefreshStatus == "You’re no longer subscribed to “Science”.")
+}
+
+@MainActor @Test func refreshAllExcludesCheckTimesForRemovedPodcasts() async throws {
+    let db = try LocalDatabase(path: ":memory:")
+    let transport = FakeTransport()
+    let app = ApplicationModel(store: MemoryConnectionStore(), automaticSync: false, databaseFactory: { _ in db }, transportFactory: { _ in transport })
+    app.serverInput = "https://example.com"
+    await app.connect()
+    defer { app.disconnect() }
+    await transport.unfollowScience()
+    await transport.setNotDue(["s": 1, "t": Int64(Date().timeIntervalSince1970 * 1000)])
+    await app.refreshFeeds(.all)
+    #expect(app.feedRefreshIssue == nil)
+    #expect(app.feedRefreshStatus == "Checked just now.")
+}
+
+@MainActor @Test(arguments: [false, true])
+func refreshAllExcludesMissingPodcastsButKeepsPublisherFailures(otherFails: Bool) async throws {
+    let db = try LocalDatabase(path: ":memory:")
+    let transport = FakeTransport()
+    let app = ApplicationModel(store: MemoryConnectionStore(), automaticSync: false, databaseFactory: { _ in db }, transportFactory: { _ in transport })
+    app.serverInput = "https://example.com"
+    await app.connect()
+    defer { app.disconnect() }
+    await transport.unfollowScience()
+    await transport.setRefreshFailures(otherPodcast: otherFails)
+    await app.refreshFeeds(.all)
+    #expect(app.library?.activeSubscription("s") == nil)
+    if otherFails {
+        #expect(app.feedRefreshIssue?.message == "Could not refresh 1 of 1 feed. Try again.")
+    } else {
+        #expect(app.feedRefreshIssue == nil)
+        #expect(app.feedRefreshStatus == "Feeds refreshed.")
+    }
 }
 
 @MainActor @Test func pairedFeedIntervalEditRechecksTheServerBeforeRefusing() async throws {

@@ -168,7 +168,6 @@ struct NativeEpisodeTable: NSViewRepresentable {
         private var swipeSettings = EpisodeSwipeSettings()
         private var appliedSelection: Set<String> = []
         private var applyingSelection = false
-        private var appliedWidth: CGFloat?
         private var applyingColumns = false
         private var userWidths: [NativeEpisodeColumn: CGFloat] = [:]
         private var appliedAccessibilityLabel: String?
@@ -213,7 +212,7 @@ struct NativeEpisodeTable: NSViewRepresentable {
             swipeSettings = swipes
             configuration = next
             scrolling.feedPullApp = next.feedPullApp
-            if reload || previous?.playlist != next.playlist || previous?.history != next.history || previous?.timeline != next.timeline {
+            if previous?.playlist != next.playlist || previous?.history != next.history || previous?.timeline != next.timeline {
                 table.tableColumns[0].title = next.playlist ? "Entry" : "Episode"
                 table.tableColumns[1].title = next.playlist ? "Position" : next.history ? "Finished" : next.timeline ? "Date" : "Published"
                 table.allowsMultipleSelection = !next.timeline
@@ -257,9 +256,19 @@ struct NativeEpisodeTable: NSViewRepresentable {
                 scrolling.titles = (next.rows as? any ProjectedEpisodeRows)?.keyboardRows ?? []
                 scrolling.typing = RowTypeSelection()
                 observeStoredRows(next.rows as? StoreEpisodeRows, in: table)
-                table.reloadData()
             }
-            updateColumns(in: table, layout: next.layout, podcast: next.podcast, playlist: next.playlist, timeline: next.timeline)
+            if previous?.layout.width != next.layout.width || previous?.podcast != next.podcast ||
+                previous?.playlist != next.playlist || previous?.timeline != next.timeline {
+                updateColumns(in: table, layout: next.layout, podcast: next.podcast, playlist: next.playlist, timeline: next.timeline)
+            }
+            // Create cells only after the destination's visible columns are known.
+            if reload {
+                table.reloadData()
+            } else if previous?.layout.showsState != next.layout.showsState {
+                table.enumerateAvailableRowViews { row, _ in
+                    (row.view(atColumn: 0) as? NativeEpisodeTitleCell)?.showsPlaybackMark = !next.layout.showsState
+                }
+            }
             let selectionChanged = reload || next.selection != appliedSelection
             if selectionChanged {
                 appliedSelection = next.selection
@@ -379,13 +388,13 @@ struct NativeEpisodeTable: NSViewRepresentable {
         }
 
         private func updateColumns(in table: NativeEpisodeNSTableView, layout: EpisodeTableLayout, podcast: Bool, playlist: Bool, timeline: Bool) {
-            guard appliedWidth != layout.width else { return }
-            appliedWidth = layout.width
             applyingColumns = true
             defer { applyingColumns = false }
             let visible: [NativeEpisodeColumn] = timeline ? [.episode, .published] : NativeEpisodeColumn.visible(in: layout)
             for (kind, column) in zip(NativeEpisodeColumn.allCases, table.tableColumns) {
-                column.isHidden = !visible.contains(kind)
+                // Setting a column's visibility can resize its neighbours in AppKit.
+                let hidden = !visible.contains(kind)
+                if column.isHidden != hidden { column.isHidden = hidden }
                 let limits = if timeline {
                     switch kind {
                     case .episode: EpisodeTableLayout.ColumnWidth(
@@ -406,16 +415,12 @@ struct NativeEpisodeTable: NSViewRepresentable {
                 // first can silently clamp the width and skip AppKit's resize.
                 if limits.minimum < column.minWidth { column.minWidth = limits.minimum }
                 if limits.maximum > column.maxWidth { column.maxWidth = limits.maximum }
-                column.width = min(max(userWidths[kind] ?? limits.ideal, limits.minimum), limits.maximum)
-                column.minWidth = limits.minimum
-                column.maxWidth = limits.maximum
+                let width = min(max(userWidths[kind] ?? limits.ideal, limits.minimum), limits.maximum)
+                if column.width != width { column.width = width }
+                if column.minWidth != limits.minimum { column.minWidth = limits.minimum }
+                if column.maxWidth != limits.maximum { column.maxWidth = limits.maximum }
             }
             fitPodcastColumns(in: table)
-            // Existing title cells need the compact playback mark immediately
-            // when State disappears, independently of any row reload.
-            table.enumerateAvailableRowViews { row, _ in
-                (row.view(atColumn: 0) as? NativeEpisodeTitleCell)?.showsPlaybackMark = !layout.showsState
-            }
         }
 
         private func fitPodcastColumns(in table: NSTableView) {
@@ -425,12 +430,14 @@ struct NativeEpisodeTable: NSViewRepresentable {
             var spare = max(0, configuration.layout.width - chrome - title.minWidth - metadata.reduce(0) { $0 + $1.minWidth })
             for column in metadata {
                 let extra = min(spare, column.width - column.minWidth)
-                column.width = column.minWidth + extra
+                let width = column.minWidth + extra
+                if column.width != width { column.width = width }
                 spare -= extra
             }
             let available = configuration.layout.width - metadata.reduce(chrome) { $0 + $1.width }
             let desired = userWidths[.episode] ?? available
-            title.width = max(title.minWidth, min(desired, available))
+            let width = max(title.minWidth, min(desired, available))
+            if title.width != width { title.width = width }
         }
 
         func tableViewColumnDidResize(_ notification: Notification) {

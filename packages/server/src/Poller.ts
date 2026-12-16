@@ -92,8 +92,10 @@ export class Poller extends Context.Service<
               (row.unsubscribed_at !== null || (!force && !isDue(row, interval, Date.now())))
             )
               return { _tag: "NotDue", checkedAt: row.checked_at } as const
-            // A stale client can still name an unfollowed feed that has never been checked.
-            if (row.unsubscribed_at !== null) return { _tag: "NotModified" } as const
+            // There is no earlier check to report for an imported, unfollowed feed.
+            // Use the existing missing-subscription response instead of claiming a fetch.
+            if (row.unsubscribed_at !== null)
+              return yield* new SubscriptionNotFound({ subscriptionId })
             return yield* fetch
           })
         )
@@ -114,13 +116,21 @@ export class Poller extends Context.Service<
         const due = rows.filter((row) => isDue(row, interval, now))
         const results = yield* Effect.forEach(
           due,
-          (r) => Effect.exit(check(r.id, library.refresh(r.id))),
+          // Subscribe may have rolled back its first fetch, or the user may have
+          // removed an unchecked feed, while we waited for the lock.
+          (r) =>
+            Effect.exit(
+              check(r.id, library.refresh(r.id)).pipe(
+                Effect.catchTag("SubscriptionNotFound", () => Effect.succeed(null))
+              )
+            ),
           { concurrency }
         )
         const ok: RefreshResult[] = []
         let failed = 0
         for (const [i, exit] of results.entries()) {
           if (Exit.isFailure(exit)) failed++
+          else if (exit.value === null) continue
           else if (exit.value._tag !== "NotDue") ok.push(exit.value)
           else skipped.push({ subscriptionId: due[i]?.id ?? "", checkedAt: exit.value.checkedAt })
         }

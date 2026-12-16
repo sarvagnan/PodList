@@ -9,6 +9,7 @@ import vectors from "../../domain/protocol/feed-polling.json" with { type: "json
 import * as Database from "../src/Database.ts"
 import { Library } from "../src/Library.ts"
 import { backoffMillis, Poller } from "../src/Poller.ts"
+import { Subscriptions } from "../src/Subscriptions.ts"
 import { SyncStore } from "../src/SyncStore.ts"
 
 const xml = readFileSync(new URL("fixtures/night-shift.xml", import.meta.url), "utf8")
@@ -420,6 +421,71 @@ const fetchesOf = (requested: ReadonlyArray<string>) =>
   )
 
 describe("overlapping checks fetch each feed once", () => {
+  it.effect("a stale request for a never-checked unfollowed feed cannot report a fetch", () =>
+    Effect.gen(function* () {
+      const sql = yield* SqlClient.SqlClient
+      const poller = yield* Poller
+      yield* sql`INSERT INTO subscription ${sql.insert(sub("gone", 1))}`
+      for (const force of [false, true]) {
+        const error = yield* poller.refreshOne("gone", { force }).pipe(Effect.flip)
+        expect(error._tag).toBe("SubscriptionNotFound")
+      }
+      expect(yield* sql`SELECT * FROM feed_state`).toEqual([])
+    }).pipe(Effect.provide(services))
+  )
+
+  it.effect("Subscribe does not expose the new feed before acquiring its lock", () =>
+    Effect.gen(function* () {
+      const sql = yield* SqlClient.SqlClient
+      const library = yield* Library
+      const beforeLock: string[] = []
+      const observed = Library.of({
+        ...library,
+        exclusive: (id) => (effect) =>
+          Effect.gen(function* () {
+            const rows = yield* sql`SELECT id FROM subscription WHERE id = ${id}`.pipe(Effect.orDie)
+            if (rows.length === 0) beforeLock.push(id)
+            return yield* library.exclusive(id)(effect)
+          })
+      })
+      const subscriptions = yield* Subscriptions.pipe(
+        Effect.provide(Subscriptions.layer.pipe(Layer.provide(Layer.succeed(Library, observed))))
+      )
+      const followed = yield* subscriptions.subscribe("https://example.test/new.xml")
+      expect(beforeLock).toEqual([followed.id])
+    }).pipe(Effect.provide(services))
+  )
+
+  it.effect("a sweep waits for Subscribe's first check and sees its result", () =>
+    Effect.gen(function* () {
+      const publisher = yield* heldPublisher(new Set(["first"]))
+      yield* Effect.gen(function* () {
+        const subscriptions = yield* Subscriptions
+        const poller = yield* Poller
+        const first = yield* Effect.forkChild(
+          subscriptions.subscribe("https://example.test/first.xml")
+        )
+        yield* until(() => publisher.requested.length > 0)
+        const sweep = yield* Effect.forkChild(poller.refreshAll)
+        yield* settle
+        yield* publisher.release
+        const followed = yield* Fiber.join(first)
+        const summary = yield* Fiber.join(sweep)
+        expect(summary.checked).toBe(0)
+        expect(summary.skipped.map((s) => s.subscriptionId)).toEqual([followed.id])
+        expect(publisher.requested).toEqual(["first"])
+      }).pipe(
+        Effect.provide(
+          Layer.mergeAll(Subscriptions.layer, Poller.layer).pipe(
+            Layer.provideMerge(Library.layer),
+            Layer.provide(publisher.layer),
+            Layer.provideMerge(Database.layer(":memory:"))
+          )
+        )
+      )
+    })
+  )
+
   it.effect("Refresh All while the sweep is fetching waits for it and skips those feeds", () =>
     withClock(10 * hour, () =>
       Effect.gen(function* () {

@@ -1,5 +1,5 @@
 import { readFileSync } from "node:fs"
-import { expect, it, vi } from "@effect/vitest"
+import { assert, expect, it, vi } from "@effect/vitest"
 import { Protocol } from "@podlist/domain"
 import { Effect, Layer } from "effect"
 import {
@@ -222,6 +222,31 @@ it("skips a due but unfollowed feed when a stale client asks for a refresh", asy
       checkedAt
     })
     expect((await request("POST", "/missing/refresh", "8")).status).toBe(404)
+    // A subscription imported without a first fetch has no check time to report.
+    const imported = await request("POST", "/bring-over", "8", {
+      subscriptions: [
+        {
+          feedUrl: "https://feed.example/imported",
+          title: "Imported",
+          author: "Author",
+          description: "About",
+          artwork: null,
+          subscribedAt: 10,
+          unsubscribedAt: 20,
+          playedThreshold: 15,
+          playbackSettings: {}
+        }
+      ],
+      episodes: []
+    })
+    expect(imported.status).toBe(204)
+    const rows = (await request("GET", "", "8").then((r) => r.json())) as Array<{
+      id: string
+      title: string
+    }>
+    const neverChecked = rows.find((row) => row.title === "Imported")
+    assert.isDefined(neverChecked)
+    expect((await request("POST", `/${neverChecked.id}/refresh`, "8")).status).toBe(404)
     expect(fetches).toBe(1)
   } finally {
     clock.mockRestore()

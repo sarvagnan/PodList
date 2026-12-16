@@ -1,8 +1,8 @@
 import { expect, it } from "@effect/vitest"
 import { Effect, SubscriptionRef } from "effect"
 import type { DataStatus, SubscriptionSummary } from "../data/DataLayer.ts"
-import type { FeedRefreshResult } from "../library/LibraryClient.ts"
-import { type FeedRefresh, runFeedRefresh } from "./runFeedRefresh.ts"
+import { type FeedRefreshResult, LibraryError } from "../library/LibraryClient.ts"
+import { checkPodcast, type FeedRefresh, runFeedRefresh } from "./runFeedRefresh.ts"
 
 const podcast = (id: string): SubscriptionSummary => ({
   id,
@@ -74,5 +74,57 @@ it.effect("Standalone reads its own setting, so waiting edits don't hold Refresh
     const { data, library, events, set } = yield* setup({ ready: true, pending: 2 })
     yield* runFeedRefresh(data, library, set, { standalone: true })
     expect(events).toEqual(["refresh a", "send waiting edits"])
+  })
+)
+
+it.effect("a force-refresh reconciles skipped and failed requests with the synced Library", () =>
+  Effect.gen(function* () {
+    const { data, events } = yield* setup({ ready: true, pending: 0 })
+    const removed = { ...data, subscription: () => Effect.succeed(null) }
+    const skipped = {
+      refreshSubscription: () => Effect.succeed({ _tag: "NotDue" as const, checkedAt: 1 })
+    }
+    const missing = { refreshSubscription: () => Effect.fail(new LibraryError("missing")) }
+    expect(yield* checkPodcast(removed, skipped, "a")).toBeNull()
+    expect(yield* checkPodcast(removed, missing, "a")).toBeNull()
+    expect(events).toEqual(["sync", "sync"])
+  })
+)
+
+it.effect("Refresh All drops removed feeds but still reports failures of active feeds", () =>
+  Effect.gen(function* () {
+    const { data, events, set, states } = yield* setup({ ready: true, pending: 0 })
+    const subscriptions = Effect.sync(() =>
+      (events.length ? ["active", "broken"] : ["active", "broken", "stale", "missing"]).map(podcast)
+    )
+    const refreshSubscription = (id: string) => {
+      if (id === "broken" || id === "missing") return Effect.fail(new LibraryError("feed failure"))
+      if (id === "stale") return Effect.succeed({ _tag: "NotDue" as const, checkedAt: 1 })
+      return Effect.succeed({ _tag: "Checked" as const })
+    }
+    yield* runFeedRefresh({ ...data, subscriptions }, { refreshSubscription }, set, {
+      standalone: false
+    })
+    expect(states.at(-1)).toEqual({
+      kind: "finished",
+      message: "Could not refresh 1 of 2 feeds. Try again.",
+      error: true
+    })
+  })
+)
+
+it.effect("Refresh All avoids quoting the last check of the last removed feed", () =>
+  Effect.gen(function* () {
+    const { data, events, set, states } = yield* setup({ ready: true, pending: 0 })
+    const subscriptions = Effect.sync(() => (events.length ? [] : [podcast("a")]))
+    const refreshSubscription = () => Effect.succeed({ _tag: "NotDue" as const, checkedAt: 1 })
+    yield* runFeedRefresh({ ...data, subscriptions }, { refreshSubscription }, set, {
+      standalone: false
+    })
+    expect(states.at(-1)).toEqual({
+      kind: "finished",
+      message: "No subscribed podcasts to refresh.",
+      error: false
+    })
   })
 )

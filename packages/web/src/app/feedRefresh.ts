@@ -4,7 +4,12 @@ import { DataLayer } from "../data/DataLayer.ts"
 import { desktopStandalone } from "../lib/desktopSession.ts"
 import { checkedAgo } from "../lib/feedRefreshMessage.ts"
 import { LibraryClient } from "../library/LibraryClient.ts"
-import { type FeedRefresh, type PodcastRefresh, runFeedRefresh } from "./runFeedRefresh.ts"
+import {
+  checkPodcast,
+  type FeedRefresh,
+  type PodcastRefresh,
+  runFeedRefresh
+} from "./runFeedRefresh.ts"
 import { runtime } from "./runtime.ts"
 
 export const feedRefreshAtom = Atom.make<FeedRefresh>({ kind: "idle" }).pipe(Atom.keepAlive)
@@ -32,8 +37,15 @@ const refreshAtom = runtime
         yield* Effect.gen(function* () {
           const status = yield* SubscriptionRef.get(data.status)
           if (!status.ready && !podcast.checked) yield* data.sync
-          const result =
-            podcast.checked ?? (yield* library.refreshSubscription(subscriptionId, { force: true }))
+          const result = podcast.checked ?? (yield* checkPodcast(data, library, subscriptionId))
+          if (!result) {
+            context.set(feedRefreshAtom, {
+              kind: "finished",
+              message: `You’re no longer subscribed to “${title}”.`,
+              error: false
+            })
+            return
+          }
           if (result._tag === "Checked" && (yield* Effect.result(data.sync))._tag === "Failure") {
             context.set(feedRefreshAtom, {
               kind: "finished",

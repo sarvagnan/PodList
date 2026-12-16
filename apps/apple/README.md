@@ -771,6 +771,22 @@ and its table of contents in `timings-profile-N-toc.xml`. The default
 `os_signpost` instrument records `app.podlist` / `ResponseTiming` intervals,
 with `response_ms` on measured results. The profiler perturbs that run's timings.
 
+#### Release timing check on 16 December 2026
+
+The local demo run on macOS 27.2 used a 4-CPU, 8 GiB Tart guest in Light
+appearance. The guest settled after 717 seconds. All seven interactions
+produced five samples after warm-up. Filtering reached 152 ms at p75. Sidebar
+navigation to New this week took 514 ms, Settings 281 ms and New Playlist
+846 ms. The Inspector title appeared in 285 ms when opening the pane, 379 ms
+when changing selection and 255 ms during playback. Only filtering met the
+200 ms target. Settings completed each time without reproducing the earlier hang.
+
+This run included the native table layout changes and preceded the final
+Refresh All message correction. It used neither a large Library nor a physical
+display. The New Playlist sheet result includes system presentation. Measure
+first usable input separately on matched builds before attributing the delay
+to app code (`pod-apx.5.154`). Large-library navigation remains open in `pod-xyp`.
+
 #### Compare with Electron in the same VM
 
 From the repository root on the arm64 Mac that hosts `podlist-ui`:

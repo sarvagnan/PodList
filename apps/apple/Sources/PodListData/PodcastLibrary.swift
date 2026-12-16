@@ -45,8 +45,12 @@ public struct RefreshSummary: Decodable, Equatable, Sendable {
     public let failed: Int
     /// Feeds that weren't due. Servers older than protocol v8 never report any.
     public let skipped: [SkippedFeed]
-    public init(checked: Int, updated: Int, notModified: Int, failed: Int, skipped: [SkippedFeed] = []) {
+    /// Paired requests that returned 404. Keep them in the failure count until
+    /// a successful sync confirms which subscriptions were removed by a peer.
+    public let missingSubscriptionIDs: [String]
+    public init(checked: Int, updated: Int, notModified: Int, failed: Int, skipped: [SkippedFeed] = [], missingSubscriptionIDs: [String] = []) {
         self.checked = checked; self.updated = updated; self.notModified = notModified; self.failed = failed; self.skipped = skipped
+        self.missingSubscriptionIDs = missingSubscriptionIDs
     }
     private enum CodingKeys: String, CodingKey { case checked, updated, notModified, failed, skipped }
     public init(from decoder: any Decoder) throws {
@@ -384,6 +388,7 @@ public actor PodcastLibrary {
             await progress?(0, subscriptions.count)
             var updated = 0, notModified = 0, failed = 0
             var skipped: [SkippedFeed] = []
+            var missing: [String] = []
             for (index, subscription) in subscriptions.enumerated() {
                 try Task.checkCancellation()
                 do {
@@ -393,7 +398,10 @@ public actor PodcastLibrary {
                     case let .notDue(checkedAt):
                         skipped.append(SkippedFeed(subscriptionId: subscription.id, checkedAt: checkedAt))
                     }
-                } catch FeedRefreshFailure.publisherFailed, FeedRefreshFailure.subscriptionNotFound {
+                } catch FeedRefreshFailure.subscriptionNotFound {
+                    missing.append(subscription.id)
+                    failed += 1
+                } catch FeedRefreshFailure.publisherFailed {
                     failed += 1
                 }
                 try Task.checkCancellation()
@@ -401,7 +409,7 @@ public actor PodcastLibrary {
             }
             try Task.checkCancellation()
             return RefreshSummary(checked: subscriptions.count - skipped.count, updated: updated, notModified: notModified,
-                                  failed: failed, skipped: skipped)
+                                  failed: failed, skipped: skipped, missingSubscriptionIDs: missing)
         }
         return try await pollFeeds(progress: progress)
     }

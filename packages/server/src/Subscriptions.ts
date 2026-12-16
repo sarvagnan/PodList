@@ -125,25 +125,30 @@ export class Subscriptions extends Context.Service<
             return yield* byId(existing.id).pipe(Effect.orDie)
           }
           const id = `sub_${randomUUID()}`
-          yield* sql`INSERT INTO subscription ${sql.insert({
-            id,
-            feed_url: feedUrl,
-            title: feedUrl,
-            title_folded: Mentions.fold(feedUrl),
-            subscribed_at: Date.now()
-          })}`.pipe(Effect.orDie)
-          yield* library.refresh(id, { useCache: true }).pipe(
-            library.exclusive(id),
-            Effect.catchTag("SubscriptionNotFound", () => Effect.die("subscription vanished")),
-            Effect.tapError(() =>
-              Effect.all([
-                sql`DELETE FROM episode WHERE subscription_id = ${id}`,
-                sql`DELETE FROM feed_state WHERE subscription_id = ${id}`,
-                sql`DELETE FROM subscription WHERE id = ${id}`
-              ]).pipe(Effect.orDie)
-            )
+          // A sweep can see the row as soon as it is inserted. Hold the same lock
+          // from publication through either the first check or its cleanup.
+          return yield* library.exclusive(id)(
+            Effect.gen(function* () {
+              yield* sql`INSERT INTO subscription ${sql.insert({
+                id,
+                feed_url: feedUrl,
+                title: feedUrl,
+                title_folded: Mentions.fold(feedUrl),
+                subscribed_at: Date.now()
+              })}`.pipe(Effect.orDie)
+              yield* library.refresh(id, { useCache: true }).pipe(
+                Effect.catchTag("SubscriptionNotFound", () => Effect.die("subscription vanished")),
+                Effect.tapError(() =>
+                  Effect.all([
+                    sql`DELETE FROM episode WHERE subscription_id = ${id}`,
+                    sql`DELETE FROM feed_state WHERE subscription_id = ${id}`,
+                    sql`DELETE FROM subscription WHERE id = ${id}`
+                  ]).pipe(Effect.orDie)
+                )
+              )
+              return yield* byId(id).pipe(Effect.orDie)
+            })
           )
-          return yield* byId(id).pipe(Effect.orDie)
         })
 
       const readPodcast = (feedUrl: string) =>

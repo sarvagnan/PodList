@@ -597,20 +597,14 @@ public final class ApplicationModel {
         feedRefreshTask = request
         await runSyncPass {
             var message: String?
-            var finished: String?
+            var refreshSummary: RefreshSummary?
+            var missingSubscription = false
             var syncFailure: (any Error)?
-            var requestCompleted = false
             do {
-                let summary = try await withTaskCancellationHandler { try await request.value } onCancel: { request.cancel() }
-                if summary.failed > 0 {
-                    message = FeedRefreshMessage.finished(checked: summary.checked, failed: summary.failed, notDue: [], now: 0)
-                } else if !summary.skipped.isEmpty {
-                    finished = FeedRefreshMessage.finished(checked: summary.checked, failed: 0, notDue: summary.skipped.map(\.checkedAt),
-                                                           now: Int64(Date().timeIntervalSince1970 * 1000))
-                }
-                requestCompleted = true
+                refreshSummary = try await withTaskCancellationHandler { try await request.value } onCancel: { request.cancel() }
             } catch {
                 if !feedRefreshCancelling && !Task.isCancelled && !(error is CancellationError) {
+                    missingSubscription = error as? FeedRefreshFailure == .subscriptionNotFound
                     message = LibraryMessages.feedRefreshFailure(error, podcastTitle: podcastTitle)
                 }
             }
@@ -632,20 +626,49 @@ public final class ApplicationModel {
                 await reloadLocal()
                 guard generation == token else { return nil }
                 playback?.refresh()
-                if target == .all && requestCompleted && !cancelled && message == nil && syncError == nil { lastSync = Date() }
-            } else if requestCompleted || target == .all {
+                if target == .all && refreshSummary?.failed == 0 && !cancelled && syncError == nil { lastSync = Date() }
+            } else if refreshSummary != nil || target == .all || missingSubscription {
                 // Earlier publishers may already have changed the catalogue.
                 syncFailure = await syncLibrary(forceRefresh: true)
                 guard generation == token else { return nil }
             }
             resetFeedRefresh()
+            let synced = syncFailure == nil && syncError == nil
             if cancelled {
                 let message = "Feed refresh cancelled."
                 libraryEditing?.notice = message
                 announcements.status(message)
+            } else if case let .subscription(id) = target, refreshSummary != nil || missingSubscription,
+                      synced, let library, library.activeSubscription(id) == nil {
+                let status = "You’re no longer subscribed to “\(podcastTitle ?? "this podcast")”."
+                feedRefreshStatus = status
+                libraryEditing?.notice = status
             } else if let message { feedRefreshIssue = FeedRefreshIssue(target: target, message: message) }
-            else if requestCompleted && syncError == nil {
-                let status = finished ?? (target == .all ? "Feeds refreshed." : "Podcast refreshed.")
+            else if let summary = refreshSummary {
+                // A 404 is still a failure unless the pull confirms a peer removal.
+                let removed = summary.missingSubscriptionIDs.count { id in
+                    synced && library != nil && library?.activeSubscription(id) == nil
+                }
+                let checked = summary.checked - removed
+                let failed = summary.failed - removed
+                if failed > 0 {
+                    let failure = FeedRefreshMessage.finished(checked: checked, failed: failed, notDue: [], now: 0)
+                    feedRefreshIssue = FeedRefreshIssue(target: target, message: failure)
+                    return syncFailure
+                }
+                guard synced else { return syncFailure }
+                // A stale client can receive a previous check time for a podcast
+                // removed on another device. Only describe feeds still followed.
+                let remaining = summary.skipped.filter { library?.activeSubscription($0.subscriptionId) != nil }
+                let status: String
+                if !remaining.isEmpty {
+                    status = FeedRefreshMessage.finished(checked: checked, failed: 0, notDue: remaining.map(\.checkedAt),
+                                                         now: Int64(Date().timeIntervalSince1970 * 1000))
+                } else if checked == 0 && target == .all {
+                    status = "No subscribed podcasts to refresh."
+                } else {
+                    status = target == .all ? "Feeds refreshed." : "Podcast refreshed."
+                }
                 feedRefreshStatus = status
                 // A pull has no other sign that it finished. The notice expires and also announces it.
                 libraryEditing?.notice = status

@@ -14,6 +14,27 @@ func nativeTableFixture(_ rows: any NativeEpisodeRows, width: CGFloat = 660, pod
         drag: { _ in fatalError("No drag in this test") }, rowAction: { _, _ in })
 }
 
+@MainActor
+@Test func sameWidthDestinationChangeUpdatesColumnsWithoutReloadingRows() async throws {
+    let library = try await fixtureModel()
+    let scroll = NativeEpisodeScrollView(podcast: false)
+    let coordinator = NativeEpisodeTable.Coordinator()
+    coordinator.attach(to: scroll)
+    defer { coordinator.detach() }
+    var table = nativeTableFixture(EpisodeListProjection([library.row("a")]), width: 780)
+    #expect(coordinator.apply(table, to: scroll))
+    let columns = scroll.table.tableColumns
+    #expect(columns.allSatisfy { !$0.isHidden })
+    table.timeline = true
+    #expect(!coordinator.apply(table, to: scroll))
+    #expect(columns.map(\.isHidden) == [false, false, true, true])
+    table.timeline = false
+    table.playlist = true
+    #expect(!coordinator.apply(table, to: scroll))
+    #expect(columns.allSatisfy { !$0.isHidden })
+    #expect(columns[1].minWidth == EpisodeTableLayout.position.minimum)
+}
+
 @available(macOS 27, *)
 @MainActor
 @Test func nativePullRefreshFollowsEpisodeListScope() async throws {
