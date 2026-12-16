@@ -68,12 +68,41 @@ internal fun FeedRefreshErrors(result: FeedRefreshState.Finished) {
 internal fun UndoAction() {
     val model = LocalAppModel.current
     val undo by model.latestUndo.collectAsStateWithLifecycle()
-    val description by model.undoDescription.collectAsStateWithLifecycle()
-    val snackbarUndo = LocalSheetFeedback.current?.visibleSnackbar?.currentSnackbarData?.visuals?.actionLabel == stringResource(R.string.undo)
-    // Reserve the slot even before the first edit and while snackbar Undo owns the command.
-    // No invisible clickable/focusable node is left in the accessibility tree.
-    if (undo != null && !snackbarUndo) ActionIcon(R.drawable.ic_undo, description?.let { stringResource(R.string.undo_specific, appMessageText(it)) } ?: stringResource(R.string.undo)) { undo?.invoke() }
-    else Spacer(Modifier.size(48.dp).clearAndSetSemantics {})
+    val redo by model.latestRedo.collectAsStateWithLifecycle()
+    val undoDescription by model.undoDescription.collectAsStateWithLifecycle()
+    val redoDescription by model.redoDescription.collectAsStateWithLifecycle()
+    val snackbar = LocalSheetFeedback.current?.visibleSnackbar?.currentSnackbarData?.visuals?.actionLabel
+    HistoryButton(
+        undo.takeUnless { snackbar == stringResource(R.string.undo) }, undoDescription,
+        redo.takeUnless { snackbar == stringResource(R.string.m4_redo) }, redoDescription,
+    )
+}
+
+@Composable
+internal fun HistoryButton(undo: (() -> Unit)?, undoDescription: AppMessage?, redo: (() -> Unit)?, redoDescription: AppMessage?) {
+    // Keep one toolbar slot. The snackbar owns its action until it disappears.
+    if (undo == null && redo == null) {
+        Spacer(Modifier.size(48.dp).clearAndSetSemantics {})
+        return
+    }
+    val undoLabel = undoDescription?.let { stringResource(R.string.undo_specific, appMessageText(it)) } ?: stringResource(R.string.undo)
+    val redoLabel = when (redoDescription?.resource) {
+        null -> stringResource(R.string.m4_redo)
+        R.string.playlist_created -> stringResource(R.string.redo_create_playlist, *redoDescription.formatArgs.toTypedArray())
+        else -> stringResource(R.string.redo_specific, appMessageText(redoDescription))
+    }
+    when {
+        undo != null && redo != null -> Box {
+            var expanded by remember { mutableStateOf(false) }
+            ActionIcon(R.drawable.ic_edit_history, stringResource(R.string.edit_history)) { expanded = true }
+            PodListDropdownMenu(expanded = expanded, onDismissRequest = { expanded = false }) {
+                DropdownMenuItem(text = { Text(undoLabel) }, onClick = { expanded = false; undo() })
+                DropdownMenuItem(text = { Text(redoLabel) }, onClick = { expanded = false; redo() })
+            }
+        }
+        undo != null -> ActionIcon(R.drawable.ic_undo, undoLabel, action = undo)
+        redo != null -> ActionIcon(R.drawable.ic_redo, redoLabel, action = redo)
+    }
 }
 
 @Composable

@@ -41,7 +41,7 @@ internal fun DownloadNotificationPermission(model: AppModel) {
         onDismissRequest = { explaining = false },
         title = { Text(stringResource(R.string.download_notification_title)) },
         text = { Text(stringResource(R.string.download_notification_reason)) },
-        confirmButton = { TextButton(onClick = { explaining = false; launcher.launch(Manifest.permission.POST_NOTIFICATIONS) }) { Text(stringResource(R.string.continue_action)) } },
-        dismissButton = { TextButton(onClick = { explaining = false }) { Text(stringResource(R.string.bring_over_not_now)) } }
+        confirmButton = { PodListTextButton(onClick = { explaining = false; launcher.launch(Manifest.permission.POST_NOTIFICATIONS) }) { Text(stringResource(R.string.continue_action)) } },
+        dismissButton = { PodListTextButton(onClick = { explaining = false }) { Text(stringResource(R.string.bring_over_not_now)) } }
     )
 }

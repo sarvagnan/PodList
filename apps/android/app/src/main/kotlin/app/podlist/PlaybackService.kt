@@ -41,10 +41,12 @@ internal data class PlaybackUi(
     val activePlaylistName: String = playlistName, val activeNextCount: Int = nextCount,
     val chapterIndex: Int = PlaybackPolicy.chapterIndex(metadata.chapters, position),
     val artwork: String? = PlaybackPolicy.artwork(metadata.chapters, position, metadata.episodeArtwork, metadata.podcastArtwork),
+    val entryNumber: Int? = null,
 )
 internal interface PlaybackHost {
     fun playNow(episode: String)
     fun playEntry(playlist: String, episode: String)
+    fun pauseEntry(playlist: String, episode: String)
     fun switchPlaylist(playlist: String)
     fun toggle()
     fun seek(seconds: Double)
@@ -125,6 +127,15 @@ class PlaybackService : MediaLibraryService(), PlaybackHost {
                 CommandButton.Builder(CommandButton.ICON_SKIP_FORWARD_30).setPlayerCommand(Player.COMMAND_SEEK_FORWARD).setDisplayName(getString(R.string.forward_30)).build()
             )).build()
         audio.addListener(object : Player.Listener {
+            override fun onTimelineChanged(timeline: Timeline, reason: Int) {
+                if (internalChange || reason != Player.TIMELINE_CHANGE_REASON_SOURCE_UPDATE || audio.isCurrentMediaItemDynamic) return
+                // Capture the measurement and its identity together. A queued source change
+                // must never write this duration against the following Episode.
+                val millis = audio.duration.takeIf { it > 0 } ?: return
+                val metadata = info ?: return
+                val session = loadedSession ?: return
+                writes.submit { session.db.rememberDuration(metadata, millis / 1000.0) }
+            }
             override fun onIsPlayingChanged(isPlaying: Boolean) {
                 if (internalChange) return
                 val stoppedPosition = position()
@@ -415,6 +426,10 @@ class PlaybackService : MediaLibraryService(), PlaybackHost {
         edits(listOf(Change.SetActivePlaylist(playlist), Change.SetCursor(playlist, episode)))
         follow(force = true, play = true)
     }
+    override fun pauseEntry(playlist: String, episode: String) = enqueue {
+        // A row action can reach the player after auto-advance or an external pause.
+        if (playlistId == playlist && info?.episodeId == episode && audio.playWhenReady) pauseAudio()
+    }
     override fun switchPlaylist(playlist: String) = enqueue {
         event(ListeningSession.Event.Flush)
         loadedSession = model.session.value
@@ -478,7 +493,7 @@ class PlaybackService : MediaLibraryService(), PlaybackHost {
         if (fresh.subscriptionId == null) return
         if (metadata.subscriptionId != fresh.subscriptionId || metadata.playedThreshold != fresh.playedThreshold) event(ListeningSession.Event.Metadata(fresh.subscriptionId, fresh.playedThreshold))
         info = fresh
-        if (fresh.audioUrl != metadata.audioUrl && fresh.audioUrl != null) {
+        if (fresh.audioUrl != null && (fresh.audioUrl != metadata.audioUrl || fresh.audioUpdatedAt != metadata.audioUpdatedAt)) {
             if (audio.isPlaying) event(ListeningSession.Event.Position(position(), knownDuration()))
             event(ListeningSession.Event.Flush)
             event(ListeningSession.Event.Discontinuity)
@@ -554,7 +569,7 @@ class PlaybackService : MediaLibraryService(), PlaybackHost {
             playlistId!!, queueSummary.playlistName ?: unavailable, metadata,
             pos, dur, audio.isPlaying, audio.playbackParameters.speed, queueSummary.nextCount,
             timer, error, audio.playbackState == Player.STATE_BUFFERING, queueSummary.activePlaylistName ?: unavailable,
-            queueSummary.activeNextCount, chapterIndex, artwork
+            queueSummary.activeNextCount, chapterIndex, artwork, queueSummary.entryNumber
         )
         val current = model.playback.value
         if (current == null ||
@@ -565,6 +580,7 @@ class PlaybackService : MediaLibraryService(), PlaybackHost {
             current.playing != next.playing ||
             current.speed != next.speed ||
             current.nextCount != next.nextCount ||
+            current.entryNumber != next.entryNumber ||
             current.sleep != next.sleep ||
             current.error != next.error ||
             current.buffering != next.buffering ||

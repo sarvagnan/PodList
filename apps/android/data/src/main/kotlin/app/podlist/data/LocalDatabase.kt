@@ -8,6 +8,8 @@ import kotlinx.serialization.encodeToString
 import java.util.Collections
 import java.util.UUID
 
+class UnsupportedServerChange : IllegalArgumentException("Update the PodList server to save this change")
+
 // The server never learns Chapters read from a stored file: an empty catalogue answer for the
 // same audio keeps them, and replaced audio clears the lookup (as the Mac does).
 private const val sameAudio = "episode.audio_url = excluded.audio_url AND episode.audio_updated_at IS excluded.audio_updated_at"
@@ -875,7 +877,7 @@ class LocalDatabase(path: String, private val standalone: Boolean = false) : Aut
         if (changes.isEmpty()) return emptyList()
         if (!standalone) {
             val version = getMeta("serverProtocolVersion")?.toIntOrNull() ?: SyncProtocol.LegacyVersion
-            require(changes.all { SyncProtocol.minimumVersion(it) <= version }) { "Update the PodList server to save this change" }
+            if (changes.any { SyncProtocol.minimumVersion(it) > version }) throw UnsupportedServerChange()
         }
         val result = transaction {
             val deviceId = getMeta("deviceId") ?: UUID.randomUUID().toString().also { setMeta("deviceId", it) }

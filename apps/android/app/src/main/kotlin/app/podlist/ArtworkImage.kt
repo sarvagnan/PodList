@@ -19,6 +19,11 @@ import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.drawBehind
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.geometry.Size
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.graphics.ImageBitmap
 import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.layout.ContentScale
@@ -437,6 +442,41 @@ internal fun ensureArtworkCacheFile(
 internal fun fetchArtwork(context: Context, source: LibrarySource, url: String, pixels: Int, direct: Boolean = false): Bitmap? =
     fetchArtworkEntry(context, source, url, pixels, direct)?.bitmap
 
+// Keep a feed recognizable across the directory, the queue and playback.
+// Initials remain legible in the clear centre, even on a small monochrome tile.
+private val coverInks = listOf(
+    Color(0xFF874021), Color(0xFF8D314D), Color(0xFF00635B), Color(0xFF644193),
+    Color(0xFF395B31), Color(0xFF7A4A00), Color(0xFF385377), Color(0xFF274BAA),
+)
+
+internal data class CoverMark(val ink: Color, val motif: Int)
+
+internal fun coverMark(key: String): CoverMark {
+    val hash = key.hashCode()
+    return CoverMark(coverInks[hash and 7], (hash ushr 8) and 3)
+}
+
+private fun Modifier.coverPattern(mark: CoverMark) = drawBehind {
+    drawRect(mark.ink)
+    val accent = Color.White.copy(alpha = .32f)
+    val side = size.minDimension
+    val stroke = Stroke(width = side * .056f)
+    for (corner in listOf(Offset.Zero, Offset(size.width, size.height))) {
+        val direction = if (corner.x == 0f) 1f else -1f
+        for (step in 1..3) {
+            val distance = side * (if (mark.motif == 2) .09f else .115f) * step
+            when (mark.motif) {
+                0 -> drawCircle(accent, distance, corner, style = stroke)
+                1 -> drawLine(accent, corner + Offset(0f, direction * distance),
+                    corner + Offset(direction * distance, 0f), stroke.width)
+                2 -> drawRect(accent, corner - Offset(distance, distance), Size(distance * 2, distance * 2), style = stroke)
+                else -> drawCircle(accent, side * .04f,
+                    corner + Offset(direction * distance, direction * side * .1f))
+            }
+        }
+    }
+}
+
 private fun placeholderInitials(title: String, locale: Locale): String {
     val sb = StringBuilder(2)
     var inWord = false
@@ -479,12 +519,12 @@ internal fun rememberArtworkEntry(source: LibrarySource, url: String?, pixels: I
 
 /** Server Library Artwork uses its proxy; publisher and directory Artwork load directly. */
 @Composable
-internal fun ArtworkImage(session: Session, url: String?, size: Dp = 40.dp, direct: Boolean = false, placeholderTitle: String? = null) {
-    ArtworkImage(session.source, url, size, direct, placeholderTitle)
+internal fun ArtworkImage(session: Session, url: String?, size: Dp = 40.dp, direct: Boolean = false, placeholderTitle: String? = null, subscriptionId: String? = null) {
+    ArtworkImage(session.source, url, size, direct, placeholderTitle, subscriptionId)
 }
 
 @Composable
-internal fun ArtworkImage(source: LibrarySource, url: String?, size: Dp = 40.dp, direct: Boolean = false, placeholderTitle: String? = null) {
+internal fun ArtworkImage(source: LibrarySource, url: String?, size: Dp = 40.dp, direct: Boolean = false, placeholderTitle: String? = null, subscriptionId: String? = null) {
     val density = LocalDensity.current
     val pixels = bucketArtworkPixels(with(density) { size.roundToPx().coerceAtLeast(1) })
     val shown = rememberArtworkEntry(source, url, pixels, direct)
@@ -497,8 +537,12 @@ internal fun ArtworkImage(source: LibrarySource, url: String?, size: Dp = 40.dp,
             val initials = remember(title, locale) { placeholderInitials(title, locale) }
             // Artwork is decorative; its lettering scales with the tile, independently of body text.
             CompositionLocalProvider(LocalDensity provides Density(density.density, 1f)) {
-                Text(initials, modifier = Modifier.clearAndSetSemantics {}, color = MaterialTheme.colorScheme.onSecondaryContainer, fontSize = (size.value * .34f).sp,
-                    fontWeight = FontWeight.SemiBold, maxLines = 1, softWrap = false)
+                val mark = remember(subscriptionId, title) { coverMark(subscriptionId ?: title) }
+                Box(Modifier.size(size).coverPattern(mark), contentAlignment = Alignment.Center) {
+                    Text(initials, Modifier.clearAndSetSemantics {}, color = Color.White,
+                        fontSize = (size.value * .34f).sp, lineHeight = (size.value * .4f).sp,
+                        fontWeight = FontWeight.SemiBold, maxLines = 1, softWrap = false)
+                }
             }
         }
     }

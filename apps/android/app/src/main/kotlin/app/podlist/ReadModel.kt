@@ -175,7 +175,7 @@ internal class ScreenData private constructor(
                 ScreenData(
                     state = state,
                     subscriptions = subscriptionRows(),
-                    episodes = screenEpisodes(state, route),
+                    episodes = withPlaybackDurations(screenEpisodes(state, route)),
                     hasState = starterViewsMade || getMeta("userCursor") != null,
                     hasLibrary = starterViewsMade || getMeta("catalogueCursor") != null,
                     gettingStarted = readGettingStartedVisible(addFlowOpen = adding),
@@ -216,12 +216,15 @@ private fun LocalDatabase.screenEpisodes(state: State, route: String?): List<Row
     }
 }
 
-private fun LocalDatabase.episodeSummaryRows(ids: List<String>): List<Row> = query("""
-    SELECT e.id, e.subscription_id, e.title, e.published, e.duration, e.artwork_url, e.audio_url <> '' AS has_audio,
+internal const val episodeSummaryColumns = """e.id, e.subscription_id, e.title, e.published, e.duration, e.artwork_url, e.audio_url <> '' AS has_audio,
       s.title AS podcast, s.artwork_url AS podcast_artwork_url, s.website_url AS podcast_website_url, s.feed_url AS feed_url,
-      st.played_at, COALESCE(st.starred, 0) AS starred
-    FROM episode e JOIN subscription s ON s.id = e.subscription_id
-    LEFT JOIN episode_state st ON st.episode_id = e.id
+      st.played_at, COALESCE(st.starred, 0) AS starred"""
+internal const val episodeSummaryTables = """FROM episode e JOIN subscription s ON s.id = e.subscription_id
+    LEFT JOIN episode_state st ON st.episode_id = e.id"""
+
+internal fun LocalDatabase.episodeSummaryRows(ids: List<String>): List<Row> = query("""
+    SELECT $episodeSummaryColumns
+    $episodeSummaryTables
     WHERE e.id IN (${ids.joinToString(",") { "?" }})
 """.trimIndent(), ids)
 

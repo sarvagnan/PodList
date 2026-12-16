@@ -5,6 +5,60 @@ import org.junit.jupiter.api.Test
 import kotlin.test.*
 
 class MilestoneFourDataTest {
+    @Test fun `queue and View results keep measured lengths after switching Entries without changing feed rows`() {
+        LocalDatabase(":memory:").use { db ->
+            val sub = Subscription("s", "https://podcast.test/rss", "Podcast", null, null, null, 0, null, 30.0, PlaybackSettingsOverride())
+            val first = Episode("e", "s", "g", "First", "", 0, 2712.0, "https://podcast.test/a", null, emptyList(), null)
+            val next = first.copy(id = "other", guid = "second", duration = 1748.0)
+            db.upsertLibrary(listOf(sub), listOf(first, next))
+            val rows = listOf<Row>(mapOf("id" to "other", "duration" to 1748.0)) +
+                (1..500).map { mapOf("id" to "unknown$it") } + mapOf("id" to "e", "duration" to 2712.0)
+            assertSame(rows, db.withPlaybackDurations(rows))
+            db.rememberDuration(db.playbackMetadata("e"), 2240.028)
+            db.rememberDuration(db.playbackMetadata("other"), 2021.0)
+            val shown = db.withPlaybackDurations(rows)
+            assertEquals(rows.map { it["id"] }, shown.map { it["id"] })
+            assertEquals(2240.028, shown.last()["duration"])
+            assertEquals(2021.0, shown.first()["duration"])
+            assertEquals(2712.0, rows.last()["duration"])
+            assertSame(rows[1], shown[1])
+            db.upsertLibrary(emptyList(), listOf(first.copy(audioUpdatedAt = 1), next.copy(audioUrl = "https://podcast.test/new")))
+            assertSame(rows, db.withPlaybackDurations(rows))
+        }
+    }
+
+    @Test fun `measured duration survives a cold open and stays scoped to the same Episode and enclosure`() {
+        val dir = kotlin.io.path.createTempDirectory().toFile()
+        val path = dir.resolve("library.sqlite").absolutePath
+        val sub = Subscription("s", "https://podcast.test/rss", "Podcast", null, null, null, 0, null, 30.0, PlaybackSettingsOverride())
+        val episode = Episode("e", "s", "g", "Episode", "", 0, 2712.0,
+            "https://podcast.test/a.mp3?token=example", null, emptyList(), null)
+        try {
+            LocalDatabase(path).use { db ->
+                db.upsertLibrary(listOf(sub), listOf(episode, episode.copy(id = "other", guid = "second")))
+                val metadata = db.playbackMetadata("e")
+                assertEquals(2712.0, metadata.duration)
+                db.rememberDuration(metadata, 2240.028)
+                for (invalid in listOf(0.0, -1.0, Double.NaN, Double.POSITIVE_INFINITY)) db.rememberDuration(metadata, invalid)
+                assertFalse(db.getMeta("measuredDuration:e")!!.contains("token"))
+            }
+            LocalDatabase(path).use { db ->
+                assertEquals(2240.028, db.playbackMetadata("e").duration)
+                assertEquals(2712.0, db.playbackMetadata("other").duration)
+                assertEquals(2712.0, db.query("SELECT duration FROM episode WHERE id='e'").single()["duration"])
+                db.upsertLibrary(emptyList(), listOf(episode.copy(audioUpdatedAt = 123)))
+                assertEquals(2712.0, db.playbackMetadata("e").duration)
+                db.upsertLibrary(emptyList(), listOf(episode.copy(audioUrl = "https://podcast.test/replacement.mp3")))
+                val replacement = db.playbackMetadata("e")
+                assertEquals(2712.0, replacement.duration)
+                db.rememberDuration(replacement, 2712.0)
+                assertEquals(2712.0, db.playbackMetadata("e").duration)
+            }
+        } finally {
+            dir.deleteRecursively()
+        }
+    }
+
     @Test fun `subscription snapshots keep their counts, timestamps and pending overrides across reads`() {
         LocalDatabase(":memory:").use { db ->
             db.ensureState()

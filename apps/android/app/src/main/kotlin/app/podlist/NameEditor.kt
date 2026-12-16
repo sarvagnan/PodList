@@ -92,7 +92,7 @@ internal fun RenameableName(
                 keyboardOptions = KeyboardOptions(imeAction = ImeAction.Done), keyboardActions = KeyboardActions(onDone = { commit() }),
                 modifier = Modifier.fillMaxWidth().focusRequester(fieldFocus).then(textFieldHistoryShortcuts()))
             CommitActions(Modifier.padding(top = 8.dp)) {
-                TextButton(onClick = close, enabled = !saving, modifier = Modifier.heightIn(min = 48.dp)) { Text(stringResource(R.string.cancel)) }
+                PodListTextButton(onClick = close, enabled = !saving, modifier = Modifier.heightIn(min = 48.dp)) { Text(stringResource(R.string.cancel)) }
                 CommitButton(onClick = ::commit, enabled = canSave) { Text(stringResource(R.string.save)) }
             }
             LaunchedEffect(Unit) { fieldFocus.requestFocus(); keyboard?.show() }

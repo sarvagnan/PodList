@@ -32,6 +32,10 @@ import androidx.compose.foundation.selection.toggleable
 import androidx.compose.foundation.text.selection.SelectionContainer
 import androidx.compose.ui.semantics.*
 import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.focus.FocusRequester
+import androidx.compose.ui.focus.focusRequester
+import androidx.compose.ui.input.InputMode
+import androidx.compose.ui.platform.LocalInputModeManager
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.res.painterResource
@@ -126,11 +130,10 @@ private fun ConnectedNavigation(model: AppModel, session: Session, browsing: Bro
     val tabs = rememberSaveableStateHolder()
     var requestedPlaylist by rememberSaveable { mutableStateOf<String?>(null) }
     val chrome = remember { ContextualChrome() }
-    val navigation = androidx.compose.material3.adaptive.navigationsuite.rememberNavigationSuiteScaffoldState()
     val openPlaylistAction = remember { { id: String -> requestedPlaylist = id; destination = Destination.Playlists } }
     val selectDestination = remember { { target: Destination -> if (destination == target) requestedRoot = target; destination = target; collapseNavigation++; Unit } }
     CompositionLocalProvider(LocalContextualChrome provides chrome) {
-        PodListNavigationSuite(destination, select = selectDestination, state = navigation) {
+        PodListNavigationSuite(destination, select = selectDestination) {
             PlayerContainer(model, session, openPlaylist = openPlaylistAction, collapseNavigation = collapseNavigation) {
                 tabs.SaveableStateProvider(destination.name) {
                     DestinationStack(destination, model, session, cache, incomingRoute.takeIf { destination == Destination.Library }, { incomingRoute = null }, revealRoute?.let { Reveal(it, revealEpisode, revealToken) }, { revealRoute = null }, requestedPlaylist.takeIf { destination == Destination.Playlists }, consumed = { requestedPlaylist = null }, resetRoot = requestedRoot == destination, rootConsumed = { requestedRoot = null }, rootBack = { destination = Destination.Views })
@@ -142,13 +145,16 @@ private fun ConnectedNavigation(model: AppModel, session: Session, browsing: Bro
 
 @Composable
 private fun DestinationStack(destination: Destination, model: AppModel, session: Session, cache: MutableMap<String, ScreenData>, incomingRoute: String?, incomingConsumed: () -> Unit, pendingReveal: Reveal?, revealConsumed: () -> Unit, requestedPlaylist: String?, consumed: () -> Unit, resetRoot: Boolean, rootConsumed: () -> Unit, rootBack: () -> Unit) {
-    val browsing = LocalBrowsingState.current
+    val browsing = checkNotNull(LocalBrowsingState.current)
     val drafts = LocalFormDrafts.current
-    val navigator = rememberRouteNavigator(remember(destination) { browsing?.context?.stacks?.get(destination.name).orEmpty() })
+    val navigator = rememberRouteNavigator(destination, browsing)
     val scope = rememberCoroutineScope()
+    val twoPanes = navigator.scaffoldDirective.maxHorizontalPartitions > 1
     val route = navigator.currentDestination?.contentKey
-    LaunchedEffect(route) { if (browsing != null) browsing.context = browsing.context.visiting(destination.name, route) }
-    val stack = browsing?.context?.visiting(destination.name, route)?.stacks?.get(destination.name).orEmpty()
+    // A tabletop transition replaces both panes. Only entering a draft should
+    // request its Name field, even when the entire detail pane is rebuilt.
+    val nameFocusHandled = rememberSaveable(route) { mutableStateOf(false) }
+    val stack = browsing.context.visiting(destination.name, route).stacks[destination.name].orEmpty()
     val parent = directorySelection(stack)
     val revision by model.revision.collectAsStateWithLifecycle()
     val status by model.status.collectAsStateWithLifecycle()
@@ -169,7 +175,7 @@ private fun DestinationStack(destination: Destination, model: AppModel, session:
             "episode" -> loaded.episodes.isNotEmpty()
             else -> true
         }
-        if (!available && navigator.canNavigateBack(BackNavigationBehavior.PopLatest)) navigator.navigateBack(BackNavigationBehavior.PopLatest)
+        if (!available) scope.closeMissingDetail(navigator, route)
         else {
             cache[route ?: "root"] = loaded
             directory = loaded
@@ -179,7 +185,9 @@ private fun DestinationStack(destination: Destination, model: AppModel, session:
     suspend fun showRoot() {
         while (navigator.canNavigateBack(BackNavigationBehavior.PopLatest)) navigator.navigateBack(BackNavigationBehavior.PopLatest)
     }
+    val searchFocus = remember { mutableStateOf<Long?>(null) }
     val open: (String) -> Unit = { next ->
+        if (next == "search") searchFocus.value = System.nanoTime()
         when (next) {
             route -> Unit
             "new-view" -> scope.launch { navigator.navigateTo(ListDetailPaneScaffoldRole.Detail, "new-view:${drafts.pendingNewViewId()}") }
@@ -189,9 +197,17 @@ private fun DestinationStack(destination: Destination, model: AppModel, session:
         }
     }
     LaunchedEffect(resetRoot) { if (resetRoot) { showRoot(); rootConsumed() } }
+    val inputMode = LocalInputModeManager.current
+    var focusNewPlaylist by remember { mutableStateOf(false) }
     LaunchedEffect(pendingReveal) { pendingReveal?.let { target ->
+        if (target.route == "search") searchFocus.value = target.token
         val sameViewEditor = (route?.startsWith("view-edit:") == true || route?.startsWith("new-view:") == true) && route.substringAfter(':') == target.route.substringAfter(':')
-        if (target.route.endsWith("-root")) showRoot()
+        if (target.route.endsWith("-root")) {
+            showRoot()
+            // Undo can remove the focused detail while the directory stays mounted.
+            // Only an explicit keyboard return should move focus out of the rail.
+            focusNewPlaylist = target.route == "playlists-root" && inputMode.inputMode == InputMode.Keyboard
+        }
         else if (!sameViewEditor && route != target.route) navigator.navigateTo(ListDetailPaneScaffoldRole.Detail, target.route)
         if (target.route.startsWith("playlist:")) model.entryReveal.value = target
         revealConsumed()
@@ -206,22 +222,27 @@ private fun DestinationStack(destination: Destination, model: AppModel, session:
         SelectionProvider(route, data, session) {
             ListDetailPanes(navigator,
                 list = {
-                        ScreenFrame(stringResource(destination.title), status, model::retrySync, showUndo = route == null, addLabel = when (destination) { Destination.Views -> R.string.m4_new_view; Destination.Playlists -> R.string.new_playlist; Destination.Library -> R.string.add_podcasts }, settings = { open("settings") }, search = if (destination == Destination.Views || destination == Destination.Library) ({ open("search") }) else null, add = ({ when (destination) {
+                        val loaded = directory ?: data
+                        val addFocus = remember { FocusRequester() }
+                        if (focusNewPlaylist && route == null) LaunchedEffect(Unit) {
+                            if (inputMode.inputMode == InputMode.Keyboard) addFocus.requestFocus()
+                            focusNewPlaylist = false
+                        }
+                        ScreenFrame(stringResource(destination.title), addModifier = Modifier.focusRequester(addFocus), showUndo = route == null, addLabel = when (destination) { Destination.Views -> R.string.m4_new_view; Destination.Playlists -> R.string.new_playlist; Destination.Library -> R.string.add_podcasts }, settings = { open("settings") }, search = if (destination == Destination.Views || destination == Destination.Library) ({ open("search") }) else null, add = ({ when (destination) {
                             Destination.Library -> open("add-podcasts")
                             Destination.Playlists -> open("new-playlist")
                             Destination.Views -> open("new-view")
-                        } }), feedRefreshSession = session.takeIf { destination == Destination.Library }) {
-                            val loaded = directory ?: data
+                        } }), feedRefreshSession = session.takeIf { destination == Destination.Library && loaded?.activeSubscriptions?.isNotEmpty() == true }) {
                             if (loaded == null || (destination == Destination.Views && !loaded.hasLibrary) || (status == SyncStatus.Loading && if (destination == Destination.Library) !loaded.hasLibrary else !loaded.hasState)) Loading()
                             else if (if (destination == Destination.Library) !loaded.hasLibrary else !loaded.hasState) EmptyState(R.string.no_synced_data)
                             else pages.SaveableStateProvider("root") {
-                                CompositionLocalProvider(LocalBrowsingRoute provides "${destination.name}/root") { Directory(destination, loaded, session, parent, open) }
+                                CompositionLocalProvider(LocalBrowsingRoute provides "${destination.name}/root") { Directory(destination, loaded, session, parent, open, inlineGuide = !twoPanes) }
                             }
                         }
                 },
                 detail = detail@{
                         if (route == null) {
-                            DirectoryPrompt(destination, directory)
+                            DirectoryPreview(destination, directory, session, open)
                             return@detail
                         }
                         val loaded = data
@@ -251,19 +272,20 @@ private fun DestinationStack(destination: Destination, model: AppModel, session:
                             if (result == null || loaded == null) Loading() else pages.SaveableStateProvider(route) {
                                 PodcastPageScreen(result, loaded, session, fromSearch = route.startsWith("podcast:"), open = open, back = back)
                             }
-                        } else ScreenFrame(title, status, model::retrySync, back = back, selectionData = loaded, selectionSession = session, route = route,
-                            feedRefreshSession = session.takeIf { route == "select-subscriptions" }, edit = when {
-                            route.startsWith("view:") -> ({ open("view-edit:${route.substringAfter(':')}") })
-                            route.startsWith("playlist:") -> ({ open("playlist-settings:${route.substringAfter(':')}") })
-                            else -> null
-                        }) {
-                            when {
-                                route == "add-podcasts" -> AddPodcastsScreen(model, session, open)
-                                route == "server" -> ServerScreen(model, session.source.server?.origin, back)
-                                route == "new-playlist" && loaded != null -> NewPlaylistScreen(model, loaded) { id -> scope.launch { navigator.navigateBack(BackNavigationBehavior.PopLatest); navigator.navigateTo(ListDetailPaneScaffoldRole.Detail, "playlist:$id") } }
-                                loaded == null -> Loading()
-                                else -> pages.SaveableStateProvider(route) {
-                                    Detail(route, loaded, session, open, back)
+                        } else DetailPage(pages, route) {
+                            ScreenFrame(title, back = back, selectionData = loaded, selectionSession = session, route = route,
+                                feedRefreshSession = session.takeIf { route == "select-subscriptions" }, edit = when {
+                                route.startsWith("view:") -> ({ open("view-edit:${route.substringAfter(':')}") })
+                                route.startsWith("playlist:") -> ({ open("playlist-settings:${route.substringAfter(':')}") })
+                                else -> null
+                            }) {
+                                when {
+                                    route == "add-podcasts" -> AddPodcastsScreen(model, session, open)
+                                    route == "server" -> ServerScreen(model, session.source.server?.origin, back)
+                                    route == "new-playlist" && loaded != null -> NewPlaylistScreen(model, loaded, nameFocusHandled) { id -> scope.launch { navigator.navigateBack(BackNavigationBehavior.PopLatest); navigator.navigateTo(ListDetailPaneScaffoldRole.Detail, "playlist:$id") } }
+                                    loaded == null -> Loading()
+                                    route == "search" -> SearchScreen(loaded, session, open, searchFocus)
+                                    else -> Detail(route, loaded, session, nameFocusHandled, open, back)
                                 }
                             }
                         }
@@ -273,27 +295,48 @@ private fun DestinationStack(destination: Destination, model: AppModel, session:
     }
 }
 
+// Keep the app bar and list in the same saved page. Transient forms already
+// own their drafts and must start fresh after completion or dismissal.
 @Composable
-private fun ScreenFrame(title: String, status: SyncStatus, retry: () -> Unit, addLabel: Int = R.string.create_view, showUndo: Boolean = true, back: (() -> Unit)? = null, settings: (() -> Unit)? = null, add: (() -> Unit)? = null, edit: (() -> Unit)? = null, search: (() -> Unit)? = null, selectionData: ScreenData? = null, selectionSession: Session? = null, route: String? = null, feedRefreshSession: Session? = null, content: @Composable () -> Unit) {
+internal fun DetailPage(pages: androidx.compose.runtime.saveable.SaveableStateHolder, route: String, content: @Composable () -> Unit) {
+    when (route) {
+        "new-playlist", "add-podcasts", "server" -> key(route) { content() }
+        else -> pages.SaveableStateProvider(route, content)
+    }
+}
+
+// A tabletop keyboard can leave less than one row below the hinge even in a tall window.
+@Composable
+private fun hideEditorBar(): Boolean {
+    val tabletop = androidx.compose.material3.adaptive.currentWindowAdaptiveInfoV2().windowPosture.isTabletop
+    return (compactHeight() || tabletop) && keyboardVisible()
+}
+
+@Composable
+internal fun ScreenFrame(title: String, addModifier: Modifier = Modifier, addLabel: Int = R.string.create_view, showUndo: Boolean = true, back: (() -> Unit)? = null, settings: (() -> Unit)? = null, add: (() -> Unit)? = null, edit: (() -> Unit)? = null, search: (() -> Unit)? = null, selectionData: ScreenData? = null, selectionSession: Session? = null, route: String? = null, feedRefreshSession: Session? = null, content: @Composable () -> Unit) {
     val selection = LocalEpisodeSelection.current
     val selecting = selection != null && selection.ids.isNotEmpty() && selectionData != null && selectionSession != null
-    val model = LocalAppModel.current
-    val syncFailure by model.syncFailureResource.collectAsStateWithLifecycle()
     val refreshState = feedRefreshSession?.feedRefresh?.state?.collectAsStateWithLifecycle()?.value
     val refreshing = (refreshState as? FeedRefreshState.Refreshing)?.target
-    val refreshAll = feedRefreshSession?.let { session -> { model.refreshFeeds(session, FeedRefreshTarget.All) } }
-    val scrollBehavior = TopAppBarDefaults.pinnedScrollBehavior()
+    val refreshAll = feedRefreshSession?.let { session ->
+        val model = LocalAppModel.current
+        { model.refreshFeeds(session, FeedRefreshTarget.All) }
+    }
+    // Restoring a compact editor into portrait must not restore its old scroll tint.
+    val scrollBehavior = TopAppBarDefaults.pinnedScrollBehavior(
+        state = remember(route, compactHeight()) { TopAppBarState(-Float.MAX_VALUE, 0f, 0f) })
     val collapsingTitle = remember(route) { CollapsingTitle() }
     val hasPageActions = edit != null || search != null || add != null || settings != null || refreshAll != null || route == "select-subscriptions" || route?.startsWith("episode:") == true
-    val editingInLandscape = compactHeight() && WindowInsets.ime.getBottom(LocalDensity.current) > 0 &&
-        (route == "new-playlist" || route?.substringBefore(':') in setOf("new-view", "view-edit"))
+    val editor = route == "new-playlist" || route?.substringBefore(':') in setOf("new-view", "view-edit")
     val barTitle = if (route?.startsWith("episode:") == true && collapsingTitle.headlineVisible) "" else title
     Scaffold(modifier = Modifier.nestedScroll(scrollBehavior.nestedScrollConnection), topBar = {
-        if (editingInLandscape) Spacer(Modifier.statusBarsPadding())
+        // Observe the IME in the bar only. Replacing the scaffold content during
+        // dismissal reruns the draft's initial focus request and opens it again.
+        if (editor && hideEditorBar()) Spacer(Modifier.statusBarsPadding())
         else if (selection != null && selection.ids.isNotEmpty() && selectionData != null && selectionSession != null) {
             SelectionToolbar(selection)
         }
-        else Column {
+        else {
             PodListTopAppBar(scrollBehavior = scrollBehavior, separateActions = hasPageActions, titleVisible = barTitle.isNotEmpty(), title = { Text(barTitle, Modifier.semantics { heading() }, maxLines = 2, overflow = TextOverflow.Ellipsis) }, navigationIcon = {
                 if (back != null) ActionIcon(R.drawable.ic_back, stringResource(R.string.back), action = back)
             }, actions = {
@@ -303,16 +346,12 @@ private fun ScreenFrame(title: String, status: SyncStatus, retry: () -> Unit, ad
                 if (edit != null) ActionIcon(R.drawable.ic_edit,
                     stringResource(if (route?.startsWith("playlist:") == true) R.string.playlist_settings else R.string.m4_edit_view), action = edit)
                 if (search != null) ActionIcon(R.drawable.ic_search, stringResource(R.string.m4_search_library), action = search)
-                if (add != null) ActionIcon(R.drawable.ic_add, stringResource(addLabel), action = add)
+                if (add != null) ActionIcon(R.drawable.ic_add, stringResource(addLabel), modifier = addModifier, action = add)
                 if (settings != null) ActionIcon(R.drawable.ic_settings, stringResource(R.string.settings), action = settings)
                 if (refreshAll != null) RefreshFeedsOverflow(enabled = refreshing == null, onRefresh = refreshAll)
-                if (route?.startsWith("episode:") == true && selectionData != null && selectionSession != null) EpisodeOverflow(selectionData, selectionSession)
+                if (route?.startsWith("episode:") == true && selectionData != null) ShareEpisodeAction(selectionData)
 
             })
-            if (status == SyncStatus.Offline || status == SyncStatus.Error || status == SyncStatus.UpdateRequired) Row(Modifier.fillMaxWidth().padding(horizontal = 16.dp).semantics { liveRegion = LiveRegionMode.Polite }, verticalAlignment = androidx.compose.ui.Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                Text(stringResource(if (status == SyncStatus.Offline) R.string.offline else syncFailure), Modifier.weight(1f), style = MaterialTheme.typography.bodySmall)
-                ContentTextButton(onClick = retry) { Text(stringResource(R.string.retry)) }
-            }
         }
     }, bottomBar = {
         if (selection != null && selection.ids.isNotEmpty() && selectionData != null && selectionSession != null) {
@@ -321,10 +360,11 @@ private fun ScreenFrame(title: String, status: SyncStatus, retry: () -> Unit, ad
         }
     }, contentWindowInsets = WindowInsets.safeDrawing.only(WindowInsetsSides.Top + WindowInsetsSides.Horizontal)) { padding ->
         CompositionLocalProvider(LocalCollapsingTitle provides collapsingTitle) {
-            if (refreshAll == null) Box(Modifier.fillMaxSize().padding(padding)) { content() }
+            val body = Modifier.fillMaxSize().padding(padding).then(if (editor) Modifier else Modifier.paneContent())
+            if (refreshAll == null) Box(body) { content() }
             else {
                 val result = (refreshState as? FeedRefreshState.Finished)?.takeIf { it.target == FeedRefreshTarget.All && !it.succeeded }
-                Column(Modifier.fillMaxSize().padding(padding)) {
+                Column(body) {
                     if (result != null && !selecting) {
                         Column(Modifier.fillMaxWidth().padding(horizontal = 16.dp)) {
                             FeedRefreshErrors(result)
@@ -349,7 +389,7 @@ private fun RefreshFeedsOverflow(enabled: Boolean, onRefresh: () -> Unit) {
     var expanded by remember { mutableStateOf(false) }
     Box {
         ActionIcon(R.drawable.ic_entry_actions, stringResource(R.string.library_actions)) { expanded = true }
-        DropdownMenu(expanded, onDismissRequest = { expanded = false }) {
+        PodListDropdownMenu(expanded, onDismissRequest = { expanded = false }) {
             DropdownMenuItem(text = { Text(stringResource(R.string.refresh_all_feeds)) }, enabled = enabled, onClick = {
                 expanded = false
                 onRefresh()
@@ -386,16 +426,16 @@ internal fun directorySelection(stack: List<String>): String? {
 }
 
 @Composable
-private fun Directory(destination: Destination, data: ScreenData, session: Session, route: String?, open: (String) -> Unit) {
+private fun Directory(destination: Destination, data: ScreenData, session: Session, route: String?, open: (String) -> Unit, inlineGuide: Boolean) {
     val opml by LocalAppModel.current.opml(session).state.collectAsStateWithLifecycle()
     val subscriptions = data.activeSubscriptions
     val groupedSubscriptions = remember(data, session.deviceId) { data.subscriptionsByDownloadMode(session.deviceId) }
     val hasOpmlProgress = opml.progress != null
-    val keys = remember(destination, data, session.deviceId, hasOpmlProgress) {
+    val keys = remember(destination, data, session.deviceId, hasOpmlProgress, inlineGuide) {
         buildList {
             when (destination) {
                 Destination.Views -> {
-                    add("getting-started")
+                    if (inlineGuide) add("getting-started")
                     if (data.state.views.isEmpty()) add("no-views")
                     for (view in data.state.views) add("view:${view.id}")
                 }
@@ -416,6 +456,7 @@ private fun Directory(destination: Destination, data: ScreenData, session: Sessi
                     if (subscriptions.isNotEmpty()) add("select-subscriptions")
                 }
             }
+            if (inlineGuide && destination != Destination.Library) add("preview")
             add("end")
         }
     }
@@ -423,7 +464,7 @@ private fun Directory(destination: Destination, data: ScreenData, session: Sessi
     LazyColumn(state = rememberBrowsingListState(keys = keys), modifier = Modifier.fillMaxSize()) {
         when (destination) {
             Destination.Views -> {
-                item(key = "getting-started", contentType = "getting-started") { GettingStarted(data, session, open) }
+                if (inlineGuide) item(key = "getting-started", contentType = "getting-started") { GettingStarted(data, session, open) }
                 if (data.state.views.isEmpty()) item(key = "no-views", contentType = "empty") { EmptyState(R.string.no_views, R.string.m4_new_view) { open("new-view") } }
                 items(data.state.views, key = { "view:${it.id}" }, contentType = { "view" }) { view ->
                     NameRow(view.name, ViewSummary.distinctSummary(view.name, viewDescription(view, data)), selected = route == "view:${view.id}") { open("view:${view.id}") }
@@ -432,9 +473,10 @@ private fun Directory(destination: Destination, data: ScreenData, session: Sessi
             Destination.Playlists -> {
                 if (data.state.playlists.isEmpty()) item(key = "no-playlists", contentType = "empty") { EmptyState(R.string.no_playlists, R.string.new_playlist) { open("new-playlist") } }
                 items(data.state.playlists, key = { "playlist:${it.id}" }, contentType = { "playlist" }) { playlist ->
+                    val selected = route == "playlist:${playlist.id}"
                     val details = listOfNotNull(if (playlist.id == data.state.activePlaylistId) stringResource(R.string.active) else null,
-                        pluralStringResource(R.plurals.entry_count, playlist.entries.size, playlist.entries.size), stringResource(if (playlist.clearOnPlayed) R.string.clear_on_played else R.string.keeps_entries))
-                    NameRow(playlist.name, details.joinToString(" · "), selected = route == "playlist:${playlist.id}") { open("playlist:${playlist.id}") }
+                        pluralStringResource(R.plurals.entry_count, playlist.entries.size, playlist.entries.size), if (selected) null else stringResource(if (playlist.clearOnPlayed) R.string.clear_on_played else R.string.keeps_entries))
+                    NameRow(playlist.name, details.joinToString(" · "), selected = selected) { open("playlist:${playlist.id}") }
                 }
                 item(key = "trash", contentType = "trash") { NameRow(stringResource(R.string.trash), pluralStringResource(R.plurals.playlist_count, trashCount, trashCount), selected = route == "trash") { open("trash") } }
             }
@@ -462,12 +504,15 @@ private fun Directory(destination: Destination, data: ScreenData, session: Sessi
                         val subId = subscription["id"] as String
                         val count = (subscription["episode_count"] as Number).toInt()
                         NameRow(subscription["title"] as String, pluralStringResource(R.plurals.episode_count, count, count),
-                            artwork = subscription["artwork_url"] as? String, session = session, selected = route == "subscription:$subId") { open("subscription:$subId") }
+                            artwork = subscription["artwork_url"] as? String, session = session, subscriptionId = subId, selected = route == "subscription:$subId") { open("subscription:$subId") }
                         SubscriptionRefreshStatus(subscription, session)
                     }
                 }
                 if (subscriptions.isNotEmpty()) item(key = "select-subscriptions", contentType = "action") { NameRow(stringResource(R.string.m4_select_subscriptions), stringResource(R.string.m4_select_subscriptions_help), icon = R.drawable.ic_checklist, selected = route == "select-subscriptions") { open("select-subscriptions") } }
             }
+        }
+        if (inlineGuide && destination != Destination.Library) item(key = "preview", contentType = "preview") {
+            CompactDirectoryPreview(destination, data, session, open)
         }
         item(key = "end", contentType = "spacer") { Spacer(Modifier.height(16.dp)) }
     }
@@ -480,18 +525,17 @@ private val DownloadModeTitles = listOf(
 )
 
 @Composable
-private fun Detail(route: String?, data: ScreenData, session: Session, open: (String) -> Unit, back: () -> Unit) {
+private fun Detail(route: String?, data: ScreenData, session: Session, nameFocusHandled: MutableState<Boolean>, open: (String) -> Unit, back: () -> Unit) {
     val id = route?.substringAfter(':')
     val model = LocalAppModel.current
     when {
         route == "settings" || route == "appearance" -> SettingsScreen(data, session, open, initialAppearance = route == "appearance")
         route == "trash" -> TrashScreen(data) { model.requestReveal(Reveal("playlists-root")) }
-        route == "search" -> SearchScreen(data, session, open)
         route == "listening-stats" -> ListeningStatsScreen(data, session) { model.requestReveal(Reveal("views-root")) }
         route == "select-subscriptions" -> SelectSubscriptionsScreen(data, session) { open("add-podcasts") }
         route?.startsWith("view-edit:") == true || route?.startsWith("new-view:") == true -> {
             val view = id?.let { data.viewsById[it] } ?: if (route.startsWith("new-view:")) View(id!!, stringResource(R.string.m4_new_view), ViewFilter(), ViewSort.PublishedDesc, null) else null
-            if (view == null) EmptyState(R.string.missing_view) else key(LocalFormDrafts.current.restoreRevision) { ViewEditor(view, data, session, done = back, deleted = { open("directory") }) }
+            if (view == null) EmptyState(R.string.missing_view) else key(LocalFormDrafts.current.restoreRevision) { ViewEditor(view, data, session, nameFocusHandled, done = back, deleted = { open("directory") }) }
         }
         route?.startsWith("playlist-settings:") == true -> {
             val playlist = id?.let { data.playlistsById[it] }
@@ -538,7 +582,8 @@ internal fun EpisodeList(rows: List<Row>, data: ScreenData, session: Session, op
             if (pruned != selection.ids) selection.ids = pruned
         }
     }
-    LazyColumn(state = rememberBrowsingListState(keys = listKeys), modifier = Modifier.fillMaxSize().listSelectionKeys(selection)) {
+    val list = rememberBrowsingListState(keys = listKeys)
+    EpisodeResults(list, listKeys, Modifier.fillMaxSize().listSelectionKeys(selection)) {
         if (summary != null) item(key = "summary", contentType = "summary") { Column(Modifier.padding(start = 16.dp, end = 16.dp, top = 16.dp, bottom = ListHeaderGap), verticalArrangement = Arrangement.spacedBy(8.dp)) { summary() } }
         if (rows.isEmpty()) item(key = "empty", contentType = "empty") { EmptyState(empty) }
         items(rows, key = { it["id"] as String }, contentType = { "episode" }) { row ->
@@ -568,8 +613,10 @@ internal fun EpisodeRow(
     addAction: (() -> Unit)? = null,
     playAction: (() -> Unit)? = null,
     actionError: @Composable () -> Unit = {},
+    pauseEntry: (() -> Unit)? = null,
     entryIndex: Int = -1,
     entryPlaylistObj: Playlist? = null,
+    previewEntry: Boolean = false,
     swipeSettings: EpisodeSwipeSettings? = null,
     resolveSwipeEpisode: ((Row, (episode: String, requiredResolution: Boolean) -> Unit) -> Unit)? = null,
     onClick: (() -> Unit)? = null
@@ -586,7 +633,7 @@ internal fun EpisodeRow(
         ?: (row["duration"] as? Number)?.toDouble()
     val fontScale = LocalDensity.current.fontScale
     val stacked = fontScale >= 1.5f && entryPlaylist == null
-    val resolvedPlaylist = entryPlaylistObj ?: entryPlaylist?.let { pid -> data.playlistsById[pid] }
+    val resolvedPlaylist = if (previewEntry) null else entryPlaylistObj ?: entryPlaylist?.let { pid -> data.playlistsById[pid] }
     fun addEpisode() { if (addAction != null) addAction() else add(id) }
     fun playEpisode() {
         if (playAction != null) playAction() else {
@@ -594,12 +641,19 @@ internal fun EpisodeRow(
             started()
         }
     }
+    val transportLabel = if (previewEntry) {
+        stringResource(if (pauseEntry != null) R.string.preview_pause else R.string.preview_play, row["title"] as String)
+    } else stringResource(when {
+        pauseEntry != null -> R.string.pause_episode
+        entryPlaylist != null -> R.string.play_from_here
+        else -> R.string.play_now
+    })
+    val transport = pauseEntry ?: ::playEpisode
     val actions: @Composable () -> Unit = {
         if (entryPlaylist == null) ActionIcon(R.drawable.ic_playlist_add, stringResource(R.string.add_to_playlist), enabled = actionsEnabled, action = ::addEpisode)
-        ActionIcon(R.drawable.ic_play, stringResource(if (entryPlaylist == null) R.string.play_now else R.string.play_from_here), enabled = actionsEnabled, action = ::playEpisode)
+        ActionIcon(if (pauseEntry != null) R.drawable.ic_pause else R.drawable.ic_play, transportLabel, enabled = actionsEnabled, action = transport)
         if (resolvedPlaylist != null) EntryMenu(resolvedPlaylist, id, entryIndex = entryIndex)
     }
-    val progressLabel = stringResource(R.string.playback_position)
     val downloads = model.downloads(session)
     val downloadsState = downloads.status.collectAsStateWithLifecycle()
     val showsDownload = swipeSettings?.right == EpisodeSwipeAction.Download || swipeSettings?.left == EpisodeSwipeAction.Download
@@ -654,9 +708,18 @@ internal fun EpisodeRow(
     }
     val publishedMillis = (row["published"] as Number).toLong()
     val published = shortDate(publishedMillis)
-    val podcastName = (row["podcast"] as? String).takeIf { showPodcast }
-    val lengthText = duration?.let { lengthLabel(it) }
-    val subtitleLine = remember(podcastName, published, lengthText, playState, progressStateLabel, starredLabel, downloadedLabel) {
+    val entryPodcast = (row["podcast"] as? String).takeIf { showPodcast && entryPlaylist != null }
+    val podcastName = (row["podcast"] as? String).takeIf { showPodcast && entryPlaylist == null }
+    // The current Entry has a position even before the first tick. Keep the same
+    // time format and track at zero so playback cannot move the adjacent controls.
+    val currentTimeline = entryLabel != null && duration != null && duration > 0
+    val lengthText = when {
+        currentTimeline -> "${duration(progress)} / ${duration(duration)}"
+        progress > 0 && !played -> null // In progress already includes elapsed and total.
+        else -> duration?.let { lengthLabel(it) }
+    }
+    val visibleState = if (currentTimeline && !played) null else playState
+    val subtitleLine = remember(podcastName, published, lengthText, visibleState, progressStateLabel, starredLabel, downloadedLabel) {
         val nbspProgress = progressStateLabel.replace(' ', '\u00a0')
         buildString {
             fun addPart(part: String?) {
@@ -666,8 +729,8 @@ internal fun EpisodeRow(
             }
             addPart(podcastName)
             addPart(published)
-            addPart(lengthText)
-            addPart(playState?.replace(progressStateLabel, nbspProgress))
+            addPart(lengthText?.replace(" / ", "\u00a0/\u00a0"))
+            addPart(visibleState?.replace(progressStateLabel, nbspProgress)?.replace(" / ", "\u00a0/\u00a0"))
             addPart(starredLabel?.replace(progressStateLabel, nbspProgress))
             addPart(downloadedLabel?.replace(progressStateLabel, nbspProgress))
         }
@@ -692,9 +755,9 @@ internal fun EpisodeRow(
     Column(contextMenu.background(if (selecting && isSelected) MaterialTheme.colorScheme.secondaryContainer else androidx.compose.ui.graphics.Color.Transparent)) {
         menuOffset?.let { offset ->
             Box {
-                DropdownMenu(expanded = true, onDismissRequest = { menuOffset = null }, offset = offset) {
-                    DropdownMenuItem(text = { Text(stringResource(if (entryPlaylist == null) R.string.play_now else R.string.play_from_here)) },
-                        enabled = actionsEnabled, onClick = { menuOffset = null; playEpisode() })
+                PodListDropdownMenu(expanded = true, onDismissRequest = { menuOffset = null }, offset = offset) {
+                    DropdownMenuItem(text = { Text(transportLabel) },
+                        enabled = actionsEnabled, onClick = { menuOffset = null; transport() })
                     DropdownMenuItem(text = { Text(stringResource(R.string.add_to_playlist)) },
                         enabled = actionsEnabled, onClick = { menuOffset = null; addEpisode() })
                     if (selection != null) DropdownMenuItem(text = { Text(stringResource(R.string.select_episode)) },
@@ -711,26 +774,29 @@ internal fun EpisodeRow(
             }
             Row(rowModifier.fillMaxWidth().keyboardOutline().then(swipeSemantics).semantics { stateDescription = accessibleState }.then(interaction)
                 .padding(horizontal = 16.dp, vertical = if (entryPlaylist != null || stacked) 8.dp else 14.dp),
-                horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = androidx.compose.ui.Alignment.CenterVertically) {
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                // Anchor controls independently of wrapped titles and metadata.
+                verticalAlignment = if (entryPlaylist != null && !selecting) androidx.compose.ui.Alignment.Top
+                    else androidx.compose.ui.Alignment.CenterVertically) {
                 if (selecting) Checkbox(isSelected, null)
                 else if (resolvedPlaylist != null) EntryDragHandle(resolvedPlaylist, id, entryIndex = entryIndex)
-                else if (showArtwork) ArtworkImage(session, row["artwork_url"] as? String ?: row["podcast_artwork_url"] as? String, placeholderTitle = row["podcast"] as? String)
+                else if (showArtwork) ArtworkImage(session, row["artwork_url"] as? String ?: row["podcast_artwork_url"] as? String, placeholderTitle = row["podcast"] as? String, subscriptionId = row["subscription_id"] as? String)
                 Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(4.dp)) {
-                    entryLabel?.let { Text(it, color = MaterialTheme.colorScheme.onSurfaceVariant, style = MaterialTheme.typography.labelLarge) }
+                    if (entryPodcast != null || entryLabel != null) {
+                        FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                            entryLabel?.let { Text(it, color = MaterialTheme.colorScheme.primary, style = MaterialTheme.typography.labelLarge) }
+                            entryPodcast?.let { Text(it, color = MaterialTheme.colorScheme.onSurfaceVariant, style = MaterialTheme.typography.labelLarge) }
+                        }
+                    }
                     Text(row["title"] as String, modifier = if (detail) headlineVisibility(LocalCollapsingTitle.current) else Modifier, style = if (detail) MaterialTheme.typography.headlineSmall else MaterialTheme.typography.titleMedium, maxLines = if (detail || (entryPlaylist != null && fontScale >= 1.5f)) Int.MAX_VALUE else 3, overflow = TextOverflow.Ellipsis)
                     Text(subtitleLine, style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
                     if (reserveBusySlot) LoadingLine(actionBusy, R.string.podcast_bringing_episode)
-                    if (progress > 0 && duration != null && duration > 0) {
-                        val colors = MaterialTheme.colorScheme
-                        val track = if (isSelected) androidx.compose.ui.graphics.lerp(colors.outline, colors.onSecondaryContainer, 0.16f) else colors.outline
-                        LinearProgressIndicator(
-                            trackColor = track,
-                            progress = { (progress / duration).toFloat().coerceIn(0f, 1f) },
-                            modifier = Modifier.fillMaxWidth().padding(top = 4.dp).semantics {
-                                contentDescription = progressLabel
-                                stateDescription = duration(progress)
-                            }
-                        )
+                    if ((progress > 0 || currentTimeline) && duration != null && duration > 0) {
+                        PlaybackProgressLine(progress, duration,
+                            Modifier.fillMaxWidth().padding(top = if (entryPlaylist == null) 4.dp else 0.dp).height(4.dp), selected = isSelected)
+                    } else if (entryPlaylist != null) {
+                        // Keep the following Play target still when the first tick arrives.
+                        Spacer(Modifier.height(4.dp))
                     }
                 }
                 if (showActions && !selecting && !stacked) {
@@ -756,29 +822,13 @@ internal fun EntryActions(actions: @Composable () -> Unit) {
 }
 
 @Composable
-internal fun EpisodeOverflow(data: ScreenData, session: Session,
-    resolve: ((Row, (String) -> Unit) -> Unit)? = null, actionsEnabled: Boolean = true) {
+internal fun ShareEpisodeAction(data: ScreenData) {
     val row = data.episodes.firstOrNull() ?: return
-    val id = row["id"] as String
-    var expanded by remember { mutableStateOf(false) }
     val context = LocalContext.current
-    Box {
-        ActionIcon(R.drawable.ic_entry_actions, stringResource(R.string.episode_actions)) { expanded = true }
-        DropdownMenu(expanded, onDismissRequest = { expanded = false }) {
-            if (resolve == null) DownloadMenuItem(id, session) { expanded = false }
-            else {
-                val model = LocalAppModel.current
-                DropdownMenuItem(text = { Text(stringResource(R.string.download)) }, enabled = actionsEnabled, onClick = {
-                    expanded = false
-                    resolve(row) { localId -> performDownloadAction(model.downloads(session), localId, null) }
-                })
-            }
-            val shareLink = ShareLinks.episode(row["website_url"] as? String, row["podcast_website_url"] as? String, row["feed_url"] as? String, row["audio_url"] as? String)
-            DropdownMenuItem(text = { Text(stringResource(R.string.share_episode)) }, enabled = shareLink != null, onClick = {
-                expanded = false
-                shareText(context, row["title"] as String, shareLink, includeTitle = true)
-            })
-        }
+    val link = ShareLinks.episode(row["website_url"] as? String, row["podcast_website_url"] as? String,
+        row["feed_url"] as? String, row["audio_url"] as? String) ?: return
+    ActionIcon(R.drawable.ic_share, stringResource(R.string.share_episode)) {
+        shareText(context, row["title"] as String, link, includeTitle = true)
     }
 }
 
@@ -793,6 +843,9 @@ internal fun EpisodeDetail(data: ScreenData, session: Session,
     val started = LocalPlaybackStarted.current
     val id = row["id"] as String
     fun act(action: (String) -> Unit) { if (resolve != null) resolve(row, action) else action(id) }
+    val entries = data.playlistEntriesByEpisodeId[id].orEmpty()
+    val active = entries.firstOrNull { it.first.id == data.state.activePlaylistId }
+    val resume = active?.second?.position?.let { it > 0.0 } == true
     val chapterJson = row["chapters"] as? String
     val chapters = remember(chapterJson) { chapterJson?.let { ProtocolJson.decodeFromString<List<Chapter>>(it) }.orEmpty() }
     val notes = showNotes(row["description"] as? String ?: "")
@@ -800,11 +853,22 @@ internal fun EpisodeDetail(data: ScreenData, session: Session,
     LazyColumn(state = rememberBrowsingListState(), modifier = Modifier.fillMaxSize().then(collapsingTitle?.viewport() ?: Modifier)) {
         item {
             Column(Modifier.fillMaxWidth().padding(16.dp), horizontalAlignment = androidx.compose.ui.Alignment.Start) {
-                ArtworkImage(session, row["artwork_url"] as? String ?: row["podcast_artwork_url"] as? String, 112.dp, direct = resolve != null, placeholderTitle = row["podcast"] as? String)
+                ArtworkImage(session, row["artwork_url"] as? String ?: row["podcast_artwork_url"] as? String, 112.dp, direct = resolve != null, placeholderTitle = row["podcast"] as? String, subscriptionId = row["subscription_id"] as? String)
             }
             EpisodeRow(row, data, session, showActions = false, showArtwork = false, detail = true, actionBusy = actionBusy, reserveBusySlot = resolve != null)
             Column(Modifier.fillMaxWidth().padding(bottom = 8.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                Button(onClick = { act { model.playNow(it); started() } }, enabled = actionsEnabled, modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp).padding(horizontal = 16.dp)) { Icon(painterResource(R.drawable.ic_play), null); Spacer(Modifier.width(8.dp)); Text(stringResource(R.string.play_now)) }
+                PodListButton(onClick = {
+                    act { episode ->
+                        // Continuing an existing Entry must preserve its place in the queue.
+                        if (resume && active != null && active.first.cursor != episode) model.playEntry(active.first.id, episode)
+                        else model.playNow(episode)
+                        started()
+                    }
+                }, enabled = actionsEnabled, modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp).padding(horizontal = 16.dp)) {
+                    Icon(painterResource(R.drawable.ic_play), null)
+                    Spacer(Modifier.width(8.dp))
+                    Text(stringResource(if (resume) R.string.resume else R.string.play_now))
+                }
                 ActionGrid {
                     LabelledAction(R.drawable.ic_playlist_add, stringResource(R.string.add), accessibilityLabel = stringResource(R.string.add_to_playlist), enabled = actionsEnabled) { act(add) }
                     val played = data.state.episodeStates[id]?.played != null
@@ -830,17 +894,22 @@ internal fun EpisodeDetail(data: ScreenData, session: Session,
             item(key = "notes-header", contentType = "section") { Section(stringResource(R.string.show_notes)) }
             item(key = "notes-body", contentType = "notes") { SelectionContainer { Text(notes, Modifier.padding(16.dp), style = MaterialTheme.typography.bodyLarge) } }
         }
-        val entries = data.playlistEntriesByEpisodeId[id].orEmpty()
         item(key = "playlists-header", contentType = "section") { Section(stringResource(R.string.in_playlists)) }
         if (entries.isEmpty()) item(key = "no-playlists", contentType = "hint") { Hint(stringResource(R.string.not_in_playlist)) }
         items(entries, key = { it.first.id }, contentType = { "playlist-entry" }) { (playlist, entry) ->
             ListItem(colors = ListItemDefaults.colors(containerColor = androidx.compose.ui.graphics.Color.Transparent), headlineContent = { Text(playlist.name, style = MaterialTheme.typography.titleMedium, maxLines = 3, overflow = TextOverflow.Ellipsis) }, supportingContent = { Text(stringResource(R.string.playlist_position, duration(entry.position))) }, trailingContent = {
-                ContentTextButton(onClick = { model.playEntry(playlist.id, id); started() }) { Text(stringResource(if (entry.position > 0) R.string.resume else R.string.play)) }
+                if (playlist.id == data.state.activePlaylistId) {
+                    Text(stringResource(R.string.active), color = MaterialTheme.colorScheme.primary)
+                } else {
+                    ContentTextButton(onClick = { model.playEntry(playlist.id, id); started() }) {
+                        Text(stringResource(if (entry.position > 0) R.string.resume else R.string.play))
+                    }
+                }
             })
         }
         if (chapters.isNotEmpty()) item(key = "chapters-header", contentType = "section") { Section(stringResource(R.string.chapters)) }
         items(chapters, key = { it.start }, contentType = { "chapter" }) { chapter ->
-            ListItem(colors = ListItemDefaults.colors(containerColor = androidx.compose.ui.graphics.Color.Transparent), headlineContent = { Text(chapter.title, style = MaterialTheme.typography.titleMedium, maxLines = 3, overflow = TextOverflow.Ellipsis) }, supportingContent = { Text(duration(chapter.start)) }, leadingContent = { ArtworkImage(session, chapter.artwork?.url ?: row["artwork_url"] as? String ?: row["podcast_artwork_url"] as? String, placeholderTitle = row["podcast"] as? String) }, trailingContent = {
+            ListItem(colors = ListItemDefaults.colors(containerColor = androidx.compose.ui.graphics.Color.Transparent), headlineContent = { Text(chapter.title, style = MaterialTheme.typography.titleMedium, maxLines = 3, overflow = TextOverflow.Ellipsis) }, supportingContent = { Text(duration(chapter.start)) }, leadingContent = { ArtworkImage(session, chapter.artwork?.url ?: row["artwork_url"] as? String ?: row["podcast_artwork_url"] as? String, placeholderTitle = row["podcast"] as? String, subscriptionId = row["subscription_id"] as? String) }, trailingContent = {
                 ContentTextButton(onClick = { model.playNow(id); model.seek(chapter.start); started() }) { Text(stringResource(R.string.play)) }
             })
         }
@@ -849,11 +918,12 @@ internal fun EpisodeDetail(data: ScreenData, session: Session,
 }
 
 @Composable
-internal fun NameRow(title: String, subtitle: String, artwork: String? = null, session: Session? = null, icon: Int? = null, selected: Boolean = false, onClick: () -> Unit) {
+internal fun NameRow(title: String, subtitle: String, artwork: String? = null, session: Session? = null, subscriptionId: String? = null, icon: Int? = null, selected: Boolean = false, trailing: (@Composable () -> Unit)? = null, onClick: () -> Unit) {
     val background = if (selected) MaterialTheme.colorScheme.secondaryContainer else androidx.compose.ui.graphics.Color.Transparent
     ListItem(colors = ListItemDefaults.colors(containerColor = background),
         modifier = Modifier.keyboardOutline().selectionMark(selected).clickable(onClick = onClick).semantics { this.selected = selected }, headlineContent = { Text(title, style = MaterialTheme.typography.titleMedium, maxLines = 3, overflow = TextOverflow.Ellipsis) }, supportingContent = subtitle.takeIf { it.isNotBlank() }?.let { { Text(it) } },
-        leadingContent = if (session != null) { { ArtworkImage(session, artwork, placeholderTitle = title) } } else icon?.let { { Box(Modifier.size(40.dp), contentAlignment = androidx.compose.ui.Alignment.Center) { Icon(painterResource(it), null) } } })
+        trailingContent = trailing,
+        leadingContent = if (session != null) { { ArtworkImage(session, artwork, placeholderTitle = title, subscriptionId = subscriptionId) } } else icon?.let { { Box(Modifier.size(40.dp), contentAlignment = androidx.compose.ui.Alignment.Center) { Icon(painterResource(it), null) } } })
     ContentDivider()
 }
 
@@ -863,7 +933,7 @@ internal fun NameRow(title: String, subtitle: String, artwork: String? = null, s
 internal fun EmptyState(resource: Int, actionLabel: Int? = null, actionEnabled: Boolean = true, message: String = stringResource(resource), onAction: (() -> Unit)? = null) {
     Column(Modifier.fillMaxWidth().padding(16.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
         Text(message, style = MaterialTheme.typography.bodyLarge)
-        if (actionLabel != null && onAction != null) FilledTonalButton(onClick = onAction, enabled = actionEnabled, modifier = Modifier.heightIn(min = 48.dp)) {
+        if (actionLabel != null && onAction != null) PodListFilledTonalButton(onClick = onAction, enabled = actionEnabled, modifier = Modifier.heightIn(min = 48.dp)) {
             Text(stringResource(actionLabel))
         }
     }

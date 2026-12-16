@@ -32,6 +32,7 @@ internal val SettingsScrollPosition = SemanticsPropertyKey<Pair<Int, Int>>("Sett
 @Composable
 internal fun SettingsScreen(data: ScreenData, session: Session, open: (String) -> Unit, initialAppearance: Boolean = false) {
     val model = LocalAppModel.current
+    var showShortcuts by rememberSaveable { mutableStateOf(false) }
     var showAppearance by rememberSaveable { mutableStateOf(initialAppearance) }
     var swipeDirection by rememberSaveable { mutableStateOf<EpisodeSwipeDirection?>(null) }
     var retention by rememberSaveable { mutableStateOf(false) }
@@ -152,6 +153,16 @@ internal fun SettingsScreen(data: ScreenData, session: Session, open: (String) -
             SettingsRow(stringResource(R.string.bring_over_title), stringResource(if (bringOver?.job == null) R.string.bring_over_available else R.string.bring_over_in_settings)) { model.showBringOver() }
         }
         item { Section(stringResource(R.string.m4_help)); SettingsRow(stringResource(R.string.m4_getting_started), stringResource(R.string.m4_getting_started_hint)) { open("getting-started") } }
+        item { SettingsRow(stringResource(R.string.keyboard_shortcuts), stringResource(R.string.keyboard_shortcuts_hint)) { showShortcuts = true } }
+    }
+    if (showShortcuts) EditorSheet(stringResource(R.string.keyboard_shortcuts), { showShortcuts = false }) {
+        for (shortcut in appShortcuts) {
+            ListItem(
+                headlineContent = { Text(stringResource(shortcut.label)) },
+                supportingContent = { Text(shortcut.keys) },
+            )
+        }
+        Text(stringResource(R.string.keyboard_selection_scope), style = MaterialTheme.typography.bodyMedium)
     }
     if (showAppearance) EditorSheet(stringResource(R.string.appearance), { showAppearance = false }) {
         ChoiceRows(app.podlist.data.Appearance.entries.map { it to stringResource(appearanceLabel(it)) }, appearance, choose = model::setAppearance)

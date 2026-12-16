@@ -33,9 +33,9 @@ class SyncClient(private val db: LocalDatabase, private val transport: SyncTrans
     @Volatile internal var lastHealthRefreshed: Boolean = false
         private set
 
-    fun health(): Health {
-        db.setMeta("serverProtocolVersion", SyncProtocol.LegacyVersion.toString())
-        return checkHealth(transport).also { db.setMeta("serverProtocolVersion", it.protocolVersion.toString()) }
+    // Offline edits use the last confirmed capability. Push still checks the live server.
+    fun health(): Health = checkHealth(transport).also {
+        db.setMeta("serverProtocolVersion", it.protocolVersion.toString())
     }
     fun retry() = synchronized(db.syncLock) { blocked = null }
 

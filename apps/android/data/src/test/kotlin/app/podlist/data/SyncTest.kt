@@ -10,6 +10,39 @@ import org.junit.jupiter.api.Test
 import kotlin.test.*
 
 class SyncTest {
+    @Test fun `failed health probe keeps offline feed edits and undo but a verified downgrade blocks them`() {
+        LocalDatabase(":memory:").use { db ->
+            db.ensureState()
+            db.setMeta("registered", "true")
+            val change = Change.SetFeedRefreshInterval(60)
+            assertFailsWith<IllegalArgumentException> { db.record(change, 1) }
+            var version: Int? = 8
+            val sync = SyncClient(db, SyncTransport { _, path, _ ->
+                if (path.startsWith("/api/library/changes")) return@SyncTransport """{"cursor":0,"subscriptions":[],"episodes":[],"more":false}"""
+                assertEquals("/api/health", path)
+                if (version == null) {
+                    assertEquals("8", db.getMeta("serverProtocolVersion"))
+                    throw IOException("offline")
+                }
+                """{"status":"ok","protocolVersion":$version}"""
+            })
+            sync.health()
+            version = null
+            assertFailsWith<IOException> { sync.health() }
+            val initial = db.loadState()
+            val undo = db.reversibleEdit(listOf(change), 2)
+            assertEquals(60L, FeedPolling.minutesOf(db.loadState()))
+            db.reversibleEdit(undo, 3)
+            assertEquals(FeedPolling.minutesOf(initial), FeedPolling.minutesOf(db.loadState()))
+            version = 7
+            val pending = db.outbox()
+            assertTrue(pending.isNotEmpty())
+            assertFailsWith<SyncCompatibilityFailure> { sync.sync() }
+            assertFailsWith<UnsupportedServerChange> { db.reversibleEdit(listOf(change), 4) }
+            assertEquals(pending, db.outbox())
+        }
+    }
+
     @Test fun sharedCatalogueReplayOnUpgrade() {
         val file = Path.of(System.getProperty("podlist.protocol"), "migrations.json")
         val fixture = ProtocolJson.parseToJsonElement(Files.readString(file)).jsonObject.getValue("catalogueReplay").jsonObject

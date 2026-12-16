@@ -13,6 +13,10 @@ import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.compose.runtime.*
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.ui.Alignment
+import androidx.compose.ui.focus.FocusRequester
+import androidx.compose.ui.focus.focusRequester
+import androidx.compose.ui.input.InputMode
+import androidx.compose.ui.platform.LocalInputModeManager
 import androidx.compose.ui.semantics.clearAndSetSemantics
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.Modifier
@@ -25,6 +29,26 @@ import androidx.compose.ui.unit.dp
 import app.podlist.domain.*
 import app.podlist.domain.State
 import kotlin.math.roundToInt
+
+@Composable
+internal fun PlaylistTabs(tab: Int, focusOnArrival: Boolean = false, select: (Int) -> Unit) {
+    val focus = remember { FocusRequester() }
+    val inputMode = LocalInputModeManager.current
+    LaunchedEffect(Unit) {
+        // On a two-pane window the disappearing Name field otherwise hands Enter to the rail.
+        if (focusOnArrival && inputMode.inputMode == InputMode.Keyboard) focus.requestFocus()
+    }
+    val enlarged = androidx.compose.ui.platform.LocalDensity.current.fontScale >= 1.5f
+    PrimaryScrollableTabRow(selectedTabIndex = tab, edgePadding = if (enlarged) 0.dp else 16.dp) {
+        listOf(R.string.entries, R.string.history, if (enlarged) R.string.timeline_tab else R.string.timeline).forEachIndexed { index, label ->
+            val spokenLabel = stringResource(if (index == 2) R.string.timeline else label)
+            val modifier = if (tab == index) Modifier.focusRequester(focus) else Modifier
+            Tab(modifier = modifier.keyboardOutline(),
+                unselectedContentColor = MaterialTheme.colorScheme.onSurfaceVariant, selected = tab == index,
+                onClick = { select(index) }, text = { Text(stringResource(label), Modifier.clearAndSetSemantics { contentDescription = spokenLabel }, softWrap = false) })
+        }
+    }
+}
 
 @Composable
 internal fun PlaylistPage(playlist: Playlist, data: ScreenData, session: Session, open: (String) -> Unit) {
@@ -44,16 +68,15 @@ internal fun PlaylistPage(playlist: Playlist, data: ScreenData, session: Session
     }
     Column {
         Hint(listOfNotNull(if (playlist.id == data.state.activePlaylistId) stringResource(R.string.active) else null,
-            pluralStringResource(R.plurals.entry_count, playlist.entries.size, playlist.entries.size), stringResource(if (playlist.clearOnPlayed) R.string.clear_on_played else R.string.keeps_entries)).joinToString(" · "))
-        if (PlaylistRules.hasNoCurrentEntry(playlist)) Hint(stringResource(R.string.no_cursor))
-        if (playlist.id != data.state.activePlaylistId) ContentTextButton(onClick = { model.switchPlaylist(playlist.id); started() }, modifier = Modifier.padding(horizontal = 16.dp)) { Text(stringResource(R.string.switch_playlist)) }
-        PrimaryScrollableTabRow(selectedTabIndex = tab, edgePadding = 16.dp) {
-            listOf(R.string.entries, R.string.history, R.string.timeline_tab).forEachIndexed { index, label ->
-                val spokenLabel = stringResource(if (index == 2) R.string.timeline else label)
-                Tab(unselectedContentColor = MaterialTheme.colorScheme.onSurfaceVariant, selected = tab == index,
-                    onClick = { tab = index }, text = { Text(stringResource(label), Modifier.clearAndSetSemantics { contentDescription = spokenLabel }, softWrap = false) })
+            if (playlist.entries.isEmpty()) null else pluralStringResource(R.plurals.entry_count, playlist.entries.size, playlist.entries.size), stringResource(if (playlist.clearOnPlayed) R.string.clear_on_played else R.string.keeps_entries)).joinToString(" · "))
+        if (playlist.entries.isNotEmpty() && PlaylistRules.hasNoCurrentEntry(playlist)) Hint(stringResource(R.string.no_cursor))
+        if (playlist.id != data.state.activePlaylistId) {
+            val label = stringResource(R.string.make_playlist_active, playlist.name)
+            ContentTextButton(onClick = { model.switchPlaylist(playlist.id); started() }, modifier = Modifier.padding(horizontal = 16.dp)) {
+                Text(stringResource(R.string.make_active), Modifier.clearAndSetSemantics { contentDescription = label })
             }
         }
+        PlaylistTabs(tab, focusOnArrival = playlist.entries.isEmpty() && playlist.history.isEmpty()) { tab = it }
         if (tab == 2) TimelineScreen(playlist, data, session, open) { tab = 0 }
         else if (tab == 0) {
             val swipeSettings by model.episodeSwipes.collectAsStateWithLifecycle()
@@ -86,7 +109,7 @@ internal fun EntryMenu(playlist: Playlist, episode: String, modifier: Modifier =
     Row {
         Box {
         ActionIcon(R.drawable.ic_entry_actions, stringResource(R.string.entry_actions), modifier = modifier) { menu = true }
-        DropdownMenu(expanded = menu, onDismissRequest = { menu = false }) {
+        PodListDropdownMenu(expanded = menu, onDismissRequest = { menu = false }) {
             val add = LocalAddEpisode.current
             DropdownMenuItem(text = { Text(stringResource(R.string.add_to_playlist)) }, onClick = { add(episode); menu = false })
             DropdownMenuItem(text = { Text(stringResource(R.string.remove_from_playlist)) }, onClick = { model.removeEntry(playlist.id, episode); menu = false })
@@ -117,17 +140,6 @@ internal fun performDownloadAction(downloads: AndroidDownloads, episode: String,
         DownloadPhase.Queued, DownloadPhase.Transferring -> { downloads.cancel(episode); downloads.offerRequestUndo(listOf(episode), true, R.string.download_stopped) }
         else -> { downloads.download(episode); downloads.offerRequestUndo(listOf(episode), false, R.string.m4_downloads_requested) }
     }
-}
-
-@Composable
-internal fun DownloadMenuItem(episode: String, session: Session, close: () -> Unit) {
-    val downloads = LocalAppModel.current.downloads(session)
-    val statuses = downloads.status.collectAsStateWithLifecycle()
-    val phase by remember(statuses, episode) { derivedStateOf { statuses.value[episode]?.phase } }
-    DropdownMenuItem(text = { Text(stringResource(downloadActionLabel(phase))) }, onClick = {
-        close()
-        performDownloadAction(downloads, episode, phase)
-    })
 }
 
 @Composable

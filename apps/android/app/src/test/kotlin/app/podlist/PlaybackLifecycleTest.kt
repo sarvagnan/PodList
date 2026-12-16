@@ -1,9 +1,9 @@
 package app.podlist
 
-import android.os.Looper
 import androidx.activity.ComponentActivity
-import androidx.activity.compose.setContent
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.ui.test.junit4.v2.createAndroidComposeRule
+import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.ViewModelProvider
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import app.podlist.data.PlaybackMetadata
@@ -11,41 +11,40 @@ import app.podlist.domain.DefaultPlaylistId
 import app.podlist.domain.ListeningSession
 import app.podlist.domain.OneShotEvent
 import app.podlist.domain.PlaybackSettingsOverride
-import java.time.Duration
 import org.junit.Assert.*
+import org.junit.Rule
 import org.junit.Test
 import org.junit.runner.RunWith
-import org.robolectric.Robolectric
 import org.robolectric.RobolectricTestRunner
-import org.robolectric.Shadows.shadowOf
 
 @RunWith(RobolectricTestRunner::class)
 class PlaybackLifecycleTest {
+    @get:Rule val compose = createAndroidComposeRule<ComponentActivity>()
+
     @Test fun stoppedPlayerReleasesCollectorsAndCatchesUpOnceOnReturn() {
-        val controller = Robolectric.buildActivity(ComponentActivity::class.java).setup()
-        val activity = controller.get()
+        val scenario = compose.activityRule.scenario
+        val activity = compose.activity
         val model = ViewModelProvider(activity)[AppModel::class.java]
         val metadata = PlaybackMetadata("ep", "sub", "Episode", "Show", "https://test/audio",
             600.0, null, null, emptyList(), PlaybackSettingsOverride(), 30.0)
         val playing = PlaybackUi(DefaultPlaylistId, "Default", metadata, 0.0, 600.0, true, 1f, 0, null)
         model.playback.value = playing
         val loads = mutableListOf<Long>()
-        activity.setContent {
+        compose.setContent {
             MiniPlayerProgressBar("ep", 0.0, 600.0, model)
             DownloadNotificationPermission(model)
             val revision = model.revision.collectAsStateWithLifecycle().value
             LaunchedEffect(revision) { loads.add(revision) }
         }
-        fun advance() = shadowOf(Looper.getMainLooper()).idleFor(Duration.ofMillis(500))
         fun assertCollectors(expected: Int) {
             assertEquals(expected, model.playbackProgress.subscriptionCount.value)
             assertEquals(expected, model.revision.subscriptionCount.value)
             assertEquals(expected, model.downloadNotificationRequest.subscriptionCount.value)
         }
-        advance()
+        compose.waitForIdle()
         assertCollectors(1)
-        controller.pause().stop()
-        advance()
+        scenario.moveToState(Lifecycle.State.CREATED)
+        compose.mainClock.advanceTimeBy(500)
         assertCollectors(0)
 
         val request = OneShotEvent(Unit)
@@ -57,7 +56,7 @@ class PlaybackLifecycleTest {
             val changes = accounting.accept(ListeningSession.Event.Position(position, 600.0), tick * 500L, 0)
             if (changes.isNotEmpty()) model.revision.value++
             model.updatePlaybackTick("ep", position, 600.0, playing.chapterIndex, null, true, 1f, false, false, null)
-            advance()
+            compose.mainClock.advanceTimeBy(500)
         }
         assertSame(playing, model.playback.value)
         assertEquals(30.0, model.currentPlaybackPosition(0.0), 0.0)
@@ -65,14 +64,14 @@ class PlaybackLifecycleTest {
         assertEquals(listOf(0L), loads)
         assertSame(request, model.downloadNotificationRequest.value)
 
-        controller.restart().start().resume().visible()
-        advance()
+        scenario.moveToState(Lifecycle.State.RESUMED)
+        compose.waitForIdle()
         assertCollectors(1)
         assertEquals(listOf(0L, 2L), loads)
         assertNull(model.downloadNotificationRequest.value)
         assertNull(request.take())
-        controller.pause().stop().destroy()
-        advance()
+        scenario.moveToState(Lifecycle.State.DESTROYED)
+        compose.mainClock.advanceTimeBy(500)
         assertCollectors(0)
     }
 }

@@ -11,12 +11,18 @@ import androidx.compose.ui.platform.LocalWindowInfo
 import androidx.compose.ui.layout.onGloballyPositioned
 import androidx.compose.ui.layout.positionInWindow
 import androidx.compose.runtime.mutableFloatStateOf
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.key
+import androidx.compose.runtime.SideEffect
 import androidx.activity.compose.BackHandler
 import androidx.compose.runtime.rememberCoroutineScope
+import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.launch
+import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.NavigationBarItemDefaults
+import androidx.compose.material3.NavigationRailItemDefaults
 import androidx.compose.material3.Text
 import androidx.compose.material3.adaptive.layout.AnimatedPane
 import androidx.compose.material3.adaptive.layout.ListDetailPaneScaffoldRole
@@ -27,19 +33,16 @@ import androidx.compose.material3.adaptive.navigation.ThreePaneScaffoldNavigator
 import androidx.compose.material3.adaptive.navigation.rememberListDetailPaneScaffoldNavigator
 import androidx.compose.material3.adaptive.navigationsuite.NavigationSuiteDefaults
 import androidx.compose.material3.adaptive.navigationsuite.NavigationSuiteScaffold
-import androidx.compose.material3.adaptive.navigationsuite.NavigationSuiteScaffoldState
-import androidx.compose.material3.adaptive.navigationsuite.rememberNavigationSuiteScaffoldState
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.compositionLocalOf
-import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.remember
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.platform.LocalResources
+import androidx.compose.ui.platform.LocalSoftwareKeyboardController
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.semantics.clearAndSetSemantics
 import androidx.compose.ui.semantics.semantics
@@ -57,28 +60,51 @@ internal fun compactHeight(): Boolean =
     LocalWindowInfo.current.containerSize.height < with(LocalDensity.current) { 480.dp.roundToPx() }
 
 @Composable
+internal fun compactKeyboardVisible() = compactHeight() && keyboardVisible()
+
+// During rotation the system can report a visible IME before delivering its new bounds.
+@OptIn(ExperimentalLayoutApi::class)
+@Composable
+internal fun keyboardVisible() = WindowInsets.isImeVisible || WindowInsets.ime.getBottom(LocalDensity.current) > 0
+
+@Composable
 internal fun useRail(): Boolean {
     val size = LocalWindowInfo.current.containerSize
-    return with(LocalDensity.current) { size.width >= 600.dp.roundToPx() && size.height >= 320.dp.roundToPx() } &&
-        !currentWindowAdaptiveInfoV2().windowPosture.isTabletop
+    val posture = currentWindowAdaptiveInfoV2().windowPosture
+    val density = LocalDensity.current
+    return with(density) {
+        if (size.width < 600.dp.roundToPx() || size.height < 320.dp.roundToPx()) return false
+        if (!posture.isTabletop) return true
+        // Keep all three rail destinations on the upper display, clear of the fold.
+        val hinge = posture.hingeList.firstOrNull { it.isSeparating && !it.isVertical }
+        size.width >= 840.dp.roundToPx() && fontScale <= 1.3f && hinge != null &&
+            hinge.bounds.top - WindowInsets.safeDrawing.getTop(density) >= 320.dp.toPx()
+    }
 }
 
 @Composable
-internal fun PodListNavigationSuite(selected: Destination, select: (Destination) -> Unit, state: NavigationSuiteScaffoldState = rememberNavigationSuiteScaffoldState(), content: @Composable () -> Unit) {
+internal fun PodListNavigationSuite(selected: Destination, select: (Destination) -> Unit, content: @Composable () -> Unit) {
     val resources = LocalResources.current
     val itemColors = NavigationSuiteDefaults.itemColors(
+        navigationRailItemColors = NavigationRailItemDefaults.colors(selectedTextColor = MaterialTheme.colorScheme.onSurface,
+            selectedIconColor = MaterialTheme.colorScheme.onSecondaryContainer),
         navigationBarItemColors = NavigationBarItemDefaults.colors(selectedTextColor = MaterialTheme.colorScheme.onSurface,
             selectedIconColor = MaterialTheme.colorScheme.onSecondaryContainer))
     val rail = useRail()
-    val contextual = LocalContextualChrome.current?.hidden == true
-    LaunchedEffect(contextual, rail) {
-        if (contextual && !rail) state.hide() else state.show()
+    val chrome = LocalContextualChrome.current
+    val contextual = chrome?.hidden == true
+    val hidden = compactKeyboardVisible() || (contextual && !rail)
+    // Resolve navigation with the window. Carrying a hidden bottom bar's
+    // animation onto the new rail moves the editor another 80 dp after opening.
+    val layout = when {
+        hidden -> NavigationSuiteType.None
+        rail -> NavigationSuiteType.NavigationRail
+        else -> NavigationSuiteType.NavigationBar
     }
-    NavigationSuiteScaffold(layoutType = if (rail) NavigationSuiteType.NavigationRail else NavigationSuiteType.NavigationBar,
-        state = state, navigationSuiteItems = {
+    NavigationSuiteScaffold(layoutType = layout, navigationSuiteItems = {
         Destination.entries.forEach { target ->
             val label = resources.getString(target.title)
-            item(enabled = !contextual, selected = selected == target, onClick = { select(target) },
+            item(enabled = rail || !contextual, selected = selected == target, onClick = { select(target) },
                 modifier = Modifier.keyboardOutline().semantics { text = AnnotatedString(label) },
                 icon = { Icon(painterResource(if (selected == target) target.selectedIcon else target.icon), contentDescription = null) },
                 colors = itemColors,
@@ -86,37 +112,74 @@ internal fun PodListNavigationSuite(selected: Destination, select: (Destination)
         }
     }) {
         // The bottom bar owns its own system inset. A rail leaves that edge to the content.
-        Box(Modifier.fillMaxSize().then(if (rail || contextual) Modifier.navigationBarsPadding() else Modifier)) {
+        Box(Modifier.fillMaxSize().then(if (rail || hidden) Modifier.navigationBarsPadding() else Modifier)) {
             content()
         }
     }
 }
 
-/** A Destination's list and detail routes. The navigator keeps the shown detail as the window
- * changes size, so folding or unfolding keeps the selected Episode. */
+/** Recreate only the navigator when changing pane count. Adaptive 1.3 otherwise
+ * measures the old panes in the new window before it updates the scaffold state.
+ * Keep the route stack, pane content and focus outside that key. */
 @Composable
-internal fun rememberRouteNavigator(details: List<String>): ThreePaneScaffoldNavigator<String> {
+internal fun rememberRouteNavigator(
+    destination: Destination,
+    browsing: BrowsingState,
+): ThreePaneScaffoldNavigator<String> {
     val directive = calculatePaneScaffoldDirective(currentWindowAdaptiveInfoV2())
-    return rememberListDetailPaneScaffoldNavigator(
-        scaffoldDirective = if (compactHeight()) directive.copy(maxHorizontalPartitions = 1) else directive,
-        initialDestinationHistory = remember(details) {
-        listOf(ThreePaneScaffoldDestinationItem<String>(ListDetailPaneScaffoldRole.List)) +
-            details.map { ThreePaneScaffoldDestinationItem(ListDetailPaneScaffoldRole.Detail, it) }
-    })
+    val layout = if (compactHeight()) directive.copy(maxHorizontalPartitions = 1) else directive
+    val current = remember { mutableStateOf<ThreePaneScaffoldNavigator<String>?>(null) }
+    val navigator = key(layout.maxHorizontalPartitions) {
+        val history = remember {
+            // A tap followed immediately by a fold can change the destination
+            // before SideEffect has written the new route into browsing history.
+            val previous = current.value
+            val history = if (previous == null) browsing.context else
+                browsing.context.visiting(destination.name, previous.currentDestination?.contentKey)
+            val routes = history.stacks[destination.name].orEmpty()
+            listOf(ThreePaneScaffoldDestinationItem<String>(ListDetailPaneScaffoldRole.List)) +
+                routes.map { ThreePaneScaffoldDestinationItem(ListDetailPaneScaffoldRole.Detail, it) }
+        }
+        rememberListDetailPaneScaffoldNavigator(scaffoldDirective = layout, initialDestinationHistory = history)
+    }
+    val route = navigator.currentDestination?.contentKey
+    SideEffect {
+        current.value = navigator
+        if (browsing.context.stacks[destination.name]?.lastOrNull() != route) {
+            browsing.context = browsing.context.visiting(destination.name, route)
+        }
+    }
+    return navigator
+}
+
+// Removing the current item changes the route before the pane animation finishes.
+// Keep that animation in the destination's scope so a new query cannot cancel it.
+internal fun CoroutineScope.closeMissingDetail(
+    navigator: ThreePaneScaffoldNavigator<String>, route: String?
+) {
+    launch {
+        if (route != null && navigator.currentDestination?.contentKey == route &&
+            navigator.canNavigateBack(BackNavigationBehavior.PopLatest)) {
+            navigator.navigateBack(BackNavigationBehavior.PopLatest)
+        }
+    }
 }
 
 /** List and detail side by side when the window has room for two panes, else the latest one.
  * This wraps ListDetailPaneScaffold and provides gesture-driven predictive back transitions. */
 @Composable
 internal fun ListDetailPanes(navigator: ThreePaneScaffoldNavigator<String>, list: @Composable () -> Unit, detail: @Composable () -> Unit) {
-    // Adaptive 1.3 recalculates scaffoldValue on live resize, but only drives the
-    // transition on navigation. A zero-progress seek settles at the same destination
-    // without adding history, replacing the navigator or discarding pane state.
-    LaunchedEffect(navigator, navigator.scaffoldDirective.maxHorizontalPartitions) {
-        if (navigator.scaffoldState.targetState != navigator.scaffoldValue) {
-            navigator.seekBack(BackNavigationBehavior.PopLatest, 0f)
-        }
+    PaneScaffold(navigator, list, detail)
+    // Android can dispatch Back to the new pane navigator before the restored
+    // keyboard receives it. Keep the draft open on that first press.
+    val keyboard = LocalSoftwareKeyboardController.current
+    key(navigator) {
+        BackHandler(enabled = keyboard != null && keyboardVisible()) { keyboard?.hide() }
     }
+}
+
+@Composable
+private fun PaneScaffold(navigator: ThreePaneScaffoldNavigator<String>, list: @Composable () -> Unit, detail: @Composable () -> Unit) {
     val hinge = currentWindowAdaptiveInfoV2().windowPosture.hingeList.firstOrNull { it.isSeparating && !it.isVertical }
     if (hinge != null && navigator.scaffoldDirective.maxHorizontalPartitions > 1) {
         // Measure from the window, since system insets and the player shrink this viewport.
@@ -128,24 +191,46 @@ internal fun ListDetailPanes(navigator: ThreePaneScaffoldNavigator<String>, list
         Column(Modifier.fillMaxSize().onGloballyPositioned { top.floatValue = it.positionInWindow().y }) {
             val above = with(LocalDensity.current) { (hinge.bounds.top - top.floatValue).coerceAtLeast(0f).toDp() }
             // Stacked panes share a reading column, including the app bars when scrolled.
-            Box(Modifier.fillMaxWidth().height(above)) { DetailColumn(list) }
+            Box(Modifier.fillMaxWidth().height(above)) {
+                list()
+                // A zero-width crease leaves adjacent lists with no visible boundary.
+                HorizontalDivider(Modifier.align(Alignment.BottomCenter), color = MaterialTheme.colorScheme.outline)
+            }
             Spacer(Modifier.height(with(LocalDensity.current) { hinge.bounds.height.toDp() }))
             BoxWithConstraints(Modifier.weight(1f).fillMaxWidth().consumeWindowInsets(WindowInsets.statusBars)) {
-                CompositionLocalProvider(LocalShortTabletop provides (maxHeight < 320.dp)) { DetailColumn(detail) }
+                CompositionLocalProvider(LocalShortTabletop provides (maxHeight < 360.dp)) { detail() }
             }
         }
         return
     }
+    // A flat inner display has less room for Episode titles than a full tablet.
+    // Leave the physical partition widths to WindowManager when a hinge separates them.
+    val narrowDirectory = with(LocalDensity.current) {
+        LocalWindowInfo.current.containerSize.width < 960.dp.roundToPx()
+    } && navigator.scaffoldDirective.maxHorizontalPartitions > 1 &&
+        currentWindowAdaptiveInfoV2().windowPosture.hingeList.none { it.isSeparating }
+    val directoryWidth = if (LocalDensity.current.fontScale >= 1.5f) 288.dp else 328.dp
     NavigableListDetailPaneScaffold(
         navigator = navigator,
         defaultBackBehavior = BackNavigationBehavior.PopLatest,
-        listPane = { AnimatedPane { list() } },
-        detailPane = { AnimatedPane { DetailColumn(detail) } }
+        listPane = { AnimatedPane(if (narrowDirectory) Modifier.preferredWidth(directoryWidth) else Modifier) { list() } },
+        detailPane = { AnimatedPane { detail() } }
     )
 }
 
 // Only the lower pane can be this short in an otherwise tall, unfolded window.
 internal val LocalShortTabletop = compositionLocalOf { false }
+
+// Give bars the full pane surface. Constrain the controls, fields and reading
+// column inside it. On tablets leave more space at the outer edge than beside
+// the directory. Above/below a horizontal hinge both panes stay centered.
+@Composable
+internal fun Modifier.paneContent(): Modifier {
+    val tablet = LocalWindowInfo.current.containerSize.width >= with(LocalDensity.current) { 1000.dp.roundToPx() }
+    val alignment = if (tablet && currentWindowAdaptiveInfoV2().windowPosture.hingeList.none { it.isSeparating })
+        androidx.compose.ui.BiasAlignment.Horizontal(-0.65f) else Alignment.CenterHorizontally
+    return fillMaxWidth().wrapContentWidth(alignment).widthIn(max = 592.dp).fillMaxWidth()
+}
 
 /** Keep related actions and labels together without narrowing the directory or the transport. */
 @Composable
@@ -160,23 +245,5 @@ internal fun DetailColumn(content: @Composable () -> Unit) {
 internal fun SetupPane(content: @Composable () -> Unit) {
     Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
         Box(Modifier.widthIn(max = 560.dp).fillMaxSize()) { content() }
-    }
-}
-
-@Composable
-internal fun DirectoryPrompt(destination: Destination, data: ScreenData? = null) {
-    if (data != null && when (destination) {
-            Destination.Views -> data.state.views.isEmpty()
-            Destination.Playlists -> data.state.playlists.isEmpty()
-            Destination.Library -> data.activeSubscriptions.isEmpty()
-        }) return
-    val prompt = when (destination) {
-        Destination.Views -> R.string.choose_view_detail
-        Destination.Playlists -> R.string.choose_playlist_detail
-        Destination.Library -> R.string.choose_podcast_detail
-    }
-    Box(Modifier.fillMaxSize().safeDrawingPadding().padding(24.dp), contentAlignment = Alignment.Center) {
-        Text(stringResource(prompt), style = MaterialTheme.typography.titleMedium,
-            color = MaterialTheme.colorScheme.onSurfaceVariant, textAlign = TextAlign.Center)
     }
 }

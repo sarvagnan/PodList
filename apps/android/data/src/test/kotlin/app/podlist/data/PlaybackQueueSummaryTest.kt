@@ -16,7 +16,7 @@ class PlaybackQueueSummaryTest {
             )
             val active = default.copy(id = "other", name = "Other", isDefault = false, cursor = "first")
             db.saveState(state.copy(playlists = listOf(default, active), activePlaylistId = active.id))
-            assertEquals(PlaybackQueueSummary("Default", 2, "Other", 2), db.playbackQueueSummary(default.id, "first"))
+            assertEquals(PlaybackQueueSummary("Default", 2, "Other", 2, entryNumber = 1), db.playbackQueueSummary(default.id, "first"))
             assertEquals(PlaybackQueueSummary("Default", 2, "Other", 2), db.playbackQueueSummary(default.id, "removed"))
             assertEquals(PlaybackQueueSummary(activePlaylistName = "Other", activeNextCount = 2), db.playbackQueueSummary("removed", "first"))
         }

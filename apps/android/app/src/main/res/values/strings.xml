@@ -1,8 +1,13 @@
 <resources>
     <string name="app_name">PodList</string>
-    <string name="choose_view_detail">Choose a View to see its Episodes</string>
-    <string name="choose_playlist_detail">Choose a Playlist to see its Entries and History</string>
-    <string name="choose_podcast_detail">Choose a podcast to see its Episodes</string>
+    <string name="preview_play">Play from “%1$s”</string>
+    <string name="preview_pause">Pause “%1$s”</string>
+    <string name="preview_empty_view">%1$s · No matches</string>
+    <string name="preview_view">From %1$s</string>
+    <string name="preview_no_episodes">No Episodes yet. Add another podcast or check back later.</string>
+    <string name="preview_latest">Latest Episodes</string>
+    <string name="preview_open_view">Open View</string>
+    <string name="preview_open_playlist">Open Playlist</string>
     <string name="views">Views</string>
     <string name="playlists">Playlists</string>
     <string name="library">Library</string>
@@ -24,6 +29,7 @@
     <string name="server_error">Couldn’t complete the request. Check the server and try again.</string>
     <string name="response_error">Couldn’t read the server’s response. Check that the address is a PodList server.</string>
     <string name="loading">Loading local Library…</string>
+    <string name="retry_sync">Retry sync</string>
     <string name="offline">Server unreachable. Showing local data.</string>
     <string name="sync_server_error">The server couldn’t sync. Showing local data.</string>
     <string name="sync_signed_out">Signed out on the server. Showing local data. Sign in again, then try again.</string>
@@ -36,7 +42,7 @@
     <string name="no_subscriptions">No Subscriptions yet. Subscribe to podcasts to fill Views with their Episodes.</string>
     <string name="no_episodes">No Episodes yet. New Episodes appear here when this podcast publishes them.</string>
     <string name="no_matches">No Episodes match this View. Change its conditions to find more.</string>
-    <string name="no_entries">No Entries in this Playlist. Find Episodes and add them here.</string>
+    <string name="no_entries">This Playlist has no Entries yet.</string>
     <string name="no_cursor">No current Entry</string>
     <string name="stream">Stream</string>
     <string name="on_entry">When Episodes become an Entry</string>
@@ -55,6 +61,7 @@
     <string name="missing_playlist">This Playlist is no longer available. Return to Playlists.</string>
     <string name="missing_subscription">This Subscription is no longer available. Return to Library.</string>
     <string name="episode">Episode</string>
+    <string name="episode_published">Episode · %1$s</string>
     <string name="played">Played</string>
     <string name="unplayed">Unplayed</string>
     <string name="in_progress">In progress · %1$s</string>
@@ -81,8 +88,9 @@
     <string name="longest_first">Longest first</string>
     <string name="show_limit">Show at most %1$d Episodes</string>
     <string name="unavailable">Unavailable</string>
-    <string name="play_now">Play Now</string>
+    <string name="play_now">Play now</string>
     <string name="play">Play</string>
+    <string name="pause_episode">Pause Episode</string>
     <string name="pause">Pause</string>
     <string name="back_15">Back 15 seconds</string>
     <string name="forward_30">Forward 30 seconds</string>
@@ -91,6 +99,7 @@
     <string name="now_playing_playlist">Now Playing · “%1$s”</string>
     <string name="collapse_player">Collapse Now Playing</string>
     <string name="entries_next">Entries · %1$d next</string>
+    <string name="hide_entries">Hide Entries</string>
     <string name="entries_accessibility">Entries, %1$d next</string>
     <string name="no_chapters">No Chapters available</string>
     <string name="chapter_number">Chapter %1$d of %2$d</string>
@@ -103,7 +112,9 @@
     <string name="episode_speed">Speed for this Episode</string>
     <string name="sleep">Sleep</string>
     <string name="sleep_off_accessibility">Sleep, Off</string>
-    <string name="sleep_duration">Duration (minutes)</string>
+    <string name="sleep_immediate">Start immediately</string>
+    <string name="sleep_duration">Custom duration</string>
+    <string name="sleep_minutes">Minutes</string>
     <string name="sleep_duration_start">Start timer</string>
     <string name="end_chapter">End of Chapter</string>
     <string name="end_episode">End of Episode</string>
@@ -113,11 +124,19 @@
     <string name="buffering">Loading audio…</string>
     <string name="add_to_playlist">Add to a Playlist</string>
     <string name="new_playlist">New Playlist</string>
-    <string name="play_next">Play Next</string>
-    <string name="play_last">Play Last</string>
+    <string name="play_next">Play next</string>
+    <string name="play_last">Play last</string>
     <plurals name="entries_added_to_playlist"><item quantity="one">Added %1$d Entry to “%2$s”</item><item quantity="other">Added %1$d Entries to “%2$s”</item></plurals>
     <string name="play_from_here">Play from here</string>
     <string name="switch_playlist">Switch Playlist</string>
+    <string name="make_active">Make active</string>
+    <string name="make_playlist_active">Make “%1$s” active</string>
+    <string name="edit_history">Undo or Redo</string>
+    <string name="redo_specific">Redo: %1$s</string>
+    <string name="keyboard_shortcuts">Keyboard shortcuts</string>
+    <string name="toggle_playback">Play or pause</string>
+    <string name="keyboard_shortcuts_hint">Search, playback, selection, Undo and Redo</string>
+    <string name="keyboard_selection_scope">Select all Episodes while selecting items in a list. Text fields use their own editing shortcuts.</string>
     <string name="resume">Resume</string>
     <string name="history">History</string>
     <string name="timeline">Listening Timeline</string>
@@ -151,9 +170,9 @@
     <string name="retry_download">Try again</string>
     <string name="remove_download">Remove download</string>
     <string name="download_rule">Download Rule on this Device</string>
-    <string name="playback_settings">Playback Settings</string>
+    <string name="playback_settings">Playback settings</string>
     <string name="volume_boost">Volume boost</string>
-    <string name="settings_inheritance">Subscription overrides apply to these defaults.</string>
+    <string name="settings_inheritance">Podcasts use these defaults unless you change their individual settings.</string>
     <string name="skip_number">%1$d</string>
     <string name="welcome_phone">Find Episodes with Views and listen through Playlists, all on this device.</string>
     <string name="start_phone">Start on this device</string>
@@ -162,6 +181,7 @@
     <string name="server_none">None. This device keeps everything itself.</string>
     <string name="add_podcasts">Add podcasts</string>
     <string name="podcast_name_address">Podcast name or feed address</string>
+    <string name="import_existing_subscriptions">Already have a podcast list? Choose Import OPML in Settings.</string>
     <string name="find_podcasts">Find podcasts</string>
     <string name="bad_feed_address">That address isn’t a podcast feed. Check it, or type the podcast’s name instead.</string>
     <string name="no_podcasts_found">No podcasts found. Try another name.</string>
@@ -201,7 +221,7 @@
     <string name="m4_setting_changed">Updated setting</string>
     <string name="m4_delete_playlist">Delete Playlist</string>
     <string name="m4_trash_help">It goes to Trash with its History and Listening Timeline, and can be restored for %1$d days.</string>
-    <string name="m4_playlist_deleted">Playlist %1$s moved to Trash</string>
+    <string name="m4_playlist_deleted">Moved Playlist “%1$s” to Trash</string>
     <string name="rename">Rename</string>
     <string name="save">Save</string>
     <string name="m4_create_playlist">Create Playlist</string>
@@ -219,8 +239,8 @@
     <string name="m4_seconds">%1$d seconds</string>
     <string name="m4_default_value">Default (%1$s)</string>
     <string name="m4_threshold_help">Time before the end that counts as Played.</string>
-    <string name="m4_playback_overrides">Playback Settings</string>
-    <string name="m4_override_help">Default follows your global Playback Settings.</string>
+    <string name="m4_playback_overrides">Playback settings</string>
+    <string name="m4_override_help">Default follows your global Playback settings.</string>
     <string name="m4_skip_intro">Skip intro</string>
     <string name="m4_skip_outro">Skip outro</string>
     <string name="m4_on">On</string>
@@ -286,8 +306,8 @@
     <string name="m4_step_podcasts_help">Search by name, paste a feed address, or import OPML from Settings.</string>
     <string name="m4_step_views">Views find Episodes for you</string>
     <string name="m4_step_views_help">Start with New this week, Under 30 minutes and Starred. Edit them or make your own.</string>
-    <string name="m4_step_playlists">Playlists hold what you’ll listen to</string>
-    <string name="m4_step_playlists_help">Use Add on an Episode, then Play Next or Play Last. The Default Playlist is ready.</string>
+    <string name="m4_step_playlists">Build a Playlist</string>
+    <string name="m4_step_playlists_help">Use Add on an Episode, then Play next or Play last. The Default Playlist is ready.</string>
     <string name="m4_hide">Hide</string>
     <string name="m4_search_library">Search the Library</string>
     <string name="m4_save_as_view">Save as a View</string>
@@ -312,7 +332,10 @@
     <plurals name="episode_count"><item quantity="one">%1$d Episode</item><item quantity="other">%1$d Episodes</item></plurals>
     <plurals name="m4_matching"><item quantity="one">%1$d Episode matches</item><item quantity="other">%1$d Episodes match</item></plurals>
     <plurals name="m4_streak"><item quantity="one">Current listening streak: %1$d day</item><item quantity="other">Current listening streak: %1$d days</item></plurals>
-    <plurals name="active_playlist_next"><item quantity="one">“%1$s” · %2$d Entry after the current one</item><item quantity="other">“%1$s” · %2$d Entries after the current one</item></plurals>
+    <plurals name="active_playlist_next">
+        <item quantity="one">Open Playlist “%1$s” · %2$d Entry after the current one</item>
+        <item quantity="other">Open Playlist “%1$s” · %2$d Entries after the current one</item>
+    </plurals>
     <string name="m4_download_rule">Download Rule</string>
     <string name="m4_episodes_finished">Episodes finished</string>
     <string name="m4_step_done">Done</string>
@@ -374,11 +397,12 @@
     <string name="import_stopping">Stopping after current feed…</string>
     <string name="import_stopped">Import stopped. Podcasts already added are kept.</string>
     <string name="import_resume">Import remaining podcasts</string>
-    <string name="clear_search">Clear Search</string>
+    <string name="clear_search">Clear search</string>
     <string name="edit_conditions">Edit this View</string>
     <string name="find_episodes">Find Episodes</string>
     <string name="select_episode">Select Episode</string>
     <string name="share_episode">Share Episode</string>
+    <string name="redo_create_playlist">Redo creating Playlist “%1$s”</string>
     <string name="playlist_created">Created Playlist “%1$s”</string>
     <string name="download_removed">Removed download</string>
     <string name="download_stopped">Stopped download</string>
@@ -460,6 +484,8 @@
     <string name="speed_accessibility">Speed %1$s</string>
     <string name="playback_position">Playback Position</string>
     <string name="seek_time">%1$s of %2$s</string>
+    <string name="artwork_entry_fraction">%1$d/%2$d</string>
+    <string name="playback_identity_position">%1$s · Entry %2$d of %3$d</string>
     <string name="entry_destination">Entry %1$d of %2$d</string>
     <string name="listened_hours_minutes">%1$s %2$s</string>
     <string name="listened_under_minute">Under 1 minute</string>
@@ -506,14 +532,19 @@
     <string name="undo_specific">Undo: %1$s</string>
     <string name="chart_minutes">Time listened in minutes</string>
     <string name="chart_tick">%1$d</string>
-    <string name="playback_settings_changed">Updated Playback Settings</string>
+    <string name="playback_settings_changed">Updated Playback settings</string>
     <string name="subscription_settings_changed">Updated Subscription settings</string>
     <string name="trash_retention_changed">Updated deleted Playlist retention</string>
     <string name="clear_on_played_changed">Updated Clear on Played</string>
     <string name="new_view_draft_kept">Your conditions are kept until you create the View.</string>
     <string name="library_actions">Library actions</string>
     <string name="podcast_actions">Podcast actions</string>
-    <string name="episode_actions">Episode actions</string>
+    <plurals name="reposition_existing_entries">
+        <item quantity="one">Already in this Playlist. Moving the Entry keeps your progress.</item>
+        <item quantity="other">%1$d already in this Playlist. Moving them keeps your progress.</item>
+    </plurals>
+    <string name="switch_and_play">Switch and play</string>
+    <string name="switch_and_play_playlist">Switch to “%1$s” and play</string>
     <string name="switch_to_playlist">Switch to “%1$s”</string>
     <string name="appearance">Appearance</string>
     <string name="appearance_changed">Updated Appearance</string>
@@ -609,7 +640,7 @@
         <item quantity="other">%1$d podcasts failed</item>
     </plurals>
     <string name="delete_view_help">Episodes stay in your Library.</string>
-    <string name="timeline_tab">Listening Timeline</string>
+    <string name="timeline_tab">Timeline</string>
     <string name="add">Add</string>
     <string name="opml_lifecycle">Choosing a file only selects it. Closing Add podcasts or leaving Settings does not stop an import. Progress stays in Library. Keep PodList running. Unfinished imports resume on next launch. Podcasts already in the Library are skipped.</string>
     <string name="opml_preview">%1$s: %2$d podcasts; %3$d already in the Library.</string>

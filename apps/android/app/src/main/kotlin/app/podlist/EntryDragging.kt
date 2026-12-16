@@ -51,11 +51,11 @@ internal class EntryDragState(val list: LazyListState) {
 internal val LocalEntryDrag = staticCompositionLocalOf<EntryDragState?> { null }
 
 @Composable
-internal fun EntryList(playlist: Playlist, data: ScreenData, session: Session, openEpisode: (String) -> Unit, header: (LazyListScope.() -> Unit)? = null, reveal: Reveal? = null, swipeSettings: EpisodeSwipeSettings? = null, revealConsumed: () -> Unit = {}) {
+internal fun EntryList(playlist: Playlist, data: ScreenData, session: Session, openEpisode: (String) -> Unit, header: (@Composable () -> Unit)? = null, reveal: Reveal? = null, swipeSettings: EpisodeSwipeSettings? = null, revealConsumed: () -> Unit = {}) {
     val model = LocalAppModel.current
     val playback = model.playback.collectAsStateWithLifecycle()
-    val playingPlaylist by remember(playback) {
-        derivedStateOf { playback.value?.takeIf { it.playing }?.playlistId }
+    val playingEpisode by remember(playback, playlist.id) {
+        derivedStateOf { playback.value?.takeIf { it.playing && it.playlistId == playlist.id }?.metadata?.episodeId }
     }
     val entryIds = remember(playlist.entries) { playlist.entries.map { it.episodeId } }
     val entryIdSet = remember(entryIds) { entryIds.toHashSet() }
@@ -77,7 +77,7 @@ internal fun EntryList(playlist: Playlist, data: ScreenData, session: Session, o
         if (index >= 0) {
             drag.retained = target
             revealed = reveal?.token
-            list.scrollToItem(index + if (header == null) 0 else data.state.playlists.size + 2)
+            list.scrollToItem(index + if (header == null) 0 else 1)
             revealConsumed()
         }
     }
@@ -105,10 +105,10 @@ internal fun EntryList(playlist: Playlist, data: ScreenData, session: Session, o
             if (pruned != selection.ids) selection.ids = pruned
         }
     }
-    val cursorLabelText = stringResource(if (playlist.id == data.state.activePlaylistId && playingPlaylist == playlist.id) R.string.cursor_now else R.string.cursor_here)
+    val cursorLabelText = stringResource(if (playingEpisode != null && playlist.cursor == playingEpisode) R.string.cursor_now else R.string.cursor_here)
     CompositionLocalProvider(LocalEntryDrag provides drag) {
         LazyColumn(state = list, modifier = Modifier.fillMaxSize().listSelectionKeys(selection).onGloballyPositioned { drag.viewportTop = it.positionInWindow().y }) {
-            header?.invoke(this)
+            if (header != null) item(key = "player-header", contentType = "section") { header() }
             if (playlist.entries.isEmpty()) item(key = "empty", contentType = "empty") { EmptyState(R.string.no_entries, R.string.find_episodes) { model.requestReveal(Reveal("search")) } }
             itemsIndexed(playlist.entries, key = { _, entry -> entry.episodeId }, contentType = { _, _ -> "entry" }) { index, entry ->
                 val focus = remember { FocusRequester() }
@@ -140,6 +140,7 @@ internal fun EntryList(playlist: Playlist, data: ScreenData, session: Session, o
                     if (showTopDrop) HorizontalDivider(thickness = 3.dp, color = MaterialTheme.colorScheme.primary)
                     if (row == null) Hint(stringResource(R.string.metadata_pending))
                     else EpisodeRow(row, data, session, entry.position, playlist.id, entryLabel = cursorLabelText.takeIf { current },
+                        pauseEntry = if (playingEpisode == entry.episodeId) ({ model.pauseEntry(playlist.id, entry.episodeId) }) else null,
                         rowModifier = Modifier.focusRequester(focus), entryIndex = index, entryPlaylistObj = playlist,
                         swipeSettings = swipeSettings, onClick = openRow)
                     if (showBottomDrop) HorizontalDivider(thickness = 3.dp, color = MaterialTheme.colorScheme.primary)

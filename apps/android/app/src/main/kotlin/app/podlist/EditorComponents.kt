@@ -14,6 +14,7 @@ import androidx.compose.foundation.selection.selectable
 import androidx.compose.foundation.selection.toggleable
 import androidx.compose.ui.semantics.*
 import androidx.compose.ui.focus.FocusRequester
+import androidx.compose.ui.focus.focusProperties
 import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.focus.onFocusChanged
 import androidx.compose.foundation.text.KeyboardActions
@@ -27,7 +28,17 @@ import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalConfiguration
+import android.view.accessibility.AccessibilityManager
+import androidx.compose.foundation.gestures.awaitEachGesture
+import androidx.compose.foundation.gestures.awaitFirstDown
+import androidx.compose.ui.input.pointer.PointerEventPass
+import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.platform.LocalInputModeManager
+import androidx.compose.ui.input.InputMode
 import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
@@ -37,7 +48,14 @@ import kotlinx.coroutines.launch
 internal fun ValueRow(label: String, value: String, changed: Boolean = false, help: String? = null, enabled: Boolean = true, compact: Boolean = false, onClick: () -> Unit) {
     val valueColor = MaterialTheme.colorScheme.onSurfaceVariant
     val shownValue = if (changed) stringResource(R.string.changed_value, value) else value
-    Row(Modifier.fillMaxWidth().heightIn(min = 56.dp).clickable(enabled = enabled, onClick = onClick).padding(horizontal = 16.dp, vertical = if (compact) 12.dp else 16.dp),
+    // At the keyboard edge even the padding can remain actionable while
+    // both text descendants are clipped. Name the whole condition once.
+    val condition = if (compact && help == null) Modifier.clearAndSetSemantics {
+        text = AnnotatedString(label)
+        stateDescription = shownValue
+    } else Modifier
+    Row(Modifier.fillMaxWidth().heightIn(min = 56.dp).clickable(enabled = enabled, onClick = onClick)
+        .then(condition).padding(horizontal = 16.dp, vertical = if (compact) 12.dp else 16.dp),
         horizontalArrangement = Arrangement.spacedBy(16.dp), verticalAlignment = Alignment.CenterVertically) {
         Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(if (compact) 4.dp else 8.dp)) {
             Text(label, style = MaterialTheme.typography.bodyLarge)
@@ -48,8 +66,13 @@ internal fun ValueRow(label: String, value: String, changed: Boolean = false, he
     ContentDivider()
 }
 
-// Single-field forms commit directly beneath their field; sheets and multi-field forms may pin this region.
-// The primary commit is trailing and filled; secondary actions are text. Actions wrap before they crowd.
+internal val DraftActionsWidth = 288.dp
+
+@Composable
+internal fun BoxWithConstraintsScope.useInlineDraftActions(): Boolean =
+    maxHeight < 160.dp && maxWidth >= 520.dp && LocalDensity.current.fontScale <= 1.1f
+
+// Keep the filled primary action trailing and allow secondary actions to wrap.
 @Composable
 internal fun CommitActions(modifier: Modifier = Modifier, gap: androidx.compose.ui.unit.Dp = 12.dp, content: @Composable FlowRowScope.() -> Unit) {
     val local = LocalSheetSnackbar.current
@@ -65,7 +88,7 @@ internal fun CommitActions(modifier: Modifier = Modifier, gap: androidx.compose.
 /** Primary commits share filled emphasis and a minimum 48 dp target inside CommitActions. */
 @Composable
 internal fun CommitButton(onClick: () -> Unit, enabled: Boolean = true, content: @Composable RowScope.() -> Unit) {
-    Button(onClick = onClick, enabled = enabled, modifier = Modifier.heightIn(min = 48.dp), content = content)
+    PodListButton(onClick = onClick, enabled = enabled, modifier = Modifier.heightIn(min = 48.dp), content = content)
 }
 
 @Composable
@@ -77,8 +100,8 @@ internal fun ContentTextButton(
     content: @Composable RowScope.() -> Unit
 ) {
     // Callers supply the 16 dp gutter; the label starts on that keyline.
-    TextButton(onClick, modifier.heightIn(min = 48.dp), enabled = enabled,
-        colors = colors, contentPadding = PaddingValues(vertical = 8.dp), content = content)
+    PodListTextButton(onClick, modifier.heightIn(min = 48.dp), enabled = enabled,
+        colors = colors, flush = true, contentPadding = PaddingValues(vertical = 8.dp), content = content)
 }
 
 /** Bordered secondary commands remain recognisable beside headings and explanatory text. */
@@ -90,7 +113,7 @@ internal fun ContentActionButton(
     content: @Composable RowScope.() -> Unit
 ) {
     val color = if (destructive) MaterialTheme.colorScheme.error else MaterialTheme.colorScheme.primary
-    OutlinedButton(onClick, modifier.heightIn(min = 48.dp),
+    PodListOutlinedButton(onClick, modifier.heightIn(min = 48.dp),
         colors = ButtonDefaults.outlinedButtonColors(contentColor = color),
         border = androidx.compose.foundation.BorderStroke(1.dp, if (destructive) color else MaterialTheme.colorScheme.outline),
         content = content)
@@ -106,28 +129,31 @@ internal fun PodListTopAppBar(
     navigationIcon: @Composable () -> Unit = {},
     actions: @Composable RowScope.() -> Unit = {},
     scrollBehavior: TopAppBarScrollBehavior? = null,
+    compactTitle: Boolean = false,
     separateActions: Boolean = true,
     titleVisible: Boolean = true
 ) = CompositionLocalProvider(LocalTooltipPosition provides TooltipAnchorPosition.Below) {
-    if (androidx.compose.ui.platform.LocalDensity.current.fontScale >= 1.5f && separateActions && titleVisible) {
-        val colors = TopAppBarDefaults.topAppBarColors()
-        val fraction = scrollBehavior?.state?.overlappedFraction ?: 0f
-        val container = androidx.compose.ui.graphics.lerp(colors.containerColor, colors.scrolledContainerColor,
-            androidx.compose.animation.core.FastOutLinearInEasing.transform(fraction))
-        Surface(color = container) {
-            Column(modifier) {
-                TopAppBar(title = title, navigationIcon = navigationIcon,
-                    expandedHeight = with(androidx.compose.ui.platform.LocalDensity.current) { 56.sp.toDp() + 16.dp },
-                    colors = TopAppBarDefaults.topAppBarColors(containerColor = container, scrolledContainerColor = container),
-                    scrollBehavior = scrollBehavior)
-                Row(Modifier.fillMaxWidth().padding(horizontal = 4.dp),
-                    horizontalArrangement = Arrangement.End, verticalAlignment = Alignment.CenterVertically,
-                    content = actions)
-            }
+    val large = LocalDensity.current.fontScale >= 1.5f
+    val colors = TopAppBarDefaults.topAppBarColors()
+    val fraction = scrollBehavior?.state?.overlappedFraction ?: 0f
+    val container = androidx.compose.ui.graphics.lerp(colors.containerColor, colors.scrolledContainerColor,
+        androidx.compose.animation.core.FastOutLinearInEasing.transform(fraction))
+    val split = large && separateActions && titleVisible
+    Surface(Modifier.fillMaxWidth(), color = container) {
+        Column(modifier.paneContent()) {
+            TopAppBar(title = title, navigationIcon = navigationIcon,
+                expandedHeight = when {
+                    large && titleVisible -> with(LocalDensity.current) { 56.sp.toDp() + 16.dp }
+                    compactTitle -> 56.dp
+                    else -> 64.dp
+                },
+                colors = TopAppBarDefaults.topAppBarColors(containerColor = container, scrolledContainerColor = container),
+                scrollBehavior = scrollBehavior, actions = { if (!split) actions() })
+            if (split) Row(Modifier.fillMaxWidth().padding(horizontal = 4.dp),
+                horizontalArrangement = Arrangement.End, verticalAlignment = Alignment.CenterVertically,
+                content = actions)
         }
-    } else TopAppBar(title = title, modifier = modifier, navigationIcon = navigationIcon,
-        actions = actions, scrollBehavior = scrollBehavior,
-        expandedHeight = if (titleVisible && androidx.compose.ui.platform.LocalDensity.current.fontScale >= 1.5f) with(androidx.compose.ui.platform.LocalDensity.current) { 56.sp.toDp() + 16.dp } else 64.dp)
+    }
 }
 
 /** Quiet, inset separators keep adjacent list rows distinct without heavy rules. */
@@ -225,20 +251,54 @@ internal fun SwitchRow(label: String, checked: Boolean, help: String? = null, ch
 }
 
 @Composable
-internal fun FocusedInputModifier(once: Boolean = false): Modifier {
+internal fun FocusedInputModifier(
+    once: Boolean = false,
+    focusRequest: MutableState<Long?>? = null,
+    initialFocusHandled: MutableState<Boolean>? = null,
+): Modifier {
     val focus = remember { FocusRequester() }
     val browsing = LocalBrowsingState.current
     val route = LocalBrowsingRoute.current
-    val firstVisit = rememberSaveable { mutableStateOf(false) }
-    LaunchedEffect(Unit) {
-        val visited = route in browsing?.focusedRoutes.orEmpty()
-        if (!once || !firstVisit.value && !visited) {
+    val firstVisit = initialFocusHandled ?: if (once) rememberSaveable { mutableStateOf(false) } else remember { mutableStateOf(false) }
+    // A shortcut can navigate before Now Playing finishes collapsing. Leave
+    // that request pending until the visible field actually accepts focus.
+    val covered = LocalPlayerExpanded.current
+    val token = focusRequest?.value
+    val keyboard = androidx.compose.ui.platform.LocalSoftwareKeyboardController.current
+    LaunchedEffect(covered, token) {
+        if (covered) return@LaunchedEffect
+        val visited = once && route in browsing?.focusedRoutes.orEmpty()
+        if (token == null && (firstVisit.value || visited)) return@LaunchedEffect
+        if (focus.requestFocus()) {
             firstVisit.value = true
             if (once) browsing?.focusedRoutes?.add(route)
-            focus.requestFocus()
+            if (token != null && focusRequest.value == token) {
+                focusRequest.value = null
+                keyboard?.show()
+            }
         }
     }
-    return Modifier.focusRequester(focus).then(textFieldHistoryShortcuts())
+    // Restoring a pane can focus its first text field even without a new
+    // request. Once a draft has opened, require a tap on a remounted Name.
+    val remounted = remember(initialFocusHandled) { initialFocusHandled?.value == true }
+    val activation = if (remounted) Modifier.touchActivatedField(focus, covered)
+        else Modifier.focusProperties { canFocus = !covered }
+    return activation.focusRequester(focus).then(textFieldHistoryShortcuts())
+}
+
+@Composable
+internal fun Modifier.touchActivatedField(key: Any, covered: Boolean = false): Modifier {
+    val input = LocalInputModeManager.current
+    val accessibility = LocalContext.current.getSystemService(AccessibilityManager::class.java)
+    var touched by remember(key) { mutableStateOf(false) }
+    return pointerInput(key) {
+        awaitEachGesture {
+            awaitFirstDown(requireUnconsumed = false, pass = PointerEventPass.Initial)
+            touched = true
+        }
+    }.focusProperties {
+        canFocus = !covered && (touched || input.inputMode == InputMode.Keyboard || accessibility?.isEnabled == true)
+    }.onFocusChanged { if (!it.isFocused) touched = false }
 }
 
 internal fun Modifier.keyboardOutline() = composed {

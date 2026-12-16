@@ -41,7 +41,10 @@ internal fun SelectionProvider(key: String?, data: ScreenData?, session: Session
                 if (ids.isEmpty()) browsing.context.selections - route else browsing.context.selections + (route to ids))
         }
     }
-    ContextualMode(key == "select-subscriptions" || selection.ids.isNotEmpty() || key?.startsWith("view-edit:") == true || key?.startsWith("new-view:") == true)
+    // Destinations retain their stacks and drafts. Keep the rail as usable as
+    // the adjacent directory while hiding the bottom bar and mini player.
+    val editing = key == "new-playlist" || key?.startsWith("view-edit:") == true || key?.startsWith("new-view:") == true
+    ContextualMode(editing || key == "select-subscriptions" || selection.ids.isNotEmpty())
     // A long press need not focus a row. Let the Activity handle unconsumed keys
     // only while this screen owns a selection, after text fields have had first refusal.
     val activity = androidx.activity.compose.LocalActivity.current as? MainActivity
@@ -64,7 +67,7 @@ internal fun SelectionToolbar(selection: EpisodeSelection) {
 
 @Composable
 internal fun SelectAllAction(selection: EpisodeSelection) {
-    TextButton(onClick = selection::toggleAll, enabled = selection.order.isNotEmpty(), modifier = Modifier.heightIn(min = 48.dp)) {
+    PodListTextButton(onClick = selection::toggleAll, enabled = selection.order.isNotEmpty(), modifier = Modifier.heightIn(min = 48.dp)) {
         Text(stringResource(if (ListSelection.allSelected(selection.order, selection.ids)) R.string.select_none else R.string.select_all))
     }
 }
@@ -89,7 +92,7 @@ internal fun ActionGrid(content: @Composable FlowRowScope.() -> Unit) {
 
 @Composable
 internal fun RowScope.LabelledAction(icon: Int, label: String, enabled: Boolean = true, accessibilityLabel: String? = null, action: () -> Unit) {
-    TextButton(onClick = action, enabled = enabled,
+    PodListTextButton(onClick = action, enabled = enabled,
         contentPadding = PaddingValues(horizontal = 4.dp, vertical = if (androidx.compose.ui.platform.LocalDensity.current.fontScale >= 1.5f) 4.dp else 8.dp),
         // Own the full name and role on the clickable node at every text size. Passive
         // Text descendants can be clipped out of Android's tree in a scrolling grid.
@@ -106,7 +109,7 @@ internal fun RowScope.LabelledAction(icon: Int, label: String, enabled: Boolean 
 private fun SelectionBarSurface(content: @Composable () -> Unit) {
     Surface(color = MaterialTheme.colorScheme.secondaryContainer) {
         Box {
-            content()
+            Box(Modifier.paneContent()) { content() }
             HorizontalDivider(color = MaterialTheme.colorScheme.outline)
         }
     }

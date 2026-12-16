@@ -11,6 +11,7 @@ import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.res.pluralStringResource
 import androidx.compose.ui.unit.dp
 import app.podlist.data.Row
+import app.podlist.data.withPlaybackDurations
 import app.podlist.domain.*
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
@@ -21,15 +22,40 @@ import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.platform.LocalSoftwareKeyboardController
 
+/** A changed query immediately drops its old actions. Refreshes for the same
+ * query retain their results while the database evaluates a new revision. */
 @Composable
-internal fun SearchScreen(data: ScreenData, session: Session, open: (String) -> Unit) {
+internal fun rememberSearchRows(query: String?, revision: Long, submitted: Int,
+    evaluate: suspend () -> List<Row>): List<Row>? {
+    var rows by remember(query) { mutableStateOf<List<Row>?>(null) }
+    var previousQuery by remember { mutableStateOf(query) }
+    var previousSubmit by remember { mutableIntStateOf(submitted) }
+    LaunchedEffect(query, revision, submitted) {
+        val debounce = query != null && query != previousQuery && submitted == previousSubmit
+        previousQuery = query
+        previousSubmit = submitted
+        if (debounce) delay(150)
+        rows = evaluate()
+    }
+    return rows
+}
+
+@Composable
+private fun PendingSearch() {
+    // Most lookups finish in the debounce window plus a few frames.
+    var slow by remember { mutableStateOf(false) }
+    LaunchedEffect(Unit) { delay(350); slow = true }
+    Box(Modifier.fillMaxSize()) { if (slow) Loading() }
+}
+
+@Composable
+internal fun SearchScreen(data: ScreenData, session: Session, open: (String) -> Unit, searchFocus: MutableState<Long?>) {
     val keyboard = LocalSoftwareKeyboardController.current
     val model = LocalAppModel.current
     val selection = LocalEpisodeSelection.current
     val browsing = LocalBrowsingState.current
     var text by rememberSaveable { mutableStateOf(browsing?.context?.searchText.orEmpty()) }
     val currentText by rememberUpdatedState(text)
-    var rows by remember { mutableStateOf<List<Row>?>(null) }
     val drafts = LocalFormDrafts.current
     var naming by rememberSaveable { mutableStateOf(drafts.get("search-view/open") == "true") }
     var name by rememberDraftText("search-view/name")
@@ -56,17 +82,8 @@ internal fun SearchScreen(data: ScreenData, session: Session, open: (String) -> 
     val normalizedQuery = remember(text) { text.takeUnless { it.isBlank() } }
     val search = remember(normalizedQuery) { View("search", "", ViewFilter(text = normalizedQuery), ViewSort.PublishedDesc, null) }
     val revision by model.revision.collectAsStateWithLifecycle()
-    var lastEvaluatedQuery by remember { mutableStateOf<String?>(normalizedQuery) }
-    var lastSubmitted by remember { mutableIntStateOf(submitted) }
-    LaunchedEffect(normalizedQuery, revision, submitted) {
-        val queryChanged = normalizedQuery != lastEvaluatedQuery
-        val submitTriggered = submitted != lastSubmitted
-        lastEvaluatedQuery = normalizedQuery
-        lastSubmitted = submitted
-        if (queryChanged && !submitTriggered && normalizedQuery != null) {
-            delay(150)
-        }
-        rows = withContext(Dispatchers.IO) { session.db.evaluate(search, System.currentTimeMillis()) }
+    val rows = rememberSearchRows(normalizedQuery, revision, submitted) {
+        withContext(Dispatchers.IO) { session.db.withPlaybackDurations(session.db.evaluate(search, System.currentTimeMillis())) }
     }
     fun saveView() {
         if (problem != null || saving || text.isBlank()) return
@@ -83,7 +100,7 @@ internal fun SearchScreen(data: ScreenData, session: Session, open: (String) -> 
     }
     Column(Modifier.fillMaxSize().imePadding()) {
         var fieldValue by rememberFieldValue(text)
-        OutlinedTextField(fieldValue, { if (!saving) { fieldValue = it; text = it.text }; selection?.ids = emptySet() }, label = { Text(stringResource(R.string.m4_search_library)) }, singleLine = true, readOnly = saving, trailingIcon = { if (text.isNotEmpty() && !saving) ActionIcon(R.drawable.ic_close, stringResource(R.string.clear_search)) { text = ""; selection?.ids = emptySet() } }, keyboardOptions = KeyboardOptions(imeAction = ImeAction.Search), keyboardActions = KeyboardActions(onSearch = { submitted++; keyboard?.hide() }), modifier = Modifier.fillMaxWidth().padding(16.dp).then(FocusedInputModifier(once = true)))
+        OutlinedTextField(fieldValue, { if (!saving) { fieldValue = it; text = it.text }; selection?.ids = emptySet() }, label = { Text(stringResource(R.string.m4_search_library)) }, singleLine = true, readOnly = saving, trailingIcon = { if (text.isNotEmpty() && !saving) ActionIcon(R.drawable.ic_close, stringResource(R.string.clear_search)) { text = ""; selection?.ids = emptySet() } }, keyboardOptions = KeyboardOptions(imeAction = ImeAction.Search), keyboardActions = KeyboardActions(onSearch = { submitted++; keyboard?.hide() }), modifier = Modifier.fillMaxWidth().padding(16.dp).then(FocusedInputModifier(once = true, focusRequest = searchFocus)))
         if (naming && text.isNotBlank()) Column(Modifier.fillMaxWidth().padding(horizontal = 16.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
             var nameValue by rememberFieldValue(name)
             OutlinedTextField(nameValue, { if (!saving) { nameValue = it; name = it.text; rejected = null } },
@@ -92,14 +109,14 @@ internal fun SearchScreen(data: ScreenData, session: Session, open: (String) -> 
                 modifier = Modifier.fillMaxWidth().then(FocusedInputModifier()), isError = problem != null,
                 supportingText = problem?.let { error -> ({ InlineError(viewNameProblem(error, name, data.state.views.map { it.name }), Modifier) }) })
             CommitActions {
-                TextButton(modifier = Modifier.heightIn(min = 48.dp), enabled = !saving, onClick = { drafts.clear("search-view/"); naming = false }) { Text(stringResource(R.string.cancel)) }
+                PodListTextButton(modifier = Modifier.heightIn(min = 48.dp), enabled = !saving, onClick = { drafts.clear("search-view/"); naming = false }) { Text(stringResource(R.string.cancel)) }
                 CommitButton(enabled = text.isNotBlank() && problem == null && !saving, onClick = ::saveView) { Text(stringResource(R.string.create_view)) }
             }
         } else if (text.isNotBlank()) ContentTextButton(modifier = Modifier.padding(horizontal = 16.dp), enabled = rows != null, onClick = { drafts.put("search-view/open", "true"); naming = true; if (name.isEmpty()) name = text }) { Text(stringResource(R.string.m4_save_as_view)) }
         rows?.let { Text(pluralStringResource(R.plurals.episode_count, it.size, it.size), Modifier.padding(start = 16.dp, end = 16.dp, top = 8.dp, bottom = ListHeaderGap), style = MaterialTheme.typography.titleSmall) }
-        if (rows == null) Loading()
-        else if (data.activeSubscriptions.isEmpty() && rows!!.isEmpty()) EmptyState(R.string.no_subscriptions, R.string.add_podcasts) { open("add-podcasts") }
-        else if (rows!!.isEmpty()) EmptyState(R.string.no_search_matches, R.string.clear_search, actionEnabled = !saving) { text = "" }
-        else EpisodeList(rows!!, data, session, open, R.string.no_search_matches)
+        if (rows == null) PendingSearch()
+        else if (data.activeSubscriptions.isEmpty() && rows.isEmpty()) EmptyState(R.string.no_subscriptions, R.string.add_podcasts) { open("add-podcasts") }
+        else if (rows.isEmpty()) EmptyState(R.string.no_search_matches, R.string.clear_search, actionEnabled = !saving) { text = "" }
+        else EpisodeList(rows, data, session, open, R.string.no_search_matches)
     }
 }

@@ -40,7 +40,7 @@ internal fun WelcomeScreen(model: AppModel) {
     } else Column(Modifier.fillMaxSize().safeDrawingPadding().verticalScroll(rememberScrollState()).padding(16.dp), verticalArrangement = Arrangement.spacedBy(24.dp, Alignment.CenterVertically)) {
         Text(stringResource(R.string.app_name), Modifier.semantics { heading() }, style = MaterialTheme.typography.headlineLarge)
         Text(stringResource(R.string.welcome_phone), style = MaterialTheme.typography.bodyLarge)
-        Button(onClick = model::startOnPhone, modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp)) { Text(stringResource(R.string.start_phone)) }
+        PodListButton(onClick = model::startOnPhone, modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp)) { Text(stringResource(R.string.start_phone)) }
         ContentActionButton(onClick = { server = true }, modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp)) { Text(stringResource(R.string.connect_to_server)) }
         Text(stringResource(R.string.server_later), style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
     }
@@ -104,7 +104,7 @@ internal fun AddPodcastsScreen(model: AppModel, session: Session, open: (String)
                 // Measure Subscribe once; success and pending states keep the same footprint.
                 Box(Modifier.width(IntrinsicSize.Max).heightIn(min = 48.dp), contentAlignment = Alignment.Center) {
                     Text(stringResource(R.string.subscribe), Modifier.padding(horizontal = 24.dp, vertical = 8.dp).graphicsLayer { alpha = 0f }.clearAndSetSemantics {})
-                    if (done) SubscribedIndicator() else Button(onClick = {
+                    if (done) SubscribedIndicator() else PodListButton(onClick = {
                         scope.launch {
                             subscribing = subscribing + result.feedUrl; failures.remove(result.feedUrl)
                             try {

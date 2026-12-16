@@ -51,7 +51,7 @@ internal fun ServerScreen(model: AppModel, current: String?, connected: (() -> U
             keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Uri, imeAction = ImeAction.Go), keyboardActions = KeyboardActions(onGo = { if (!checking && input.isNotBlank()) checkAddress() }), modifier = Modifier.fillMaxWidth().then(FocusedInputModifier()))
         if (snackbar.currentSnackbarData != null) FeedbackSnackbarHost(snackbar)
         CommitActions(gap = 24.dp) {
-            if (draft != null && draft != current.orEmpty()) TextButton(onClick = { scope.launch {
+            if (draft != null && draft != current.orEmpty()) PodListTextButton(onClick = { scope.launch {
                 val undo = model.discardServerDraft()
                 if (undo != null && snackbar.showSnackbar(discarded, undoLabel, duration = SnackbarDuration.Long) == SnackbarResult.ActionPerformed) undo()
             } }, enabled = !checking, modifier = Modifier.heightIn(min = 48.dp)) {
@@ -63,5 +63,15 @@ internal fun ServerScreen(model: AppModel, current: String?, connected: (() -> U
         }
         if (checking) LinearProgressIndicator(Modifier.fillMaxWidth().then(ProgressModifier(R.string.connect_to_server)))
         Text(stringResource(R.string.server_scope), style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
+        if (current != null && LocalSheetFeedback.current?.showingSyncNotice != true) {
+            val status by model.status.collectAsStateWithLifecycle()
+            val failure by model.syncFailureResource.collectAsStateWithLifecycle()
+            syncNoticeResource(status, failure)?.let { message ->
+                Column {
+                    Text(stringResource(message), style = MaterialTheme.typography.bodyMedium)
+                    ContentTextButton(onClick = model::retrySync, enabled = !checking) { Text(stringResource(R.string.retry_sync)) }
+                }
+            }
+        }
     }
 }

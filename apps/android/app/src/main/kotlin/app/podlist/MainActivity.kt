@@ -29,6 +29,18 @@ import androidx.core.content.ContextCompat
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.toArgb
 
+internal data class AppShortcut(val label: Int, val keyCode: Int, val keys: String, val shift: Boolean = false) {
+    val modifiers get() = KeyEvent.META_CTRL_ON or if (shift) KeyEvent.META_SHIFT_ON else 0
+}
+
+internal val appShortcuts = listOf(
+    AppShortcut(R.string.m4_search_library, KeyEvent.KEYCODE_F, "Ctrl+F"),
+    AppShortcut(R.string.toggle_playback, KeyEvent.KEYCODE_P, "Ctrl+P"),
+    AppShortcut(R.string.select_all, KeyEvent.KEYCODE_A, "Ctrl+A"),
+    AppShortcut(R.string.undo, KeyEvent.KEYCODE_Z, "Ctrl+Z"),
+    AppShortcut(R.string.m4_redo, KeyEvent.KEYCODE_Z, "Ctrl+Shift+Z", shift = true),
+)
+
 class MainActivity : ComponentActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
@@ -85,19 +97,30 @@ class MainActivity : ComponentActivity() {
                 return true
             }
         }
-        if (keyCode != KeyEvent.KEYCODE_Z || !event.isCtrlPressed) return super.onKeyDown(keyCode, event)
         val model = (application as PodListApplication).model
+        // Leave Space to the focused control. Ignore auto-repeat for toggles.
+        if (event.hasModifiers(KeyEvent.META_CTRL_ON) && model.session.value != null) {
+            when {
+                keyCode == KeyEvent.KEYCODE_F && activeSelection?.ids.isNullOrEmpty() -> {
+                    if (event.repeatCount == 0) model.requestReveal(Reveal("search"))
+                    return true
+                }
+                keyCode == KeyEvent.KEYCODE_P && model.playback.value != null -> {
+                    if (event.repeatCount == 0) model.togglePlayback()
+                    return true
+                }
+            }
+        }
+        if (keyCode != KeyEvent.KEYCODE_Z || !event.isCtrlPressed) return super.onKeyDown(keyCode, event)
         if (event.isShiftPressed) model.redoEdit() else model.undoEdit()
         return true
     }
 
-    // Android's own Keyboard Shortcuts panel (Meta+/) lists these; the app never shows a shortcut list itself.
+    // Settings and Android’s Meta+/ panel share the same commands.
     override fun onProvideKeyboardShortcuts(data: MutableList<KeyboardShortcutGroup>, menu: Menu?, deviceId: Int) {
-        data += KeyboardShortcutGroup(getString(R.string.app_name), listOf(
-            KeyboardShortcutInfo(getString(R.string.select_all), KeyEvent.KEYCODE_A, KeyEvent.META_CTRL_ON),
-            KeyboardShortcutInfo(getString(R.string.undo), KeyEvent.KEYCODE_Z, KeyEvent.META_CTRL_ON),
-            KeyboardShortcutInfo(getString(R.string.m4_redo), KeyEvent.KEYCODE_Z, KeyEvent.META_CTRL_ON or KeyEvent.META_SHIFT_ON),
-        ))
+        data += KeyboardShortcutGroup(getString(R.string.app_name), appShortcuts.map {
+            KeyboardShortcutInfo(getString(it.label), it.keyCode, it.modifiers)
+        })
         super.onProvideKeyboardShortcuts(data, menu, deviceId)
     }
 

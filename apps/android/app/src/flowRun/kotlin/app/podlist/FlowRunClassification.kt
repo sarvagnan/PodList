@@ -41,7 +41,8 @@ internal object FlowRunClassification {
         step.endsWith("-working") -> Phase.WORKING
         else -> Phase.SETTLED
     }
-    private val mainActions = setOf("Check and connect", "Find podcasts", "Subscribe", "Save", "Create Playlist", "Create View", "Save as a View", "Play Last", "Rename", "New Playlist", "Add podcasts")
+    // Recorded runs before the Android sentence-case pass use “Play Last”.
+    private val mainActions = setOf("Check and connect", "Find podcasts", "Subscribe", "Save", "Create Playlist", "Create View", "Save as a View", "Play last", "Play Last", "Rename", "New Playlist", "Add podcasts")
     fun isCore(id: String, state: State): Boolean {
         if (id.startsWith("slot:")) return true
         if (id.startsWith("action:")) {

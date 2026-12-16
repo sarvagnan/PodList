@@ -60,7 +60,7 @@ disposable `podlist` Android AVD in an existing Boat sandbox.
 | Android edits | Android renames Commute and stars Lighthouses. Web and Mac check both changes. |
 | Offline conflict | Both native server routes lose TCP connections. Mac records the older Notebook position and Android the newer one. Android ships first. Mac ships last. All three show Workshop Offline Mac, Joinery → Notebook → Chair, and Android's position for Notebook. The server acknowledges a replay of the captured operations without changing the cursor or State. |
 | Handoff | Android advances and pauses Notebook. Mac shows the received position. Web plays the same Entry and observes the scrubber advance from the received position. |
-| Delete, Restore and Undo | Mac deletes Commute, Android sees it in Trash and web Restores it. Mac waits for the restoration, then performs a second Delete and undoes it on Mac. Web and Android see the restored Playlist. The second Delete exercises Undo with an available Trash item. The original Mac Undo currently reports an error once a peer already restored the item. |
+| Delete, Restore and Undo | Mac deletes Commute, Android sees it in Trash and Web restores it. Mac waits for the restoration, then deletes the Playlist again and undoes that deletion. Web and Android see the restored Playlist. A separate [Mac test](../../apps/apple/Tests/PodListUITests/PlaylistEditingTests.swift) verifies that undoing the original deletion after a peer restore preserves Redo and sends no duplicate edit. |
 | Subscribe and paging | Web subscribes to the 500-Episode Long listening feed, which spans two native catalogue pages. All three clients find Episodes 001 and 500. Web unsubscribes and all three Libraries drop the Subscription. |
 | Version refusal | A protocol-1 HTTP probe pushes a staged edit, gets HTTP 426 with `UpdateRequired` on pull, then retries the same operation after upgrading. The edit is delivered once, the outbox is cleared after recovery, and each current client shows the resulting rename. |
 
@@ -69,5 +69,8 @@ web through the host's loopback relay at `http://localhost:PORT`, and Android
 through Boat's reverse forward at `http://10.0.2.2:PORT`. During the offline phase
 the relays close existing connections and reject new ones. Mac can still play the
 separate guest fixture audio, and Android uses its downloaded copy of the Episode.
+After the offline rename, the Android test checks that the edit is queued, then
+opens Settings → Server to verify the offline notice and Retry sync. The temporary
+snackbar can expire while the test returns to the Playlist directory.
 The convergence assertions follow `latest-listen-wins`, `add-moves-existing-entry`
 and `duplicate-operation-applies-once` in [the protocol vectors](../../packages/domain/protocol/vectors).

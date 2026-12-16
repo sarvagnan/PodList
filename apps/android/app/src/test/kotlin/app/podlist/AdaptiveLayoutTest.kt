@@ -3,16 +3,26 @@
 package app.podlist
 
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.BoxWithConstraints
+import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.offset
+import androidx.compose.foundation.layout.imePadding
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.text.input.rememberTextFieldState
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.material3.adaptive.layout.ListDetailPaneScaffoldRole
+import androidx.compose.material3.adaptive.navigation.BackNavigationBehavior
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.getValue
@@ -24,12 +34,29 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.geometry.Rect
 import androidx.compose.ui.layout.boundsInWindow
 import androidx.compose.ui.layout.onGloballyPositioned
+import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.platform.LocalWindowInfo
 import androidx.compose.ui.platform.WindowInfo
 import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.test.captureToImage
+import androidx.compose.ui.graphics.toPixelMap
+import androidx.compose.ui.graphics.luminance
+import app.podlist.data.Appearance
 import androidx.compose.ui.test.assertIsDisplayed
-import androidx.compose.ui.test.assertIsNotEnabled
+import androidx.compose.ui.test.assertIsFocused
+import androidx.compose.ui.test.assertIsNotFocused
+import androidx.compose.ui.input.InputMode
+import androidx.compose.ui.input.InputModeManager
+import androidx.compose.ui.platform.LocalInputModeManager
+import androidx.compose.ui.test.performTouchInput
+import androidx.compose.ui.test.swipeUp
+import androidx.compose.ui.test.click
+import androidx.compose.ui.test.performSemanticsAction
+import androidx.compose.ui.platform.InterceptPlatformTextInput
+import androidx.compose.ui.semantics.SemanticsActions
+import kotlinx.coroutines.awaitCancellation
 import androidx.compose.ui.test.assertIsEnabled
 import androidx.compose.ui.unit.Density
 import androidx.compose.ui.test.junit4.StateRestorationTester
@@ -41,8 +68,15 @@ import androidx.compose.ui.test.onNodeWithContentDescription
 import androidx.compose.ui.test.onNodeWithTag
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performClick
+import androidx.compose.ui.test.performScrollToIndex
+import androidx.compose.ui.test.performTextInput
+import androidx.compose.ui.test.performTextInputSelection
 import androidx.compose.ui.test.performScrollTo
+import androidx.compose.ui.test.performScrollToNode
+import androidx.compose.ui.test.hasScrollToIndexAction
+import androidx.compose.ui.test.hasText
 import androidx.compose.ui.unit.DpSize
+import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.IntSize
 import androidx.compose.ui.unit.dp
 import androidx.window.layout.FoldingFeature
@@ -59,6 +93,7 @@ import org.junit.rules.RuleChain
 import org.junit.runner.RunWith
 import org.robolectric.RobolectricTestRunner
 import org.robolectric.annotation.Config
+import org.robolectric.annotation.GraphicsMode
 
 /** The app's own adaptive pieces (PodListNavigationSuite, rememberRouteNavigator with ListDetailPanes,
  * PlayerLayout) at phone, foldable and tablet window sizes. The window size reaches them the way a
@@ -123,6 +158,64 @@ class AdaptiveLayoutTest {
     @Test fun bookPostureUsesTheRail() = assertEquals("rail", navigation(FoldableUnfoldedLandscape, FoldingFeature.Orientation.VERTICAL))
     @Test fun tabletopPostureUsesTheBar() = assertEquals("bar", navigation(FoldableInnerPortrait, FoldingFeature.Orientation.HORIZONTAL))
 
+    @Test fun wideTabletopMovesNavigationAboveTheHingeAndFreesTheLowerPane() {
+        compose.setContent {
+            Window(DpSize(884.dp, 852.dp)) {
+                PodListNavigationSuite(Destination.Library, select = {}) {
+                    Column {
+                        Box(Modifier.weight(1f)) { Panes() }
+                        Spacer(Modifier.height(72.dp))
+                    }
+                }
+            }
+        }
+        val hinge = fold(FoldingFeature.Orientation.HORIZONTAL)
+        select("e1")
+        assertTrue(showsDetail("e1"))
+        val library = compose.onNodeWithText("Library").getUnclippedBoundsInRoot()
+        assertTrue(library.bottom.value < hinge)
+        val detail = rects.getValue("detail")
+        assertTrue(detail.top >= hinge)
+        assertTrue("detail with mini player: $detail", detail.height >= 350f)
+    }
+
+    @Test fun largeTypeKeepsTabletopNavigationOffTheHinge() {
+        compose.setContent {
+            Window(DpSize(884.dp, 852.dp)) {
+                CompositionLocalProvider(LocalDensity provides Density(1f, 2f)) {
+                    PodListNavigationSuite(Destination.Views, select = {}) { Text("Content") }
+                }
+            }
+        }
+        val hinge = fold(FoldingFeature.Orientation.HORIZONTAL)
+        assertTrue(compose.onNodeWithText("Views").getUnclippedBoundsInRoot().top.value > hinge)
+    }
+
+    @Test fun wideViewFooterKeepsCountBesideActionsUntilTextIsEnlarged() {
+        var scale by mutableStateOf(1f)
+        compose.setContent {
+            Window(DpSize(592.dp, 500.dp)) {
+                CompositionLocalProvider(LocalDensity provides Density(1f, scale)) {
+                    ViewEditorFooter("12 Episodes match") {
+                        TextButton(onClick = {}) { Text("Discard draft") }
+                        CommitButton(onClick = {}) { Text("Create View") }
+                    }
+                }
+            }
+        }
+        val count = compose.onNodeWithText("12 Episodes match")
+        val discard = compose.onNodeWithText("Discard draft")
+        val create = compose.onNodeWithText("Create View")
+        assertTrue(count.getUnclippedBoundsInRoot().right < discard.getUnclippedBoundsInRoot().left)
+        val button = create.getUnclippedBoundsInRoot()
+        val label = count.getUnclippedBoundsInRoot()
+        assertTrue(label.top >= button.top && label.bottom <= button.bottom)
+        assertEquals(discard.getUnclippedBoundsInRoot().top, button.top)
+        compose.runOnIdle { scale = 2f }
+        assertTrue(count.getUnclippedBoundsInRoot().bottom < discard.getUnclippedBoundsInRoot().top)
+        create.assertIsDisplayed()
+    }
+
     @Test fun contextualSelectionReservesTheRailEvenWithLargeType() {
         val chrome = ContextualChrome()
         val owner = Any()
@@ -140,12 +233,207 @@ class AdaptiveLayoutTest {
         val playlists = compose.onNodeWithText("Playlists")
         playlists.assertIsEnabled()
         assertTrue(playlists.getUnclippedBoundsInRoot().right.value <= before.left)
+        val second = Any()
         compose.runOnIdle { chrome.set(owner, true) }
-        playlists.assertIsNotEnabled()
-        compose.runOnIdle { assertEquals(before, rects.getValue("content")) }
-        compose.runOnIdle { chrome.remove(owner) }
         playlists.assertIsEnabled()
         compose.runOnIdle { assertEquals(before, rects.getValue("content")) }
+        compose.runOnIdle {
+            chrome.set(second, true)
+            chrome.remove(owner)
+            assertTrue(chrome.hidden)
+        }
+        playlists.assertIsEnabled()
+        compose.runOnIdle {
+            chrome.remove(second)
+            assertFalse(chrome.hidden)
+        }
+        playlists.assertIsEnabled()
+        compose.runOnIdle { assertEquals(before, rects.getValue("content")) }
+    }
+
+    @Test fun shortViewEditorKeepsTheFocusedNameAndActionsTogetherAcrossResize() {
+        var size by mutableStateOf(DpSize(411.dp, 400.dp))
+        var nameValue by mutableStateOf(androidx.compose.ui.text.input.TextFieldValue("Travel"))
+        compose.setContent {
+            Window(size) {
+                ViewEditorLayout(creating = true, name = {
+                    OutlinedTextField(nameValue, { nameValue = it }, Modifier.fillMaxWidth().padding(16.dp)
+                        .testTag("name").then(FocusedInputModifier()), label = { Text("Name") }, singleLine = true)
+                }, conditions = {
+                    item { Text("Conditions") }
+                    item { Spacer(Modifier.height(600.dp)) }
+                }) {
+                    ViewEditorFooter("15 Episodes match") {
+                        TextButton(onClick = {}) { Text("Discard draft") }
+                        CommitButton(onClick = {}) { Text("Create View") }
+                    }
+                }
+            }
+        }
+        val field = compose.onNodeWithTag("name")
+        field.performTextInputSelection(androidx.compose.ui.text.TextRange(3))
+        val start = field.getUnclippedBoundsInRoot()
+        for (width in listOf(914, 994)) {
+            compose.runOnIdle { size = DpSize(width.dp, 122.dp) }
+            field.assertIsFocused()
+            val name = field.getUnclippedBoundsInRoot()
+            val create = compose.onNodeWithText("Create View").assertIsDisplayed().getUnclippedBoundsInRoot()
+            assertTrue("Field $name and action $create must fit side by side",
+                name.top >= 0.dp && name.bottom <= 122.dp && create.left >= name.right && create.bottom <= 122.dp)
+            compose.onNodeWithText("15 Episodes match").assertIsDisplayed()
+            compose.onNodeWithText("Conditions").assertDoesNotExist()
+            // The old keyboard insets can cover almost the entire pane for a layout pass.
+            compose.runOnIdle { size = DpSize(width.dp, 24.dp) }
+            compose.waitForIdle()
+            compose.runOnIdle { size = DpSize(411.dp, 400.dp) }
+            assertEquals(start, field.assertIsFocused().getUnclippedBoundsInRoot())
+        }
+        field.performTextInput("Q")
+        compose.runOnIdle { assertEquals("TraQvel", nameValue.text) }
+    }
+
+    @Test fun rotatingAnIntentionallyScrolledViewKeepsItsConditionInPlace() {
+        var size by mutableStateOf(DpSize(411.dp, 600.dp))
+        compose.setContent {
+            Window(size) {
+                ViewEditorLayout(creating = true, name = { Text("Name") }, conditions = {
+                    items(20) { Text("Condition $it", Modifier.height(64.dp)) }
+                }) { Text("Create View") }
+            }
+        }
+        compose.onNode(hasScrollToIndexAction()).performScrollToIndex(6)
+        val anchor = compose.onNodeWithText("Condition 5")
+        val start = anchor.assertIsDisplayed().getUnclippedBoundsInRoot()
+        compose.runOnIdle { size = DpSize(914.dp, 122.dp) }
+        anchor.assertIsDisplayed()
+        compose.runOnIdle { size = DpSize(411.dp, 600.dp) }
+        assertEquals(start, anchor.assertIsDisplayed().getUnclippedBoundsInRoot())
+        // At the end the list has no slack. One frame with landscape system
+        // insets in portrait can clamp the offset even though nobody scrolled.
+        compose.onNode(hasScrollToIndexAction()).performScrollToIndex(20)
+        val last = compose.onNodeWithText("Condition 19")
+        val end = last.assertIsDisplayed().getUnclippedBoundsInRoot()
+        for (window in listOf(DpSize(914.dp, 300.dp), DpSize(411.dp, 624.dp), DpSize(411.dp, 600.dp))) {
+            compose.runOnIdle { size = window }
+            compose.waitForIdle()
+        }
+        assertEquals(end, last.assertIsDisplayed().getUnclippedBoundsInRoot())
+    }
+
+    @OptIn(androidx.compose.ui.ExperimentalComposeUiApi::class)
+    @Test fun remountingTheDraftNameDoesNotReopenADismissedEditor() {
+        var visible by mutableStateOf(true)
+        val input = object : InputModeManager {
+            override var inputMode by mutableStateOf(InputMode.Touch)
+            override fun requestInputMode(inputMode: InputMode) = inputMode == this.inputMode
+        }
+        compose.setContent {
+            val handled = remember { mutableStateOf(false) }
+            CompositionLocalProvider(LocalInputModeManager provides input) {
+                if (visible) {
+                    OutlinedTextField("Travel", {}, Modifier.testTag("name")
+                        .then(FocusedInputModifier(initialFocusHandled = handled)))
+                }
+            }
+        }
+        val field = compose.onNodeWithTag("name")
+        field.assertIsFocused()
+        compose.runOnIdle { visible = false }
+        field.assertDoesNotExist()
+        compose.runOnIdle { visible = true }
+        // A pane can try to restore its first text field while the cover wakes.
+        field.performSemanticsAction(SemanticsActions.RequestFocus).assertIsNotFocused()
+        field.performTouchInput { click() }.assertIsFocused()
+        compose.runOnIdle { visible = false }
+        field.assertDoesNotExist()
+        compose.runOnIdle { input.inputMode = InputMode.Keyboard; visible = true }
+        field.performSemanticsAction(SemanticsActions.RequestFocus).assertIsFocused()
+    }
+
+    @Test fun scrollingPastTheDraftNameReleasesItsCaret() {
+        compose.setContent {
+            Window(DpSize(411.dp, 400.dp)) {
+                val handled = remember { mutableStateOf(false) }
+                ViewEditorLayout(creating = true, name = {
+                    OutlinedTextField("Travel", {}, Modifier.testTag("name")
+                        .then(FocusedInputModifier(initialFocusHandled = handled)))
+                }, conditions = {
+                    items(20) { TextButton({}, Modifier.height(64.dp)) { Text("Condition $it") } }
+                }) { Text("Create View") }
+            }
+        }
+        compose.onNodeWithTag("name").performTouchInput { click() }.assertIsFocused()
+        val list = compose.onNode(hasScrollToIndexAction())
+        list.performTouchInput { swipeUp() }
+        compose.onNodeWithText("Condition 0").assertDoesNotExist()
+        compose.waitForIdle()
+        list.performScrollToIndex(0)
+        compose.onNodeWithTag("name").assertIsDisplayed().assertIsNotFocused()
+    }
+
+    @Test fun partiallyScrolledNameLosesItsHandleWithoutMovingTheForm() {
+        compose.setContent {
+            Window(DpSize(443.dp, 464.dp)) {
+                ScreenFrame("New View", showUndo = false, route = "new-view:travel", back = {}) {
+                    val handled = remember { mutableStateOf(false) }
+                    ViewEditorLayout(creating = true, name = {
+                        OutlinedTextField("Travel", {}, Modifier.padding(16.dp).testTag("name")
+                            .then(FocusedInputModifier(initialFocusHandled = handled)))
+                    }, conditions = {
+                        items(6) { Text("Condition $it", Modifier.height(56.dp)) }
+                    }) { Text("Create View", Modifier.height(24.dp)) }
+                }
+            }
+        }
+        val field = compose.onNodeWithTag("name")
+        field.performTouchInput { click() }.assertIsFocused()
+        val list = compose.onNode(hasScrollToIndexAction())
+        list.performTouchInput { swipeUp() }
+        compose.waitForIdle()
+        field.assertIsDisplayed().assertIsNotFocused()
+        compose.onNodeWithText("Condition 5").assertIsDisplayed()
+        list.performScrollToIndex(0)
+        field.assertIsNotFocused().performTouchInput { click() }.assertIsFocused()
+    }
+
+    @Test fun podcastCountsDistinguishPendingFromAnEmptyResult() {
+        val empty = PodcastEpisodeIndex(emptyList()).fullDisplay.count
+        var count by mutableStateOf<app.podlist.data.PodcastEpisodeCount?>(null)
+        var pending by mutableStateOf(true)
+        compose.setContent { Text(podcastCountLabel(count, pending)) }
+        compose.onNodeWithText("0 Episodes").assertDoesNotExist()
+        compose.runOnIdle { count = empty }
+        compose.onNodeWithText("0 Episodes").assertDoesNotExist()
+        compose.runOnIdle { pending = false }
+        compose.onNodeWithText("0 Episodes").assertIsDisplayed()
+        compose.runOnIdle { count = app.podlist.data.PodcastEpisodeCount(0, 5, true) }
+        compose.onNodeWithText("0 of 5 Episodes").assertIsDisplayed()
+        compose.runOnIdle { pending = true }
+        compose.onNodeWithText("0 of 5 Episodes").assertDoesNotExist()
+    }
+
+    @Test fun shortEnlargedViewCanReachNameActionsAndConditions() {
+        compose.setContent {
+            Window(DpSize(360.dp, 122.dp)) {
+                CompositionLocalProvider(LocalDensity provides Density(1f, 2f)) {
+                    ViewEditorLayout(creating = true, name = {
+                        OutlinedTextField("Travel", {}, label = { Text("Name") }, singleLine = true)
+                    }, conditions = {
+                        item { Text("Conditions") }
+                    }) {
+                        ViewEditorFooter("15 Episodes match") {
+                            TextButton(onClick = {}) { Text("Discard draft") }
+                            CommitButton(onClick = {}) { Text("Create View") }
+                        }
+                    }
+                }
+            }
+        }
+        val list = compose.onNode(hasScrollToIndexAction())
+        for (label in listOf("Create View", "Conditions", "Discard draft", "Travel")) {
+            list.performScrollToNode(hasText(label))
+            compose.onNodeWithText(label).assertIsDisplayed()
+        }
     }
 
     @Test fun landscapeDraftFitsTheViewportAboveTheKeyboard() {
@@ -154,7 +442,7 @@ class AdaptiveLayoutTest {
             Window(DpSize(592.dp, 122.dp)) {
                 PlaylistDraftLayout(field = {
                     OutlinedTextField("Weekend", {}, Modifier.fillMaxWidth().testTag("field"),
-                        label = { Text("Name") }, singleLine = true)
+                        label = { Text("Name") }, singleLine = true, supportingText = { PlaylistNameFeedback(null) })
                 }) {
                     TextButton(onClick = {}) { Text("Discard draft") }
                     CommitButton(onClick = {}) { Text("Create Playlist") }
@@ -173,6 +461,107 @@ class AdaptiveLayoutTest {
             assertTrue("$label $button below $viewport, field $field", button.bottom <= viewport.bottom)
             assertTrue(button.bottom - button.top >= 48.dp)
         }
+    }
+
+    @GraphicsMode(GraphicsMode.Mode.NATIVE)
+    @Test fun correctingADuplicateDoesNotMoveTheCommitButton() {
+        var problem by mutableStateOf<String?>(null)
+        compose.setContent {
+            Window(DpSize(411.dp, 520.dp)) {
+                PlaylistDraftLayout(field = {
+                    OutlinedTextField("Default", {}, Modifier.fillMaxWidth(),
+                        label = { Text("Name") }, singleLine = true, isError = problem != null,
+                        supportingText = { PlaylistNameFeedback(problem) })
+                }) { CommitButton(onClick = {}) { Text("Create Playlist") } }
+            }
+        }
+        val button = compose.onNodeWithText("Create Playlist")
+        val before = button.getUnclippedBoundsInRoot()
+        val window = compose.onNodeWithTag("window").getUnclippedBoundsInRoot()
+        assertEquals(window.bottom - 8.dp, before.bottom)
+        compose.runOnIdle { problem = "There’s already a Playlist called “Default”." }
+        compose.onNodeWithText(problem!!).assertIsDisplayed()
+        assertEquals(before, button.getUnclippedBoundsInRoot())
+        compose.runOnIdle { problem = null }
+        assertEquals(before, button.getUnclippedBoundsInRoot())
+    }
+
+    @Test fun onlyOneTitleRemainsWhenTheHeadingScrollsUnderTheBar() {
+        var top by mutableStateOf(16.dp)
+        compose.setContent {
+            val title = remember { CollapsingTitle() }
+            Column {
+                Box(Modifier.height(64.dp)) { if (!title.headlineVisible) Text("Deep Field", Modifier.testTag("pinned")) }
+                Box(Modifier.fillMaxSize().then(title.viewport())) {
+                    Text("Deep Field", Modifier.offset { IntOffset(0, top.roundToPx()) }.then(headlineVisibility(title)))
+                }
+            }
+        }
+        for (offset in listOf(16, -2, -12, 12)) {
+            compose.runOnIdle { top = offset.dp }
+            compose.onNodeWithText("Deep Field").assertIsDisplayed()
+            assertEquals(offset < 0, shown("pinned"))
+        }
+    }
+
+    @Test fun switchMenuDescribesPlaybackOnlyForNonemptyPlaylists() {
+        val active = app.podlist.domain.State.initial().playlists.single()
+        val filled = active.copy(id = "commute", name = "Commute", entries = listOf(app.podlist.domain.Entry("ep", 0.0, 0L)))
+        val empty = active.copy(id = "empty", name = "Empty")
+        compose.setContent { PlayerPlaylistHeader(active, listOf(active, filled, empty)) {} }
+        compose.onNodeWithText("Switch Playlist").performClick()
+        compose.onNodeWithText("Switch and play").assertIsDisplayed()
+        compose.onNodeWithContentDescription("Switch to “Commute” and play").assertIsDisplayed()
+        compose.onNodeWithContentDescription("Switch to “Empty”").assertIsDisplayed()
+    }
+
+    @Test fun playerShowsTheActivePlaylistAndGroupsSwitchTargetsBehindOneCommand() {
+        val active = app.podlist.domain.State.initial().playlists.single()
+        val other = active.copy(id = "commute", name = "Commute")
+        var chosen: String? = null
+        compose.setContent {
+            Window(DpSize(411.dp, 720.dp)) {
+                PlayerPlaylistHeader(active, listOf(active, other)) { chosen = it }
+            }
+        }
+        compose.onNodeWithText("Switch Playlist").assertIsDisplayed()
+        compose.onNodeWithText("Commute").assertDoesNotExist()
+        compose.onNodeWithText("Switch Playlist").performClick()
+        compose.onNodeWithContentDescription("Switch to “Commute”").assertIsDisplayed().performClick()
+        compose.waitForIdle()
+        assertEquals(other.id, chosen)
+        compose.onNodeWithText("Commute").assertDoesNotExist()
+    }
+
+    @GraphicsMode(GraphicsMode.Mode.NATIVE)
+    @Test fun enlargedPlaylistTabsKeepTheFullSpokenNameAndFitThePhone() {
+        var selected by mutableStateOf(0)
+        compose.setContent {
+            Window(DpSize(411.dp, 914.dp)) {
+                CompositionLocalProvider(LocalDensity provides Density(1f, 2f)) {
+                    PlaylistTabs(selected) { selected = it }
+                }
+            }
+        }
+        val timeline = compose.onNodeWithContentDescription("Listening Timeline")
+        val bounds = timeline.getUnclippedBoundsInRoot()
+        assertTrue("Timeline ends at ${bounds.right}", bounds.right <= 411.dp)
+        timeline.performClick()
+        compose.runOnIdle { assertEquals(2, selected) }
+    }
+
+    @Test fun enlargedFoldGivesTheLongerDetailColumnMoreSpace() {
+        compose.setContent {
+            Window(DpSize(852.dp, 883.dp)) {
+                CompositionLocalProvider(LocalDensity provides Density(1f, 2f)) {
+                    PodListNavigationSuite(Destination.Playlists, select = {}) { Panes() }
+                }
+            }
+        }
+        select("e1")
+        assertTrue(showsDetail("e1"))
+        assertEquals(288f, rects.getValue("list").width, 1f)
+        assertTrue(rects.getValue("detail").width >= 420f)
     }
 
     @Test fun enlargedDraftCanScrollPastValidationToBothActions() {
@@ -220,6 +609,111 @@ class AdaptiveLayoutTest {
         }
     }
 
+    @Test fun openingEntriesOnTabletKeepsTransportInPlace() {
+        var expanded by mutableStateOf(false)
+        compose.setContent {
+            Window(DpSize(1200.dp, 640.dp)) {
+                PlayerLayout(
+                    artwork = { Box(Modifier.size(it).track("art")) },
+                    entries = if (expanded) ({ Box(Modifier.fillMaxSize().track("queue")) }) else null,
+                    controls = { Box(Modifier.fillMaxWidth().height(160.dp).track("transport")) }
+                )
+            }
+        }
+        compose.waitForIdle()
+        val before = rects.getValue("transport")
+        assertEquals(512f, rects.getValue("art").width, 1f)
+        compose.runOnIdle { expanded = true }
+        compose.onNodeWithTag("art").assertDoesNotExist()
+        compose.onNodeWithTag("queue").assertIsDisplayed()
+        val queue = rects.getValue("queue")
+        assertTrue(queue.right <= before.left && queue.width <= 592f)
+        assertEquals(before, rects.getValue("transport"))
+    }
+
+    @GraphicsMode(GraphicsMode.Mode.NATIVE)
+    @Test fun keyboardFocusPaintsAContrastingRingWithoutMovingButtons() {
+        var theme by mutableStateOf(Appearance.Light)
+        compose.setContent {
+            val mode = androidx.compose.ui.platform.LocalInputModeManager.current
+            LaunchedEffect(Unit) { mode.requestInputMode(androidx.compose.ui.input.InputMode.Keyboard) }
+            PodListTheme(theme) {
+                androidx.compose.material3.Surface {
+                    Column {
+                        PodListButton({}) { Text("Filled") }
+                        PodListFilledTonalButton({}) { Text("Tonal") }
+                        PodListOutlinedButton({}) { Text("Outlined") }
+                        PodListTextButton({}) { Text("Text") }
+                    }
+                }
+            }
+        }
+        for (mode in listOf(Appearance.Light, Appearance.Dark)) {
+            compose.runOnIdle { theme = mode }
+            for (label in listOf("Filled", "Tonal", "Outlined", "Text")) {
+                val node = compose.onNodeWithText(label)
+                val before = node.getUnclippedBoundsInRoot()
+                node.performSemanticsAction(SemanticsActions.RequestFocus).assertIsFocused()
+                assertEquals(before, node.getUnclippedBoundsInRoot())
+                val pixels = node.captureToImage().toPixelMap()
+                val x = pixels.width / 2
+                // At mdpi the ring is two pixels thick, inset from the Material surface.
+                val fill = pixels[x, 10].luminance()
+                val contrast = (1..8).map { y ->
+                    val ink = pixels[x, y].luminance()
+                    (maxOf(ink, fill) + .05f) / (minOf(ink, fill) + .05f)
+                }
+                assertTrue("$mode $label focus contrast $contrast", contrast.count { it >= 3f } >= 2)
+            }
+        }
+    }
+
+    @Test fun movingTabFocusLeavesTheActivePlaylistTabAndItsGeometryAlone() {
+        var selected = 0
+        compose.setContent { PlaylistTabs(selected) { selected = it } }
+        val history = compose.onNodeWithContentDescription("History")
+        val bounds = history.getUnclippedBoundsInRoot()
+        history.performSemanticsAction(SemanticsActions.RequestFocus).assertIsFocused()
+        assertEquals(bounds, history.getUnclippedBoundsInRoot())
+        assertEquals(0, selected)
+        history.performClick()
+        compose.runOnIdle { assertEquals(1, selected) }
+    }
+
+    @Test fun historySlotSupportsRedoAloneAndBothActionsAfterFeedback() {
+        var redone = 0
+        var undone = 0
+        var both by mutableStateOf(false)
+        compose.setContent {
+            HistoryButton(if (both) ({ undone++ }) else null, null, { redone++ }, null)
+        }
+        compose.onNodeWithContentDescription("Redo").assertIsDisplayed().performClick()
+        compose.runOnIdle { assertEquals(1, redone); both = true }
+        compose.onNodeWithContentDescription("Undo or Redo").performClick()
+        compose.onNodeWithText("Redo").assertIsDisplayed()
+        compose.onNodeWithText("Undo").performClick()
+        compose.runOnIdle { assertEquals(1, undone) }
+    }
+
+    @Test fun shortcutReferenceMatchesTheAndroidPanel() {
+        assertEquals(listOf("Ctrl+F", "Ctrl+P", "Ctrl+A", "Ctrl+Z", "Ctrl+Shift+Z"), appShortcuts.map { it.keys })
+        assertEquals(listOf(R.string.m4_search_library, R.string.toggle_playback, R.string.select_all, R.string.undo, R.string.m4_redo), appShortcuts.map { it.label })
+    }
+
+    @Test fun newEmptyPlaylistKeepsKeyboardFocusInTheDetailPane() {
+        compose.setContent {
+            val mode = androidx.compose.ui.platform.LocalInputModeManager.current
+            var submitted by remember { mutableStateOf(false) }
+            TextButton(onClick = {
+                mode.requestInputMode(androidx.compose.ui.input.InputMode.Keyboard)
+                submitted = true
+            }) { Text("Submit") }
+            if (submitted) PlaylistTabs(0, focusOnArrival = true) {}
+        }
+        compose.onNodeWithText("Submit").performClick()
+        compose.onNodeWithContentDescription("Entries").assertIsFocused()
+    }
+
     @Test fun playerListsStayCentredAndBoundedOnTablet() {
         compose.setContent { Window(TabletLandscape) { DetailColumn { Box(Modifier.fillMaxSize().track("entries")) } } }
         compose.waitForIdle()
@@ -235,23 +729,38 @@ class AdaptiveLayoutTest {
         val detail = rects.getValue("detail")
         assertEquals(592f, detail.width, 1f)
         assertTrue(rects.getValue("list").right <= detail.left)
+        val surface = rects.getValue("surface")
+        assertTrue(surface.width > detail.width)
+        assertTrue(detail.left - surface.left < surface.right - detail.right)
     }
 
     // List and detail.
 
     @Composable
+    private fun testNavigator(details: List<String>) = rememberRouteNavigator(
+        Destination.Views,
+        remember { BrowsingState(app.podlist.domain.BrowsingContext(stacks = mapOf("Views" to details))) }
+    )
+
+    @Composable
     private fun Panes() {
-        val navigator = rememberRouteNavigator(emptyList())
+        val navigator = testNavigator(emptyList())
         val scope = rememberCoroutineScope()
         ListDetailPanes(navigator,
             list = {
-                Column(Modifier.fillMaxSize().track("list")) {
+                Column(Modifier.fillMaxSize().paneContent().track("list")) {
                     listOf("e1", "e2").forEach { id ->
                         TextButton(onClick = { scope.launch { navigator.navigateTo(ListDetailPaneScaffoldRole.Detail, "episode:$id") } }) { Text("Open $id") }
                     }
                 }
             },
-            detail = { Box(Modifier.fillMaxSize().track("detail")) { Text(navigator.currentDestination?.contentKey ?: "Nothing selected") } })
+            detail = {
+                Box(Modifier.fillMaxSize().track("surface")) {
+                    Box(Modifier.fillMaxSize().paneContent().track("detail")) {
+                        Text(navigator.currentDestination?.contentKey ?: "Nothing selected")
+                    }
+                }
+            })
     }
 
     private fun shown(tag: String): Boolean {
@@ -261,6 +770,61 @@ class AdaptiveLayoutTest {
     private fun select(episode: String) = compose.onNodeWithText("Open $episode").performClick()
     private fun showsDetail(episode: String) = shown("detail") &&
         compose.onAllNodesWithText("episode:$episode").fetchSemanticsNodes().isNotEmpty() && runCatching { compose.onNodeWithText("episode:$episode").assertIsDisplayed() }.isSuccess
+
+    @OptIn(androidx.compose.ui.ExperimentalComposeUiApi::class)
+    @Test fun paneFocusDoesNotStartEpisodeSearchUntilTapped() {
+        var sessions = 0
+        val touch = object : InputModeManager {
+            override val inputMode = InputMode.Touch
+            override fun requestInputMode(inputMode: InputMode) = inputMode == this.inputMode
+        }
+        compose.setContent {
+            InterceptPlatformTextInput(interceptor = { _, _ ->
+                sessions++
+                awaitCancellation()
+            }) {
+                CompositionLocalProvider(LocalInputModeManager provides touch) {
+                    PodcastSearchField(rememberTextFieldState())
+                }
+            }
+        }
+        val field = compose.onNodeWithText("Search Episodes")
+        // A warm pane can request focus on the first editor during navigation.
+        field.performSemanticsAction(SemanticsActions.RequestFocus).assertIsNotFocused()
+        compose.runOnIdle { assertEquals(0, sessions) }
+        field.performTouchInput { click() }.assertIsFocused()
+        compose.runOnIdle { assertEquals(1, sessions) }
+    }
+
+    @Test fun podcastSearchAcceptsKeyboardFocusWithoutATouch() {
+        compose.setContent {
+            val mode = LocalInputModeManager.current
+            LaunchedEffect(Unit) { mode.requestInputMode(InputMode.Keyboard) }
+            PodcastSearchField(rememberTextFieldState())
+        }
+        compose.onNodeWithText("Search Episodes").performSemanticsAction(SemanticsActions.RequestFocus).assertIsFocused()
+    }
+
+    @Test fun removalReturnsToTheDirectory() {
+        var removed by mutableStateOf(false)
+        compose.setContent {
+            Window(DpSize(411.dp, 914.dp)) {
+                val navigator = testNavigator(listOf("playlist:outdoors"))
+                val scope = rememberCoroutineScope()
+                val route = navigator.currentDestination?.contentKey
+                LaunchedEffect(removed, route) {
+                    if (removed && route != null) scope.closeMissingDetail(navigator, route)
+                }
+                ListDetailPanes(navigator,
+                    list = { Box(Modifier.fillMaxSize().track("list")) { Text("Default") } },
+                    detail = { Box(Modifier.fillMaxSize().track("detail")) { Text(route ?: "Choose") } })
+            }
+        }
+        assertTrue(shown("detail"))
+        compose.runOnIdle { removed = true }
+        assertTrue("Directory returns", shown("list"))
+        assertFalse("Prompt hidden", shown("detail"))
+    }
 
     private fun assertOnePane(size: DpSize) {
         compose.setContent { Window(size) { Panes() } }
@@ -282,6 +846,178 @@ class AdaptiveLayoutTest {
 
     @Test fun landscapePhoneUsesRail() = assertEquals("rail", navigation(DpSize(914.dp, 411.dp)))
 
+    @Test fun explicitSearchWaitsForCollapseAndDoesNotRefocusOnPassiveReturn() {
+        var expanded by mutableStateOf(true)
+        val request = mutableStateOf<Long?>(1L)
+        var query by mutableStateOf("")
+        compose.setContent {
+            PlayerContent(72.dp, expanded) {
+                OutlinedTextField(query, { query = it }, Modifier.testTag("search")
+                    .then(FocusedInputModifier(once = true, focusRequest = request)))
+            }
+        }
+        val field = compose.onNodeWithTag("search")
+        field.assertIsNotFocused()
+        compose.runOnIdle { assertEquals(1L, request.value); expanded = false }
+        field.assertIsFocused().performTextInput("r")
+        compose.runOnIdle {
+            assertEquals("r", query)
+            assertEquals(null, request.value)
+            expanded = true
+        }
+        field.assertIsNotFocused()
+        compose.runOnIdle { expanded = false }
+        field.assertIsNotFocused()
+        compose.runOnIdle { request.value = 2L }
+        field.assertIsFocused()
+        compose.runOnIdle { assertEquals(null, request.value); assertEquals("r", query) }
+    }
+
+    @Test fun expandingPlayerReleasesSearchFocusAndKeepsTheQuery() {
+        var expanded by mutableStateOf(false)
+        compose.setContent {
+            PlayerContent(72.dp, expanded) {
+                OutlinedTextField("Voyager", {}, Modifier.testTag("search").then(FocusedInputModifier(once = true)))
+            }
+        }
+        val field = compose.onNodeWithTag("search")
+        field.assertIsFocused()
+        compose.runOnIdle { expanded = true }
+        field.assertIsNotFocused()
+        compose.runOnIdle { expanded = false }
+        field.assertIsNotFocused()
+        compose.onNodeWithText("Voyager").assertIsDisplayed().performClick().assertIsFocused()
+    }
+
+    @Test fun keyboardOnlyConsumesSpaceAbovePlayerAndNavigation() {
+        lateinit var view: android.view.View
+        var bar by mutableStateOf(80.dp)
+        compose.setContent {
+            view = LocalView.current
+            Box(Modifier.fillMaxSize().track("frame").padding(bottom = bar)) {
+                PlayerContent(72.dp) {
+                    Box(Modifier.fillMaxSize().imePadding()) {
+                        Box(Modifier.fillMaxSize().track("results"))
+                    }
+                }
+            }
+        }
+        fun keyboard(height: Int) = setKeyboardHeight(view, height)
+        for (navigation in listOf(80, 0)) {
+            compose.runOnIdle { bar = navigation.dp }
+            keyboard(0)
+            val bottom = rects.getValue("frame").bottom
+            assertEquals(bottom - navigation - 72, rects.getValue("results").bottom, 1f)
+            keyboard(330)
+            assertEquals(bottom - 330, rects.getValue("results").bottom, 1f)
+        }
+    }
+
+    private fun setKeyboardHeight(view: android.view.View, height: Int) {
+        compose.runOnIdle {
+            val ime = android.view.WindowInsets.Type.ime()
+            view.dispatchApplyWindowInsets(android.view.WindowInsets.Builder()
+                .setInsets(ime, android.graphics.Insets.of(0, 0, 0, height))
+                .setVisible(ime, height > 0).build())
+        }
+        compose.waitForIdle()
+    }
+
+    @Test fun firstBackAfterUnfoldingDismissesTheKeyboardBeforeLeavingTheEditor() {
+        val inner = DpSize(852.dp, 883.dp)
+        var size by mutableStateOf(inner)
+        lateinit var view: android.view.View
+        lateinit var dispatcher: androidx.activity.OnBackPressedDispatcher
+        var hides = 0
+        var imeShown = false
+        val keyboard = object : androidx.compose.ui.platform.SoftwareKeyboardController {
+            override fun hide() { hides++ }
+            override fun show() = Unit
+        }
+        compose.setContent {
+            Window(size) {
+                view = LocalView.current
+                dispatcher = checkNotNull(androidx.activity.compose.LocalOnBackPressedDispatcherOwner.current)
+                    .onBackPressedDispatcher
+                val navigator = testNavigator(listOf("new-view:travel"))
+                imeShown = keyboardVisible()
+                CompositionLocalProvider(androidx.compose.ui.platform.LocalSoftwareKeyboardController provides keyboard) {
+                    ListDetailPanes(navigator, list = { Text("Directory") }, detail = {
+                        Text(navigator.currentDestination?.contentKey ?: "No draft")
+                    })
+                }
+            }
+        }
+        compose.waitForIdle()
+        setKeyboardHeight(view, 250)
+        compose.runOnIdle { size = DpSize(443.dp, 994.dp) }
+        compose.runOnIdle { size = inner }
+        compose.runOnIdle { assertTrue("IME up on inner display", imeShown) }
+        compose.onNodeWithText("new-view:travel").assertIsDisplayed()
+        compose.runOnIdle { dispatcher.onBackPressed() }
+        compose.runOnIdle { assertEquals(1, hides) }
+        compose.onNodeWithText("new-view:travel").assertIsDisplayed()
+        setKeyboardHeight(view, 0)
+        compose.runOnIdle { dispatcher.onBackPressed() }
+        compose.onNodeWithText("No draft").assertIsDisplayed()
+        assertEquals(1, hides)
+    }
+
+    @Test fun dismissingKeyboardKeepsTheDraftEditorMounted() {
+        lateinit var view: android.view.View
+        var visits = 0
+        var size by mutableStateOf(DpSize(852.dp, 883.dp))
+        compose.setContent {
+            Window(size) {
+                view = LocalView.current
+                ScreenFrame("New View", showUndo = false, route = "new-view:travel") {
+                    // Re-entering this content runs the editor's initial focus request again.
+                    LaunchedEffect(Unit) { visits++ }
+                    Box(Modifier.fillMaxSize().imePadding().track("editor"))
+                }
+            }
+        }
+        fun keyboard(height: Int) = setKeyboardHeight(view, height)
+        for (window in listOf(size, DpSize(914.dp, 411.dp))) {
+            compose.runOnIdle { size = window }
+            keyboard(0)
+            val original = rects.getValue("editor")
+            keyboard(250)
+            assertTrue(rects.getValue("editor").bottom < original.bottom)
+            keyboard(0)
+            assertEquals(original, rects.getValue("editor"))
+            assertEquals(1, visits)
+        }
+    }
+
+    @Test fun landscapeKeyboardTemporarilyReclaimsTheRail() {
+        lateinit var view: android.view.View
+        compose.setContent {
+            Window(DpSize(914.dp, 411.dp)) {
+                view = LocalView.current
+                PodListNavigationSuite(Destination.Library, select = {}) {
+                    Box(Modifier.fillMaxSize().track("content"))
+                }
+            }
+        }
+        fun keyboard(height: Int) = setKeyboardHeight(view, height)
+        compose.waitForIdle()
+        val before = rects.getValue("content")
+        assertTrue(before.left > rects.getValue("window").left)
+        // The first landscape frame above an open IME must have the same
+        // width as the settled frame, without a sliding rail in between.
+        compose.mainClock.autoAdvance = false
+        keyboard(250)
+        compose.mainClock.advanceTimeByFrame()
+        compose.waitForIdle()
+        assertEquals(rects.getValue("window").left, rects.getValue("content").left)
+        compose.mainClock.autoAdvance = true
+        compose.waitForIdle()
+        assertEquals(rects.getValue("window").left, rects.getValue("content").left)
+        keyboard(0)
+        assertEquals(before, rects.getValue("content"))
+    }
+
     @Test fun directoryFollowsParentAcrossDrillInAndSettings() {
         for (root in listOf("view", "playlist", "subscription")) {
             val parent = "$root:id"
@@ -298,6 +1034,18 @@ class AdaptiveLayoutTest {
     @Test fun tabletLandscapeShowsListAndDetailSideBySide() = assertSideBySide(TabletLandscape)
     @Test fun unfoldedFoldableLandscapeShowsListAndDetailSideBySide() = assertSideBySide(FoldableUnfoldedLandscape)
 
+    @Test fun flatInnerDisplayLeavesMoreRoomForEpisodeTitles() {
+        compose.setContent {
+            Window(DpSize(852.dp, 883.dp)) {
+                PodListNavigationSuite(Destination.Library, select = {}) { Panes() }
+            }
+        }
+        select("e2")
+        assertTrue(showsDetail("e2"))
+        assertEquals(328f, rects.getValue("list").width, 1f)
+        assertTrue(rects.getValue("detail").width >= 420f)
+    }
+
     @Test fun bookPostureSplitsListAndDetailAtTheFold() {
         compose.setContent { Window(FoldableUnfoldedLandscape) { Panes() } }
         val hinge = fold(FoldingFeature.Orientation.VERTICAL)
@@ -312,7 +1060,7 @@ class AdaptiveLayoutTest {
         compose.setContent {
             Window(DpSize(884.dp, 852.dp)) {
                 Box(Modifier.height(available)) {
-                    val navigator = rememberRouteNavigator(listOf("subscription:1"))
+                    val navigator = testNavigator(listOf("subscription:1"))
                     ListDetailPanes(navigator, list = {}, detail = {
                         Text(if (LocalShortTabletop.current) "Short header" else "Full header")
                     })
@@ -346,6 +1094,161 @@ class AdaptiveLayoutTest {
         assertTrue(showsDetail("e1")); assertFalse(shown("list"))
     }
 
+    @Test fun unfoldingAnEditorReservesTheRailOnTheFirstInnerFrame() {
+        val inner = DpSize(852.dp, 883.dp)
+        var size by mutableStateOf(DpSize(443.dp, 994.dp))
+        val chrome = ContextualChrome().apply { set(Any(), true) }
+        val widths = mutableListOf<Int>()
+        compose.setContent {
+            Window(size) {
+                CompositionLocalProvider(LocalContextualChrome provides chrome) {
+                    PodListNavigationSuite(Destination.Views, select = {}) {
+                        Box(Modifier.fillMaxSize().onSizeChanged { widths.add(it.width) })
+                    }
+                }
+            }
+        }
+        compose.runOnIdle { widths.clear(); size = inner }
+        compose.waitForIdle()
+        assertEquals(listOf(772), widths.distinct())
+    }
+
+    @Test fun displayHandoffNeverMeasuresDetailAtAnIntermediatePaneWidth() {
+        val inner = DpSize(852.dp, 883.dp)
+        val cover = DpSize(443.dp, 994.dp)
+        var size by mutableStateOf(inner)
+        val widths = mutableListOf<Int>()
+        compose.setContent {
+            Window(size) {
+                PodListNavigationSuite(Destination.Views, select = {}) {
+                    val navigator = testNavigator(listOf("search"))
+                    ListDetailPanes(navigator, list = { Text("Views") }, detail = {
+                        Box(Modifier.fillMaxSize().onSizeChanged { widths.add(it.width) })
+                    })
+                }
+            }
+        }
+        compose.waitForIdle()
+        val split = widths.last()
+        compose.runOnIdle { size = cover }
+        compose.waitForIdle()
+        assertEquals(443, widths.last())
+        compose.runOnIdle { size = inner }
+        compose.waitForIdle()
+        assertEquals(split, widths.last())
+        // A transient wider measure can drop the last line of a scrolled row.
+        assertEquals(listOf(split, 443, split), widths)
+    }
+
+    @Test fun returningFromATallerCoverUndoesOnlyTheAutomaticEndClamp() {
+        val inner = DpSize(852.dp, 883.dp)
+        val cover = DpSize(443.dp, 994.dp)
+        var size by mutableStateOf(inner)
+        var viewport by mutableStateOf(600.dp)
+        val rows = List(20) { "Episode $it" }
+        val innerMeasurements = mutableListOf<Pair<Int, Int>>()
+        lateinit var list: androidx.compose.foundation.lazy.LazyListState
+        lateinit var scope: kotlinx.coroutines.CoroutineScope
+        compose.setContent {
+            Window(size) {
+                list = rememberLazyListState(13, 80)
+                scope = rememberCoroutineScope()
+                val modifier = Modifier.fillMaxWidth().height(viewport)
+                    .onSizeChanged {
+                        if (it.height == 600) innerMeasurements.add(list.firstVisibleItemIndex to list.firstVisibleItemScrollOffset)
+                    }
+                EpisodeResults(list, rows, modifier) {
+                    items(rows.size) { index -> Text(rows[index], Modifier.height(100.dp)) }
+                }
+            }
+        }
+        fun checkPosition(index: Int, offset: Int) = compose.runOnIdle {
+            assertEquals(index, list.firstVisibleItemIndex)
+            assertEquals(offset, list.firstVisibleItemScrollOffset)
+        }
+        checkPosition(13, 80)
+        compose.runOnIdle { size = cover; viewport = 640.dp }
+        checkPosition(13, 80)
+        // Window size returns before the app receives the new insets.
+        compose.runOnIdle { size = inner }
+        checkPosition(13, 80)
+        compose.runOnIdle { viewport = 600.dp }
+        checkPosition(13, 80)
+        assertEquals(listOf(13 to 80, 13 to 80), innerMeasurements)
+        compose.runOnIdle { size = cover; viewport = 800.dp }
+        checkPosition(12, 64)
+        compose.runOnIdle { scope.launch { list.animateScrollToItem(7, 10) } }
+        checkPosition(7, 10)
+        compose.runOnIdle { size = inner; viewport = 600.dp }
+        checkPosition(7, 10)
+        assertEquals(7 to 10, innerMeasurements.last())
+        // Large changes still fill the whole screen. Only auto-clamped offsets return.
+        compose.runOnIdle { scope.launch { list.animateScrollToItem(13, 80) } }
+        checkPosition(13, 80)
+        compose.runOnIdle { size = cover; viewport = 800.dp }
+        checkPosition(12, 64)
+        compose.runOnIdle { size = inner; viewport = 600.dp }
+        checkPosition(13, 80)
+    }
+
+    @Test fun partlyScrolledRowKeepsItsOffsetFromInnerToCoverAndBack() {
+        val inner = DpSize(852.dp, 883.dp)
+        val cover = DpSize(443.dp, 994.dp)
+        var size by mutableStateOf(inner)
+        compose.setContent {
+            Window(size) {
+                PodListNavigationSuite(Destination.Views, select = {}) {
+                    val navigator = testNavigator(listOf("search"))
+                    ListDetailPanes(navigator, list = { Text("Views") }, detail = {
+                        BoxWithConstraints(Modifier.fillMaxSize().testTag("results")) {
+                            // The first visible row wraps on both displays. A temporary
+                            // single pane on the inner display would make it shorter
+                            // than the scroll offset and advance the list to the next row.
+                            val rowHeight = if (maxWidth < 500.dp) 120.dp else 64.dp
+                            val state = rememberLazyListState(3, 80)
+                            LazyColumn(state = state) {
+                                items(30) { index -> Text("Result $index", Modifier.height(rowHeight)) }
+                            }
+                        }
+                    })
+                }
+            }
+        }
+        fun offset() = compose.onNodeWithText("Result 4").getUnclippedBoundsInRoot().top -
+            compose.onNodeWithTag("results").getUnclippedBoundsInRoot().top
+        assertEquals(40.dp, offset())
+        compose.runOnIdle { size = cover }
+        assertEquals(40.dp, offset())
+        compose.runOnIdle { size = inner }
+        assertEquals(40.dp, offset())
+    }
+
+    @Test fun backAfterHandoffPopsOneRouteAndDoesNotResurrectItOnReopen() {
+        val inner = DpSize(852.dp, 883.dp)
+        val cover = DpSize(443.dp, 994.dp)
+        var size by mutableStateOf(inner)
+        compose.setContent {
+            Window(size) {
+                val navigator = testNavigator(listOf("subscription:1", "episode:2"))
+                val scope = rememberCoroutineScope()
+                ListDetailPanes(navigator, list = { Text("Directory") }, detail = {
+                    TextButton(onClick = {
+                        scope.launch { navigator.navigateBack(BackNavigationBehavior.PopLatest) }
+                    }) { Text(navigator.currentDestination?.contentKey ?: "Empty") }
+                })
+            }
+        }
+        compose.onNodeWithText("episode:2").assertIsDisplayed()
+        compose.runOnIdle { size = cover }
+        compose.onNodeWithText("episode:2").performClick()
+        compose.onNodeWithText("subscription:1").assertIsDisplayed()
+        compose.runOnIdle { size = inner }
+        compose.onNodeWithText("subscription:1").assertIsDisplayed().performClick()
+        compose.onNodeWithText("Empty").assertIsDisplayed()
+        compose.runOnIdle { size = cover }
+        compose.onNodeWithText("Directory").assertIsDisplayed()
+    }
+
     @Test fun liveResizeKeepsDetailAndUpdatesPanesWithoutAnotherTap() {
         var size by mutableStateOf(Phone)
         compose.setContent { Window(size) { Panes() } }
@@ -356,6 +1259,140 @@ class AdaptiveLayoutTest {
         assertFalse(shown("list")); assertTrue(showsDetail("e2"))
         size = FoldableUnfoldedLandscape
         assertTrue(shown("list")); assertTrue(showsDetail("e2"))
+    }
+
+    @OptIn(androidx.compose.material3.ExperimentalMaterial3Api::class)
+    @Test fun eachDetailKeepsItsOwnScrolledAppBar() {
+        var route by mutableStateOf("settings")
+        lateinit var bar: androidx.compose.material3.TopAppBarState
+        compose.setContent {
+            val pages = androidx.compose.runtime.saveable.rememberSaveableStateHolder()
+            DetailPage(pages, route) {
+                bar = androidx.compose.material3.TopAppBarDefaults.pinnedScrollBehavior().state
+            }
+        }
+        compose.runOnIdle { bar.contentOffset = -180f; route = "playlist:outdoors" }
+        compose.runOnIdle { assertEquals(0f, bar.contentOffset); route = "settings" }
+        compose.runOnIdle { assertEquals(-180f, bar.contentOffset) }
+    }
+
+    @Test fun sleepPresetsWrapAndStartTheChosenMinutesAtLargeType() {
+        val selected = mutableListOf<Int>()
+        compose.setContent {
+            CompositionLocalProvider(LocalDensity provides Density(1f, 2f)) {
+                Box(Modifier.width(280.dp)) { SleepPresets { selected.add(it) } }
+            }
+        }
+        for (minutes in listOf(15, 30, 45, 60)) {
+            compose.onNodeWithText("$minutes min").assertIsDisplayed().performClick()
+        }
+        assertEquals(listOf(15, 30, 45, 60), selected)
+    }
+
+    @Test fun replacingASearchRemovesOldActionsUntilTheMatchingResultsArrive() {
+        var query by mutableStateOf("first")
+        var revision by mutableStateOf(1L)
+        val evaluating = mutableListOf<String>()
+        val slow = kotlinx.coroutines.CompletableDeferred<Unit>()
+        val latest = kotlinx.coroutines.CompletableDeferred<Unit>()
+        val refresh = kotlinx.coroutines.CompletableDeferred<Unit>()
+        compose.setContent {
+            val requested = query
+            val rows = rememberSearchRows(requested, revision, submitted = 0) {
+                evaluating += requested
+                when {
+                    revision > 1L -> refresh.await()
+                    requested == "slow" -> slow.await()
+                    requested == "latest" -> latest.await()
+                }
+                listOf(mapOf("title" to requested))
+            }
+            Box(Modifier.fillMaxSize()) {
+                rows?.forEach { row -> TextButton(onClick = {}) { Text(row["title"] as String) } }
+            }
+        }
+        compose.onNodeWithText("first").assertIsDisplayed()
+        compose.runOnIdle { query = "slow" }
+        compose.waitForIdle()
+        compose.mainClock.advanceTimeBy(500)
+        compose.runOnIdle { assertEquals("slow", evaluating.last()) }
+        compose.onNodeWithText("first").assertDoesNotExist()
+        compose.runOnIdle { query = "latest" }
+        compose.waitForIdle()
+        compose.mainClock.advanceTimeBy(500)
+        compose.runOnIdle { assertEquals("latest", evaluating.last()) }
+        compose.runOnIdle { slow.complete(Unit) }
+        compose.onNodeWithText("slow").assertDoesNotExist()
+        compose.onNodeWithText("latest").assertDoesNotExist()
+        compose.runOnIdle { latest.complete(Unit) }
+        compose.waitForIdle()
+        compose.onNodeWithText("latest").assertIsDisplayed()
+        compose.runOnIdle { revision++ }
+        compose.onNodeWithText("latest").assertIsDisplayed()
+        compose.runOnIdle { refresh.complete(Unit) }
+    }
+
+    @Test fun windowSyncNoticeHasOneRetryAndNeverMovesControls() {
+        var status by mutableStateOf(SyncStatus.Ready)
+        var retries = 0
+        var width by mutableStateOf(411.dp)
+        compose.setContent {
+            val feedback = remember { SheetFeedback(androidx.compose.material3.SnackbarHostState()) }
+            SyncFeedback(feedback, syncNoticeResource(status, R.string.sync_server_error)) { retries++ }
+            Box(Modifier.width(width).height(600.dp)) {
+                TextButton(onClick = {}, modifier = Modifier.track("play")) { Text("Play") }
+                FeedbackSnackbarHost(feedback.snackbar, Modifier.align(androidx.compose.ui.Alignment.BottomCenter))
+            }
+        }
+        for (size in listOf(411.dp, 852.dp, 1280.dp)) {
+            compose.runOnIdle { width = size }
+            compose.waitForIdle()
+            val before = rects.getValue("play")
+            compose.runOnIdle { status = SyncStatus.Offline }
+            compose.onNodeWithText("Try again").assertIsDisplayed()
+            assertEquals(before, rects.getValue("play"))
+            compose.runOnIdle { status = SyncStatus.Ready }
+            compose.onNodeWithText("Try again").assertDoesNotExist()
+            assertEquals(before, rects.getValue("play"))
+            compose.runOnIdle { status = SyncStatus.Error }
+            compose.onNodeWithText("Try again").performClick()
+            compose.runOnIdle { status = SyncStatus.Ready }
+        }
+        compose.runOnIdle { assertEquals(3, retries) }
+    }
+
+    @GraphicsMode(GraphicsMode.Mode.NATIVE)
+    @Test fun queueFractionGrowsWithTypeAndFitsBesideTheCover() {
+        var scale by mutableStateOf(1f)
+        compose.setContent {
+            CompositionLocalProvider(LocalDensity provides Density(1f, scale)) {
+                Box(Modifier.size(64.dp, 56.dp)) {
+                    QueuePosition(1, 4, Modifier.width(64.dp).track("fraction"))
+                }
+            }
+        }
+        compose.waitForIdle()
+        val normal = rects.getValue("fraction").height
+        compose.runOnIdle { scale = 2f }
+        compose.waitForIdle()
+        assertTrue("normal=$normal enlarged=${rects.getValue("fraction")}", rects.getValue("fraction").height >= normal * 1.5f)
+        assertTrue(rects.getValue("fraction").height <= 56f)
+    }
+
+    @Test fun enlargedSleepLabelStaysInsideItsOwnSection() {
+        compose.setContent {
+            CompositionLocalProvider(LocalDensity provides Density(1f, 2f)) {
+                Column(Modifier.width(280.dp)) {
+                    SleepPresets {}
+                    CustomSleepDuration("30", true, {}, {})
+                }
+            }
+        }
+        val last = compose.onNodeWithText("60 min").getUnclippedBoundsInRoot()
+        val heading = compose.onNodeWithText("Custom duration").getUnclippedBoundsInRoot()
+        val label = compose.onNodeWithText("Minutes", useUnmergedTree = true).getUnclippedBoundsInRoot()
+        assertTrue(last.bottom <= heading.top)
+        assertTrue(heading.bottom <= label.top && label.right <= 280.dp)
     }
 
     @Test fun liveResizeAtRootNeverInventsASelection() {
@@ -415,6 +1452,20 @@ class AdaptiveLayoutTest {
         assertEquals(320f, artwork.width)
         assertTrue(artwork.bottom <= controls.top)
         assertTrue("flat layout centres across the middle", artwork.top < FoldableInnerPortrait.height.value / 2 && artwork.bottom > FoldableInnerPortrait.height.value / 2)
+    }
+
+    @Test fun tabletopEntriesUseTheArtworkPaneAndKeepTransportBelowTheFold() {
+        compose.setContent {
+            Window(FoldableInnerPortrait) {
+                PlayerLayout(artwork = { Box(Modifier.size(it).track("art")) },
+                    entries = { Box(Modifier.fillMaxSize().track("queue")) },
+                    controls = { Box(Modifier.fillMaxWidth().height(240.dp).track("transport")) })
+            }
+        }
+        val hinge = fold(FoldingFeature.Orientation.HORIZONTAL)
+        compose.onNodeWithTag("art").assertDoesNotExist()
+        assertTrue(rects.getValue("queue").bottom <= hinge)
+        assertTrue(rects.getValue("transport").top >= hinge)
     }
 
     @Test fun tabletopNowPlayingPutsArtworkAboveTheFoldAndControlsBelow() {

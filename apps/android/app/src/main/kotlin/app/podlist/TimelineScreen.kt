@@ -86,7 +86,7 @@ internal fun TimelineScreen(playlist: Playlist, data: ScreenData, session: Sessi
                     item { Section(stringResource(R.string.m4_kept)); Hint(stringResource(R.string.m4_rewind_kept)) }
                 }
                 CommitActions(Modifier.padding(16.dp)) {
-                    TextButton(onClick = { target = null }) { Text(stringResource(R.string.cancel)) }
+                    PodListTextButton(onClick = { target = null }) { Text(stringResource(R.string.cancel)) }
                     CommitButton(onClick = { model.rewind(playlist.id, to); target = null; rewound() }) { Text(stringResource(R.string.m4_rewind)) }
                 }
             }

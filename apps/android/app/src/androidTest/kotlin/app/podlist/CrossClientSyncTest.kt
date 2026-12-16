@@ -70,7 +70,19 @@ class CrossClientSyncTest {
                     root("Playlists")
                     // The app only notices it's offline when it next syncs; the rename triggers that.
                     rename("Workshop Mac", "Workshop Offline Android")
+                    // The snackbar can expire during navigation. Verify the queued edit
+                    // and the persistent connection notice in Settings instead.
+                    val model = (instrumentation.targetContext.applicationContext as PodListApplication).model
+                    await("offline rename queued") {
+                        model.status.value == SyncStatus.Offline && model.session.value?.db?.outbox()?.isNotEmpty() == true
+                    }
+                    click("Settings")
+                    val settings = SemanticsMatcher.keyIsDefined(SettingsScrollPosition)
+                    shown(settings)
+                    compose.onNode(settings).performScrollToNode(flowControl("Server"))
+                    click("Server")
                     shown(hasText(OFFLINE))
+                    shown(flowControl("Retry sync"))
                     playAndSkip("Workshop Offline Android", skips = 3, minimum = 90)
                     openEpisode(NOTEBOOK)
                     click("Add to a Playlist")
@@ -78,8 +90,8 @@ class CrossClientSyncTest {
                         SemanticsMatcher.expectValue(SemanticsProperties.Role, Role.RadioButton)
                     click(target)
                     shown(target and isSelected())
-                    click("Play Last")
-                    hidden(flowControl("Play Last"))
+                    click("Play last")
+                    hidden(flowControl("Play last"))
                     workshop("Workshop Offline Android", listOf(CHAIR, JOINERY, NOTEBOOK))
                 }
                 "offline-flush" -> {
@@ -173,7 +185,7 @@ class CrossClientSyncTest {
     private fun await(label: String, predicate: () -> Boolean) {
         try {
             compose.waitUntil(90_000, predicate)
-        } catch (error: AssertionError) {
+        } catch (error: ComposeTimeoutException) {
             throw AssertionError("$phase: $label", error)
         }
     }

@@ -19,10 +19,20 @@ The [adaptive layout](../../docs/design/android.md#window-size-and-folds) uses
 the same destination stacks on a phone, a foldable and a tablet. Resizing keeps
 the current detail open. Expanded windows show its directory alongside it,
 with the parent still selected when you open an Episode. Compact-height phones
-use a single pane. In short landscape windows New Playlist can put its actions
-beside the name field above the keyboard. Wide tabletop windows place the
+use a single pane. In short landscape windows New Playlist and New View put
+their actions beside the name field when there is room above the keyboard.
+Compose handles orientation and window-size changes in the running Activity
+so the player, loaded Episodes and editor selection survive the turn.
+Opening or closing a foldable keeps the current route and its Back history.
+Near the end of an Episode list, the taller display can add up to 64dp below
+the last row to keep the reading position steady. For larger changes the list
+fills the available space and restores the original position on return,
+unless the listener scrolled or the results changed.
+Wide tabletop windows place the
 directory above the hinge and detail below it in matching columns. A short lower pane moves podcast
-search into the app bar. The rail keeps its space during selection and View editing.
+search into the app bar. When the destinations fit above the hinge, the rail
+frees the lower pane for Episodes. The rail keeps its space during selection
+and View editing, except while a compact-height keyboard is open.
 Now Playing separates Artwork and controls across a book or tabletop hinge.
 On a flat display they sit side by side when the player has at least 760dp.
 
@@ -192,7 +202,9 @@ both debug APKs and lint as well, run from `apps/android`:
 
 The app APK is `app/build/outputs/apk/debug/app-debug.apk`. These commands use no device.
 `AdaptiveLayoutTest` uses Robolectric and simulated WindowManager folds to check
-live resizing, selected Episodes, navigation and player geometry. Run it alone
+live resizing, selected Episodes, navigation and player geometry. The inner-to-cover
+tests also check every measured pane width, a partially visible row’s scroll offset
+and the Back stack after reopening. Run it alone
 with `./gradlew :app:testDebugUnitTest --tests '*AdaptiveLayoutTest'`.
 Tests discover the committed JSON files directly under `../../packages/domain/protocol`;
 there are no copied fixtures and no TypeScript execution in the Kotlin tests. A new
@@ -242,6 +254,13 @@ Settings → This Device → Server says “None. This device keeps everything i
 and opens the server connection screen with Back. Connecting offers **Bring it over**
 or **Not now**. Declining connects without uploading Standalone edits, keeps the two
 Libraries separate, and leaves the offer in Settings → This Device.
+
+A paired Library remembers the last protocol version confirmed by a successful
+server health check. Once a server has advertised version 8 or newer, changing
+Check feeds and undoing that change work offline. A failed health request leaves
+the version intact. Before sending a change that requires a newer protocol, sync
+checks the server again. A confirmed downgrade leaves the queued edit on the
+device and Settings explains why a new interval cannot be saved.
 
 Standalone edits apply to State and its indexes atomically without a sync outbox.
 A local operation table retains the edit record, including concrete Mark all Played
@@ -471,15 +490,36 @@ Both TypeScript and Kotlin execute them, including duration formats, dates, miss
 enclosures, guid fallback, namespace fields, escaping, malformed XML and unsafe DTDs.
 Regenerate with `pnpm --filter @podlist/domain protocol`.
 
-Before this change, `:app:lintDebug` passed in the main environment. It was not run
-for milestone 4: the sandbox cannot resolve `com.android.tools.lint:lint-gradle:32.5.1` offline.
+On 16 December 2026 the default debug build passed all 627 domain, data and app
+tests. Nine instrumentation tests passed on the API 36 phone emulator, including
+Sleep validation at 200% text, long and multiple Episode selections, and mini
+player controls. `:app:lintDebug` reported 42 warnings and no errors. A lifecycle
+lint registry incompatibility skipped `UnsafeLifecycleWhenUsage` and
+`RepeatOnLifecycleWrongUsage`.
+
+### Search index upgrade
+
+The default `SearchUpgradeTest` opens a pre-index Library and checks that a
+description is searchable both immediately and after reopening. Run the larger
+synthetic cases from `apps/android` with
+`./gradlew -Dpodlist.bench.full=true :data:test --tests '*SearchUpgradeTest*' --info`.
+Allow several GB of temporary disk space. The test times Android migration 2,
+including the lookup and close, and measures the final database file.
+
+On 16 December 2026 a single JVM run using bundled SQLite on a Mac took 5.96 s
+for 90,000 Episodes (54 MB to 150 MB) and 61.06 s for one million (604 MB to
+1,685 MB). Reopening took under 7 ms in both cases. These fixtures use short
+generated descriptions. Phone timing, peak disk use and a way to avoid blocking
+Library loading on large upgrades remain open under `pod-anu.4.13`.
 
 Before Standalone Device support, checked on an Android 16 emulator on 9 Nov 2026:
 player layout, transport, Chapters,
 speed, Sleep at end of Chapter, Played and advancing, Add with Undo, dark mode, the
 media notification, screen off, Manual and rule downloads, stored playback and the
-Offline banner with the server stopped. The list below still needs Android Auto,
-Bluetooth and headphones, drag reordering, the two-transfer limit and outbox replay.
+Offline banner with the server stopped. The [cross-client test](../../scripts/cross-client-sync/README.md)
+on 16 December verified queued edits and replay after reconnection on an API 36
+phone emulator. Android Auto, Bluetooth and headphones, drag reordering, the
+two-transfer limit and real network interruptions still need device checks.
 The emulator's own networking layer crashes it every few minutes on this Mac (its
 main loop blocks in `close()` from `udp_detach`); quit and reopen it to continue.
 
@@ -598,8 +638,10 @@ No emulator checks were performed for this implementation. Check these on a Devi
    relaunch. Check app-private files, failed status, Starred/Manual retention,
    Played/Entry cleanup, All New activation/caps, Library-only arrivals and changing
    the Download Rule on this Device. Check a downloaded Episode's Played tail.
-8. Relaunch with the server stopped or blackholed: local Views remain usable and
-   Offline appears within five seconds. Restart the server and check outbox replay
+8. Relaunch with the server stopped or blackholed. Check that local Views remain
+   usable and that the offline notice appears within five seconds. After the
+   snackbar expires, open Settings → Server and check the message and Retry sync
+   action. Restart the server and check outbox replay
    and return to Ready. Check live listening reports while the Activity is hidden.
 
 ## Demo server
@@ -621,17 +663,63 @@ retry. A fresh demo invocation uses a new origin and a fresh local Library.
 
 ## Android UI milestone
 
-The [round 22 review](../../UI-GRADE.md#android-round-22--phone-tablet-and-foldable--15-december-2026)
-met the 8.0 goal on phone, tablet and foldable. The review covered a single
-debug APK. Its [brief](../../docs/ui-grade/android-round-22/BRIEF.md) records the
-APK and capture hashes, the two runtimes and the Fold orientation fallback.
+The [round 35 review](../../UI-GRADE.md#android-round-35--phone-tablet-and-foldable--16-december-2026)
+covers the first podcast after hiding the guide, Episode actions,
+missing artwork, Play next and Playlist switching. The milestone requires Astra, Fable and Neon each to give
+every target an Overall score above 8.0 on the same build. The
+[brief](../../docs/ui-grade/android-round-35/BRIEF.md) records the APK,
+capture hashes and responsibilities of each runtime.
 
-After the review we aligned the tabletop columns, separated the selection bar
+On an empty Library, hiding Getting started leaves an Add podcasts action
+in Views. A new Library search drops the previous query’s actions immediately.
+Opening Now Playing releases search focus so Entries stays clear of the keyboard.
+Ctrl+F from Now Playing requests focus once the player collapses. The first
+keystroke goes to Search without a tap. The Playlist switcher identifies
+when switching will also start playback.
+The Episode bar has a direct Share action when a link is available. Add to a
+Playlist identifies existing Entries so listeners know when progress is kept.
+Subscription-specific colours and patterns distinguish missing covers while
+keeping the owner’s artwork-led player.
+
+Round 27 verified a separate keyboard focus outline on Playlist tabs and
+focus returning to New Playlist after Undo on all three layouts. The toolbar
+keeps Redo reachable after the snackbar closes. Settings → Help lists the
+same shortcuts as Android’s keyboard panel.
+
+Round 26 verified that Search uses the space up to the keyboard on each
+device. Both creation forms align their actions. Creating or restoring a
+Playlist with the keyboard focuses Entries. On wide tablets the expanded player can show Entries
+beside the playback controls. The Fold cover run includes dark mode, 200%
+text and Search. The replay uses one silent audio file with a length that differs from the
+feed. Paused restoration reuses the last measured static length when the
+Episode ID, enclosure URL and audio update timestamp still match. In round 31
+the previous row also kept its measured duration after switching Entries.
+Ctrl+P toggled playback and Ctrl+F opened Library Search on all three emulators.
+A temporary connection warning appeared in both tablet panes and shifted
+the content when it cleared. In round 32 a controlled sync failure showed
+one retry per window and all 11 measured queue and transport actions kept
+their bounds on each emulator through recovery (`pod-apx.4.74`).
+The demo's initials are downloaded covers. A separate run omits covers
+to check both queue positions with fallback artwork. The mini player puts the
+position beside the cover, and the expanded player uses a scalable badge.
+Both include the full position in the accessible Episode identity.
+
+Round 25 verified that Undo returns to the Playlist directory and that
+reopening a Podcast leaves the keyboard closed until Search Episodes is
+activated. The player’s Entries page now groups the active Playlist with
+its switch action. A regression test checks that the first progress update
+keeps controls in place for the same Current Entry. On the flat inner Fold
+at enlarged text sizes, the directory gives more width to the detail pane.
+
+For round 23 we aligned the tabletop columns, separated the selection bar
 from selected rows, and moved top-bar tooltips below their controls. The chart
 shows a midpoint only when it represents whole minutes. A failed reorder now
 explains what happened, and the app confirms the move only after saving it.
-These changes have local test coverage. The recorded grades apply to the
-reviewed APK.
+The View editor puts its count beside the actions on wide layouts at standard
+text sizes. The empty Library omits Refresh all feeds until there are subscriptions.
+The emulator runs covered process recovery, draft validation, Undo and Redo.
+On the phone, Undo left the Playlist directory offscreen, and reopening a
+podcast could raise the keyboard without a search tap.
 
 ## Quick layout checks with APKsim
 
@@ -688,7 +776,7 @@ VM after collecting the PNGs and JSON.
 
 `FlowRunSmokeTest` connects to a disposable demo server, plays an Episode from the
 Default Playlist, opens and collapses the Now Playing drawer, and pauses playback.
-At expanded width it also checks the empty detail prompt, the selected Playlist,
+At expanded width it also checks the Playlist and Library previews, the selected Playlist,
 Back after reselection, and navigation away from and back to Playlists.
 Use only disposable devices for this run. Disconnect personal devices first.
 `PodListTestRunner` clears app storage before launch,

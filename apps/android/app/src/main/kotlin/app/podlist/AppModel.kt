@@ -156,6 +156,7 @@ class AppModel(application: Application) : AndroidViewModel(application) {
     }
     internal fun playbackEdit(playlist: String? = null, action: suspend () -> Unit) = withPlayback { it.playlistAction(playlist, action) }
     fun playNow(episode: String) = withPlayback { it.playNow(episode) }
+    fun pauseEntry(playlist: String, episode: String) = withPlayback { it.pauseEntry(playlist, episode) }
     fun playEntry(playlist: String, episode: String) = withPlayback { it.playEntry(playlist, episode) }
     fun switchPlaylist(playlist: String) = withPlayback { it.switchPlaylist(playlist) }
     fun restorePlayback() = withPlayback { it.restore() }
@@ -228,7 +229,13 @@ class AppModel(application: Application) : AndroidViewModel(application) {
         val sheet = feedbackSheet
         viewModelScope.launch { editLock.withLock {
             if (session.value !== current) return@withLock
-            val inverse = withContext(Dispatchers.IO) { current.db.reversibleEdit(listOf(change), System.currentTimeMillis()) }
+            val inverse = try {
+                withContext(Dispatchers.IO) { current.db.reversibleEdit(listOf(change), System.currentTimeMillis()) }
+            } catch (error: UnsupportedServerChange) {
+                if (change !is Change.SetFeedRefreshInterval) throw error
+                if (session.value === current) messages.trySend(AppMessage(R.string.feed_check_server_update, feedbackSheet = sheet))
+                return@withLock
+            }
             val namedArgs = if (formatArgs.isNotEmpty()) formatArgs else withContext(Dispatchers.IO) { when (change) {
                 is Change.SaveView -> listOf(change.view.name)
                 is Change.SetStar -> listOf(current.db.query("SELECT title FROM episode WHERE id = ?", listOf(change.episodeId)).firstOrNull()?.get("title") ?: getApplication<Application>().getString(R.string.episode))
@@ -512,17 +519,8 @@ class AppModel(application: Application) : AndroidViewModel(application) {
         }
     }
 
-    /** A server older than protocol v8 can't record the interval, so say so instead of failing the edit. */
-    internal fun setFeedRefreshInterval(minutes: Long) {
-        val current = session.value ?: return
-        val change = Change.SetFeedRefreshInterval(minutes)
-        viewModelScope.launch {
-            val supported = current.source.server == null || withContext(Dispatchers.IO) {
-                (current.db.getMeta("serverProtocolVersion")?.toIntOrNull() ?: SyncProtocol.LegacyVersion) >= SyncProtocol.minimumVersion(change)
-            }
-            if (supported) edit(change) else messages.trySend(AppMessage(R.string.feed_check_server_update))
-        }
-    }
+    // The database checks compatibility in the edit transaction, even during a reconnect.
+    internal fun setFeedRefreshInterval(minutes: Long) = edit(Change.SetFeedRefreshInterval(minutes))
     @Volatile private var lastSyncCompletedAt = 0L
     @Volatile private var deferredPlaybackSync = false
     fun requestSync() {

@@ -98,7 +98,11 @@ private fun AppModel.traverseHistory(redo: Boolean) {
                 val resources = getApplication<Application>().resources
                 val actionText = description.quantity?.let { resources.getQuantityString(description.resource, it, *description.formatArgs.toTypedArray()) }
                     ?: resources.getString(description.resource, *description.formatArgs.toTypedArray())
-                messages.trySend((feedback ?: AppMessage(if (redo) R.string.edit_redone_specific else R.string.edit_undone_specific, formatArgs = listOf(actionText))).copy(
+                val result = feedback ?: when (description.resource) {
+                    R.string.playlist_created -> description.copy(resource = if (redo) R.string.m4_playlist_restored else R.string.m4_playlist_deleted)
+                    else -> AppMessage(if (redo) R.string.edit_redone_specific else R.string.edit_undone_specific, formatArgs = listOf(actionText))
+                }
+                messages.trySend(result.copy(
                     actionResource = if (redo) R.string.undo else R.string.m4_redo, undo = if (redo) ::undoEdit else ::redoEdit,
                     feedbackSheet = sheet))
             } catch (error: CancellationException) { throw error }

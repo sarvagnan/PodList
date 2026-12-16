@@ -2,6 +2,8 @@ package app.podlist
 
 import androidx.compose.runtime.*
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.alpha
+import androidx.compose.ui.semantics.clearAndSetSemantics
 import androidx.compose.ui.layout.onGloballyPositioned
 import androidx.compose.ui.layout.positionInRoot
 
@@ -17,5 +19,7 @@ internal val LocalCollapsingTitle = staticCompositionLocalOf<CollapsingTitle?> {
 @Composable
 internal fun headlineVisibility(title: CollapsingTitle?): Modifier {
     DisposableEffect(title) { onDispose { title?.headlineTop = Float.NEGATIVE_INFINITY } }
-    return Modifier.onGloballyPositioned { title?.headlineTop = it.positionInRoot().y }
+    // Keep measuring the inline title while its pinned copy owns the text and heading.
+    val measured = Modifier.onGloballyPositioned { title?.headlineTop = it.positionInRoot().y }
+    return if (title?.headlineVisible == false) measured.alpha(0f).clearAndSetSemantics {} else measured
 }

@@ -34,14 +34,14 @@ internal fun BringOverScreen(model: AppModel, ui: BringOverUi) {
             FlowRow(Modifier.fillMaxWidth().navigationBarsPadding().padding(horizontal = 16.dp, vertical = 12.dp),
                 horizontalArrangement = Arrangement.spacedBy(8.dp, androidx.compose.ui.Alignment.End)) {
                 when {
-                    complete -> Button(onClick = model::dismissBringOver, modifier = Modifier.heightIn(min = 48.dp)) { Text(stringResource(R.string.m4_step_done)) }
+                    complete -> PodListButton(onClick = model::dismissBringOver, modifier = Modifier.heightIn(min = 48.dp)) { Text(stringResource(R.string.m4_step_done)) }
                     job == null -> {
                         ContentActionButton(onClick = model::dismissBringOver, modifier = Modifier.heightIn(min = 48.dp)) { Text(stringResource(R.string.bring_over_not_now)) }
-                        Button(onClick = model::beginBringOver, enabled = !ui.running, modifier = Modifier.heightIn(min = 48.dp)) { Text(stringResource(R.string.bring_over_action)) }
+                        PodListButton(onClick = model::beginBringOver, enabled = !ui.running, modifier = Modifier.heightIn(min = 48.dp)) { Text(stringResource(R.string.bring_over_action)) }
                     }
                     else -> {
                         ContentActionButton(onClick = model::dismissBringOver, modifier = Modifier.heightIn(min = 48.dp)) { Text(stringResource(R.string.bring_over_keep_using)) }
-                        if (!ui.running) Button(onClick = model::retryBringOver, modifier = Modifier.heightIn(min = 48.dp)) {
+                        if (!ui.running) PodListButton(onClick = model::retryBringOver, modifier = Modifier.heightIn(min = 48.dp)) {
                             val feeds = job.issues.map { it.feedUrl }.distinct().size
                             Text(if (feeds > 0) pluralStringResource(R.plurals.bring_over_retry_feeds, feeds, feeds) else stringResource(R.string.retry))
                         }

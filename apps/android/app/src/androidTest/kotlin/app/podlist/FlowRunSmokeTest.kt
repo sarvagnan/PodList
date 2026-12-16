@@ -45,10 +45,10 @@ class FlowRunSmokeTest {
         click(flowControl("Check and connect"))
         click(flowNavigation("Playlists"))
         val expanded = compose.activity.resources.configuration.screenWidthDp >= 840
-        val prompt = hasText(compose.activity.getString(R.string.choose_playlist_detail))
+        val preview = hasText(compose.activity.getString(R.string.preview_open_playlist))
         if (expanded) {
-            awaitPresent(prompt)
-            compose.onNode(prompt).assertIsDisplayed()
+            awaitPresent(preview)
+            compose.onNode(preview).assertIsDisplayed()
             compose.onAllNodes(flowControl("Back")).assertCountEquals(0)
         }
         click(flowControl("Default"))
@@ -60,11 +60,11 @@ class FlowRunSmokeTest {
             compose.onNode(directoryRow).assertIsDisplayed().performClick()
             // Reselecting the visible row must not push another copy of the detail.
             click(flowControl("Back"))
-            awaitPresent(prompt)
+            awaitPresent(preview)
             click(flowControl("Default"))
             awaitPresent(playEntry)
             click(flowNavigation("Library"))
-            awaitPresent(hasText("Choose a podcast to see its Episodes"))
+            awaitPresent(hasText(compose.activity.getString(R.string.preview_latest)))
             click(flowNavigation("Playlists"))
             awaitPresent(playEntry)
             compose.onNode(directoryRow).assertIsDisplayed()

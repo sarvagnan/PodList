@@ -16,6 +16,7 @@ import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.platform.LocalSoftwareKeyboardController
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.semantics.clearAndSetSemantics
 import androidx.compose.ui.unit.dp
 import app.podlist.domain.*
 import androidx.compose.foundation.text.KeyboardActions
@@ -71,7 +72,7 @@ private fun PlaylistName(playlist: Playlist, data: ScreenData) {
 }
 
 @Composable
-internal fun NewPlaylistScreen(model: AppModel, data: ScreenData, created: (String) -> Unit) {
+internal fun NewPlaylistScreen(model: AppModel, data: ScreenData, nameFocusHandled: MutableState<Boolean>, created: (String) -> Unit) {
     val drafts = LocalFormDrafts.current
     var name by rememberDraftText("new-playlist/name")
     var rejected by remember { mutableStateOf<Names.Problem?>(null) }
@@ -94,30 +95,42 @@ internal fun NewPlaylistScreen(model: AppModel, data: ScreenData, created: (Stri
     }
     PlaylistDraftLayout(field = {
         var fieldValue by rememberDraftFieldValue("new-playlist/name", name)
-        OutlinedTextField(fieldValue, { if (!busy) { fieldValue = it; name = it.text; interacted = "true"; rejected = null } }, label = { Text(stringResource(R.string.m4_name)) }, singleLine = true, readOnly = busy, isError = shownProblem != null, supportingText = shownProblem?.let { error -> ({ InlineError(playlistProblem(error, name, data.state.playlists.map { it.name })) }) }, keyboardOptions = KeyboardOptions(imeAction = ImeAction.Done), keyboardActions = KeyboardActions(onDone = { submit() }), modifier = Modifier.fillMaxWidth().then(FocusedInputModifier()))
+        OutlinedTextField(fieldValue, { if (!busy) { fieldValue = it; name = it.text; interacted = "true"; rejected = null } }, label = { Text(stringResource(R.string.m4_name)) }, singleLine = true, readOnly = busy, isError = shownProblem != null, supportingText = {
+            PlaylistNameFeedback(shownProblem?.let { playlistProblem(it, name, data.state.playlists.map { it.name }) })
+        }, keyboardOptions = KeyboardOptions(imeAction = ImeAction.Done), keyboardActions = KeyboardActions(onDone = { submit() }), modifier = Modifier.fillMaxWidth().then(FocusedInputModifier(initialFocusHandled = nameFocusHandled)))
     }) {
-        if (name.isNotEmpty()) TextButton(modifier = Modifier.heightIn(min = 48.dp), enabled = !busy, onClick = { model.discardDraft(drafts, "new-playlist/", restored = { model.requestReveal(Reveal("new-playlist")) }, discarded = { model.requestReveal(Reveal("playlists-root")) }) }) { Text(stringResource(R.string.discard_draft)) }
+        if (name.isNotEmpty()) PodListTextButton(modifier = Modifier.heightIn(min = 48.dp), enabled = !busy, onClick = { model.discardDraft(drafts, "new-playlist/", restored = { model.requestReveal(Reveal("new-playlist")) }, discarded = { model.requestReveal(Reveal("playlists-root")) }) }) { Text(stringResource(R.string.discard_draft)) }
         CommitButton(enabled = !busy && problem == null, onClick = ::submit) { Text(stringResource(R.string.m4_create_playlist)) }
     }
+}
+
+// Reserve the height of one validation line without adding an empty accessibility node.
+@Composable
+internal fun PlaylistNameFeedback(message: String?) {
+    if (message != null) InlineError(message)
+    else Text("", Modifier.padding(vertical = 4.dp).clearAndSetSemantics {}, style = MaterialTheme.typography.bodySmall)
 }
 
 // Measure after the keyboard and system bars. Keep the same scroll state when the IME animates.
 @Composable
 internal fun PlaylistDraftLayout(field: @Composable () -> Unit, actions: @Composable FlowRowScope.() -> Unit) {
     BoxWithConstraints(Modifier.fillMaxSize().imePadding()) {
-        val inline = maxHeight < 160.dp && maxWidth >= 520.dp && androidx.compose.ui.platform.LocalDensity.current.fontScale <= 1.1f
+        val inline = useInlineDraftActions()
         // Keep the field in the same composition as the IME animates so it retains input focus.
-        val actionsWidth = if (inline) 288.dp else maxWidth
-        val fieldWidth = if (inline) maxWidth - actionsWidth - 48.dp else maxWidth
+        val verticalPadding = if (maxHeight < 160.dp) 4.dp else 16.dp
+        val actionsWidth = if (inline) DraftActionsWidth else maxWidth
+        val fieldWidth = if (inline) maxWidth - actionsWidth else maxWidth
         FlowRow(
-            Modifier.fillMaxWidth().verticalScroll(rememberScrollState())
-                .padding(horizontal = 16.dp, vertical = if (maxHeight < 160.dp) 4.dp else 16.dp),
-            horizontalArrangement = Arrangement.spacedBy(16.dp),
-            verticalArrangement = Arrangement.spacedBy(12.dp)
+            Modifier.fillMaxWidth().verticalScroll(rememberScrollState()).heightIn(min = maxHeight),
+            verticalArrangement = Arrangement.SpaceBetween
         ) {
-            Box(Modifier.width(fieldWidth)
-                .align(Alignment.CenterVertically)) { field() }
-            CommitActions(Modifier.width(actionsWidth).align(Alignment.CenterVertically), gap = 24.dp, content = actions)
+            Box(Modifier.width(fieldWidth).align(Alignment.CenterVertically).paneContent()
+                .padding(horizontal = 16.dp, vertical = verticalPadding)) { field() }
+            Surface(Modifier.width(actionsWidth).align(Alignment.CenterVertically),
+                tonalElevation = if (inline) 0.dp else 3.dp) {
+                CommitActions(Modifier.paneContent().padding(start = if (inline) 0.dp else 16.dp, end = 16.dp,
+                    top = 8.dp, bottom = 8.dp), gap = 24.dp, content = actions)
+            }
         }
     }
 }
