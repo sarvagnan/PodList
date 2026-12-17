@@ -41,6 +41,21 @@ const androidPackage = "app.podlist"
 const runner = "app.podlist.test/androidx.test.runner.AndroidJUnitRunner"
 const children = new Set()
 
+// A single chain visits every directed edge once. Each receiver also becomes
+// the next sender, with a new position that cannot pass using its cached one.
+const handoffs = [
+  "android-to-mac",
+  "mac-to-web",
+  "web-to-android",
+  "android-to-web",
+  "web-to-mac",
+  "mac-to-android"
+]
+const finishScenario = "Finished Episode, History and listening statistics"
+const rewindScenario = "Rewind restores position, removes the finish and retains listening time"
+const deleteScenario = "Delete, Restore and Undo"
+const pagingScenario = "Subscribe, catalogue paging and Unsubscribe"
+const versionScenario = "Version refusal preserves the queued edit"
 const scenarioNames = [
   "Setup",
   "Connect and read the seeded Library",
@@ -48,10 +63,13 @@ const scenarioNames = [
   "Mac edits reach web and Android",
   "Android edits reach web and Mac",
   "Offline conflict, existing Entry moves and duplicate delivery",
-  "Android listening position resumes on web",
-  "Delete, Restore and Undo",
-  "Subscribe, catalogue paging and Unsubscribe",
-  "Version refusal preserves the queued edit"
+  "Android starts the playback chain",
+  ...handoffs,
+  finishScenario,
+  rewindScenario,
+  deleteScenario,
+  pagingScenario,
+  versionScenario
 ]
 
 const results = new Map()
@@ -186,6 +204,87 @@ const position = (list, title) => list?.entries.find((entry) => entry.episodeId 
 const matchesEntries = (list, ...titles) =>
   JSON.stringify(entryOrder(list)) === JSON.stringify(titles.map(episode))
 const stateHas = (label, condition) => until(label, async () => condition(await snapshot()))
+
+const evidence = []
+function recordListening(phase, details) {
+  evidence.push({ phase, ...details })
+  writeFileSync(join(out, "listening.json"), JSON.stringify(evidence, null, 2) + "\n")
+}
+
+const amounts = ({ change }) =>
+  change._tag === "ReportPosition"
+    ? (change.listening ?? [])
+    : change._tag === "RecordListening"
+      ? change.amounts
+      : []
+const total = (state) =>
+  Object.values(state.listeningLog ?? {})
+    .flatMap(Object.values)
+    .reduce((sum, value) => sum + value, 0)
+const workshopEntry = (state) => position(playlist(state, "workshop"), book)
+function verifyListening(before, after, operations) {
+  const additions = operations.flatMap(amounts)
+  assert.ok(additions.length > 0, "Playback did not contribute listening time")
+  const log = structuredClone(before.listeningLog ?? {})
+  for (const { day, subscriptionId, seconds } of additions) {
+    const dayLog = (log[day] ??= {})
+    dayLog[subscriptionId] = (dayLog[subscriptionId] ?? 0) + seconds
+  }
+  assert.deepEqual(
+    after.listeningLog,
+    log,
+    "All listening must be credited once, even for a stale position"
+  )
+  const delta = total(after) - total(before)
+  assert.ok(delta > 0, "No new listening")
+  return delta
+}
+
+async function checkClients(phase, state) {
+  const days = Object.keys(state.listeningLog).sort()
+  const seconds = total(state)
+  const position = workshopEntry(state).position
+  const expected = { days, seconds, position }
+  writeFileSync(join(control, phase), JSON.stringify(expected))
+  recordListening(phase, {
+    ...expected,
+    history: playlist(state, "workshop").history,
+    log: state.listeningLog
+  })
+  await web(phase, {
+    PODLIST_CROSS_SYNC_SECONDS: String(seconds),
+    PODLIST_CROSS_SYNC_DAYS: days.join(",")
+  })
+  await android(phase, { book: episode(book), position, seconds, days: days.join(",") })
+  await mac(phase)
+}
+
+async function playback(phase, play) {
+  const before = await pull()
+  const from = workshopEntry(before.snapshot).position
+  await play(from)
+  const after = await pull()
+  const to = workshopEntry(after.snapshot).position
+  const operations = (await pull(before.cursor)).operations
+  const seconds = verifyListening(before.snapshot, after.snapshot, operations)
+  const skip = phase === "handoff-edit" ? 60 : 30
+  const reports = operations.filter(
+    ({ change }) =>
+      change._tag === "ReportPosition" &&
+      change.playlistId === "workshop" &&
+      change.episodeId === episode(book)
+  )
+  assert.ok(
+    reports.some(({ change }) => change.position === to),
+    "No new Notebook position"
+  )
+  assert.ok(
+    to >= from + skip && to < from + skip + 30,
+    `${phase} unexpected position ${from} → ${to}`
+  )
+  assert.ok(seconds < to - from - skip + 2, "Seek counted as listening")
+  recordListening(phase, { from, to, seconds, device: reports.at(-1).deviceId })
+}
 
 async function android(phase, env = {}) {
   const png = `cross-sync-${phase}.png`
@@ -427,7 +526,7 @@ try {
 
   await scenario(scenarioNames[5], async () => {
     await android("download")
-    const { cursor: before } = await pull()
+    const { cursor: before, snapshot: initial } = await pull()
     await macOffline(true)
     writeFileSync(androidOffline, "")
     // The gate files reach the guest through the shared folder, which can lag; wait
@@ -502,7 +601,8 @@ try {
           change.placement === "last"
       )
     )
-    const androidCursor = (await pull()).cursor
+    const { cursor: androidCursor, snapshot: androidState } = await pull()
+    const androidSeconds = verifyListening(initial, androidState, androidChanges)
 
     await macOffline(false)
     // The gate file's removal also reaches the guest through the lagging shared folder.
@@ -556,9 +656,24 @@ try {
     )
     assert.equal(position(workshop, book).position, androidListen.change.position)
     assert.equal(position(workshop, book).positionAt, androidListen.change.listenedAt)
-    const duplicate = await push([macAdd, androidListen])
+    const macSeconds = verifyListening(androidState, settled.snapshot, macChanges)
+    assert.notEqual(androidListen.deviceId, macListen.deviceId)
+    assert.ok(
+      androidSeconds < androidListen.change.position - 90 + 2 &&
+        macSeconds < macListen.change.position - 30 + 2,
+      "Offline seeks counted as time"
+    )
+    recordListening("offline", { androidSeconds, macSeconds, log: settled.snapshot.listeningLog })
+    const replay = [
+      macAdd,
+      ...[...androidChanges, ...macChanges].filter((op) => amounts(op).length)
+    ]
+    const duplicate = await push(replay)
     assert.equal(duplicate.accepted, 0)
-    assert.deepEqual(duplicate.acknowledged, [macAdd.id, androidListen.id])
+    assert.deepEqual(
+      duplicate.acknowledged,
+      replay.map((op) => op.id)
+    )
     assert.deepEqual(await pull(), settled, "Replay changed the cursor or shared State")
     writeFileSync(join(control, "offline-position"), String(androidListen.change.position))
     await web("offline-check", {
@@ -569,17 +684,67 @@ try {
     await android("offline-check", { position: androidListen.change.position })
   })
 
-  await scenario(scenarioNames[6], async () => {
-    await android("handoff-edit")
-    const fromAndroid = await stateHas("Android's new handoff position", (state) => {
-      const notebook = position(playlist(state, "workshop"), book)
-      return notebook?.position >= 150 && notebook.position < 210 && notebook
+  await scenario(scenarioNames[6], () => playback("handoff-edit", () => android("handoff-edit")))
+  for (const phase of handoffs) {
+    await scenario(phase, () =>
+      playback(phase, async (from) => {
+        if (phase.endsWith("-mac")) {
+          writeFileSync(join(control, phase), String(from))
+          await mac(phase)
+        } else if (phase.endsWith("-web")) {
+          await web(phase, { PODLIST_CROSS_SYNC_POSITION: String(from) })
+        } else {
+          await android(phase, { position: from, book: episode(book) })
+        }
+      })
+    )
+  }
+
+  await scenario(finishScenario, async () => {
+    const before = await pull()
+    await web("finish", {
+      PODLIST_CROSS_SYNC_POSITION: String(workshopEntry(before.snapshot).position)
     })
-    await mac("handoff-check")
-    await web("handoff-check", { PODLIST_CROSS_SYNC_POSITION: String(fromAndroid.position) })
+    const state = await snapshot()
+    const operations = (await pull(before.cursor)).operations
+    const seconds = verifyListening(before.snapshot, state, operations)
+    assert.ok(seconds < 30, "Jump to the Played threshold counted as listening")
+    assert.deepEqual(
+      playlist(state, "workshop").history.map((h) => h.episodeId),
+      [episode(book)]
+    )
+    assert.deepEqual(state.episodeStates[episode(book)].played.source, {
+      _tag: "Playback",
+      playlistId: "workshop"
+    })
+    assert.equal(workshopEntry(state).position, 0)
+    await checkClients("finished", state)
+  })
+  await scenario(rewindScenario, async () => {
+    const before = await pull()
+    const original = playlist(before.snapshot, "workshop")
+    await web("rewind")
+    const changes = (await pull(before.cursor)).operations
+      .map((op) => op.change)
+      .filter((change) => change._tag === "Rewind")
+    assert.equal(changes.length, 1)
+    assert.equal(changes[0].playlistId, "workshop")
+    const point = original.timeline.findLast((t) => t.at <= changes[0].to)
+    assert.ok(
+      point && point.episodeId === episode(book) && point.at < original.history[0].finishedAt
+    )
+    const state = await snapshot()
+    const restored = playlist(state, "workshop")
+    assert.deepEqual(restored.history, [])
+    assert.equal(state.episodeStates[episode(book)]?.played ?? null, null)
+    assert.equal(restored.cursor, episode(book))
+    assert.equal(workshopEntry(state).position, point.position)
+    assert.deepEqual(entryOrder(restored), entryOrder(original))
+    assert.deepEqual(state.listeningLog, before.snapshot.listeningLog)
+    await checkClients("rewound", state)
   })
 
-  await scenario(scenarioNames[7], async () => {
+  await scenario(deleteScenario, async () => {
     // A live Mac invocation retains its originating Undo stack across the web Restore.
     const macDelete = mac("delete-undo")
     const undo = join(control, "mac-undo")
@@ -622,7 +787,7 @@ try {
     }
   })
 
-  await scenario(scenarioNames[8], async () => {
+  await scenario(pagingScenario, async () => {
     const { cursor } = await json("/library/changes?since=0")
     await web("subscribe")
     const first = await json(`/library/changes?since=${cursor}`)
@@ -647,7 +812,7 @@ try {
     await observe("unsubscribe-check", [mac, android])
   })
 
-  await scenario(scenarioNames[9], async () => {
+  await scenario(versionScenario, async () => {
     const baseline = await pull()
     const device = {
       id: randomUUID(),

@@ -74,6 +74,80 @@ async function edit(page: Page) {
   await workshopOrder(page, [book, chair, joinery])
 }
 
+async function resumeNotebook(page: Page, finish: boolean) {
+  const expected = Number(process.env.PODLIST_CROSS_SYNC_POSITION)
+  expect(expected).toBeGreaterThan(0)
+  await open(page, "/playlists/workshop")
+  await episodeRow(page, book)
+    .getByRole("button", { name: `Play ${book} from here` })
+    .click()
+  const position = player(page).getByRole("slider", { name: "Position" })
+  const pause = player(page).getByRole("button", { name: "Pause", exact: true })
+  await expect(pause).toBeVisible()
+  const seconds = async () => Number(await position.inputValue())
+  await expect.poll(seconds).toBeGreaterThanOrEqual(expected - 1)
+  const resumed = await seconds()
+  expect(resumed).toBeLessThan(expected + 12)
+  await expect.poll(seconds).toBeGreaterThan(resumed + 1)
+  if (finish) {
+    // Let actual playback cross the Played threshold. Stop before the next Entry starts.
+    const duration = Number(await position.getAttribute("max"))
+    expect(duration).toBeGreaterThan(resumed + 60)
+    const marked = push(page, "MarkPlayed")
+    await position.fill(String(Math.floor(duration) - 12))
+    await position.press("ArrowRight")
+    await marked
+    const tail = await seconds()
+    await expect.poll(seconds).toBeGreaterThan(tail + 1)
+  } else {
+    await player(page).getByRole("button", { name: "Forward 30 seconds", exact: true }).click()
+    await expect.poll(seconds).toBeGreaterThan(resumed + 30)
+    const afterSeek = await seconds()
+    await expect.poll(seconds).toBeGreaterThan(afterSeek + 1)
+  }
+  const committed = push(page, finish ? "RecordListening" : "ReportPosition")
+  await pause.click()
+  await expect(player(page).getByRole("button", { name: "Play", exact: true })).toBeVisible()
+  await committed
+}
+
+async function checkListening(page: Page, finished: boolean) {
+  await open(page, "/playlists/workshop?tab=history")
+  const main = page.getByRole("main")
+  if (finished) await expect(main.getByRole("link", { name: book, exact: true })).toHaveCount(1)
+  else await expect(main.getByText("Nothing finished yet")).toBeVisible()
+  await open(page, "/listening-stats")
+  const total = page.getByRole("region", { name: "All time", exact: true })
+  const seconds = Number(process.env.PODLIST_CROSS_SYNC_SECONDS)
+  const minutes = Math.floor(seconds / 60)
+  await expect(total.locator("dd")).toHaveText([
+    minutes ? `${minutes} min` : "Less than 1 min",
+    finished ? "1" : "0"
+  ])
+  const days = process.env.PODLIST_CROSS_SYNC_DAYS!.split(",")
+  const streak = await page.evaluate((keys) => {
+    const date = new Date()
+    const heard = () =>
+      keys.includes(
+        [
+          date.getFullYear(),
+          String(date.getMonth() + 1).padStart(2, "0"),
+          String(date.getDate()).padStart(2, "0")
+        ].join("-")
+      )
+    const back = () => date.setDate(date.getDate() - 1)
+    if (!heard()) back()
+    let n = 0
+    while (heard()) {
+      n++
+      back()
+    }
+    return n
+  }, days)
+  await expect(main).toContainText(`Current streak: ${streak} ${streak === 1 ? "day" : "days"}`)
+  await expect(main.getByText("Slow Build", { exact: true }).last()).toBeVisible()
+}
+
 async function runPhase(phase: string, page: Page) {
   switch (phase) {
     case "connect":
@@ -105,23 +179,34 @@ async function runPhase(phase: string, page: Page) {
       await expect(episodeRow(page, book)).toContainText(`${formatTime(duration - position)} left`)
       break
     }
-    case "handoff-check": {
-      const expected = Number(process.env.PODLIST_CROSS_SYNC_POSITION)
-      expect(expected).toBeGreaterThanOrEqual(150)
-      await open(page, "/playlists/workshop")
-      // The row action resumes this Entry even if another Entry was the active Cursor.
-      await episodeRow(page, book)
-        .getByRole("button", { name: `Play ${book} from here` })
-        .click()
-      const position = player(page).getByRole("slider", { name: "Position" })
-      await expect(player(page).getByRole("button", { name: "Pause", exact: true })).toBeVisible()
-      const seconds = async () => Number(await position.inputValue())
-      await expect.poll(seconds).toBeGreaterThanOrEqual(expected - 1)
-      const resumed = await seconds()
-      expect(resumed).toBeLessThan(expected + 12)
-      await expect.poll(seconds).toBeGreaterThan(resumed)
-      await player(page).getByRole("button", { name: "Pause", exact: true }).click()
-      await expect(player(page).getByRole("button", { name: "Play", exact: true })).toBeVisible()
+    case "mac-to-web":
+    case "android-to-web":
+    case "finish":
+      await resumeNotebook(page, phase === "finish")
+      break
+    case "finished":
+    case "rewound":
+      await checkListening(page, phase === "finished")
+      break
+    case "rewind": {
+      await open(page, "/playlists/workshop?tab=timeline")
+      const timeline = page.getByRole("link", { name: "Listening Timeline", exact: true })
+      await timeline.click()
+      // Choose a listening stretch, never the Finished event or a manual edit.
+      const row = page
+        .getByRole("listitem")
+        .filter({ hasText: "in the Episode" })
+        .filter({
+          has: page.getByRole("button", { name: /Rewind to here: .+The workshop as a notebook/ })
+        })
+        .last()
+      await row.getByRole("button", { name: /Rewind to here/ }).click()
+      const dialog = page.getByRole("alertdialog", { name: /^Rewind Workshop Offline Mac to/ })
+      await expect(dialog).toContainText(book)
+      const committed = push(page, "Rewind")
+      await dialog.getByRole("button", { name: "Rewind" }).click()
+      await committed
+      await expect(page.getByText(/^Rewound Workshop Offline Mac to/)).toBeVisible()
       break
     }
     case "restore": {
@@ -166,8 +251,12 @@ async function runPhase(phase: string, page: Page) {
     case "unsubscribe":
       await open(page, "/library")
       await page.getByRole("link", { name: "Long listening", exact: true }).click()
+      // A scroll disarms Unsubscribe. Let the catalogue render before arming,
+      // then confirm using the focused button without another pointer scroll.
+      await expect(episodeRow(page, "Long Episode 001")).toBeVisible()
       await action(page, "Subscribed to Long listening").click()
-      await action(page, "Unsubscribe").click()
+      await expect(action(page, "Unsubscribe")).toBeFocused()
+      await page.keyboard.press("Enter")
       await expect(action(page, "Subscribe to Long listening")).toBeVisible()
       await open(page, "/library")
       await expect(page.getByRole("link", { name: "Long listening", exact: true })).toHaveCount(0)

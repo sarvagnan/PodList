@@ -3006,7 +3006,7 @@ extension PodListUITour {
         let phase = try String(contentsOf: phasePath, encoding: .utf8)
         let origin = try String(contentsOf: fixture.appendingPathComponent("origin"), encoding: .utf8)
         // Read the server cursor before launch: a relaunched app sends queued edits at once.
-        let deliveryStart = ["mac-edit", "offline-flush", "delete-undo"].contains(phase) ? syncServerCursor(origin) : nil
+        let deliveryStart = ["mac-edit", "offline-flush", "delete-undo", "android-to-mac", "web-to-mac"].contains(phase) ? syncServerCursor(origin) : nil
         try launch(from: root, copy: "cross-sync", style: "Light", origin: origin)
         defer {
             let screenshot = XCTAttachment(screenshot: XCUIScreen.main.screenshot())
@@ -3071,13 +3071,11 @@ extension PodListUITour {
             let seconds = Int(try XCTUnwrap(Double(expected)))
             let clock = String(format: "%d:%02d", seconds / 60, seconds % 60)
             try ready(syncEpisodeRow(syncNotebook).staticTexts[clock], timeout: 60)
-        case "handoff-check":
-            let player = try syncOpenPlayer()
-            try ready(text(syncNotebook, in: player), timeout: 60)
-            let position = player.sliders["Position"]
-            syncWait("Android's listening position from 2:30 to 3:30", timeout: 60) {
-                self.syncSeconds(position).map { (150..<210).contains($0) } ?? false
-            }
+        case "android-to-mac", "web-to-mac":
+            let expected = try String(contentsOf: syncControl.appendingPathComponent(phase), encoding: .utf8)
+            try syncPlayAndReport(resume: XCTUnwrap(Double(expected)))
+        case "finished", "rewound":
+            try syncListening(phase)
         case "delete-undo":
             try syncDeleteAndUndo()
         case "subscription-check":
@@ -3204,15 +3202,67 @@ extension PodListUITour {
         return time.reduce(0) { $0 * 60 + $1 }
     }
 
-    private func syncPlayAndReport() throws {
+    private func syncListening(_ phase: String) throws {
+        struct Expected: Decodable {
+            let seconds: Double
+            let days: [String]
+            let position: Double
+        }
+        let expected = try JSONDecoder().decode(Expected.self, from: Data(contentsOf: syncControl.appendingPathComponent(phase)))
         try syncNavigate("Workshop Offline Mac")
+        try segment("History")
+        if phase == "finished" {
+            try ready(syncEpisodeRow(syncNotebook), timeout: 60)
+        } else {
+            try ready(text("No History"), timeout: 60)
+            try segment("Entries")
+            let seconds = Int(expected.position)
+            let clock = String(format: "%d:%02d", seconds / 60, seconds % 60)
+            try ready(syncEpisodeRow(syncNotebook).staticTexts[clock], timeout: 60)
+        }
+        let stats = app.windows["Listening Stats"]
+        try menuCommand("Window", "Listening Stats", until: stats)
+        try ready(text("All time", in: stats))
+        let seconds = Int(expected.seconds.rounded())
+        let duration = expected.seconds < 60
+            ? String(format: "%g second", (expected.seconds * 10).rounded() / 10)
+            : String(format: "%d:%02d", seconds / 60, seconds % 60)
+        let finished = phase == "finished" ? "1 Episode finished" : "0 Episodes finished"
+        try ready(text(duration, in: stats))
+        try ready(text(finished, in: stats))
+        // Day keys belong to the recording devices. Evaluate the streak in the VM's local calendar.
+        let calendar = Calendar.current
+        let date = Date()
+        let formatter = DateFormatter()
+        formatter.locale = Locale(identifier: "en_US_POSIX")
+        formatter.dateFormat = "yyyy-MM-dd"
+        let heard = (0...(expected.days.count + 1)).map { offset in
+            expected.days.contains(formatter.string(from: calendar.date(byAdding: .day, value: -offset, to: date)!))
+        }
+        let streak = heard.dropFirst(heard[0] ? 0 : 1).prefix(while: { $0 }).count
+        try ready(text("Listening Streak: \(streak) day", in: stats))
+        try click(stats.buttons["_XCUI:CloseWindow"])
+    }
+
+    private func syncPlayAndReport(resume: Double? = nil) throws {
+        try syncNavigate("Workshop Offline Mac")
+        if let resume {
+            let clock = String(format: "%d:%02d", Int(resume) / 60, Int(resume) % 60)
+            try ready(syncEpisodeRow(syncNotebook).staticTexts[clock], timeout: 60)
+        }
         try click(library.buttons["Play from Here: \(syncNotebook)"])
         let player = try syncOpenPlayer()
         try ready(text(syncNotebook, in: player))
         let position = player.sliders["Position"]
-        syncWait("Fixture audio advanced", timeout: 60) { (self.syncSeconds(position) ?? 0) >= 1 }
+        let expected = resume ?? 0
+        syncWait("Notebook resumes from \(expected)", timeout: 60) {
+            (self.syncSeconds(position) ?? -1) >= max(0, expected - 1)
+        }
+        let start = try XCTUnwrap(syncSeconds(position))
+        XCTAssertLessThan(start, expected + 12)
+        syncWait("Fixture audio advanced", timeout: 60) { (self.syncSeconds(position) ?? 0) >= start + 2 }
         try click(player.buttons["Forward 30 Seconds"])
-        syncWait("Mac recorded a position after 30 seconds") { (self.syncSeconds(position) ?? 0) >= 30 }
+        syncWait("Mac skipped forward 30 seconds") { (self.syncSeconds(position) ?? 0) >= start + 30 }
         try menuCommand("Controls", "Pause", until: player.buttons["Play"],
                         retryFocus: text(syncNotebook, in: player), waitForEnabled: true)
         library.typeKey(.escape, modifierFlags: [])

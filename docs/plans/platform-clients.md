@@ -2,11 +2,13 @@
 
 The original [platform decision](../adr/0011-a-client-per-platform-and-an-online-only-web-client.md) dates from 8 November 2026. Beads tracks platform work under `pod-apx`.
 
-## Release status · 16 December 2026
+## Release status · 17 December 2026
 
 **V1 covers native Android, native Mac and their sync server.** The current focus is testing everyday use on hardware (`pod-6jf.2`). iPhone work is paused after the [simulator tour](../ui-grade/iphone-tour.md). Its unfinished work remains deferred under `pod-apx.28`.
 
-All ten [cross-client sync scenarios](../../scripts/cross-client-sync/README.md) passed on 16 December with a fresh demo Library, an API 36 Android emulator, a Mac VM and Chromium. The run covered conflicting offline edits, replay after reconnecting, listening position handoff, Delete and Undo, a 500-Episode subscription across two pages, and retrying a queued edit after a protocol refusal. It used controlled network outages and fixture audio. Hardware and everyday use remain separate checks.
+All 18 [cross-client sync checks](../../scripts/cross-client-sync/README.md) passed on 17 December with a fresh demo Library, an API 36 Android emulator, a Mac VM and Chromium. Playback resumed in all six directions. When Android and Mac listened offline, the newer position won and both devices contributed listening time exactly once. All three clients verified History, listening totals, finished Episodes and streaks before and after Rewind. The run exposed a Mac History pane that could stay on “Loading” after switching tabs. A regression test now covers the fix.
+
+The run also covered Playlist edits from each client, Delete, Restore and Undo, a 500-Episode subscription across two pages, and retrying a queued edit after a protocol refusal. It used controlled network outages and generated audio. Android checked statistics from its synced local database. Web and Mac checked the displayed values. Audio quality, Bluetooth and background playback still need hardware.
 
 Android can queue supported edits offline after a failed connection check and reports incompatible server versions before saving unsupported settings. The server serializes a new subscription's first fetch with concurrent refreshes. Mac and Web reconcile skipped and failed refreshes with the synced Library so that removed podcasts no longer appear in refresh summaries. On Mac, the Episode table skips redundant column and visible-row updates. The [Android upgrade measurement](../../apps/android/README.md#search-index-upgrade) found a long first open for very large Libraries. Testing the upgrade on hardware and keeping the Library usable during indexing are tracked under `pod-anu.4.13`.
 

@@ -113,7 +113,9 @@ final class StoreEpisodeRows: NativeEpisodeRows {
     @ObservationIgnored private var minimumRevision: Int64 = 0
     @ObservationIgnored private weak var window: WindowModel?
     @ObservationIgnored private weak var database: LocalDatabase?
-    @ObservationIgnored private var origin: WindowModel.RestorationOrigin?
+    // A new tab can render before run() starts. Views waiting on matches(_:)
+    // must refresh when this changes, even if they haven't read loaded yet.
+    private var origin: WindowModel.RestorationOrigin?
     @ObservationIgnored private var refreshTask: Task<Void, Never>?
     @ObservationIgnored private var fillTask: Task<Void, Never>?
     @ObservationIgnored private var selectionTask: Task<Void, Never>?

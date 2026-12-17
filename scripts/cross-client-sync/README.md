@@ -46,7 +46,9 @@ disposable `podlist` Android AVD in an existing Boat sandbox.
    `PODLIST_SYNC_TEST_APK` environment variables override the default VM and APK locations.
 
 5. Read `podlist-grading/cross-client-sync/<run>/report.md`. The run directory also
-   has client and infrastructure logs, Mac xcresults, and any captured failure
+   has `listening.json` with per-device offline contributions, each handoff's start
+   and stop positions, listening time and the snapshots before and after Rewind.
+   It also contains client and infrastructure logs, Mac xcresults and any failure
    screenshots and browser traces. On completion the harness removes its Tart clone
    and the APK staging directory. Stop your reverse forward and emulator when done.
 
@@ -58,8 +60,10 @@ disposable `podlist` Android AVD in an existing Boat sandbox.
 | Web edits | Web renames Commute, stars Rice, marks Currency Played and adds Joinery to Workshop. Mac and Android check the resulting name, marks and Entry order. |
 | Mac edits | Mac renames Workshop and stars Joinery. Web and Android check both changes. |
 | Android edits | Android renames Commute and stars Lighthouses. Web and Mac check both changes. |
-| Offline conflict | Both native server routes lose TCP connections. Mac records the older Notebook position and Android the newer one. Android ships first. Mac ships last. All three show Workshop Offline Mac, Joinery → Notebook → Chair, and Android's position for Notebook. The server acknowledges a replay of the captured operations without changing the cursor or State. |
-| Handoff | Android advances and pauses Notebook. Mac shows the received position. Web plays the same Entry and observes the scrubber advance from the received position. |
+| Offline conflict | Both native server routes lose TCP connections. Mac records the older Notebook position and Android the newer one. Android ships first. Mac ships last. All three show Workshop Offline Mac, Joinery → Notebook → Chair, and Android's position for Notebook. Both devices contribute listening time, even though only one position wins. Replaying the listening operations and the Mac move must leave the cursor, totals and State unchanged. |
+| Playback | Android advances and pauses Notebook. The same Entry then goes Android → Mac → web → Android → web → Mac → Android. Each receiver starts audio from the incoming position, observes it advance, skips ahead 30 seconds and pauses. The server must receive the new position and extra listening time. |
+| Finish | The web player resumes Notebook, seeks into its Played threshold and pauses before the next Entry starts. The server records a playback finish. Each client checks History, time listened, Episodes finished and streak. |
+| Rewind | Web rewinds to an earlier listening stretch. The Playlist cursor and position must return to that point, with Entry order intact. History and the playback finish go away. The permanent listening log must stay identical. All three clients check the result. |
 | Delete, Restore and Undo | Mac deletes Commute, Android sees it in Trash and Web restores it. Mac waits for the restoration, then deletes the Playlist again and undoes that deletion. Web and Android see the restored Playlist. A separate [Mac test](../../apps/apple/Tests/PodListUITests/PlaylistEditingTests.swift) verifies that undoing the original deletion after a peer restore preserves Redo and sends no duplicate edit. |
 | Subscribe and paging | Web subscribes to the 500-Episode Long listening feed, which spans two native catalogue pages. All three clients find Episodes 001 and 500. Web unsubscribes and all three Libraries drop the Subscription. |
 | Version refusal | A protocol-1 HTTP probe pushes a staged edit, gets HTTP 426 with `UpdateRequired` on pull, then retries the same operation after upgrading. The edit is delivered once, the outbox is cleared after recovery, and each current client shows the resulting rename. |
@@ -74,3 +78,19 @@ opens Settings → Server to verify the offline notice and Retry sync. The tempo
 snackbar can expire while the test returns to the Playlist directory.
 The convergence assertions follow `latest-listen-wins`, `add-moves-existing-entry`
 and `duplicate-operation-applies-once` in [the protocol vectors](../../packages/domain/protocol/vectors).
+
+## How to interpret listening results
+
+The demo uses generated audio. The tests observe the running players and their
+reported positions. Audible quality, Bluetooth and background behaviour still
+need hardware. Position is per Playlist. A skip advances position but contributes
+no listening time. The harness adds the amounts in the delivered operations by
+day and podcast and compares the result with the server log. This catches losses
+and double counting independently of the winning position.
+
+Chromium and the Mac VM check the visible History and statistics at their
+respective display precision. Android checks History, Played, the Entry and the
+statistics calculation using its synced local database. The clients use their
+own calendar to interpret the recording devices' day keys. Compare all-time
+totals when the machines are in different time zones. The two manual Played
+marks in this fixture must never count as playback finishes.

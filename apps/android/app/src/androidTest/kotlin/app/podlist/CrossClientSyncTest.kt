@@ -10,7 +10,13 @@ import androidx.compose.ui.test.junit4.v2.createAndroidComposeRule
 import androidx.test.ext.junit.runners.AndroidJUnit4
 import androidx.test.platform.app.InstrumentationRegistry
 import androidx.test.uiautomator.UiDevice
+import app.podlist.domain.ListeningStats
+import app.podlist.domain.PlayedSource
 import java.io.File
+import java.time.Instant
+import java.time.LocalDate
+import java.time.ZoneId
+import kotlin.math.abs
 import org.junit.Assume.assumeTrue
 import org.junit.Rule
 import org.junit.Test
@@ -118,6 +124,17 @@ class CrossClientSyncTest {
                     playAndSkip("Workshop Offline Mac", skips = 2, minimum = 150)
                     delivered()
                 }
+                "web-to-android", "mac-to-android" -> {
+                    val expected = requireNotNull(args.getString("position")).toDouble()
+                    await("Android received Notebook at $expected") {
+                        val state = localState()
+                        val list = state?.playlists?.find { it.id == "workshop" }
+                        list?.entries?.any { it.episodeId == args.getString("book") && abs(it.position - expected) < 0.01 } == true
+                    }
+                    playAndSkip("Workshop Offline Mac", skips = 1, minimum = expected.toInt() + 29, resume = expected)
+                    delivered()
+                }
+                "finished", "rewound" -> checkListening()
                 "trash-check" -> {
                     root("Playlists")
                     hidden(flowControl("Commute Android"))
@@ -299,7 +316,35 @@ class CrossClientSyncTest {
         }
     }
 
-    private fun playAndSkip(list: String, skips: Int, minimum: Int) {
+    private fun localState() =
+        (instrumentation.targetContext.applicationContext as PodListApplication).model.session.value?.db?.loadState()
+
+    private fun checkListening() {
+        val book = requireNotNull(args.getString("book"))
+        val finished = phase == "finished"
+        val expected = requireNotNull(args.getString("seconds")).toDouble()
+        val position = requireNotNull(args.getString("position")).toDouble()
+        val days = requireNotNull(args.getString("days")).split(",").toSet()
+        val today = LocalDate.now()
+        var day = if (today.toString() in days) today else today.minusDays(1)
+        var streak = 0
+        while (day.toString() in days) { streak++; day = day.minusDays(1) }
+        await("Notebook History, Played, position, total $expected, streak $streak after $phase") {
+            val state = localState() ?: return@await false
+            val list = state.playlists.singleOrNull { it.id == "workshop" } ?: return@await false
+            val entry = list.entries.singleOrNull { it.episodeId == book } ?: return@await false
+            val played = state.episodeStates[book]?.played
+            val log = state.listeningLog.orEmpty()
+            val stats = ListeningStats.calculate(log, state.episodeStates.values.mapNotNull { it.played }, Instant.now(), ZoneId.systemDefault())
+            val total = stats.totals.last()
+            list.history.map { it.episodeId } == (if (finished) listOf(book) else emptyList<String>()) &&
+                (if (finished) played?.source == PlayedSource.Playback("workshop") else played == null && list.cursor == book) &&
+                abs(entry.position - position) < 0.01 && abs(total.seconds - expected) < 0.001 &&
+                log.keys == days && stats.streak == streak && total.finished == list.history.size
+        }
+    }
+
+    private fun playAndSkip(list: String, skips: Int, minimum: Int, resume: Double? = null) {
         root("Playlists")
         click(list)
         val entries = entryActions()
@@ -312,8 +357,10 @@ class CrossClientSyncTest {
 
         fun seconds() = compose.onAllNodes(hasContentDescription("Position")).fetchSemanticsNodes()
             .firstOrNull()?.config?.getOrNull(SemanticsProperties.ProgressBarRangeInfo)?.current ?: 0f
+        if (resume != null) await("resume from $resume") { seconds() >= resume - 1 }
         val start = seconds()
-        await("fixture audio advances") { seconds() > start + 0.5f }
+        check(resume == null || start < resume + 12) { "Started at $start instead of $resume" }
+        await("fixture audio advances") { seconds() > start + 1.2f }
         repeat(skips) {
             val prior = seconds()
             click("Forward 30 seconds")

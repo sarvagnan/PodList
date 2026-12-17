@@ -1,5 +1,7 @@
 #if os(macOS)
 import AppKit
+import Observation
+import Synchronization
 @testable import PodListData
 import PodListDomain
 import Testing
@@ -9,6 +11,35 @@ import Testing
                               sourceLocation: SourceLocation = #_sourceLocation) async throws {
     let reached = try await waitForMainActor(budget: timeout, poll: .milliseconds(2), condition)
     try #require(reached, "Store Episode rows did not reach the expected state", sourceLocation: sourceLocation)
+}
+
+@MainActor @Test func switchingPlaylistTabsInvalidatesTheLoadingView() async throws {
+    let db = try LocalDatabase(path: ":memory:", standalone: true)
+    var state = State.initial()
+    let id = state.playlists[0].id
+    state.playlists[0].entries = [Entry(episodeId: "a", position: 0, positionAt: 0)]
+    state.playlists[0].history = [.init(episodeId: "a", finishedAt: 100)]
+    try await db.saveState(state)
+    try await db.upsertLibrary(subscriptions: [subscription()], episodes: [episode("a")])
+    let window = WindowModel()
+    window.navigate(to: .playlist(id))
+    let rows = StoreEpisodeRows()
+    for tab in [PlaylistTab.entries, .history, .entries] {
+        window.showPlaylistTab(tab)
+        // SwiftUI can render the new tab before its row task starts. The count stays at one.
+        let changed = Mutex(false)
+        let loading = withObservationTracking {
+            !rows.matches(window) || !rows.loaded
+        } onChange: {
+            changed.withLock { $0 = true }
+        }
+        #expect(loading)
+        let query: EpisodeListQuery = tab == .history ? .history(id) : .playlist(id)
+        let task = Task { await rows.run(query, database: db, window: window) }
+        defer { task.cancel() }
+        try await until { rows.matches(window) && rows.loaded && rows.displayedCount == 1 }
+        #expect(changed.withLock { $0 }, "Loading must be invalidated for \(tab)")
+    }
 }
 
 private struct StoreFixtureRandom {
