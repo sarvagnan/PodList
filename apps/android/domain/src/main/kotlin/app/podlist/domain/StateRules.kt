@@ -209,6 +209,8 @@ object StateRules {
                 it.subscriptionId == change.rule.subscriptionId && it.deviceId == change.rule.deviceId
             } + change.rule.copy(since = since))
         }
+        is Change.SetAudioSettings -> state.copy(audioSettings =
+            (state.audioSettings ?: AudioSettings.Empty).updated(change.subscriptionId, change.settings))
         is Change.SetPlaybackSettings -> state.copy(playbackSettings = change.settings)
         is Change.RecordListening -> if (change.amounts.isEmpty()) state else state.copy(listeningLog = Listening.add(state.listeningLog ?: emptyMap(), change.amounts))
         is Change.ReportPosition -> {

@@ -36,6 +36,7 @@ packages/desktop/out/
 .gradle-worktree/
 .gradle/
 .kotlin/
+/apps/android/app/.cxx/
 local.properties
 *.jks
 *.keystore

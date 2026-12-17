@@ -75,7 +75,8 @@ typealias ListeningLog = Map<String, Map<String, Double>>
     val views: List<View>, val downloadRules: List<DownloadRule>, val playbackSettings: PlaybackSettings,
     val trash: List<TrashedPlaylist>? = null, val trashDays: Long? = null, val listeningLog: ListeningLog? = null,
     /** How often every feed may be checked, in minutes; absent means 30 (protocol v8). */
-    val feedRefreshMinutes: Long? = null
+    val feedRefreshMinutes: Long? = null,
+    val audioSettings: AudioSettings? = null
 ) {
     companion object {
         fun initial(settings: PlaybackSettings = PlaybackSettings(1.0, 0.0, 0.0, false)) = State(
@@ -116,6 +117,7 @@ typealias ListeningLog = Map<String, Map<String, Double>>
     @Serializable @SerialName("SaveView") data class SaveView(val view: View) : Change
     @Serializable @SerialName("DeleteView") data class DeleteView(val viewId: String) : Change
     @Serializable @SerialName("SetDownloadRule") data class SetDownloadRule(val rule: DownloadRule) : Change
+    @Serializable @SerialName("SetAudioSettings") data class SetAudioSettings(val subscriptionId: String?, val settings: AudioChoices) : Change
     @Serializable @SerialName("SetPlaybackSettings") data class SetPlaybackSettings(val settings: PlaybackSettings) : Change
     @Serializable @SerialName("SetSubscriptionOverrides") data class SetSubscriptionOverrides(val subscriptionId: String, val playbackSettings: PlaybackSettingsOverride, val playedThreshold: Double?) : Change
     @Serializable @SerialName("SetFeedRefreshInterval") data class SetFeedRefreshInterval(val minutes: Long) : Change {

@@ -1,7 +1,7 @@
 import * as Operation from "./Operation.ts"
 
 /** Every wire or reducer change increments this version (ADR 0014). */
-export const version = 11
+export const version = 12
 export const legacyVersion = 4
 export const versionHeader = "x-podlist-protocol-version"
 export const websiteUrlsVersion = 6
@@ -345,6 +345,38 @@ export const versions = [
       "SetFeedRefreshInterval"
     ],
     added: "Episode summaries include the Subscription id for Playlist links"
+  },
+  {
+    version: 12,
+    operations: [
+      "AddEntry",
+      "MoveEntry",
+      "RemoveEntry",
+      "SetCursor",
+      "ReportPosition",
+      "RecordListening",
+      "MarkPlayed",
+      "MarkUnplayed",
+      "MarkSubscriptionPlayed",
+      "SetStar",
+      "CreatePlaylist",
+      "RenamePlaylist",
+      "SetClearOnPlayed",
+      "DeletePlaylist",
+      "RestorePlaylist",
+      "PurgePlaylist",
+      "SetTrashDays",
+      "SetActivePlaylist",
+      "Rewind",
+      "SaveView",
+      "DeleteView",
+      "SetDownloadRule",
+      "SetPlaybackSettings",
+      "SetSubscriptionOverrides",
+      "SetFeedRefreshInterval",
+      "SetAudioSettings"
+    ],
+    added: "Audio defaults and per-Subscription overrides in SetAudioSettings"
   }
 ] as const
 

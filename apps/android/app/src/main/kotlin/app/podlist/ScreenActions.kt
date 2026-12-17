@@ -167,7 +167,7 @@ internal fun editMessage(change: Change): Int = when (change) {
     is Change.MarkUnplayed -> R.string.episode_unplayed
     is Change.SaveView -> R.string.view_changed
     is Change.SetDownloadRule -> R.string.download_rule_changed
-    is Change.SetPlaybackSettings -> R.string.playback_settings_changed
+    is Change.SetPlaybackSettings, is Change.SetAudioSettings -> R.string.playback_settings_changed
     is Change.SetSubscriptionOverrides -> R.string.subscription_settings_changed
     is Change.SetTrashDays -> R.string.trash_retention_changed
     is Change.SetFeedRefreshInterval -> R.string.feed_check_changed

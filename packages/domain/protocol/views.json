@@ -1,5 +1,5 @@
 {
-  "protocolVersion": 11,
+  "protocolVersion": 12,
   "now": 8640000000,
   "subscriptions": [
     {
@@ -272,7 +272,15 @@
         "sort": "publishedDesc",
         "limit": null
       },
-      "expected": ["h", "e", "f", "a", "b", "c", "d"]
+      "expected": [
+        "h",
+        "e",
+        "f",
+        "a",
+        "b",
+        "c",
+        "d"
+      ]
     },
     {
       "name": "Published oldest first with identical-date ties",
@@ -283,7 +291,15 @@
         "sort": "publishedAsc",
         "limit": null
       },
-      "expected": ["d", "c", "a", "b", "e", "f", "h"]
+      "expected": [
+        "d",
+        "c",
+        "a",
+        "b",
+        "e",
+        "f",
+        "h"
+      ]
     },
     {
       "name": "Length ascending includes zero; unknown Length last",
@@ -294,7 +310,15 @@
         "sort": "durationAsc",
         "limit": null
       },
-      "expected": ["h", "e", "f", "a", "b", "c", "d"]
+      "expected": [
+        "h",
+        "e",
+        "f",
+        "a",
+        "b",
+        "c",
+        "d"
+      ]
     },
     {
       "name": "Length descending keeps unknown last and id ascending on ties",
@@ -305,7 +329,15 @@
         "sort": "durationDesc",
         "limit": null
       },
-      "expected": ["c", "a", "b", "e", "f", "h", "d"]
+      "expected": [
+        "c",
+        "a",
+        "b",
+        "e",
+        "f",
+        "h",
+        "d"
+      ]
     },
     {
       "name": "Show limit applies after filtering and sorting",
@@ -318,7 +350,10 @@
         "sort": "publishedDesc",
         "limit": 2
       },
-      "expected": ["h", "e"]
+      "expected": [
+        "h",
+        "e"
+      ]
     },
     {
       "name": "Show limit larger than matches",
@@ -331,7 +366,10 @@
         "sort": "publishedDesc",
         "limit": 20
       },
-      "expected": ["e", "a"]
+      "expected": [
+        "e",
+        "a"
+      ]
     },
     {
       "name": "LastDays lower boundary inclusive; future Published also matches",
@@ -347,7 +385,14 @@
         "sort": "publishedDesc",
         "limit": null
       },
-      "expected": ["h", "e", "f", "a", "b", "c"]
+      "expected": [
+        "h",
+        "e",
+        "f",
+        "a",
+        "b",
+        "c"
+      ]
     },
     {
       "name": "Between endpoints inclusive, millisecond precision",
@@ -364,7 +409,11 @@
         "sort": "publishedDesc",
         "limit": null
       },
-      "expected": ["a", "b", "c"]
+      "expected": [
+        "a",
+        "b",
+        "c"
+      ]
     },
     {
       "name": "Between one millisecond inside boundaries excludes both dates",
@@ -398,7 +447,10 @@
         "sort": "publishedDesc",
         "limit": null
       },
-      "expected": ["c", "d"]
+      "expected": [
+        "c",
+        "d"
+      ]
     },
     {
       "name": "Between open end",
@@ -415,7 +467,11 @@
         "sort": "publishedDesc",
         "limit": null
       },
-      "expected": ["h", "e", "f"]
+      "expected": [
+        "h",
+        "e",
+        "f"
+      ]
     },
     {
       "name": "Between both endpoints open",
@@ -432,7 +488,15 @@
         "sort": "publishedDesc",
         "limit": null
       },
-      "expected": ["h", "e", "f", "a", "b", "c", "d"]
+      "expected": [
+        "h",
+        "e",
+        "f",
+        "a",
+        "b",
+        "c",
+        "d"
+      ]
     },
     {
       "name": "Between reversed bounds matches nothing",
@@ -459,13 +523,18 @@
         "filter": {
           "podcasts": {
             "mode": "include",
-            "subscriptionIds": ["sci"]
+            "subscriptionIds": [
+              "sci"
+            ]
           }
         },
         "sort": "publishedDesc",
         "limit": null
       },
-      "expected": ["a", "c"]
+      "expected": [
+        "a",
+        "c"
+      ]
     },
     {
       "name": "Podcasts exclude several",
@@ -475,13 +544,20 @@
         "filter": {
           "podcasts": {
             "mode": "exclude",
-            "subscriptionIds": ["sci", "gone"]
+            "subscriptionIds": [
+              "sci",
+              "gone"
+            ]
           }
         },
         "sort": "publishedDesc",
         "limit": null
       },
-      "expected": ["h", "b", "d"]
+      "expected": [
+        "h",
+        "b",
+        "d"
+      ]
     },
     {
       "name": "Podcasts unknown id",
@@ -491,7 +567,9 @@
         "filter": {
           "podcasts": {
             "mode": "include",
-            "subscriptionIds": ["missing"]
+            "subscriptionIds": [
+              "missing"
+            ]
           }
         },
         "sort": "publishedDesc",
@@ -510,7 +588,11 @@
         "sort": "publishedDesc",
         "limit": null
       },
-      "expected": ["a", "b", "c"]
+      "expected": [
+        "a",
+        "b",
+        "c"
+      ]
     },
     {
       "name": "Mentions words may match different fields",
@@ -523,7 +605,9 @@
         "sort": "publishedDesc",
         "limit": null
       },
-      "expected": ["a"]
+      "expected": [
+        "a"
+      ]
     },
     {
       "name": "Mentions every word required, any order",
@@ -536,7 +620,10 @@
         "sort": "publishedDesc",
         "limit": null
       },
-      "expected": ["a", "d"]
+      "expected": [
+        "a",
+        "d"
+      ]
     },
     {
       "name": "Mentions ignores accents and case",
@@ -549,7 +636,12 @@
         "sort": "publishedDesc",
         "limit": null
       },
-      "expected": ["h", "a", "b", "c"]
+      "expected": [
+        "h",
+        "a",
+        "b",
+        "c"
+      ]
     },
     {
       "name": "Mentions uppercase accented letters fold",
@@ -562,7 +654,12 @@
         "sort": "publishedDesc",
         "limit": null
       },
-      "expected": ["h", "a", "b", "c"]
+      "expected": [
+        "h",
+        "a",
+        "b",
+        "c"
+      ]
     },
     {
       "name": "Mentions unaccented text matches accents",
@@ -575,7 +672,12 @@
         "sort": "publishedDesc",
         "limit": null
       },
-      "expected": ["h", "a", "b", "c"]
+      "expected": [
+        "h",
+        "a",
+        "b",
+        "c"
+      ]
     },
     {
       "name": "Mentions percent literal",
@@ -588,7 +690,9 @@
         "sort": "publishedDesc",
         "limit": null
       },
-      "expected": ["a"]
+      "expected": [
+        "a"
+      ]
     },
     {
       "name": "Mentions underscore literal",
@@ -601,7 +705,9 @@
         "sort": "publishedDesc",
         "limit": null
       },
-      "expected": ["a"]
+      "expected": [
+        "a"
+      ]
     },
     {
       "name": "Mentions backslash literal",
@@ -614,7 +720,9 @@
         "sort": "publishedDesc",
         "limit": null
       },
-      "expected": ["a"]
+      "expected": [
+        "a"
+      ]
     },
     {
       "name": "Mentions whitespace only currently matches everything",
@@ -627,7 +735,15 @@
         "sort": "publishedDesc",
         "limit": null
       },
-      "expected": ["h", "e", "f", "a", "b", "c", "d"]
+      "expected": [
+        "h",
+        "e",
+        "f",
+        "a",
+        "b",
+        "c",
+        "d"
+      ]
     },
     {
       "name": "Played",
@@ -640,7 +756,9 @@
         "sort": "publishedDesc",
         "limit": null
       },
-      "expected": ["b"]
+      "expected": [
+        "b"
+      ]
     },
     {
       "name": "Unplayed includes Entries in progress",
@@ -653,7 +771,14 @@
         "sort": "publishedDesc",
         "limit": null
       },
-      "expected": ["h", "e", "f", "a", "c", "d"]
+      "expected": [
+        "h",
+        "e",
+        "f",
+        "a",
+        "c",
+        "d"
+      ]
     },
     {
       "name": "In progress means positive Position in any Playlist and Unplayed",
@@ -666,7 +791,9 @@
         "sort": "publishedDesc",
         "limit": null
       },
-      "expected": ["a"]
+      "expected": [
+        "a"
+      ]
     },
     {
       "name": "Starred",
@@ -679,7 +806,10 @@
         "sort": "publishedDesc",
         "limit": null
       },
-      "expected": ["e", "a"]
+      "expected": [
+        "e",
+        "a"
+      ]
     },
     {
       "name": "Not Starred",
@@ -692,7 +822,13 @@
         "sort": "publishedDesc",
         "limit": null
       },
-      "expected": ["h", "f", "b", "c", "d"]
+      "expected": [
+        "h",
+        "f",
+        "b",
+        "c",
+        "d"
+      ]
     },
     {
       "name": "Not in a Playlist checks all Playlists",
@@ -705,7 +841,11 @@
         "sort": "publishedDesc",
         "limit": null
       },
-      "expected": ["h", "e", "d"]
+      "expected": [
+        "h",
+        "e",
+        "d"
+      ]
     },
     {
       "name": "Minimum Length inclusive, unknown excluded",
@@ -718,7 +858,11 @@
         "sort": "publishedDesc",
         "limit": null
       },
-      "expected": ["a", "b", "c"]
+      "expected": [
+        "a",
+        "b",
+        "c"
+      ]
     },
     {
       "name": "Maximum Length inclusive, unknown excluded",
@@ -731,7 +875,13 @@
         "sort": "publishedDesc",
         "limit": null
       },
-      "expected": ["h", "e", "f", "a", "b"]
+      "expected": [
+        "h",
+        "e",
+        "f",
+        "a",
+        "b"
+      ]
     },
     {
       "name": "Exact Length combines both bounds",
@@ -745,7 +895,10 @@
         "sort": "publishedDesc",
         "limit": null
       },
-      "expected": ["a", "b"]
+      "expected": [
+        "a",
+        "b"
+      ]
     },
     {
       "name": "All conditions AND together",
@@ -759,7 +912,9 @@
           },
           "podcasts": {
             "mode": "include",
-            "subscriptionIds": ["tech"]
+            "subscriptionIds": [
+              "tech"
+            ]
           },
           "text": "device",
           "played": "unplayed",
@@ -769,7 +924,9 @@
         "sort": "publishedDesc",
         "limit": null
       },
-      "expected": ["d"]
+      "expected": [
+        "d"
+      ]
     },
     {
       "name": "LastDays boundary excludes one millisecond earlier than rolling cutoff",
@@ -786,7 +943,13 @@
         "limit": null
       },
       "now": 8640000001,
-      "expected": ["h", "e", "f", "a", "b"]
+      "expected": [
+        "h",
+        "e",
+        "f",
+        "a",
+        "b"
+      ]
     },
     {
       "name": "LastDays uses rolling 24-hour days rather than calendar dates",
@@ -803,7 +966,13 @@
         "limit": null
       },
       "now": 8683200000,
-      "expected": ["h", "e", "f", "a", "b"]
+      "expected": [
+        "h",
+        "e",
+        "f",
+        "a",
+        "b"
+      ]
     },
     {
       "name": "Mentions normalizes decomposed accents",
@@ -816,7 +985,12 @@
         "sort": "publishedDesc",
         "limit": null
       },
-      "expected": ["h", "a", "b", "c"]
+      "expected": [
+        "h",
+        "a",
+        "b",
+        "c"
+      ]
     },
     {
       "name": "Mentions Unicode: \"Café\" searched with \"cafe\"",
@@ -844,7 +1018,9 @@
           "audioUpdatedAt": null
         }
       ],
-      "expected": ["unicode"]
+      "expected": [
+        "unicode"
+      ]
     },
     {
       "name": "Mentions Unicode: \"é\" searched with \"É\"",
@@ -872,7 +1048,9 @@
           "audioUpdatedAt": null
         }
       ],
-      "expected": ["unicode"]
+      "expected": [
+        "unicode"
+      ]
     },
     {
       "name": "Mentions Unicode: \"été\" searched with \"ÉTÉ\"",
@@ -900,7 +1078,9 @@
           "audioUpdatedAt": null
         }
       ],
-      "expected": ["unicode"]
+      "expected": [
+        "unicode"
+      ]
     },
     {
       "name": "Mentions Unicode: \"Straße\" searched with \"STRASSE\"",
@@ -928,7 +1108,9 @@
           "audioUpdatedAt": null
         }
       ],
-      "expected": ["unicode"]
+      "expected": [
+        "unicode"
+      ]
     },
     {
       "name": "Mentions Unicode: \"ẞ\" searched with \"ss\"",
@@ -956,7 +1138,9 @@
           "audioUpdatedAt": null
         }
       ],
-      "expected": ["unicode"]
+      "expected": [
+        "unicode"
+      ]
     },
     {
       "name": "Mentions Unicode: \"İSTANBUL\" searched with \"istanbul\"",
@@ -984,7 +1168,9 @@
           "audioUpdatedAt": null
         }
       ],
-      "expected": ["unicode"]
+      "expected": [
+        "unicode"
+      ]
     },
     {
       "name": "Mentions Unicode: \"I\" searched with \"i\"",
@@ -1012,7 +1198,9 @@
           "audioUpdatedAt": null
         }
       ],
-      "expected": ["unicode"]
+      "expected": [
+        "unicode"
+      ]
     },
     {
       "name": "Mentions Unicode: \"ışık\" searched with \"isik\"",
@@ -1040,7 +1228,9 @@
           "audioUpdatedAt": null
         }
       ],
-      "expected": ["unicode"]
+      "expected": [
+        "unicode"
+      ]
     },
     {
       "name": "Mentions Unicode: \"i\" searched with \"ı\"",
@@ -1068,7 +1258,9 @@
           "audioUpdatedAt": null
         }
       ],
-      "expected": ["unicode"]
+      "expected": [
+        "unicode"
+      ]
     },
     {
       "name": "Mentions Unicode: \"Łódź\" searched with \"lodz\"",
@@ -1096,7 +1288,9 @@
           "audioUpdatedAt": null
         }
       ],
-      "expected": ["unicode"]
+      "expected": [
+        "unicode"
+      ]
     },
     {
       "name": "Mentions Unicode: \"Søren\" searched with \"soren\"",
@@ -1124,7 +1318,9 @@
           "audioUpdatedAt": null
         }
       ],
-      "expected": ["unicode"]
+      "expected": [
+        "unicode"
+      ]
     },
     {
       "name": "Mentions Unicode: \"Encyclopædia\" searched with \"encyclopaedia\"",
@@ -1152,7 +1348,9 @@
           "audioUpdatedAt": null
         }
       ],
-      "expected": ["unicode"]
+      "expected": [
+        "unicode"
+      ]
     },
     {
       "name": "Mentions Unicode: \"עִבְרִית\" searched with \"עברית\"",
@@ -1180,7 +1378,9 @@
           "audioUpdatedAt": null
         }
       ],
-      "expected": ["unicode"]
+      "expected": [
+        "unicode"
+      ]
     },
     {
       "name": "Mentions Unicode: \"مُحَمَّد\" searched with \"محمد\"",
@@ -1208,7 +1408,9 @@
           "audioUpdatedAt": null
         }
       ],
-      "expected": ["unicode"]
+      "expected": [
+        "unicode"
+      ]
     },
     {
       "name": "Mentions Unicode: \"काम\" searched with \"कम\"",
@@ -1320,7 +1522,9 @@
           "audioUpdatedAt": null
         }
       ],
-      "expected": ["unicode"]
+      "expected": [
+        "unicode"
+      ]
     },
     {
       "name": "Mentions Unicode: \"ПРИВЕТ\" searched with \"привет\"",
@@ -1348,7 +1552,9 @@
           "audioUpdatedAt": null
         }
       ],
-      "expected": ["unicode"]
+      "expected": [
+        "unicode"
+      ]
     },
     {
       "name": "Mentions Unicode: \"Ёлка\" searched with \"елка\"",
@@ -1376,7 +1582,9 @@
           "audioUpdatedAt": null
         }
       ],
-      "expected": ["unicode"]
+      "expected": [
+        "unicode"
+      ]
     },
     {
       "name": "Mentions Unicode: \"ΟΣ ος\" searched with \"οσ\"",
@@ -1404,7 +1612,9 @@
           "audioUpdatedAt": null
         }
       ],
-      "expected": ["unicode"]
+      "expected": [
+        "unicode"
+      ]
     },
     {
       "name": "Mentions Unicode: \"𐐀\" searched with \"𐐨\"",
@@ -1432,7 +1642,9 @@
           "audioUpdatedAt": null
         }
       ],
-      "expected": ["unicode"]
+      "expected": [
+        "unicode"
+      ]
     },
     {
       "name": "Mentions Unicode: \"한\" searched with \"한\"",
@@ -1460,7 +1672,9 @@
           "audioUpdatedAt": null
         }
       ],
-      "expected": ["unicode"]
+      "expected": [
+        "unicode"
+      ]
     },
     {
       "name": "Mentions Unicode: \"café\" searched with \"CAFÉ\"",
@@ -1488,7 +1702,9 @@
           "audioUpdatedAt": null
         }
       ],
-      "expected": ["unicode"]
+      "expected": [
+        "unicode"
+      ]
     },
     {
       "name": "Mentions folds show notes and podcast names as well as titles",
@@ -1516,7 +1732,9 @@
           "audioUpdatedAt": null
         }
       ],
-      "expected": ["unicode-fields"]
+      "expected": [
+        "unicode-fields"
+      ]
     },
     {
       "name": "Binary Episode id tie-break for publishedAsc, independent of input order and locale",
@@ -1594,7 +1812,13 @@
           "audioUpdatedAt": null
         }
       ],
-      "expected": ["Z", "a", "e10", "e2", "é"]
+      "expected": [
+        "Z",
+        "a",
+        "e10",
+        "e2",
+        "é"
+      ]
     },
     {
       "name": "Binary Episode id tie-break for publishedDesc, independent of input order and locale",
@@ -1672,7 +1896,13 @@
           "audioUpdatedAt": null
         }
       ],
-      "expected": ["Z", "a", "e10", "e2", "é"]
+      "expected": [
+        "Z",
+        "a",
+        "e10",
+        "e2",
+        "é"
+      ]
     },
     {
       "name": "Binary Episode id tie-break for durationAsc, independent of input order and locale",
@@ -1750,7 +1980,13 @@
           "audioUpdatedAt": null
         }
       ],
-      "expected": ["Z", "a", "e10", "e2", "é"]
+      "expected": [
+        "Z",
+        "a",
+        "e10",
+        "e2",
+        "é"
+      ]
     },
     {
       "name": "Binary Episode id tie-break for durationDesc, independent of input order and locale",
@@ -1828,7 +2064,13 @@
           "audioUpdatedAt": null
         }
       ],
-      "expected": ["Z", "a", "e10", "e2", "é"]
+      "expected": [
+        "Z",
+        "a",
+        "e10",
+        "e2",
+        "é"
+      ]
     }
   ]
 }

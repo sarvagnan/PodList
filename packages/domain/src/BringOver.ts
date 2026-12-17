@@ -142,6 +142,10 @@ export function mapBringOver(
         return { ...change, episodeId: e(change.episodeId) }
       case "MarkSubscriptionPlayed":
         throw new Error("Standalone Played changes must be expanded before Bring Over.")
+      case "SetAudioSettings":
+        return change.subscriptionId === null
+          ? change
+          : { ...change, subscriptionId: s(change.subscriptionId) }
       case "SetSubscriptionOverrides":
         return { ...change, subscriptionId: s(change.subscriptionId) }
       case "CreatePlaylist":

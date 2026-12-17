@@ -32,6 +32,7 @@ object StateIndex {
             add(mapOf("key" to "playbackSettings", "value" to json(state.playbackSettings)))
             state.trash?.let { add(mapOf("key" to "trash", "value" to json(it))) }
             state.trashDays?.let { add(mapOf("key" to "trashDays", "value" to json(it))) }
+            state.audioSettings?.let { add(mapOf("key" to "audioSettings", "value" to json(it))) }
             state.feedRefreshMinutes?.let { add(mapOf("key" to "feedRefreshMinutes", "value" to json(it))) }
         }
     )
@@ -54,6 +55,7 @@ object StateIndex {
             trash = settings["trash"]?.let { decode(it) },
             trashDays = settings["trashDays"]?.let { decode(it) },
             listeningLog = settings["listeningLog"]?.let { decode(it) },
+            audioSettings = settings["audioSettings"]?.let { decode(it) },
             feedRefreshMinutes = settings["feedRefreshMinutes"]?.let { decode(it) }
         )
     }

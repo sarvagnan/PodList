@@ -210,7 +210,7 @@ private struct PlayerStepper: SwiftUI.View {
                 @unknown default: break
                 }
             }
-            .help("Cycle \(title)")
+            .help("Cycle \(title) (\(description))")
             step(decreaseTitle, symbol: "minus", enabled: canDecrease, action: decrease)
         }
         .macContentFont(.caption)
@@ -228,7 +228,9 @@ private struct PlayerSpeedControl: SwiftUI.View {
     let controller: PlaybackController
 
     var body: some SwiftUI.View {
-        PlayerStepper(title: "Playback Speed", value: controller.speedTitle, description: controller.speedTitle,
+        let trimmed = controller.trimmedSeconds
+        let detail = trimmed > 0 ? "\(controller.speedTitle), \(trimmed) s of silence trimmed" : controller.speedTitle
+        PlayerStepper(title: "Playback Speed", value: controller.speedTitle, description: detail,
             increaseTitle: "Increase speed by 0.25×", decreaseTitle: "Decrease speed by 0.25×",
             canIncrease: controller.displaySpeed < 3, canDecrease: controller.displaySpeed > 0.5,
             cycle: controller.cycleSpeed, increase: { controller.stepSpeed(up: true) }, decrease: { controller.stepSpeed(up: false) })

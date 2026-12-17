@@ -1,4 +1,5 @@
 import { Schema } from "effect"
+import * as AudioSettings from "./AudioSettings.ts"
 import { DownloadRule } from "./Device.ts"
 import { DeviceId, EpisodeId, OperationId, PlaylistId, SubscriptionId, ViewId } from "./Ids.ts"
 import { PlayedSource } from "./Library.ts"
@@ -116,6 +117,12 @@ export const DeleteView = Schema.TaggedStruct("DeleteView", { viewId: ViewId })
 
 export const SetDownloadRule = Schema.TaggedStruct("SetDownloadRule", { rule: DownloadRule })
 
+/** A null Subscription id selects Library defaults. */
+export const SetAudioSettings = Schema.TaggedStruct("SetAudioSettings", {
+  subscriptionId: Schema.NullOr(SubscriptionId),
+  settings: AudioSettings.Choices
+})
+
 export const SetPlaybackSettings = Schema.TaggedStruct("SetPlaybackSettings", {
   settings: PlaybackSettings
 })
@@ -152,7 +159,8 @@ export const Change = Schema.Union([
   SetDownloadRule,
   SetPlaybackSettings,
   SetSubscriptionOverrides,
-  SetFeedRefreshInterval
+  SetFeedRefreshInterval,
+  SetAudioSettings
 ])
 export type Change = typeof Change.Type
 

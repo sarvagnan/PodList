@@ -79,6 +79,10 @@ public enum StateRules {
             rule.since = rule.mode == .allNew ? (previous?.mode == .allNew ? previous?.since : at) : nil
             next.downloadRules.removeAll { $0.subscriptionId == rule.subscriptionId && $0.deviceId == rule.deviceId }
             next.downloadRules.append(rule)
+        case let .setAudioSettings(id, settings):
+            var audio = next.audioSettings ?? AudioSettings()
+            audio.update(settings, for: id)
+            next.audioSettings = audio
         case let .setPlaybackSettings(settings): next.playbackSettings = settings
         case let .recordListening(amounts):
             if !amounts.isEmpty { next.listeningLog = Listening.add(next.listeningLog ?? [:], amounts: amounts) }

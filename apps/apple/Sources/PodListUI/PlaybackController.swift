@@ -114,6 +114,7 @@ public final class PlaybackController {
     private(set) var positionText = PlaybackPositionText(position: 0, duration: nil)
     private(set) var displaySpeed = 1.0
     private(set) var speedTitle = "1×"
+    private(set) var trimmedSeconds = 0
     private(set) var sleepValue = PlaybackSleepValue()
     private(set) var sleepTimer: SleepTimer?
     @ObservationIgnored private var sleepDisplaySeconds: Double?
@@ -161,6 +162,8 @@ public final class PlaybackController {
     @ObservationIgnored private var observedPlayed: Played?
     @ObservationIgnored private var position = 0.0
     @ObservationIgnored private var duration: Double?
+    @ObservationIgnored var resumeWithContext: () -> Bool = { ContextReplay.enabled }
+    @ObservationIgnored private var replay = ContextReplay()
     @ObservationIgnored private var settings = PlaybackSettings(speed: 1, skipIntro: 0, skipOutro: 0, volumeBoost: false)
     @ObservationIgnored private var sleep: SleepTimer? {
         didSet {
@@ -482,6 +485,7 @@ public final class PlaybackController {
                 episode = fresh; subscription = current.subscription
                 try await event(.metadata(subscriptionId: fresh.subscriptionId, threshold: subscription?.playedThreshold))
                 let effective = PlaybackPolicy.settings(latest.settings, override: subscription?.playbackSettings ?? .init())
+                audio.configure(latest.audioSettings.resolve(fresh.subscriptionId, legacyBoost: effective.volumeBoost))
                 if effective != previousSettings {
                     try await sample(); try await event(.speed(effective.speed)); settings = effective
                     if prepared { loadSource(play: wantsPlayback) }
@@ -507,21 +511,25 @@ public final class PlaybackController {
             try await event(.flush); audio.stop(); prepared = false; wantsPlayback = false
             if display != nil { display = nil }
             if case .until = sleep {} else { sleep = nil; sleepMinutes = nil }
+            replay = ContextReplay()
             episodeID = nil; playlistID = nil; session = nil; system?.update(nil); return
         }
         if !force, entry.episodeId == episodeID, fresh.playlistID == playlistID, session?.finished == false {
             if !wantsPlayback, entry.positionAt > reportAt, abs(position - entry.position) >= 1 {
+                replay = ContextReplay()
                 position = entry.position; if prepared { await audio.seek(position) }
                 try await event(.remotePosition(seconds: position, listenedAt: entry.positionAt)); reportAt = entry.positionAt
             }
             return
         }
         try await event(.flush)
+        replay = ContextReplay()
         audio.stop(); prepared = false
         playlistID = fresh.playlistID; episodeID = entry.episodeId
         episode = fresh.target?.episode
         subscription = fresh.target?.subscription
         settings = PlaybackPolicy.settings(fresh.settings, override: subscription?.playbackSettings ?? .init())
+        audio.configure(fresh.audioSettings.resolve(episode?.subscriptionId ?? "", legacyBoost: settings.volumeBoost))
         position = entry.position; duration = episode?.duration
         session = ListeningSession(playlistId: fresh.playlistID, episodeId: entry.episodeId, subscriptionId: episode?.subscriptionId,
             initialPosition: position, initialSpeed: settings.speed, initialDuration: duration, threshold: subscription?.playedThreshold, initialAt: clock.now())
@@ -563,17 +571,32 @@ public final class PlaybackController {
         } else { try await follow() }
         guard episodeID != nil else { return }
         guard outputPauses == 0 else { return }
+        audio.refreshContextPreference()
+        if !resumeWithContext() { replay = ContextReplay() }
+        if !wantsPlayback, resumeWithContext(),
+           let target = replay.consume(time: clock.uptime(), position: position,
+                floor: max(settings.skipIntro, episode?.chapters.last(where: { $0.start <= position })?.start ?? 0),
+                boundaries: audio.speechBoundaries) {
+            // Local replay is not a listener-initiated seek. Keep the shared
+            // Position intact until we have new playback samples to report.
+            try await event(.discontinuity)
+            position = target
+            if prepared { await audio.seek(target) }
+        }
         wantsPlayback = true
         if prepared { audio.play(speed: settings.speed) } else { try await prepareAndPlay() }
         resolveChapters(); publish()
     }
     private func pauseAudio() async throws {
+        let remember = resumeWithContext() && audio.isPlaying
         try await sample(); try await event(.pause)
+        if remember { replay.remember(time: clock.uptime(), position: position) }
         wantsPlayback = false; audio.pause(); loadingAt = nil
         try await follow(); publish()
     }
     private func seekAudio(_ seconds: Double) async throws {
         guard seconds.isFinite, episodeID != nil else { return }
+        replay = ContextReplay()
         try await sample()
         let target = max(0, min(seconds, duration ?? max(0, seconds)))
         try await event(.seek(seconds: target)); position = target
@@ -650,6 +673,8 @@ public final class PlaybackController {
         }
     }
     private func publish() {
+        let trimmed = Int(audio.trimmedSeconds)
+        if trimmedSeconds != trimmed { trimmedSeconds = trimmed }
         publishSleep()
         guard let episodeID, let playlistID else { return }
         let chapters = episode?.chapters ?? []

@@ -1,4 +1,5 @@
 import { Schema } from "effect"
+import * as AudioSettings from "./AudioSettings.ts"
 import { DownloadRule } from "./Device.ts"
 import type { EpisodeId, PlaylistId } from "./Ids.ts"
 import { EpisodeState, Played } from "./Library.ts"
@@ -29,6 +30,7 @@ export class State extends Schema.Class<State>("@podlist/domain/State")({
   views: Schema.Array(View),
   downloadRules: Schema.Array(DownloadRule),
   playbackSettings: PlaybackSettings,
+  audioSettings: Schema.optionalKey(AudioSettings.Settings),
   /** Deleted Playlists, oldest first; absent when empty (states from before the Trash). */
   trash: Schema.optionalKey(Schema.Array(TrashedPlaylist)),
   /** How many days the Trash keeps a Playlist; absent means 30. */
@@ -385,6 +387,14 @@ const applyChange = (
         ]
       })
     }
+    case "SetAudioSettings":
+      return replace(state, {
+        audioSettings: AudioSettings.update(
+          state.audioSettings,
+          change.subscriptionId,
+          change.settings
+        )
+      })
     case "SetPlaybackSettings":
       return replace(state, { playbackSettings: change.settings })
     case "RecordListening":

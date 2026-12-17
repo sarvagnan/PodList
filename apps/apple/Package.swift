@@ -1,5 +1,8 @@
 // swift-tools-version: 6.4
 import PackageDescription
+import Foundation
+
+let audioDir = URL(fileURLWithPath: #filePath).deletingLastPathComponent().appendingPathComponent(".build/audio").path
 
 let package = Package(
     name: "PodList",
@@ -14,10 +17,13 @@ let package = Package(
         .executable(name: "podlist-mcp", targets: ["PodListMCPBridge"])
     ],
     targets: [
+        .target(name: "PodListAudio", linkerSettings: [
+            .unsafeFlags(["-L", audioDir, "-lpodlist_audio"], .when(platforms: [.macOS]))
+        ]),
         .target(name: "PodListDomain", resources: [.copy("Resources/operation.schema.json")]),
         .target(name: "PodListData", dependencies: ["PodListDomain"], linkerSettings: [.linkedLibrary("sqlite3"), .linkedLibrary("z")]),
         .target(name: "PodListAutomation"),
-        .target(name: "PodListUI", dependencies: ["PodListDomain", "PodListData", "PodListAutomation"], resources: [.process("Resources")]),
+        .target(name: "PodListUI", dependencies: ["PodListAudio", "PodListDomain", "PodListData", "PodListAutomation"], resources: [.process("Resources")]),
         .executableTarget(name: "PodListMCPBridge", dependencies: ["PodListAutomation"]),
         .executableTarget(name: "PodListMac", dependencies: ["PodListUI"]),
         // A Mac appex starts at the system extension entry point.

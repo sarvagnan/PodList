@@ -1,5 +1,5 @@
 {
-  "protocolVersion": 11,
+  "protocolVersion": 12,
   "subscriptions": [
     {
       "id": "former",
@@ -213,8 +213,14 @@
         ],
         "streak": 2,
         "podcasts": [
-          ["current", 50],
-          ["former", 16]
+          [
+            "current",
+            50
+          ],
+          [
+            "former",
+            16
+          ]
         ]
       }
     },
@@ -359,8 +365,14 @@
         ],
         "streak": 2,
         "podcasts": [
-          ["current", 50],
-          ["former", 16]
+          [
+            "current",
+            50
+          ],
+          [
+            "former",
+            16
+          ]
         ]
       }
     }

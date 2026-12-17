@@ -24,6 +24,7 @@ public enum Change: Codable, Equatable, Sendable {
     case deleteView(viewId: String)
     case setDownloadRule(rule: DownloadRule)
     case setPlaybackSettings(settings: PlaybackSettings)
+    case setAudioSettings(subscriptionId: String?, settings: AudioChoices)
     case setSubscriptionOverrides(subscriptionId: String, playbackSettings: PlaybackSettingsOverride, playedThreshold: Double?)
     /// How often every feed in the Library may be checked, one of `FeedRefreshInterval.choices` (protocol v8).
     case setFeedRefreshInterval(minutes: Int64)
@@ -57,6 +58,9 @@ public enum Change: Codable, Equatable, Sendable {
         case "SaveView": self = .saveView(view: try c.decode(View.self, forKey: .view))
         case "DeleteView": self = .deleteView(viewId: try c.decode(String.self, forKey: .viewId))
         case "SetDownloadRule": self = .setDownloadRule(rule: try c.decode(DownloadRule.self, forKey: .rule))
+        case "SetAudioSettings":
+            self = .setAudioSettings(subscriptionId: try c.decode(String?.self, forKey: .subscriptionId),
+                                     settings: try c.decode(AudioChoices.self, forKey: .settings))
         case "SetPlaybackSettings": self = .setPlaybackSettings(settings: try c.decode(PlaybackSettings.self, forKey: .settings))
         case "SetSubscriptionOverrides": self = .setSubscriptionOverrides(subscriptionId: try c.decode(String.self, forKey: .subscriptionId), playbackSettings: try c.decode(PlaybackSettingsOverride.self, forKey: .playbackSettings), playedThreshold: try c.decode(Double?.self, forKey: .playedThreshold))
         case "SetFeedRefreshInterval":
@@ -155,6 +159,10 @@ public enum Change: Codable, Equatable, Sendable {
         case let .setDownloadRule(rule):
             try c.encode("SetDownloadRule", forKey: ._tag)
             try c.encode(rule, forKey: .rule)
+        case let .setAudioSettings(id, settings):
+            try c.encode("SetAudioSettings", forKey: ._tag)
+            try c.encode(id, forKey: .subscriptionId)
+            try c.encode(settings, forKey: .settings)
         case let .setPlaybackSettings(settings):
             try c.encode("SetPlaybackSettings", forKey: ._tag)
             try c.encode(settings, forKey: .settings)

@@ -171,6 +171,31 @@ describe("online State adapter", () => {
       }).pipe(Effect.provide(server.layer))
     }
   )
+  it.effect.each([11, 12])("gates Playback Settings before optimistic edits on v%i", (version) => {
+    const server = setup(version)
+    return Effect.gen(function* () {
+      const data = yield* DataLayer
+      yield* data.sync
+      const edit = change({
+        _tag: "SetAudioSettings",
+        subscriptionId: "show",
+        settings: { trimSilence: "off", normalizeVolume: false }
+      })
+      const recorded = yield* Effect.exit(data.record(edit))
+      expect(recorded._tag).toBe(version === 12 ? "Success" : "Failure")
+      const expected =
+        version === 12
+          ? {
+              defaults: {},
+              subscriptions: { show: { trimSilence: "off", normalizeVolume: false } }
+            }
+          : undefined
+      expect((yield* SubscriptionRef.get(data.state)).audioSettings).toEqual(expected)
+      yield* data.sync
+      expect(server.confirmed().audioSettings).toEqual(expected)
+      expect((yield* SubscriptionRef.get(data.status)).pending).toBe(0)
+    }).pipe(Effect.provide(server.layer))
+  })
   it.effect("retains edits recorded during a push and applies them after confirmed State", () => {
     const server = setup()
     return Effect.gen(function* () {

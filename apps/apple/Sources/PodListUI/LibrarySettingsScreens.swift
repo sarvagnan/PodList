@@ -185,6 +185,7 @@ private struct BringOverPreviewScreen: SwiftUI.View {
 }
 
 private struct GeneralLibrarySettingsFields: SwiftUI.View {
+    @AppStorage(ContextReplay.preference) private var resumeContext = false
     let library: LibraryModel
     @Bindable var editor: LibraryEditingModel
     let editing: PlaylistEditingModel
@@ -193,7 +194,7 @@ private struct GeneralLibrarySettingsFields: SwiftUI.View {
     init(library: LibraryModel, editor: LibraryEditingModel, editing: PlaylistEditingModel) {
         self.library = library; self.editor = editor; self.editing = editing
         _state = StateObject(wrappedValue: SheetState(GeneralSettingsEdits(
-            playback: library.state.playbackSettings, trashDays: library.state.trashDays ?? 30, drafts: editing.drafts)))
+            playback: library.state.playbackSettings, effects: library.state.audioSettings?.defaults ?? AudioChoices(), trashDays: library.state.trashDays ?? 30, drafts: editing.drafts)))
     }
     var body: some SwiftUI.View {
         Group {
@@ -214,6 +215,26 @@ private struct GeneralLibrarySettingsFields: SwiftUI.View {
                 Toggle("Volume Boost", isOn: field(\.volumeBoost, setting: "Volume Boost"))
                     .accessibilityLabel("Volume Boost")
                 playbackFailure("Volume Boost")
+                Picker("Trim Silence", selection: effect(\.trimSilence, fallback: .off)) {
+                    Text("Off").tag(TrimSilence.off)
+                    Text("Gentle").tag(TrimSilence.gentle)
+                    Text("Balanced").tag(TrimSilence.balanced)
+                    Text("Aggressive").tag(TrimSilence.aggressive)
+                }.help("Speed through long pauses without changing Episode positions.")
+                Toggle("Resume with Context", isOn: $resumeContext)
+                    .help("On this Mac, replay a few seconds after a longer pause.")
+                Toggle("Normalize Volume", isOn: effect(\.normalizeVolume, fallback: false))
+                    .help("Even out recordings. Volume Boost pauses while normalization is on.")
+                Picker("Enhance Speech", selection: effect(\.enhanceSpeech, fallback: .off)) {
+                    Text("Off").tag(EnhanceSpeech.off)
+                    Text("Light").tag(EnhanceSpeech.light)
+                    Text("Strong").tag(EnhanceSpeech.strong)
+                }
+                Toggle("Mono Audio", isOn: effect(\.monoAudio, fallback: false))
+                    .help("Hear both channels in either ear.")
+                if let error = draft.failures["Audio Effects"] {
+                    SettingFailure(message: error) { saveEffects() }
+                }
             }
             Section("Trash") {
                 Picker("Keep in Trash", selection: Binding(get: { draft.trashDays }, set: {
@@ -227,6 +248,7 @@ private struct GeneralLibrarySettingsFields: SwiftUI.View {
                 }
             }
         }
+        .onChange(of: library.state.audioSettings?.defaults) { _, value in draft.reconcile(effects: value ?? AudioChoices()) }
         .onChange(of: library.state.playbackSettings) { _, _ in reconcile() }
         .onChange(of: library.state.trashDays) { _, _ in reconcile() }
     }
@@ -234,6 +256,10 @@ private struct GeneralLibrarySettingsFields: SwiftUI.View {
     private func field<T>(_ path: WritableKeyPath<PlaybackSettings, T>, setting: String) -> Binding<T> {
         Binding(get: { draft.playback[keyPath: path] }, set: { draft.playback[keyPath: path] = $0; savePlayback(setting) })
     }
+    private func effect<T>(_ path: WritableKeyPath<AudioChoices, T?>, fallback: T) -> Binding<T> {
+        Binding(get: { draft.effects[keyPath: path] ?? fallback }, set: { draft.effects[keyPath: path] = $0; saveEffects() })
+    }
+    private func saveEffects() { draft.save(.setAudioSettings(subscriptionId: nil, settings: draft.effects), setting: "Audio Effects", using: editing) }
     private func savePlayback(_ setting: String) { draft.save(.setPlaybackSettings(settings: draft.playback), setting: setting, using: editing) }
     @ViewBuilder private func playbackFailure(_ setting: String) -> some SwiftUI.View {
         if let error = draft.failures[setting] { SettingFailure(message: error) { savePlayback(setting) } }

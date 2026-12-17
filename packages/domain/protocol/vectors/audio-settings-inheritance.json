@@ -1,0 +1,444 @@
+{
+  "name": "audio-settings-inheritance",
+  "description": "Explicit Off survives default and legacy edits. Replacing one scope leaves others alone, and clearing the override restores inheritance.",
+  "protocolVersion": 12,
+  "initial": {
+    "playlists": [
+      {
+        "id": "default",
+        "name": "Default",
+        "isDefault": true,
+        "clearOnPlayed": true,
+        "entries": [],
+        "cursor": null,
+        "history": [],
+        "timeline": []
+      }
+    ],
+    "activePlaylistId": "default",
+    "episodeStates": {},
+    "views": [],
+    "downloadRules": [],
+    "playbackSettings": {
+      "speed": 1,
+      "skipIntro": 0,
+      "skipOutro": 0,
+      "volumeBoost": false
+    }
+  },
+  "operations": [
+    {
+      "id": "audio-settings-inheritance-0",
+      "deviceId": "phone",
+      "sequence": 0,
+      "recordedAt": 1793750400000,
+      "change": {
+        "_tag": "SetAudioSettings",
+        "subscriptionId": null,
+        "settings": {
+          "trimSilence": "balanced",
+          "normalizeVolume": true,
+          "enhanceSpeech": "strong",
+          "monoAudio": true
+        }
+      }
+    },
+    {
+      "id": "audio-settings-inheritance-1",
+      "deviceId": "phone",
+      "sequence": 1,
+      "recordedAt": 1793750400000,
+      "change": {
+        "_tag": "SetAudioSettings",
+        "subscriptionId": "s",
+        "settings": {
+          "trimSilence": "off",
+          "normalizeVolume": false,
+          "enhanceSpeech": "off",
+          "monoAudio": false
+        }
+      }
+    },
+    {
+      "id": "audio-settings-inheritance-2",
+      "deviceId": "phone",
+      "sequence": 2,
+      "recordedAt": 1793750400000,
+      "change": {
+        "_tag": "SetAudioSettings",
+        "subscriptionId": "other",
+        "settings": {
+          "trimSilence": "gentle"
+        }
+      }
+    },
+    {
+      "id": "audio-settings-inheritance-3",
+      "deviceId": "phone",
+      "sequence": 3,
+      "recordedAt": 1793750400000,
+      "change": {
+        "_tag": "SetPlaybackSettings",
+        "settings": {
+          "speed": 1.2,
+          "skipIntro": 10,
+          "skipOutro": 5,
+          "volumeBoost": true
+        }
+      }
+    },
+    {
+      "id": "audio-settings-inheritance-4",
+      "deviceId": "phone",
+      "sequence": 4,
+      "recordedAt": 1793750400000,
+      "change": {
+        "_tag": "SetAudioSettings",
+        "subscriptionId": null,
+        "settings": {
+          "trimSilence": "aggressive",
+          "enhanceSpeech": "light",
+          "monoAudio": true
+        }
+      }
+    },
+    {
+      "id": "audio-settings-inheritance-5",
+      "deviceId": "phone",
+      "sequence": 5,
+      "recordedAt": 1793750400000,
+      "change": {
+        "_tag": "SetAudioSettings",
+        "subscriptionId": "s",
+        "settings": {}
+      }
+    },
+    {
+      "id": "audio-settings-inheritance-1",
+      "deviceId": "phone",
+      "sequence": 1,
+      "recordedAt": 1793750400000,
+      "change": {
+        "_tag": "SetAudioSettings",
+        "subscriptionId": "s",
+        "settings": {
+          "trimSilence": "off",
+          "normalizeVolume": false,
+          "enhanceSpeech": "off",
+          "monoAudio": false
+        }
+      }
+    }
+  ],
+  "expected": {
+    "playlists": [
+      {
+        "id": "default",
+        "name": "Default",
+        "isDefault": true,
+        "clearOnPlayed": true,
+        "entries": [],
+        "cursor": null,
+        "history": [],
+        "timeline": []
+      }
+    ],
+    "activePlaylistId": "default",
+    "episodeStates": {},
+    "views": [],
+    "downloadRules": [],
+    "playbackSettings": {
+      "speed": 1.2,
+      "skipIntro": 10,
+      "skipOutro": 5,
+      "volumeBoost": true
+    },
+    "audioSettings": {
+      "defaults": {
+        "trimSilence": "aggressive",
+        "enhanceSpeech": "light",
+        "monoAudio": true
+      },
+      "subscriptions": {
+        "other": {
+          "trimSilence": "gentle"
+        }
+      }
+    }
+  },
+  "checkpoints": [
+    {
+      "playlists": [
+        {
+          "id": "default",
+          "name": "Default",
+          "isDefault": true,
+          "clearOnPlayed": true,
+          "entries": [],
+          "cursor": null,
+          "history": [],
+          "timeline": []
+        }
+      ],
+      "activePlaylistId": "default",
+      "episodeStates": {},
+      "views": [],
+      "downloadRules": [],
+      "playbackSettings": {
+        "speed": 1,
+        "skipIntro": 0,
+        "skipOutro": 0,
+        "volumeBoost": false
+      },
+      "audioSettings": {
+        "defaults": {
+          "trimSilence": "balanced",
+          "normalizeVolume": true,
+          "enhanceSpeech": "strong",
+          "monoAudio": true
+        },
+        "subscriptions": {}
+      }
+    },
+    {
+      "playlists": [
+        {
+          "id": "default",
+          "name": "Default",
+          "isDefault": true,
+          "clearOnPlayed": true,
+          "entries": [],
+          "cursor": null,
+          "history": [],
+          "timeline": []
+        }
+      ],
+      "activePlaylistId": "default",
+      "episodeStates": {},
+      "views": [],
+      "downloadRules": [],
+      "playbackSettings": {
+        "speed": 1,
+        "skipIntro": 0,
+        "skipOutro": 0,
+        "volumeBoost": false
+      },
+      "audioSettings": {
+        "defaults": {
+          "trimSilence": "balanced",
+          "normalizeVolume": true,
+          "enhanceSpeech": "strong",
+          "monoAudio": true
+        },
+        "subscriptions": {
+          "s": {
+            "trimSilence": "off",
+            "normalizeVolume": false,
+            "enhanceSpeech": "off",
+            "monoAudio": false
+          }
+        }
+      }
+    },
+    {
+      "playlists": [
+        {
+          "id": "default",
+          "name": "Default",
+          "isDefault": true,
+          "clearOnPlayed": true,
+          "entries": [],
+          "cursor": null,
+          "history": [],
+          "timeline": []
+        }
+      ],
+      "activePlaylistId": "default",
+      "episodeStates": {},
+      "views": [],
+      "downloadRules": [],
+      "playbackSettings": {
+        "speed": 1,
+        "skipIntro": 0,
+        "skipOutro": 0,
+        "volumeBoost": false
+      },
+      "audioSettings": {
+        "defaults": {
+          "trimSilence": "balanced",
+          "normalizeVolume": true,
+          "enhanceSpeech": "strong",
+          "monoAudio": true
+        },
+        "subscriptions": {
+          "s": {
+            "trimSilence": "off",
+            "normalizeVolume": false,
+            "enhanceSpeech": "off",
+            "monoAudio": false
+          },
+          "other": {
+            "trimSilence": "gentle"
+          }
+        }
+      }
+    },
+    {
+      "playlists": [
+        {
+          "id": "default",
+          "name": "Default",
+          "isDefault": true,
+          "clearOnPlayed": true,
+          "entries": [],
+          "cursor": null,
+          "history": [],
+          "timeline": []
+        }
+      ],
+      "activePlaylistId": "default",
+      "episodeStates": {},
+      "views": [],
+      "downloadRules": [],
+      "playbackSettings": {
+        "speed": 1.2,
+        "skipIntro": 10,
+        "skipOutro": 5,
+        "volumeBoost": true
+      },
+      "audioSettings": {
+        "defaults": {
+          "trimSilence": "balanced",
+          "normalizeVolume": true,
+          "enhanceSpeech": "strong",
+          "monoAudio": true
+        },
+        "subscriptions": {
+          "s": {
+            "trimSilence": "off",
+            "normalizeVolume": false,
+            "enhanceSpeech": "off",
+            "monoAudio": false
+          },
+          "other": {
+            "trimSilence": "gentle"
+          }
+        }
+      }
+    },
+    {
+      "playlists": [
+        {
+          "id": "default",
+          "name": "Default",
+          "isDefault": true,
+          "clearOnPlayed": true,
+          "entries": [],
+          "cursor": null,
+          "history": [],
+          "timeline": []
+        }
+      ],
+      "activePlaylistId": "default",
+      "episodeStates": {},
+      "views": [],
+      "downloadRules": [],
+      "playbackSettings": {
+        "speed": 1.2,
+        "skipIntro": 10,
+        "skipOutro": 5,
+        "volumeBoost": true
+      },
+      "audioSettings": {
+        "defaults": {
+          "trimSilence": "aggressive",
+          "enhanceSpeech": "light",
+          "monoAudio": true
+        },
+        "subscriptions": {
+          "s": {
+            "trimSilence": "off",
+            "normalizeVolume": false,
+            "enhanceSpeech": "off",
+            "monoAudio": false
+          },
+          "other": {
+            "trimSilence": "gentle"
+          }
+        }
+      }
+    },
+    {
+      "playlists": [
+        {
+          "id": "default",
+          "name": "Default",
+          "isDefault": true,
+          "clearOnPlayed": true,
+          "entries": [],
+          "cursor": null,
+          "history": [],
+          "timeline": []
+        }
+      ],
+      "activePlaylistId": "default",
+      "episodeStates": {},
+      "views": [],
+      "downloadRules": [],
+      "playbackSettings": {
+        "speed": 1.2,
+        "skipIntro": 10,
+        "skipOutro": 5,
+        "volumeBoost": true
+      },
+      "audioSettings": {
+        "defaults": {
+          "trimSilence": "aggressive",
+          "enhanceSpeech": "light",
+          "monoAudio": true
+        },
+        "subscriptions": {
+          "other": {
+            "trimSilence": "gentle"
+          }
+        }
+      }
+    },
+    {
+      "playlists": [
+        {
+          "id": "default",
+          "name": "Default",
+          "isDefault": true,
+          "clearOnPlayed": true,
+          "entries": [],
+          "cursor": null,
+          "history": [],
+          "timeline": []
+        }
+      ],
+      "activePlaylistId": "default",
+      "episodeStates": {},
+      "views": [],
+      "downloadRules": [],
+      "playbackSettings": {
+        "speed": 1.2,
+        "skipIntro": 10,
+        "skipOutro": 5,
+        "volumeBoost": true
+      },
+      "audioSettings": {
+        "defaults": {
+          "trimSilence": "aggressive",
+          "enhanceSpeech": "light",
+          "monoAudio": true
+        },
+        "subscriptions": {
+          "other": {
+            "trimSilence": "gentle"
+          }
+        }
+      }
+    }
+  ]
+}

@@ -54,8 +54,8 @@ internal fun SettingsScreen(data: ScreenData, session: Session, open: (String) -
     LaunchedEffect(reveal) {
         if (reveal != null && reveal!!.token != revealed && reveal!!.route == "settings") {
             val key = reveal!!.key
-            val index = if (key in playbackKeys) playbackKeys.indexOf(key) + 2 else if (key == SettingKey.FeedRefresh) 8 else {
-                val retentionIndex = 12 + (if (opml.selection != null) 1 else 0) + (if (opml.progress != null) 1 else 0) + (if (busy) 1 else 0) +
+            val index = if (key in playbackKeys) playbackKeys.indexOf(key) + 2 else if (key == SettingKey.FeedRefresh) 9 else {
+                val retentionIndex = 13 + (if (opml.selection != null) 1 else 0) + (if (opml.progress != null) 1 else 0) + (if (busy) 1 else 0) +
                     (if (!busy && opml.progress?.remaining?.isNotEmpty() == true) 1 else 0) +
                     (if (error != null) 1 else 0) + (if (summary != null) 1 else 0)
                 if (key == SettingKey.TrashRetention) retentionIndex else retentionIndex + 2
@@ -83,7 +83,7 @@ internal fun SettingsScreen(data: ScreenData, session: Session, open: (String) -
         }
     }
     LaunchedEffect(opml.selection, error) {
-        if (opml.selection != null || error != null) listState.animateScrollToItem(9)
+        if (opml.selection != null || error != null) listState.animateScrollToItem(10)
     }
     LazyColumn(modifier = Modifier.fillMaxSize().dragAndDropTarget(
         shouldStartDragAndDrop = { event -> !busy && event.mimeTypes().any {
@@ -95,6 +95,11 @@ internal fun SettingsScreen(data: ScreenData, session: Session, open: (String) -
         item { Section(stringResource(R.string.playback_settings)) }
         item { Hint(stringResource(R.string.settings_inheritance)) }
         playbackKeys.forEach { key -> item(key = key) { PlaybackSettingsEditor(data.state.playbackSettings, key) } }
+        item(key = "audio") {
+            AudioSettingsEditor(data.state, session)
+            val recovery by model.resumeContext.collectAsStateWithLifecycle()
+            SwitchRow(stringResource(R.string.context_resume), recovery, stringResource(R.string.context_resume_help), model::setResumeContext)
+        }
         item { Section(stringResource(R.string.m4_your_listening)); SettingsRow(stringResource(R.string.m4_listening_stats), stringResource(R.string.m4_stats_hint)) { open("listening-stats") } }
         item { Section(stringResource(R.string.m4_your_podcasts)) }
         item(key = SettingKey.FeedRefresh) { ValueRow(stringResource(R.string.check_feeds), stringResource(feedCheckLabel(FeedPolling.minutesOf(data.state))), help = stringResource(R.string.check_feeds_help)) { feedCheck = true } }

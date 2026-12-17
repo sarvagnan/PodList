@@ -14,6 +14,8 @@ object EditUndo {
         is Change.MarkPlayed -> EpisodeActions.undoPlayed(before, listOf(change.episodeId), at)
         is Change.MarkUnplayed -> EpisodeActions.undoPlayed(before, listOf(change.episodeId), at)
         is Change.RenamePlaylist -> before.playlists.find { it.id == change.playlistId }?.let { listOf(Change.RenamePlaylist(it.id, it.name)) }.orEmpty()
+        is Change.SetAudioSettings -> listOf(change.copy(settings =
+            (before.audioSettings ?: AudioSettings.Empty).choices(change.subscriptionId)))
         is Change.SetPlaybackSettings -> listOf(Change.SetPlaybackSettings(before.playbackSettings))
         is Change.SetTrashDays -> listOf(Change.SetTrashDays(before.trashDays ?: 30))
         is Change.SetFeedRefreshInterval -> listOf(Change.SetFeedRefreshInterval(FeedPolling.minutesOf(before)))

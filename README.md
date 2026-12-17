@@ -57,7 +57,7 @@ A few things are worth knowing before you read the code:
 
 - **SQLite everywhere.** The server and every offline-capable client keep the same schema, so a View is the same query on each of them.
 - **One set of rules, checked in every language.** The rules live in `packages/domain`. The Kotlin and Swift apps reimplement them, and all three must pass the same JSON test vectors in `packages/domain/protocol`. Those vectors, not any one implementation, define correct behaviour. See the [protocol docs](docs/protocol/README.md).
-- **Audio comes straight from the podcast's host.** The server is not in the path for playback, so listening keeps working when the server is unreachable.
+- **Playback uses the publisher’s audio or a downloaded copy.** Android, Mac, web and Electron share the [Rust audio processor](packages/audio/src/lib.rs). Browser playback can use the server proxy for cross-origin audio processing and fall back to the direct URL. See [Playback Settings and audio verification](docs/performance/playback-effects.md) for client support and limitations.
 - **The server has no login.** It is meant to be reachable only over a private network such as Tailscale. Do not expose it to the internet as it is. See [ADR 0004](docs/adr/0004-tailnet-is-the-auth-boundary.md).
 
 ## Running it
@@ -104,7 +104,7 @@ For a permanent install, [deploy/README.md](deploy/README.md) describes the setu
 ### The apps
 
 - **Android:** open `apps/android` in Android Studio, or run `./gradlew assembleDebug` there. See [apps/android/README.md](apps/android/README.md) for the toolchain.
-- **Mac:** run `swift run PodListMac` from `apps/apple`. See [apps/apple/README.md](apps/apple/README.md).
+- **Mac:** build the shared Rust engine with `sh scripts/audio/build-apple.sh` from the repository root, then run `swift run PodListMac` from `apps/apple`. See [apps/apple/README.md](apps/apple/README.md).
 - **Electron:** `pnpm --filter @podlist/desktop build:app` builds `PodList.app` into `packages/desktop/out/`. `pnpm desktop:install` pulls the latest `main`, builds, and copies the app into `/Applications`.
 
 Each app asks for a server address on first launch. On Android and the Mac you can skip that and use the app on its own, then connect to a server later and bring your library across.

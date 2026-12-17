@@ -150,6 +150,14 @@ Downloads from automatic cleanup. A Star does not itself request a download.
 
 ## Toolchain
 
+The app builds its [shared audio engine](../../packages/audio) from Rust through CMake. Install the stable toolchain with rustup, add the following targets and install NDK 27.1.12297006 and CMake 3.22.1 in the SDK manager. The domain and data JVM modules run independently. App JVM tests also compile the production JNI bridge for the host and require a C compiler and JDK headers.
+
+```sh
+rustup target add --toolchain stable aarch64-linux-android armv7-linux-androideabi i686-linux-android x86_64-linux-android
+```
+
+See [Playback Settings and audio verification](../../docs/performance/playback-effects.md) for source timing, pause recovery and test fixtures.
+
 Pinned stable versions (checked 8 November 2026):
 
 | Component | Version |

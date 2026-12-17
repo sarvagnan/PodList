@@ -37,6 +37,46 @@ jobs:
           path: /tmp/podlist-playwright/results
           retention-days: 7
 
+  audio:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v5
+      - name: Prepare Rust for all audio targets
+        run: |
+          rustup toolchain install stable --profile minimal --component clippy,rustfmt
+          rustup target add --toolchain stable wasm32-unknown-unknown aarch64-linux-android armv7-linux-androideabi i686-linux-android x86_64-linux-android
+      - name: Check formatting, strict lints, unit tests and generated cases
+        run: sh scripts/audio/check-rust.sh
+      - name: Check shipped and freshly compiled WebAssembly against the audio worklet
+        run: |
+          node scripts/audio/verify-worklet.mjs
+          sh scripts/audio/build-wasm.sh
+          node scripts/audio/verify-worklet.mjs
+      - name: Audit locked dependencies including test tools
+        working-directory: packages/audio
+        run: |
+          cargo +stable install --locked cargo-deny --version 0.22.3
+          cargo +stable deny --locked check -D warnings
+
+  audio-safety:
+    runs-on: ubuntu-latest
+    timeout-minutes: 25
+    defaults:
+      run:
+        working-directory: packages/audio
+    steps:
+      - uses: actions/checkout@v5
+      - name: Check native buffers, handle lifetimes and timing with Miri
+        run: |
+          rustup toolchain install nightly-2026-11-28 --profile minimal --component miri,rust-src
+          cargo +nightly-2026-11-28 miri test --lib --locked
+      - name: Prove bounded silence and replay decisions
+        run: |
+          cargo +stable install --locked kani-verifier --version 0.68.0
+          cargo +stable kani setup
+          cargo +stable kani --output-format terse
+
   kotlin:
     runs-on: ubuntu-latest
     timeout-minutes: 15
@@ -82,6 +122,10 @@ jobs:
       # targets). PodListUITests is excluded on hosted macOS runners because it includes
       # tests that require a window server, drag-and-drop, or local Unix sockets (such as
       # AutomationTests, EpisodeDropTests and NSWindow/NSHostingView layout tests).
+      - name: Build and test shared audio
+        run: |
+          cargo +stable test --locked --manifest-path packages/audio/Cargo.toml
+          sh scripts/audio/build-apple.sh
       - name: Apple domain, data and protocol-conformance tests
         working-directory: apps/apple
         run: |

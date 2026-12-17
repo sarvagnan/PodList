@@ -232,8 +232,8 @@ class AppModel(application: Application) : AndroidViewModel(application) {
             val inverse = try {
                 withContext(Dispatchers.IO) { current.db.reversibleEdit(listOf(change), System.currentTimeMillis()) }
             } catch (error: UnsupportedServerChange) {
-                if (change !is Change.SetFeedRefreshInterval) throw error
-                if (session.value === current) messages.trySend(AppMessage(R.string.feed_check_server_update, feedbackSheet = sheet))
+                if (change !is Change.SetFeedRefreshInterval && change !is Change.SetAudioSettings) throw error
+                if (session.value === current) messages.trySend(AppMessage(if (change is Change.SetAudioSettings) R.string.audio_server_update else R.string.feed_check_server_update, feedbackSheet = sheet))
                 return@withLock
             }
             val namedArgs = if (formatArgs.isNotEmpty()) formatArgs else withContext(Dispatchers.IO) { when (change) {
@@ -286,6 +286,11 @@ class AppModel(application: Application) : AndroidViewModel(application) {
     }
 
     private val preferences = application.getSharedPreferences("connection", 0)
+    internal val resumeContext = MutableStateFlow(preferences.getBoolean("resumeContext", false))
+    internal fun setResumeContext(enabled: Boolean) {
+        preferences.edit().putBoolean("resumeContext", enabled).apply()
+        resumeContext.value = enabled
+    }
     private val deviceSettings by lazy { DeviceSettingsStore(File(application.filesDir, "device-settings.properties")) }
     private var serverDraftWriter: DraftWriteBuffer? = null
     private var savedServerDraft: DraftCheckpoint? = null

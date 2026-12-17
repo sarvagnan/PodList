@@ -12,13 +12,19 @@ import { FeedRefreshSettings } from "../components/library/DesktopFeedRefresh.ts
 import { ExportOpml } from "../components/library/ExportOpml.tsx"
 import { OpmlFlow } from "../components/library/OpmlFlow.tsx"
 import { LoadingRows } from "../components/lists/ListRow.tsx"
+import { AudioFields } from "../components/library/AudioFields.tsx"
 import { fieldControl, SettingsRow } from "../components/lists/SettingsRow.tsx"
 import { DesktopAppearanceSettings } from "../components/shell/DesktopAppearanceSettings.tsx"
 import { DesktopConnectionSettings } from "../components/shell/DesktopConnectionSettings.tsx"
 import { desktopBuild } from "../components/shell/DesktopPanes.tsx"
 import { showGettingStarted } from "../components/shell/FirstRun.tsx"
 import { PageHeader } from "../components/shell/PageHeader.tsx"
-import { desktopSettingsPane, episodeSwipe, singleKeyShortcuts } from "../lib/remembered.ts"
+import {
+  desktopSettingsPane,
+  episodeSwipe,
+  resumeContext,
+  singleKeyShortcuts
+} from "../lib/remembered.ts"
 import {
   hasTouchInput,
   isSwipeAction,
@@ -84,6 +90,7 @@ function SettingsScreen() {
   useEffect(() => {
     if (opml && loaded) section.current?.focus()
   }, [opml, loaded])
+  const [replay, setReplay] = useState(resumeContext.get)
   const [singleKeys, setSingleKeys] = useState(singleKeyShortcuts.get)
   if (state === null) return <LoadingRows label="Loading settings" />
   const settings = state.playbackSettings
@@ -178,6 +185,25 @@ function SettingsScreen() {
               value={String(settings.volumeBoost)}
               onChange={(event) => set({ volumeBoost: event.target.value === "true" })}
               className={fieldControl}
+            >
+              <option value="false">Off</option>
+              <option value="true">On</option>
+            </select>
+          </SettingsRow>
+          <AudioFields audio={state.audioSettings} />
+          <SettingsRow
+            label="Resume with context"
+            htmlFor={`${id}-context`}
+            help="Replay a few seconds after a longer pause on this device."
+          >
+            <select
+              className={fieldControl}
+              id={`${id}-context`}
+              value={String(replay)}
+              onChange={(event) => {
+                resumeContext.set(event.target.value === "true")
+                setReplay(resumeContext.get())
+              }}
             >
               <option value="false">Off</option>
               <option value="true">On</option>

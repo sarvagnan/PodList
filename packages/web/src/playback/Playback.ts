@@ -1,4 +1,5 @@
 import {
+  AudioSettings,
   Listening,
   Operation,
   PlaybackSession,
@@ -48,6 +49,7 @@ export interface NowPlaying {
   readonly position: number
   readonly duration: number | null
   readonly error: string | null
+  readonly trimmed?: number
   readonly note?: string | null
   /** The Episode's Chapters, in order; empty when it has none (or they aren't known yet). */
   readonly chapters: ReadonlyArray<PlayerChapter>
@@ -243,6 +245,11 @@ export class Playback extends Context.Service<
             const { threshold, subscriptionId, override, audioUrl, ...info } =
               yield* engine.playbackEpisode(next.entry.episodeId)
             const settings = effectiveSettings(state.playbackSettings, override)
+            const effects = AudioSettings.resolve(
+              state.audioSettings,
+              subscriptionId ?? "",
+              settings.volumeBoost
+            )
             // Skip intro: an Episode started from (near) the beginning starts after it.
             const startAt =
               settings.skipIntro > 0 &&
@@ -264,14 +271,15 @@ export class Playback extends Context.Service<
             }
             yield* player.load({
               ...(yield* sources(track.episodeId, audioUrl)),
-              volumeBoost: settings.volumeBoost,
+              effects,
+              volumeBoost: effects.volumeBoost,
               title: track.title,
               podcast: track.podcast,
               artworkUrl: lockScreenArt(track.artworkUrl),
               startAt: track.position
             })
             yield* player.setRate(settings.speed)
-            yield* player.setVolumeBoost(settings.volumeBoost)
+            yield* player.setVolumeBoost(effects.volumeBoost)
             loaded = {
               generation,
               playlistId: track.playlistId,
@@ -424,7 +432,15 @@ export class Playback extends Context.Service<
           if (!holding(yield* SubscriptionRef.get(now))) {
             yield* follow(yield* SubscriptionRef.get(engine.state))
           }
-          if ((yield* SubscriptionRef.get(now)) === null) return
+          const current = yield* SubscriptionRef.get(now)
+          if (current === null) return
+          if (loaded && player.setContextLimits) {
+            const settings = effectiveSettings(state.playbackSettings, loaded.override)
+            yield* player.setContextLimits(
+              settings.skipIntro,
+              current.chapters.map((chapter) => chapter.start)
+            )
+          }
           yield* start
         })
 
@@ -579,6 +595,7 @@ export class Playback extends Context.Service<
                       ? {
                           ...n,
                           position: event.seconds,
+                          trimmed: event.trimmed ?? 0,
                           duration: event.duration ?? n.duration
                         }
                       : n
@@ -696,6 +713,12 @@ export class Playback extends Context.Service<
         yield* SubscriptionRef.changes(engine.state).pipe(
           Stream.runForEach((state) =>
             Effect.gen(function* () {
+              if (player.setEffects && loaded) {
+                const boost = effectiveSettings(state.playbackSettings, loaded.override).volumeBoost
+                yield* player.setEffects(
+                  AudioSettings.resolve(state.audioSettings, loaded.subscriptionId ?? "", boost)
+                )
+              }
               if (holding(yield* SubscriptionRef.get(now))) return
               yield* follow(state)
             })
@@ -714,15 +737,20 @@ export class Playback extends Context.Service<
             const { threshold, audioUrl, ...info } = yield* engine.playbackEpisode(
               current.episodeId
             )
+            const state = yield* SubscriptionRef.get(engine.state)
+            active.override = info.override
+            const settings = effectiveSettings(state.playbackSettings, info.override)
+            const effects = AudioSettings.resolve(
+              state.audioSettings,
+              info.subscriptionId ?? "",
+              settings.volumeBoost
+            )
             if (audioUrl !== null && active.audioUrl !== audioUrl) {
               active.audioUrl = audioUrl
-              const settings = effectiveSettings(
-                (yield* SubscriptionRef.get(engine.state)).playbackSettings,
-                info.override
-              )
               yield* player.load({
                 ...(yield* sources(current.episodeId, audioUrl)),
-                volumeBoost: settings.volumeBoost,
+                effects,
+                volumeBoost: effects.volumeBoost,
                 title: info.title,
                 podcast: info.podcast,
                 artworkUrl: lockScreenArt(info.artworkUrl),
@@ -730,7 +758,7 @@ export class Playback extends Context.Service<
               })
               yield* player.setRate(current.speed)
               if (current.playing) yield* start
-            }
+            } else if (player.setEffects) yield* player.setEffects(effects)
             active.threshold = threshold
             active.subscriptionId = info.subscriptionId
             if (

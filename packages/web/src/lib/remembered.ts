@@ -116,3 +116,8 @@ export const desktopSettingsPane = {
   get: () => (read("settings-pane") === "automation" ? "automation" : "general"),
   set: (pane: "general" | "automation") => write("settings-pane", pane)
 }
+
+export const resumeContext = {
+  get: () => read("resume-context") === "on",
+  set: (on: boolean) => write("resume-context", on ? "on" : null)
+}

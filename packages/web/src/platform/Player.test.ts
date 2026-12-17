@@ -1,4 +1,8 @@
+import { ContextReplay } from "./ContextReplay.ts"
 import { describe, expect, it } from "@effect/vitest"
+import { vi } from "vitest"
+import { resumeContext } from "../lib/remembered.ts"
+import { audioModule, effectsNode } from "./Effects.ts"
 import { Effect, Stream } from "effect"
 import { Player, type PlayerEvent, type Track } from "./Player.ts"
 
@@ -27,7 +31,48 @@ const fixture = (fails: (url: string) => boolean) => {
   return { elements, layer: Player.layerBrowser(create) }
 }
 
+it("renders the shared processor in a real browser audio worklet", async () => {
+  const ctx = new OfflineAudioContext(2, 48000, 48000)
+  const data = ctx.createBuffer(2, 48000, 48000)
+  data.getChannelData(1).fill(0.2)
+  const source = ctx.createBufferSource()
+  source.buffer = data
+  const node = await effectsNode(ctx, {
+    trimSilence: "off",
+    monoAudio: true,
+    normalizeVolume: false,
+    enhanceSpeech: "off",
+    volumeBoost: false
+  })
+  source.connect(node).connect(ctx.destination)
+  source.start(0)
+  const rendered = await ctx.startRendering()
+  for (const c of [0, 1]) expect(rendered.getChannelData(c)[24000]).toBeCloseTo(0.1, 4)
+})
+
 describe("Player source fallback", () => {
+  it.live("plays directly when synced effects need a worklet this browser lacks", () => {
+    const fake = fixture(() => false)
+    return Effect.gen(function* () {
+      const player = yield* Player
+      vi.stubGlobal("AudioWorkletNode", undefined)
+      const effects = {
+        trimSilence: "off",
+        normalizeVolume: true,
+        monoAudio: true,
+        enhanceSpeech: "light",
+        volumeBoost: false
+      } as const
+      yield* player.load({ ...track, effects })
+      yield* player.play
+      const audio = fake.elements.at(-1)
+      expect(audio?.src).toBe(track.url)
+      expect(audio?.currentTime).toBe(track.startAt)
+      expect(audio?.crossOrigin).toBeNull()
+      yield* player.setEffects!({ ...effects, monoAudio: false })
+      expect(fake.elements.at(-1)).toBe(audio)
+    }).pipe(Effect.provide(fake.layer), Effect.ensuring(Effect.sync(() => vi.unstubAllGlobals())))
+  })
   it.live(
     "defers attaching audio until play, uses preload=none, and preserves Position and speed on fallback",
     () => {
@@ -186,5 +231,121 @@ describe("Player (<audio> + Media Session)", () => {
       expect(first?._tag === "Position" && first.seconds >= 1).toBe(true)
       expect(navigator.mediaSession.metadata?.title).toBe("t")
     }).pipe(Effect.provide(Player.layerWeb))
+  )
+})
+
+it("detects right-channel speech, restores the user's speed and leaves dry samples intact", async () => {
+  const ctx = new OfflineAudioContext(2, 48000, 48000)
+  const data = ctx.createBuffer(2, 48000, 48000)
+  data.getChannelData(1).fill(0.02, 28800)
+  const source = ctx.createBufferSource()
+  source.buffer = data
+  const node = await effectsNode(ctx, {
+    trimSilence: "balanced",
+    monoAudio: false,
+    normalizeVolume: false,
+    enhanceSpeech: "off",
+    volumeBoost: false
+  })
+  const events: Array<{ factor: number; speechStart: boolean; at: number }> = []
+  node.port.onmessage = ({ data }) => events.push(data)
+  source.connect(node).connect(ctx.destination)
+  source.start()
+  const output = await ctx.startRendering()
+  await vi.waitFor(() => expect(events.at(-1)?.speechStart).toBe(true))
+  expect(events[0]?.factor).toBe(2)
+  expect(events[0]?.at).toBeCloseTo(0.37, 2)
+  expect(events.at(-1)?.factor).toBe(1)
+  expect(events.at(-1)?.at).toBeCloseTo(0.61, 2)
+  expect(output.getChannelData(1)[30000]).toBeCloseTo(0.02, 6)
+  expect(output.getChannelData(0)[30000]).toBe(0)
+})
+
+it("uses the shared resume policy and never steps back twice", async () => {
+  const replay = new ContextReplay()
+  await replay.prepare()
+  replay.remember(35, 0)
+  expect(replay.consume(35, 0, 9999)).toBeNull()
+  replay.onset(30.22)
+  replay.remember(35, 10000)
+  expect(replay.consume(35, 28, 70000)).toBe(30.22)
+  replay.remember(31, 80000)
+  expect(replay.consume(31, 28, 800000)).toBeNull()
+  replay.clear()
+  replay.remember(120, 0)
+  expect(replay.consume(120, 115, 650000)).toBe(115)
+})
+
+it.live(
+  "temporarily speeds up a real media element and restores its preferred rate on disable",
+  () => {
+    let element: HTMLAudioElement
+    const url = silentWav(5)
+    const layer = Player.layerBrowser(() => {
+      element = new Audio()
+      return element
+    })
+    const settings = {
+      trimSilence: "balanced",
+      monoAudio: false,
+      normalizeVolume: false,
+      enhanceSpeech: "off",
+      volumeBoost: false
+    } as const
+    return Effect.gen(function* () {
+      const player = yield* Player
+      yield* player.load({ ...track, startAt: 0, url, effects: settings })
+      yield* player.setRate(1.25)
+      yield* player.play
+      yield* Effect.promise(() =>
+        vi.waitFor(() => expect(element.playbackRate).toBe(2.5), { timeout: 3500 })
+      )
+      const before = element!.currentTime
+      yield* player.setEffects!({ ...settings, trimSilence: "off" })
+      expect(element!.playbackRate).toBe(1.25)
+      yield* Effect.sleep("250 millis")
+      expect(element!.currentTime).toBeGreaterThan(before)
+      expect(element!.playbackRate).toBe(1.25)
+    }).pipe(Effect.provide(layer), Effect.ensuring(Effect.sync(() => URL.revokeObjectURL(url))))
+  }
+)
+
+it.live("applies local context once and respects a subsequent explicit seek", () => {
+  const fake = fixture(() => false)
+  const prior = resumeContext.get()
+  const clock = vi.spyOn(performance, "now")
+  return Effect.gen(function* () {
+    resumeContext.set(true)
+    const player = yield* Player
+    yield* player.load(track)
+    yield* player.play
+    const element = fake.elements.at(-1)!
+    Object.defineProperty(element, "paused", { value: false })
+    Object.defineProperty(element, "seeking", { value: false })
+    yield* player.setContextLimits!(0, [0, 21])
+    clock.mockReturnValue(1000)
+    yield* player.pause
+    yield* Effect.promise(() => audioModule())
+    clock.mockReturnValue(62000)
+    yield* player.play
+    expect(element.currentTime).toBe(21)
+    yield* player.pause
+    clock.mockReturnValue(130000)
+    yield* player.play
+    expect(element.currentTime).toBe(21)
+    element.currentTime = 45
+    yield* player.pause
+    yield* player.seek(50)
+    clock.mockReturnValue(250000)
+    yield* player.play
+    expect(element.currentTime).toBe(50)
+  }).pipe(
+    Effect.provide(fake.layer),
+    Effect.ensuring(
+      Effect.sync(() => {
+        clock.mockRestore()
+        resumeContext.set(prior)
+      })
+    )
   )
 })

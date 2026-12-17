@@ -134,6 +134,8 @@ public enum EditUndo {
         case let .setStar(id, _): return [.setStar(episodeId: id, starred: before.episodeStates[id]?.starred == true)]
         case let .markPlayed(id, _), let .markUnplayed(id): return EpisodeActions.undoPlayed(before, ids: [id], at: at)
         case let .renamePlaylist(id, _): return playlist(id).map { [.renamePlaylist(playlistId: id, name: $0.name)] } ?? []
+        case let .setAudioSettings(id, _):
+            return [.setAudioSettings(subscriptionId: id, settings: before.audioSettings?.choices(for: id) ?? AudioChoices())]
         case .setPlaybackSettings: return [.setPlaybackSettings(settings: before.playbackSettings)]
         case .setTrashDays: return [.setTrashDays(days: before.trashDays ?? 30)]
         case .setFeedRefreshInterval: return [.setFeedRefreshInterval(minutes: FeedRefreshInterval.minutes(before))]

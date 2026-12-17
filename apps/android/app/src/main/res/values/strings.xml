@@ -653,4 +653,21 @@
     <string name="opml_library_finished">Imported %1$d of %2$d. Open Settings for results and retry.</string>
     <string name="sync_update_required">Update PodList to keep syncing. Local edits are kept. Update, then retry.</string>
     <string name="sync_server_update_required">Update the PodList server to keep syncing. Local edits are kept. Update, then retry.</string>
+    <string name="trim_silence">Trim silence</string>
+    <string name="trim_help">Shorten long pauses without changing speech speed.</string>
+    <string name="trim_gentle">Gentle</string>
+    <string name="trim_balanced">Balanced</string>
+    <string name="trim_aggressive">Aggressive</string>
+    <string name="normalize_volume">Normalize volume</string>
+    <string name="normalize_help">Even out loud and quiet recordings. Volume boost pauses while this is on.</string>
+    <string name="enhance_speech">Enhance speech</string>
+    <string name="speech_help">Bring voices forward and soften loud passages.</string>
+    <string name="speech_light">Light</string>
+    <string name="speech_strong">Strong</string>
+    <string name="mono_audio">Mono audio</string>
+    <string name="mono_help">Hear both channels in either ear.</string>
+    <string name="audio_server_update">Connect to a server supporting protocol 12 to change audio effects.</string>
+    <string name="context_resume">Resume with context</string>
+    <string name="context_resume_help">After a pause of 10 seconds or more, replay up to 12 seconds on this device.</string>
+    <string name="trimmed_audio">Trimmed %1$d seconds of pauses in this Episode, before speed changes.</string>
 </resources>

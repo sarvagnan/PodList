@@ -20,6 +20,8 @@ final class FakePlayerClock: Sendable {
     var isPlaying = false
     var event: (@MainActor (PlayerAudioEvent) -> Void)?
     var loads: [(URL, Double, Double, Bool)] = []
+    var effects: ResolvedAudio?
+    func configure(_ value: ResolvedAudio) { effects = value }
     func load(_ url: URL, position: Double, speed: Double, boost: Bool, play: Bool) {
         self.position = position; loads.append((url, position, speed, boost)); isPlaying = play
         if play { event?(.playing) }
@@ -803,3 +805,50 @@ func phoneQueueEditsPreserveBothPlaylistsAndLoadedAudio(paused: Bool) async thro
     await player.settle()
     #expect(audio.isPlaying)
 }
+
+@MainActor @Test func effectsFollowTheLoadedSubscriptionWithoutRestartingPlayback() async throws {
+    let (db, player, audio, _) = try await playbackFixture()
+    try await db.setMeta("serverProtocolVersion", "12")
+    player.play(); await player.settle()
+    audio.tick(15); await player.settle()
+    let loads = audio.loads.count
+    try await db.record(.setAudioSettings(subscriptionId: nil, settings: .init(
+        normalizeVolume: true, enhanceSpeech: .strong, monoAudio: true)), at: 100)
+    player.refresh(); await player.settle()
+    #expect(audio.effects?.normalizeVolume == true && audio.effects?.volumeBoost == false)
+    #expect(audio.effects?.monoAudio == true)
+    try await db.record(.setAudioSettings(subscriptionId: "s", settings: .init(
+        normalizeVolume: false, monoAudio: false)), at: 200)
+    player.refresh(); await player.settle()
+    #expect(audio.effects?.normalizeVolume == false && audio.effects?.volumeBoost == true)
+    #expect(audio.effects?.monoAudio == false && audio.effects?.enhanceSpeech == .strong)
+    #expect(audio.loads.count == loads && audio.position == 15 && audio.isPlaying)
+    await player.shutdown()
+}
+
+#if os(macOS)
+@MainActor @Test func contextReplayIsLocalAndAnExplicitSeekWins() async throws {
+    let (db, player, audio, clock) = try await playbackFixture(intro: 10)
+    player.resumeWithContext = { true }
+    player.play(); await player.settle()
+    clock.advance(20); audio.tick(30); await player.settle()
+    player.pause(); await player.settle()
+    clock.advance(65)
+    player.play(); await player.settle()
+    #expect(audio.position == 25)
+    let saved = try await db.loadState()
+    #expect(saved.playlists[0].entries.first?.position == 30)
+    clock.advance(1); audio.tick(26); await player.settle()
+    player.pause(); await player.settle()
+    clock.advance(65)
+    player.play(); await player.settle()
+    #expect(audio.position == 26)
+    clock.advance(9); audio.tick(35); await player.settle()
+    player.pause(); await player.settle()
+    player.seek(45); await player.settle()
+    clock.advance(65)
+    player.play(); await player.settle()
+    #expect(audio.position == 45)
+    await player.shutdown()
+}
+#endif

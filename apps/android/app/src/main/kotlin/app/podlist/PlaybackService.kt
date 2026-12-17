@@ -51,6 +51,7 @@ internal interface PlaybackHost {
     fun toggle()
     fun seek(seconds: Double)
     fun speed(value: Float)
+    val trimmedSeconds: Double get() = 0.0
     fun sleep(timer: SleepTimer?)
     fun restore()
     fun flush()
@@ -91,12 +92,15 @@ class PlaybackService : MediaLibraryService(), PlaybackHost {
     private var error = false
     private var generation = 0L
     private var internalChange = false
+    private val processor = PodcastProcessor()
+    override val trimmedSeconds get() = processor.trimmedSeconds
+    private val contextResume = ResumeContext()
     private var enhancer: LoudnessEnhancer? = null
 
     override fun onCreate() {
         super.onCreate()
         val http = DefaultHttpDataSource.Factory().setUserAgent("PodList Android").setConnectTimeoutMs(10_000).setReadTimeoutMs(10_000).setAllowCrossProtocolRedirects(true)
-        audio = ExoPlayer.Builder(this)
+        audio = ExoPlayer.Builder(this, PodcastRenderers(this, processor))
             .setMediaSourceFactory(DefaultMediaSourceFactory(DefaultDataSource.Factory(this, http)))
             .setAudioAttributes(AudioAttributes.Builder().setUsage(C.USAGE_MEDIA).setContentType(C.AUDIO_CONTENT_TYPE_SPEECH).build(), true)
             .setHandleAudioBecomingNoisy(true).setWakeMode(C.WAKE_MODE_LOCAL)
@@ -167,6 +171,7 @@ class PlaybackService : MediaLibraryService(), PlaybackHost {
                 if (internalChange) return
                 enqueueAudio {
                     if (reason == Player.DISCONTINUITY_REASON_SEEK) {
+                        contextResume.clear()
                         recordEvent(ListeningSession.Event.Position(oldPosition.positionMs / 1000.0, knownDuration()))
                         recordEvent(ListeningSession.Event.Seek(newPosition.positionMs / 1000.0))
                     }
@@ -193,6 +198,12 @@ class PlaybackService : MediaLibraryService(), PlaybackHost {
             }
         }
         scope.launch { model.revision.collect { events.refresh() } }
+        scope.launch {
+            model.resumeContext.collect { enabled ->
+                processor.detectBoundaries = enabled
+                if (!enabled) contextResume.clear()
+            }
+        }
         // Car lists refresh off the playback queue, so transport commands never wait behind them.
         scope.launch { model.revision.collectLatest { refreshBrowsers() } }
         scope.launch {
@@ -293,6 +304,7 @@ class PlaybackService : MediaLibraryService(), PlaybackHost {
             state to PlaybackPolicy.target(state)
         }
         if (target == null) {
+            contextResume.clear()
             if (info != null) event(ListeningSession.Event.Flush)
             internalChange = true
             audio.stop(); audio.clearMediaItems()
@@ -305,6 +317,7 @@ class PlaybackService : MediaLibraryService(), PlaybackHost {
         if (!force && info?.episodeId == entry.episodeId && playlistId == playlist.id && accounting?.finished == false) {
             if (!audio.playWhenReady && entry.positionAt > reportAt && kotlin.math.abs(position() - entry.position) >= 1) {
                 event(ListeningSession.Event.Discontinuity)
+                contextResume.clear()
                 internalChange = true; audio.seekTo((entry.position * 1000).toLong()); internalChange = false
                 event(ListeningSession.Event.RemotePosition(entry.position, entry.positionAt))
                 reportAt = entry.positionAt
@@ -314,8 +327,10 @@ class PlaybackService : MediaLibraryService(), PlaybackHost {
         event(ListeningSession.Event.Flush)
         loadedSession = session
         playlistId = playlist.id
+        contextResume.clear()
+        processor.beginEntry()
         info = withContext(Dispatchers.IO) { session.db.playbackMetadata(entry.episodeId) }
-        settings = PlaybackPolicy.settings(state.playbackSettings, info!!.override)
+        updateSettings(state, info!!)
         val start = PlaybackPolicy.startPosition(entry.position, info!!.duration, settings.skipIntro)
         accounting = ListeningSession(playlist.id, entry.episodeId, info!!.subscriptionId, entry.position, settings.speed, info!!.duration, info!!.playedThreshold, initialAt = System.currentTimeMillis())
         reportAt = System.currentTimeMillis()
@@ -400,12 +415,24 @@ class PlaybackService : MediaLibraryService(), PlaybackHost {
         }
     }
     private fun resume() {
+        if (model.resumeContext.value && !audio.playWhenReady) {
+            val pos = position()
+            val chapter = info?.chapters?.lastOrNull { it.start <= pos }?.start ?: 0.0
+            contextResume.consume(SystemClock.elapsedRealtime(), pos, maxOf(chapter, settings.skipIntro), processor.boundaries)?.let {
+                recordEvent(ListeningSession.Event.Discontinuity)
+                internalChange = true
+                try { audio.seekTo((it * 1000).toLong()) } finally { internalChange = false }
+                // Do not publish a synthetic seek to peers. Normal played samples
+                // will report the next Position.
+            }
+        }
         if (audio.playbackState == Player.STATE_IDLE) audio.prepare()
         audio.play()
         // STATE_READY only clears the timer on a change, so a resume of ready audio must not arm it.
         if (audio.playbackState != Player.STATE_READY) loadingAt = SystemClock.elapsedRealtime()
     }
     private fun pauseAudio() {
+        if (audio.isPlaying && model.resumeContext.value) contextResume.pause(SystemClock.elapsedRealtime(), position())
         if (audio.isPlaying) recordEvent(ListeningSession.Event.Position(position(), knownDuration()))
         recordEvent(ListeningSession.Event.Pause)
         audio.pause()
@@ -440,6 +467,7 @@ class PlaybackService : MediaLibraryService(), PlaybackHost {
     }
     override fun toggle() = enqueue { if (audio.playWhenReady) pauseAudio() else start() }
     override fun seek(seconds: Double) = enqueue {
+        contextResume.clear()
         if (info == null) return@enqueue
         if (audio.isPlaying) recordEvent(ListeningSession.Event.Position(position(), knownDuration()))
         val target = seconds.coerceIn(0.0, knownDuration() ?: Double.MAX_VALUE)
@@ -474,9 +502,17 @@ class PlaybackService : MediaLibraryService(), PlaybackHost {
         info = null; accounting = null; timer = null; loadedSession = null
         model.clearPlayback()
     }
+    private fun updateSettings(state: State, metadata: PlaybackMetadata) {
+        settings = PlaybackPolicy.settings(state.playbackSettings, metadata.override)
+        val next = (state.audioSettings ?: AudioSettings.Empty)
+            .resolve(metadata.subscriptionId.orEmpty(), settings.volumeBoost)
+        val changed = processor.options.volumeBoost != next.volumeBoost
+        processor.options = next
+        if (changed) boost()
+    }
     private fun boost() {
         enhancer?.release(); enhancer = null
-        if (settings.volumeBoost && audio.audioSessionId != C.AUDIO_SESSION_ID_UNSET) {
+        if (processor.options.volumeBoost && audio.audioSessionId != C.AUDIO_SESSION_ID_UNSET) {
             enhancer = runCatching { LoudnessEnhancer(audio.audioSessionId).apply { setTargetGain(600); enabled = true } }.getOrNull()
         }
     }
@@ -489,7 +525,10 @@ class PlaybackService : MediaLibraryService(), PlaybackHost {
         }
         if (played != null && played != observedPlayed && accounting?.finished != true) event(ListeningSession.Event.ExternalPlayed)
         observedPlayed = played
-        val fresh = withContext(Dispatchers.IO) { session.db.playbackMetadata(metadata.episodeId) }
+        val (fresh, state) = withContext(Dispatchers.IO) {
+            session.db.playbackMetadata(metadata.episodeId) to session.db.loadState()
+        }
+        updateSettings(state, fresh)
         if (fresh.subscriptionId == null) return
         if (metadata.subscriptionId != fresh.subscriptionId || metadata.playedThreshold != fresh.playedThreshold) event(ListeningSession.Event.Metadata(fresh.subscriptionId, fresh.playedThreshold))
         info = fresh

@@ -9,6 +9,13 @@ android {
     compileSdk {
         version = release(37) { minorApiLevel = 2 }
     }
+    ndkVersion = "27.1.12297006"
+    externalNativeBuild {
+        cmake {
+            path = file("src/main/cpp/CMakeLists.txt")
+            version = "3.22.1"
+        }
+    }
     defaultConfig {
         applicationId = "app.podlist"
         minSdk = 34
@@ -73,4 +80,19 @@ dependencies {
     // Espresso before 3.7 calls InputManager.getInstance, which Android 16 removed.
     androidTestImplementation("androidx.test.espresso:espresso-core:3.7.0")
     debugImplementation("androidx.compose.ui:ui-test-manifest")
+}
+
+// JVM tests exercise the native detector and resume policy through production JNI.
+val hostAudioDir = layout.buildDirectory.dir("host-audio")
+val hostAudio by tasks.registering(Exec::class) {
+    val root = rootProject.projectDir.parentFile.parentFile
+    inputs.files(fileTree(root.resolve("packages/audio/src")), fileTree("src/main/cpp"),
+        root.resolve("apps/apple/Sources/PodListAudio/include/PodListAudio.h"), root.resolve("scripts/audio/build-jvm.sh"))
+    outputs.dir(hostAudioDir)
+    environment("JAVA_HOME", System.getProperty("java.home"))
+    commandLine("sh", root.resolve("scripts/audio/build-jvm.sh"), hostAudioDir.get().asFile)
+}
+tasks.withType<Test>().configureEach {
+    dependsOn(hostAudio)
+    systemProperty("podlist.audio.test", hostAudioDir.get().asFile.absolutePath)
 }

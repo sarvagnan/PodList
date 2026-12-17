@@ -12,12 +12,14 @@ struct GeneralSettingsDraft: Codable {
     init(original: Change, change: Change, setting: String) {
         self.original = original; self.change = change; settings = [setting]
     }
+    static let effectsField = "settings/general/effects"
     static let playbackField = "settings/general/playback"
     static let trashField = "settings/general/trash"
     static let feedRefreshField = "settings/general/feedRefresh"
     var field: String {
         switch change {
         case .setPlaybackSettings: Self.playbackField
+        case .setAudioSettings: Self.effectsField
         case .setFeedRefreshInterval: Self.feedRefreshField
         default: Self.trashField
         }
@@ -97,6 +99,15 @@ struct SubscriptionSettingsDraft: Codable {
     private let originalThreshold: Double?
     private let originalRule: DownloadRule?
     let deviceID: String
+    private var originalEffects: AudioChoices?
+    private var stagedEffects: AudioChoices?
+    var effects: AudioChoices {
+        get { stagedEffects ?? originalEffects ?? AudioChoices() }
+        set { stagedEffects = newValue }
+    }
+    mutating func initializeEffects(_ value: AudioChoices) {
+        if originalEffects == nil { originalEffects = value }
+    }
     var overrides: PlaybackSettingsOverride
     var threshold: Double?
     var mode: DownloadMode
@@ -113,6 +124,9 @@ struct SubscriptionSettingsDraft: Codable {
     }
     var changes: [Change] {
         var result: [Change] = []
+        if let stagedEffects, stagedEffects != originalEffects {
+            result.append(.setAudioSettings(subscriptionId: subscriptionID, settings: stagedEffects))
+        }
         if overrides != originalOverrides || threshold != originalThreshold {
             result.append(.setSubscriptionOverrides(subscriptionId: subscriptionID, playbackSettings: overrides, playedThreshold: threshold))
         }

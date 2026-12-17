@@ -57,3 +57,55 @@ describe("Language-neutral Library-dependent operation vectors", () => {
     )
   }
 })
+
+it.effect(
+  "retains audio overrides after legacy writes and refuses unreadable snapshots and deltas",
+  () =>
+    Effect.gen(function* () {
+      const store = yield* SyncStore
+      const change = (sequence: number, change: unknown) =>
+        Schema.decodeUnknownSync(Operation.Operation)({
+          id: "audio-" + sequence,
+          deviceId: "phone",
+          sequence,
+          recordedAt: sequence,
+          change
+        })
+      const legacy = change(1, { _tag: "SetPlaybackSettings", settings: defaultPlaybackSettings })
+      const { cursor } = yield* store.push([legacy])
+      expect((yield* store.pull(0, 11)).snapshot?.audioSettings).toBeUndefined()
+      const batch = [
+        change(2, {
+          _tag: "SetAudioSettings",
+          subscriptionId: null,
+          settings: { monoAudio: true }
+        }),
+        change(3, {
+          _tag: "SetAudioSettings",
+          subscriptionId: "show",
+          settings: { monoAudio: false }
+        }),
+        change(4, {
+          _tag: "SetPlaybackSettings",
+          settings: { ...defaultPlaybackSettings, speed: 1.2 }
+        })
+      ]
+      yield* store.push(batch)
+      expect((yield* store.push(batch)).accepted).toBe(0)
+      for (const since of [0, cursor]) {
+        const failure = yield* Effect.flip(store.pull(since, 11))
+        expect(failure).toMatchObject({
+          _tag: "UpdateRequired",
+          minimumProtocolVersion: 12,
+          unsupportedOperations: ["SetAudioSettings"]
+        })
+      }
+      const current = (yield* store.pull(0, 12)).snapshot
+      expect(current?.audioSettings).toEqual({
+        defaults: { monoAudio: true },
+        subscriptions: { show: { monoAudio: false } }
+      })
+      expect(current?.playbackSettings.speed).toBe(1.2)
+      expect((yield* store.pull(cursor, 12)).operations).toEqual(batch)
+    }).pipe(Effect.provide(services))
+)

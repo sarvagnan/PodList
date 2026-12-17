@@ -1,5 +1,5 @@
 {
-  "protocolVersion": 11,
+  "protocolVersion": 12,
   "versions": [
     {
       "version": 1,
@@ -325,55 +325,123 @@
         "SetFeedRefreshInterval"
       ],
       "added": "Episode summaries include the Subscription id for Playlist links"
+    },
+    {
+      "version": 12,
+      "operations": [
+        "AddEntry",
+        "MoveEntry",
+        "RemoveEntry",
+        "SetCursor",
+        "ReportPosition",
+        "RecordListening",
+        "MarkPlayed",
+        "MarkUnplayed",
+        "MarkSubscriptionPlayed",
+        "SetStar",
+        "CreatePlaylist",
+        "RenamePlaylist",
+        "SetClearOnPlayed",
+        "DeletePlaylist",
+        "RestorePlaylist",
+        "PurgePlaylist",
+        "SetTrashDays",
+        "SetActivePlaylist",
+        "Rewind",
+        "SaveView",
+        "DeleteView",
+        "SetDownloadRule",
+        "SetPlaybackSettings",
+        "SetSubscriptionOverrides",
+        "SetFeedRefreshInterval",
+        "SetAudioSettings"
+      ],
+      "added": "Audio defaults and per-Subscription overrides in SetAudioSettings"
     }
   ],
   "cases": [
     {
+      "name": "v11 reader stops before an audio settings change",
+      "clientVersion": 11,
+      "operations": [
+        "SetStar",
+        "SetAudioSettings"
+      ],
+      "minimumProtocolVersion": 12,
+      "allowed": false
+    },
+    {
+      "name": "v12 reader accepts audio settings",
+      "clientVersion": 12,
+      "operations": [
+        "SetAudioSettings"
+      ],
+      "minimumProtocolVersion": 12,
+      "allowed": true
+    },
+    {
       "name": "undeclared reader stops before purge",
       "clientVersion": null,
-      "operations": ["PurgePlaylist"],
+      "operations": [
+        "PurgePlaylist"
+      ],
       "minimumProtocolVersion": 5,
       "allowed": false
     },
     {
       "name": "v4 reader accepts baseline",
       "clientVersion": 4,
-      "operations": ["SetStar", "RestorePlaylist"],
+      "operations": [
+        "SetStar",
+        "RestorePlaylist"
+      ],
       "minimumProtocolVersion": 4,
       "allowed": true
     },
     {
       "name": "v4 reader stops whole mixed batch",
       "clientVersion": 4,
-      "operations": ["SetStar", "PurgePlaylist"],
+      "operations": [
+        "SetStar",
+        "PurgePlaylist"
+      ],
       "minimumProtocolVersion": 5,
       "allowed": false
     },
     {
       "name": "v5 reader accepts purge",
       "clientVersion": 5,
-      "operations": ["PurgePlaylist"],
+      "operations": [
+        "PurgePlaylist"
+      ],
       "minimumProtocolVersion": 5,
       "allowed": true
     },
     {
       "name": "v7 reader stops before the feed refresh interval",
       "clientVersion": 7,
-      "operations": ["SetStar", "SetFeedRefreshInterval"],
+      "operations": [
+        "SetStar",
+        "SetFeedRefreshInterval"
+      ],
       "minimumProtocolVersion": 8,
       "allowed": false
     },
     {
       "name": "v8 reader accepts the feed refresh interval",
       "clientVersion": 8,
-      "operations": ["SetFeedRefreshInterval"],
+      "operations": [
+        "SetFeedRefreshInterval"
+      ],
       "minimumProtocolVersion": 8,
       "allowed": true
     },
     {
       "name": "future reader accepts current log",
-      "clientVersion": 12,
-      "operations": ["PurgePlaylist"],
+      "clientVersion": 13,
+      "operations": [
+        "PurgePlaylist"
+      ],
       "minimumProtocolVersion": 5,
       "allowed": true
     }

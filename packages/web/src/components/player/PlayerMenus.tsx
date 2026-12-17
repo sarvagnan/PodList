@@ -153,6 +153,11 @@ export function PlayerMenus({ current }: { readonly current: NowPlaying }) {
                 data-speed-menu=""
                 className={popup}
               >
+                {(current.trimmed ?? 0) >= 1 && (
+                  <div className="px-3 py-1 text-sm">
+                    {Math.floor(current.trimmed ?? 0)} s of silence trimmed
+                  </div>
+                )}
                 <Menu.RadioGroup
                   value={current.speed}
                   onValueChange={(speed: number) => control({ _tag: "setSpeed", speed })}

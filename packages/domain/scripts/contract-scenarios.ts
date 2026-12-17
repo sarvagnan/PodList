@@ -195,6 +195,49 @@ export const contractScenarios: ReadonlyArray<Scenario> = [
     ]
   },
   {
+    name: "audio-settings-inheritance",
+    description:
+      "Explicit Off survives default and legacy edits. Replacing one scope leaves others alone, and clearing the override restores inheritance.",
+    changes: [
+      step({
+        _tag: "SetAudioSettings",
+        subscriptionId: null,
+        settings: {
+          trimSilence: "balanced",
+          normalizeVolume: true,
+          enhanceSpeech: "strong",
+          monoAudio: true
+        }
+      }),
+      step({
+        _tag: "SetAudioSettings",
+        subscriptionId: "s",
+        settings: {
+          trimSilence: "off",
+          normalizeVolume: false,
+          enhanceSpeech: "off",
+          monoAudio: false
+        }
+      }),
+      step({
+        _tag: "SetAudioSettings",
+        subscriptionId: "other",
+        settings: { trimSilence: "gentle" }
+      }),
+      step({
+        _tag: "SetPlaybackSettings",
+        settings: { speed: 1.2, skipIntro: 10, skipOutro: 5, volumeBoost: true }
+      }),
+      step({
+        _tag: "SetAudioSettings",
+        subscriptionId: null,
+        settings: { trimSilence: "aggressive", enhanceSpeech: "light", monoAudio: true }
+      }),
+      step({ _tag: "SetAudioSettings", subscriptionId: "s", settings: {} }),
+      { change: {}, duplicateOf: 1 }
+    ]
+  },
+  {
     name: "feed-refresh-interval-last-arrival",
     description:
       "The Library-wide feed check interval is absent (30 minutes) until set; the later arrival wins even when it was recorded earlier, and a duplicate delivery changes nothing.",

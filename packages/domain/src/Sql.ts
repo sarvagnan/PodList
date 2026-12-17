@@ -1,5 +1,6 @@
 import { Effect, Schema } from "effect"
 import { Migrator, SqlClient } from "effect/sql"
+import * as AudioSettings from "./AudioSettings.ts"
 import { DownloadRule } from "./Device.ts"
 import { EpisodeState } from "./Library.ts"
 import * as Listening from "./Listening.ts"
@@ -211,6 +212,7 @@ export interface StateRows {
 
 const PlaylistJson = Schema.fromJsonString(Playlist)
 const ViewJson = Schema.fromJsonString(View)
+const AudioJson = Schema.fromJsonString(AudioSettings.Settings)
 const SettingsJson = Schema.fromJsonString(PlaybackSettings)
 const ListeningJson = Schema.fromJsonString(Listening.Log)
 const TrashJson = Schema.fromJsonString(Schema.Array(TrashedPlaylist))
@@ -258,6 +260,7 @@ const settingEncoders = {
   listeningLog: Schema.encodeSync(ListeningJson),
   activePlaylistId: JSON.stringify,
   playbackSettings: Schema.encodeSync(SettingsJson),
+  audioSettings: Schema.encodeSync(AudioJson),
   trash: Schema.encodeSync(TrashJson),
   trashDays: JSON.stringify,
   feedRefreshMinutes: JSON.stringify
@@ -306,6 +309,7 @@ export const rowsToState = (rows: StoredStateRows): State => {
     return row.value
   }
   const optional = (key: string) => rows.setting.find((s) => s.key === key)?.value
+  const audio = optional("audioSettings")
   return new State({
     playlists: byOrdinal(rows.playlist).map((r) => Schema.decodeSync(PlaylistJson)(r.doc)),
     views: byOrdinal(rows.view).map((r) => Schema.decodeSync(ViewJson)(r.doc)),
@@ -333,6 +337,7 @@ export const rowsToState = (rows: StoredStateRows): State => {
       : { listeningLog: Schema.decodeSync(ListeningJson)(optional("listeningLog") ?? "{}") }),
     activePlaylistId: JSON.parse(setting("activePlaylistId")),
     playbackSettings: Schema.decodeSync(SettingsJson)(setting("playbackSettings")),
+    ...(audio === undefined ? {} : { audioSettings: Schema.decodeSync(AudioJson)(audio) }),
     ...(optional("trash") === undefined
       ? {}
       : { trash: Schema.decodeSync(TrashJson)(optional("trash") ?? "[]") }),

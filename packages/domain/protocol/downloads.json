@@ -1,5 +1,5 @@
 {
-  "protocolVersion": 11,
+  "protocolVersion": 12,
   "deviceId": "device",
   "state": {
     "playlists": [
@@ -175,7 +175,11 @@
       },
       "expected": {
         "fetch": [],
-        "discard": ["played", "trash", "removed"]
+        "discard": [
+          "played",
+          "trash",
+          "removed"
+        ]
       }
     },
     {
@@ -188,8 +192,14 @@
         "since": 50
       },
       "expected": {
-        "fetch": ["entry"],
-        "discard": ["played", "trash", "removed"]
+        "fetch": [
+          "entry"
+        ],
+        "discard": [
+          "played",
+          "trash",
+          "removed"
+        ]
       }
     },
     {
@@ -202,8 +212,15 @@
         "since": 50
       },
       "expected": {
-        "fetch": ["entry", "new"],
-        "discard": ["played", "trash", "removed"]
+        "fetch": [
+          "entry",
+          "new"
+        ],
+        "discard": [
+          "played",
+          "trash",
+          "removed"
+        ]
       }
     },
     {
@@ -216,8 +233,16 @@
         "since": 50
       },
       "expected": {
-        "fetch": ["entry", "new", "since"],
-        "discard": ["played", "trash", "removed"]
+        "fetch": [
+          "entry",
+          "new",
+          "since"
+        ],
+        "discard": [
+          "played",
+          "trash",
+          "removed"
+        ]
       }
     },
     {
@@ -231,7 +256,11 @@
       },
       "expected": {
         "fetch": [],
-        "discard": ["played", "trash", "removed"]
+        "discard": [
+          "played",
+          "trash",
+          "removed"
+        ]
       }
     }
   ]

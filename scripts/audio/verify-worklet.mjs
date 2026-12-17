@@ -1,0 +1,69 @@
+// Exercise the shipped processor in render-sized blocks using the actual Wasm asset.
+import assert from "node:assert/strict"
+import { readFileSync } from "node:fs"
+import { runInNewContext } from "node:vm"
+
+const read = (file) =>
+  readFileSync(new URL("../../packages/web/src/platform/" + file, import.meta.url))
+const module = new WebAssembly.Module(read("effects.wasm"))
+let Processor
+runInNewContext(read("effects-worklet.js").toString(), {
+  AudioWorkletProcessor: class {
+    port = {}
+  },
+  registerProcessor(name, type) {
+    assert.equal(name, "podlist-effects")
+    Processor = type
+  },
+  sampleRate: 48000
+})
+const settings = {
+  normalizeVolume: false,
+  enhanceSpeech: "off",
+  monoAudio: false,
+  volumeBoost: false
+}
+const worklet = new Processor({ processorOptions: { module, settings } })
+const input = [new Float32Array(128).fill(0.2), new Float32Array(128)]
+const output = [new Float32Array(128), new Float32Array(128)]
+const run = () => worklet.process([input], [output])
+run()
+assert.deepEqual(input, output)
+worklet.port.onmessage({ data: { ...settings, monoAudio: true } })
+for (let i = 0; i < 128; ++i) run()
+for (const channel of output) assert.ok(Math.abs(channel[127] - 0.1) < 0.0001)
+worklet.port.onmessage({ data: settings })
+run()
+assert.deepEqual(input, output)
+worklet.port.onmessage({ data: "seek" })
+worklet.port.onmessage({ data: { ...settings, normalizeVolume: true, enhanceSpeech: "light" } })
+for (let i = 0; i < 1200; ++i) {
+  for (let j = 0; j < 128; ++j) input[0][j] = 0.04 * Math.sin(((i * 128 + j) * Math.PI) / 24)
+  run()
+}
+assert.ok(Math.max(...output[0]) > 0.08)
+input[0][3] = 1
+run()
+assert.ok(Math.max(...output[0]) < 0.81)
+console.log(
+  "Audio worklet passed stereo bypass, live mono, seek reset, speech, gain and transient checks."
+)
+
+// The native verification harness supplies identical stereo float samples and
+// render quantum sizes to both engines. Keep binary output out of the console.
+if (process.argv.length === 4) {
+  const { writeFileSync } = await import("node:fs")
+  const raw = new Float32Array(new Uint8Array(readFileSync(process.argv[2])).buffer)
+  assert.equal(raw.length % 256, 0)
+  const stereo = new Float32Array(raw.length)
+  worklet.port.onmessage({ data: "seek" })
+  worklet.port.onmessage({
+    data: { ...settings, normalizeVolume: true, enhanceSpeech: "strong", monoAudio: true }
+  })
+  for (let offset = 0; offset < raw.length; offset += 256) {
+    for (let i = 0; i < 256; ++i) input[i % 2][i >> 1] = raw[offset + i]
+    run()
+    for (let i = 0; i < 256; ++i) stereo[offset + i] = output[i % 2][i >> 1]
+  }
+  writeFileSync(process.argv[3], stereo)
+}

@@ -1,5 +1,5 @@
 {
-  "protocolVersion": 11,
+  "protocolVersion": 12,
   "initial": {
     "position": 20,
     "speed": 1.5,
@@ -26,7 +26,9 @@
           "at": 15000,
           "action": "position",
           "position": 35,
-          "reports": ["ReportPosition"]
+          "reports": [
+            "ReportPosition"
+          ]
         },
         {
           "at": 16000,
@@ -38,7 +40,9 @@
           "at": 16000,
           "action": "pause",
           "position": null,
-          "reports": ["ReportPosition"]
+          "reports": [
+            "ReportPosition"
+          ]
         },
         {
           "at": 17000,
@@ -67,7 +71,10 @@
           "at": 2000,
           "action": "seek",
           "position": 30,
-          "reports": ["ReportPosition", "ReportPosition"]
+          "reports": [
+            "ReportPosition",
+            "ReportPosition"
+          ]
         },
         {
           "at": 3000,
@@ -79,7 +86,9 @@
           "at": 3000,
           "action": "speed",
           "position": 2,
-          "reports": ["ReportPosition"]
+          "reports": [
+            "ReportPosition"
+          ]
         },
         {
           "at": 4000,
@@ -91,7 +100,9 @@
           "at": 4000,
           "action": "hidden",
           "position": null,
-          "reports": ["ReportPosition"]
+          "reports": [
+            "ReportPosition"
+          ]
         }
       ]
     },
@@ -114,7 +125,9 @@
           "at": 1000,
           "action": "changeEntry",
           "position": null,
-          "reports": ["ReportPosition"]
+          "reports": [
+            "ReportPosition"
+          ]
         }
       ]
     },
@@ -138,7 +151,10 @@
           "at": 1000,
           "action": "position",
           "position": 70,
-          "reports": ["ReportPosition", "MarkPlayed"]
+          "reports": [
+            "ReportPosition",
+            "MarkPlayed"
+          ]
         },
         {
           "at": 2000,
@@ -150,7 +166,9 @@
           "at": 2000,
           "action": "ended",
           "position": null,
-          "reports": ["RecordListening"]
+          "reports": [
+            "RecordListening"
+          ]
         }
       ]
     },
@@ -180,7 +198,10 @@
           "at": 1000,
           "action": "position",
           "position": 70,
-          "reports": ["ReportPosition", "MarkPlayed"]
+          "reports": [
+            "ReportPosition",
+            "MarkPlayed"
+          ]
         },
         {
           "at": 2000,
@@ -192,7 +213,9 @@
           "at": 2000,
           "action": "ended",
           "position": null,
-          "reports": ["RecordListening"]
+          "reports": [
+            "RecordListening"
+          ]
         }
       ]
     }
@@ -208,7 +231,9 @@
           "boost": true
         }
       ],
-      "expected": ["blob:stored"]
+      "expected": [
+        "blob:stored"
+      ]
     },
     {
       "stored": null,
@@ -224,7 +249,10 @@
           "boost": false
         }
       ],
-      "expected": ["https://host.test/audio", "https://server.test/proxy"]
+      "expected": [
+        "https://host.test/audio",
+        "https://server.test/proxy"
+      ]
     },
     {
       "stored": null,
@@ -236,7 +264,9 @@
           "boost": true
         }
       ],
-      "expected": ["https://server.test/proxy"]
+      "expected": [
+        "https://server.test/proxy"
+      ]
     },
     {
       "stored": null,
@@ -248,7 +278,9 @@
           "boost": true
         }
       ],
-      "expected": ["https://host.test/audio"]
+      "expected": [
+        "https://host.test/audio"
+      ]
     }
   ]
 }

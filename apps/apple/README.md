@@ -6,9 +6,10 @@ builds this package. The Mac window follows variant B in `docs/design/mac.md`.
 
 ## Build and test
 
-From this directory, keep the compiler module caches inside the worktree:
+Install stable Rust using rustup. From this directory, build the [shared audio engine](../../packages/audio) before invoking SwiftPM directly. Repeat after changing the Rust source or cleaning the build directory. The Mac bundle script and CI run this step automatically.
 
 ```sh
+sh ../../scripts/audio/build-apple.sh
 export CLANG_MODULE_CACHE_PATH="$PWD/.build/module-cache"
 export SWIFTPM_MODULECACHE_OVERRIDE="$PWD/.build/module-cache"
 swift build --scratch-path .build

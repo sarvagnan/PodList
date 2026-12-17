@@ -388,6 +388,8 @@ private fun NowPlaying(now: PlaybackUi, session: Session, model: AppModel, entri
         }
     }
     if (speed) EditorSheet(stringResource(R.string.episode_speed), { speed = false }) {
+        val trimmed = remember(now.metadata.episodeId) { model.playbackHost?.trimmedSeconds?.toInt() ?: 0 }
+        if (trimmed > 0) Hint(stringResource(R.string.trimmed_audio, trimmed))
         ChoiceRows(PlaybackSpeeds.map { it to speedSetting(it) }, PlaybackSpeeds.firstOrNull { kotlin.math.abs(it - now.speed) < .001 } ?: now.speed.toDouble()) { model.speed(it.toFloat()) }
     }
     if (sleep) SleepDialog(now, model) { sleep = false }

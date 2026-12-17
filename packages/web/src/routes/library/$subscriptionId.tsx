@@ -26,6 +26,7 @@ import { PullListContents } from "../../components/library/PullToRefresh.tsx"
 import { RefreshPodcastButton } from "../../components/library/RefreshPodcastButton.tsx"
 import { SubscriptionButton } from "../../components/library/SubscriptionButton.tsx"
 import { EmptyState, LoadingRows } from "../../components/lists/ListRow.tsx"
+import { AudioFields } from "../../components/library/AudioFields.tsx"
 import { fieldControl, SettingsRow } from "../../components/lists/SettingsRow.tsx"
 import { Artwork } from "../../components/shell/Artwork.tsx"
 import { ContextualSearch, useEpisodeListSearch } from "../../components/shell/ContextualSearch.tsx"
@@ -521,6 +522,7 @@ function SubscriptionScreen() {
           <option value="false">Off</option>
         </select>
       </SettingsRow>
+      <AudioFields audio={state?.audioSettings} subscriptionId={subscriptionId} />
     </div>
   )
 

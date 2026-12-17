@@ -1,6 +1,7 @@
 import Foundation
 import AVFoundation
 import AudioToolbox
+import PodListDomain
 
 @MainActor
 public protocol PlayerAudio: AnyObject {
@@ -13,6 +14,16 @@ public protocol PlayerAudio: AnyObject {
     func pause()
     func seek(_ position: Double) async
     func stop()
+    func configure(_ effects: ResolvedAudio)
+    var speechBoundaries: [Double] { get }
+    var trimmedSeconds: Double { get }
+    func refreshContextPreference()
+}
+extension PlayerAudio {
+    public func configure(_ effects: ResolvedAudio) {}
+    public var speechBoundaries: [Double] { [] }
+    public var trimmedSeconds: Double { 0 }
+    public func refreshContextPreference() {}
 }
 public enum PlayerAudioEvent: Sendable { case tick, playing, waiting, paused, discontinuity, ended, failure }
 public struct PlayerClock: Sendable {
@@ -30,12 +41,49 @@ public struct PlayerClock: Sendable {
 /// decisions and durable writes belong to PlaybackController, never an AVFoundation callback.
 @MainActor
 public final class AVPlayerAudio: PlayerAudio {
-    private let player = AVPlayer()
+    private let player: AVPlayer
     private var timeToken: Any?
     private var statusObservation: NSKeyValueObservation?
     private var controlObservation: NSKeyValueObservation?
     private var rateObservation: NSKeyValueObservation?
     private var notifications: [NSObjectProtocol] = []
+    private var effects: ResolvedAudio?
+    #if os(macOS)
+    private var timeline: PauseTimeline?
+    public private(set) var trimmedSeconds = 0.0
+    private var trimStart: Double?
+    private func measureTrim() {
+        defer { trimStart = nil }
+        guard let start = trimStart, Double(player.rate) > requestedSpeed else { return }
+        let delta = position - start
+        if delta > 0 { trimmedSeconds += delta * (1 - requestedSpeed / Double(player.rate)) }
+    }
+    private var trimToken: Any?
+    private var detecting = ContextReplay.enabled
+    public var speechBoundaries: [Double] { timeline?.boundaries ?? [] }
+    public func refreshContextPreference() {
+        guard detecting != ContextReplay.enabled, let current = effects else { return }
+        effects = nil
+        configure(current)
+    }
+    private func resetTiming() {
+        measureTrim()
+        if let trimToken { player.removeTimeObserver(trimToken) }
+        trimToken = nil
+        timeline = nil
+        if requestedPlayback, player.rate > 0, player.rate != Float(requestedSpeed) {
+            player.rate = Float(requestedSpeed)
+        }
+    }
+    private func updateTrimRate() {
+        guard requestedPlayback, player.rate > 0, let timeline else { return }
+        measureTrim()
+        let target = Float(timeline.rate(at: position, preferred: requestedSpeed))
+        if player.rate != target { player.rate = target }
+        if Double(target) > requestedSpeed { trimStart = position }
+    }
+    #endif
+    private var updatingEffects: Task<Void, Never>?
     private var preparing: Task<Void, Never>?
     private var generation = UUID()
     private var requestedPosition = 0.0
@@ -49,7 +97,10 @@ public final class AVPlayerAudio: PlayerAudio {
     }
     public var isPlaying: Bool { player.timeControlStatus == .playing }
 
-    public init() {
+    public convenience init() { self.init(player: AVPlayer()) }
+
+    init(player: AVPlayer) {
+        self.player = player
         player.automaticallyWaitsToMinimizeStalling = true
         timeToken = player.addPeriodicTimeObserver(forInterval: CMTime(seconds: 0.5, preferredTimescale: 600), queue: .main) { [weak self] _ in
             Task { @MainActor in self?.event?(.tick) }
@@ -71,6 +122,9 @@ public final class AVPlayerAudio: PlayerAudio {
     }
     isolated deinit {
         if let timeToken { player.removeTimeObserver(timeToken) }
+        #if os(macOS)
+        if let trimToken { player.removeTimeObserver(trimToken) }
+        #endif
         notifications.forEach(NotificationCenter.default.removeObserver)
         preparing?.cancel()
     }
@@ -111,7 +165,13 @@ public final class AVPlayerAudio: PlayerAudio {
             let item = await Self.item(for: url)
             guard !Task.isCancelled, self.generation == token else { return }
             item.audioTimePitchAlgorithm = .spectral
-            if boost { await VolumeBoost.attach(to: item) }
+            // A preference can arrive while AVFoundation is loading audio tracks.
+            // Do not install an item with choices from a superseded preparation.
+            var applied: ResolvedAudio?
+            repeat {
+                applied = self.effects
+                await self.attachEffects(item, legacyBoost: boost)
+            } while !Task.isCancelled && self.effects != applied
             guard !Task.isCancelled, self.generation == token else { return }
             self.statusObservation = item.observe(\.status, options: [.new]) { [weak self, weak item] _, _ in
                 Task { @MainActor in
@@ -136,12 +196,60 @@ public final class AVPlayerAudio: PlayerAudio {
             }
         }
     }
+    private func attachEffects(_ item: AVPlayerItem, legacyBoost: Bool) async {
+        #if os(macOS)
+        if let effects {
+            resetTiming()
+            let timing = effects.trimSilence != .off || detecting ? PauseTimeline(effects.trimSilence.level) : nil
+            if effects.normalizeVolume || effects.monoAudio || effects.enhanceSpeech != .off || timing != nil {
+                await AudioProcessing.attach(to: item, effects: effects, timeline: timing)
+                guard !Task.isCancelled else { return }
+                timeline = timing
+                if effects.trimSilence != .off {
+                    trimToken = player.addPeriodicTimeObserver(forInterval: CMTime(value: 1, timescale: 60), queue: .main) { [weak self] _ in
+                        MainActor.assumeIsolated { self?.updateTrimRate() }
+                    }
+                }
+            } else if effects.volumeBoost {
+                await VolumeBoost.attach(to: item)
+            } else {
+                item.audioMix = nil
+            }
+            return
+        }
+        #endif
+        if legacyBoost { await VolumeBoost.attach(to: item) }
+    }
+
+    public func configure(_ next: ResolvedAudio) {
+        #if os(macOS)
+        guard effects != next || detecting != ContextReplay.enabled else { return }
+        detecting = ContextReplay.enabled
+        effects = next
+        updatingEffects?.cancel()
+        guard let item = player.currentItem else { return }
+        updatingEffects = Task { [weak self] in
+            await self?.attachEffects(item, legacyBoost: next.volumeBoost)
+        }
+        #endif
+    }
     public func play(speed: Double) {
+        #if os(macOS)
+        measureTrim()
+        #endif
         requestedSpeed = speed; requestedPlayback = true
         if player.currentItem != nil { player.playImmediately(atRate: Float(speed)) }
     }
-    public func pause() { requestedPlayback = false; player.pause() }
+    public func pause() {
+        #if os(macOS)
+        measureTrim()
+        #endif
+        requestedPlayback = false; player.pause()
+    }
     public func seek(_ position: Double) async {
+        #if os(macOS)
+        measureTrim()
+        #endif
         requestedPosition = position
         guard player.currentItem != nil else { return }
         await withCheckedContinuation { continuation in
@@ -150,6 +258,11 @@ public final class AVPlayerAudio: PlayerAudio {
         if requestedPlayback { player.playImmediately(atRate: Float(requestedSpeed)) }
     }
     public func stop() {
+        #if os(macOS)
+        resetTiming()
+        trimmedSeconds = 0
+        #endif
+        updatingEffects?.cancel(); updatingEffects = nil
         generation = UUID(); requestedPlayback = false; preparing?.cancel(); preparing = nil
         statusObservation = nil
         notifications.forEach(NotificationCenter.default.removeObserver); notifications = []

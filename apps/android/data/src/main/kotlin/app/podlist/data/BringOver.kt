@@ -85,6 +85,7 @@ private fun LocalDatabase.bringOverEpisodes(): List<Episode> = query("SELECT * F
         is Change.SaveView -> c.copy(view = view(c.view))
         is Change.DeleteView -> c.copy(viewId = views[c.viewId] ?: c.viewId)
         is Change.SetDownloadRule -> c.copy(rule = c.rule.copy(subscriptionId = subscription(c.rule.subscriptionId)))
+        is Change.SetAudioSettings -> c.copy(subscriptionId = c.subscriptionId?.let { subscription(it) })
         is Change.SetSubscriptionOverrides -> c.copy(subscriptionId = subscription(c.subscriptionId))
         is Change.SetPlaybackSettings, is Change.SetTrashDays, is Change.SetFeedRefreshInterval -> c
     })
@@ -308,6 +309,7 @@ class BringOver(
                 is Change.SetStar -> neededEpisodes += c.episodeId
                 is Change.SaveView -> neededSubscriptions += c.view.filter.podcasts?.subscriptionIds.orEmpty()
                 is Change.SetDownloadRule -> neededSubscriptions += c.rule.subscriptionId
+                is Change.SetAudioSettings -> c.subscriptionId?.let { neededSubscriptions += it }
                 is Change.SetSubscriptionOverrides -> neededSubscriptions += c.subscriptionId
                 is Change.MarkSubscriptionPlayed, is Change.CreatePlaylist, is Change.RenamePlaylist, is Change.SetClearOnPlayed,
                 is Change.DeletePlaylist, is Change.RestorePlaylist, is Change.PurgePlaylist, is Change.SetTrashDays, is Change.SetActivePlaylist,

@@ -113,6 +113,45 @@ private func episode() -> Episode {
     await transport.assertFinished()
 }
 
+@Test func audioChoicesSurviveRestartAndRequireACompatibleServer() async throws {
+    let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+    try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+    defer { try? FileManager.default.removeItem(at: directory) }
+    let path = directory.appendingPathComponent("library.sqlite").path
+    let defaults = Change.setAudioSettings(subscriptionId: nil, settings: .init(
+        trimSilence: .balanced, normalizeVolume: true, enhanceSpeech: .light, monoAudio: true))
+    let local = Change.setAudioSettings(subscriptionId: "show", settings: .init(
+        trimSilence: .off, normalizeVolume: false, monoAudio: false))
+    do {
+        let db = try LocalDatabase(path: path)
+        try await db.ensureState()
+        try await db.setMeta("registered", "true")
+        try await db.setMeta("serverProtocolVersion", "11")
+        await #expect(throws: ServerVersionRequired(minimum: 12)) {
+            _ = try await db.record(defaults, at: 1)
+        }
+        #expect(try await db.loadState().audioSettings == nil)
+        #expect(try await db.outbox().isEmpty)
+        try await db.setMeta("serverProtocolVersion", "12")
+        _ = try await db.recordAll([defaults, local, .setPlaybackSettings(settings: .init(
+            speed: 1.2, skipIntro: 10, skipOutro: 5, volumeBoost: true))], at: 2)
+    }
+    let db = try LocalDatabase(path: path)
+    let state = try await db.loadState()
+    let audio = try #require(state.audioSettings)
+    let boost = state.playbackSettings.volumeBoost
+    let show = audio.resolve("show", legacyBoost: boost)
+    let other = audio.resolve("other", legacyBoost: boost)
+    #expect(show.trimSilence == .off && show.enhanceSpeech == .light)
+    #expect(!show.monoAudio && !show.normalizeVolume && show.volumeBoost)
+    #expect(other.trimSilence == .balanced && other.monoAudio)
+    #expect(other.normalizeVolume && !other.volumeBoost)
+    let reset = Change.setAudioSettings(subscriptionId: "show", settings: .init())
+    #expect(EditUndo.inverse(state, change: reset, at: 3) == [local])
+    _ = try await db.record(reset, at: 3)
+    #expect(try await db.loadState().audioSettings?.resolve("show", legacyBoost: boost) == other)
+}
+
 @Test func queuedPurgeWaitsForASupportingServerWithoutSendingAnInvalidBatch() async throws {
     let db = try LocalDatabase(path: ":memory:")
     try await db.ensureState(); try await db.setMeta("registered", "true")

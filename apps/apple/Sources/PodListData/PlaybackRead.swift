@@ -12,6 +12,7 @@ package struct PlaybackRead: Sendable {
     package let firstEntryID: String?
     package let entry: Entry?
     package let settings: PlaybackSettings
+    package let audioSettings: AudioSettings
     package let target: Metadata?
     package let current: Metadata?
 }
@@ -26,7 +27,7 @@ extension SQLite {
     /// One SQLite read transaction keeps the active Cursor, metadata and settings consistent.
     fileprivate func readPlayback(currentID: String?) throws -> PlaybackRead {
         let settings = try read("""
-            SELECT key, value FROM setting WHERE key IN ('activePlaylistId', 'playbackSettings')
+            SELECT key, value FROM setting WHERE key IN ('activePlaylistId', 'playbackSettings', 'audioSettings')
             """) { ($0.text(0)!, $0.text(1)!) }
         let values = Dictionary(uniqueKeysWithValues: settings)
         guard let active = values["activePlaylistId"], let playback = values["playbackSettings"] else {
@@ -34,6 +35,7 @@ extension SQLite {
         }
         let id = try ProtocolJSON.decode(String.self, from: active)
         let preferences = try ProtocolJSON.decode(PlaybackSettings.self, from: playback)
+        let effects = try values["audioSettings"].map { try ProtocolJSON.decode(AudioSettings.self, from: $0) } ?? AudioSettings()
         let cursor = try read("""
             SELECT json_extract(p.doc, '$.cursor'),
                 (SELECT episode_id FROM entry_index WHERE playlist_id = p.id ORDER BY ordinal LIMIT 1),
@@ -49,7 +51,7 @@ extension SQLite {
         let target = try entry.map { try playbackMetadata($0.episodeId) }
         let current = try currentID == entry?.episodeId ? target : currentID.map(playbackMetadata)
         return PlaybackRead(playlistID: id, cursor: cursor?.id, firstEntryID: cursor?.first,
-                            entry: entry, settings: preferences, target: target, current: current)
+                            entry: entry, settings: preferences, audioSettings: effects, target: target, current: current)
     }
 
     private func playbackMetadata(_ id: String) throws -> PlaybackRead.Metadata {

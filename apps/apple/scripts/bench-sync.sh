@@ -32,6 +32,7 @@ case "$3" in
     *) export PODLIST_SYNC_BENCH_OUTPUT="$PWD/$3" ;;
 esac
 cd "$apple"
+../../scripts/audio/build-apple.sh
 export CLANG_MODULE_CACHE_PATH="$PWD/.build/module-cache"
 export SWIFTPM_MODULECACHE_OVERRIDE="$PWD/.build/module-cache"
 if [[ "$2" == state-heavy-* ]]; then

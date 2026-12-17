@@ -10,6 +10,38 @@ import org.junit.jupiter.api.Test
 import kotlin.test.*
 
 class SyncTest {
+    @Test fun `audio choices survive restart and only sync to a compatible server`() {
+        val file = Files.createTempFile("audio-settings", ".sqlite")
+        try {
+            val defaults = Change.SetAudioSettings(null, AudioChoices(TrimSilence.Balanced, true, EnhanceSpeech.Light, true))
+            val local = Change.SetAudioSettings("show", AudioChoices(TrimSilence.Off, false, monoAudio = false))
+            LocalDatabase(file.toString()).use { db ->
+                db.ensureState()
+                db.setMeta("registered", "true")
+                db.setMeta("serverProtocolVersion", "11")
+                assertFailsWith<IllegalArgumentException> { db.record(defaults, 1) }
+                assertNull(db.loadState().audioSettings)
+                db.setMeta("serverProtocolVersion", "12")
+                db.record(defaults, 2)
+                db.record(local, 3)
+                db.record(Change.SetPlaybackSettings(PlaybackSettings(1.2, 10.0, 5.0, true)), 4)
+            }
+            LocalDatabase(file.toString()).use { db ->
+                val state = db.loadState()
+                val audio = assertNotNull(state.audioSettings)
+                val boost = state.playbackSettings.volumeBoost
+                assertEquals(ResolvedAudio(TrimSilence.Off, false, EnhanceSpeech.Light, false, true), audio.resolve("show", boost))
+                assertEquals(ResolvedAudio(TrimSilence.Balanced, true, EnhanceSpeech.Light, true, false), audio.resolve("other", boost))
+                val reset = local.copy(settings = AudioChoices())
+                assertEquals(listOf(local), EditUndo.inverse(state, reset, 5))
+                db.record(reset, 5)
+                assertEquals(audio.resolve("other", boost), db.loadState().audioSettings?.resolve("show", boost))
+            }
+        } finally {
+            Files.deleteIfExists(file)
+        }
+    }
+
     @Test fun `failed health probe keeps offline feed edits and undo but a verified downgrade blocks them`() {
         LocalDatabase(":memory:").use { db ->
             db.ensureState()

@@ -5,6 +5,8 @@ import PodListDomain
 /// Settings owns its drafts and feedback even when the Library window is closed.
 @MainActor @Observable
 final class GeneralSettingsEdits {
+    var effects: AudioChoices
+    private var savedEffects: AudioChoices
     var playback: PlaybackSettings
     var trashDays: Int64
     var feedRefreshMinutes: Int64
@@ -16,12 +18,14 @@ final class GeneralSettingsEdits {
     private var savedFeedRefreshMinutes: Int64
     private var pendingCount = 0
 
-    init(playback: PlaybackSettings, trashDays: Int64, feedRefreshMinutes: Int64 = FeedRefreshInterval.defaultMinutes, drafts: PlaylistDrafts) {
+    init(playback: PlaybackSettings, effects: AudioChoices = AudioChoices(), trashDays: Int64, feedRefreshMinutes: Int64 = FeedRefreshInterval.defaultMinutes, drafts: PlaylistDrafts) {
+        self.effects = effects; savedEffects = effects
         self.playback = playback; self.trashDays = trashDays; self.feedRefreshMinutes = feedRefreshMinutes
         savedPlayback = playback; savedTrashDays = trashDays; savedFeedRefreshMinutes = feedRefreshMinutes; self.drafts = drafts
-        for field in [GeneralSettingsDraft.playbackField, GeneralSettingsDraft.trashField, GeneralSettingsDraft.feedRefreshField] {
+        for field in [GeneralSettingsDraft.effectsField, GeneralSettingsDraft.playbackField, GeneralSettingsDraft.trashField, GeneralSettingsDraft.feedRefreshField] {
             guard let draft = drafts.generalSettings(field) else { continue }
             switch draft.change {
+            case let .setAudioSettings(_, value): self.effects = value
             case let .setPlaybackSettings(value): self.playback = value
             case let .setTrashDays(value): self.trashDays = value
             case let .setFeedRefreshInterval(value): self.feedRefreshMinutes = value
@@ -33,6 +37,7 @@ final class GeneralSettingsEdits {
 
     func save(_ change: Change, setting: String, using editor: PlaylistEditingModel) {
         let original: Change = switch change {
+        case .setAudioSettings: .setAudioSettings(subscriptionId: nil, settings: savedEffects)
         case .setPlaybackSettings: .setPlaybackSettings(settings: savedPlayback)
         case .setFeedRefreshInterval: .setFeedRefreshInterval(minutes: savedFeedRefreshMinutes)
         default: .setTrashDays(days: savedTrashDays)
@@ -53,6 +58,7 @@ final class GeneralSettingsEdits {
             let succeeded = await editor.edit([change], name: setting, reload: true)
             if succeeded {
                 switch change {
+                case let .setAudioSettings(_, value): savedEffects = value
                 case let .setPlaybackSettings(value): savedPlayback = value
                 case let .setTrashDays(value): savedTrashDays = value
                 case let .setFeedRefreshInterval(value): savedFeedRefreshMinutes = value
@@ -77,6 +83,11 @@ final class GeneralSettingsEdits {
                 drafts.stage(attempt)
             }
         }
+    }
+
+    func reconcile(effects: AudioChoices) {
+        guard drafts.generalSettings(GeneralSettingsDraft.effectsField) == nil else { return }
+        self.effects = effects; savedEffects = effects
     }
 
     func reconcile(playback: PlaybackSettings, trashDays: Int64) {

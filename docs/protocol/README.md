@@ -1,4 +1,4 @@
-# PodList sync protocol (version 11)
+# PodList sync protocol (version 12)
 
 Implementations in every language must pass these JSON vectors. No TypeScript execution or SQL parsing is needed to consume them. Use the language in [CONTEXT.md](../../CONTEXT.md). The online-only web client uses server reads and tab-memory pending edits; Android, Mac and Electron keep local databases (ADR 0011).
 
@@ -14,14 +14,14 @@ semantics, increments the protocol version. A bug fix that restores already
 specified behavior is not a wire change. Versions are cumulative and frozen;
 never infer compatibility from a new discriminator or skip an unknown operation.
 
-Clients send `x-podlist-protocol-version: 11` on sync, Library catalogue,
+Clients send `x-podlist-protocol-version: 12` on sync, Library catalogue,
 Subscription, feed refresh, podcast preview, and online View, filter, Search and Episode summary requests. The declaration identifies the version
 they can read. Missing means **4**, the deployed baseline before PurgePlaylist.
 Invalid or pre-v4 declarations receive the structured pull refusal below; v1–v3
 are archival inventories, not supported negotiation targets. A future client can
 read the current log. The declaration does not grant authorization (ADR 0004).
 
-`GET /api/health` returns `{ "status": "ok", "protocolVersion": 11 }`, with an
+`GET /api/health` returns `{ "status": "ok", "protocolVersion": 12 }`, with an
 optional `release`. `supportedOperations` is removed: it duplicates the frozen
 version registry and previously let PurgePlaylist ship under version 4. Clients
 ignore that old extension list and require server version 5 or later for PurgePlaylist.
@@ -228,6 +228,32 @@ Version 11 adds an optional `subscriptionId` to each summary in `POST /api/reads
 Only readers declaring v11 or later receive it. Playlist rows show plain podcast names
 when the id is absent. Operations are unchanged from version 10.
 
+Version 12 adds `SetAudioSettings` to Playback Settings. The optional State
+field `audioSettings` contains `defaults` and a `subscriptions` map keyed by
+Subscription id. Older libraries need no migration. The operation requires a
+`subscriptionId` (null for defaults) and a `settings` object. It replaces only
+that scope. An empty object clears the scope. Keep every other override when
+editing a single field in the same scope.
+
+| Field | Choices | Default when absent globally |
+| --- | --- | --- |
+| `trimSilence` | `off`, `gentle`, `balanced`, `aggressive` | `off` |
+| `normalizeVolume` | boolean | false |
+| `enhanceSpeech` | `off`, `light`, `strong` | `off` |
+| `monoAudio` | boolean | false |
+
+Resolve each field for the current Episode's Subscription, falling back to the
+global choice only when the field is absent. Explicit false and `off` survive
+changes to defaults. Legacy Volume Boost remains a separate saved choice.
+When applying Normalize Volume, suppress fixed boost for that Episode. Turning
+normalization off restores the saved boost. Existing speed, skip and Volume Boost
+edits leave these choices intact. Player-only adjustments never write defaults.
+
+Gate writes to a connected Library on server v12. A pre-v12 reader gets
+`UpdateRequired` for a snapshot or delta containing the new operation.
+Only expose a control once that player can apply the effect.
+See the [replay example](../../packages/domain/protocol/vectors/audio-settings-inheritance.json).
+
 <!-- BEGIN GENERATED SYNC VERSIONS -->
 | Version | Change | Readable operation types |
 | --- | --- | --- |
@@ -242,6 +268,7 @@ when the id is absent. Operations are unchanged from version 10.
 | 9 | Online View, filter and Search Episode rows include their Subscription IDs | `AddEntry`, `MoveEntry`, `RemoveEntry`, `SetCursor`, `ReportPosition`, `RecordListening`, `MarkPlayed`, `MarkUnplayed`, `MarkSubscriptionPlayed`, `SetStar`, `CreatePlaylist`, `RenamePlaylist`, `SetClearOnPlayed`, `DeletePlaylist`, `RestorePlaylist`, `PurgePlaylist`, `SetTrashDays`, `SetActivePlaylist`, `Rewind`, `SaveView`, `DeleteView`, `SetDownloadRule`, `SetPlaybackSettings`, `SetSubscriptionOverrides`, `SetFeedRefreshInterval` |
 | 10 | Explicit single-podcast refresh can bypass the interval and failure backoff | `AddEntry`, `MoveEntry`, `RemoveEntry`, `SetCursor`, `ReportPosition`, `RecordListening`, `MarkPlayed`, `MarkUnplayed`, `MarkSubscriptionPlayed`, `SetStar`, `CreatePlaylist`, `RenamePlaylist`, `SetClearOnPlayed`, `DeletePlaylist`, `RestorePlaylist`, `PurgePlaylist`, `SetTrashDays`, `SetActivePlaylist`, `Rewind`, `SaveView`, `DeleteView`, `SetDownloadRule`, `SetPlaybackSettings`, `SetSubscriptionOverrides`, `SetFeedRefreshInterval` |
 | 11 | Episode summaries include the Subscription id for Playlist links | `AddEntry`, `MoveEntry`, `RemoveEntry`, `SetCursor`, `ReportPosition`, `RecordListening`, `MarkPlayed`, `MarkUnplayed`, `MarkSubscriptionPlayed`, `SetStar`, `CreatePlaylist`, `RenamePlaylist`, `SetClearOnPlayed`, `DeletePlaylist`, `RestorePlaylist`, `PurgePlaylist`, `SetTrashDays`, `SetActivePlaylist`, `Rewind`, `SaveView`, `DeleteView`, `SetDownloadRule`, `SetPlaybackSettings`, `SetSubscriptionOverrides`, `SetFeedRefreshInterval` |
+| 12 | Audio defaults and per-Subscription overrides in SetAudioSettings | `AddEntry`, `MoveEntry`, `RemoveEntry`, `SetCursor`, `ReportPosition`, `RecordListening`, `MarkPlayed`, `MarkUnplayed`, `MarkSubscriptionPlayed`, `SetStar`, `CreatePlaylist`, `RenamePlaylist`, `SetClearOnPlayed`, `DeletePlaylist`, `RestorePlaylist`, `PurgePlaylist`, `SetTrashDays`, `SetActivePlaylist`, `Rewind`, `SaveView`, `DeleteView`, `SetDownloadRule`, `SetPlaybackSettings`, `SetSubscriptionOverrides`, `SetFeedRefreshInterval`, `SetAudioSettings` |
 <!-- END GENERATED SYNC VERSIONS -->
 
 ## Adding an operation or changing the wire

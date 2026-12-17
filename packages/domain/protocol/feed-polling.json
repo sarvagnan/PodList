@@ -1,5 +1,12 @@
 {
-  "choicesMinutes": [30, 60, 120, 360, 720, 1440],
+  "choicesMinutes": [
+    30,
+    60,
+    120,
+    360,
+    720,
+    1440
+  ],
   "defaultMinutes": 30,
   "minimumMinutes": 30,
   "decisions": [

@@ -2,13 +2,15 @@
   "openapi": "3.1.0",
   "info": {
     "title": "PodList HTTP API",
-    "version": "11",
+    "version": "12",
     "description": "Single-user API. Authentication and authorization are provided by reachability over the user's Tailscale tailnet (ADR 0004). There is no application login, bearer token, API key or cookie requirement. Keep the server private to the tailnet. Protocol version is also returned by GET /api/health. Paths include /api; use the server origin as the base URL. JSON endpoints return an empty 400 response for malformed input (HttpApiSchemaError); infrastructure failures may return 5xx. The media streams and WebSocket endpoint use raw HttpRouter handlers. Online read pages default to 100 rows, maximum 200. Continuations are opaque, bound to query, page size and State/Library cursors, and freeze relative dates. A 409 ReadChanged requires restarting from the first page; malformed or expired tokens return 400 InvalidContinuation. Server restart invalidates tokens. View limits apply across the entire result, including counts. Search q and filter.text are limited to 1024 characters and 32 whitespace-separated words (400 for excess input). Podcast filters allow 200 ids of up to 256 characters. Read POST JSON bodies are limited to 65536 bytes before parsing (413). Saved Views and direct query compilation enforce the same limits and fail with 400 InvalidReadQuery, including counts. Library deletions, including failed Subscribe cleanup, advance the Library cursor and invalidate pages and live reads. Listening metadata includes removed Subscriptions and stored Episodes; combine it with State using Listening.stats on the viewing Device."
   },
   "paths": {
     "/api/health": {
       "get": {
-        "tags": ["system"],
+        "tags": [
+          "system"
+        ],
         "operationId": "system.health",
         "parameters": [],
         "security": [],
@@ -28,7 +30,9 @@
     },
     "/api/devices": {
       "post": {
-        "tags": ["sync"],
+        "tags": [
+          "sync"
+        ],
         "operationId": "sync.registerDevice",
         "parameters": [],
         "security": [],
@@ -61,7 +65,9 @@
     },
     "/api/sync/push": {
       "post": {
-        "tags": ["sync"],
+        "tags": [
+          "sync"
+        ],
         "operationId": "sync.push",
         "parameters": [
           {
@@ -120,7 +126,9 @@
     },
     "/api/sync/pull": {
       "get": {
-        "tags": ["sync"],
+        "tags": [
+          "sync"
+        ],
         "operationId": "sync.pull",
         "parameters": [
           {
@@ -170,7 +178,9 @@
     },
     "/api/episodes/{id}/chapters": {
       "get": {
-        "tags": ["library"],
+        "tags": [
+          "library"
+        ],
         "operationId": "library.chapters",
         "parameters": [
           {
@@ -215,7 +225,9 @@
     },
     "/api/library/changes": {
       "get": {
-        "tags": ["library"],
+        "tags": [
+          "library"
+        ],
         "operationId": "library.changes",
         "parameters": [
           {
@@ -263,7 +275,9 @@
     },
     "/api/library/refresh": {
       "post": {
-        "tags": ["library"],
+        "tags": [
+          "library"
+        ],
         "operationId": "library.refreshAll",
         "parameters": [
           {
@@ -295,7 +309,9 @@
     },
     "/api/subscriptions/{id}/refresh": {
       "post": {
-        "tags": ["library"],
+        "tags": [
+          "library"
+        ],
         "operationId": "library.refreshSubscription",
         "parameters": [
           {
@@ -319,7 +335,9 @@
             "in": "query",
             "schema": {
               "type": "string",
-              "enum": ["true"],
+              "enum": [
+                "true"
+              ],
               "description": "Protocol v10 or later. Check this active feed now, even during the interval or failure backoff."
             },
             "required": false
@@ -338,10 +356,14 @@
                       "properties": {
                         "_tag": {
                           "type": "string",
-                          "enum": ["NotModified"]
+                          "enum": [
+                            "NotModified"
+                          ]
                         }
                       },
-                      "required": ["_tag"],
+                      "required": [
+                        "_tag"
+                      ],
                       "additionalProperties": false
                     },
                     {
@@ -349,7 +371,9 @@
                       "properties": {
                         "_tag": {
                           "type": "string",
-                          "enum": ["Updated"]
+                          "enum": [
+                            "Updated"
+                          ]
                         },
                         "added": {
                           "type": "integer",
@@ -362,7 +386,11 @@
                           "maximum": 9007199254740991
                         }
                       },
-                      "required": ["_tag", "added", "changed"],
+                      "required": [
+                        "_tag",
+                        "added",
+                        "changed"
+                      ],
                       "additionalProperties": false
                     },
                     {
@@ -370,7 +398,9 @@
                       "properties": {
                         "_tag": {
                           "type": "string",
-                          "enum": ["NotDue"]
+                          "enum": [
+                            "NotDue"
+                          ]
                         },
                         "checkedAt": {
                           "type": "integer",
@@ -378,7 +408,10 @@
                           "maximum": 9007199254740991
                         }
                       },
-                      "required": ["_tag", "checkedAt"],
+                      "required": [
+                        "_tag",
+                        "checkedAt"
+                      ],
                       "additionalProperties": false,
                       "description": "Protocol v8 or later: the feed wasn't checked because the Library's interval (or backoff) hasn't passed. checkedAt is when it was last checked, epoch milliseconds. Older readers receive NotModified instead."
                     }
@@ -415,7 +448,9 @@
     },
     "/api/podcasts/read": {
       "post": {
-        "tags": ["subscriptions"],
+        "tags": [
+          "subscriptions"
+        ],
         "operationId": "subscriptions.readPodcast",
         "parameters": [
           {
@@ -467,7 +502,9 @@
     },
     "/api/podcasts/episodes": {
       "post": {
-        "tags": ["subscriptions"],
+        "tags": [
+          "subscriptions"
+        ],
         "operationId": "subscriptions.bringEpisode",
         "parameters": [],
         "security": [],
@@ -510,7 +547,9 @@
     },
     "/api/subscriptions": {
       "get": {
-        "tags": ["subscriptions"],
+        "tags": [
+          "subscriptions"
+        ],
         "operationId": "subscriptions.list",
         "parameters": [
           {
@@ -543,7 +582,9 @@
         }
       },
       "post": {
-        "tags": ["subscriptions"],
+        "tags": [
+          "subscriptions"
+        ],
         "operationId": "subscriptions.subscribe",
         "parameters": [
           {
@@ -595,7 +636,9 @@
     },
     "/api/subscriptions/{id}": {
       "delete": {
-        "tags": ["subscriptions"],
+        "tags": [
+          "subscriptions"
+        ],
         "operationId": "subscriptions.unsubscribe",
         "parameters": [
           {
@@ -645,7 +688,9 @@
     },
     "/api/subscriptions/bring-over": {
       "post": {
-        "tags": ["subscriptions"],
+        "tags": [
+          "subscriptions"
+        ],
         "operationId": "subscriptions.bringOver",
         "parameters": [],
         "security": [],
@@ -678,7 +723,9 @@
     },
     "/api/subscriptions/import": {
       "post": {
-        "tags": ["subscriptions"],
+        "tags": [
+          "subscriptions"
+        ],
         "operationId": "subscriptions.importOpml",
         "parameters": [],
         "security": [],
@@ -718,7 +765,9 @@
     },
     "/api/subscriptions/export": {
       "get": {
-        "tags": ["subscriptions"],
+        "tags": [
+          "subscriptions"
+        ],
         "operationId": "subscriptions.exportOpml",
         "parameters": [],
         "security": [],
@@ -738,7 +787,9 @@
     },
     "/api/directory/search": {
       "get": {
-        "tags": ["directory"],
+        "tags": [
+          "directory"
+        ],
         "operationId": "directory.search",
         "parameters": [
           {
@@ -774,7 +825,9 @@
     },
     "/api/reads/views/{id}": {
       "get": {
-        "tags": ["reads"],
+        "tags": [
+          "reads"
+        ],
         "operationId": "reads.view",
         "parameters": [
           {
@@ -865,7 +918,9 @@
     },
     "/api/reads/filter": {
       "post": {
-        "tags": ["reads"],
+        "tags": [
+          "reads"
+        ],
         "operationId": "reads.filter",
         "parameters": [
           {
@@ -944,7 +999,9 @@
     },
     "/api/reads/search": {
       "post": {
-        "tags": ["reads"],
+        "tags": [
+          "reads"
+        ],
         "operationId": "reads.search",
         "parameters": [
           {
@@ -1023,7 +1080,9 @@
     },
     "/api/reads/views/counts": {
       "get": {
-        "tags": ["reads"],
+        "tags": [
+          "reads"
+        ],
         "operationId": "reads.counts",
         "parameters": [],
         "security": [],
@@ -1053,7 +1112,9 @@
     },
     "/api/reads/episodes": {
       "post": {
-        "tags": ["reads"],
+        "tags": [
+          "reads"
+        ],
         "operationId": "reads.summaries",
         "parameters": [
           {
@@ -1101,7 +1162,9 @@
     },
     "/api/reads/episodes/{id}": {
       "get": {
-        "tags": ["reads"],
+        "tags": [
+          "reads"
+        ],
         "operationId": "reads.episode",
         "parameters": [
           {
@@ -1143,7 +1206,9 @@
     },
     "/api/reads/subscriptions": {
       "get": {
-        "tags": ["reads"],
+        "tags": [
+          "reads"
+        ],
         "operationId": "reads.subscriptions",
         "parameters": [
           {
@@ -1218,7 +1283,9 @@
     },
     "/api/reads/subscriptions/{id}": {
       "get": {
-        "tags": ["reads"],
+        "tags": [
+          "reads"
+        ],
         "operationId": "reads.subscription",
         "parameters": [
           {
@@ -1260,7 +1327,9 @@
     },
     "/api/reads/stats/{kind}": {
       "get": {
-        "tags": ["reads"],
+        "tags": [
+          "reads"
+        ],
         "operationId": "reads.stats",
         "parameters": [
           {
@@ -1268,7 +1337,10 @@
             "in": "path",
             "schema": {
               "type": "string",
-              "enum": ["podcasts", "episodes"]
+              "enum": [
+                "podcasts",
+                "episodes"
+              ]
             },
             "required": true
           },
@@ -1344,7 +1416,9 @@
     },
     "/api/live/cursors": {
       "get": {
-        "tags": ["reads"],
+        "tags": [
+          "reads"
+        ],
         "operationId": "reads.cursors",
         "parameters": [],
         "security": [],
@@ -1364,7 +1438,9 @@
     },
     "/api/episodes/{id}/audio": {
       "get": {
-        "tags": ["media"],
+        "tags": [
+          "media"
+        ],
         "operationId": "media.audio",
         "parameters": [
           {
@@ -1674,7 +1750,9 @@
     },
     "/api/artwork": {
       "get": {
-        "tags": ["media"],
+        "tags": [
+          "media"
+        ],
         "operationId": "media.artwork",
         "parameters": [
           {
@@ -1743,7 +1821,9 @@
     },
     "/api/live": {
       "get": {
-        "tags": ["live"],
+        "tags": [
+          "live"
+        ],
         "operationId": "live.notifications",
         "parameters": [
           {
@@ -1817,7 +1897,11 @@
               "type": "boolean"
             }
           },
-          "required": ["state", "library", "reset"],
+          "required": [
+            "state",
+            "library",
+            "reset"
+          ],
           "additionalProperties": true
         }
       }
@@ -1839,7 +1923,10 @@
             "maximum": 9007199254740991
           }
         },
-        "required": ["state", "library"],
+        "required": [
+          "state",
+          "library"
+        ],
         "additionalProperties": false
       },
       "ReadNotFoundEncoded": {
@@ -1847,10 +1934,14 @@
         "properties": {
           "_tag": {
             "type": "string",
-            "enum": ["ReadNotFound"]
+            "enum": [
+              "ReadNotFound"
+            ]
           }
         },
-        "required": ["_tag"],
+        "required": [
+          "_tag"
+        ],
         "additionalProperties": false
       },
       "ReadChangedEncoded": {
@@ -1858,10 +1949,14 @@
         "properties": {
           "_tag": {
             "type": "string",
-            "enum": ["ReadChanged"]
+            "enum": [
+              "ReadChanged"
+            ]
           }
         },
-        "required": ["_tag"],
+        "required": [
+          "_tag"
+        ],
         "additionalProperties": false
       },
       "InvalidReadQueryEncoded": {
@@ -1869,10 +1964,14 @@
         "properties": {
           "_tag": {
             "type": "string",
-            "enum": ["InvalidReadQuery"]
+            "enum": [
+              "InvalidReadQuery"
+            ]
           }
         },
-        "required": ["_tag"],
+        "required": [
+          "_tag"
+        ],
         "additionalProperties": false
       },
       "InvalidContinuationEncoded": {
@@ -1880,10 +1979,14 @@
         "properties": {
           "_tag": {
             "type": "string",
-            "enum": ["InvalidContinuation"]
+            "enum": [
+              "InvalidContinuation"
+            ]
           }
         },
-        "required": ["_tag"],
+        "required": [
+          "_tag"
+        ],
         "additionalProperties": false
       },
       "_podlist_api_StatsPageEncoded": {
@@ -1908,7 +2011,10 @@
                   ]
                 }
               },
-              "required": ["id", "title"],
+              "required": [
+                "id",
+                "title"
+              ],
               "additionalProperties": false
             }
           },
@@ -1931,7 +2037,12 @@
             "$ref": "#/components/schemas/_podlist_api_CursorsEncoded"
           }
         },
-        "required": ["items", "total", "continuation", "cursors"],
+        "required": [
+          "items",
+          "total",
+          "continuation",
+          "cursors"
+        ],
         "additionalProperties": false
       },
       "_podlist_api_SubscriptionDetailEncoded": {
@@ -1986,7 +2097,11 @@
               },
               {
                 "type": "string",
-                "enum": ["Infinity", "-Infinity", "NaN"]
+                "enum": [
+                  "Infinity",
+                  "-Infinity",
+                  "NaN"
+                ]
               },
               {
                 "type": "null"
@@ -2032,7 +2147,11 @@
               },
               {
                 "type": "string",
-                "enum": ["Infinity", "-Infinity", "NaN"]
+                "enum": [
+                  "Infinity",
+                  "-Infinity",
+                  "NaN"
+                ]
               },
               {
                 "type": "null"
@@ -2090,7 +2209,12 @@
             "$ref": "#/components/schemas/_podlist_api_CursorsEncoded"
           }
         },
-        "required": ["items", "total", "continuation", "cursors"],
+        "required": [
+          "items",
+          "total",
+          "continuation",
+          "cursors"
+        ],
         "additionalProperties": false
       },
       "_podlist_api_EpisodeDetailEncoded": {
@@ -2112,7 +2236,11 @@
               },
               {
                 "type": "string",
-                "enum": ["Infinity", "-Infinity", "NaN"]
+                "enum": [
+                  "Infinity",
+                  "-Infinity",
+                  "NaN"
+                ]
               },
               {
                 "type": "null"
@@ -2139,7 +2267,11 @@
               },
               {
                 "type": "string",
-                "enum": ["Infinity", "-Infinity", "NaN"]
+                "enum": [
+                  "Infinity",
+                  "-Infinity",
+                  "NaN"
+                ]
               }
             ]
           },
@@ -2156,7 +2288,11 @@
               },
               {
                 "type": "string",
-                "enum": ["Infinity", "-Infinity", "NaN"]
+                "enum": [
+                  "Infinity",
+                  "-Infinity",
+                  "NaN"
+                ]
               },
               {
                 "type": "null"
@@ -2239,7 +2375,12 @@
             ]
           }
         },
-        "required": ["start", "title", "artwork", "url"],
+        "required": [
+          "start",
+          "title",
+          "artwork",
+          "url"
+        ],
         "additionalProperties": false
       },
       "_podlist_domain_ArtworkEncoded": {
@@ -2249,7 +2390,9 @@
             "type": "string"
           }
         },
-        "required": ["url"],
+        "required": [
+          "url"
+        ],
         "additionalProperties": false
       },
       "_podlist_api_EpisodeSummaryEncoded": {
@@ -2271,7 +2414,11 @@
               },
               {
                 "type": "string",
-                "enum": ["Infinity", "-Infinity", "NaN"]
+                "enum": [
+                  "Infinity",
+                  "-Infinity",
+                  "NaN"
+                ]
               },
               {
                 "type": "null"
@@ -2293,7 +2440,13 @@
             "description": "Sent in Episode summaries to readers declaring protocol version 11 or later."
           }
         },
-        "required": ["id", "title", "podcast", "duration", "artworkUrl"],
+        "required": [
+          "id",
+          "title",
+          "podcast",
+          "duration",
+          "artworkUrl"
+        ],
         "additionalProperties": false
       },
       "_podlist_api_SummaryRequestEncoded": {
@@ -2308,7 +2461,9 @@
             "maxItems": 200
           }
         },
-        "required": ["ids"],
+        "required": [
+          "ids"
+        ],
         "additionalProperties": false
       },
       "_podlist_api_ViewCountsEncoded": {
@@ -2328,7 +2483,10 @@
                   "maximum": 9007199254740991
                 }
               },
-              "required": ["id", "count"],
+              "required": [
+                "id",
+                "count"
+              ],
               "additionalProperties": false
             }
           },
@@ -2336,7 +2494,10 @@
             "$ref": "#/components/schemas/_podlist_api_CursorsEncoded"
           }
         },
-        "required": ["counts", "cursors"],
+        "required": [
+          "counts",
+          "cursors"
+        ],
         "additionalProperties": false
       },
       "_podlist_api_EpisodePageEncoded": {
@@ -2367,7 +2528,12 @@
             "$ref": "#/components/schemas/_podlist_api_CursorsEncoded"
           }
         },
-        "required": ["items", "total", "continuation", "cursors"],
+        "required": [
+          "items",
+          "total",
+          "continuation",
+          "cursors"
+        ],
         "additionalProperties": false
       },
       "_podlist_api_ViewEpisodeEncoded": {
@@ -2389,7 +2555,11 @@
               },
               {
                 "type": "string",
-                "enum": ["Infinity", "-Infinity", "NaN"]
+                "enum": [
+                  "Infinity",
+                  "-Infinity",
+                  "NaN"
+                ]
               },
               {
                 "type": "null"
@@ -2417,7 +2587,11 @@
               },
               {
                 "type": "string",
-                "enum": ["Infinity", "-Infinity", "NaN"]
+                "enum": [
+                  "Infinity",
+                  "-Infinity",
+                  "NaN"
+                ]
               }
             ]
           },
@@ -2458,7 +2632,9 @@
             "minLength": 1
           }
         },
-        "required": ["q"],
+        "required": [
+          "q"
+        ],
         "additionalProperties": false
       },
       "_podlist_api_FilterRequestEncoded": {
@@ -2474,7 +2650,9 @@
                     "properties": {
                       "_tag": {
                         "type": "string",
-                        "enum": ["LastDays"]
+                        "enum": [
+                          "LastDays"
+                        ]
                       },
                       "days": {
                         "type": "integer",
@@ -2482,7 +2660,10 @@
                         "maximum": 9007199254740991
                       }
                     },
-                    "required": ["_tag", "days"],
+                    "required": [
+                      "_tag",
+                      "days"
+                    ],
                     "additionalProperties": false
                   },
                   {
@@ -2490,7 +2671,9 @@
                     "properties": {
                       "_tag": {
                         "type": "string",
-                        "enum": ["Between"]
+                        "enum": [
+                          "Between"
+                        ]
                       },
                       "from": {
                         "anyOf": [
@@ -2517,7 +2700,11 @@
                         ]
                       }
                     },
-                    "required": ["_tag", "from", "to"],
+                    "required": [
+                      "_tag",
+                      "from",
+                      "to"
+                    ],
                     "additionalProperties": false
                   }
                 ]
@@ -2527,7 +2714,10 @@
                 "properties": {
                   "mode": {
                     "type": "string",
-                    "enum": ["include", "exclude"]
+                    "enum": [
+                      "include",
+                      "exclude"
+                    ]
                   },
                   "subscriptionIds": {
                     "type": "array",
@@ -2547,7 +2737,10 @@
                     "maxItems": 200
                   }
                 },
-                "required": ["mode", "subscriptionIds"],
+                "required": [
+                  "mode",
+                  "subscriptionIds"
+                ],
                 "additionalProperties": false
               },
               "text": {
@@ -2557,14 +2750,20 @@
               },
               "played": {
                 "type": "string",
-                "enum": ["unplayed", "inProgress", "played"]
+                "enum": [
+                  "unplayed",
+                  "inProgress",
+                  "played"
+                ]
               },
               "starred": {
                 "type": "boolean"
               },
               "notInAnyPlaylist": {
                 "type": "boolean",
-                "enum": [true]
+                "enum": [
+                  true
+                ]
               },
               "minDuration": {
                 "type": "number",
@@ -2579,7 +2778,12 @@
           },
           "sort": {
             "type": "string",
-            "enum": ["publishedDesc", "publishedAsc", "durationAsc", "durationDesc"]
+            "enum": [
+              "publishedDesc",
+              "publishedAsc",
+              "durationAsc",
+              "durationDesc"
+            ]
           },
           "limit": {
             "anyOf": [
@@ -2603,7 +2807,11 @@
             "minLength": 1
           }
         },
-        "required": ["filter", "sort", "limit"],
+        "required": [
+          "filter",
+          "sort",
+          "limit"
+        ],
         "additionalProperties": false
       },
       "_podlist_api_DirectoryResultEncoded": {
@@ -2637,10 +2845,20 @@
           },
           "source": {
             "type": "string",
-            "enum": ["podcastindex", "itunes", "feed"]
+            "enum": [
+              "podcastindex",
+              "itunes",
+              "feed"
+            ]
           }
         },
-        "required": ["title", "author", "feedUrl", "artworkUrl", "source"],
+        "required": [
+          "title",
+          "author",
+          "feedUrl",
+          "artworkUrl",
+          "source"
+        ],
         "additionalProperties": false
       },
       "InvalidOpmlEncoded": {
@@ -2648,13 +2866,18 @@
         "properties": {
           "_tag": {
             "type": "string",
-            "enum": ["InvalidOpml"]
+            "enum": [
+              "InvalidOpml"
+            ]
           },
           "message": {
             "type": "string"
           }
         },
-        "required": ["_tag", "message"],
+        "required": [
+          "_tag",
+          "message"
+        ],
         "additionalProperties": false
       },
       "_podlist_api_ImportSummaryEncoded": {
@@ -2682,12 +2905,19 @@
                   "type": "string"
                 }
               },
-              "required": ["feedUrl", "message"],
+              "required": [
+                "feedUrl",
+                "message"
+              ],
               "additionalProperties": false
             }
           }
         },
-        "required": ["added", "alreadySubscribed", "failed"],
+        "required": [
+          "added",
+          "alreadySubscribed",
+          "failed"
+        ],
         "additionalProperties": false
       },
       "_podlist_api_ImportRequestEncoded": {
@@ -2697,7 +2927,9 @@
             "type": "string"
           }
         },
-        "required": ["opml"],
+        "required": [
+          "opml"
+        ],
         "additionalProperties": false
       },
       "MissingSubscriptionEncoded": {
@@ -2705,13 +2937,18 @@
         "properties": {
           "_tag": {
             "type": "string",
-            "enum": ["MissingSubscription"]
+            "enum": [
+              "MissingSubscription"
+            ]
           },
           "feedUrl": {
             "type": "string"
           }
         },
-        "required": ["_tag", "feedUrl"],
+        "required": [
+          "_tag",
+          "feedUrl"
+        ],
         "additionalProperties": false
       },
       "_podlist_api_BringOverRequestEncoded": {
@@ -2906,7 +3143,10 @@
             }
           }
         },
-        "required": ["subscriptions", "episodes"],
+        "required": [
+          "subscriptions",
+          "episodes"
+        ],
         "additionalProperties": false
       },
       "SubscriptionNotFoundEncoded": {
@@ -2914,10 +3154,14 @@
         "properties": {
           "_tag": {
             "type": "string",
-            "enum": ["SubscriptionNotFound"]
+            "enum": [
+              "SubscriptionNotFound"
+            ]
           }
         },
-        "required": ["_tag"],
+        "required": [
+          "_tag"
+        ],
         "additionalProperties": false
       },
       "_podlist_domain_SubscriptionEncoded": {
@@ -3043,13 +3287,18 @@
         "properties": {
           "_tag": {
             "type": "string",
-            "enum": ["FeedFailed"]
+            "enum": [
+              "FeedFailed"
+            ]
           },
           "message": {
             "type": "string"
           }
         },
-        "required": ["_tag", "message"],
+        "required": [
+          "_tag",
+          "message"
+        ],
         "additionalProperties": false
       },
       "_podlist_api_SubscribeRequestEncoded": {
@@ -3060,7 +3309,9 @@
             "minLength": 1
           }
         },
-        "required": ["feedUrl"],
+        "required": [
+          "feedUrl"
+        ],
         "additionalProperties": false
       },
       "_podlist_api_BroughtEpisodeEncoded": {
@@ -3073,7 +3324,10 @@
             "type": "string"
           }
         },
-        "required": ["subscriptionId", "episodeId"],
+        "required": [
+          "subscriptionId",
+          "episodeId"
+        ],
         "additionalProperties": false
       },
       "_podlist_api_BringEpisodeRequestEncoded": {
@@ -3087,7 +3341,10 @@
             "type": "string"
           }
         },
-        "required": ["feedUrl", "guid"],
+        "required": [
+          "feedUrl",
+          "guid"
+        ],
         "additionalProperties": false
       },
       "_podlist_api_PodcastFeedEncoded": {
@@ -3157,7 +3414,11 @@
                     },
                     {
                       "type": "string",
-                      "enum": ["Infinity", "-Infinity", "NaN"]
+                      "enum": [
+                        "Infinity",
+                        "-Infinity",
+                        "NaN"
+                      ]
                     }
                   ]
                 },
@@ -3168,7 +3429,11 @@
                     },
                     {
                       "type": "string",
-                      "enum": ["Infinity", "-Infinity", "NaN"]
+                      "enum": [
+                        "Infinity",
+                        "-Infinity",
+                        "NaN"
+                      ]
                     },
                     {
                       "type": "null"
@@ -3223,7 +3488,13 @@
             }
           }
         },
-        "required": ["title", "author", "description", "artworkUrl", "episodes"],
+        "required": [
+          "title",
+          "author",
+          "description",
+          "artworkUrl",
+          "episodes"
+        ],
         "additionalProperties": false
       },
       "_podlist_api_RefreshSummaryEncoded": {
@@ -3257,7 +3528,12 @@
             "description": "Present for protocol v8 or later. The active Subscriptions not checked because they weren't due, with when each was last checked. They don't count toward checked."
           }
         },
-        "required": ["checked", "updated", "notModified", "failed"],
+        "required": [
+          "checked",
+          "updated",
+          "notModified",
+          "failed"
+        ],
         "additionalProperties": false
       },
       "_podlist_api_SkippedFeedEncoded": {
@@ -3272,7 +3548,10 @@
             "maximum": 9007199254740991
           }
         },
-        "required": ["subscriptionId", "checkedAt"],
+        "required": [
+          "subscriptionId",
+          "checkedAt"
+        ],
         "additionalProperties": false
       },
       "_podlist_api_CatalogueChangesEncoded": {
@@ -3306,7 +3585,12 @@
             "type": "boolean"
           }
         },
-        "required": ["cursor", "subscriptions", "episodes", "more"],
+        "required": [
+          "cursor",
+          "subscriptions",
+          "episodes",
+          "more"
+        ],
         "additionalProperties": false
       },
       "_podlist_domain_EpisodeEncoded": {
@@ -3407,10 +3691,14 @@
         "properties": {
           "_tag": {
             "type": "string",
-            "enum": ["EpisodeNotFound"]
+            "enum": [
+              "EpisodeNotFound"
+            ]
           }
         },
-        "required": ["_tag"],
+        "required": [
+          "_tag"
+        ],
         "additionalProperties": false
       },
       "UpdateRequiredEncoded": {
@@ -3418,7 +3706,9 @@
         "properties": {
           "_tag": {
             "type": "string",
-            "enum": ["UpdateRequired"]
+            "enum": [
+              "UpdateRequired"
+            ]
           },
           "minimumProtocolVersion": {
             "type": "integer",
@@ -3432,7 +3722,11 @@
             }
           }
         },
-        "required": ["_tag", "minimumProtocolVersion", "unsupportedOperations"],
+        "required": [
+          "_tag",
+          "minimumProtocolVersion",
+          "unsupportedOperations"
+        ],
         "additionalProperties": false
       },
       "_podlist_api_PullResponseEncoded": {
@@ -3460,7 +3754,11 @@
             }
           }
         },
-        "required": ["cursor", "snapshot", "operations"],
+        "required": [
+          "cursor",
+          "snapshot",
+          "operations"
+        ],
         "additionalProperties": false
       },
       "_podlist_domain_OperationEncoded": {
@@ -3491,7 +3789,9 @@
                 "properties": {
                   "_tag": {
                     "type": "string",
-                    "enum": ["AddEntry"]
+                    "enum": [
+                      "AddEntry"
+                    ]
                   },
                   "playlistId": {
                     "type": "string",
@@ -3503,10 +3803,19 @@
                   },
                   "placement": {
                     "type": "string",
-                    "enum": ["now", "next", "last"]
+                    "enum": [
+                      "now",
+                      "next",
+                      "last"
+                    ]
                   }
                 },
-                "required": ["_tag", "playlistId", "episodeId", "placement"],
+                "required": [
+                  "_tag",
+                  "playlistId",
+                  "episodeId",
+                  "placement"
+                ],
                 "additionalProperties": false
               },
               {
@@ -3514,7 +3823,9 @@
                 "properties": {
                   "_tag": {
                     "type": "string",
-                    "enum": ["MoveEntry"]
+                    "enum": [
+                      "MoveEntry"
+                    ]
                   },
                   "playlistId": {
                     "type": "string",
@@ -3536,7 +3847,12 @@
                     ]
                   }
                 },
-                "required": ["_tag", "playlistId", "episodeId", "after"],
+                "required": [
+                  "_tag",
+                  "playlistId",
+                  "episodeId",
+                  "after"
+                ],
                 "additionalProperties": false
               },
               {
@@ -3544,7 +3860,9 @@
                 "properties": {
                   "_tag": {
                     "type": "string",
-                    "enum": ["RemoveEntry"]
+                    "enum": [
+                      "RemoveEntry"
+                    ]
                   },
                   "playlistId": {
                     "type": "string",
@@ -3555,7 +3873,11 @@
                     "minLength": 1
                   }
                 },
-                "required": ["_tag", "playlistId", "episodeId"],
+                "required": [
+                  "_tag",
+                  "playlistId",
+                  "episodeId"
+                ],
                 "additionalProperties": false
               },
               {
@@ -3563,7 +3885,9 @@
                 "properties": {
                   "_tag": {
                     "type": "string",
-                    "enum": ["SetCursor"]
+                    "enum": [
+                      "SetCursor"
+                    ]
                   },
                   "playlistId": {
                     "type": "string",
@@ -3581,7 +3905,11 @@
                     ]
                   }
                 },
-                "required": ["_tag", "playlistId", "episodeId"],
+                "required": [
+                  "_tag",
+                  "playlistId",
+                  "episodeId"
+                ],
                 "additionalProperties": false
               },
               {
@@ -3589,7 +3917,9 @@
                 "properties": {
                   "_tag": {
                     "type": "string",
-                    "enum": ["ReportPosition"]
+                    "enum": [
+                      "ReportPosition"
+                    ]
                   },
                   "playlistId": {
                     "type": "string",
@@ -3625,12 +3955,22 @@
                           "minimum": 0
                         }
                       },
-                      "required": ["day", "subscriptionId", "seconds"],
+                      "required": [
+                        "day",
+                        "subscriptionId",
+                        "seconds"
+                      ],
                       "additionalProperties": false
                     }
                   }
                 },
-                "required": ["_tag", "playlistId", "episodeId", "position", "listenedAt"],
+                "required": [
+                  "_tag",
+                  "playlistId",
+                  "episodeId",
+                  "position",
+                  "listenedAt"
+                ],
                 "additionalProperties": false
               },
               {
@@ -3638,7 +3978,9 @@
                 "properties": {
                   "_tag": {
                     "type": "string",
-                    "enum": ["RecordListening"]
+                    "enum": [
+                      "RecordListening"
+                    ]
                   },
                   "amounts": {
                     "type": "array",
@@ -3657,12 +3999,19 @@
                           "minimum": 0
                         }
                       },
-                      "required": ["day", "subscriptionId", "seconds"],
+                      "required": [
+                        "day",
+                        "subscriptionId",
+                        "seconds"
+                      ],
                       "additionalProperties": false
                     }
                   }
                 },
-                "required": ["_tag", "amounts"],
+                "required": [
+                  "_tag",
+                  "amounts"
+                ],
                 "additionalProperties": false
               },
               {
@@ -3670,7 +4019,9 @@
                 "properties": {
                   "_tag": {
                     "type": "string",
-                    "enum": ["MarkPlayed"]
+                    "enum": [
+                      "MarkPlayed"
+                    ]
                   },
                   "episodeId": {
                     "type": "string",
@@ -3683,14 +4034,19 @@
                         "properties": {
                           "_tag": {
                             "type": "string",
-                            "enum": ["Playback"]
+                            "enum": [
+                              "Playback"
+                            ]
                           },
                           "playlistId": {
                             "type": "string",
                             "minLength": 1
                           }
                         },
-                        "required": ["_tag", "playlistId"],
+                        "required": [
+                          "_tag",
+                          "playlistId"
+                        ],
                         "additionalProperties": false
                       },
                       {
@@ -3698,16 +4054,24 @@
                         "properties": {
                           "_tag": {
                             "type": "string",
-                            "enum": ["User"]
+                            "enum": [
+                              "User"
+                            ]
                           }
                         },
-                        "required": ["_tag"],
+                        "required": [
+                          "_tag"
+                        ],
                         "additionalProperties": false
                       }
                     ]
                   }
                 },
-                "required": ["_tag", "episodeId", "source"],
+                "required": [
+                  "_tag",
+                  "episodeId",
+                  "source"
+                ],
                 "additionalProperties": false
               },
               {
@@ -3715,14 +4079,19 @@
                 "properties": {
                   "_tag": {
                     "type": "string",
-                    "enum": ["MarkUnplayed"]
+                    "enum": [
+                      "MarkUnplayed"
+                    ]
                   },
                   "episodeId": {
                     "type": "string",
                     "minLength": 1
                   }
                 },
-                "required": ["_tag", "episodeId"],
+                "required": [
+                  "_tag",
+                  "episodeId"
+                ],
                 "additionalProperties": false
               },
               {
@@ -3730,14 +4099,19 @@
                 "properties": {
                   "_tag": {
                     "type": "string",
-                    "enum": ["MarkSubscriptionPlayed"]
+                    "enum": [
+                      "MarkSubscriptionPlayed"
+                    ]
                   },
                   "subscriptionId": {
                     "type": "string",
                     "minLength": 1
                   }
                 },
-                "required": ["_tag", "subscriptionId"],
+                "required": [
+                  "_tag",
+                  "subscriptionId"
+                ],
                 "additionalProperties": false
               },
               {
@@ -3745,7 +4119,9 @@
                 "properties": {
                   "_tag": {
                     "type": "string",
-                    "enum": ["SetStar"]
+                    "enum": [
+                      "SetStar"
+                    ]
                   },
                   "episodeId": {
                     "type": "string",
@@ -3755,7 +4131,11 @@
                     "type": "boolean"
                   }
                 },
-                "required": ["_tag", "episodeId", "starred"],
+                "required": [
+                  "_tag",
+                  "episodeId",
+                  "starred"
+                ],
                 "additionalProperties": false
               },
               {
@@ -3763,7 +4143,9 @@
                 "properties": {
                   "_tag": {
                     "type": "string",
-                    "enum": ["CreatePlaylist"]
+                    "enum": [
+                      "CreatePlaylist"
+                    ]
                   },
                   "playlistId": {
                     "type": "string",
@@ -3777,7 +4159,12 @@
                     "type": "boolean"
                   }
                 },
-                "required": ["_tag", "playlistId", "name", "clearOnPlayed"],
+                "required": [
+                  "_tag",
+                  "playlistId",
+                  "name",
+                  "clearOnPlayed"
+                ],
                 "additionalProperties": false
               },
               {
@@ -3785,7 +4172,9 @@
                 "properties": {
                   "_tag": {
                     "type": "string",
-                    "enum": ["RenamePlaylist"]
+                    "enum": [
+                      "RenamePlaylist"
+                    ]
                   },
                   "playlistId": {
                     "type": "string",
@@ -3796,7 +4185,11 @@
                     "minLength": 1
                   }
                 },
-                "required": ["_tag", "playlistId", "name"],
+                "required": [
+                  "_tag",
+                  "playlistId",
+                  "name"
+                ],
                 "additionalProperties": false
               },
               {
@@ -3804,7 +4197,9 @@
                 "properties": {
                   "_tag": {
                     "type": "string",
-                    "enum": ["SetClearOnPlayed"]
+                    "enum": [
+                      "SetClearOnPlayed"
+                    ]
                   },
                   "playlistId": {
                     "type": "string",
@@ -3814,7 +4209,11 @@
                     "type": "boolean"
                   }
                 },
-                "required": ["_tag", "playlistId", "clearOnPlayed"],
+                "required": [
+                  "_tag",
+                  "playlistId",
+                  "clearOnPlayed"
+                ],
                 "additionalProperties": false
               },
               {
@@ -3822,14 +4221,19 @@
                 "properties": {
                   "_tag": {
                     "type": "string",
-                    "enum": ["DeletePlaylist"]
+                    "enum": [
+                      "DeletePlaylist"
+                    ]
                   },
                   "playlistId": {
                     "type": "string",
                     "minLength": 1
                   }
                 },
-                "required": ["_tag", "playlistId"],
+                "required": [
+                  "_tag",
+                  "playlistId"
+                ],
                 "additionalProperties": false
               },
               {
@@ -3837,14 +4241,19 @@
                 "properties": {
                   "_tag": {
                     "type": "string",
-                    "enum": ["RestorePlaylist"]
+                    "enum": [
+                      "RestorePlaylist"
+                    ]
                   },
                   "playlistId": {
                     "type": "string",
                     "minLength": 1
                   }
                 },
-                "required": ["_tag", "playlistId"],
+                "required": [
+                  "_tag",
+                  "playlistId"
+                ],
                 "additionalProperties": false
               },
               {
@@ -3852,14 +4261,19 @@
                 "properties": {
                   "_tag": {
                     "type": "string",
-                    "enum": ["PurgePlaylist"]
+                    "enum": [
+                      "PurgePlaylist"
+                    ]
                   },
                   "playlistId": {
                     "type": "string",
                     "minLength": 1
                   }
                 },
-                "required": ["_tag", "playlistId"],
+                "required": [
+                  "_tag",
+                  "playlistId"
+                ],
                 "additionalProperties": false
               },
               {
@@ -3867,7 +4281,9 @@
                 "properties": {
                   "_tag": {
                     "type": "string",
-                    "enum": ["SetTrashDays"]
+                    "enum": [
+                      "SetTrashDays"
+                    ]
                   },
                   "days": {
                     "type": "integer",
@@ -3875,7 +4291,10 @@
                     "maximum": 9007199254740991
                   }
                 },
-                "required": ["_tag", "days"],
+                "required": [
+                  "_tag",
+                  "days"
+                ],
                 "additionalProperties": false
               },
               {
@@ -3883,14 +4302,19 @@
                 "properties": {
                   "_tag": {
                     "type": "string",
-                    "enum": ["SetActivePlaylist"]
+                    "enum": [
+                      "SetActivePlaylist"
+                    ]
                   },
                   "playlistId": {
                     "type": "string",
                     "minLength": 1
                   }
                 },
-                "required": ["_tag", "playlistId"],
+                "required": [
+                  "_tag",
+                  "playlistId"
+                ],
                 "additionalProperties": false
               },
               {
@@ -3898,7 +4322,9 @@
                 "properties": {
                   "_tag": {
                     "type": "string",
-                    "enum": ["Rewind"]
+                    "enum": [
+                      "Rewind"
+                    ]
                   },
                   "playlistId": {
                     "type": "string",
@@ -3910,7 +4336,11 @@
                     "maximum": 9007199254740991
                   }
                 },
-                "required": ["_tag", "playlistId", "to"],
+                "required": [
+                  "_tag",
+                  "playlistId",
+                  "to"
+                ],
                 "additionalProperties": false
               },
               {
@@ -3918,13 +4348,18 @@
                 "properties": {
                   "_tag": {
                     "type": "string",
-                    "enum": ["SaveView"]
+                    "enum": [
+                      "SaveView"
+                    ]
                   },
                   "view": {
                     "$ref": "#/components/schemas/_podlist_domain_ViewEncoded"
                   }
                 },
-                "required": ["_tag", "view"],
+                "required": [
+                  "_tag",
+                  "view"
+                ],
                 "additionalProperties": false
               },
               {
@@ -3932,14 +4367,19 @@
                 "properties": {
                   "_tag": {
                     "type": "string",
-                    "enum": ["DeleteView"]
+                    "enum": [
+                      "DeleteView"
+                    ]
                   },
                   "viewId": {
                     "type": "string",
                     "minLength": 1
                   }
                 },
-                "required": ["_tag", "viewId"],
+                "required": [
+                  "_tag",
+                  "viewId"
+                ],
                 "additionalProperties": false
               },
               {
@@ -3947,13 +4387,18 @@
                 "properties": {
                   "_tag": {
                     "type": "string",
-                    "enum": ["SetDownloadRule"]
+                    "enum": [
+                      "SetDownloadRule"
+                    ]
                   },
                   "rule": {
                     "$ref": "#/components/schemas/_podlist_domain_DownloadRuleEncoded"
                   }
                 },
-                "required": ["_tag", "rule"],
+                "required": [
+                  "_tag",
+                  "rule"
+                ],
                 "additionalProperties": false
               },
               {
@@ -3961,13 +4406,18 @@
                 "properties": {
                   "_tag": {
                     "type": "string",
-                    "enum": ["SetPlaybackSettings"]
+                    "enum": [
+                      "SetPlaybackSettings"
+                    ]
                   },
                   "settings": {
                     "$ref": "#/components/schemas/_podlist_domain_PlaybackSettingsEncoded"
                   }
                 },
-                "required": ["_tag", "settings"],
+                "required": [
+                  "_tag",
+                  "settings"
+                ],
                 "additionalProperties": false
               },
               {
@@ -3975,7 +4425,9 @@
                 "properties": {
                   "_tag": {
                     "type": "string",
-                    "enum": ["SetSubscriptionOverrides"]
+                    "enum": [
+                      "SetSubscriptionOverrides"
+                    ]
                   },
                   "subscriptionId": {
                     "type": "string",
@@ -4015,7 +4467,12 @@
                     ]
                   }
                 },
-                "required": ["_tag", "subscriptionId", "playbackSettings", "playedThreshold"],
+                "required": [
+                  "_tag",
+                  "subscriptionId",
+                  "playbackSettings",
+                  "playedThreshold"
+                ],
                 "additionalProperties": false
               },
               {
@@ -4023,20 +4480,95 @@
                 "properties": {
                   "_tag": {
                     "type": "string",
-                    "enum": ["SetFeedRefreshInterval"]
+                    "enum": [
+                      "SetFeedRefreshInterval"
+                    ]
                   },
                   "minutes": {
                     "type": "number",
-                    "enum": [30, 60, 120, 360, 720, 1440]
+                    "enum": [
+                      30,
+                      60,
+                      120,
+                      360,
+                      720,
+                      1440
+                    ]
                   }
                 },
-                "required": ["_tag", "minutes"],
+                "required": [
+                  "_tag",
+                  "minutes"
+                ],
+                "additionalProperties": false
+              },
+              {
+                "type": "object",
+                "properties": {
+                  "_tag": {
+                    "type": "string",
+                    "enum": [
+                      "SetAudioSettings"
+                    ]
+                  },
+                  "subscriptionId": {
+                    "anyOf": [
+                      {
+                        "type": "string",
+                        "minLength": 1
+                      },
+                      {
+                        "type": "null"
+                      }
+                    ]
+                  },
+                  "settings": {
+                    "type": "object",
+                    "properties": {
+                      "trimSilence": {
+                        "type": "string",
+                        "enum": [
+                          "off",
+                          "gentle",
+                          "balanced",
+                          "aggressive"
+                        ]
+                      },
+                      "normalizeVolume": {
+                        "type": "boolean"
+                      },
+                      "enhanceSpeech": {
+                        "type": "string",
+                        "enum": [
+                          "off",
+                          "light",
+                          "strong"
+                        ]
+                      },
+                      "monoAudio": {
+                        "type": "boolean"
+                      }
+                    },
+                    "additionalProperties": false
+                  }
+                },
+                "required": [
+                  "_tag",
+                  "subscriptionId",
+                  "settings"
+                ],
                 "additionalProperties": false
               }
             ]
           }
         },
-        "required": ["id", "deviceId", "sequence", "recordedAt", "change"],
+        "required": [
+          "id",
+          "deviceId",
+          "sequence",
+          "recordedAt",
+          "change"
+        ],
         "additionalProperties": false
       },
       "_podlist_domain_PlaybackSettingsEncoded": {
@@ -4059,7 +4591,12 @@
             "type": "boolean"
           }
         },
-        "required": ["speed", "skipIntro", "skipOutro", "volumeBoost"],
+        "required": [
+          "speed",
+          "skipIntro",
+          "skipOutro",
+          "volumeBoost"
+        ],
         "additionalProperties": false
       },
       "_podlist_domain_DownloadRuleEncoded": {
@@ -4075,7 +4612,11 @@
           },
           "mode": {
             "type": "string",
-            "enum": ["never", "onEntry", "allNew"]
+            "enum": [
+              "never",
+              "onEntry",
+              "allNew"
+            ]
           },
           "keepAtMost": {
             "anyOf": [
@@ -4102,7 +4643,12 @@
             ]
           }
         },
-        "required": ["subscriptionId", "deviceId", "mode", "keepAtMost"],
+        "required": [
+          "subscriptionId",
+          "deviceId",
+          "mode",
+          "keepAtMost"
+        ],
         "additionalProperties": false
       },
       "_podlist_domain_ViewEncoded": {
@@ -4126,7 +4672,9 @@
                     "properties": {
                       "_tag": {
                         "type": "string",
-                        "enum": ["LastDays"]
+                        "enum": [
+                          "LastDays"
+                        ]
                       },
                       "days": {
                         "type": "integer",
@@ -4134,7 +4682,10 @@
                         "maximum": 9007199254740991
                       }
                     },
-                    "required": ["_tag", "days"],
+                    "required": [
+                      "_tag",
+                      "days"
+                    ],
                     "additionalProperties": false
                   },
                   {
@@ -4142,7 +4693,9 @@
                     "properties": {
                       "_tag": {
                         "type": "string",
-                        "enum": ["Between"]
+                        "enum": [
+                          "Between"
+                        ]
                       },
                       "from": {
                         "anyOf": [
@@ -4169,7 +4722,11 @@
                         ]
                       }
                     },
-                    "required": ["_tag", "from", "to"],
+                    "required": [
+                      "_tag",
+                      "from",
+                      "to"
+                    ],
                     "additionalProperties": false
                   }
                 ]
@@ -4179,7 +4736,10 @@
                 "properties": {
                   "mode": {
                     "type": "string",
-                    "enum": ["include", "exclude"]
+                    "enum": [
+                      "include",
+                      "exclude"
+                    ]
                   },
                   "subscriptionIds": {
                     "type": "array",
@@ -4196,7 +4756,10 @@
                     }
                   }
                 },
-                "required": ["mode", "subscriptionIds"],
+                "required": [
+                  "mode",
+                  "subscriptionIds"
+                ],
                 "additionalProperties": false
               },
               "text": {
@@ -4205,14 +4768,20 @@
               },
               "played": {
                 "type": "string",
-                "enum": ["unplayed", "inProgress", "played"]
+                "enum": [
+                  "unplayed",
+                  "inProgress",
+                  "played"
+                ]
               },
               "starred": {
                 "type": "boolean"
               },
               "notInAnyPlaylist": {
                 "type": "boolean",
-                "enum": [true]
+                "enum": [
+                  true
+                ]
               },
               "minDuration": {
                 "type": "number",
@@ -4227,7 +4796,12 @@
           },
           "sort": {
             "type": "string",
-            "enum": ["publishedDesc", "publishedAsc", "durationAsc", "durationDesc"]
+            "enum": [
+              "publishedDesc",
+              "publishedAsc",
+              "durationAsc",
+              "durationDesc"
+            ]
           },
           "limit": {
             "anyOf": [
@@ -4242,7 +4816,13 @@
             ]
           }
         },
-        "required": ["id", "name", "filter", "sort", "limit"],
+        "required": [
+          "id",
+          "name",
+          "filter",
+          "sort",
+          "limit"
+        ],
         "additionalProperties": false
       },
       "_podlist_domain_StateEncoded": {
@@ -4278,6 +4858,77 @@
           "playbackSettings": {
             "$ref": "#/components/schemas/_podlist_domain_PlaybackSettingsEncoded"
           },
+          "audioSettings": {
+            "type": "object",
+            "properties": {
+              "defaults": {
+                "type": "object",
+                "properties": {
+                  "trimSilence": {
+                    "type": "string",
+                    "enum": [
+                      "off",
+                      "gentle",
+                      "balanced",
+                      "aggressive"
+                    ]
+                  },
+                  "normalizeVolume": {
+                    "type": "boolean"
+                  },
+                  "enhanceSpeech": {
+                    "type": "string",
+                    "enum": [
+                      "off",
+                      "light",
+                      "strong"
+                    ]
+                  },
+                  "monoAudio": {
+                    "type": "boolean"
+                  }
+                },
+                "additionalProperties": false
+              },
+              "subscriptions": {
+                "type": "object",
+                "additionalProperties": {
+                  "type": "object",
+                  "properties": {
+                    "trimSilence": {
+                      "type": "string",
+                      "enum": [
+                        "off",
+                        "gentle",
+                        "balanced",
+                        "aggressive"
+                      ]
+                    },
+                    "normalizeVolume": {
+                      "type": "boolean"
+                    },
+                    "enhanceSpeech": {
+                      "type": "string",
+                      "enum": [
+                        "off",
+                        "light",
+                        "strong"
+                      ]
+                    },
+                    "monoAudio": {
+                      "type": "boolean"
+                    }
+                  },
+                  "additionalProperties": false
+                }
+              }
+            },
+            "required": [
+              "defaults",
+              "subscriptions"
+            ],
+            "additionalProperties": false
+          },
           "trash": {
             "type": "array",
             "items": {
@@ -4304,7 +4955,14 @@
           },
           "feedRefreshMinutes": {
             "type": "number",
-            "enum": [30, 60, 120, 360, 720, 1440]
+            "enum": [
+              30,
+              60,
+              120,
+              360,
+              720,
+              1440
+            ]
           }
         },
         "required": [
@@ -4329,7 +4987,10 @@
             "maximum": 9007199254740991
           }
         },
-        "required": ["playlist", "deletedAt"],
+        "required": [
+          "playlist",
+          "deletedAt"
+        ],
         "additionalProperties": false
       },
       "_podlist_domain_PlaylistEncoded": {
@@ -4407,14 +5068,23 @@
           },
           "kind": {
             "type": "string",
-            "enum": ["added", "moved", "removed", "markedPlayed"]
+            "enum": [
+              "added",
+              "moved",
+              "removed",
+              "markedPlayed"
+            ]
           },
           "episodeId": {
             "type": "string",
             "minLength": 1
           }
         },
-        "required": ["at", "kind", "episodeId"],
+        "required": [
+          "at",
+          "kind",
+          "episodeId"
+        ],
         "additionalProperties": false
       },
       "_podlist_domain_TimelinePointEncoded": {
@@ -4434,7 +5104,11 @@
             "minimum": 0
           }
         },
-        "required": ["at", "episodeId", "position"],
+        "required": [
+          "at",
+          "episodeId",
+          "position"
+        ],
         "additionalProperties": false
       },
       "_podlist_domain_HistoryItemEncoded": {
@@ -4461,7 +5135,10 @@
             ]
           }
         },
-        "required": ["episodeId", "finishedAt"],
+        "required": [
+          "episodeId",
+          "finishedAt"
+        ],
         "additionalProperties": false
       },
       "_podlist_domain_EntryEncoded": {
@@ -4481,7 +5158,11 @@
             "maximum": 9007199254740991
           }
         },
-        "required": ["episodeId", "position", "positionAt"],
+        "required": [
+          "episodeId",
+          "position",
+          "positionAt"
+        ],
         "additionalProperties": false
       },
       "_podlist_domain_EpisodeStateEncoded": {
@@ -4505,7 +5186,11 @@
             "type": "boolean"
           }
         },
-        "required": ["episodeId", "played", "starred"],
+        "required": [
+          "episodeId",
+          "played",
+          "starred"
+        ],
         "additionalProperties": false
       },
       "_podlist_domain_PlayedEncoded": {
@@ -4523,14 +5208,19 @@
                 "properties": {
                   "_tag": {
                     "type": "string",
-                    "enum": ["Playback"]
+                    "enum": [
+                      "Playback"
+                    ]
                   },
                   "playlistId": {
                     "type": "string",
                     "minLength": 1
                   }
                 },
-                "required": ["_tag", "playlistId"],
+                "required": [
+                  "_tag",
+                  "playlistId"
+                ],
                 "additionalProperties": false
               },
               {
@@ -4538,16 +5228,23 @@
                 "properties": {
                   "_tag": {
                     "type": "string",
-                    "enum": ["User"]
+                    "enum": [
+                      "User"
+                    ]
                   }
                 },
-                "required": ["_tag"],
+                "required": [
+                  "_tag"
+                ],
                 "additionalProperties": false
               }
             ]
           }
         },
-        "required": ["at", "source"],
+        "required": [
+          "at",
+          "source"
+        ],
         "additionalProperties": false
       },
       "InvalidOperationEncoded": {
@@ -4555,10 +5252,14 @@
         "properties": {
           "_tag": {
             "type": "string",
-            "enum": ["InvalidOperation"]
+            "enum": [
+              "InvalidOperation"
+            ]
           }
         },
-        "required": ["_tag"],
+        "required": [
+          "_tag"
+        ],
         "additionalProperties": false
       },
       "UnsupportedOperationEncoded": {
@@ -4566,7 +5267,9 @@
         "properties": {
           "_tag": {
             "type": "string",
-            "enum": ["UnsupportedOperation"]
+            "enum": [
+              "UnsupportedOperation"
+            ]
           },
           "serverProtocolVersion": {
             "type": "integer",
@@ -4580,7 +5283,11 @@
             }
           }
         },
-        "required": ["_tag", "serverProtocolVersion", "unsupportedOperations"],
+        "required": [
+          "_tag",
+          "serverProtocolVersion",
+          "unsupportedOperations"
+        ],
         "additionalProperties": false
       },
       "_podlist_api_PushResponseEncoded": {
@@ -4603,7 +5310,10 @@
             }
           }
         },
-        "required": ["cursor", "accepted"],
+        "required": [
+          "cursor",
+          "accepted"
+        ],
         "additionalProperties": false
       },
       "_podlist_api_PushRequestEncoded": {
@@ -4621,7 +5331,9 @@
             }
           }
         },
-        "required": ["operations"],
+        "required": [
+          "operations"
+        ],
         "additionalProperties": false
       },
       "_podlist_domain_DeviceEncoded": {
@@ -4637,7 +5349,12 @@
           },
           "kind": {
             "type": "string",
-            "enum": ["pwa", "desktop", "android", "web"]
+            "enum": [
+              "pwa",
+              "desktop",
+              "android",
+              "web"
+            ]
           },
           "registeredAt": {
             "type": "integer",
@@ -4645,7 +5362,12 @@
             "maximum": 9007199254740991
           }
         },
-        "required": ["id", "name", "kind", "registeredAt"],
+        "required": [
+          "id",
+          "name",
+          "kind",
+          "registeredAt"
+        ],
         "additionalProperties": false
       },
       "_podlist_api_HealthEncoded": {
@@ -4653,7 +5375,9 @@
         "properties": {
           "status": {
             "type": "string",
-            "enum": ["ok"]
+            "enum": [
+              "ok"
+            ]
           },
           "protocolVersion": {
             "type": "integer",
@@ -4664,7 +5388,10 @@
             "type": "string"
           }
         },
-        "required": ["status", "protocolVersion"],
+        "required": [
+          "status",
+          "protocolVersion"
+        ],
         "additionalProperties": false
       }
     },

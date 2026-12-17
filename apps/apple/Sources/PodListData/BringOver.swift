@@ -381,6 +381,8 @@ struct BringOverIDs: Codable, Sendable {
             rule.subscriptionId = try s(rule.subscriptionId)
             if rule.deviceId == sourceDevice { rule.deviceId = destinationDevice }
             return .setDownloadRule(rule: rule)
+        case let .setAudioSettings(id, settings):
+            return try .setAudioSettings(subscriptionId: id.map(s), settings: settings)
         case let .setSubscriptionOverrides(id, settings, threshold):
             return try .setSubscriptionOverrides(subscriptionId: s(id), playbackSettings: settings, playedThreshold: threshold)
         case .setPlaybackSettings, .setTrashDays, .setFeedRefreshInterval: return change

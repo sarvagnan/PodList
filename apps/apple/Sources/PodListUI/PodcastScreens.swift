@@ -715,8 +715,10 @@ struct SubscriptionSettingsScreen: SwiftUI.View {
     @State private var saving = false
     init(subscription: Subscription, library: LibraryModel, app: ApplicationModel, editor: LibraryEditingModel) {
         self.subscription = subscription; self.library = library; self.app = app; self.editor = editor
-        _state = StateObject(wrappedValue: SheetState(editor.edits.drafts.subscriptionSettings(
-            subscription, rule: library.downloadRule(subscription.id), deviceID: library.deviceID)))
+        var initial = editor.edits.drafts.subscriptionSettings(
+            subscription, rule: library.downloadRule(subscription.id), deviceID: library.deviceID)
+        initial.initializeEffects(library.state.audioSettings?.choices(for: subscription.id) ?? AudioChoices())
+        _state = StateObject(wrappedValue: SheetState(initial))
     }
     var body: some SwiftUI.View {
         PodListSheet(title: "\(subscription.title) Settings", width: 600, actionTitle: "Save",
@@ -759,8 +761,34 @@ struct SubscriptionSettingsScreen: SwiftUI.View {
                         Text("Default").tag(nil as Bool?); Text("On").tag(Optional(true)); Text("Off").tag(Optional(false))
                     }.labelsHidden().frame(maxWidth: .infinity, alignment: .leading)
                 }
+                PodListSheetField("Trim Silence") {
+                    Picker("", selection: value(\.effects.trimSilence)) {
+                        Text("Default").tag(nil as TrimSilence?)
+                        Text("Off").tag(Optional(TrimSilence.off))
+                        Text("Gentle").tag(Optional(TrimSilence.gentle))
+                        Text("Balanced").tag(Optional(TrimSilence.balanced))
+                        Text("Aggressive").tag(Optional(TrimSilence.aggressive))
+                    }.labelsHidden().frame(maxWidth: .infinity, alignment: .leading)
+                }
+                overrideSwitch("Normalize Volume", path: \.effects.normalizeVolume)
+                PodListSheetField("Enhance Speech") {
+                    Picker("", selection: value(\.effects.enhanceSpeech)) {
+                        Text("Default").tag(nil as EnhanceSpeech?)
+                        Text("Off").tag(Optional(EnhanceSpeech.off))
+                        Text("Light").tag(Optional(EnhanceSpeech.light))
+                        Text("Strong").tag(Optional(EnhanceSpeech.strong))
+                    }.labelsHidden().frame(maxWidth: .infinity, alignment: .leading)
+                }
+                overrideSwitch("Mono Audio", path: \.effects.monoAudio)
             }
         }.disabled(saving)
+    }
+    private func overrideSwitch(_ name: String, path: WritableKeyPath<SubscriptionSettingsDraft, Bool?>) -> some SwiftUI.View {
+        PodListSheetField(name) {
+            Picker("", selection: value(path)) {
+                Text("Default").tag(nil as Bool?); Text("On").tag(Optional(true)); Text("Off").tag(Optional(false))
+            }.labelsHidden().frame(maxWidth: .infinity, alignment: .leading)
+        }
     }
     private func overrideNumber(_ name: String, path: WritableKeyPath<PlaybackSettingsOverride, Double?>, choices: [Double], seconds: Bool = false) -> some SwiftUI.View {
         let overrides: WritableKeyPath<SubscriptionSettingsDraft, PlaybackSettingsOverride> = \.overrides

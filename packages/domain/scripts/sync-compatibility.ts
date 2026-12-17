@@ -4,7 +4,7 @@ import { Protocol } from "../src/index.ts"
  * The version the Swift and Kotlin clients implement. A new protocol version can land
  * before them; they declare the older one until they implement it.
  */
-export const nativeVersion: number = 11
+export const nativeVersion: number = 12
 const native = Protocol.versions.find((v) => v.version === nativeVersion)
 if (native === undefined) throw new Error(`Unknown native protocol version ${nativeVersion}`)
 
@@ -12,6 +12,20 @@ export const compatibilityVectors = () => ({
   protocolVersion: Protocol.version,
   versions: Protocol.versions,
   cases: [
+    {
+      name: "v11 reader stops before an audio settings change",
+      clientVersion: 11,
+      operations: ["SetStar", "SetAudioSettings"],
+      minimumProtocolVersion: 12,
+      allowed: false
+    },
+    {
+      name: "v12 reader accepts audio settings",
+      clientVersion: 12,
+      operations: ["SetAudioSettings"],
+      minimumProtocolVersion: 12,
+      allowed: true
+    },
     {
       name: "undeclared reader stops before purge",
       clientVersion: null,

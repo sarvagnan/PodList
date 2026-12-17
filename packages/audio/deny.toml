@@ -1,0 +1,17 @@
+# Include test dependencies. The production library uses only the standard library.
+[advisories]
+ignore = []
+
+[licenses]
+include-dev = true
+allow = ["Apache-2.0", "MIT"]
+private = { ignore = true }
+
+[bans]
+multiple-versions-include-dev = true
+multiple-versions = "deny"
+wildcards = "deny"
+
+[sources]
+unknown-registry = "deny"
+unknown-git = "deny"

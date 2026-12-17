@@ -37,6 +37,6 @@ import MediaToolbox
             parameters.audioTapProcessor = tap
             return parameters
         }
-        item.audioMix = mix
+        if !Task.isCancelled { item.audioMix = mix }
     }
 }
