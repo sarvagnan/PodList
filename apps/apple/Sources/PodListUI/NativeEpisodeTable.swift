@@ -45,9 +45,13 @@ protocol NativeEpisodeRow {
     var badge: EpisodeBadge { get }
     var ordinal: Int? { get }
     var isCursor: Bool { get }
+    var artworkURL: URL? { get }
 }
 
-extension NativeEpisodeRow { var positionText: String { "—" } }
+extension NativeEpisodeRow {
+    var positionText: String { "—" }
+    var artworkURL: URL? { nil }
+}
 
 extension EpisodeRow: NativeEpisodeRow {
     var actionID: String { id }
@@ -495,6 +499,8 @@ struct NativeEpisodeTable: NSViewRepresentable {
                     ? "\(podcast) · Finished \(finished(episode.tablePublished))" : podcast
                 title.present(episode, podcast: subtitle,
                               podcastPage: configuration.podcast, inPlaylist: configuration.playlist,
+                              timeline: configuration.timeline,
+                              artworkTitle: podcast,
                               showsPlaybackMark: !configuration.layout.showsState,
                               selected: tableView.selectedRowIndexes.contains(row),
                               isDownloaded: configuration.isDownloaded)

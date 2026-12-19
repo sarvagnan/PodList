@@ -4,7 +4,7 @@ import app.podlist.domain.*
 
 /** A successful State AND Library read is required before deciding whether a Library is fresh. */
 fun LocalDatabase.initializeGettingStarted() = transaction {
-    val ready = getMeta("starterViewsMade") != null || (getMeta("userCursor") != null && getMeta("catalogueCursor") != null)
+    val ready = getMeta("starterViewsMade") != null || (getMeta("userCursor") != null && hasCompletedLibrarySync())
     if (!ready || getMeta("gettingStartedChecked") != null) return@transaction
     val fresh = query("SELECT id FROM subscription WHERE unsubscribed_at IS NULL LIMIT 1").isEmpty()
     if (fresh && getMeta("gettingStartedHidden") != "true") {
@@ -34,7 +34,7 @@ fun LocalDatabase.readGettingStartedVisible(addFlowOpen: Boolean = false): Boole
     if (getMeta("gettingStartedHidden") == "true") return false
     if (getMeta("gettingStartedReopened") == "true") return true
     val begun = getMeta("gettingStartedBegun") == "true"
-    val ready = getMeta("starterViewsMade") != null || (getMeta("userCursor") != null && getMeta("catalogueCursor") != null)
+    val ready = getMeta("starterViewsMade") != null || (getMeta("userCursor") != null && hasCompletedLibrarySync())
     if (!ready || !begun || addFlowOpen) return begun
     return query("SELECT id FROM subscription WHERE unsubscribed_at IS NULL LIMIT 1").isEmpty()
 }
@@ -45,7 +45,7 @@ fun LocalDatabase.gettingStartedVisible(addFlowOpen: Boolean = false): Boolean =
     if (getMeta("gettingStartedHidden") == "true") return@transaction false
     if (getMeta("gettingStartedReopened") == "true") return@transaction true
     val begun = getMeta("gettingStartedBegun") == "true"
-    val ready = getMeta("starterViewsMade") != null || (getMeta("userCursor") != null && getMeta("catalogueCursor") != null)
+    val ready = getMeta("starterViewsMade") != null || (getMeta("userCursor") != null && hasCompletedLibrarySync())
     if (!ready || !begun || addFlowOpen) return@transaction begun
     val subscribed = query("SELECT id FROM subscription WHERE unsubscribed_at IS NULL LIMIT 1").isNotEmpty()
     if (subscribed) setMeta("gettingStartedBegun", "false")

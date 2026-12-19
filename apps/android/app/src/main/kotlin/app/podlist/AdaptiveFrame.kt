@@ -88,7 +88,7 @@ internal fun useRail(): Boolean {
 }
 
 @Composable
-internal fun PodListNavigationSuite(selected: Destination, select: (Destination) -> Unit, content: @Composable () -> Unit) {
+internal fun PodListNavigationSuite(selected: Destination?, select: (Destination) -> Unit, content: @Composable () -> Unit) {
     val resources = LocalResources.current
     val itemColors = NavigationSuiteDefaults.itemColors(
         navigationRailItemColors = NavigationRailItemDefaults.colors(selectedTextColor = MaterialTheme.colorScheme.onSurface,

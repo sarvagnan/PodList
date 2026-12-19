@@ -7,6 +7,8 @@ import java.time.Instant
 import java.time.ZoneId
 import java.util.concurrent.ConcurrentHashMap
 
+internal const val DefaultEpisodePageSize = 200
+
 @Immutable
 internal class ScreenData private constructor(
     val state: State,
@@ -18,6 +20,7 @@ internal class ScreenData private constructor(
     val listeningStats: ListeningStats?,
     val episodePositions: Map<String, Double>,
     val serverSupportsAudio: Boolean,
+    val totalEpisodeCount: Int,
     @Suppress("UNUSED_PARAMETER") privateTag: Unit,
 ) {
     constructor(
@@ -30,6 +33,7 @@ internal class ScreenData private constructor(
         listeningStats: ListeningStats? = null,
         episodePositions: Map<String, Double> = emptyMap(),
         serverSupportsAudio: Boolean = false,
+        totalEpisodeCount: Int = episodes.size,
     ) : this(
         state = state,
         subscriptions = subscriptions.map { it.toMap() },
@@ -40,6 +44,7 @@ internal class ScreenData private constructor(
         listeningStats = listeningStats,
         episodePositions = episodePositions.toMap(),
         serverSupportsAudio = serverSupportsAudio,
+        totalEpisodeCount = totalEpisodeCount,
         privateTag = Unit,
     )
 
@@ -53,6 +58,7 @@ internal class ScreenData private constructor(
         listeningStats: ListeningStats? = this.listeningStats,
         episodePositions: Map<String, Double> = this.episodePositions,
         serverSupportsAudio: Boolean = this.serverSupportsAudio,
+        totalEpisodeCount: Int = if (episodes === this.episodes) this.totalEpisodeCount else episodes.size,
     ): ScreenData = ScreenData(
         state = state,
         subscriptions = if (subscriptions === this.subscriptions) subscriptions else subscriptions.map { it.toMap() },
@@ -63,6 +69,7 @@ internal class ScreenData private constructor(
         listeningStats = listeningStats,
         episodePositions = if (episodePositions === this.episodePositions) episodePositions else episodePositions.toMap(),
         serverSupportsAudio = serverSupportsAudio,
+        totalEpisodeCount = totalEpisodeCount,
         privateTag = Unit,
     )
 
@@ -81,7 +88,8 @@ internal class ScreenData private constructor(
             gettingStarted == other.gettingStarted &&
             serverSupportsAudio == other.serverSupportsAudio &&
             listeningStats == other.listeningStats &&
-            episodePositions == other.episodePositions
+            episodePositions == other.episodePositions &&
+            totalEpisodeCount == other.totalEpisodeCount
     }
 
     override fun hashCode(): Int {
@@ -94,6 +102,7 @@ internal class ScreenData private constructor(
         result = 31 * result + serverSupportsAudio.hashCode()
         result = 31 * result + (listeningStats?.hashCode() ?: 0)
         result = 31 * result + episodePositions.hashCode()
+        result = 31 * result + totalEpisodeCount
         return result
     }
 
@@ -173,7 +182,12 @@ internal class ScreenData private constructor(
         /** Only this path owns every row. LocalDatabase.query creates fresh maps per call,
          * and the subscription overrides are applied before any row leaves the transaction.
          * Callers supplying their own rows go through the defensive constructor or copy(). */
-        fun read(db: LocalDatabase, route: String?, addFlowOpen: Boolean? = null): ScreenData {
+        fun read(
+            db: LocalDatabase,
+            route: String?,
+            addFlowOpen: Boolean? = null,
+            episodeLimit: Int = DefaultEpisodePageSize,
+        ): ScreenData {
             // Player reads cannot declare an Add flow closed. Finish onboarding writes before
             // the read transaction to avoid upgrading a WAL snapshot to a write transaction.
             val adding = addFlowOpen != false
@@ -183,12 +197,13 @@ internal class ScreenData private constructor(
             val data = db.readTransaction {
                 val state = loadState()
                 val starterViewsMade = getMeta("starterViewsMade") != null
+                val (rows, totalCount) = screenEpisodes(state, route, episodeLimit)
                 ScreenData(
                     state = state,
                     subscriptions = subscriptionRows(),
-                    episodes = withPlaybackDurations(screenEpisodes(state, route)),
+                    episodes = withPlaybackDurations(rows),
                     hasState = starterViewsMade || getMeta("userCursor") != null,
-                    hasLibrary = starterViewsMade || getMeta("catalogueCursor") != null,
+                    hasLibrary = hasCompletedLibrarySync(),
                     gettingStarted = readGettingStartedVisible(addFlowOpen = adding),
                     listeningStats = null,
                     episodePositions = emptyMap(),
@@ -198,6 +213,7 @@ internal class ScreenData private constructor(
                             (getMeta("serverProtocolVersion")?.toIntOrNull() ?: 0) >= SyncProtocol.minimumVersions.getValue("SetAudioSettings")
                         else -> false
                     },
+                    totalEpisodeCount = totalCount,
                     privateTag = Unit,
                 )
             }
@@ -217,19 +233,31 @@ internal class ScreenData private constructor(
 }
 
 // Saved Views always execute the shared compiler, never a cached id list.
-private fun LocalDatabase.screenEpisodes(state: State, route: String?): List<Row> {
+private fun LocalDatabase.screenEpisodes(state: State, route: String?, episodeLimit: Int): Pair<List<Row>, Int> {
     val id = route?.substringAfter(':', "")
     return when {
-        route?.startsWith("view:") == true -> state.views.find { it.id == id }?.let { evaluate(it, System.currentTimeMillis()) }.orEmpty()
-        route?.startsWith("subscription:") == true -> podcastEpisodes(id!!)
+        route?.startsWith("view:") == true -> {
+            val view = state.views.find { it.id == id } ?: return emptyList<Row>() to 0
+            val paged = evaluatePaged(view, System.currentTimeMillis(), episodeLimit)
+            paged.rows to paged.totalCount
+        }
+        // PodcastPageScreen loads and filters its own local/remote podcast rows.
+        route?.startsWith("subscription:") == true -> emptyList<Row>() to 0
         (route?.startsWith("playlist:") == true || route?.startsWith("playlist-settings:") == true) -> {
             val playlist = state.playlists.find { it.id == id }
             val ids = (playlist?.entries.orEmpty().map { it.episodeId } + playlist?.history.orEmpty().map { it.episodeId } + playlist?.timeline.orEmpty().map { it.episodeId } + playlist?.edits.orEmpty().map { it.episodeId }).distinct()
-            ids.chunked(500).flatMap { chunk -> episodeSummaryRows(chunk) }
+            val rows = ids.chunked(500).flatMap { chunk -> episodeSummaryRows(chunk) }
+            rows to rows.size
         }
-        route == "listening-stats" -> query("SELECT e.id FROM episode_state st JOIN episode e ON e.id = st.episode_id WHERE st.played_source IS NOT NULL")
-        route?.startsWith("episode:") == true -> episodeRows(listOf(id!!))
-        else -> emptyList()
+        route == "listening-stats" -> {
+            val rows = query("SELECT e.id FROM episode_state st JOIN episode e ON e.id = st.episode_id WHERE st.played_source IS NOT NULL")
+            rows to rows.size
+        }
+        route?.startsWith("episode:") == true -> {
+            val rows = episodeRows(listOf(id!!))
+            rows to rows.size
+        }
+        else -> emptyList<Row>() to 0
     }
 }
 

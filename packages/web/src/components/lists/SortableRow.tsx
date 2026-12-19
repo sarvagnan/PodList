@@ -83,9 +83,11 @@ export function SortableList({
 /** A row that can be dragged by the handle it gives its children. */
 export function SortableRow({
   id,
+  disabled = false,
   children
 }: {
   readonly id: string
+  readonly disabled?: boolean
   readonly children: (sortable: {
     readonly ref: (node: HTMLElement | null) => void
     readonly style: React.CSSProperties
@@ -94,7 +96,8 @@ export function SortableRow({
   }) => ReactNode
 }) {
   const { attributes, listeners, setNodeRef, transform, transition, isDragging } = useSortable({
-    id
+    id,
+    disabled
   })
   const keyboardHandle = useContext(KeyboardReorderContext)?.(id)
   const dragging = isDragging || keyboardHandle?.["aria-pressed"] === true

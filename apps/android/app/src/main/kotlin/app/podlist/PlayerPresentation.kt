@@ -42,6 +42,7 @@ import androidx.compose.ui.semantics.stateDescription
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.unit.dp
+import app.podlist.data.playbackMetadata
 import app.podlist.domain.*
 import app.podlist.domain.State
 import kotlinx.coroutines.Dispatchers
@@ -146,56 +147,86 @@ internal fun PlayerContainer(model: AppModel, session: Session, openPlaylist: (S
             val splitEntries = page == "entries" && (maxWidth >= 1000.dp ||
                 (maxWidth >= 760.dp && androidx.compose.ui.platform.LocalDensity.current.fontScale < 1.5f) ||
                 androidx.compose.material3.adaptive.currentWindowAdaptiveInfoV2().windowPosture.hingeList.any { it.isSeparating })
+            val density = androidx.compose.ui.platform.LocalDensity.current
+            val heightPx = with(density) { height.toPx() }
+            val peekPx = with(density) { peek.toPx() }
+            val travelPx = (heightPx - peekPx).coerceAtLeast(1f)
+            val expandProgress by remember(sheet, travelPx) {
+                derivedStateOf {
+                    val target = sheet.bottomSheetState.targetValue
+                    val current = sheet.bottomSheetState.currentValue
+                    val offset = runCatching { sheet.bottomSheetState.requireOffset() }.getOrNull()
+                    when {
+                        offset == null -> if (target == SheetValue.Expanded || current == SheetValue.Expanded) 1f else 0f
+                        // BottomSheetScaffold offset is measured from top: 0 when expanded, travelPx when collapsed.
+                        else -> (1f - (offset / travelPx)).coerceIn(0f, 1f)
+                    }
+                }
+            }
+            val sheetColor = androidx.compose.ui.graphics.lerp(
+                MaterialTheme.colorScheme.surfaceContainerHigh,
+                MaterialTheme.colorScheme.surfaceContainerLow,
+                expandProgress,
+            )
             BottomSheetScaffold(
                 scaffoldState = sheet,
                 // The default 640dp sheet can straddle a book hinge even on a wide display.
                 sheetMaxWidth = maxWidth,
                 sheetPeekHeight = peek,
+                sheetContainerColor = sheetColor,
                 sheetShadowElevation = 0.dp,
                 sheetSwipeEnabled = episode != null && !contextual,
                 sheetDragHandle = null,
                 sheetContent = {
                     CompositionLocalProvider(LocalSheetPane provides playerPane) {
                         playback.value?.takeUnless { contextual }?.let { current ->
-                            Column(Modifier.fillMaxWidth().height(height).then(if (expanded) Modifier.safeTopPadding() else Modifier).graphicsLayer { translationY = predictiveProgress * 24.dp.toPx() }) {
-                                if (!expanded) MiniPlayer(current, session, model, expand = expandMiniPlayer, openPlaylist = openActivePlaylist)
-                                else if (!contextual) {
-                                    Box(Modifier.fillMaxWidth().height(20.dp), contentAlignment = Alignment.Center) { HorizontalDivider(Modifier.width(32.dp), thickness = 4.dp, color = MaterialTheme.colorScheme.outline) }
-                                    val episode = page?.takeIf { it.startsWith("episode:") }?.substringAfter(':')
-                                    val episodeTitle = remember(episode) { CollapsingTitle() }
-                                    var episodeData by remember(episode) { mutableStateOf<ScreenData?>(null) }
-                                    LaunchedEffect(revision, episode) { episodeData = episode?.let { withContext(Dispatchers.IO) { ScreenData.read(session.db, "episode:$it") } } }
-                                    val header = if (page == null || splitEntries) Modifier else Modifier.widthIn(max = 592.dp)
-                                    Row(header.align(Alignment.CenterHorizontally).fillMaxWidth().padding(start = 16.dp, end = 8.dp),
-                                        verticalAlignment = Alignment.CenterVertically) {
-                                        if (page != null) ActionIcon(R.drawable.ic_back, stringResource(R.string.back)) { pages = pages.dropLast(1) }
-                                        Text(if (page == null) stringResource(R.string.now_playing_playlist, current.playlistName) else if (page.startsWith("episode:")) (if (episodeTitle.headlineVisible) null else episodeData?.episodes?.firstOrNull()?.get("title") as? String) ?: stringResource(R.string.episode) else stringResource(if (page == "chapters") R.string.chapters else R.string.entries), Modifier.weight(1f).semantics { heading() }, maxLines = 2, overflow = androidx.compose.ui.text.style.TextOverflow.Ellipsis, style = MaterialTheme.typography.titleMedium)
-                                        UndoAction()
-                                        ActionIcon(R.drawable.ic_collapse, stringResource(R.string.collapse_player)) { pages = emptyList(); scope.launch { sheet.bottomSheetState.partialExpand() } }
-                                        episodeData?.let { ShareEpisodeAction(it) }
+                            Box(Modifier.fillMaxWidth().height(height).graphicsLayer { translationY = predictiveProgress * 24.dp.toPx() }) {
+                                val miniAlpha = (1f - expandProgress * 2.5f).coerceIn(0f, 1f)
+                                val fullAlpha = ((expandProgress - 0.15f) / 0.35f).coerceIn(0f, 1f)
+                                if (miniAlpha > 0.01f) {
+                                    Box(Modifier.fillMaxWidth().graphicsLayer { alpha = miniAlpha }) {
+                                        MiniPlayer(current, session, model, expand = expandMiniPlayer, openPlaylist = openActivePlaylist)
                                     }
-                                    val entries: @Composable () -> Unit = {
-                                        PlayerEntries(current, session, model, revision, openEpisode = { pages = pages + "episode:$it" }) { pages = emptyList() }
-                                    }
-                                    when {
-                                        page?.startsWith("episode:") == true -> DetailColumn {
-                                            episodeData?.let { CompositionLocalProvider(LocalCollapsingTitle provides episodeTitle) { EpisodeDetail(it, session) } }
+                                }
+                                if (expanded || fullAlpha > 0.01f) {
+                                    Column(Modifier.fillMaxSize().safeTopPadding().graphicsLayer { alpha = fullAlpha }) {
+                                        Box(Modifier.fillMaxWidth().height(20.dp), contentAlignment = Alignment.Center) { HorizontalDivider(Modifier.width(32.dp), thickness = 4.dp, color = MaterialTheme.colorScheme.outline) }
+                                        val episode = page?.takeIf { it.startsWith("episode:") }?.substringAfter(':')
+                                        val episodeTitle = remember(episode) { CollapsingTitle() }
+                                        var episodeData by remember(episode) { mutableStateOf<ScreenData?>(null) }
+                                        LaunchedEffect(revision, episode) { episodeData = episode?.let { withContext(Dispatchers.IO) { ScreenData.read(session.db, "episode:$it") } } }
+                                        val header = if (page == null || splitEntries) Modifier else Modifier.widthIn(max = 592.dp)
+                                        Row(header.align(Alignment.CenterHorizontally).fillMaxWidth().padding(start = 16.dp, end = 8.dp),
+                                            verticalAlignment = Alignment.CenterVertically) {
+                                            if (page != null) ActionIcon(R.drawable.ic_back, stringResource(R.string.back)) { pages = pages.dropLast(1) }
+                                            Text(if (page == null) stringResource(R.string.now_playing_playlist, current.playlistName) else if (page.startsWith("episode:")) (if (episodeTitle.headlineVisible) null else episodeData?.episodes?.firstOrNull()?.get("title") as? String) ?: stringResource(R.string.episode) else stringResource(if (page == "chapters") R.string.chapters else R.string.entries), Modifier.weight(1f).semantics { heading() }, maxLines = 2, overflow = androidx.compose.ui.text.style.TextOverflow.Ellipsis, style = MaterialTheme.typography.titleMedium)
+                                            UndoAction()
+                                            ActionIcon(R.drawable.ic_collapse, stringResource(R.string.collapse_player)) { pages = emptyList(); scope.launch { sheet.bottomSheetState.partialExpand() } }
+                                            episodeData?.let { ShareEpisodeAction(it) }
                                         }
-                                        page == "chapters" -> DetailColumn {
-                                            ChapterPage(current, session, model) { pages = emptyList() }
+                                        val entries: @Composable () -> Unit = {
+                                            PlayerEntries(current, session, model, revision, openEpisode = { pages = pages + "episode:$it" }) { pages = emptyList() }
                                         }
-                                        page == "entries" && !splitEntries -> DetailColumn {
-                                            Column {
-                                                Box(Modifier.weight(1f)) { entries() }
-                                                HorizontalDivider()
-                                                CompactTransport(current, model, Modifier.fillMaxWidth().padding(vertical = 4.dp))
+                                        when {
+                                            page?.startsWith("episode:") == true -> DetailColumn {
+                                                episodeData?.let { CompositionLocalProvider(LocalCollapsingTitle provides episodeTitle) { EpisodeDetail(it, session) } }
                                             }
-                                        }
-                                        else -> NowPlaying(current, session, model, if (splitEntries) entries else null) { target ->
-                                            pages = when (target) {
-                                                "episode" -> pages + "episode:${current.metadata.episodeId}"
-                                                "entries" -> if (splitEntries) pages.dropLast(1) else pages + target
-                                                else -> pages + target
+                                            page == "chapters" -> DetailColumn {
+                                                ChapterPage(current, session, model) { pages = emptyList() }
+                                            }
+                                            page == "entries" && !splitEntries -> DetailColumn {
+                                                Column {
+                                                    Box(Modifier.weight(1f)) { entries() }
+                                                    HorizontalDivider()
+                                                    CompactTransport(current, model, Modifier.fillMaxWidth().padding(vertical = 4.dp))
+                                                }
+                                            }
+                                            else -> NowPlaying(current, session, model, if (splitEntries) entries else null) { target ->
+                                                pages = when (target) {
+                                                    "episode" -> pages + "episode:${current.metadata.episodeId}"
+                                                    "entries" -> if (splitEntries) pages.dropLast(1) else pages + target
+                                                    else -> pages + target
+                                                }
                                             }
                                         }
                                     }
@@ -231,19 +262,33 @@ internal fun MiniPlayer(now: PlaybackUi, session: Session, model: AppModel, expa
     // Keep taps on the player background, with one accessible Open Now Playing target.
     // A clickable parent would merge identity/transport descriptions into another focus stop.
     Column(Modifier.fillMaxWidth().background(MaterialTheme.colorScheme.surfaceContainerHigh).height(72.dp).pointerInput(Unit) { detectTapGestures(onTap = { currentExpand() }) }.semantics(mergeDescendants = false) { isTraversalGroup = true }) {
-        BoxWithConstraints(Modifier.weight(1f).align(Alignment.CenterHorizontally).widthIn(max = 560.dp).fillMaxWidth()) {
-            // Reserve four 48dp buttons and a 48dp artwork target before the caption.
+        BoxWithConstraints(Modifier.weight(1f).align(Alignment.CenterHorizontally).widthIn(max = 840.dp).fillMaxWidth()) {
+            // Compact phones keep the mini player controls-first; wide unfolded/tablet bars show titles.
+            val showTitles = maxWidth >= 520.dp
             val inset = if (maxWidth < 352.dp) 4.dp else 16.dp
             val caption = (maxWidth - 240.dp - inset * 2).coerceIn(0.dp, 70.dp)
             Row(Modifier.fillMaxSize().padding(horizontal = inset), verticalAlignment = Alignment.CenterVertically) {
                 ActionTooltip(accessible) {
-                    Row(Modifier.height(56.dp).semantics { traversalIndex = 0f }.iconControlSemantics(accessible, action = expand)
+                    Row(Modifier.height(56.dp).then(if (showTitles) Modifier.weight(1f) else Modifier).semantics { traversalIndex = 0f }.iconControlSemantics(accessible, action = expand)
                         .clickable(onClick = expand), verticalAlignment = Alignment.CenterVertically) {
                         ArtworkImage(session, now.artwork, 48.dp, placeholderTitle = now.metadata.podcast, subscriptionId = now.metadata.subscriptionId)
-                        if (caption >= 24.dp) now.entryNumber?.let { QueuePosition(it, it + now.nextCount, Modifier.widthIn(max = caption).padding(start = 6.dp)) }
+                        if (showTitles) {
+                            Column(Modifier.weight(1f).padding(start = 12.dp, end = 8.dp).clearAndSetSemantics {}) {
+                                Text(now.metadata.title ?: stringResource(R.string.metadata_pending),
+                                    style = MaterialTheme.typography.titleSmall, maxLines = 1,
+                                    overflow = androidx.compose.ui.text.style.TextOverflow.Ellipsis)
+                                now.metadata.podcast?.takeIf { it.isNotBlank() }?.let { show ->
+                                    Text(show, style = MaterialTheme.typography.bodySmall,
+                                        color = MaterialTheme.colorScheme.onSurfaceVariant, maxLines = 1,
+                                        overflow = androidx.compose.ui.text.style.TextOverflow.Ellipsis)
+                                }
+                            }
+                        } else if (caption >= 24.dp) {
+                            now.entryNumber?.let { QueuePosition(it, it + now.nextCount, Modifier.widthIn(max = caption).padding(start = 6.dp)) }
+                        }
                     }
                 }
-                CompactTransport(now, model, Modifier.weight(1f).semantics { traversalIndex = 1f })
+                CompactTransport(now, model, (if (showTitles) Modifier.width(192.dp) else Modifier.weight(1f)).semantics { traversalIndex = 1f })
                 ActionIcon(R.drawable.ic_open_playlist, pluralStringResource(R.plurals.active_playlist_next, now.activeNextCount, now.activePlaylistName, now.activeNextCount), modifier = Modifier.semantics { traversalIndex = 2f }, action = openPlaylist)
             }
         }
@@ -359,6 +404,29 @@ private fun NowPlaying(now: PlaybackUi, session: Session, model: AppModel, entri
     PlayerLayout(entries = entries, artwork = { size ->
         ActionTooltip(identity) { Box(Modifier.semantics { contentDescription = identity }) { PlayerArtwork(session, now, size) } }
     }) {
+        Column(
+            Modifier.fillMaxWidth().padding(horizontal = 24.dp),
+            horizontalAlignment = Alignment.CenterHorizontally,
+            verticalArrangement = Arrangement.spacedBy(2.dp),
+        ) {
+            Text(
+                now.metadata.title ?: stringResource(R.string.metadata_pending),
+                style = MaterialTheme.typography.titleMedium,
+                maxLines = 2,
+                overflow = androidx.compose.ui.text.style.TextOverflow.Ellipsis,
+                textAlign = androidx.compose.ui.text.style.TextAlign.Center,
+            )
+            now.metadata.podcast?.takeIf { it.isNotBlank() }?.let { show ->
+                Text(
+                    show,
+                    style = MaterialTheme.typography.bodyMedium,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    maxLines = 1,
+                    overflow = androidx.compose.ui.text.style.TextOverflow.Ellipsis,
+                    textAlign = androidx.compose.ui.text.style.TextAlign.Center,
+                )
+            }
+        }
         if (now.metadata.chapters.isNotEmpty()) Box {
             Row(Modifier.fillMaxWidth().padding(horizontal = 12.dp), verticalAlignment = Alignment.CenterVertically) {
                 ActionIcon(R.drawable.ic_previous, stringResource(R.string.previous_chapter), enabled = now.chapterIndex > 0 || now.metadata.chapters.isNotEmpty()) {
@@ -407,15 +475,223 @@ private fun NowPlaying(now: PlaybackUi, session: Session, model: AppModel, entri
             if (now.metadata.chapters.isNotEmpty()) Spacer(Modifier.weight(1f))
         }
     }
-    if (speed) EditorSheet(stringResource(R.string.episode_speed), { speed = false }, immediateChoice = true) {
-        val trimmed = remember(now.metadata.episodeId) { model.playbackHost?.trimmedSeconds?.toInt() ?: 0 }
-        if (trimmed > 0) Hint(stringResource(R.string.trimmed_audio, trimmed))
-        ChoiceRows(PlaybackSpeeds.map { it to speedSetting(it) }, PlaybackSpeeds.firstOrNull { kotlin.math.abs(it - now.speed) < .001 } ?: now.speed.toDouble()) {
-            speed = false
-            model.speed(it.toFloat())
+    if (speed) PlaybackSpeedSheet(now, session, model) { speed = false }
+    if (sleep) SleepDialog(now, model) { sleep = false }
+}
+
+private val QuickPlaybackSpeeds = listOf(0.8, 1.0, 1.2, 1.25, 1.5, 1.75, 2.0, 2.5)
+
+private enum class SpeedScope { AllPodcasts, ThisPodcast }
+
+@Composable
+internal fun PlaybackSpeedSheet(now: PlaybackUi, session: Session, model: AppModel, close: () -> Unit) {
+    val revision by model.revision.collectAsStateWithLifecycle()
+    val subscriptionId = now.metadata.subscriptionId
+    val podcastName = now.metadata.podcast ?: stringResource(R.string.podcast)
+    val speedState by produceState<Pair<Double, Double?>?>(null, session, subscriptionId, revision) {
+        value = withContext(Dispatchers.IO) {
+            val state = session.db.loadState()
+            val override = subscriptionId?.let { id ->
+                val meta = session.db.playbackMetadata(now.metadata.episodeId)
+                if (meta.subscriptionId == id) meta.override.speed
+                else session.db.subscriptionRows().firstOrNull { it["id"] == id }?.get("playback_settings")
+                    ?.let { ProtocolJson.decodeFromString<PlaybackSettingsOverride>(it as String).speed }
+            }
+            state.playbackSettings.speed to override
         }
     }
-    if (sleep) SleepDialog(now, model) { sleep = false }
+    var scope by rememberSaveable { mutableStateOf(SpeedScope.AllPodcasts) }
+    var globalSpeed by remember { mutableStateOf(now.speed.toDouble().coerceIn(0.5, 3.0)) }
+    var podcastOverride by remember { mutableStateOf(now.metadata.override.speed) }
+    LaunchedEffect(speedState) {
+        speedState?.let { (global, override) ->
+            globalSpeed = global.coerceIn(0.5, 3.0)
+            podcastOverride = override?.coerceIn(0.5, 3.0)
+        }
+    }
+    val shownSpeed = if (scope == SpeedScope.AllPodcasts) globalSpeed else (podcastOverride ?: globalSpeed)
+    val progress by model.playbackProgress.collectAsStateWithLifecycle()
+    val position = if (progress.episodeId == now.metadata.episodeId) progress.position else now.position
+    val total = if (progress.episodeId == now.metadata.episodeId) (progress.duration ?: now.duration) else now.duration
+    val remaining = total?.takeIf { it.isFinite() && it > 0 }?.let { ((it - position).coerceAtLeast(0.0)) / shownSpeed }
+    val trimmed = remember(now.metadata.episodeId) { model.playbackHost?.trimmedSeconds?.toInt() ?: 0 }
+
+    fun applySpeed(raw: Double) {
+        val snapped = ((raw * 20.0).let { kotlin.math.round(it) } / 20.0).coerceIn(0.5, 3.0)
+        if (scope == SpeedScope.AllPodcasts) {
+            globalSpeed = snapped
+            model.setGlobalSpeed(snapped, currentPodcastHasOverride = podcastOverride != null)
+        } else if (subscriptionId != null) {
+            val nextOverride = if (kotlin.math.abs(snapped - globalSpeed) < 0.005) null else snapped
+            podcastOverride = nextOverride
+            model.setPodcastSpeed(subscriptionId, nextOverride, globalFallback = globalSpeed)
+        } else {
+            model.speed(snapped.toFloat())
+        }
+    }
+
+    FeedbackSheet(
+        modifier = historyShortcuts(model),
+        onDismissRequest = close,
+        sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true),
+    ) {
+        Column(
+            Modifier.fillMaxWidth().verticalScroll(rememberScrollState())
+                .padding(start = 20.dp, end = 20.dp, bottom = 20.dp),
+            verticalArrangement = Arrangement.spacedBy(14.dp),
+        ) {
+            Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+                Text(
+                    stringResource(R.string.playback_speed),
+                    Modifier.weight(1f).semantics { heading() },
+                    style = MaterialTheme.typography.titleLarge,
+                )
+                val resetEnabled = if (scope == SpeedScope.AllPodcasts) kotlin.math.abs(globalSpeed - 1.0) >= 0.005 else podcastOverride != null
+                val resetLabel = if (scope == SpeedScope.AllPodcasts) stringResource(R.string.speed_reset_default)
+                    else stringResource(R.string.speed_use_default, speedSetting(globalSpeed))
+                PodListTextButton(
+                    enabled = resetEnabled,
+                    onClick = {
+                        if (scope == SpeedScope.AllPodcasts) {
+                            globalSpeed = 1.0
+                            model.setGlobalSpeed(1.0, currentPodcastHasOverride = podcastOverride != null)
+                        } else if (subscriptionId != null) {
+                            podcastOverride = null
+                            model.setPodcastSpeed(subscriptionId, null, globalFallback = globalSpeed)
+                        }
+                    },
+                ) { Text(resetLabel) }
+            }
+
+            if (subscriptionId != null) {
+                SingleChoiceSegmentedButtonRow(Modifier.fillMaxWidth()) {
+                    SegmentedButton(
+                        selected = scope == SpeedScope.AllPodcasts,
+                        onClick = { scope = SpeedScope.AllPodcasts },
+                        shape = SegmentedButtonDefaults.itemShape(index = 0, count = 2),
+                    ) { Text(stringResource(R.string.speed_scope_all), maxLines = 1, overflow = androidx.compose.ui.text.style.TextOverflow.Ellipsis) }
+                    SegmentedButton(
+                        selected = scope == SpeedScope.ThisPodcast,
+                        onClick = { scope = SpeedScope.ThisPodcast },
+                        shape = SegmentedButtonDefaults.itemShape(index = 1, count = 2),
+                    ) { Text(stringResource(R.string.speed_scope_podcast), maxLines = 1, overflow = androidx.compose.ui.text.style.TextOverflow.Ellipsis) }
+                }
+                Row(
+                    Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp, Alignment.CenterHorizontally),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    if (scope == SpeedScope.AllPodcasts) {
+                        Text(
+                            stringResource(R.string.speed_all_podcasts_caption),
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            textAlign = androidx.compose.ui.text.style.TextAlign.Center,
+                        )
+                    } else if (podcastOverride != null) {
+                        Text(podcastName, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant, maxLines = 1, overflow = androidx.compose.ui.text.style.TextOverflow.Ellipsis)
+                        Surface(shape = MaterialTheme.shapes.small, color = MaterialTheme.colorScheme.primaryContainer, contentColor = MaterialTheme.colorScheme.onPrimaryContainer) {
+                            Text(stringResource(R.string.speed_podcast_custom), Modifier.padding(horizontal = 8.dp, vertical = 2.dp), style = MaterialTheme.typography.labelSmall)
+                        }
+                    } else {
+                        Text(
+                            stringResource(R.string.speed_podcast_inheriting, podcastName, speedSetting(globalSpeed)),
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            textAlign = androidx.compose.ui.text.style.TextAlign.Center,
+                        )
+                    }
+                }
+            }
+
+            Row(
+                Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                val decreaseLabel = stringResource(R.string.speed_decrease)
+                val increaseLabel = stringResource(R.string.speed_increase)
+                FilledTonalIconButton(
+                    onClick = { applySpeed(shownSpeed - 0.05) },
+                    enabled = shownSpeed > 0.501,
+                    modifier = Modifier.size(48.dp).semantics { contentDescription = decreaseLabel },
+                ) {
+                    Text("−", style = MaterialTheme.typography.titleLarge, modifier = Modifier.clearAndSetSemantics {})
+                }
+                Column(horizontalAlignment = Alignment.CenterHorizontally) {
+                    Text(speedSetting(shownSpeed), style = MaterialTheme.typography.headlineLarge)
+                    remaining?.let {
+                        Text(
+                            stringResource(R.string.speed_time_remaining, duration(it)),
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        )
+                    }
+                }
+                FilledTonalIconButton(
+                    onClick = { applySpeed(shownSpeed + 0.05) },
+                    enabled = shownSpeed < 2.999,
+                    modifier = Modifier.size(48.dp).semantics { contentDescription = increaseLabel },
+                ) {
+                    Text("+", style = MaterialTheme.typography.titleLarge, modifier = Modifier.clearAndSetSemantics {})
+                }
+            }
+
+            Column(Modifier.fillMaxWidth()) {
+                Slider(
+                    value = shownSpeed.toFloat(),
+                    onValueChange = { applySpeed(it.toDouble()) },
+                    valueRange = 0.5f..3.0f,
+                    modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp),
+                )
+                Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
+                    for (tick in listOf("0.5×", "1.0×", "1.5×", "2.0×", "2.5×", "3.0×")) {
+                        Text(tick, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                    }
+                }
+            }
+
+            Column(Modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                for (rowPresets in QuickPlaybackSpeeds.chunked(4)) {
+                    Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        for (preset in rowPresets) {
+                            val selected = kotlin.math.abs(preset - shownSpeed) < 0.005
+                            FilterChip(
+                                selected = selected,
+                                onClick = { applySpeed(preset) },
+                                label = {
+                                    Box(Modifier.fillMaxWidth(), contentAlignment = Alignment.Center) {
+                                        Text(speedSetting(preset), maxLines = 1)
+                                    }
+                                },
+                                modifier = Modifier.weight(1f).heightIn(min = 48.dp),
+                            )
+                        }
+                    }
+                }
+            }
+
+            val overrideNotice = if (scope == SpeedScope.AllPodcasts && podcastOverride != null) {
+                stringResource(R.string.speed_podcast_override_notice, podcastName, speedSetting(podcastOverride!!))
+            } else null
+            val hintText = overrideNotice ?: if (trimmed > 0) stringResource(R.string.trimmed_audio, trimmed) else null
+            hintText?.let { text ->
+                Surface(
+                    Modifier.fillMaxWidth(),
+                    shape = MaterialTheme.shapes.medium,
+                    color = MaterialTheme.colorScheme.surfaceContainerHigh,
+                ) {
+                    Text(
+                        text,
+                        Modifier.padding(horizontal = 12.dp, vertical = 10.dp),
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        textAlign = androidx.compose.ui.text.style.TextAlign.Center,
+                    )
+                }
+            }
+        }
+    }
 }
 
 @Composable

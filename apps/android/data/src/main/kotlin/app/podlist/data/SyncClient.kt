@@ -95,15 +95,25 @@ class SyncClient(private val db: LocalDatabase, private val transport: SyncTrans
 
     private fun syncLibrary() {
         // Rows already mirrored as an older reader may now carry publisher links.
+        val hadCursor = db.getMeta("catalogueCursor") != null
+        val resumingInitial = db.getMeta("catalogueInitialSyncPending") == "true"
+        val initialSync = (!hadCursor && db.getMeta("catalogueInitialSyncComplete") != "true") || resumingInitial
         var cursor = if (db.getMeta("catalogueReaderV6") == "true") {
             db.getMeta("catalogueCursor")?.toLong() ?: 0
         } else 0
         // Pre-v7 servers can send Episodes before their Subscription. Keep the saved
         // cursor before any waiting Episodes so a restart fetches them again.
         var waiting = emptyList<Episode>()
+        var deferredSearch = false
+        var lastNotifiedAt = System.nanoTime()
+        var dirty = false
         while (true) {
             val page = ProtocolJson.decodeFromString<LibraryPage>(transport.request("GET", "/api/library/changes?since=$cursor", null))
             require(page.cursor >= cursor && (!page.more || page.cursor > cursor)) { "Library cursor did not advance" }
+            if (initialSync && page.more && !deferredSearch) {
+                db.deferEpisodeSearchForBulkSync()
+                deferredSearch = true
+            }
             val subscriptions = page.subscriptions + page.referencedSubscriptions.orEmpty()
             val ready = if (page.referencedSubscriptions != null && waiting.isEmpty()) {
                 page.episodes
@@ -113,12 +123,29 @@ class SyncClient(private val db: LocalDatabase, private val transport: SyncTrans
                 waiting = unknown
                 resolved
             }
-            db.upsertLibrary(subscriptions, ready, page.cursor.takeIf { waiting.isEmpty() })
-            db.notifyChanged()
+            val pendingFlag = when {
+                !page.more && waiting.isEmpty() -> false
+                initialSync && page.more -> true
+                else -> null
+            }
+            db.upsertLibrary(subscriptions, ready, page.cursor.takeIf { waiting.isEmpty() }, initialSyncPending = pendingFlag)
+            dirty = true
             cursor = page.cursor
             if (!page.more) break
+            // Avoid a per-page UI query storm on multi-page syncs. During initial
+            // sync, hold notifications until the full catalogue (including newest
+            // episodes) arrives; during incremental catch-up, throttle to 3s.
+            if (!initialSync) {
+                val now = System.nanoTime()
+                if (now - lastNotifiedAt >= 3_000_000_000L) {
+                    db.notifyChanged()
+                    lastNotifiedAt = now
+                    dirty = false
+                }
+            }
         }
         if (waiting.isNotEmpty()) throw SyncResponseFailure()
+        if (dirty) db.notifyChanged()
     }
 }
 

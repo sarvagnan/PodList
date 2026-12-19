@@ -164,7 +164,7 @@ public final class AVPlayerAudio: PlayerAudio {
             guard let self else { return }
             let item = await Self.item(for: url)
             guard !Task.isCancelled, self.generation == token else { return }
-            item.audioTimePitchAlgorithm = .spectral
+            item.audioTimePitchAlgorithm = .timeDomain
             // A preference can arrive while AVFoundation is loading audio tracks.
             // Do not install an item with choices from a superseded preparation.
             var applied: ResolvedAudio?

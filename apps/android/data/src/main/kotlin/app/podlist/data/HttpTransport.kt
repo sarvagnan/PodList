@@ -89,7 +89,7 @@ class HttpTransport internal constructor(
         var keepAlive = false
         try {
             connection.requestMethod = method
-            connection.connectTimeout = 2_000
+            connection.connectTimeout = 10_000
             connection.readTimeout = serverReadTimeoutMillis(method, path, subscriptionReadTimeoutMillis)
             connection.instanceFollowRedirects = false
             DeviceAuthorization.apply(connection, origin)
@@ -151,6 +151,7 @@ internal fun serverReadTimeoutMillis(method: String, path: String, subscriptionR
     method == "POST" && path.startsWith("/api/subscriptions/") && path.endsWith("/refresh") -> 30_000
     path == "/api/subscriptions/import" -> 120_000
     path == "/api/podcasts/read" || path == "/api/podcasts/episodes" -> 30_000
+    path.startsWith("/api/sync/") || path.startsWith("/api/library/changes") -> 30_000
     path == "/api/subscriptions" -> subscriptionReadTimeoutMillis
     else -> 2_000
 }

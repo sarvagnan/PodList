@@ -166,6 +166,40 @@ class AppModel(application: Application) : AndroidViewModel(application) {
     fun togglePlayback() = withPlayback { it.toggle() }
     fun seek(seconds: Double) = withPlayback { it.seek(seconds) }
     fun speed(value: Float) = withPlayback { it.speed(value) }
+    fun setGlobalSpeed(value: Double, currentPodcastHasOverride: Boolean) {
+        val current = session.value ?: return
+        val clamped = value.coerceIn(0.5, 3.0)
+        if (!currentPodcastHasOverride) speed(clamped.toFloat())
+        viewModelScope.launch {
+            val state = withContext(Dispatchers.IO) { current.db.loadState() }
+            if (kotlin.math.abs(state.playbackSettings.speed - clamped) >= 0.001) {
+                edit(Change.SetPlaybackSettings(state.playbackSettings.copy(speed = clamped)))
+            }
+        }
+    }
+    fun setPodcastSpeed(subscriptionId: String, value: Double?, globalFallback: Double) {
+        val current = session.value ?: return
+        val clamped = value?.coerceIn(0.5, 3.0)
+        speed((clamped ?: globalFallback).toFloat())
+        viewModelScope.launch {
+            val (overrides, threshold) = withContext(Dispatchers.IO) {
+                val meta = current.db.playbackMetadata(playback.value?.metadata?.episodeId.orEmpty())
+                if (meta.subscriptionId == subscriptionId) {
+                    meta.override to meta.playedThreshold
+                } else {
+                    val row = current.db.subscriptionRows().firstOrNull { it["id"] == subscriptionId }
+                    val parsed = (row?.get("playback_settings") as? String)?.let {
+                        ProtocolJson.decodeFromString<PlaybackSettingsOverride>(it)
+                    } ?: PlaybackSettingsOverride()
+                    parsed to (row?.get("played_threshold") as? Number)?.toDouble()
+                }
+            }
+            val next = overrides.copy(speed = clamped)
+            if (next != overrides) {
+                edit(Change.SetSubscriptionOverrides(subscriptionId, next, threshold))
+            }
+        }
+    }
     fun sleep(timer: SleepTimer?) = withPlayback { it.sleep(timer) }
     fun flushPlayback() {
         playbackHost?.flush()
@@ -313,7 +347,7 @@ class AppModel(application: Application) : AndroidViewModel(application) {
             }
             val (inverse, names) = result
             recordHistory(current, AppMessage(R.string.entry_moved, formatArgs = names, feedbackSheet = sheet),
-                changesStep(current, listOf(inverse)))
+                changesStep(current, listOf(inverse)), notify = false)
             requestReveal(Reveal("playlist:$playlistId", episode))
             onMoved()
         } }
@@ -743,24 +777,29 @@ class AppModel(application: Application) : AndroidViewModel(application) {
         worker = viewModelScope.launch {
             // The session owns this work. Switching Libraries cancels it between
             // commits, and opening the same Library resumes from its saved row.
-            launch(Dispatchers.IO) {
-                val storage = getApplication<Application>().filesDir
-                try {
-                    // Leave room for playback, queued edits and sync. Search still
-                    // works without the index if this volume is almost full.
-                    // Optional indexing must not reclaim cache space from other
-                    // apps. Count only bytes already free on this volume.
-                    @android.annotation.SuppressLint("UsableSpace")
-                    fun canContinue() = isActive && storage.usableSpace > 128L * 1024 * 1024
-                    if (canContinue()) db.pendingSearchUpgrade()?.use { upgrade ->
-                        if (upgrade.prepareIndexes(::canContinue)) {
-                            while (canContinue() && upgrade.indexNextBatch()) delay(16)
+            var searchUpgradeJob: Job? = null
+            fun launchSearchUpgradeIfNeeded() {
+                if (searchUpgradeJob?.isActive == true) return
+                searchUpgradeJob = launch(Dispatchers.IO) {
+                    val storage = getApplication<Application>().filesDir
+                    try {
+                        // Leave room for playback, queued edits and sync. Search still
+                        // works without the index if this volume is almost full.
+                        // Optional indexing must not reclaim cache space from other
+                        // apps. Count only bytes already free on this volume.
+                        @android.annotation.SuppressLint("UsableSpace")
+                        fun canContinue() = isActive && storage.usableSpace > 128L * 1024 * 1024
+                        if (canContinue()) db.pendingSearchUpgrade()?.use { upgrade ->
+                            if (upgrade.prepareIndexes(::canContinue)) {
+                                while (canContinue() && upgrade.indexNextBatch()) delay(16)
+                            }
                         }
+                    } catch (error: androidx.sqlite.SQLiteException) {
+                        android.util.Log.w("PodList", "Search indexing paused until the next Library open", error)
                     }
-                } catch (error: androidx.sqlite.SQLiteException) {
-                    android.util.Log.w("PodList", "Search indexing paused until the next Library open", error)
                 }
             }
+            launchSearchUpgradeIfNeeded()
             val backoff = SyncBackoff()
             // Startup is immediate. Thereafter timeout starts after each completed pass.
             while (isActive) {
@@ -777,6 +816,7 @@ class AppModel(application: Application) : AndroidViewModel(application) {
                     } else withContext(Dispatchers.IO) { next.source.refresh() }
                     lastSyncCompletedAt = android.os.SystemClock.elapsedRealtime()
                     withContext(Dispatchers.IO) { next.db.initializeGettingStarted() }
+                    launchSearchUpgradeIfNeeded()
                     status.value = SyncStatus.Ready
                     backoff.reset()
                 } catch (error: Exception) {

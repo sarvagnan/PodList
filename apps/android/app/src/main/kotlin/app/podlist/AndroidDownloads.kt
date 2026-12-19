@@ -242,7 +242,11 @@ class AudioDownloadWorker(context: Context, params: WorkerParameters) : Coroutin
                     var committed = false
                     try {
                         val bytes = files.save(episode, sources) { url, output ->
-                            val source = DefaultHttpDataSource.Factory().setUserAgent("PodList Android").setAllowCrossProtocolRedirects(true).setConnectTimeoutMs(10_000).setReadTimeoutMs(20_000).createDataSource()
+                            val source = AuthorizedHttpDataSourceFactory(
+                                originProvider = { session.source.server?.origin },
+                                connectTimeoutMs = 10_000,
+                                readTimeoutMs = 20_000,
+                            ).createDataSource()
                             try {
                                 val total = source.open(DataSpec(Uri.parse(url)))
                                 setForegroundAsync(foreground(0, total)).get()

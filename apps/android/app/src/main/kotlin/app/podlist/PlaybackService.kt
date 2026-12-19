@@ -100,7 +100,11 @@ class PlaybackService : MediaLibraryService(), PlaybackHost {
 
     override fun onCreate() {
         super.onCreate()
-        val http = DefaultHttpDataSource.Factory().setUserAgent("PodList Android").setConnectTimeoutMs(10_000).setReadTimeoutMs(10_000).setAllowCrossProtocolRedirects(true)
+        val http = AuthorizedHttpDataSourceFactory(
+            originProvider = { (loadedSession ?: model.session.value)?.source?.server?.origin },
+            connectTimeoutMs = 10_000,
+            readTimeoutMs = 20_000,
+        )
         audio = ExoPlayer.Builder(this, PodcastRenderers(this, processor))
             .setMediaSourceFactory(DefaultMediaSourceFactory(DefaultDataSource.Factory(this, http)))
             .setAudioAttributes(AudioAttributes.Builder().setUsage(C.USAGE_MEDIA).setContentType(C.AUDIO_CONTENT_TYPE_SPEECH).build(), true)
@@ -184,7 +188,10 @@ class PlaybackService : MediaLibraryService(), PlaybackHost {
                 if (!internalChange) enqueueAudio { recordEvent(ListeningSession.Event.Speed(playbackParameters.speed.toDouble())); publish() }
             }
             override fun onAudioSessionIdChanged(audioSessionId: Int) { boost() }
-            override fun onPlayerError(error: PlaybackException) { enqueueAudio { fallback() } }
+            override fun onPlayerError(error: PlaybackException) {
+                android.util.Log.w("PodList", "Playback error on candidate $candidate (${error.errorCodeName})", error)
+                enqueueAudio { fallback() }
+            }
         })
         model.playbackHost = this
         scope.launch {
@@ -192,6 +199,7 @@ class PlaybackService : MediaLibraryService(), PlaybackHost {
                 val action = events.next(refresh = ::refresh, tick = ::tick)
                 try { action() } catch (failure: Exception) {
                     if (failure is CancellationException) throw failure
+                    android.util.Log.w("PodList", "Playback action failed", failure)
                     error = true
                     audio.pause()
                     publish()
@@ -228,7 +236,8 @@ class PlaybackService : MediaLibraryService(), PlaybackHost {
         val now = SystemClock.elapsedRealtime()
         val atBoundary = info != null && !ended &&
             PlaybackPolicy.boundary(position(), knownDuration(), settings.skipOutro, false, timer, now) != PlaybackBoundary.Continue
-        val timedOut = audio.playWhenReady && loadingAt > 0 && now - loadingAt >= 10_000
+        val timedOut = audio.playWhenReady && audio.playbackState == Player.STATE_BUFFERING &&
+            loadingAt > 0 && now - loadingAt >= 20_000
         if (atBoundary || timedOut) {
             val token = generation
             // Only an actual sleep/end/timeout is serialized with playback changes.
@@ -236,8 +245,9 @@ class PlaybackService : MediaLibraryService(), PlaybackHost {
             events.transition {
                 if (generation != token) return@transition
                 if (atBoundary) boundary(false)
-                if (generation == token && timedOut && audio.playWhenReady && loadingAt > 0 &&
-                    SystemClock.elapsedRealtime() - loadingAt >= 10_000) fallback()
+                if (generation == token && timedOut && audio.playWhenReady &&
+                    audio.playbackState == Player.STATE_BUFFERING && loadingAt > 0 &&
+                    SystemClock.elapsedRealtime() - loadingAt >= 20_000) fallback()
             }
         }
         publishTick()
@@ -376,7 +386,7 @@ class PlaybackService : MediaLibraryService(), PlaybackHost {
         if (play) audio.prepare()
         audio.playWhenReady = play
         internalChange = false
-        loadingAt = if (play) SystemClock.elapsedRealtime() else 0
+        loadingAt = if (play && audio.playbackState != Player.STATE_READY) SystemClock.elapsedRealtime() else 0
         boost()
     }
     private suspend fun fallback() {
@@ -404,7 +414,10 @@ class PlaybackService : MediaLibraryService(), PlaybackHost {
             pauseAudio()
             if (episodeEnd) follow(force = true, play = false)
         } else {
-            pauseAudio()
+            // Keep playWhenReady, audio focus, wake lock and foreground service active
+            // while transitioning straight into the next episode in the background.
+            if (audio.isPlaying) recordEvent(ListeningSession.Event.Position(position(), knownDuration()))
+            loadingAt = 0
             follow(force = true, play = true)
         }
     }

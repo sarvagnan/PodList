@@ -26,9 +26,9 @@ import androidx.compose.ui.platform.LocalSoftwareKeyboardController
 /** A changed query immediately drops its old actions. Refreshes for the same
  * query retain their results while the database evaluates a new revision. */
 @Composable
-internal fun rememberSearchRows(query: String?, revision: Long, submitted: Int,
-    evaluate: suspend () -> List<Row>): List<Row>? {
-    var rows by remember(query) { mutableStateOf<List<Row>?>(null) }
+internal fun <T> rememberSearchRows(query: String?, revision: Long, submitted: Int,
+    evaluate: suspend () -> T): T? {
+    var rows by remember(query) { mutableStateOf<T?>(null) }
     var previousQuery by remember { mutableStateOf(query) }
     var previousSubmit by remember { mutableIntStateOf(submitted) }
     LaunchedEffect(query, revision, submitted) {
@@ -83,9 +83,15 @@ internal fun SearchScreen(data: ScreenData, session: Session, open: (String) -> 
     val normalizedQuery = remember(text) { text.takeUnless { it.isBlank() } }
     val search = remember(normalizedQuery) { View("search", "", ViewFilter(text = normalizedQuery), ViewSort.PublishedDesc, null) }
     val revision by model.revision.collectAsStateWithLifecycle()
-    val rows = rememberSearchRows(normalizedQuery, revision, submitted) {
-        withContext(Dispatchers.IO) { session.db.withPlaybackDurations(session.db.evaluate(search, System.currentTimeMillis())) }
+    var searchLimit by remember(normalizedQuery) { mutableIntStateOf(DefaultEpisodePageSize) }
+    val paged = rememberSearchRows(normalizedQuery, revision, submitted + searchLimit) {
+        withContext(Dispatchers.IO) {
+            val result = session.db.evaluatePaged(search, System.currentTimeMillis(), searchLimit)
+            result.copy(rows = session.db.withPlaybackDurations(result.rows))
+        }
     }
+    val rows = paged?.rows
+    val totalCount = paged?.totalCount ?: 0
     fun saveView() {
         if (problem != null || saving || text.isBlank()) return
         val id = UUID.randomUUID().toString()
@@ -116,11 +122,19 @@ internal fun SearchScreen(data: ScreenData, session: Session, open: (String) -> 
                 CommitButton(enabled = text.isNotBlank() && problem == null && !saving, onClick = ::saveView) { Text(stringResource(R.string.create_view)) }
             }
         } else if (text.isNotBlank()) ContentTextButton(modifier = Modifier.padding(horizontal = 16.dp), enabled = rows != null, onClick = { drafts.put("search-view/open", "true"); naming = true; if (name.isEmpty()) name = text }) { Text(stringResource(R.string.m4_save_as_view)) }
-        rows?.let { Text(pluralStringResource(R.plurals.episode_count, it.size, it.size), Modifier.padding(start = 16.dp, end = 16.dp, top = 8.dp, bottom = ListHeaderGap), style = MaterialTheme.typography.titleSmall) }
+        rows?.let { Text(pluralStringResource(R.plurals.episode_count, totalCount, totalCount), Modifier.padding(start = 16.dp, end = 16.dp, top = 8.dp, bottom = ListHeaderGap), style = MaterialTheme.typography.titleSmall) }
         if (rows == null) PendingSearch()
         else if (data.activeSubscriptions.isEmpty() && rows.isEmpty()) EmptyState(R.string.no_subscriptions, R.string.add_podcasts) { open("add-podcasts") }
         else if (rows.isEmpty()) EmptyState(R.string.no_search_matches, R.string.clear_search, actionEnabled = !saving) { text = "" }
-        else EpisodeList(rows, data, session, open, R.string.no_search_matches)
+        else EpisodeList(
+            rows,
+            data,
+            session,
+            open,
+            R.string.no_search_matches,
+            hasMore = rows.size < totalCount,
+            onLoadMore = { searchLimit += DefaultEpisodePageSize },
+        )
     }
 }
 

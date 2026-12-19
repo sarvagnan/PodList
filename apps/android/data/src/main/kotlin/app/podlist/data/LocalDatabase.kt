@@ -115,6 +115,26 @@ class LocalDatabase(private val path: String, private val standalone: Boolean = 
     internal fun searchReady() =
         query("SELECT 1 FROM sqlite_schema WHERE type='table' AND name='android_search_progress'").isEmpty()
 
+    /** Defer live FTS5 trigram maintenance during a multi-page initial catalogue
+     * sync so thousands of HTML descriptions don't lock the writer mid-sync. The
+     * existing background SearchUpgrade job indexes them in 512-row batches. */
+    @Synchronized
+    internal fun deferEpisodeSearchForBulkSync() = transaction {
+        if (!searchReady()) return@transaction
+        val maxRowid = query("SELECT MAX(rowid) AS last FROM episode").single()["last"] as Long?
+        execRaw("CREATE TABLE IF NOT EXISTS android_search_progress (last_rowid INTEGER)")
+        execRaw("DELETE FROM android_search_progress")
+        execRaw("INSERT INTO android_search_progress VALUES (?)", listOf(maxRowid))
+        for (suffix in listOf("ai", "ad", "au")) execRaw("DROP TRIGGER IF EXISTS episode_search_$suffix")
+        AndroidPerfMigrations.episodeTriggers(true).forEach { execRaw(it) }
+    }
+
+    /** True once the initial catalogue download has finished (or standalone starter views exist). */
+    @Synchronized
+    fun hasCompletedLibrarySync(): Boolean =
+        getMeta("starterViewsMade") != null ||
+            (getMeta("catalogueCursor") != null && getMeta("catalogueInitialSyncPending") != "true")
+
     // Use a dedicated WAL connection. Both sorting a covering index and
     // merging FTS segments can take hundreds of milliseconds. Neither should
     // hold the foreground connection's monitor while a listener browses.
@@ -856,14 +876,38 @@ class LocalDatabase(private val path: String, private val standalone: Boolean = 
         return rows
     }
 
+    data class PagedRows(val rows: List<Row>, val totalCount: Int)
+
     @Synchronized
     fun evaluate(view: View, now: Long): List<Row> {
         val compiled = ViewQuery.compile(view.filter, view.sort, view.limit, now, view.filter.text == null || searchReady())
         return query(compiled.sql, compiled.params)
     }
 
+    /** Evaluate a View with a bounded row cap while computing the true match count. */
     @Synchronized
-    fun upsertLibrary(subscriptions: List<Subscription>, episodes: List<Episode>, cursor: Long? = null) = transaction {
+    fun evaluatePaged(view: View, now: Long, pageLimit: Int): PagedRows {
+        val ready = view.filter.text == null || searchReady()
+        val effectiveLimit = minOf(view.limit ?: Long.MAX_VALUE, pageLimit.toLong())
+        val compiled = ViewQuery.compile(view.filter, view.sort, effectiveLimit, now, ready)
+        val rows = query(compiled.sql, compiled.params)
+        val total = if (rows.size < effectiveLimit) {
+            rows.size
+        } else {
+            val countQuery = ViewQuery.compileCount(view.filter, now, ready)
+            val rawTotal = (query(countQuery.sql, countQuery.params).single()["total"] as Number).toLong()
+            minOf(view.limit ?: Long.MAX_VALUE, rawTotal).toInt()
+        }
+        return PagedRows(rows, total)
+    }
+
+    @Synchronized
+    fun upsertLibrary(
+        subscriptions: List<Subscription>,
+        episodes: List<Episode>,
+        cursor: Long? = null,
+        initialSyncPending: Boolean? = null,
+    ) = transaction {
         for (s in subscriptions) {
             val web = s.websiteUrl as? WebsiteUrl.Published
             val sql = if (web != null) SQL_UPSERT_SUB_WITH_WEB else SQL_UPSERT_SUB_NO_WEB
@@ -908,6 +952,10 @@ class LocalDatabase(private val path: String, private val standalone: Boolean = 
         cursor?.let {
             setMeta("catalogueCursor", it.toString())
             setMeta("catalogueReaderV6", "true")
+        }
+        if (initialSyncPending != null) {
+            setMeta("catalogueInitialSyncPending", if (initialSyncPending) "true" else "false")
+            if (!initialSyncPending) setMeta("catalogueInitialSyncComplete", "true")
         }
     }
 

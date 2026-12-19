@@ -694,4 +694,17 @@
     <string name="context_resume">Resume with context</string>
     <string name="context_resume_help">After a pause of 10 seconds or more, replay up to 12 seconds on this device.</string>
     <string name="trimmed_audio">Trimmed %1$d seconds of pauses in this Episode, before speed changes.</string>
+    <string name="playback_speed">Playback speed</string>
+    <string name="podcast">Podcast</string>
+    <string name="speed_scope_all">All podcasts</string>
+    <string name="speed_scope_podcast">This podcast</string>
+    <string name="speed_reset_default">Reset to 1.0×</string>
+    <string name="speed_use_default">Use default (%1$s)</string>
+    <string name="speed_all_podcasts_caption">Default speed for podcasts without a custom speed</string>
+    <string name="speed_podcast_custom">Custom</string>
+    <string name="speed_podcast_inheriting">%1$s · Using All podcasts (%2$s)</string>
+    <string name="speed_podcast_override_notice">%1$s uses its own speed (%2$s)</string>
+    <string name="speed_decrease">Decrease speed</string>
+    <string name="speed_increase">Increase speed</string>
+    <string name="speed_time_remaining">%1$s left at this speed</string>
 </resources>

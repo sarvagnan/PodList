@@ -2,7 +2,7 @@
 
 The phone layout and its adaptations for foldables and tablets. Shared behaviour is authoritative in [product-behaviour.md](product-behaviour.md); [CONTEXT.md](../../CONTEXT.md) defines the domain language and [client duties](../protocol/client-duties.md) define what the client must do.
 
-Chosen by the owner on 9 Nov 2026 from four mocked variants: **A — Separate stacks**, **B — Shared directory**, **C — Last open**, and **D — Recommended mix**, which takes A's navigation and row actions and C's Now Playing sheet. D was then revised in review so that playback is built around its controls and not around names.
+Chosen by the owner on 9 Nov 2026 from four mocked variants: **A — Separate stacks**, **B — Shared directory**, **C — Last open**, and **D — Recommended mix**, which takes A's navigation and row actions and C's Now Playing sheet. D was revised so the compact phone collapsed mini player is built around its controls rather than names; expanded Now Playing always shows the Episode title and podcast name, and wide collapsed mini players (open foldable and tablet) show them when room allows.
 
 Prototype (throwaway, not production code): variant D, on branch `prototype/android-phone-round-1`.
 

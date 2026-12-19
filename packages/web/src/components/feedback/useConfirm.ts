@@ -12,6 +12,33 @@ let nextId = 0
 export const toastOfStep = new Map<number, string>()
 /** What each step's Undo brings back, so ⌘Z can put focus on it too. */
 export const focusOfStep = new Map<number, () => HTMLElement | null>()
+/** The currently active confirmation toast, closed before replacing so old toasts never backlog. */
+let activeToast: string | null = null
+/** Auto-dismiss delay for undoable confirmation toasts (Cmd/Ctrl-Z remains available afterwards). */
+export const confirmToastTimeout = 5000
+
+export interface ConfirmOptions {
+  /** Joins this step to the last one with the same key, if that was moments ago. */
+  readonly merge?: string
+  /** Set false to record the undo step without showing a toast (e.g. direct reordering). */
+  readonly toast?: boolean
+}
+
+const replaceToast = (
+  toasts: ReturnType<typeof Toast.useToastManager>,
+  options: Parameters<ReturnType<typeof Toast.useToastManager>["add"]>[0]
+): string => {
+  if (activeToast !== null) toasts.close(activeToast)
+  const id = toasts.add({
+    ...options,
+    onClose: () => {
+      if (activeToast === id) activeToast = null
+      options.onClose?.()
+    }
+  })
+  activeToast = id
+  return id
+}
 /** Edits in quick succession to one thing (a View's conditions) are one step: Undo goes
  * back to before the first of them. */
 let burst: { key: string; id: number; at: number; undo: Outcome["undo"] } | null = null
@@ -52,7 +79,10 @@ export function useUndoRedo() {
         const stack = registry.get(redo ? redoStackAtom : undoStackAtom)
         const step = given ?? stack.at(-1)
         if (step === undefined) {
-          toasts.add({ description: redo ? "Nothing to redo" : "Nothing to undo", timeout: 3000 })
+          replaceToast(toasts, {
+            description: redo ? "Nothing to redo" : "Nothing to undo",
+            timeout: 3000
+          })
           return
         }
         // A toast double-click may have queued its already-consumed step.
@@ -84,16 +114,22 @@ export function useUndoRedo() {
               refocus(entries.length === 0 ? find : undefined, origin)
           }
           const own = toastOfStep.get(step.id)
-          if (own !== undefined) toasts.close(own)
-          toasts.add({
+          if (own !== undefined) {
+            toasts.close(own)
+            toastOfStep.delete(step.id)
+          }
+          replaceToast(toasts, {
             description: `${redo ? "Redone" : "Undone"}: ${step.message}`,
             timeout: 4000
           })
         } catch {
           // Keep the step and a persistent retry button, including on touch-only Devices.
           const own = toastOfStep.get(step.id)
-          if (own !== undefined) toasts.close(own)
-          const retry = toasts.add({
+          if (own !== undefined) {
+            toasts.close(own)
+            toastOfStep.delete(step.id)
+          }
+          const retry = replaceToast(toasts, {
             description: redo ? redoUnavailable : undoUnavailable,
             timeout: 0,
             actionProps: {
@@ -125,12 +161,14 @@ export function useConfirm() {
       again: () => Promise<Outcome>,
       /** Finds what Undo brings back, to put focus on it (WKEY-03). */
       focus?: () => HTMLElement | null,
-      /** Joins this step to the last one with the same key, if that was moments ago. */
-      merge?: string
+      /** Merge key (string) or confirmation options (e.g. `{ toast: false }` for reorders). */
+      mergeOrOptions?: string | ConfirmOptions
     ) => {
+      const merge = typeof mergeOrOptions === "string" ? mergeOrOptions : mergeOrOptions?.merge
+      const showToast = typeof mergeOrOptions === "string" ? true : (mergeOrOptions?.toast ?? true)
       const origin = document.activeElement
       if (given.undo.length === 0 && given.undoAsync === undefined) {
-        toasts.add({ description: given.message, timeout: 4000 })
+        if (showToast) replaceToast(toasts, { description: given.message, timeout: 4000 })
         return
       }
       const now = Date.now()
@@ -152,17 +190,21 @@ export function useConfirm() {
       const step = { id, ...outcome, again }
       setStack((stack) => [...stack.slice(1 - depth), step])
       setRedo([])
-      const toast: string = toasts.add({
-        description: outcome.message,
-        // Stays until dismissed or replaced by the next step (one shows at a time): on a
-        // phone this Undo is the way back (WDATA-04).
-        timeout: 0,
-        actionProps: {
-          children: "Undo",
-          onClick: () => void takeBack(step, false, origin)
-        }
-      })
-      toastOfStep.set(id, toast)
+      if (showToast) {
+        const toast: string = replaceToast(toasts, {
+          description: outcome.message,
+          // Auto-dismisses (Base UI pauses the timer on hover/focus); Cmd/Ctrl-Z remains available.
+          timeout: confirmToastTimeout,
+          actionProps: {
+            children: "Undo",
+            onClick: () => void takeBack(step, false, origin)
+          },
+          onClose: () => {
+            if (toastOfStep.get(id) === toast) toastOfStep.delete(id)
+          }
+        })
+        toastOfStep.set(id, toast)
+      }
       if (focus) focusOfStep.set(id, focus)
     },
     [toasts, takeBack, setStack, setRedo]

@@ -1254,5 +1254,6 @@ private struct StoreEpisodeRow: NativeEpisodeRow {
     var ordinal: Int? { summary?.entryOrdinal }
     var positionText: String { summary?.entryPosition.map(Presentation.time) ?? "—" }
     var isCursor: Bool { summary?.isCursor == true }
+    var artworkURL: URL? { ShareLinks.web(summary?.artworkURL) }
 }
 #endif

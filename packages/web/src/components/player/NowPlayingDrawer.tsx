@@ -387,6 +387,7 @@ const UpNext = memo(function UpNext({
       if (entry) void copyLink(entry.episodeId)
     },
     onRemove: (index) => {
+      if (!canEdit) return
       const entry = after[index]
       if (entry && playlist)
         void act({ _tag: "Remove", episodeId: entry.episodeId, playlistId: playlist.id })
@@ -396,7 +397,7 @@ const UpNext = memo(function UpNext({
   // The Queue reorders (docs/design/ui-layout.md): a move is one step, with Undo; what
   // plays now stays first.
   const moveEntry = (id: string, to: string | null) => {
-    if (!playlist) return
+    if (!canEdit || !playlist) return
     const entries = playlist.entries
     const index = entries.findIndex((e) => e.episodeId === id)
     const before = index > 0 ? (entries[index - 1]?.episodeId ?? null) : null
@@ -405,10 +406,15 @@ const UpNext = memo(function UpNext({
     const step = { message: `Moved “${title(id)}”`, undo: [move(before)] }
     const target = to ?? nowEntry?.episodeId ?? null
     record(move(target))
-    confirm(step, async () => {
-      record(move(target))
-      return step
-    })
+    confirm(
+      step,
+      async () => {
+        record(move(target))
+        return step
+      },
+      undefined,
+      { toast: false }
+    )
   }
   useLayoutEffect(() => {
     afterRef.current = after
@@ -463,18 +469,20 @@ const UpNext = memo(function UpNext({
             <Tip label={`Remove from ${playlist.name}`}>
               <button
                 type="button"
+                disabled={!canEdit}
                 aria-label={`Remove ${episode?.title ?? "Entry"} from ${playlist.name}`}
                 data-upnext-remove=""
                 data-cell=""
                 tabIndex={-1}
                 onClick={async (event) => {
+                  if (!canEdit) return
                   const control = event.currentTarget
                   // Capture a peer before it moves; wait for the last Entry to leave (WKEY-03).
                   if (after.length > 1) focusAfterRemoval(control, "[data-upnext-remove]")
                   await act({ _tag: "Remove", episodeId: entry.episodeId, playlistId: playlist.id })
                   if (after.length === 1) focusAfterRemoval(control)
                 }}
-                className="grid size-11 shrink-0 place-items-center rounded-full text-player-muted hover:bg-player-track hover:text-player-foreground"
+                className="grid size-11 shrink-0 place-items-center rounded-full text-player-muted hover:bg-player-track hover:text-player-foreground disabled:opacity-40 disabled:hover:bg-transparent disabled:hover:text-player-muted"
               >
                 <X aria-hidden="true" className="size-5" />
               </button>
@@ -582,7 +590,7 @@ const UpNext = memo(function UpNext({
             const entry = after[index]
             if (!entry) return null
             return (
-              <SortableRow key={entry.episodeId} id={entry.episodeId}>
+              <SortableRow key={entry.episodeId} id={entry.episodeId} disabled={!canEdit}>
                 {(sortable) => (
                   <li
                     ref={sortable.ref}
@@ -597,12 +605,14 @@ const UpNext = memo(function UpNext({
                         <button
                           type="button"
                           {...sortable.handle}
+                          disabled={!canEdit}
                           data-cell=""
                           tabIndex={-1}
                           aria-label={`Move ${title(entry.episodeId)}`}
                           // oxlint-disable-next-line jsx-a11y/role-supports-aria-props -- aria-description is a global ARIA attribute and describes the keyboard action.
                           aria-description="Up and down arrows move it one place"
                           onKeyDown={(event) => {
+                            if (!canEdit) return
                             if (event.key !== "ArrowUp" && event.key !== "ArrowDown") return
                             event.preventDefault()
                             void moveUpcoming({
@@ -617,10 +627,15 @@ const UpNext = memo(function UpNext({
                                   message: `Moved “${title(entry.episodeId)}”`,
                                   undo: move.undo
                                 }
-                                confirm(step, async () => {
-                                  record(move.redo)
-                                  return step
-                                })
+                                confirm(
+                                  step,
+                                  async () => {
+                                    record(move.redo)
+                                    return step
+                                  },
+                                  undefined,
+                                  { toast: false }
+                                )
                               })
                               .catch(() => {
                                 const step = {
@@ -631,7 +646,7 @@ const UpNext = memo(function UpNext({
                                 confirm(step, async () => step)
                               })
                           }}
-                          className="-mr-1 grid size-11 shrink-0 cursor-grab touch-none place-items-center rounded-full text-player-muted hover:bg-player-track hover:text-player-foreground active:cursor-grabbing"
+                          className="-mr-1 grid size-11 shrink-0 cursor-grab touch-none place-items-center rounded-full text-player-muted hover:bg-player-track hover:text-player-foreground active:cursor-grabbing disabled:cursor-default disabled:opacity-40 disabled:hover:bg-transparent disabled:hover:text-player-muted"
                         >
                           <GripVertical aria-hidden="true" className="size-5" />
                         </button>
@@ -749,92 +764,94 @@ function NowPlayingDrawerBody({
   const wideDrawer = useMinWidth("44rem")
   return (
     <>
-      <Drawer.Backdrop className="fixed inset-0 z-40 bg-black/50 transition-opacity duration-300 data-[ending-style]:opacity-0 data-[starting-style]:opacity-0" />
-      <Drawer.Popup
-        data-sheet="drawer"
-        onKeyDown={wrapTab}
-        // While a toast shows, its foot is kept free for it (components/feedback/Toasts).
-        // Desktop: at least its usual height, and taller (to just under the window's top)
-        // when the player, Chapters and Up next need it, rather than scrolling under a
-        // dimmed strip.
-        className="forced-colors:border forced-colors:border-[CanvasText] surface-dark fixed inset-x-0 bottom-0 z-50 flex h-[calc(100dvh-2.5rem)] pb-[var(--toast-space,0px)] translate-y-[var(--drawer-swipe-movement-y)] flex-col rounded-t-3xl bg-player text-player-foreground shadow-2xl transition-transform duration-300 data-[ending-style]:translate-y-full data-[starting-style]:translate-y-full md:h-auto md:max-h-[calc(100dvh-1rem)] md:min-h-[min(46rem,calc(100dvh-4rem))] md:rounded-t-2xl short:md:h-[calc(100dvh-1rem)] focus-visible:outline-none"
-      >
-        <div className="flex h-14 shrink-0 items-center gap-2 px-3">
-          {page ? (
-            <button
-              type="button"
-              onClick={back}
-              className="inline-flex h-11 items-center gap-0.5 rounded-full pr-3 pl-1 text-row font-medium hover:bg-player-track"
-            >
-              <ChevronLeft aria-hidden="true" className="size-5" />
-              Back
-            </button>
-          ) : (
-            <span
-              aria-hidden="true"
-              className="mx-auto mt-1 h-1 w-10 rounded-full bg-player-track md:hidden"
-            />
-          )}
-          {/* The top page's heading names the dialog (AX-01), as the Episode's title does
+      <Drawer.Backdrop className="fixed inset-0 z-40 bg-black/50 transition-opacity duration-200 ease-out data-[ending-style]:opacity-0 data-[starting-style]:opacity-0" />
+      <Drawer.Viewport className="fixed inset-0 z-50 flex items-end">
+        <Drawer.Popup
+          data-sheet="drawer"
+          onKeyDown={wrapTab}
+          // While a toast shows, its foot is kept free for it (components/feedback/Toasts).
+          // Desktop: at least its usual height, and taller (to just under the window's top)
+          // when the player, Chapters and Up next need it, rather than scrolling under a
+          // dimmed strip.
+          className="forced-colors:border forced-colors:border-[CanvasText] surface-dark relative flex h-[calc(100dvh-2.5rem)] w-full pb-[var(--toast-space,0px)] translate-y-[var(--drawer-swipe-movement-y)] flex-col rounded-t-3xl bg-player text-player-foreground shadow-2xl transition-[transform,opacity] duration-200 ease-out data-[ending-style]:translate-y-full data-[ending-style]:opacity-0 data-[starting-style]:translate-y-full data-[starting-style]:opacity-0 md:h-auto md:max-h-[calc(100dvh-1rem)] md:min-h-[min(46rem,calc(100dvh-4rem))] md:rounded-t-2xl short:md:h-[calc(100dvh-1rem)] focus-visible:outline-none"
+        >
+          <div className="flex h-14 shrink-0 items-center gap-2 px-3">
+            {page ? (
+              <button
+                type="button"
+                onClick={back}
+                className="inline-flex h-11 items-center gap-0.5 rounded-full pr-3 pl-1 text-row font-medium hover:bg-player-track"
+              >
+                <ChevronLeft aria-hidden="true" className="size-5" />
+                Back
+              </button>
+            ) : (
+              <span
+                aria-hidden="true"
+                className="mx-auto mt-1 h-1 w-10 rounded-full bg-player-track md:hidden"
+              />
+            )}
+            {/* The top page's heading names the dialog (AX-01), as the Episode's title does
               on the main page. */}
-          {page && (
-            <Drawer.Title
-              tabIndex={-1}
-              data-page-title=""
-              className="flex-1 text-center text-row font-semibold"
-            >
-              {pageTitles[page]}
-            </Drawer.Title>
-          )}
-          <Tip label={"Close"}>
-            <button
-              type="button"
-              aria-label="Close Now Playing"
-              onClick={close}
-              className={`${iconButton} ${page ? "" : "absolute right-3"}`}
-            >
-              <ChevronDown aria-hidden="true" className="size-6" />
-            </button>
-          </Tip>
-        </div>
-        <div data-drawer-scroll="" className="min-h-0 flex-1 overflow-y-auto overscroll-contain">
-          {page === undefined && (
-            // Desktop: the player and Up next side by side in one centred column, not at
-            // the sheet's far edges.
-            <div className="md:mx-auto md:grid md:max-w-[64rem] md:grid-cols-[minmax(0,28rem)_minmax(0,28rem)] md:justify-center md:gap-12 md:px-6">
-              <MainPage />
-              {/* Desktop: Chapters and Up next beside the player. Avoid mounting on narrow viewports. */}
-              {wideDrawer && (
-                <aside className="space-y-6">
-                  <DesktopChaptersSection />
-                  <section>
-                    <h3 className="px-6 pb-2 text-xs font-semibold tracking-[0.08em] text-player-muted uppercase">
-                      Up next
-                    </h3>
-                    <UpNextPage />
-                  </section>
-                </aside>
-              )}
-            </div>
-          )}
-          {/* Each page centred under its centred title. */}
-          {page !== undefined && (
-            <div className="mx-auto w-full max-w-[44rem]">
-              {page === "queue" && <UpNextPage />}
-              {page === "chapters" && <ChaptersPage />}
-              {page === "playlists" && <SwitchPlaylist />}
-              {page === "episode" && (
-                <EpisodeDetail
-                  episodeId={pinned ?? currentEpisodeId}
-                  tone="dark"
-                  onPlay={home}
-                  onOpenPodcast={openPodcast}
-                />
-              )}
-            </div>
-          )}
-        </div>
-      </Drawer.Popup>
+            {page && (
+              <Drawer.Title
+                tabIndex={-1}
+                data-page-title=""
+                className="flex-1 text-center text-row font-semibold"
+              >
+                {pageTitles[page]}
+              </Drawer.Title>
+            )}
+            <Tip label={"Close"}>
+              <button
+                type="button"
+                aria-label="Close Now Playing"
+                onClick={close}
+                className={`${iconButton} ${page ? "" : "absolute right-3"}`}
+              >
+                <ChevronDown aria-hidden="true" className="size-6" />
+              </button>
+            </Tip>
+          </div>
+          <div data-drawer-scroll="" className="min-h-0 flex-1 overflow-y-auto overscroll-contain">
+            {page === undefined && (
+              // Desktop: the player and Up next side by side in one centred column, not at
+              // the sheet's far edges.
+              <div className="md:mx-auto md:grid md:max-w-[64rem] md:grid-cols-[minmax(0,28rem)_minmax(0,28rem)] md:justify-center md:gap-12 md:px-6">
+                <MainPage />
+                {/* Desktop: Chapters and Up next beside the player. Avoid mounting on narrow viewports. */}
+                {wideDrawer && (
+                  <aside className="space-y-6">
+                    <DesktopChaptersSection />
+                    <section>
+                      <h3 className="px-6 pb-2 text-xs font-semibold tracking-[0.08em] text-player-muted uppercase">
+                        Up next
+                      </h3>
+                      <UpNextPage />
+                    </section>
+                  </aside>
+                )}
+              </div>
+            )}
+            {/* Each page centred under its centred title. */}
+            {page !== undefined && (
+              <div className="mx-auto w-full max-w-[44rem]">
+                {page === "queue" && <UpNextPage />}
+                {page === "chapters" && <ChaptersPage />}
+                {page === "playlists" && <SwitchPlaylist />}
+                {page === "episode" && (
+                  <EpisodeDetail
+                    episodeId={pinned ?? currentEpisodeId}
+                    tone="dark"
+                    onPlay={home}
+                    onOpenPodcast={openPodcast}
+                  />
+                )}
+              </div>
+            )}
+          </div>
+        </Drawer.Popup>
+      </Drawer.Viewport>
     </>
   )
 }
@@ -900,7 +917,12 @@ export function NowPlayingDrawer() {
           setDrawer({ ...drawer, stack: drawer.stack.slice(0, -1) })
           return
         }
-        setDrawer({ open, stack: open ? drawer.stack : [] })
+        // Keep the current stack while closing so the exiting sheet doesn't flash back to
+        // MainPage; onOpenChangeComplete clears it once the exit transition finishes.
+        setDrawer((current) => ({ ...current, open }))
+      }}
+      onOpenChangeComplete={(open) => {
+        if (!open) setDrawer((current) => (current.open ? current : { open: false, stack: [] }))
       }}
     >
       <Drawer.Portal>

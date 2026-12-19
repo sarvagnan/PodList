@@ -176,6 +176,45 @@ import PodListDomain
     #expect(try await db.loadState().playlists[0].cursor == "a")
 }
 
+@MainActor @Test func reorderEditsRecordUndoHistoryWithoutStatusNotice() async throws {
+    let (db, model) = try await editingFixture()
+    var announcements: [String] = []
+    model.announcements.post = { message, _ in announcements.append(message) }
+
+    await model.move(["a", "pending"], playlistID: "default", to: 0)
+    #expect(model.undoTitle == "Undo Move Entries")
+    #expect(model.status == nil && model.feedbackNotice == nil)
+    #expect(announcements.isEmpty)
+
+    await model.move(["b"], playlistID: "default", before: "a")
+    #expect(model.undoTitle == "Undo Move Entries")
+    #expect(model.status == nil && model.feedbackNotice == nil)
+    #expect(announcements.isEmpty)
+
+    await model.move(["a"], playlistID: "default", down: false)
+    #expect(model.undoTitle == "Undo Move Up")
+    #expect(model.status == nil && model.feedbackNotice == nil)
+    #expect(announcements.isEmpty)
+
+    await model.move(["a"], playlistID: "default", down: true)
+    #expect(model.undoTitle == "Undo Move Down")
+    #expect(model.status == nil && model.feedbackNotice == nil)
+    #expect(announcements.isEmpty)
+
+    // Move cursor "a" to index 0 so "b" and "pending" are upcoming entries in the queue.
+    await model.move(["a"], playlistID: "default", down: false)
+    await model.moveInQueue(playlistID: "default", episodeID: "pending", loaded: nil, down: false)
+    #expect(try await db.loadState().playlists[0].entries.map(\.episodeId) == ["a", "pending", "b"])
+    #expect(model.undoTitle == "Undo Move Up")
+    #expect(model.status == nil && model.feedbackNotice == nil)
+    #expect(announcements.isEmpty)
+
+    // No-op edits produce an empty inverse and must not flash a status banner either.
+    #expect(await model.edit([], name: "No-op"))
+    #expect(model.status == nil && model.feedbackNotice == nil)
+    #expect(announcements.isEmpty)
+}
+
 @MainActor @Test func trashRestoreRepeatedUndoRedoChoosesNextFreeNameAndRetainsRecords() async throws {
     let (db, model) = try await editingFixture()
     let id = try #require(await model.create(name: "Commute"))

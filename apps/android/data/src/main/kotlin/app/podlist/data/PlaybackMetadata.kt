@@ -58,7 +58,7 @@ fun LocalDatabase.playbackMetadata(episodeId: String): PlaybackMetadata = transa
     val row = query("""SELECT e.*, s.title AS podcast, s.artwork_url AS podcast_artwork,
         s.playback_settings, s.played_threshold FROM episode e JOIN subscription s ON s.id = e.subscription_id WHERE e.id = ?""", listOf(episodeId)).firstOrNull()
     val pending = pendingSubscriptionOverrides().lastOrNull { it.subscriptionId == row?.get("subscription_id") }
-    val url = row?.get("audio_url") as? String
+    val url = (row?.get("audio_url") as? String)?.takeIf { it.isNotBlank() }
     val updatedAt = (row?.get("audio_updated_at") as? Number)?.toLong()
     PlaybackMetadata(episodeId, row?.get("subscription_id") as? String, row?.get("title") as? String, row?.get("podcast") as? String,
         url, measuredDuration(getMeta("measuredDuration:$episodeId"), url, updatedAt) ?: (row?.get("duration") as? Number)?.toDouble(),
@@ -75,11 +75,27 @@ fun ServerAddress.audio(episodeId: String) = origin + episodePath(episodeId) + "
 fun LocalDatabase.downloadPlan(deviceId: String, now: Long): DownloadPlan = transaction {
     val state = loadState()
     val entries = DownloadPlanner.activeEntries(state)
-    val episodes = query("SELECT id, subscription_id, published FROM episode").map {
+    val stored = query("SELECT episode_id, manual FROM download").map { StoredDownload(it["episode_id"] as String, (it["manual"] as Number).toInt() == 1) }
+    val allNewSubs = state.downloadRules
+        .filter { it.deviceId == deviceId && it.mode == DownloadMode.AllNew }
+        .map { it.subscriptionId }
+        .distinct()
+    val neededIds = (entries + stored.map { it.episodeId }).distinct()
+    val episodeRows = LinkedHashMap<String, Row>()
+    for (chunk in neededIds.chunked(500)) {
+        for (row in query("SELECT id, subscription_id, published FROM episode WHERE id IN (${chunk.joinToString(",") { "?" }})", chunk)) {
+            episodeRows[row["id"] as String] = row
+        }
+    }
+    for (chunk in allNewSubs.chunked(500)) {
+        for (row in query("SELECT id, subscription_id, published FROM episode WHERE subscription_id IN (${chunk.joinToString(",") { "?" }})", chunk)) {
+            episodeRows[row["id"] as String] = row
+        }
+    }
+    val episodes = episodeRows.values.map {
         val id = it["id"] as String
         DownloadEpisode(id, it["subscription_id"] as String, (it["published"] as Number).toLong(), id in entries, state.episodeStates[id]?.played != null, state.episodeStates[id]?.starred == true)
     }.toMutableList()
-    val stored = query("SELECT episode_id, manual FROM download").map { StoredDownload(it["episode_id"] as String, (it["manual"] as Number).toInt() == 1) }
     stored.filter { s -> episodes.none { it.id == s.episodeId } }.forEach {
         episodes += DownloadEpisode(it.episodeId, "", 0, it.episodeId in entries, state.episodeStates[it.episodeId]?.played != null, state.episodeStates[it.episodeId]?.starred == true)
     }

@@ -77,7 +77,9 @@ class ServerFeedRefreshTest {
         assertEquals(600_000, serverReadTimeoutMillis("POST", "/api/library/refresh", 2_000))
         assertEquals(30_000, serverReadTimeoutMillis("POST", "/api/subscriptions/s/refresh", 2_000))
         assertEquals(2_000, serverReadTimeoutMillis("GET", "/api/library/refresh", 2_000))
-        assertEquals(2_000, serverReadTimeoutMillis("GET", "/api/library/changes?since=0", 2_000))
+        assertEquals(30_000, serverReadTimeoutMillis("GET", "/api/library/changes?since=0", 2_000))
+        assertEquals(30_000, serverReadTimeoutMillis("GET", "/api/sync/pull?since=0", 2_000))
+        assertEquals(30_000, serverReadTimeoutMillis("POST", "/api/sync/push", 2_000))
         assertEquals(3_000, serverReadTimeoutMillis("POST", "/api/subscriptions", 3_000))
     }
 }

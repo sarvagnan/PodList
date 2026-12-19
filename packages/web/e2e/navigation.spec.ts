@@ -153,7 +153,9 @@ for (const lateTitles of [false, true]) {
         list.getByRole("button", { name: "Play Joinery without screws from here", exact: true })
       ).toBeVisible()
       await expect.poll(order).toEqual([before[1], before[0], ...before.slice(2)])
-      await drawer.getByRole("button", { name: "Undo" }).click()
+      // Reordering records Undo silently without popping a toast; Cmd/Ctrl-Z still undoes it.
+      await expect(drawer.getByRole("button", { name: "Undo" })).toHaveCount(0)
+      await page.keyboard.press("ControlOrMeta+z")
       await expect.poll(order).toEqual(before)
     } finally {
       releaseTitles()

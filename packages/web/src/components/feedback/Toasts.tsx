@@ -69,27 +69,31 @@ export function Toasts() {
             className={`surface-dark absolute inset-x-0 flex items-center gap-2 rounded-xl py-1.5 pr-1.5 pl-4 text-row text-player-foreground shadow-lg ${showing ? "bottom-20" : "bottom-0"} ${inDrawer ? "border border-white/25 bg-player-track" : "bg-player"}`}
           />
         )}
-        {/* Replacements share one slot while the previous toast fades out. */}
-        {toasts
-          .filter((toast) => !toast.limited)
-          .map((toast) => (
-            <Toast.Root
-              key={toast.id}
-              toast={toast}
-              // A toast is announced as a dialog, so it is named by what it says (AX-01).
-              aria-label={typeof toast.description === "string" ? toast.description : "Notice"}
-              className={`surface-dark absolute inset-x-0 bottom-0 flex items-center gap-2 rounded-xl py-1.5 pr-1.5 pl-4 text-row text-player-foreground shadow-lg transition-opacity data-[ending-style]:opacity-0 data-[starting-style]:opacity-0 ${inDrawer ? "border border-white/25 bg-player-track" : "bg-player"}`}
+        {/* Replacements clear the previous toast immediately so two Undo buttons never coexist. */}
+        {(() => {
+          const visible = toasts.filter((toast) => !toast.limited)
+          const shown = visible.some((toast) => toast.transitionStatus !== "ending")
+            ? visible.filter((toast) => toast.transitionStatus !== "ending")
+            : visible
+          return shown
+        })().map((toast) => (
+          <Toast.Root
+            key={toast.id}
+            toast={toast}
+            // A toast is announced as a dialog, so it is named by what it says (AX-01).
+            aria-label={typeof toast.description === "string" ? toast.description : "Notice"}
+            className={`surface-dark absolute inset-x-0 bottom-0 flex items-center gap-2 rounded-xl py-1.5 pr-1.5 pl-4 text-row text-player-foreground shadow-lg transition-opacity data-[ending-style]:opacity-0 data-[starting-style]:opacity-0 ${inDrawer ? "border border-white/25 bg-player-track" : "bg-player"}`}
+          >
+            <Toast.Description className="line-clamp-3 min-w-0 flex-1" />
+            <Toast.Action className="h-10 rounded-lg px-3 font-semibold text-[#9db4ff] hover:bg-white/10" />
+            <Toast.Close
+              aria-label="Dismiss"
+              className="grid size-10 place-items-center rounded-lg text-player-muted hover:bg-white/10"
             >
-              <Toast.Description className="line-clamp-3 min-w-0 flex-1" />
-              <Toast.Action className="h-10 rounded-lg px-3 font-semibold text-[#9db4ff] hover:bg-white/10" />
-              <Toast.Close
-                aria-label="Dismiss"
-                className="grid size-10 place-items-center rounded-lg text-player-muted hover:bg-white/10"
-              >
-                <X aria-hidden="true" className="size-4" />
-              </Toast.Close>
-            </Toast.Root>
-          ))}
+              <X aria-hidden="true" className="size-4" />
+            </Toast.Close>
+          </Toast.Root>
+        ))}
       </Toast.Viewport>
     </Toast.Portal>
   )

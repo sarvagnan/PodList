@@ -84,11 +84,14 @@ import { VersionNotice } from "./VersionNotice.tsx"
 
 let loadedNowPlayingDrawer: ComponentType | null = null
 let drawerPromise: Promise<ComponentType> | null = null
+const drawerLoadedListeners = new Set<(Component: ComponentType) => void>()
 const loadNowPlayingDrawer = () => {
   if (loadedNowPlayingDrawer !== null) return Promise.resolve(loadedNowPlayingDrawer)
   drawerPromise ??= import("../player/NowPlayingDrawer.tsx").then(
     (m) => {
       loadedNowPlayingDrawer = m.NowPlayingDrawer
+      for (const listener of drawerLoadedListeners) listener(m.NowPlayingDrawer)
+      drawerLoadedListeners.clear()
       return m.NowPlayingDrawer
     },
     (error: unknown) => {
@@ -139,13 +142,23 @@ const isTypingTarget = (el: Element | null) =>
 
 function NowPlayingDrawerSlot() {
   const { open } = useAtomValue(drawerAtom)
-  const [DrawerComponent, setDrawerComponent] = useState<ComponentType | null>(null)
-  const Resolved = DrawerComponent ?? (open ? loadedNowPlayingDrawer : null)
+  const [DrawerComponent, setDrawerComponent] = useState<ComponentType | null>(
+    () => loadedNowPlayingDrawer
+  )
+  // Mount the drawer as soon as its chunk is loaded (even while closed) so the very first
+  // expand transitions from open=false -> true with data-[starting-style].
   useEffect(() => {
-    if (!open || DrawerComponent !== null) return
+    if (DrawerComponent !== null) return
     if (loadedNowPlayingDrawer !== null) {
       setDrawerComponent(() => loadedNowPlayingDrawer)
       return
+    }
+    const onLoaded = (Component: ComponentType) => setDrawerComponent(() => Component)
+    drawerLoadedListeners.add(onLoaded)
+    if (!open) {
+      return () => {
+        drawerLoadedListeners.delete(onLoaded)
+      }
     }
     let cancelled = false
     const attempt = () => {
@@ -162,10 +175,11 @@ function NowPlayingDrawerSlot() {
     window.addEventListener("online", attempt)
     return () => {
       cancelled = true
+      drawerLoadedListeners.delete(onLoaded)
       window.removeEventListener("online", attempt)
     }
   }, [open, DrawerComponent])
-  return Resolved ? <Resolved /> : null
+  return DrawerComponent ? <DrawerComponent /> : null
 }
 
 function ShortcutsSlot() {

@@ -41,6 +41,57 @@ func nativeTableFixture(_ rows: any NativeEpisodeRows, width: CGFloat = 660, pod
 }
 
 @MainActor
+@Test func titleCellShowsArtworkOnViewRowsAndHidesItOnPodcastAndTimelineRows() async throws {
+    let library = try await fixtureModel()
+    let row = library.row("a")
+    let artworkURL = try #require(row.artworkURL)
+    let cached = NSImage(size: NSSize(width: 28, height: 28))
+    let cacheKey = "l \(ArtworkImages.Size.standard.rawValue) \(artworkURL.absoluteString)" as NSString
+    ArtworkImages.shared.memory.setObject(cached, forKey: cacheKey)
+    defer { ArtworkImages.shared.memory.removeObject(forKey: cacheKey) }
+
+    let cell = NativeEpisodeTitleCell()
+    cell.frame = NSRect(x: 0, y: 0, width: EpisodeTableLayout.minimumTitleWidth, height: 43)
+    cell.present(row, podcast: "Science Weekly", podcastPage: false, inPlaylist: false,
+                 showsPlaybackMark: false, selected: false, isDownloaded: nil)
+    cell.setActions(visible: true, enabled: true, showBorders: false, inPlaylist: false)
+    cell.layoutSubtreeIfNeeded()
+    let text = try #require(cell.label.superview)
+    #expect(!cell.artwork.isHidden)
+    #expect(cell.artwork.frame.size == NSSize(width: 28, height: 28))
+    #expect(cell.artwork.image === cached)
+    #expect(cell.artwork.initials == "SW")
+    #expect(cell.artwork.frame.maxX < text.frame.minX)
+
+    cell.userInterfaceLayoutDirection = .rightToLeft
+    cell.needsLayout = true
+    cell.layoutSubtreeIfNeeded()
+    #expect(cell.artwork.frame.minX > text.frame.maxX)
+    cell.userInterfaceLayoutDirection = .leftToRight
+
+    cell.present(row, podcast: "Science Weekly", podcastPage: true, inPlaylist: false,
+                 showsPlaybackMark: false, selected: false, isDownloaded: nil)
+    cell.layoutSubtreeIfNeeded()
+    #expect(cell.artwork.isHidden)
+    #expect(cell.artwork.image == nil)
+    #expect(cell.artwork.requestedURL == nil)
+
+    cell.present(row, podcast: "Science Weekly", podcastPage: false, inPlaylist: false, timeline: true,
+                 showsPlaybackMark: false, selected: false, isDownloaded: nil)
+    cell.layoutSubtreeIfNeeded()
+    #expect(cell.artwork.isHidden)
+    #expect(cell.artwork.image == nil)
+
+    cell.present(row, podcast: "Science Weekly", podcastPage: false, inPlaylist: true,
+                 showsPlaybackMark: false, selected: false, isDownloaded: nil)
+    #expect(!cell.artwork.isHidden)
+    #expect(cell.artwork.image === cached)
+    cell.prepareForReuse()
+    #expect(cell.artwork.image == nil)
+    #expect(cell.artwork.requestedURL == nil)
+}
+
+@MainActor
 @Test func sameWidthDestinationChangeUpdatesColumnsWithoutReloadingRows() async throws {
     let library = try await fixtureModel()
     let scroll = NativeEpisodeScrollView(podcast: false)

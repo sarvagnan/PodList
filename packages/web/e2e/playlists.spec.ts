@@ -124,7 +124,8 @@ test("right-click on an Entry moves it to the bottom, with Undo", async ({ page 
   await expect(menu.getByRole("menuitem", { name: "Copy link" })).toBeVisible()
   await menu.getByRole("menuitem", { name: "Move to bottom" }).click()
   await expect.poll(() => titles(page)).toEqual([...before.slice(1), before[0]])
-  await page.getByRole("button", { name: "Undo" }).click()
+  await expect(page.getByRole("button", { name: "Undo" })).toHaveCount(0)
+  await page.keyboard.press("ControlOrMeta+z")
   await expect.poll(() => titles(page)).toEqual(before)
 })
 

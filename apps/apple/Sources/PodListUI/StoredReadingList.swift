@@ -192,6 +192,7 @@ struct StoredReadingList: SwiftUI.View {
     let rowAction: (String, NativeEpisodeTable.RowAction) -> Void
     var showsRowActions = true
     var isDownloaded: ((String) -> Bool)? = nil
+    var podcast = false
     var playlistID: String?
     var remove: (([String]) -> Void)?
     var drop: (([EpisodeTransfer], Int) -> Void)?
@@ -209,7 +210,7 @@ struct StoredReadingList: SwiftUI.View {
         List(selection: selection) {
             ForEach(0..<rows.displayedCount, id: \.self) { index in
                 ReadingEpisodeCell(index: index, version: pages.version, pages: pages, rows: rows,
-                    selected: pages.selection.contains(index), playlist: playlistID != nil,
+                    selected: pages.selection.contains(index), podcast: podcast, playlist: playlistID != nil,
                     rowAction: showsRowActions ? rowAction : nil, swipes: episodeSwipes, swipe: pages.selection.count < 2 ? swipe : nil, isDownloaded: isDownloaded,
                     drag: { dragProvider(at: index) }, dropSlotView: dropSlotView)
                     .tag(index)
@@ -278,6 +279,7 @@ private struct ReadingEpisodeCell: SwiftUI.View {
     let pages: ReadingEpisodePages
     let rows: StoreEpisodeRows
     let selected: Bool
+    let podcast: Bool
     let playlist: Bool
     let rowAction: ((String, NativeEpisodeTable.RowAction) -> Void)?
     let swipes: EpisodeSwipeSettings
@@ -296,6 +298,9 @@ private struct ReadingEpisodeCell: SwiftUI.View {
                 MacReadingRow(isSelected: selected) {
                     HStack {
                         if let ordinal = item.ordinal { Text(ordinal).monospacedDigit() }
+                        if !podcast {
+                            ArtworkView(url: ShareLinks.web(item.summary.artworkURL), title: item.podcast, size: 32)
+                        }
                         MacEpisodeRowTitle(title: item.title, podcast: item.podcast, isSelected: selected, isCurrentEntry: item.cursor)
                         Spacer()
                         if isDownloaded?(item.id) == true {

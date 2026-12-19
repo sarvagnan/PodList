@@ -437,7 +437,7 @@ struct PodcastPageScreen: SwiftUI.View {
                     rowAction: { id, action in
                         if action == .play { activateStored([id]) }
                         else { addPresentation.present(.add([id], false), from: origin) }
-                    }, showsRowActions: app.editing != nil, feedPullApp: app)
+                    }, showsRowActions: app.editing != nil, podcast: true, feedPullApp: app)
                     .accessibilityLabel("Podcast Episodes")
             } else {
                 EpisodeTableViewport { layout in

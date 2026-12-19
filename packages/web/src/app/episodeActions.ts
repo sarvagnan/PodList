@@ -88,7 +88,7 @@ export const moveUpcomingEntryAtom = runtime.fn(
   (input: {
     readonly playlistId: string
     readonly episodeId: string
-    readonly currentEpisodeId: string
+    readonly currentEpisodeId: string | null
     readonly direction: -1 | 1
   }) =>
     Effect.gen(function* () {
@@ -98,7 +98,10 @@ export const moveUpcomingEntryAtom = runtime.fn(
       if (!playlist) return null
       const entries = playlist.entries
       const from = entries.findIndex((entry) => entry.episodeId === input.episodeId)
-      const current = entries.findIndex((entry) => entry.episodeId === input.currentEpisodeId)
+      const current =
+        input.currentEpisodeId === null
+          ? -1
+          : entries.findIndex((entry) => entry.episodeId === input.currentEpisodeId)
       const to = from + input.direction
       if (from <= current || from < 0 || to <= current || to < 0 || to >= entries.length)
         return null

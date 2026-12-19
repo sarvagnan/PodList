@@ -193,6 +193,7 @@ public final class PlaylistEditingModel {
     private struct StalePlaylistEntry: Error {}
 
     private func performEdit(name: String, message: String?, reload: Bool, start: Bool, undoManager: UndoManager?,
+                             notify: Bool = true,
                              capturePlayback: Bool = false,
                              factChanges: [Change]? = nil, playlistTarget: LocalDatabase.PlaylistEditTarget? = nil,
                              rewindChanged: ((RewindPreview?) -> Void)? = nil,
@@ -215,8 +216,8 @@ public final class PlaylistEditingModel {
                     let step = NamedEdit(name: name, changes: inverse, reload: reload || start, origin: origin, restorePlayback: playback)
                     self.history.record(step)
                     if let undoManager { self.registerIntentUndo(undoManager, id: step.id, name: step.name, redo: false) }
+                    if notify { self.status = message ?? name }
                 }
-                self.status = message ?? name
             }
             let attempt: @MainActor () async throws -> Void = {
                 if let player = self.player() { try await player.performUserEdit(reload: reload, start: start, action: action) }
@@ -242,7 +243,7 @@ public final class PlaylistEditingModel {
             retryAction = { [weak self] in
                 await EditOrigin.$current.withValue(origin) {
                     _ = await self?.performEdit(name: name, message: message, reload: reload, start: start, undoManager: undoManager,
-                                                capturePlayback: capturePlayback, factChanges: factChanges, playlistTarget: playlistTarget, build: build)
+                                                notify: notify, capturePlayback: capturePlayback, factChanges: factChanges, playlistTarget: playlistTarget, build: build)
                 }
             }
             await changed(); return false
@@ -527,14 +528,14 @@ public final class PlaylistEditingModel {
     }
     public func move(_ ids: Set<String>, playlistID: String, to boundary: Int) async {
         _ = await performEdit(name: "Move Entries", message: nil, reload: false, start: false,
-                              undoManager: nil, playlistTarget: .id(playlistID)) { state in
+                              undoManager: nil, notify: false, playlistTarget: .id(playlistID)) { state in
             guard let playlist = state.playlists.first(where: { $0.id == playlistID }) else { return [] }
             return EpisodeActions.move(ids, in: playlist, to: boundary)
         }
     }
     func move(_ ids: Set<String>, playlistID: String, before beforeID: String?) async {
         _ = await performEdit(name: "Move Entries", message: nil, reload: false, start: false,
-                              undoManager: nil, playlistTarget: .id(playlistID)) { state in
+                              undoManager: nil, notify: false, playlistTarget: .id(playlistID)) { state in
             guard let playlist = state.playlists.first(where: { $0.id == playlistID }) else { return [] }
             let boundary: Int
             if let beforeID {
@@ -548,7 +549,7 @@ public final class PlaylistEditingModel {
     }
     public func move(_ ids: Set<String>, playlistID: String, down: Bool) async {
         _ = await performEdit(name: down ? "Move Down" : "Move Up", message: nil, reload: false, start: false,
-                              undoManager: nil, playlistTarget: .id(playlistID)) { state in
+                              undoManager: nil, notify: false, playlistTarget: .id(playlistID)) { state in
             guard let playlist = state.playlists.first(where: { $0.id == playlistID }),
                   EpisodeActions.canMove(ids, in: playlist, down: down) else { return [] }
             var order = playlist.entries.map(\.episodeId)
@@ -597,7 +598,7 @@ public final class PlaylistEditingModel {
     }
     func moveInQueue(playlistID: String, episodeID: String, loaded: PlaybackQueueTarget?, down: Bool) async {
         _ = await performEdit(name: down ? "Move Down" : "Move Up", message: nil, reload: false, start: false,
-                              undoManager: nil, playlistTarget: .id(playlistID)) { state in
+                              undoManager: nil, notify: false, playlistTarget: .id(playlistID)) { state in
             guard state.activePlaylistId == playlistID,
                   let list = state.playlists.first(where: { $0.id == playlistID }) else { return [] }
             let entries = PlaylistEntryLookup(list)

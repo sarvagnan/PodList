@@ -363,7 +363,8 @@ function PlaylistDetail() {
         record(move(after))
         return step
       },
-      () => document.querySelector<HTMLElement>(`[data-episode-title="${episodeId}"]`)
+      () => document.querySelector<HTMLElement>(`[data-episode-title="${episodeId}"]`),
+      { toast: false }
     )
   }
   moveEntryRef.current = moveEntry

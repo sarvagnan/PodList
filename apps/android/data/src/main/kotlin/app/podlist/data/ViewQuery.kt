@@ -21,11 +21,11 @@ object ViewQuery {
             ftsLiteral(word.substring(word.offsetByCodePoints(0, start), word.offsetByCodePoints(0, start + 3)))
         }
 
-    fun compile(filter: ViewFilter, sort: ViewSort, limit: Long?, now: Long, searchReady: Boolean = true): CompiledQuery {
+    private fun buildWhere(filter: ViewFilter, now: Long, searchReady: Boolean): Pair<List<String>, List<Any?>> {
         val where = mutableListOf("(s.unsubscribed_at IS NULL OR st.starred = 1 OR $InEntry)")
         val params = mutableListOf<Any?>()
         when (val published = filter.published) {
-            is PublishedFilter.LastDays -> { where += "e.published >= ?"; params += now - published.days * 86_400_000.0 }
+            is PublishedFilter.LastDays -> { where += "e.published >= ?"; params += now - published.days * 86_400_000L }
             is PublishedFilter.Between -> {
                 published.from?.let { where += "e.published >= ?"; params += it }
                 published.to?.let { where += "e.published <= ?"; params += it }
@@ -69,6 +69,26 @@ object ViewQuery {
         if (filter.notInAnyPlaylist == true) where += "NOT $InEntry"
         filter.minDuration?.let { where += "e.duration >= ?"; params += it }
         filter.maxDuration?.let { where += "e.duration <= ?"; params += it }
+        return where to params
+    }
+
+    private fun scanHint(filter: ViewFilter, searchReady: Boolean): String =
+        if (!searchReady && filter.text != null && filter == ViewFilter(text = filter.text) &&
+            filter.text.orEmpty().trim().length >= 3) " NOT INDEXED" else ""
+
+    fun compileCount(filter: ViewFilter, now: Long, searchReady: Boolean = true): CompiledQuery {
+        val (where, params) = buildWhere(filter, now, searchReady)
+        val scan = scanHint(filter, searchReady)
+        val sql = """SELECT COUNT(*) AS total
+            FROM episode e$scan JOIN subscription s ON s.id = e.subscription_id
+            LEFT JOIN episode_state st ON st.episode_id = e.id
+            WHERE ${where.joinToString("\nAND ")}""".trimIndent()
+        return CompiledQuery(sql, params)
+    }
+
+    fun compile(filter: ViewFilter, sort: ViewSort, limit: Long?, now: Long, searchReady: Boolean = true): CompiledQuery {
+        val (where, rawParams) = buildWhere(filter, now, searchReady)
+        val params = rawParams.toMutableList()
         val order = when (sort) {
             ViewSort.PublishedAsc -> "e.published ASC, e.id"
             ViewSort.PublishedDesc -> "e.published DESC, e.id"
@@ -78,8 +98,7 @@ object ViewQuery {
         // During backfill a rare word can require reading every description.
         // Visit the table in storage order instead of fetching one record at
         // a time through the publication index. Keep filtered Views selective.
-        val scan = if (!searchReady && filter.text != null && filter == ViewFilter(text = filter.text) &&
-            filter.text.orEmpty().trim().length >= 3) " NOT INDEXED" else ""
+        val scan = scanHint(filter, searchReady)
         var sql = """SELECT e.id, e.subscription_id, e.title, e.published, e.duration, e.artwork_url, e.audio_url <> '' AS has_audio,
             s.title AS podcast, s.artwork_url AS podcast_artwork_url, s.website_url AS podcast_website_url, s.feed_url AS feed_url,
             st.played_at, COALESCE(st.starred, 0) AS starred

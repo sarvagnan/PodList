@@ -33,7 +33,8 @@ for (const width of [1440, 412]) {
           : moved
       ).toBeFocused()
       await expect(moved.locator("xpath=ancestor::*[@data-row]")).toHaveAttribute("data-row", "499")
-      await page.getByRole("button", { name: "Undo", exact: true }).click()
+      await expect(page.getByRole("button", { name: "Undo", exact: true })).toHaveCount(0)
+      await page.keyboard.press("ControlOrMeta+z")
       await expect(first).toHaveText("Long Episode 001")
       await page.evaluate(() => window.scrollTo(0, 20000))
       await expect.poll(() => page.evaluate(() => window.scrollY)).toBeGreaterThan(19000)

@@ -333,6 +333,7 @@ final class NativeEpisodeTitleCell: NativeEpisodeCell {
     }
 
     private let ordinal = NSTextField(labelWithString: "")
+    let artwork = NativeEpisodeArtworkView()
     private let podcast = NSTextField(labelWithString: "")
     private var textContainer: NativeTitleTextContainer!
     private let playback = NSImageView()
@@ -388,10 +389,16 @@ final class NativeEpisodeTitleCell: NativeEpisodeCell {
         playback.isHidden = true
         ordinal.font = .monospacedDigitSystemFont(ofSize: NSFont.systemFontSize, weight: .regular)
         ordinal.isHidden = true
+        artwork.isHidden = true
 
         configure(add, image: Symbols.add, help: "Add to a playlist", action: #selector(addEpisode))
         configure(play, image: Symbols.play, help: "Play now", action: #selector(playEpisode))
-        for view in [ordinal, container, playback, downloaded, add, play] { addSubview(view) }
+        for view in [ordinal, artwork, container, playback, downloaded, add, play] { addSubview(view) }
+    }
+
+    override func prepareForReuse() {
+        super.prepareForReuse()
+        artwork.reset()
     }
 
     // NSTableView provides the cell size. Lay out the fixed accessories once per
@@ -419,10 +426,16 @@ final class NativeEpisodeTitleCell: NativeEpisodeCell {
         if !ordinal.isHidden {
             let size = ordinal.intrinsicContentSize
             let width = min(trailing, ceil(size.width))
-            place(ordinal, x: 0, width: width, height: ceil(size.height))
-            leading = min(trailing, width + 8)
+            place(ordinal, x: leading, width: width, height: ceil(size.height))
+            leading = min(trailing, leading + width + 8)
         }
-        place(textContainer, x: leading, width: trailing - leading, height: textContainer.intrinsicContentSize.height)
+        if !artwork.isHidden {
+            let size = NativeEpisodeArtworkView.size
+            let width = min(max(0, trailing - leading), size)
+            place(artwork, x: leading, width: width, height: size)
+            leading = min(trailing, leading + width + 8)
+        }
+        place(textContainer, x: leading, width: max(0, trailing - leading), height: textContainer.intrinsicContentSize.height)
     }
 
     required init?(coder: NSCoder) { nil }
@@ -437,6 +450,7 @@ final class NativeEpisodeTitleCell: NativeEpisodeCell {
     }
 
     func present(_ row: any NativeEpisodeRow, podcast name: String, podcastPage: Bool, inPlaylist: Bool,
+                 timeline: Bool = false, artworkTitle: String? = nil,
                  showsPlaybackMark: Bool, selected: Bool, isDownloaded: ((String) -> Bool)?) {
         let titleText = row.title
         present(titleText)
@@ -456,6 +470,16 @@ final class NativeEpisodeTitleCell: NativeEpisodeCell {
             } else if !ordinal.isHidden {
                 ordinal.isHidden = true
             }
+        }
+        let showArtwork = !podcastPage && !timeline
+        if artwork.isHidden == showArtwork {
+            artwork.isHidden = !showArtwork
+            needsLayout = true
+        }
+        if showArtwork {
+            artwork.present(url: row.artworkURL, title: artworkTitle ?? name)
+        } else {
+            artwork.reset()
         }
         textContainer.showsCurrentEntry = row.isCursor
         if isRewindAction || lastTitleForActions != titleText || lastInPlaylistForActions != inPlaylist || lastPodcastPageForActions != podcastPage {
@@ -613,6 +637,149 @@ final class NativeEpisodeTitleCell: NativeEpisodeCell {
 
     @objc private func addEpisode() { perform?(.add) }
     @objc private func playEpisode() { perform?(.play) }
+}
+
+final class NativeEpisodeArtworkView: NSView {
+    static let size: CGFloat = 28
+    private static let cornerRadius: CGFloat = 4
+    private static let brandColor = NSColor(.podListBrand)
+    private static let initialsFont = NSFont.systemFont(ofSize: size * 0.34, weight: .medium)
+
+    private(set) var image: NSImage?
+    private(set) var requestedURL: URL?
+    private var attemptedURL: URL?
+    private(set) var initials = ""
+    private var loadTask: Task<Void, Never>?
+
+    init() {
+        super.init(frame: NSRect(x: 0, y: 0, width: Self.size, height: Self.size))
+        wantsLayer = true
+        layer?.cornerRadius = Self.cornerRadius
+        layer?.masksToBounds = true
+        setAccessibilityElement(false)
+    }
+
+    required init?(coder: NSCoder) { nil }
+
+    isolated deinit {
+        loadTask?.cancel()
+    }
+
+    override func viewDidMoveToWindow() {
+        super.viewDidMoveToWindow()
+        if window == nil {
+            cancelLoad()
+        } else {
+            startLoadIfNeeded()
+        }
+    }
+
+    func present(url: URL?, title: String) {
+        let validURL = url.flatMap { ArtworkView.canLoad($0) ? $0 : nil }
+        let nextInitials = Presentation.initials(title)
+        let initialsChanged = initials != nextInitials
+        if initialsChanged { initials = nextInitials }
+        if requestedURL != validURL {
+            cancelLoad()
+            requestedURL = validURL
+            attemptedURL = nil
+            if let validURL, let cached = ArtworkImages.shared.cachedImage(validURL, size: .standard) {
+                image = cached
+                attemptedURL = validURL
+                needsDisplay = true
+            } else {
+                if image != nil || initialsChanged {
+                    image = nil
+                    needsDisplay = true
+                }
+                startLoadIfNeeded()
+            }
+        } else if image == nil, let validURL, let cached = ArtworkImages.shared.cachedImage(validURL, size: .standard) {
+            cancelLoad()
+            image = cached
+            attemptedURL = validURL
+            needsDisplay = true
+        } else {
+            if image == nil && initialsChanged { needsDisplay = true }
+            startLoadIfNeeded()
+        }
+    }
+
+    func reset() {
+        cancelLoad()
+        requestedURL = nil
+        attemptedURL = nil
+        let hadContent = image != nil || !initials.isEmpty
+        image = nil
+        initials = ""
+        if hadContent { needsDisplay = true }
+    }
+
+    private func cancelLoad() {
+        loadTask?.cancel()
+        loadTask = nil
+    }
+
+    private func startLoadIfNeeded() {
+        guard !isHidden, window != nil, image == nil, loadTask == nil,
+              let url = requestedURL, attemptedURL != url else { return }
+        if let cached = ArtworkImages.shared.cachedImage(url, size: .standard) {
+            image = cached
+            attemptedURL = url
+            needsDisplay = true
+            return
+        }
+        loadTask = Task { [weak self] in
+            let loaded = await ArtworkImages.shared.image(url, size: .standard)
+            guard let self, !Task.isCancelled, self.requestedURL == url else { return }
+            self.loadTask = nil
+            self.attemptedURL = url
+            if let loaded {
+                self.image = loaded
+                self.needsDisplay = true
+            }
+        }
+    }
+
+    override func draw(_ dirtyRect: NSRect) {
+        let bounds = self.bounds
+        guard bounds.width > 0, bounds.height > 0 else { return }
+        NSGraphicsContext.saveGraphicsState()
+        defer { NSGraphicsContext.restoreGraphicsState() }
+        NSBezierPath(roundedRect: bounds, xRadius: Self.cornerRadius, yRadius: Self.cornerRadius).addClip()
+        if let image {
+            let size = image.size
+            if size.width > 0, size.height > 0 {
+                let scale = max(bounds.width / size.width, bounds.height / size.height)
+                let drawSize = NSSize(width: size.width * scale, height: size.height * scale)
+                let drawRect = NSRect(
+                    x: (bounds.width - drawSize.width) / 2,
+                    y: (bounds.height - drawSize.height) / 2,
+                    width: drawSize.width,
+                    height: drawSize.height
+                )
+                image.draw(in: drawRect, from: .zero, operation: .sourceOver, fraction: 1)
+                return
+            }
+        }
+        NSColor.windowBackgroundColor.setFill()
+        bounds.fill()
+        Self.brandColor.withAlphaComponent(0.12).setFill()
+        bounds.fill()
+        if !initials.isEmpty {
+            let attributes: [NSAttributedString.Key: Any] = [
+                .font: Self.initialsFont,
+                .foregroundColor: Self.brandColor
+            ]
+            let text = initials as NSString
+            let textSize = text.size(withAttributes: attributes)
+            let point = NSPoint(
+                x: floor((bounds.width - textSize.width) / 2),
+                y: floor((bounds.height - textSize.height) / 2)
+            )
+            text.draw(at: point, withAttributes: attributes)
+        }
+    }
 }
 
 private final class NativeEpisodeActionButton: NSButton {
