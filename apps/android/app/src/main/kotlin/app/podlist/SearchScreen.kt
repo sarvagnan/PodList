@@ -19,6 +19,7 @@ import kotlinx.coroutines.withContext
 import java.util.UUID
 import androidx.compose.foundation.text.KeyboardActions
 import androidx.compose.foundation.text.KeyboardOptions
+import androidx.compose.ui.text.TextRange
 import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.platform.LocalSoftwareKeyboardController
 
@@ -99,8 +100,10 @@ internal fun SearchScreen(data: ScreenData, session: Session, open: (String) -> 
         }
     }
     Column(Modifier.fillMaxSize().imePadding()) {
-        var fieldValue by rememberFieldValue(text)
-        OutlinedTextField(fieldValue, { if (!saving) { fieldValue = it; text = it.text }; selection?.ids = emptySet() }, label = { Text(stringResource(R.string.m4_search_library)) }, singleLine = true, readOnly = saving, trailingIcon = { if (text.isNotEmpty() && !saving) ActionIcon(R.drawable.ic_close, stringResource(R.string.clear_search)) { text = ""; selection?.ids = emptySet() } }, keyboardOptions = KeyboardOptions(imeAction = ImeAction.Search), keyboardActions = KeyboardActions(onSearch = { submitted++; keyboard?.hide() }), modifier = Modifier.fillMaxWidth().padding(16.dp).then(FocusedInputModifier(once = true, focusRequest = searchFocus)))
+        LibrarySearchField(text, saving, searchFocus, onSubmit = { submitted++; keyboard?.hide() }) {
+            text = it
+            selection?.ids = emptySet()
+        }
         if (naming && text.isNotBlank()) Column(Modifier.fillMaxWidth().padding(horizontal = 16.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
             var nameValue by rememberFieldValue(name)
             OutlinedTextField(nameValue, { if (!saving) { nameValue = it; name = it.text; rejected = null } },
@@ -119,4 +122,25 @@ internal fun SearchScreen(data: ScreenData, session: Session, open: (String) -> 
         else if (rows.isEmpty()) EmptyState(R.string.no_search_matches, R.string.clear_search, actionEnabled = !saving) { text = "" }
         else EpisodeList(rows, data, session, open, R.string.no_search_matches)
     }
+}
+
+@Composable
+internal fun LibrarySearchField(text: String, saving: Boolean, searchFocus: MutableState<Long?>,
+                                onSubmit: () -> Unit, onChange: (String) -> Unit) {
+    var value by rememberFieldValue(text)
+    OutlinedTextField(value, {
+        if (!saving) {
+            value = it
+            onChange(it.text)
+        }
+    }, label = { Text(stringResource(R.string.m4_search_library)) }, singleLine = true, readOnly = saving,
+        trailingIcon = {
+            if (text.isNotEmpty() && !saving) ActionIcon(R.drawable.ic_close, stringResource(R.string.clear_search)) { onChange("") }
+        },
+        keyboardOptions = KeyboardOptions(imeAction = ImeAction.Search),
+        keyboardActions = KeyboardActions(onSearch = { onSubmit() }),
+        modifier = Modifier.fillMaxWidth().padding(16.dp).then(FocusedInputModifier(once = true, focusRequest = searchFocus) {
+            // Only an explicit Search action starts a replacement. A tap or passive return keeps the caret.
+            value = value.copy(selection = TextRange(0, value.text.length), composition = null)
+        }))
 }

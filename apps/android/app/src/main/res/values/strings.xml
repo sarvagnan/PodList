@@ -2,8 +2,9 @@
     <string name="app_name">PodList</string>
     <string name="preview_play">Play from “%1$s”</string>
     <string name="preview_pause">Pause “%1$s”</string>
-    <string name="preview_empty_view">%1$s · No matches</string>
-    <string name="preview_view">From %1$s</string>
+    <string name="preview_playlist">Preview of “%1$s”</string>
+    <string name="empty_library">No Subscriptions yet. Add podcasts to start your Library.</string>
+    <string name="preview_view">Preview of “%1$s”</string>
     <string name="preview_no_episodes">No Episodes yet. Add another podcast or check back later.</string>
     <string name="preview_latest">Latest Episodes</string>
     <string name="preview_open_view">Open View</string>
@@ -13,7 +14,7 @@
     <string name="library">Library</string>
     <string name="settings">Settings</string>
     <string name="server">Server</string>
-    <string name="this_device">This Device</string>
+    <string name="this_device">This device</string>
     <string name="back">Back</string>
     <string name="connect_title">Connect to a server</string>
     <string name="connect_help">Enter the HTTPS address of your PodList server. If it uses a private network, connect to that network first.</string>
@@ -36,7 +37,7 @@
     <string name="sync_tls_error">Couldn’t verify the server’s secure connection. Showing local data.</string>
     <string name="sync_response_error">The server sent an invalid response. Showing local data.</string>
     <string name="retry">Try again</string>
-    <string name="no_synced_data">No synced data on this Device yet.</string>
+    <string name="no_synced_data">No synced data on this device yet.</string>
     <string name="no_views">No Views yet. Create a View to find Episodes by your conditions.</string>
     <string name="no_playlists">No Playlists yet. Create a Playlist to collect Episodes to play.</string>
     <string name="no_subscriptions">No Subscriptions yet. Subscribe to podcasts to fill Views with their Episodes.</string>
@@ -61,6 +62,7 @@
     <string name="missing_playlist">This Playlist is no longer available. Return to Playlists.</string>
     <string name="missing_subscription">This Subscription is no longer available. Return to Library.</string>
     <string name="episode">Episode</string>
+    <string name="episode_with_duration">%1$s · %2$s</string>
     <string name="episode_published">Episode · %1$s</string>
     <string name="played">Played</string>
     <string name="unplayed">Unplayed</string>
@@ -94,13 +96,17 @@
     <string name="pause">Pause</string>
     <string name="back_15">Back 15 seconds</string>
     <string name="forward_30">Forward 30 seconds</string>
-    <string name="open_player">Open Now Playing</string>
     <string name="open_now_playing">Now Playing: %1$s · %2$s</string>
     <string name="now_playing_playlist">Now Playing · “%1$s”</string>
     <string name="collapse_player">Collapse Now Playing</string>
-    <string name="entries_next">Entries · %1$d next</string>
+    <plurals name="entries_up_next">
+        <item quantity="one">%1$d next</item>
+        <item quantity="other">%1$d next</item>
+    </plurals>
+    <string name="entries_next_stacked">Entries\n%1$s</string>
+    <string name="entries_next">Entries · %1$s</string>
     <string name="hide_entries">Hide Entries</string>
-    <string name="entries_accessibility">Entries, %1$d next</string>
+    <string name="entries_accessibility">Entries, %1$s</string>
     <string name="no_chapters">No Chapters available</string>
     <string name="chapter_number">Chapter %1$d of %2$d</string>
     <string name="previous_chapter">Previous Chapter</string>
@@ -156,20 +162,19 @@
     <string name="unstar">Unstar</string>
     <string name="episode_swipe_right">Swipe right</string>
     <string name="episode_swipe_left">Swipe left</string>
-    <string name="episode_swipe_add_to_playlist">Add to Playlist</string>
     <string name="episode_swipe_none">None</string>
     <string name="episode_swipe_save_failed">Couldn’t save the swipe action. Try again.</string>
     <string name="download">Download</string>
     <string name="downloads">Downloads</string>
     <string name="download_in_progress">Downloading Episode</string>
     <string name="download_queued">Waiting to download</string>
-    <string name="download_stored">Stored on this Device</string>
+    <string name="download_stored">Stored on this device</string>
     <string name="download_failed">Couldn’t download this Episode. Check your connection, then try again.</string>
-    <string name="download_storage_full">Couldn’t download this Episode because this Device is out of storage. Free some space, then try again.</string>
+    <string name="download_storage_full">Couldn’t download this Episode because this device is out of storage. Free some space, then try again.</string>
     <string name="cancel_download">Cancel download</string>
     <string name="retry_download">Try again</string>
     <string name="remove_download">Remove download</string>
-    <string name="download_rule">Download Rule on this Device</string>
+    <string name="download_rule">Download Rule on this device</string>
     <string name="playback_settings">Playback settings</string>
     <string name="volume_boost">Volume boost</string>
     <string name="settings_inheritance">Podcasts use these defaults unless you change their individual settings.</string>
@@ -182,6 +187,7 @@
     <string name="add_podcasts">Add podcasts</string>
     <string name="podcast_name_address">Podcast name or feed address</string>
     <string name="import_existing_subscriptions">Already have a podcast list? Choose Import OPML in Settings.</string>
+    <string name="empty_library_search_help">Choose Add podcasts in Library to search by name or feed address.</string>
     <string name="find_podcasts">Find podcasts</string>
     <string name="bad_feed_address">That address isn’t a podcast feed. Check it, or type the podcast’s name instead.</string>
     <string name="no_podcasts_found">No podcasts found. Try another name.</string>
@@ -194,7 +200,7 @@
     <string name="cancel">Cancel</string>
     <string name="m4_done">Done</string>
     <string name="m4_name">Name</string>
-    <string name="view_name_duplicate">There’s already a View called %1$s.</string>
+    <string name="view_name_duplicate">There’s already a View called “%1$s”.</string>
     <string name="playlist_restored_as">Restored Playlist “%1$s” as “%2$s”</string>
     <string name="m4_view_name_error">A View needs a name.</string>
     <string name="m4_conditions">Show Episodes where</string>
@@ -229,8 +235,8 @@
     <string name="m4_playlist_duplicate">There’s already a Playlist called “%1$s”.</string>
     <string name="m4_playlist_restored">Restored Playlist “%1$s”</string>
     <string name="m4_restore">Restore</string>
-    <string name="m4_downloads_device">Downloads on this Device</string>
-    <string name="m4_stream_help">No automatic downloads on this Device</string>
+    <string name="m4_downloads_device">Downloads on this device</string>
+    <string name="m4_stream_help">No automatic downloads on this device</string>
     <string name="m4_entry_help">Stored while they’re in a Playlist</string>
     <string name="m4_published_help">Stored as they’re published, until Played</string>
     <string name="m4_keep_at_most">Keep at most (blank for unlimited)</string>
@@ -368,7 +374,7 @@
     <string name="bring_over_failed_feed">Couldn’t subscribe to this feed on the server. Check the feed and try again.</string>
     <string name="bring_over_what_happens">What happens</string>
     <string name="bring_over_explanation">Anything already on the server is kept and edits merge as they do after listening offline. Downloads stay on this device as Manual Downloads, so they remain available. Podcasts are matched by feed address and Episodes by feed guid.</string>
-    <string name="bring_over_other_edits">Views and settings come too. Not now connects to the server and keeps the Standalone Library separate. This offer stays in Settings under This Device.</string>
+    <string name="bring_over_other_edits">Views and settings come too. Not now connects to the server and keeps the Standalone Library separate. This offer stays in Settings under This device.</string>
     <plurals name="bring_over_subscriptions"><item quantity="one">%1$d Subscription</item><item quantity="other">%1$d Subscriptions</item></plurals>
     <plurals name="bring_over_played"><item quantity="one">%1$d Played mark</item><item quantity="other">%1$d Played marks</item></plurals>
     <plurals name="bring_over_starred"><item quantity="one">%1$d Starred mark</item><item quantity="other">%1$d Starred marks</item></plurals>
@@ -402,7 +408,8 @@
     <string name="find_episodes">Find Episodes</string>
     <string name="select_episode">Select Episode</string>
     <string name="share_episode">Share Episode</string>
-    <string name="redo_create_playlist">Redo creating Playlist “%1$s”</string>
+    <string name="undo_create_playlist">Undo: Move Playlist “%1$s” to Trash</string>
+    <string name="redo_create_playlist">Redo: Restore Playlist “%1$s”</string>
     <string name="playlist_created">Created Playlist “%1$s”</string>
     <string name="download_removed">Removed download</string>
     <string name="download_stopped">Stopped download</string>
@@ -414,7 +421,7 @@
         <item quantity="other">Imported %1$d podcasts</item>
     </plurals>
     <string name="counting">Counting…</string>
-    <string name="no_search_matches">No Episodes match this Search. Try another word or clear Search.</string>
+    <string name="no_search_matches">No Episodes match this Search. Try another word or clear search.</string>
     <string name="retry_action">Try again</string>
     <string name="edit_reverse_failed">Couldn’t reverse this edit. It’s still available. Check your connection and try again.</string>
     <string name="subscribing">Subscribing…</string>
@@ -537,7 +544,6 @@
     <string name="trash_retention_changed">Updated deleted Playlist retention</string>
     <string name="clear_on_played_changed">Updated Clear on Played</string>
     <string name="new_view_draft_kept">Your conditions are kept until you create the View.</string>
-    <string name="library_actions">Library actions</string>
     <string name="podcast_actions">Podcast actions</string>
     <plurals name="reposition_existing_entries">
         <item quantity="one">Already in this Playlist. Moving the Entry keeps your progress.</item>
@@ -556,6 +562,10 @@
     <string name="empty_trash_help">Delete a Playlist in its settings to move it here with its History and Listening Timeline. Restore it within %1$d days.</string>
     <string name="back_to_playlists">Back to Playlists</string>
     <string name="find_something_to_play">Find something to play</string>
+    <string name="undo_setting_to">Undo: Restore %1$s to %2$s</string>
+    <string name="redo_setting_to">Redo: Set %1$s to %2$s</string>
+    <string name="setting_changed_to">Changed %1$s to %2$s</string>
+    <string name="audio_inherit">Default</string>
     <string name="setting_back_to">Restored %1$s to %2$s</string>
     <string name="settings_restored">%1$s</string>
     <string name="setting_for">%1$s for %2$s</string>
@@ -584,6 +594,7 @@
     <string name="subscriptions">Subscriptions</string>
     <string name="edit_undone_specific">Undone: %1$s</string>
     <string name="edit_redone_specific">Redid: %1$s</string>
+    <string name="opml_drop_one_file">Drop one OPML file or choose Import OPML.</string>
     <string name="opml_read_error">Couldn’t read this file. Choose an accessible OPML file and try again.</string>
     <string name="opml_size_error">Choose an OPML file under 8 MiB.</string>
     <string name="opml_encoding_error">This OPML file contains characters that are not valid %1$s. Save it as UTF-8 and try again.</string>
@@ -655,6 +666,7 @@
     <string name="sync_server_update_required">Update the PodList server to keep syncing. Local edits are kept. Update, then retry.</string>
     <string name="trim_silence">Trim silence</string>
     <string name="trim_help">Shorten long pauses without changing speech speed.</string>
+    <string name="trim_example">A 2-second silence lasts about 1.5 seconds on Gentle, 1.2 on Balanced and 0.8 on Aggressive.</string>
     <string name="trim_gentle">Gentle</string>
     <string name="trim_balanced">Balanced</string>
     <string name="trim_aggressive">Aggressive</string>
@@ -666,7 +678,8 @@
     <string name="speech_strong">Strong</string>
     <string name="mono_audio">Mono audio</string>
     <string name="mono_help">Hear both channels in either ear.</string>
-    <string name="audio_server_update">Connect to a server supporting protocol 12 to change audio effects.</string>
+    <string name="audio_effects">Audio effects</string>
+    <string name="audio_server_update">Update your PodList server to change these settings.</string>
     <string name="context_resume">Resume with context</string>
     <string name="context_resume_help">After a pause of 10 seconds or more, replay up to 12 seconds on this device.</string>
     <string name="trimmed_audio">Trimmed %1$d seconds of pauses in this Episode, before speed changes.</string>

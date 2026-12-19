@@ -144,7 +144,7 @@ class MainActivity : ComponentActivity() {
 
     override fun onStart() {
         super.onStart()
-        (application as PodListApplication).model.requestSync()
+        (application as PodListApplication).model.resumeSync()
     }
 }
 
@@ -243,13 +243,15 @@ fun PodListTheme(appearance: app.podlist.data.Appearance = app.podlist.data.Appe
     val base = if (dark) DarkColors else LightColors
     val amount = contrast.coerceIn(0f, 1f)
     val colors = base.copy(
+        inversePrimary = lerp(base.inversePrimary, if (dark) Color(0xff002781) else Color(0xffe0e5ff), amount),
         primary = lerp(base.primary, if (dark) Color(0xffe0e5ff) else Color(0xff002781), amount),
+        error = lerp(base.error, if (dark) Color(0xffffdad6) else Color(0xff8c0009), amount),
         onSurfaceVariant = lerp(base.onSurfaceVariant, base.onSurface, amount),
         outline = lerp(base.outline, base.onSurface, amount),
         outlineVariant = lerp(base.outlineVariant, base.onSurfaceVariant, amount)
     )
-    val subscribed = if (dark) SubscribedColors(Color(0xff80db9a), Color(0xff00391a))
-        else SubscribedColors(Color(0xff176b39), Color.White)
+    val subscribed = if (dark) SubscribedColors(lerp(Color(0xff80db9a), Color(0xffa6f4bd), amount), Color(0xff00391a))
+        else SubscribedColors(lerp(Color(0xff176b39), Color(0xff065128), amount), Color.White)
     CompositionLocalProvider(LocalSubscribedColors provides subscribed) {
         MaterialTheme(colorScheme = colors, typography = PodListTypography, content = content)
     }

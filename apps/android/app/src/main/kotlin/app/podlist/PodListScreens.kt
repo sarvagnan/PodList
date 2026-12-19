@@ -14,6 +14,7 @@ import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.material3.*
 import androidx.compose.material3.pulltorefresh.PullToRefreshDefaults
@@ -151,6 +152,8 @@ private fun DestinationStack(destination: Destination, model: AppModel, session:
     val scope = rememberCoroutineScope()
     val twoPanes = navigator.scaffoldDirective.maxHorizontalPartitions > 1
     val route = navigator.currentDestination?.contentKey
+    // History belongs to the destination, including while a detail is open.
+    val historyInList = twoPanes || route == null
     // A tabletop transition replaces both panes. Only entering a draft should
     // request its Name field, even when the entire detail pane is rebuilt.
     val nameFocusHandled = rememberSaveable(route) { mutableStateOf(false) }
@@ -165,7 +168,10 @@ private fun DestinationStack(destination: Destination, model: AppModel, session:
     LaunchedEffect(session, revision, route) {
         // Include the Add route's child Podcast pages until Back closes the flow.
         val adding = stack.contains("add-podcasts") || route == "add-podcasts" || route?.startsWith("podcast:") == true
-        val loaded = withContext(Dispatchers.IO) { ScreenData.read(session.db, route, addFlowOpen = adding) }
+        val loaded = withContext(Dispatchers.IO) {
+            // Compare here, before the route cache and directory both publish on Main.
+            ScreenData.read(session.db, route, addFlowOpen = adding).reuseIfUnchanged(data)
+        }
         val id = route?.substringAfter(':')
         val available = when (route?.substringBefore(':')) {
             "view", "view-edit" -> id != null && id in loaded.viewsById
@@ -228,7 +234,7 @@ private fun DestinationStack(destination: Destination, model: AppModel, session:
                             if (inputMode.inputMode == InputMode.Keyboard) addFocus.requestFocus()
                             focusNewPlaylist = false
                         }
-                        ScreenFrame(stringResource(destination.title), addModifier = Modifier.focusRequester(addFocus), showUndo = route == null, addLabel = when (destination) { Destination.Views -> R.string.m4_new_view; Destination.Playlists -> R.string.new_playlist; Destination.Library -> R.string.add_podcasts }, settings = { open("settings") }, search = if (destination == Destination.Views || destination == Destination.Library) ({ open("search") }) else null, add = ({ when (destination) {
+                        ScreenFrame(stringResource(destination.title), addModifier = Modifier.focusRequester(addFocus), showUndo = historyInList, addLabel = when (destination) { Destination.Views -> R.string.m4_new_view; Destination.Playlists -> R.string.new_playlist; Destination.Library -> R.string.add_podcasts }, settings = { open("settings") }, search = if (destination == Destination.Views || destination == Destination.Library) ({ open("search") }) else null, add = ({ when (destination) {
                             Destination.Library -> open("add-podcasts")
                             Destination.Playlists -> open("new-playlist")
                             Destination.Views -> open("new-view")
@@ -270,10 +276,10 @@ private fun DestinationStack(destination: Destination, model: AppModel, session:
                                 app.podlist.data.DirectoryResult(title = row["title"] as String, author = row["author"] as? String, feedUrl = row["feed_url"] as String, artworkUrl = row["artwork_url"] as? String, source = "library")
                             }
                             if (result == null || loaded == null) Loading() else pages.SaveableStateProvider(route) {
-                                PodcastPageScreen(result, loaded, session, fromSearch = route.startsWith("podcast:"), open = open, back = back)
+                                PodcastPageScreen(result, loaded, session, showUndo = !historyInList, fromSearch = route.startsWith("podcast:"), open = open, back = back)
                             }
                         } else DetailPage(pages, route) {
-                            ScreenFrame(title, back = back, selectionData = loaded, selectionSession = session, route = route,
+                            ScreenFrame(title, showUndo = !historyInList, back = back, selectionData = loaded, selectionSession = session, route = route,
                                 feedRefreshSession = session.takeIf { route == "select-subscriptions" }, edit = when {
                                 route.startsWith("view:") -> ({ open("view-edit:${route.substringAfter(':')}") })
                                 route.startsWith("playlist:") -> ({ open("playlist-settings:${route.substringAfter(':')}") })
@@ -332,23 +338,27 @@ internal fun ScreenFrame(title: String, addModifier: Modifier = Modifier, addLab
     Scaffold(modifier = Modifier.nestedScroll(scrollBehavior.nestedScrollConnection), topBar = {
         // Observe the IME in the bar only. Replacing the scaffold content during
         // dismissal reruns the draft's initial focus request and opens it again.
-        if (editor && hideEditorBar()) Spacer(Modifier.statusBarsPadding())
+        if (editor && hideEditorBar()) Spacer(Modifier.safeTopPadding())
         else if (selection != null && selection.ids.isNotEmpty() && selectionData != null && selectionSession != null) {
             SelectionToolbar(selection)
         }
         else {
-            PodListTopAppBar(scrollBehavior = scrollBehavior, separateActions = hasPageActions, titleVisible = barTitle.isNotEmpty(), title = { Text(barTitle, Modifier.semantics { heading() }, maxLines = 2, overflow = TextOverflow.Ellipsis) }, navigationIcon = {
+            val slots = (if (showUndo) 1 else 0) + listOf(back, refreshAll, edit, search, add, settings).count { it != null } +
+                (if (route == "select-subscriptions" || route?.startsWith("episode:") == true) 1 else 0)
+            PodListTopAppBar(scrollBehavior = scrollBehavior, separateActions = hasPageActions,
+                titleText = barTitle, buttonSlots = slots, titleVisible = barTitle.isNotEmpty(), title = { Text(barTitle, Modifier.semantics { heading() }, maxLines = 2, overflow = TextOverflow.Ellipsis) }, navigationIcon = {
                 if (back != null) ActionIcon(R.drawable.ic_back, stringResource(R.string.back), action = back)
             }, actions = {
-                // Shared history belongs to the open detail. Preserve the directory toolbar geometry.
-                if (showUndo) UndoAction() else Spacer(Modifier.size(48.dp))
+                // UndoAction reserves its own space when the history is empty.
+                if (showUndo) UndoAction()
+                if (refreshAll != null) ActionIcon(R.drawable.ic_retry, stringResource(R.string.refresh_all_feeds),
+                    enabled = refreshing == null, action = refreshAll)
                 if (route == "select-subscriptions" && selection != null) SelectAllAction(selection)
                 if (edit != null) ActionIcon(R.drawable.ic_edit,
                     stringResource(if (route?.startsWith("playlist:") == true) R.string.playlist_settings else R.string.m4_edit_view), action = edit)
                 if (search != null) ActionIcon(R.drawable.ic_search, stringResource(R.string.m4_search_library), action = search)
                 if (add != null) ActionIcon(R.drawable.ic_add, stringResource(addLabel), modifier = addModifier, action = add)
                 if (settings != null) ActionIcon(R.drawable.ic_settings, stringResource(R.string.settings), action = settings)
-                if (refreshAll != null) RefreshFeedsOverflow(enabled = refreshing == null, onRefresh = refreshAll)
                 if (route?.startsWith("episode:") == true && selectionData != null) ShareEpisodeAction(selectionData)
 
             })
@@ -385,20 +395,6 @@ internal fun ScreenFrame(title: String, addModifier: Modifier = Modifier, addLab
 }
 
 @Composable
-private fun RefreshFeedsOverflow(enabled: Boolean, onRefresh: () -> Unit) {
-    var expanded by remember { mutableStateOf(false) }
-    Box {
-        ActionIcon(R.drawable.ic_entry_actions, stringResource(R.string.library_actions)) { expanded = true }
-        PodListDropdownMenu(expanded, onDismissRequest = { expanded = false }) {
-            DropdownMenuItem(text = { Text(stringResource(R.string.refresh_all_feeds)) }, enabled = enabled, onClick = {
-                expanded = false
-                onRefresh()
-            })
-        }
-    }
-}
-
-@Composable
 private fun RefreshableFeedList(isRefreshing: Boolean, enabled: Boolean, onRefresh: () -> Unit, content: @Composable () -> Unit) {
     val state = rememberPullToRefreshState()
     val label = stringResource(R.string.refreshing_feeds)
@@ -431,7 +427,10 @@ private fun Directory(destination: Destination, data: ScreenData, session: Sessi
     val subscriptions = data.activeSubscriptions
     val groupedSubscriptions = remember(data, session.deviceId) { data.subscriptionsByDownloadMode(session.deviceId) }
     val hasOpmlProgress = opml.progress != null
-    val keys = remember(destination, data, session.deviceId, hasOpmlProgress, inlineGuide) {
+    // In tabletop the download-rule group headings already identify the list.
+    val tabletop = LocalTabletopDirectory.current
+    val showHeader = subscriptions.isNotEmpty() && !tabletop
+    val keys = remember(destination, data, session.deviceId, hasOpmlProgress, inlineGuide, showHeader) {
         buildList {
             when (destination) {
                 Destination.Views -> {
@@ -446,7 +445,7 @@ private fun Directory(destination: Destination, data: ScreenData, session: Sessi
                 }
                 Destination.Library -> {
                     if (hasOpmlProgress) add("opml-progress")
-                    if (subscriptions.isNotEmpty()) add("subscriptions")
+                    if (showHeader) add("subscriptions")
                     if (subscriptions.isEmpty()) add("no-subscriptions")
                     for (mode in DownloadMode.entries) {
                         val rows = groupedSubscriptions[mode].orEmpty()
@@ -484,19 +483,19 @@ private fun Directory(destination: Destination, data: ScreenData, session: Sessi
                 opml.progress?.let { progress -> item(key = "opml-progress", contentType = "opml") {
                     ValueRow(stringResource(if (opml.busy) R.string.opml_library_progress else R.string.opml_library_finished, progress.processed, progress.total), stringResource(R.string.opml_lifecycle)) { open("settings") }
                 } }
-                if (subscriptions.isNotEmpty()) item(key = "subscriptions", contentType = "header") {
+                if (showHeader) item(key = "subscriptions", contentType = "header") {
                     Text(stringResource(R.string.subscriptions), Modifier.padding(start = 16.dp, end = 16.dp, top = 20.dp, bottom = 8.dp).semantics { heading() },
                         style = MaterialTheme.typography.titleMedium, color = MaterialTheme.colorScheme.onSurface)
                     Text(stringResource(R.string.library_grouped_by_rule), Modifier.padding(horizontal = 16.dp),
                         style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
                 }
                 if (subscriptions.isEmpty()) item(key = "no-subscriptions", contentType = "empty") {
-                    EmptyState(R.string.no_subscriptions, R.string.add_podcasts) { open("add-podcasts") }
+                    EmptyState(R.string.empty_library, R.string.add_podcasts) { open("add-podcasts") }
                 }
                 for ((mode, title) in DownloadModeTitles) {
                     val group = groupedSubscriptions[mode].orEmpty()
                     if (group.isNotEmpty()) item(key = "rule:$mode", contentType = "rule-header") {
-                        Column(Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 12.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                        Column(Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = if (tabletop) 4.dp else 12.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
                             Text(stringResource(title), Modifier.semantics { heading() }, style = MaterialTheme.typography.titleSmall, color = MaterialTheme.colorScheme.onSurface)
                         }
                     }
@@ -508,7 +507,9 @@ private fun Directory(destination: Destination, data: ScreenData, session: Sessi
                         SubscriptionRefreshStatus(subscription, session)
                     }
                 }
-                if (subscriptions.isNotEmpty()) item(key = "select-subscriptions", contentType = "action") { NameRow(stringResource(R.string.m4_select_subscriptions), stringResource(R.string.m4_select_subscriptions_help), icon = R.drawable.ic_checklist, selected = route == "select-subscriptions") { open("select-subscriptions") } }
+                if (subscriptions.isNotEmpty()) item(key = "select-subscriptions", contentType = "action") {
+                    SubscriptionSelectionRow(tabletop, route == "select-subscriptions") { open("select-subscriptions") }
+                }
             }
         }
         if (inlineGuide && destination != Destination.Library) item(key = "preview", contentType = "preview") {
@@ -633,6 +634,7 @@ internal fun EpisodeRow(
         ?: (row["duration"] as? Number)?.toDouble()
     val fontScale = LocalDensity.current.fontScale
     val stacked = fontScale >= 1.5f && entryPlaylist == null
+    val denseRow = entryPlaylist != null || stacked || compactHeight() || LocalShortTabletop.current
     val resolvedPlaylist = if (previewEntry) null else entryPlaylistObj ?: entryPlaylist?.let { pid -> data.playlistsById[pid] }
     fun addEpisode() { if (addAction != null) addAction() else add(id) }
     fun playEpisode() {
@@ -773,7 +775,7 @@ internal fun EpisodeRow(
                 else -> Modifier
             }
             Row(rowModifier.fillMaxWidth().keyboardOutline().then(swipeSemantics).semantics { stateDescription = accessibleState }.then(interaction)
-                .padding(horizontal = 16.dp, vertical = if (entryPlaylist != null || stacked) 8.dp else 14.dp),
+                .padding(horizontal = 16.dp, vertical = when { stacked && !detail -> 4.dp; denseRow -> 8.dp; else -> 14.dp }),
                 horizontalArrangement = Arrangement.spacedBy(8.dp),
                 // Anchor controls independently of wrapped titles and metadata.
                 verticalAlignment = if (entryPlaylist != null && !selecting) androidx.compose.ui.Alignment.Top
@@ -790,14 +792,14 @@ internal fun EpisodeRow(
                     }
                     Text(row["title"] as String, modifier = if (detail) headlineVisibility(LocalCollapsingTitle.current) else Modifier, style = if (detail) MaterialTheme.typography.headlineSmall else MaterialTheme.typography.titleMedium, maxLines = if (detail || (entryPlaylist != null && fontScale >= 1.5f)) Int.MAX_VALUE else 3, overflow = TextOverflow.Ellipsis)
                     Text(subtitleLine, style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
-                    if (reserveBusySlot) LoadingLine(actionBusy, R.string.podcast_bringing_episode)
                     if ((progress > 0 || currentTimeline) && duration != null && duration > 0) {
                         PlaybackProgressLine(progress, duration,
-                            Modifier.fillMaxWidth().padding(top = if (entryPlaylist == null) 4.dp else 0.dp).height(4.dp), selected = isSelected)
+                            Modifier.fillMaxWidth().height(4.dp), selected = isSelected)
                     } else if (entryPlaylist != null) {
                         // Keep the following Play target still when the first tick arrives.
                         Spacer(Modifier.height(4.dp))
                     }
+                    if (reserveBusySlot) LoadingLine(actionBusy, R.string.podcast_bringing_episode)
                 }
                 if (showActions && !selecting && !stacked) {
                     if (entryPlaylist != null) EntryActions(actions) else Row { actions() }
@@ -860,7 +862,7 @@ internal fun EpisodeDetail(data: ScreenData, session: Session,
                 PodListButton(onClick = {
                     act { episode ->
                         // Continuing an existing Entry must preserve its place in the queue.
-                        if (resume && active != null && active.first.cursor != episode) model.playEntry(active.first.id, episode)
+                        if (resume && active.first.cursor != episode) model.playEntry(active.first.id, episode)
                         else model.playNow(episode)
                         started()
                     }
@@ -899,7 +901,7 @@ internal fun EpisodeDetail(data: ScreenData, session: Session,
         items(entries, key = { it.first.id }, contentType = { "playlist-entry" }) { (playlist, entry) ->
             ListItem(colors = ListItemDefaults.colors(containerColor = androidx.compose.ui.graphics.Color.Transparent), headlineContent = { Text(playlist.name, style = MaterialTheme.typography.titleMedium, maxLines = 3, overflow = TextOverflow.Ellipsis) }, supportingContent = { Text(stringResource(R.string.playlist_position, duration(entry.position))) }, trailingContent = {
                 if (playlist.id == data.state.activePlaylistId) {
-                    Text(stringResource(R.string.active), color = MaterialTheme.colorScheme.primary)
+                    Text(stringResource(R.string.active), style = MaterialTheme.typography.labelLarge, color = MaterialTheme.colorScheme.onSurfaceVariant)
                 } else {
                     ContentTextButton(onClick = { model.playEntry(playlist.id, id); started() }) {
                         Text(stringResource(if (entry.position > 0) R.string.resume else R.string.play))
@@ -908,7 +910,9 @@ internal fun EpisodeDetail(data: ScreenData, session: Session,
             })
         }
         if (chapters.isNotEmpty()) item(key = "chapters-header", contentType = "section") { Section(stringResource(R.string.chapters)) }
-        items(chapters, key = { it.start }, contentType = { "chapter" }) { chapter ->
+        // Publishers may give multiple chapters the same start time.
+        itemsIndexed(chapters, key = { index, chapter -> "chapter:$index:${chapter.start}" },
+            contentType = { _, _ -> "chapter" }) { _, chapter ->
             ListItem(colors = ListItemDefaults.colors(containerColor = androidx.compose.ui.graphics.Color.Transparent), headlineContent = { Text(chapter.title, style = MaterialTheme.typography.titleMedium, maxLines = 3, overflow = TextOverflow.Ellipsis) }, supportingContent = { Text(duration(chapter.start)) }, leadingContent = { ArtworkImage(session, chapter.artwork?.url ?: row["artwork_url"] as? String ?: row["podcast_artwork_url"] as? String, placeholderTitle = row["podcast"] as? String, subscriptionId = row["subscription_id"] as? String) }, trailingContent = {
                 ContentTextButton(onClick = { model.playNow(id); model.seek(chapter.start); started() }) { Text(stringResource(R.string.play)) }
             })
@@ -918,10 +922,18 @@ internal fun EpisodeDetail(data: ScreenData, session: Session,
 }
 
 @Composable
-internal fun NameRow(title: String, subtitle: String, artwork: String? = null, session: Session? = null, subscriptionId: String? = null, icon: Int? = null, selected: Boolean = false, trailing: (@Composable () -> Unit)? = null, onClick: () -> Unit) {
+internal fun SubscriptionSelectionRow(tabletop: Boolean, selected: Boolean, open: () -> Unit) {
+    val help = stringResource(R.string.m4_select_subscriptions_help)
+    // Keep the action above the horizontal hinge. The selection page also shows the full hint.
+    NameRow(stringResource(R.string.m4_select_subscriptions), if (tabletop) "" else help,
+        icon = R.drawable.ic_checklist, selected = selected, actionLabel = help.takeIf { tabletop }, onClick = open)
+}
+
+@Composable
+internal fun NameRow(title: String, subtitle: String, artwork: String? = null, session: Session? = null, subscriptionId: String? = null, icon: Int? = null, selected: Boolean = false, actionLabel: String? = null, trailing: (@Composable () -> Unit)? = null, onClick: () -> Unit) {
     val background = if (selected) MaterialTheme.colorScheme.secondaryContainer else androidx.compose.ui.graphics.Color.Transparent
     ListItem(colors = ListItemDefaults.colors(containerColor = background),
-        modifier = Modifier.keyboardOutline().selectionMark(selected).clickable(onClick = onClick).semantics { this.selected = selected }, headlineContent = { Text(title, style = MaterialTheme.typography.titleMedium, maxLines = 3, overflow = TextOverflow.Ellipsis) }, supportingContent = subtitle.takeIf { it.isNotBlank() }?.let { { Text(it) } },
+        modifier = Modifier.keyboardOutline().selectionMark(selected).clickable(onClickLabel = actionLabel, onClick = onClick).semantics { this.selected = selected }, headlineContent = { Text(title, style = MaterialTheme.typography.titleMedium, maxLines = 3, overflow = TextOverflow.Ellipsis) }, supportingContent = subtitle.takeIf { it.isNotBlank() }?.let { { Text(it) } },
         trailingContent = trailing,
         leadingContent = if (session != null) { { ArtworkImage(session, artwork, placeholderTitle = title, subscriptionId = subscriptionId) } } else icon?.let { { Box(Modifier.size(40.dp), contentAlignment = androidx.compose.ui.Alignment.Center) { Icon(painterResource(it), null) } } })
     ContentDivider()

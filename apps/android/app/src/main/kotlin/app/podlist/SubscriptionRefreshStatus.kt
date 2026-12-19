@@ -85,9 +85,17 @@ internal fun HistoryButton(undo: (() -> Unit)?, undoDescription: AppMessage?, re
         Spacer(Modifier.size(48.dp).clearAndSetSemantics {})
         return
     }
-    val undoLabel = undoDescription?.let { stringResource(R.string.undo_specific, appMessageText(it)) } ?: stringResource(R.string.undo)
+    val undoLabel = when (undoDescription?.resource) {
+        null -> stringResource(R.string.undo)
+        R.string.setting_changed_to -> undoDescription.previousSettingValue?.let {
+            stringResource(R.string.undo_setting_to, undoDescription.formatArgs.first(), it)
+        } ?: stringResource(R.string.undo_specific, appMessageText(undoDescription))
+        R.string.playlist_created -> stringResource(R.string.undo_create_playlist, *undoDescription.formatArgs.toTypedArray())
+        else -> stringResource(R.string.undo_specific, appMessageText(undoDescription))
+    }
     val redoLabel = when (redoDescription?.resource) {
         null -> stringResource(R.string.m4_redo)
+        R.string.setting_changed_to -> stringResource(R.string.redo_setting_to, *redoDescription.formatArgs.toTypedArray())
         R.string.playlist_created -> stringResource(R.string.redo_create_playlist, *redoDescription.formatArgs.toTypedArray())
         else -> stringResource(R.string.redo_specific, appMessageText(redoDescription))
     }

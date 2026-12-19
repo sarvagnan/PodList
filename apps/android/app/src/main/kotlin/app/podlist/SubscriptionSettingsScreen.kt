@@ -22,45 +22,33 @@ internal fun SubscriptionSettingsScreen(subscription: Row, data: ScreenData, ses
     val threshold = (subscription["played_threshold"] as? Number)?.toDouble()
     var sheet by rememberSaveable { mutableStateOf<Int?>(null) }
     val global = data.state.playbackSettings
-    fun update(next: PlaybackSettingsOverride = overrides, played: Double? = threshold) { model.edit(Change.SetSubscriptionOverrides(id, next, played)) }
+    fun update(next: PlaybackSettingsOverride = overrides, played: Double? = threshold) {
+        sheet = null
+        if (next != overrides || played != threshold) model.edit(Change.SetSubscriptionOverrides(id, next, played))
+    }
     val rule = data.downloadRuleFor(id, session.deviceId) ?: DownloadRule(id, session.deviceId, DownloadMode.Never, null)
     val ruleLabels = listOf(R.string.stream, R.string.on_entry, R.string.all_new)
     val ruleHelp = listOf(R.string.m4_stream_help, R.string.m4_entry_help, R.string.m4_published_help)
     val modeIndex = when (rule.mode) { DownloadMode.Never -> 0; DownloadMode.OnEntry -> 1; DownloadMode.AllNew -> 2 }
     val listState = rememberBrowsingListState()
     val reveal by model.settingReveal.collectAsStateWithLifecycle()
-    var revealed by rememberSaveable { mutableLongStateOf(0L) }
-    LaunchedEffect(reveal) {
-        val target = reveal
-        if (target != null && target.token != revealed && target.route == "subscription-settings:$id") {
-            val offset = if (rule.mode == DownloadMode.AllNew) 1 else 0
-            val index = when (target.key) {
-                SettingKey.DownloadRule -> 1
-                SettingKey.KeepAtMost -> if (offset == 1) 2 else 1
-                SettingKey.PlayedThreshold -> 3 + offset
-                SettingKey.Speed -> 5 + offset
-                SettingKey.SkipIntro -> 6 + offset
-                SettingKey.SkipOutro -> 7 + offset
-                SettingKey.VolumeBoost -> 8 + offset
-                else -> 0
-            }
-            listState.animateScrollToItem(index)
-            revealed = target.token
-        }
-    }
-    LazyColumn(state = listState, contentPadding = PaddingValues(bottom = 24.dp)) {
+    val rows = SettingsRows().apply {
         item { Section(stringResource(R.string.m4_downloads_device)) }
-        item { ValueRow(stringResource(R.string.m4_download_rule), stringResource(ruleLabels[modeIndex]), rule.mode != DownloadMode.Never) { sheet = 0 } }
-        if (rule.mode == DownloadMode.AllNew) item { ValueRow(stringResource(R.string.m4_keep_at_most), rule.keepAtMost?.let { pluralStringResource(R.plurals.episode_count, it.toInt(), it.toInt()) } ?: stringResource(R.string.m4_unlimited), rule.keepAtMost != null) { sheet = 0 } }
+        item(SettingKey.DownloadRule) { ValueRow(stringResource(R.string.m4_download_rule), stringResource(ruleLabels[modeIndex]), rule.mode != DownloadMode.Never) { sheet = 0 } }
+        if (rule.mode == DownloadMode.AllNew) item(SettingKey.KeepAtMost) { ValueRow(stringResource(R.string.m4_keep_at_most), rule.keepAtMost?.let { pluralStringResource(R.plurals.episode_count, it.toInt(), it.toInt()) } ?: stringResource(R.string.m4_unlimited), rule.keepAtMost != null) { sheet = 0 } }
         item { Section(stringResource(R.string.played)) }
-        item { ValueRow(stringResource(R.string.m4_played_threshold), threshold?.let { stringResource(R.string.m4_seconds, it.toLong()) } ?: stringResource(R.string.m4_default_value, stringResource(R.string.m4_seconds, 30L)), threshold != null, stringResource(R.string.m4_threshold_help)) { sheet = 1 } }
+        item(SettingKey.PlayedThreshold) { ValueRow(stringResource(R.string.m4_played_threshold), threshold?.let { stringResource(R.string.m4_seconds, it.toLong()) } ?: stringResource(R.string.m4_default_value, stringResource(R.string.m4_seconds, 30L)), threshold != null, stringResource(R.string.m4_threshold_help)) { sheet = 1 } }
         item { Section(stringResource(R.string.m4_playback_overrides)); Hint(stringResource(R.string.m4_override_help)) }
-        item { val value = speedSetting(overrides.speed ?: global.speed); ValueRow(stringResource(R.string.speed), if (overrides.speed == null) stringResource(R.string.m4_default_value, value) else value, overrides.speed != null) { sheet = 2 } }
-        item { val value = secondsSetting(overrides.skipIntro ?: global.skipIntro); ValueRow(stringResource(R.string.m4_skip_intro), if (overrides.skipIntro == null) stringResource(R.string.m4_default_value, value) else value, overrides.skipIntro != null) { sheet = 3 } }
-        item { val value = secondsSetting(overrides.skipOutro ?: global.skipOutro); ValueRow(stringResource(R.string.m4_skip_outro), if (overrides.skipOutro == null) stringResource(R.string.m4_default_value, value) else value, overrides.skipOutro != null) { sheet = 4 } }
-        item { val value = stringResource(if (overrides.volumeBoost ?: global.volumeBoost) R.string.m4_on else R.string.m4_off); ValueRow(stringResource(R.string.volume_boost), if (overrides.volumeBoost == null) stringResource(R.string.m4_default_value, value) else value, overrides.volumeBoost != null) { sheet = 5 } }
-        item(key = "audio") { AudioSettingsEditor(data.state, session, id) }
+        item(SettingKey.Speed) { val value = speedSetting(overrides.speed ?: global.speed); ValueRow(stringResource(R.string.speed), if (overrides.speed == null) stringResource(R.string.m4_default_value, value) else value, overrides.speed != null) { sheet = 2 } }
+        item(SettingKey.SkipIntro) { val value = secondsSetting(overrides.skipIntro ?: global.skipIntro); ValueRow(stringResource(R.string.m4_skip_intro), if (overrides.skipIntro == null) stringResource(R.string.m4_default_value, value) else value, overrides.skipIntro != null) { sheet = 3 } }
+        item(SettingKey.SkipOutro) { val value = secondsSetting(overrides.skipOutro ?: global.skipOutro); ValueRow(stringResource(R.string.m4_skip_outro), if (overrides.skipOutro == null) stringResource(R.string.m4_default_value, value) else value, overrides.skipOutro != null) { sheet = 4 } }
+        item(SettingKey.VolumeBoost) { val value = stringResource(if (overrides.volumeBoost ?: global.volumeBoost) R.string.m4_on else R.string.m4_off); ValueRow(stringResource(R.string.volume_boost), if (overrides.volumeBoost == null) stringResource(R.string.m4_default_value, value) else value, overrides.volumeBoost != null) { sheet = 5 } }
+        audioSettings(data, session, id)
         item { ContentActionButton(onClick = { model.markSubscriptionPlayed(id) }, modifier = Modifier.padding(horizontal = 16.dp).heightIn(min = 48.dp)) { Text(stringResource(R.string.m4_mark_all_played)) } }
+    }
+    rows.RevealSetting(listState, "subscription-settings:$id", reveal)
+    SettingsFeedbackColumn {
+        LazyColumn(state = listState, contentPadding = PaddingValues(bottom = 24.dp)) { rows.render(this) }
     }
     val drafts = LocalFormDrafts.current
     val close = {
@@ -68,7 +56,7 @@ internal fun SubscriptionSettingsScreen(subscription: Row, data: ScreenData, ses
         model.finishTyping()
         sheet = null
     }
-    sheet?.let { which -> EditorSheet(stringResource(when(which) { 0 -> R.string.m4_download_rule; 1 -> R.string.m4_played_threshold; 2 -> R.string.speed; 3 -> R.string.m4_skip_intro; 4 -> R.string.m4_skip_outro; else -> R.string.volume_boost }), close) {
+    sheet?.let { which -> EditorSheet(stringResource(when(which) { 0 -> R.string.m4_download_rule; 1 -> R.string.m4_played_threshold; 2 -> R.string.speed; 3 -> R.string.m4_skip_intro; 4 -> R.string.m4_skip_outro; else -> R.string.volume_boost }), close, immediateChoice = which != 0) {
         when(which) {
             0 -> {
                 val modes = listOf(DownloadMode.Never, DownloadMode.OnEntry, DownloadMode.AllNew)

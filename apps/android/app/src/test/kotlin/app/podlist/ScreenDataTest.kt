@@ -5,6 +5,21 @@ import org.junit.Assert.*
 import org.junit.Test
 
 class ScreenDataTest {
+    @Test fun unchangedReloadReusesThePublishedSnapshotButChangesStayVisible() {
+        val rows = listOf(mapOf("id" to "e", "title" to "First"))
+        val previous = ScreenData(State.initial(), emptyList(), rows, true, true)
+        val reload = previous.copy(episodes = rows)
+        assertNotSame(previous.episodes, reload.episodes)
+        assertSame(reload, reload.reuseIfUnchanged(null))
+        assertSame(previous, reload.reuseIfUnchanged(previous))
+        for (changed in listOf(
+            reload.copy(episodes = listOf(mapOf("id" to "e", "title" to "Revised"))),
+            reload.copy(episodePositions = mapOf("e" to 4.0)),
+            reload.copy(gettingStarted = true),
+            reload.copy(serverSupportsAudio = true),
+        )) assertSame(changed, changed.reuseIfUnchanged(previous))
+    }
+
     @Test fun placeholderIdentityIsStableAcrossEpisodesAndIndependentOfInitials() {
         val first = coverMark("feed:Deep Field")
         val other = coverMark("feed:Daily Finance")

@@ -34,7 +34,9 @@ data class AppMessage(
     val formatArgs: List<Any> = emptyList(),
     val quantity: Int? = null,
     val undo: (() -> Unit)? = null,
-    val feedbackSheet: String? = null
+    val feedbackSheet: String? = null,
+    // A single preference edit keeps its prior display value alongside the new one in formatArgs.
+    val previousSettingValue: String? = null
 )
 
 internal data class EntryMove(val change: Change.MoveEntry, val undo: Change.MoveEntry)
@@ -151,6 +153,7 @@ class AppModel(application: Application) : AndroidViewModel(application) {
         }
         val future = mediaController ?: MediaController.Builder(application, SessionToken(application, ComponentName(application, PlaybackService::class.java))).buildAsync().also { mediaController = it }
         future.addListener({
+            if (mediaController !== future) return@addListener
             runCatching { future.get(); playbackHost?.let(action) }.onFailure { messages.trySend(AppMessage(R.string.playback_error, R.string.retry_playback, undo = { withPlayback(action) })) }
         }, ContextCompat.getMainExecutor(application))
     }
@@ -225,15 +228,35 @@ class AppModel(application: Application) : AndroidViewModel(application) {
     internal var activeTypingGroup: String? = null
     internal val editLock = Mutex()
     fun edit(change: Change, typingGroup: String? = null, message: Int = editMessage(change), formatArgs: List<Any> = emptyList(), finished: (() -> Unit)? = null) {
+        val unsupported = when (change) {
+            is Change.SetFeedRefreshInterval -> R.string.feed_check_server_update
+            is Change.SetAudioSettings -> R.string.audio_server_update
+            else -> null
+        }
+        submitEdit(message, unsupported, typingGroup, formatArgs, finished) { at ->
+            change to reversibleEdit(listOf(change), at)
+        }
+    }
+
+    internal fun editAudio(id: String?, update: (AudioChoices) -> AudioChoices) {
+        submitEdit(R.string.playback_settings_changed, R.string.audio_server_update) { at ->
+            reversibleAudioEdit(id, at, update)
+        }
+    }
+
+    private fun submitEdit(
+        message: Int, unsupported: Int?, typingGroup: String? = null, formatArgs: List<Any> = emptyList(),
+        finished: (() -> Unit)? = null, applyEdit: LocalDatabase.(Long) -> Pair<Change, List<Change>>
+    ) {
         val current = session.value ?: return
         val sheet = feedbackSheet
         viewModelScope.launch { editLock.withLock {
             if (session.value !== current) return@withLock
-            val inverse = try {
-                withContext(Dispatchers.IO) { current.db.reversibleEdit(listOf(change), System.currentTimeMillis()) }
+            val (change, inverse) = try {
+                withContext(Dispatchers.IO) { current.db.applyEdit(System.currentTimeMillis()) }
             } catch (error: UnsupportedServerChange) {
-                if (change !is Change.SetFeedRefreshInterval && change !is Change.SetAudioSettings) throw error
-                if (session.value === current) messages.trySend(AppMessage(if (change is Change.SetAudioSettings) R.string.audio_server_update else R.string.feed_check_server_update, feedbackSheet = sheet))
+                if (unsupported == null) throw error
+                if (session.value === current) messages.trySend(AppMessage(unsupported, feedbackSheet = sheet))
                 return@withLock
             }
             val namedArgs = if (formatArgs.isNotEmpty()) formatArgs else withContext(Dispatchers.IO) { when (change) {
@@ -243,9 +266,20 @@ class AppModel(application: Application) : AndroidViewModel(application) {
                 is Change.MarkUnplayed -> listOf(current.db.query("SELECT title FROM episode WHERE id = ?", listOf(change.episodeId)).firstOrNull()?.get("title") ?: getApplication<Application>().getString(R.string.episode))
                 else -> emptyList()
             } }
-            if (inverse.isNotEmpty()) recordHistory(current, AppMessage(message, formatArgs = namedArgs, feedbackSheet = sheet),
-                ReversibleEdit((change as? Change.SaveView)?.view?.id) { changesStep(current, inverse).apply() }, typingGroup,
-                notify = change !is Change.SetPlaybackSettings && change !is Change.SetSubscriptionOverrides && change !is Change.SetTrashDays && change !is Change.SetFeedRefreshInterval && change !is Change.SetDownloadRule && change !is Change.SetClearOnPlayed)
+            if (inverse.isNotEmpty()) {
+                val description = if (message == R.string.playback_settings_changed && formatArgs.isEmpty()) {
+                    val podcast = (change as? Change.SetAudioSettings)?.subscriptionId?.let { id ->
+                        withContext(Dispatchers.IO) {
+                            current.db.query("SELECT title FROM subscription WHERE id = ?", listOf(id)).firstOrNull()?.get("title") as? String
+                        }
+                    }
+                    getApplication<Application>().playbackEditMessage(change, inverse.singleOrNull(), podcast)
+                } else null
+                val feedback = description ?: AppMessage(message, formatArgs = namedArgs)
+                recordHistory(current, feedback.copy(feedbackSheet = sheet),
+                    ReversibleEdit((change as? Change.SaveView)?.view?.id) { changesStep(current, inverse).apply() }, typingGroup,
+                    notify = change.showEditConfirmation(inverse.singleOrNull()))
+            }
             finished?.invoke()
         } }
     }
@@ -286,10 +320,13 @@ class AppModel(application: Application) : AndroidViewModel(application) {
     }
 
     private val preferences = application.getSharedPreferences("connection", 0)
-    internal val resumeContext = MutableStateFlow(preferences.getBoolean("resumeContext", false))
+    internal val resumeContext = MutableStateFlow(false)
     internal fun setResumeContext(enabled: Boolean) {
-        preferences.edit().putBoolean("resumeContext", enabled).apply()
-        resumeContext.value = enabled
+        editDevicePreference(SettingKey.ResumeContext, enabled, { resumeContext.value },
+            { if (it) R.string.m4_on else R.string.m4_off }) { value ->
+            preferences.edit().putBoolean("resumeContext", value).apply()
+            resumeContext.value = value
+        }
     }
     private val deviceSettings by lazy { DeviceSettingsStore(File(application.filesDir, "device-settings.properties")) }
     private var serverDraftWriter: DraftWriteBuffer? = null
@@ -397,16 +434,27 @@ class AppModel(application: Application) : AndroidViewModel(application) {
     internal val episodeSwipes = _episodeSwipes.asStateFlow()
 
     internal fun setEpisodeSwipe(direction: EpisodeSwipeDirection, action: EpisodeSwipeAction) {
+        editDevicePreference(direction.settingKey, action, { episodeSwipes.value[direction] }, ::swipeChoiceLabel) { value ->
+            _episodeSwipes.value = withContext(Dispatchers.IO) {
+                deviceSettings.setEpisodeSwipe(direction, value)
+                deviceSettings.episodeSwipes
+            }
+        }
+    }
+
+    private fun <T> editDevicePreference(key: SettingKey, value: T, read: () -> T, label: (T) -> Int, save: suspend (T) -> Unit) {
+        val current = session.value ?: return
+        // These controls apply immediately. Deliver feedback to Settings after the picker closes.
         viewModelScope.launch { editLock.withLock {
-            if (_episodeSwipes.value[direction] == action) return@withLock
-            try {
-                _episodeSwipes.value = withContext(Dispatchers.IO) {
-                    deviceSettings.setEpisodeSwipe(direction, action)
-                    deviceSettings.episodeSwipes
-                }
+            if (session.value !== current) return@withLock
+            val (message, inverse) = try {
+                getApplication<Application>().changeDeviceSetting(key, read(), value, label,
+                    { settingReveal.value = it }, save) ?: return@withLock
             } catch (_: IOException) {
                 messages.trySend(AppMessage(R.string.episode_swipe_save_failed))
+                return@withLock
             }
+            recordHistory(current, message, inverse)
         } }
     }
 
@@ -434,13 +482,13 @@ class AppModel(application: Application) : AndroidViewModel(application) {
     private val _bringOver = MutableStateFlow<BringOverUi?>(null)
     val bringOver = _bringOver.asStateFlow()
     val bringOverVisible = MutableStateFlow(false)
-    private val triggers = Channel<Unit>(Channel.CONFLATED)
+    private val triggers = SyncTriggers()
     private var worker: Job? = null
     private val sessions = mutableMapOf<String, Session>()
     private val sessionLock = Mutex()
     private val connectivity = application.getSystemService(ConnectivityManager::class.java)
     private val callback = object : ConnectivityManager.NetworkCallback() {
-        override fun onAvailable(network: Network) { requestSync() }
+        override fun onAvailable(network: Network) { resumeSync() }
         override fun onLost(network: Network) {
             if (_session.value?.source?.server != null && connectivity.activeNetwork == null && status.value != SyncStatus.UpdateRequired) status.value = SyncStatus.Offline
         }
@@ -458,9 +506,11 @@ class AppModel(application: Application) : AndroidViewModel(application) {
                 recoverServerDraft()
                 showAppearance(appearance)
                 _episodeSwipes.value = withContext(Dispatchers.IO) { deviceSettings.episodeSwipes }
-                val (saved, standalone) = withContext(Dispatchers.IO) {
-                    preferences.getString("server", null) to preferences.getBoolean("standalone", false)
+                val (saved, standalone, resume) = withContext(Dispatchers.IO) {
+                    Triple(preferences.getString("server", null), preferences.getBoolean("standalone", false),
+                        preferences.getBoolean("resumeContext", false))
                 }
+                resumeContext.value = resume
                 if (saved != null) activate(ServerAddress.parse(saved, BuildConfig.DEBUG))
                 else if (standalone) activate(null)
             } catch (error: Exception) {
@@ -528,9 +578,15 @@ class AppModel(application: Application) : AndroidViewModel(application) {
     internal fun setFeedRefreshInterval(minutes: Long) = edit(Change.SetFeedRefreshInterval(minutes))
     @Volatile private var lastSyncCompletedAt = 0L
     @Volatile private var deferredPlaybackSync = false
+    fun resumeSync() {
+        if (session.value?.source?.server != null &&
+            (status.value == SyncStatus.Error || status.value == SyncStatus.Offline)) {
+            triggers.retry()
+        } else requestSync()
+    }
     fun requestSync() {
         deferredPlaybackSync = false
-        triggers.trySend(Unit)
+        triggers.request()
     }
     internal fun requestDeferredSync() {
         deferredPlaybackSync = true
@@ -540,10 +596,15 @@ class AppModel(application: Application) : AndroidViewModel(application) {
         if (deferredPlaybackSync) requestSync()
     }
     fun retrySync() {
+        val current = session.value ?: return
+        val server = current.source as? ServerLibrary ?: return
+        status.value = SyncStatus.Loading
         viewModelScope.launch {
-            withContext(Dispatchers.IO) { (_session.value?.source as? ServerLibrary)?.retrySync() }
+            withContext(Dispatchers.IO) { server.retrySync() }
+            if (session.value !== current) return@launch
             compatibilityFailure = null
-            requestSync()
+            deferredPlaybackSync = false
+            triggers.retry()
         }
     }
 
@@ -685,8 +746,10 @@ class AppModel(application: Application) : AndroidViewModel(application) {
                     android.util.Log.w("PodList", "Search indexing paused until the next Library open", error)
                 }
             }
+            val backoff = SyncBackoff()
             // Startup is immediate. Thereafter timeout starts after each completed pass.
             while (isActive) {
+                var retryDelay: Long? = null
                 if (address != null && revision.value == 0L && status.value != SyncStatus.UpdateRequired) status.value = SyncStatus.Loading
                 try {
                     compatibilityFailure?.let { throw it }
@@ -700,9 +763,13 @@ class AppModel(application: Application) : AndroidViewModel(application) {
                     lastSyncCompletedAt = android.os.SystemClock.elapsedRealtime()
                     withContext(Dispatchers.IO) { next.db.initializeGettingStarted() }
                     status.value = SyncStatus.Ready
+                    backoff.reset()
                 } catch (error: Exception) {
                     if (error is CancellationException) throw error
-                    if (address == null) status.value = SyncStatus.Ready else syncFailed(error)
+                    if (address == null) status.value = SyncStatus.Ready else {
+                        syncFailed(error)
+                        retryDelay = backoff.failed()
+                    }
                     if (_bringOver.value?.job?.let { !it.complete } == true) {
                         withContext(Dispatchers.IO) { next.db.setMeta("bringOverError", "true") }
                         _bringOver.update { it?.copy(error = true) }
@@ -711,14 +778,18 @@ class AppModel(application: Application) : AndroidViewModel(application) {
                     _bringOver.update { it?.copy(running = false) }
                 }
                 revision.update { it + 1 }
-                withTimeoutOrNull(if (address == null) DeviceLibrary.PollMillis else 60_000) { triggers.receive() }
-                delay(2_000)
-                while (triggers.tryReceive().isSuccess) { /* coalesce bursts */ }
+                triggers.awaitNext(
+                    retryDelay ?: if (address == null) DeviceLibrary.PollMillis else 60_000L,
+                    backingOff = retryDelay != null
+                )
             }
         }
     }
 
     override fun onCleared() {
+        val controller = mediaController
+        mediaController = null
+        if (controller != null) MediaController.releaseFuture(controller)
         serverDraftWriter?.close()
         connectivity.unregisterNetworkCallback(callback)
         // Wait for model/download children and queued drafts before closing their databases.

@@ -6,6 +6,30 @@ import kotlin.test.*
 import kotlin.coroutines.*
 
 class ReversibleEditsTest {
+    @Test fun `audio edits from one rendered frame survive two undos and redos`() {
+        for (id in listOf(null, "show")) LocalDatabase(":memory:").use { db ->
+            db.ensureState()
+            db.setMeta("serverProtocolVersion", "12")
+            fun current() = (db.loadState().audioSettings ?: AudioSettings.Empty).choices(id)
+            val normalize = { choices: AudioChoices -> choices.copy(normalizeVolume = true) }
+            val mono = { choices: AudioChoices -> choices.copy(monoAudio = true) }
+            val first = db.reversibleAudioEdit(id, 1, normalize).second
+            val second = db.reversibleAudioEdit(id, 2, mono).second
+            val both = AudioChoices(normalizeVolume = true, monoAudio = true)
+            assertEquals(both, current())
+            val writes = db.outbox().size
+            assertTrue(db.reversibleAudioEdit(id, 3, mono).second.isEmpty())
+            assertEquals(writes, db.outbox().size)
+            val redoSecond = db.reversibleEdit(second, 3)
+            assertEquals(AudioChoices(normalizeVolume = true), current())
+            val redoFirst = db.reversibleEdit(first, 4)
+            assertEquals(AudioChoices(), current())
+            db.reversibleEdit(redoFirst, 5)
+            db.reversibleEdit(redoSecond, 6)
+            assertEquals(both, current())
+        }
+    }
+
     private fun runImmediate(block: suspend () -> Unit) {
         var outcome: Result<Unit>? = null
         block.startCoroutine(object : Continuation<Unit> {

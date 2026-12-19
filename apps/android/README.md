@@ -329,12 +329,15 @@ upsert Subscriptions before Episodes and commit each returned cursor atomically.
 Library sync is attempted independently of State sync; partial progress survives a
 restart. State and Library commits invalidate readers, so Views re-evaluate.
 
-Startup sync is immediate. Edits, foreground entry and connectivity return trigger
-sync; subsequent passes coalesce triggers for two seconds, or run after a one-minute
-timeout measured from the preceding pass. Failures expose Offline or Sync error,
-retain local data, and retry on those triggers or the next periodic pass. Retry sync
-also triggers the same scheduler. The periodic feed worker is specific to Standalone Devices; server sync retains
-this existing in-process scheduler.
+Startup sync is immediate. Healthy server sessions batch edits for two seconds
+and poll one minute after the preceding pass completes. After consecutive failures
+the worker waits 60–72 seconds, 2–2.4 minutes, 4–4.8 minutes, 8–9.6 minutes and
+then 12–15 minutes between attempts. Each interval includes random jitter.
+Routine edits and playback progress stay queued locally during the delay.
+Retry sync, returning to the foreground or regaining connectivity can wake the
+worker early. A successful pass restores the normal schedule. An in-flight pass
+finishes before the next one starts. Standalone Devices keep their separate
+periodic feed worker.
 
 The milestone 2 offline banner existed but could wait behind 10-second connect /
 20-second read timeouts and the independent Library attempt. API transport now
@@ -393,9 +396,9 @@ the server session. The original Standalone database and audio files are retaine
 The immutable snapshot is stored once in destination `sync_meta`; small checkpoints
 store completed feeds, fixed mappings, outbox status and copied Episodes. A separate
 pending marker lets the download planner avoid decoding the operation log. No schema
-migration or dependency is needed. Startup, foreground, connectivity and the existing
-one-minute scheduler resume a pending job. A completed job is a no-op on repeated runs;
-it does not resnapshot the old Standalone Library or resend listening.
+migration or dependency is needed. Startup, foreground, connectivity and the server
+sync scheduler resume a pending job, with the same retry delays after failures.
+A completed job skips subsequent runs without taking another snapshot or resending listening.
 
 The Default Playlist maps to the existing `default` id. Equivalent starter Views
 reuse server View ids, including a View edited back to its initial conditions.
@@ -717,12 +720,12 @@ retry. A fresh demo invocation uses a new origin and a fresh local Library.
 
 ## Android UI milestone
 
-The [round 35 review](../../UI-GRADE.md#android-round-35--phone-tablet-and-foldable--16-december-2026)
-covers the first podcast after hiding the guide, Episode actions,
-missing artwork, Play next and Playlist switching. The milestone requires Astra, Fable and Neon each to give
-every target an Overall score above 8.0 on the same build. The
-[brief](../../docs/ui-grade/android-round-35/BRIEF.md) records the APK,
-capture hashes and responsibilities of each runtime.
+The [round 41 review](../../UI-GRADE.md#android-round-41--phone-tablet-and-foldable--19-december-2026)
+passed the Android UI milestone. Astra, Opus and Neon each scored phone, tablet
+and foldable above 8.0 Overall on the same build. The
+[brief](../../docs/ui-grade/android-round-41/BRIEF.md) records the APK,
+capture hashes and responsibilities of each runtime. Physical hinge use,
+live TalkBack and hardware responsiveness still need device testing.
 
 On an empty Library, hiding Getting started leaves an Add podcasts action
 in Views. A new Library search drops the previous query’s actions immediately.

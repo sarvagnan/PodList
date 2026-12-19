@@ -165,7 +165,7 @@ internal fun podcastCountLabel(result: PodcastEpisodeCount?, pending: Boolean): 
 }
 
 @Composable
-internal fun PodcastPageScreen(result: DirectoryResult, data: ScreenData, session: Session, fromSearch: Boolean, open: (String) -> Unit, back: () -> Unit) {
+internal fun PodcastPageScreen(result: DirectoryResult, data: ScreenData, session: Session, showUndo: Boolean, fromSearch: Boolean, open: (String) -> Unit, back: () -> Unit) {
     val model = LocalAppModel.current
     val context = LocalContext.current
     var moreMenu by remember { mutableStateOf(false) }
@@ -452,7 +452,9 @@ internal fun PodcastPageScreen(result: DirectoryResult, data: ScreenData, sessio
         expanded = !expanded
         if (expanded) scope.launch { list.animateScrollToItem(0) }
     }
-    val short = compactHeight() || LocalShortTabletop.current
+    // Give the list the reading column at large text. Search and details stay
+    // available in the same toolbar used by compact landscape and tabletop.
+    val short = compactHeight() || LocalShortTabletop.current || LocalDensity.current.fontScale >= 1.8f
     val episodeCount = podcastCountLabel(shown?.count, preparingRows || failure != null)
     val headerCount = LocalShortTabletop.current && LocalDensity.current.fontScale <= 1.1f &&
         query.isBlank() && selection?.ids.isNullOrEmpty()
@@ -478,7 +480,7 @@ internal fun PodcastPageScreen(result: DirectoryResult, data: ScreenData, sessio
             }, navigationIcon = {
                 ActionIcon(R.drawable.ic_back, stringResource(R.string.back), modifier = Modifier.onGloballyPositioned { backBounds = it.boundsInWindow() }, action = ::pageBack)
             }, actions = {
-                if (!armed) UndoAction()
+                if (showUndo && !armed) UndoAction()
                 if (short && !armed) {
                     ActionIcon(R.drawable.ic_search, stringResource(R.string.podcast_search_episodes)) {
                         searchOpen = true

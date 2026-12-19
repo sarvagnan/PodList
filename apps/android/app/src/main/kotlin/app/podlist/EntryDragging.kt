@@ -30,6 +30,11 @@ import app.podlist.domain.Playlist
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.isActive
 
+// Preserve the former 24 px per 16 ms maximum across display refresh rates.
+// Limit a delayed frame to two old steps so a stall cannot skip several rows.
+internal fun dragScrollPixels(fraction: Float, elapsedNanos: Long): Float =
+    fraction.coerceIn(-1f, 1f) * 24f * (elapsedNanos.coerceIn(0L, 32_000_000L) / 16_000_000f)
+
 @Stable
 internal class EntryDragState(val list: LazyListState) {
     var viewportTop by mutableFloatStateOf(0f)
@@ -84,17 +89,26 @@ internal fun EntryList(playlist: Playlist, data: ScreenData, session: Session, o
     LaunchedEffect(drag.retained) {
         if (drag.retained != null) { delay(1800); drag.retained = null }
     }
-    LaunchedEffect(drag.source) {
-        while (drag.source != null) {
+    val dragged = drag.source
+    val currentPlaylist by rememberUpdatedState(playlist)
+    LaunchedEffect(dragged, edge) {
+        if (dragged == null) return@LaunchedEffect
+        var previous = withFrameNanos { it }
+        while (drag.source == dragged) {
+            val frame = withFrameNanos { it }
+            if (drag.source != dragged) break
             val info = list.layoutInfo
-            val velocity = when {
-                drag.pointer < info.viewportStartOffset + edge -> -((info.viewportStartOffset + edge - drag.pointer) / edge).coerceIn(0f, 1f) * 24f
-                drag.pointer > info.viewportEndOffset - edge -> ((drag.pointer - info.viewportEndOffset + edge) / edge).coerceIn(0f, 1f) * 24f
+            val fraction = when {
+                drag.pointer < info.viewportStartOffset + edge -> (drag.pointer - info.viewportStartOffset - edge) / edge
+                drag.pointer > info.viewportEndOffset - edge -> (drag.pointer - info.viewportEndOffset + edge) / edge
                 else -> 0f
             }
-            if (velocity != 0f) drag.sourceTop -= list.scrollBy(velocity)
-            drag.locate(playlist)
-            delay(16)
+            val distance = dragScrollPixels(fraction, frame - previous)
+            previous = frame
+            if (distance != 0f) {
+                drag.sourceTop -= list.scrollBy(distance)
+                drag.locate(currentPlaylist)
+            }
         }
     }
     val selection = LocalEpisodeSelection.current

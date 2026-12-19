@@ -45,7 +45,7 @@ private fun chartDate(day: java.time.LocalDate): String = shortDate(day.atStartO
     val labels = listOf(R.string.m4_this_week, R.string.m4_this_month, R.string.m4_all_time)
     val large = androidx.compose.ui.platform.LocalDensity.current.fontScale >= 1.5f
     @Composable fun Tile(index: Int, value: String, modifier: Modifier) {
-        Surface(modifier.semantics(mergeDescendants = true) {}, shape = MaterialTheme.shapes.medium, color = MaterialTheme.colorScheme.surfaceContainerLow) {
+        Surface(modifier.semantics(mergeDescendants = true) {}, shape = MaterialTheme.shapes.medium, color = MaterialTheme.colorScheme.surfaceContainerHigh) {
             Column(Modifier.padding(12.dp)) {
                 Text(stringResource(labels[index]), style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
                 Text(value, style = MaterialTheme.typography.titleLarge)
@@ -95,7 +95,7 @@ internal fun ListeningStatsScreen(data: ScreenData, session: Session, findEpisod
             val unselectedColor = MaterialTheme.colorScheme.primary.copy(alpha = ListeningPresentation.unselectedBarAlpha)
             Text(stringResource(R.string.chart_minutes), Modifier.padding(bottom = 8.dp), style = MaterialTheme.typography.bodyMedium)
             val chartLabel = stringResource(R.string.listening_chart)
-            val baseline = MaterialTheme.colorScheme.outlineVariant
+            val baseline = MaterialTheme.colorScheme.outline
             Row(Modifier.fillMaxWidth()) {
                 Column(Modifier.height(144.dp).width(IntrinsicSize.Max).padding(end = 8.dp), verticalArrangement = Arrangement.SpaceBetween) {
                     val largeText = androidx.compose.ui.platform.LocalDensity.current.fontScale >= 1.5f
@@ -151,7 +151,7 @@ internal fun ListeningStatsScreen(data: ScreenData, session: Session, findEpisod
     var expanded by rememberSaveable { mutableStateOf(false) }
     val expandedLabel = stringResource(R.string.definition_shown)
     val collapsedLabel = stringResource(R.string.definition_hidden)
-    Column(Modifier.fillMaxWidth().padding(top = 12.dp)) {
+    Column(Modifier.fillMaxWidth().padding(top = 4.dp)) {
         Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
             Text(stringResource(label), Modifier.weight(1f).semantics { heading() },
                 style = MaterialTheme.typography.titleSmall, color = MaterialTheme.colorScheme.onSurface)

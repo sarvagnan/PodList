@@ -91,16 +91,22 @@ internal fun ActionGrid(content: @Composable FlowRowScope.() -> Unit) {
 }
 
 @Composable
-internal fun RowScope.LabelledAction(icon: Int, label: String, enabled: Boolean = true, accessibilityLabel: String? = null, action: () -> Unit) {
+internal fun RowScope.LabelledAction(icon: Int, label: String, enabled: Boolean = true, accessibilityLabel: String? = null, inline: Boolean = false, action: () -> Unit) {
     PodListTextButton(onClick = action, enabled = enabled,
-        contentPadding = PaddingValues(horizontal = 4.dp, vertical = if (androidx.compose.ui.platform.LocalDensity.current.fontScale >= 1.5f) 4.dp else 8.dp),
+        contentPadding = PaddingValues(horizontal = 4.dp, vertical = if (inline || androidx.compose.ui.platform.LocalDensity.current.fontScale >= 1.5f) 4.dp else 8.dp),
         // Own the full name and role on the clickable node at every text size. Passive
         // Text descendants can be clipped out of Android's tree in a scrolling grid.
         modifier = Modifier.weight(1f).widthIn(min = 48.dp).heightIn(min = 48.dp)
             .iconControlSemantics(accessibilityLabel ?: label, enabled, action)) {
-        Column(Modifier.fillMaxWidth(), horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.spacedBy(4.dp)) {
+        if (inline) {
             Icon(painterResource(icon), contentDescription = null, modifier = Modifier.size(24.dp))
-            Text(label, style = MaterialTheme.typography.labelLarge, textAlign = TextAlign.Center)
+            Spacer(Modifier.width(8.dp))
+            Text(label, Modifier.weight(1f), style = MaterialTheme.typography.labelLarge,
+                textAlign = TextAlign.Center, overflow = androidx.compose.ui.text.style.TextOverflow.Ellipsis)
+        } else Column(Modifier.fillMaxWidth(), horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.spacedBy(4.dp)) {
+            Icon(painterResource(icon), contentDescription = null, modifier = Modifier.size(24.dp))
+            Text(label, Modifier.fillMaxWidth(), style = MaterialTheme.typography.labelLarge, textAlign = TextAlign.Center,
+                overflow = androidx.compose.ui.text.style.TextOverflow.Ellipsis)
         }
     }
 }

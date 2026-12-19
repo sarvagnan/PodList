@@ -22,7 +22,8 @@ internal fun AppModel.changesStep(current: Session, changes: List<Change>, playb
                 val before = loadState()
                 val inverse = reversibleEdit(changes, System.currentTimeMillis())
                 app.podlist.data.FormDraftStore(this).reconcile(changes)
-                if (changes.any { it is Change.SetSubscriptionOverrides || it is Change.SetDownloadRule }) {
+                if (changes.any { it is Change.SetSubscriptionOverrides || it is Change.SetDownloadRule ||
+                        (it is Change.SetAudioSettings && it.subscriptionId != null) }) {
                     scopeNames = query("SELECT id, title FROM subscription").associate { it["id"] as String to it["title"] as String }
                 }
                 Triple(inverse, before, loadState())

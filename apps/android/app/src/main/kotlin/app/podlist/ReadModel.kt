@@ -17,6 +17,7 @@ internal class ScreenData private constructor(
     val gettingStarted: Boolean,
     val listeningStats: ListeningStats?,
     val episodePositions: Map<String, Double>,
+    val serverSupportsAudio: Boolean,
     @Suppress("UNUSED_PARAMETER") privateTag: Unit,
 ) {
     constructor(
@@ -28,6 +29,7 @@ internal class ScreenData private constructor(
         gettingStarted: Boolean = false,
         listeningStats: ListeningStats? = null,
         episodePositions: Map<String, Double> = emptyMap(),
+        serverSupportsAudio: Boolean = false,
     ) : this(
         state = state,
         subscriptions = subscriptions.map { it.toMap() },
@@ -37,6 +39,7 @@ internal class ScreenData private constructor(
         gettingStarted = gettingStarted,
         listeningStats = listeningStats,
         episodePositions = episodePositions.toMap(),
+        serverSupportsAudio = serverSupportsAudio,
         privateTag = Unit,
     )
 
@@ -49,6 +52,7 @@ internal class ScreenData private constructor(
         gettingStarted: Boolean = this.gettingStarted,
         listeningStats: ListeningStats? = this.listeningStats,
         episodePositions: Map<String, Double> = this.episodePositions,
+        serverSupportsAudio: Boolean = this.serverSupportsAudio,
     ): ScreenData = ScreenData(
         state = state,
         subscriptions = if (subscriptions === this.subscriptions) subscriptions else subscriptions.map { it.toMap() },
@@ -58,8 +62,13 @@ internal class ScreenData private constructor(
         gettingStarted = gettingStarted,
         listeningStats = listeningStats,
         episodePositions = if (episodePositions === this.episodePositions) episodePositions else episodePositions.toMap(),
+        serverSupportsAudio = serverSupportsAudio,
         privateTag = Unit,
     )
+
+    /** A sync notification can leave thousands of visible Episode rows unchanged. */
+    fun reuseIfUnchanged(previous: ScreenData?): ScreenData =
+        if (previous != null && previous == this) previous else this
 
     override fun equals(other: Any?): Boolean {
         if (this === other) return true
@@ -70,6 +79,7 @@ internal class ScreenData private constructor(
             hasState == other.hasState &&
             hasLibrary == other.hasLibrary &&
             gettingStarted == other.gettingStarted &&
+            serverSupportsAudio == other.serverSupportsAudio &&
             listeningStats == other.listeningStats &&
             episodePositions == other.episodePositions
     }
@@ -81,6 +91,7 @@ internal class ScreenData private constructor(
         result = 31 * result + hasState.hashCode()
         result = 31 * result + hasLibrary.hashCode()
         result = 31 * result + gettingStarted.hashCode()
+        result = 31 * result + serverSupportsAudio.hashCode()
         result = 31 * result + (listeningStats?.hashCode() ?: 0)
         result = 31 * result + episodePositions.hashCode()
         return result
@@ -88,7 +99,7 @@ internal class ScreenData private constructor(
 
     override fun toString(): String =
         "ScreenData(state=$state, subscriptions=$subscriptions, episodes=$episodes, hasState=$hasState, " +
-            "hasLibrary=$hasLibrary, gettingStarted=$gettingStarted, listeningStats=$listeningStats, episodePositions=$episodePositions)"
+            "hasLibrary=$hasLibrary, gettingStarted=$gettingStarted, listeningStats=$listeningStats, episodePositions=$episodePositions, serverSupportsAudio=$serverSupportsAudio)"
 
     // Lazily materialized O(1) lookup tables cached per immutable ScreenData snapshot.
     val playlistsById: Map<String, Playlist> by lazy(LazyThreadSafetyMode.PUBLICATION) {
@@ -181,6 +192,12 @@ internal class ScreenData private constructor(
                     gettingStarted = readGettingStartedVisible(addFlowOpen = adding),
                     listeningStats = null,
                     episodePositions = emptyMap(),
+                    // Resolve before publishing Settings so the server notice never inserts above a live row.
+                    serverSupportsAudio = when (route?.substringBefore(':')) {
+                        "settings", "appearance", "subscription-settings" ->
+                            (getMeta("serverProtocolVersion")?.toIntOrNull() ?: 0) >= SyncProtocol.minimumVersions.getValue("SetAudioSettings")
+                        else -> false
+                    },
                     privateTag = Unit,
                 )
             }

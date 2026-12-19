@@ -167,7 +167,6 @@ class Tour:
         self.scroll_settings(-35)
         self.tap("^Appearance$")
         self.tap("^Dark$")
-        self.act("back")
         self.find("^Dark$")
         self.act("back")
         self.find("^New this week$")

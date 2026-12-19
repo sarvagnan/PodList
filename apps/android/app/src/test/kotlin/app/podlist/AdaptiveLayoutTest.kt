@@ -2,6 +2,10 @@
 
 package app.podlist
 
+import app.podlist.domain.SettingKey
+import app.podlist.domain.AudioChoices
+import app.podlist.domain.Change
+import app.podlist.domain.TrimSilence
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.lazy.LazyColumn
@@ -58,6 +62,7 @@ import androidx.compose.ui.platform.InterceptPlatformTextInput
 import androidx.compose.ui.semantics.SemanticsActions
 import kotlinx.coroutines.awaitCancellation
 import androidx.compose.ui.test.assertIsEnabled
+import androidx.compose.ui.test.assertIsNotEnabled
 import androidx.compose.ui.unit.Density
 import androidx.compose.ui.test.junit4.StateRestorationTester
 import androidx.compose.ui.test.getUnclippedBoundsInRoot
@@ -102,6 +107,29 @@ import org.robolectric.annotation.GraphicsMode
 @RunWith(RobolectricTestRunner::class)
 @Config(qualifiers = "w1600dp-h1400dp-mdpi")
 class AdaptiveLayoutTest {
+    @Test fun disabledEffectExplainsServerRequirementToAccessibilityWithoutRepeatingItOnScreen() {
+        var supported by mutableStateOf(false)
+        var opened = false
+        compose.setContent {
+            Window(DpSize(320.dp, 480.dp)) {
+                CompositionLocalProvider(LocalDensity provides Density(1f, 2f)) {
+                    Column {
+                        AudioEffectRow("Trim silence", "Gentle", false, "Shorten long pauses.", supported) { opened = true }
+                    }
+                }
+            }
+        }
+        val reason = androidx.compose.ui.test.SemanticsMatcher.expectValue(
+            androidx.compose.ui.semantics.SemanticsProperties.StateDescription,
+            "Update your PodList server to change these settings.")
+        compose.onNodeWithText("Gentle").assertIsDisplayed().assertIsNotEnabled()
+        compose.onNode(reason).assertExists()
+        compose.runOnIdle { supported = true }
+        compose.onNode(reason).assertDoesNotExist()
+        compose.onNodeWithText("Gentle").assertIsEnabled().performClick()
+        compose.runOnIdle { assertTrue(opened) }
+    }
+
     private val compose = createComposeRule()
     private val folds = WindowLayoutInfoPublisherRule()
     @get:Rule val rules: RuleChain = RuleChain.outerRule(folds).around(compose)
@@ -149,6 +177,70 @@ class AdaptiveLayoutTest {
             views.left == library.left && views.top < library.top -> "rail"
             else -> error("Navigation items are neither in a row nor a column: $views, $library")
         }
+    }
+
+    @OptIn(androidx.compose.material3.ExperimentalMaterial3Api::class)
+    @GraphicsMode(GraphicsMode.Mode.NATIVE)
+    @Test fun enlargedToolbarKeepsShortTitlesInlineAndMovesActionsBelowLongOnes() {
+        var title by mutableStateOf("Views")
+        compose.setContent {
+            Window(DpSize(412.dp, 480.dp)) {
+                CompositionLocalProvider(LocalDensity provides Density(1f, 2f)) {
+                    PodListTopAppBar(titleText = title, buttonSlots = 4,
+                        title = { Text(title, Modifier.track("title"), maxLines = 2) },
+                        actions = { Box(Modifier.size(192.dp, 48.dp).track("actions")) })
+                }
+            }
+        }
+        compose.runOnIdle {
+            assertTrue("Expected one row: $rects", rects.getValue("title").center.y in rects.getValue("actions").top..rects.getValue("actions").bottom)
+            title = "New Episodes from the Library"
+        }
+        compose.runOnIdle { assertTrue("Expected separate rows: $rects", rects.getValue("actions").top >= rects.getValue("title").bottom) }
+    }
+
+    @GraphicsMode(GraphicsMode.Mode.NATIVE)
+    @Test fun tabletopSubscriptionActionKeepsItsSpokenHintAndFitsAboveTheHinge() {
+        var scale by mutableStateOf(1f)
+        var opened = false
+        compose.setContent {
+            Window(DpSize(592.dp, 160.dp)) {
+                CompositionLocalProvider(LocalDensity provides Density(1f, scale)) {
+                    Column { SubscriptionSelectionRow(tabletop = true, selected = false) { opened = true } }
+                }
+            }
+        }
+        val row = compose.onNodeWithText("Select Subscriptions")
+        val bounds = row.getUnclippedBoundsInRoot()
+        assertTrue("Tabletop action $bounds", (bounds.bottom - bounds.top).value in 48f..60f)
+        compose.runOnIdle { scale = 2f }
+        compose.onNodeWithText("Change Download Rules together").assertDoesNotExist()
+        assertEquals("Change Download Rules together", row.fetchSemanticsNode().config[SemanticsActions.OnClick].label)
+        row.assertIsDisplayed().performClick()
+        compose.runOnIdle { assertTrue(opened) }
+    }
+
+    @Test fun playlistCreationHistoryDescribesWhatWillHappen() {
+        val edit = AppMessage(R.string.playlist_created, formatArgs = listOf("Outdoors"))
+        var undo by mutableStateOf(true)
+        compose.setContent {
+            if (undo) HistoryButton({ undo = false }, edit, null, null)
+            else HistoryButton(null, null, { undo = true }, edit)
+        }
+        compose.onNodeWithContentDescription("Undo: Move Playlist “Outdoors” to Trash").performClick()
+        compose.onNodeWithContentDescription("Redo: Restore Playlist “Outdoors”").assertIsDisplayed()
+    }
+
+    @Test fun enlargedBottomNavigationGivesTheSelectionPillRoom() {
+        compose.setContent {
+            Window(Phone) {
+                CompositionLocalProvider(LocalDensity provides Density(1f, 2f)) {
+                    PodListNavigationSuite(Destination.Playlists, select = {}) { Text("Content") }
+                }
+            }
+        }
+        val height = compose.onNodeWithText("Playlists").getUnclippedBoundsInRoot().let { it.bottom - it.top }
+        assertTrue("Navigation height was $height", height >= 96.dp)
     }
 
     @Test fun compactPhoneUsesTheBar() = assertEquals("bar", navigation(Phone))
@@ -560,8 +652,20 @@ class AdaptiveLayoutTest {
         }
         select("e1")
         assertTrue(showsDetail("e1"))
-        assertEquals(288f, rects.getValue("list").width, 1f)
-        assertTrue(rects.getValue("detail").width >= 420f)
+        assertFalse(shown("list"))
+        assertEquals(592f, rects.getValue("detail").width, 1f)
+
+        // Changing posture must keep the selected route while restoring the
+        // physical partitions, even when the same flat screen used one pane.
+        val hinge = fold(FoldingFeature.Orientation.VERTICAL)
+        assertTrue(shown("list"))
+        assertTrue(showsDetail("e1"))
+        assertTrue(rects.getValue("list").right <= hinge)
+        assertTrue(rects.getValue("detail").left >= hinge)
+        folds.overrideWindowLayoutInfo(TestWindowLayoutInfo(emptyList()))
+        compose.waitForIdle()
+        assertFalse(shown("list"))
+        assertTrue(showsDetail("e1"))
     }
 
     @Test fun enlargedDraftCanScrollPastValidationToBothActions() {
@@ -609,7 +713,7 @@ class AdaptiveLayoutTest {
         }
     }
 
-    @Test fun openingEntriesOnTabletKeepsTransportInPlace() {
+    @Test fun openingEntriesOnWideTabletKeepsArtworkVisibleAndTransportInPlace() {
         var expanded by mutableStateOf(false)
         compose.setContent {
             Window(DpSize(1200.dp, 640.dp)) {
@@ -624,11 +728,36 @@ class AdaptiveLayoutTest {
         val before = rects.getValue("transport")
         assertEquals(512f, rects.getValue("art").width, 1f)
         compose.runOnIdle { expanded = true }
-        compose.onNodeWithTag("art").assertDoesNotExist()
+        compose.onNodeWithTag("art").assertIsDisplayed()
         compose.onNodeWithTag("queue").assertIsDisplayed()
         val queue = rects.getValue("queue")
-        assertTrue(queue.right <= before.left && queue.width <= 592f)
+        val art = rects.getValue("art")
+        assertTrue(queue.width in 420f..592f && queue.right <= art.left)
+        assertTrue(art.width >= 268f && art.right <= before.left)
         assertEquals(before, rects.getValue("transport"))
+        compose.runOnIdle { expanded = false }
+        compose.onNodeWithTag("queue").assertDoesNotExist()
+        assertEquals(before, rects.getValue("transport"))
+    }
+
+    @Test fun narrowerAndEnlargedTabletsKeepEntriesInTheArtworkPane() {
+        var enlarged by mutableStateOf(false)
+        compose.setContent {
+            Window(DpSize(if (enlarged) 1200.dp else 1080.dp, 640.dp)) {
+                CompositionLocalProvider(LocalDensity provides Density(1f, if (enlarged) 2f else 1f)) {
+                    PlayerLayout(artwork = { Box(Modifier.size(it).track("art")) },
+                        entries = { Box(Modifier.fillMaxSize().track("queue")) },
+                        controls = { Box(Modifier.fillMaxWidth().height(160.dp).track("transport")) })
+                }
+            }
+        }
+        for (large in listOf(false, true)) {
+            compose.runOnIdle { enlarged = large }
+            compose.onNodeWithTag("art").assertDoesNotExist()
+            compose.onNodeWithTag("queue").assertIsDisplayed()
+            val queue = rects.getValue("queue")
+            assertTrue(queue.width >= 540f && queue.right <= rects.getValue("transport").left)
+        }
     }
 
     @GraphicsMode(GraphicsMode.Mode.NATIVE)
@@ -680,6 +809,36 @@ class AdaptiveLayoutTest {
         compose.runOnIdle { assertEquals(1, selected) }
     }
 
+    @Test fun historyCommandsNameTheValueEachActionWillSet() {
+        compose.setContent {
+            val before = Change.SetAudioSettings(null, AudioChoices())
+            val next = before.copy(settings = AudioChoices(trimSilence = TrimSilence.Gentle))
+            val description = androidx.compose.ui.platform.LocalContext.current.playbackEditMessage(next, before)
+            HistoryButton({}, description, {}, description)
+        }
+        compose.onNodeWithContentDescription("Undo or Redo").performClick()
+        compose.onNodeWithText("Undo: Restore Trim silence to Off").assertIsDisplayed()
+        compose.onNodeWithText("Redo: Set Trim silence to Gentle").assertIsDisplayed()
+    }
+
+    @OptIn(androidx.compose.material3.ExperimentalMaterial3Api::class)
+    @GraphicsMode(GraphicsMode.Mode.NATIVE)
+    @Test fun narrowLibraryTitleClearsFiveFullSizeActions() {
+        compose.setContent {
+            Window(DpSize(328.dp, 220.dp)) {
+                PodListTopAppBar(titleText = "Library", buttonSlots = 5,
+                    title = { Text("Library", Modifier.track("title")) },
+                    actions = { Box(Modifier.size(240.dp, 48.dp).track("actions")) })
+            }
+        }
+        compose.runOnIdle {
+            val title = rects.getValue("title")
+            val actions = rects.getValue("actions")
+            assertTrue("$rects", title.center.y in actions.top..actions.bottom)
+            assertTrue("$rects", actions.left - title.right >= 12f)
+        }
+    }
+
     @Test fun historySlotSupportsRedoAloneAndBothActionsAfterFeedback() {
         var redone = 0
         var undone = 0
@@ -722,6 +881,13 @@ class AdaptiveLayoutTest {
         assertEquals(rects.getValue("window").center.x, entries.center.x, 1f)
     }
 
+    @Test fun sheetsFollowTheirPaneOnEitherSideOfTheHinge() {
+        assertEquals(220.dp, SheetPane(440.dp, 840.dp).offsetIn(1280.dp))
+        assertEquals((-213).dp, SheetPane(0.dp, 426.dp).offsetIn(852.dp))
+        assertEquals(213.dp, SheetPane(426.dp, 426.dp).offsetIn(852.dp))
+        assertEquals(0.dp, SheetPane(0.dp, 411.dp).offsetIn(411.dp))
+    }
+
     @Test fun tabletDetailsStayReadableWhenExtraSpaceIsAvailable() {
         compose.setContent { Window(TabletLandscape) { Panes() } }
         select("e2")
@@ -731,7 +897,7 @@ class AdaptiveLayoutTest {
         assertTrue(rects.getValue("list").right <= detail.left)
         val surface = rects.getValue("surface")
         assertTrue(surface.width > detail.width)
-        assertTrue(detail.left - surface.left < surface.right - detail.right)
+        assertEquals(surface.center.x, detail.center.x, 1f)
     }
 
     // List and detail.
@@ -846,6 +1012,29 @@ class AdaptiveLayoutTest {
 
     @Test fun landscapePhoneUsesRail() = assertEquals("rail", navigation(DpSize(914.dp, 411.dp)))
 
+    @Test fun explicitSearchReplacesRestoredTextButNormalEditingKeepsTheCaret() {
+        val request = mutableStateOf<Long?>(1L)
+        var query by mutableStateOf("quiet")
+        var expanded by mutableStateOf(true)
+        compose.setContent {
+            PlayerContent(72.dp, expanded) {
+                LibrarySearchField(query, false, request, onSubmit = {}) { query = it }
+            }
+        }
+        val field = compose.onNodeWithText("Search the Library")
+        field.assertIsNotFocused()
+        compose.runOnIdle { expanded = false }
+        field.assertIsFocused().performTextInput("quiet")
+        compose.runOnIdle { assertEquals("quiet", query); assertEquals(null, request.value) }
+        field.performTextInputSelection(androidx.compose.ui.text.TextRange(2))
+        field.performTextInput("x")
+        compose.runOnIdle { assertEquals("quxiet", query); request.value = 2L }
+        field.performTextInput("space")
+        compose.runOnIdle { assertEquals("space", query) }
+        compose.onNodeWithContentDescription("Clear search").performClick()
+        compose.runOnIdle { assertEquals("", query) }
+    }
+
     @Test fun explicitSearchWaitsForCollapseAndDoesNotRefocusOnPassiveReturn() {
         var expanded by mutableStateOf(true)
         val request = mutableStateOf<Long?>(1L)
@@ -910,6 +1099,33 @@ class AdaptiveLayoutTest {
             assertEquals(bottom - navigation - 72, rects.getValue("results").bottom, 1f)
             keyboard(330)
             assertEquals(bottom - 330, rects.getValue("results").bottom, 1f)
+        }
+    }
+
+    @Test fun topInsetClearsTheLargerOfTheStatusBarAndCameraCutout() {
+        lateinit var view: android.view.View
+        compose.setContent {
+            view = LocalView.current
+            Window(DpSize(412.dp, 914.dp)) {
+                Column(Modifier.safeTopPadding()) {
+                    Box(Modifier.size(48.dp).track("handle"))
+                }
+            }
+        }
+        compose.waitForIdle()
+        // Pixel 7 reported a 74px status bar inside a 136px cutout during capture.
+        for ((status, camera) in listOf(74 to 136, 136 to 74, 74 to 0)) {
+            compose.runOnIdle {
+                val bars = android.view.WindowInsets.Type.statusBars()
+                val cutout = android.view.WindowInsets.Type.displayCutout()
+                val inset = android.graphics.Insets.of(0, camera, 0, 0)
+                view.dispatchApplyWindowInsets(android.view.WindowInsets.Builder()
+                    .setInsets(bars, android.graphics.Insets.of(0, status, 0, 0)).setVisible(bars, true)
+                    .setInsets(cutout, inset).setVisible(cutout, camera > 0).build())
+            }
+            compose.waitForIdle()
+            assertEquals("status=$status cutout=$camera", maxOf(status, camera).toFloat(),
+                rects.getValue("handle").top - rects.getValue("window").top, 1f)
         }
     }
 
@@ -1033,6 +1249,32 @@ class AdaptiveLayoutTest {
     @Test fun foldableInnerPortraitShowsOnePane() = assertOnePane(FoldableInnerPortrait)
     @Test fun tabletLandscapeShowsListAndDetailSideBySide() = assertSideBySide(TabletLandscape)
     @Test fun unfoldedFoldableLandscapeShowsListAndDetailSideBySide() = assertSideBySide(FoldableUnfoldedLandscape)
+
+    @GraphicsMode(GraphicsMode.Mode.NATIVE)
+    @Test fun latestEpisodesUsesTheSameHeaderForViewsAndLibrary() {
+        var destination by mutableStateOf(Destination.Views)
+        var fallback by mutableStateOf(true)
+        var opened: String? = null
+        compose.setContent {
+            Window(DpSize(420.dp, 400.dp)) {
+                Column {
+                    val views = destination == Destination.Views
+                    DirectoryPreviewHeader(if (views) "From New this week" else "Latest Episodes",
+                        destination, views && fallback, if (views) "view:new" else null) { opened = it }
+                }
+            }
+        }
+        val latest = compose.onNodeWithText("Latest Episodes")
+        val bounds = latest.getUnclippedBoundsInRoot()
+        assertEquals(32f, (bounds.top.value + bounds.bottom.value) / 2, 1f)
+        compose.onNodeWithText("Open View").assertDoesNotExist()
+        compose.runOnIdle { destination = Destination.Library }
+        assertEquals(bounds, latest.getUnclippedBoundsInRoot())
+        compose.runOnIdle { destination = Destination.Views; fallback = false }
+        latest.assertDoesNotExist()
+        compose.onNodeWithText("Open View").performClick()
+        compose.runOnIdle { assertEquals("view:new", opened) }
+    }
 
     @Test fun flatInnerDisplayLeavesMoreRoomForEpisodeTitles() {
         compose.setContent {
@@ -1332,6 +1574,45 @@ class AdaptiveLayoutTest {
         compose.runOnIdle { refresh.complete(Unit) }
     }
 
+    @Test fun settingsFeedbackLivesInOnePaneAndKeepsRowsClear() {
+        val feedback = SheetFeedback(androidx.compose.material3.SnackbarHostState())
+        var show by mutableStateOf(false)
+        var expanded by mutableStateOf(false)
+        compose.setContent {
+            LaunchedEffect(show) {
+                if (show) feedback.snackbar.showSnackbar("Changed Swipe right", "Undo",
+                    duration = androidx.compose.material3.SnackbarDuration.Indefinite)
+            }
+            Window(DpSize(1280.dp, 800.dp)) {
+                CompositionLocalProvider(LocalSheetFeedback provides feedback, LocalPlayerExpanded provides expanded) {
+                    Box(Modifier.offset(x = 580.dp).width(592.dp).height(580.dp).track("pane")) {
+                        SettingsFeedbackColumn {
+                            LazyColumn(Modifier.fillMaxSize().track("rows")) {
+                                items(12) { Text("Setting $it", Modifier.height(80.dp).track("row$it")) }
+                            }
+                        }
+                    }
+                    if (feedback.windowOwnsFeedback) FeedbackSnackbarHost(feedback.snackbar)
+                }
+            }
+        }
+        compose.waitForIdle()
+        val original = rects.getValue("row0")
+        compose.runOnIdle { show = true }
+        compose.onNodeWithText("Undo").assertIsDisplayed()
+        val notice = compose.onNodeWithTag("feedback-snackbar").getUnclippedBoundsInRoot()
+        val pane = rects.getValue("pane")
+        assertTrue(notice.left.value >= pane.left && notice.right.value <= pane.right)
+        assertEquals(original, rects.getValue("row0"))
+        assertTrue(rects.getValue("rows").bottom <= notice.top.value)
+        compose.onNodeWithTag("rows").performScrollToIndex(11)
+        compose.waitForIdle()
+        assertEquals(80f, rects.getValue("row11").height, 1f)
+        compose.runOnIdle { expanded = true }
+        compose.onNodeWithText("Undo").assertIsDisplayed().performClick()
+        compose.onNodeWithText("Undo").assertDoesNotExist()
+    }
+
     @Test fun windowSyncNoticeHasOneRetryAndNeverMovesControls() {
         var status by mutableStateOf(SyncStatus.Ready)
         var retries = 0
@@ -1444,6 +1725,100 @@ class AdaptiveLayoutTest {
             }
         }
         return posture?.let(::fold).also { compose.waitForIdle() }
+    }
+
+    @Test fun settingsUndoLeavesVisibleRowsStillAndRevealsClippedOrOffscreenRows() {
+        var reveal by mutableStateOf<SettingReveal?>(null)
+        compose.setContent {
+            Window(DpSize(360.dp, 220.dp)) {
+                val list = rememberLazyListState()
+                val rows = SettingsRows().apply {
+                    item { Spacer(Modifier.height(72.dp)) }
+                    item(SettingKey.MonoAudio) { Spacer(Modifier.height(96.dp).track("mono")) }
+                    item(SettingKey.ResumeContext) { Spacer(Modifier.height(96.dp).track("resume")) }
+                    item { Spacer(Modifier.height(300.dp)) }
+                    item(SettingKey.SwipeRight) { Spacer(Modifier.height(96.dp).track("right")) }
+                    item { Spacer(Modifier.height(300.dp)) }
+                }
+                rows.RevealSetting(list, "settings", reveal)
+                LazyColumn(state = list) { rows.render(this) }
+            }
+        }
+        compose.waitForIdle()
+        val original = rects.getValue("mono")
+        compose.runOnIdle { reveal = SettingReveal(SettingKey.MonoAudio) }
+        compose.waitForIdle()
+        assertEquals(original, rects.getValue("mono"))
+        for ((key, name) in listOf(SettingKey.ResumeContext to "resume", SettingKey.SwipeRight to "right",
+            SettingKey.MonoAudio to "mono")) {
+            compose.runOnIdle { reveal = SettingReveal(key) }
+            compose.waitForIdle()
+            assertEquals(rects.getValue("window").top, rects.getValue(name).top, 1f)
+        }
+    }
+
+    @GraphicsMode(GraphicsMode.Mode.NATIVE)
+    @Test fun landscapePlayerKeepsTheWholeEpisodeLabelInsideItsButton() {
+        // The 914 dp phone window leaves 376 dp before grid padding in landscape.
+        val episode = "Episode · Nov\u00a05 · 37:20"
+        var scale by mutableStateOf(1f)
+        compose.setContent {
+            Window(DpSize(376.dp, 280.dp)) {
+                CompositionLocalProvider(LocalDensity provides Density(1f, scale)) {
+                    PlayerActionGrid(compact = true) { inline ->
+                        for (label in listOf("1.0×", "Sleep", episode, "Entries · 3 next")) {
+                            if (label == episode) EpisodePlayerAction("Nov\u00a05", "37:20", inline, compact = true) {}
+                            else LabelledAction(R.drawable.ic_episode, label, inline = inline) {}
+                        }
+                    }
+                }
+            }
+        }
+        for (fontScale in listOf(1f, 1.3f, 2f)) {
+            compose.runOnIdle { scale = fontScale }
+            val button = compose.onNodeWithContentDescription(episode).assertIsDisplayed()
+            val result = mutableListOf<androidx.compose.ui.text.TextLayoutResult>()
+            val visible = "Episode\nNov\u00a05 · 37:20"
+            compose.onNodeWithText(visible, useUnmergedTree = true)
+                .performSemanticsAction(SemanticsActions.GetTextLayoutResult) { it(result) }
+            val text = result.single()
+            assertEquals(2, text.lineCount)
+            for (line in 0 until text.lineCount) {
+                assertTrue("Clipped line $line at $fontScale in ${text.size.width}px (left ${text.getLineLeft(line)}, right ${text.getLineRight(line)}, ellipsis ${text.isLineEllipsized(line)}, text ${text.layoutInput.text})", !text.isLineEllipsized(line) &&
+                    text.getLineLeft(line) >= -1 && text.getLineRight(line) <= text.size.width + 1)
+            }
+            val bounds = button.getUnclippedBoundsInRoot()
+            assertTrue("Episode at $fontScale: $bounds", bounds.right - bounds.left >= 120.dp)
+            if (fontScale == 1f) assertTrue(bounds.bottom <= 108.dp)
+        }
+    }
+
+    @Test fun tabletopEpisodeDateAndDurationStayTogetherAtNormalTextSize() {
+        compose.setContent {
+            Window(DpSize(520.dp, 140.dp)) {
+                PlayerActionGrid(compact = true) { inline ->
+                    repeat(3) { LabelledAction(R.drawable.ic_speed, "Speed", inline = inline) {} }
+                    EpisodePlayerAction("Nov 5", "37:20", inline, compact = true) {}
+                }
+            }
+        }
+        compose.onNodeWithContentDescription("Episode · Nov 5 · 37:20").assertIsDisplayed()
+        val results = mutableListOf<androidx.compose.ui.text.TextLayoutResult>()
+        compose.onNodeWithText("Episode\nNov 5 · 37:20", useUnmergedTree = true)
+            .performSemanticsAction(SemanticsActions.GetTextLayoutResult) { it(results) }
+        assertEquals(2, results.single().lineCount)
+        assertFalse(results.single().hasVisualOverflow)
+    }
+
+    @Test fun portraitTabletUsesTheWidthLeftByTheRailForArtwork() {
+        val available = DpSize(SmallTabletPortrait.width - 80.dp, SmallTabletPortrait.height)
+        player(available)
+        val cover = rects.getValue("artwork")
+        val controls = rects.getValue("controls")
+        assertEquals(480f, cover.width, 1f)
+        assertEquals(cover.width, cover.height)
+        assertTrue(cover.bottom < controls.top)
+        assertTrue(controls.bottom <= rects.getValue("window").bottom)
     }
 
     @Test fun nowPlayingStacksArtworkOverControlsWhenFlat() {

@@ -40,7 +40,7 @@ internal fun PlaylistTabs(tab: Int, focusOnArrival: Boolean = false, select: (In
     }
     val enlarged = androidx.compose.ui.platform.LocalDensity.current.fontScale >= 1.5f
     PrimaryScrollableTabRow(selectedTabIndex = tab, edgePadding = if (enlarged) 0.dp else 16.dp) {
-        listOf(R.string.entries, R.string.history, if (enlarged) R.string.timeline_tab else R.string.timeline).forEachIndexed { index, label ->
+        listOf(R.string.entries, R.string.history, R.string.timeline_tab).forEachIndexed { index, label ->
             val spokenLabel = stringResource(if (index == 2) R.string.timeline else label)
             val modifier = if (tab == index) Modifier.focusRequester(focus) else Modifier
             Tab(modifier = modifier.keyboardOutline(),
@@ -180,7 +180,10 @@ internal fun DownloadStatus(episode: String, session: Session, modifier: Modifie
 internal fun PlaybackSettingsEditor(settings: PlaybackSettings, field: SettingKey? = null) {
     val model = LocalAppModel.current
     var sheet by rememberSaveable { mutableStateOf<Int?>(null) }
-    val save = { next: PlaybackSettings -> model.edit(Change.SetPlaybackSettings(next)) }
+    val save = { next: PlaybackSettings ->
+        sheet = null
+        if (next != settings) model.edit(Change.SetPlaybackSettings(next))
+    }
     Column(Modifier.fillMaxWidth()) {
         if (field == null) Hint(stringResource(R.string.settings_inheritance))
         if (field == null || field == SettingKey.Speed) ValueRow(stringResource(R.string.speed), speedSetting(settings.speed)) { sheet = 0 }
@@ -189,7 +192,7 @@ internal fun PlaybackSettingsEditor(settings: PlaybackSettings, field: SettingKe
         if (field == null || field == SettingKey.VolumeBoost) SwitchRow(stringResource(R.string.volume_boost), settings.volumeBoost) { model.edit(Change.SetPlaybackSettings(settings.copy(volumeBoost = it))) }
     }
     val seconds = listOf(0.0, 15.0, 30.0, 45.0, 60.0, 90.0, 120.0)
-    sheet?.let { which -> EditorSheet(stringResource(listOf(R.string.speed, R.string.m4_skip_intro, R.string.m4_skip_outro)[which]), { sheet = null }) {
+    sheet?.let { which -> EditorSheet(stringResource(listOf(R.string.speed, R.string.m4_skip_intro, R.string.m4_skip_outro)[which]), { sheet = null }, immediateChoice = true) {
         when (which) {
             0 -> ChoiceRows(PlaybackSpeeds.map { it to speedSetting(it) }, settings.speed) { save(settings.copy(speed = it)) }
             1 -> ChoiceRows(seconds.map { it to secondsSetting(it) }, settings.skipIntro) { save(settings.copy(skipIntro = it)) }

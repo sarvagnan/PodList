@@ -45,7 +45,7 @@ import androidx.compose.ui.unit.sp
 import kotlinx.coroutines.launch
 
 @Composable
-internal fun ValueRow(label: String, value: String, changed: Boolean = false, help: String? = null, enabled: Boolean = true, compact: Boolean = false, onClick: () -> Unit) {
+internal fun ValueRow(label: String, value: String, changed: Boolean = false, help: String? = null, enabled: Boolean = true, compact: Boolean = false, disabledReason: String? = null, onClick: () -> Unit) {
     val valueColor = MaterialTheme.colorScheme.onSurfaceVariant
     val shownValue = if (changed) stringResource(R.string.changed_value, value) else value
     // At the keyboard edge even the padding can remain actionable while
@@ -55,10 +55,13 @@ internal fun ValueRow(label: String, value: String, changed: Boolean = false, he
         stateDescription = shownValue
     } else Modifier
     Row(Modifier.fillMaxWidth().heightIn(min = 56.dp).clickable(enabled = enabled, onClick = onClick)
-        .then(condition).padding(horizontal = 16.dp, vertical = if (compact) 12.dp else 16.dp),
+        .then(condition)
+        .then(if (disabledReason != null && !enabled) Modifier.semantics { stateDescription = disabledReason } else Modifier)
+        .padding(horizontal = 16.dp, vertical = if (compact) 12.dp else 16.dp),
         horizontalArrangement = Arrangement.spacedBy(16.dp), verticalAlignment = Alignment.CenterVertically) {
         Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(if (compact) 4.dp else 8.dp)) {
-            Text(label, style = MaterialTheme.typography.bodyLarge)
+            Text(label, style = MaterialTheme.typography.bodyLarge,
+                color = if (enabled) LocalContentColor.current else valueColor)
             Text(shownValue, style = MaterialTheme.typography.bodyMedium, color = valueColor)
             help?.let { Text(it, style = MaterialTheme.typography.bodyMedium, color = valueColor) }
         }
@@ -131,27 +134,45 @@ internal fun PodListTopAppBar(
     scrollBehavior: TopAppBarScrollBehavior? = null,
     compactTitle: Boolean = false,
     separateActions: Boolean = true,
-    titleVisible: Boolean = true
+    titleVisible: Boolean = true,
+    titleText: String? = null,
+    buttonSlots: Int = 0,
 ) = CompositionLocalProvider(LocalTooltipPosition provides TooltipAnchorPosition.Below) {
     val large = LocalDensity.current.fontScale >= 1.5f
     val colors = TopAppBarDefaults.topAppBarColors()
     val fraction = scrollBehavior?.state?.overlappedFraction ?: 0f
     val container = androidx.compose.ui.graphics.lerp(colors.containerColor, colors.scrolledContainerColor,
         androidx.compose.animation.core.FastOutLinearInEasing.transform(fraction))
-    val split = large && separateActions && titleVisible
     Surface(Modifier.fillMaxWidth(), color = container) {
-        Column(modifier.paneContent()) {
-            TopAppBar(title = title, navigationIcon = navigationIcon,
-                expandedHeight = when {
-                    large && titleVisible -> with(LocalDensity.current) { 56.sp.toDp() + 16.dp }
-                    compactTitle -> 56.dp
-                    else -> 64.dp
-                },
-                colors = TopAppBarDefaults.topAppBarColors(containerColor = container, scrolledContainerColor = container),
-                scrollBehavior = scrollBehavior, actions = { if (!split) actions() })
-            if (split) Row(Modifier.fillMaxWidth().padding(horizontal = 4.dp),
-                horizontalArrangement = Arrangement.End, verticalAlignment = Alignment.CenterVertically,
-                content = actions)
+        BoxWithConstraints(modifier.paneContent()) {
+            // The same directory can be beside a 592 dp detail or alone on a narrow cover.
+            // Reserve history even when Undo is hidden so its arrival cannot move the title.
+            // The five Library controls leave only 68dp for the title on a 328dp pane.
+            // Keep their order and tap areas, even as the history slot becomes active.
+            val narrow = !large && buttonSlots >= 5 && maxWidth < 360.dp
+            val titleStyle = if (narrow) MaterialTheme.typography.titleMedium else MaterialTheme.typography.titleLarge
+            val fits = if ((large || narrow) && titleVisible && titleText != null) {
+                val size = androidx.compose.ui.text.rememberTextMeasurer().measure(
+                    titleText, style = titleStyle, softWrap = false)
+                with(LocalDensity.current) { size.size.width.toDp() + 48.dp * buttonSlots + 32.dp <= maxWidth }
+            } else false
+            val split = (large || narrow) && separateActions && titleVisible && !fits
+            Column {
+                TopAppBar(title = {
+                    if (narrow) ProvideTextStyle(titleStyle, title) else title()
+                }, navigationIcon = navigationIcon,
+                    expandedHeight = when {
+                        large && fits -> with(LocalDensity.current) { maxOf(64.dp, 28.sp.toDp() + 16.dp) }
+                        large && titleVisible -> with(LocalDensity.current) { 56.sp.toDp() + 16.dp }
+                        compactTitle -> 56.dp
+                        else -> 64.dp
+                    },
+                    colors = TopAppBarDefaults.topAppBarColors(containerColor = container, scrolledContainerColor = container),
+                    scrollBehavior = scrollBehavior, actions = { if (!split) actions() })
+                if (split) Row(Modifier.fillMaxWidth().padding(horizontal = 4.dp),
+                    horizontalArrangement = Arrangement.End, verticalAlignment = Alignment.CenterVertically,
+                    content = actions)
+            }
         }
     }
 }
@@ -163,7 +184,7 @@ internal fun ContentDivider() {
 }
 
 @Composable
-internal fun EditorSheet(title: String, close: () -> Unit, done: (() -> Unit)? = null, doneEnabled: Boolean = true, doneLabel: Int = R.string.m4_done, content: @Composable ColumnScope.() -> Unit) {
+internal fun EditorSheet(title: String, close: () -> Unit, done: (() -> Unit)? = null, doneEnabled: Boolean = true, doneLabel: Int = R.string.m4_done, immediateChoice: Boolean = false, content: @Composable ColumnScope.() -> Unit) {
     val model = LocalAppModel.current
     FeedbackSheet(modifier = historyShortcuts(model), onDismissRequest = close, sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)) {
         Column(Modifier.fillMaxWidth().imePadding()) {
@@ -172,7 +193,11 @@ internal fun EditorSheet(title: String, close: () -> Unit, done: (() -> Unit)? =
                 content()
             }
             CommitActions(Modifier.padding(16.dp)) {
-                CommitButton(onClick = done ?: close, enabled = doneEnabled) { Text(stringResource(doneLabel)) }
+                if (immediateChoice) {
+                    ContentTextButton(onClick = close) { Text(stringResource(R.string.cancel)) }
+                } else {
+                    CommitButton(onClick = done ?: close, enabled = doneEnabled) { Text(stringResource(doneLabel)) }
+                }
             }
         }
     }
@@ -255,6 +280,7 @@ internal fun FocusedInputModifier(
     once: Boolean = false,
     focusRequest: MutableState<Long?>? = null,
     initialFocusHandled: MutableState<Boolean>? = null,
+    onExplicitFocus: () -> Unit = {},
 ): Modifier {
     val focus = remember { FocusRequester() }
     val browsing = LocalBrowsingState.current
@@ -273,6 +299,7 @@ internal fun FocusedInputModifier(
             firstVisit.value = true
             if (once) browsing?.focusedRoutes?.add(route)
             if (token != null && focusRequest.value == token) {
+                onExplicitFocus()
                 focusRequest.value = null
                 keyboard?.show()
             }

@@ -10,7 +10,6 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.drawWithContent
 import androidx.compose.ui.focus.onFocusChanged
 import androidx.compose.ui.graphics.Color
-import androidx.compose.ui.graphics.Shape
 import androidx.compose.ui.graphics.drawOutline
 import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.graphics.drawscope.inset
@@ -20,7 +19,8 @@ import androidx.compose.ui.unit.dp
 // Draw over Material's focus tint. Keep the ring inside the container so edge-to-edge
 // buttons are not clipped, and use the foreground colour even on inverse surfaces.
 @Composable
-private fun Modifier.buttonFocus(shape: Shape, color: Color, flush: Boolean = false): Modifier {
+private fun Modifier.buttonFocus(color: Color = MaterialTheme.colorScheme.primary, flush: Boolean = false): Modifier {
+    val shape = MaterialTheme.shapes.small
     var focused by remember { mutableStateOf(false) }
     return onFocusChanged { focused = it.isFocused }.drawWithContent {
         drawContent()
@@ -41,7 +41,7 @@ internal fun PodListButton(
     onClick: () -> Unit, modifier: Modifier = Modifier, enabled: Boolean = true,
     content: @Composable RowScope.() -> Unit
 ) {
-    Button(onClick, modifier.buttonFocus(ButtonDefaults.shape, MaterialTheme.colorScheme.onPrimary), enabled, content = content)
+    Button(onClick, modifier.buttonFocus(MaterialTheme.colorScheme.onPrimary), enabled, content = content)
 }
 
 @Composable
@@ -49,7 +49,7 @@ internal fun PodListFilledTonalButton(
     onClick: () -> Unit, modifier: Modifier = Modifier, enabled: Boolean = true,
     content: @Composable RowScope.() -> Unit
 ) {
-    FilledTonalButton(onClick, modifier.buttonFocus(ButtonDefaults.filledTonalShape, MaterialTheme.colorScheme.onSecondaryContainer),
+    FilledTonalButton(onClick, modifier.buttonFocus(),
         enabled, content = content)
 }
 
@@ -61,7 +61,7 @@ internal fun PodListOutlinedButton(
     contentPadding: PaddingValues = ButtonDefaults.ContentPadding,
     content: @Composable RowScope.() -> Unit
 ) {
-    OutlinedButton(onClick, modifier.buttonFocus(ButtonDefaults.outlinedShape, colors.contentColor), enabled,
+    OutlinedButton(onClick, modifier.buttonFocus(), enabled,
         colors = colors, border = border, contentPadding = contentPadding, content = content)
 }
 
@@ -73,8 +73,11 @@ internal fun PodListTextButton(
     flush: Boolean = false,
     content: @Composable RowScope.() -> Unit
 ) {
-    val shape = if (flush) MaterialTheme.shapes.extraSmall else ButtonDefaults.textShape
-    TextButton(onClick, modifier.buttonFocus(shape, colors.contentColor, flush), enabled,
+    // Flush actions need breathing room outside the label. Preserve their
+    // supplied foreground colour for contrast on inverse snackbar surfaces.
+    val focus = if (flush) modifier.buttonFocus(colors.contentColor, true)
+        else modifier.buttonFocus()
+    TextButton(onClick, focus, enabled,
         colors = colors, contentPadding = contentPadding, content = content)
 }
 

@@ -29,6 +29,15 @@ fun LocalDatabase.reversibleNamedPlaylist(id: String, name: String, at: Long): N
     NamedViewEdit(problem, inverse)
 }
 
+/** Apply only the selected effect to the latest choices. Two taps can share the same rendered frame. */
+fun LocalDatabase.reversibleAudioEdit(
+    id: String?, at: Long, update: (AudioChoices) -> AudioChoices
+): Pair<Change.SetAudioSettings, List<Change>> = transaction {
+    val current = (loadState().audioSettings ?: AudioSettings.Empty).choices(id)
+    val change = Change.SetAudioSettings(id, update(current))
+    change to if (change.settings == current) emptyList() else reversibleEdit(listOf(change), at)
+}
+
 /** Capture each inverse from current State and commit the whole edit atomically. */
 fun LocalDatabase.reversibleEdit(changes: List<Change>, at: Long): List<Change> = transaction {
     var inverse = emptyList<Change>()

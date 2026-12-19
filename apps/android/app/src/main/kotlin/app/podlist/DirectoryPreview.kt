@@ -7,6 +7,7 @@ import androidx.compose.foundation.lazy.items
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.runtime.*
+import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.compose.ui.res.stringResource
@@ -42,8 +43,8 @@ internal fun Playlist.previewRows(limit: Int = PreviewSize, fetch: (List<String>
 
 internal data class PreviewRows(val episodes: List<Row>, val showLatest: Boolean = false, val positions: Map<String, Double> = emptyMap())
 
-// A saved View can be empty for days. Keep its empty state and label any
-// suggestions separately so they cannot be mistaken for matching Episodes.
+// A saved View can be empty for days. Label suggestions separately so they
+// cannot be mistaken for matching Episodes.
 internal fun previewRowsOrLatest(rows: List<Row>, latest: () -> List<Row>): PreviewRows {
     if (rows.isNotEmpty()) return PreviewRows(rows)
     val suggestions = latest()
@@ -108,19 +109,6 @@ private fun PreviewEpisode(row: Row, data: ScreenData, session: Session, queue: 
     }
 }
 
-@Composable
-private fun EmptyViewHeading(view: View, open: (String) -> Unit) {
-    FlowRow(Modifier.fillMaxWidth().padding(horizontal = 16.dp),
-        horizontalArrangement = Arrangement.spacedBy(12.dp),
-        itemVerticalAlignment = androidx.compose.ui.Alignment.CenterVertically) {
-        Text(stringResource(R.string.preview_empty_view, view.name),
-            Modifier.semantics { heading() }, style = MaterialTheme.typography.titleMedium)
-        ContentTextButton(onClick = { open("view-edit:${view.id}") }) {
-            Text(stringResource(R.string.edit_conditions))
-        }
-    }
-}
-
 // This section is part of the directory's own scroll surface. The controls
 // above it are always reachable, even when a compact window is resized.
 @Composable
@@ -141,17 +129,29 @@ internal fun CompactDirectoryPreview(destination: Destination, data: ScreenData,
     val queue = playlist?.takeIf { destination == Destination.Playlists && !result.showLatest }
     val title = when {
         result.showLatest -> stringResource(R.string.preview_latest)
-        queue != null -> stringResource(R.string.m4_active_target, queue.name)
+        queue != null -> stringResource(R.string.preview_playlist, queue.name)
         else -> stringResource(R.string.preview_view, checkNotNull(view).name)
     }
     Column {
-        if (result.showLatest && destination == Destination.Views) {
-            Spacer(Modifier.height(12.dp))
-            EmptyViewHeading(checkNotNull(view), open)
-        }
         Section(title)
         for (row in result.episodes) key(row["id"]) {
             PreviewEpisode(row, data, session, queue, open, result.positions)
+        }
+    }
+}
+
+/** Give the same content the same heading, regardless of which directory suggested it. */
+@Composable
+internal fun DirectoryPreviewHeader(title: String, destination: Destination, useLatest: Boolean,
+                                    route: String?, open: (String) -> Unit) {
+    Box(Modifier.fillMaxWidth().heightIn(min = 64.dp).padding(horizontal = 16.dp, vertical = 8.dp),
+        contentAlignment = Alignment.CenterStart) {
+        Text(if (useLatest) stringResource(R.string.preview_latest) else title,
+            Modifier.semantics { heading() }, style = MaterialTheme.typography.titleLarge)
+    }
+    if (route != null && !useLatest) {
+        ContentTextButton(onClick = { open(route) }, modifier = Modifier.padding(horizontal = 16.dp)) {
+            Text(stringResource(if (destination == Destination.Views) R.string.preview_open_view else R.string.preview_open_playlist))
         }
     }
 }
@@ -164,7 +164,7 @@ internal fun DirectoryPreview(destination: Destination, data: ScreenData?, sessi
         LazyColumn(Modifier.fillMaxSize().safeDrawingPadding().paneContent(), contentPadding = PaddingValues(16.dp)) {
             item {
                 Text(stringResource(R.string.find_podcasts), Modifier.semantics { heading() }, style = MaterialTheme.typography.titleLarge)
-                Text(stringResource(R.string.podcast_search_help), Modifier.padding(vertical = 12.dp))
+                Text(stringResource(R.string.empty_library_search_help), Modifier.padding(vertical = 12.dp))
                 Text(stringResource(R.string.import_existing_subscriptions), color = MaterialTheme.colorScheme.onSurfaceVariant)
                 ContentTextButton(onClick = { open("settings") }) { Text(stringResource(R.string.settings)) }
             }
@@ -187,27 +187,17 @@ internal fun DirectoryPreview(destination: Destination, data: ScreenData?, sessi
     }
     val title = when (destination) {
         Destination.Views -> stringResource(R.string.preview_view, checkNotNull(view).name)
-        Destination.Playlists -> stringResource(R.string.m4_active_target, checkNotNull(playlist).name)
+        Destination.Playlists -> stringResource(R.string.preview_playlist, checkNotNull(playlist).name)
         Destination.Library -> stringResource(R.string.preview_latest)
     }
     key(session, destination, route) {
         val preview = rememberDirectoryRows(destination, data, session)
         val queue = playlist?.takeIf { destination == Destination.Playlists && preview?.showLatest == false }
-        LazyColumn(Modifier.fillMaxSize().safeDrawingPadding().paneContent(), contentPadding = PaddingValues(vertical = 12.dp)) {
+        LazyColumn(Modifier.fillMaxSize().safeDrawingPadding().paneContent(), contentPadding = PaddingValues(bottom = 12.dp)) {
             val result = preview
             val suggestForView = result?.showLatest == true && destination == Destination.Views
-            item {
-                if (suggestForView) {
-                    EmptyViewHeading(checkNotNull(view), open)
-                    return@item
-                }
-                Text(title, Modifier.padding(horizontal = 16.dp, vertical = 8.dp).semantics { heading() },
-                    style = MaterialTheme.typography.titleLarge)
-                if (route != null) {
-                    ContentTextButton(onClick = { open(route) }, modifier = Modifier.padding(horizontal = 16.dp)) {
-                        Text(stringResource(if (destination == Destination.Views) R.string.preview_open_view else R.string.preview_open_playlist))
-                    }
-                }
+            item(key = "preview-header") {
+                DirectoryPreviewHeader(title, destination, suggestForView, route, open)
             }
             if (result == null) {
                 item { Loading() }
@@ -227,8 +217,8 @@ internal fun DirectoryPreview(destination: Destination, data: ScreenData?, sessi
                     else -> EmptyState(R.string.preview_no_episodes, R.string.add_podcasts) { open("add-podcasts") }
                 }
             }
-            if (result.showLatest) item { Section(stringResource(R.string.preview_latest)) }
-            items(result.episodes, key = { it["id"] as String }) { row ->
+            if (result.showLatest && !suggestForView) item { Section(stringResource(R.string.preview_latest)) }
+            items(result.episodes, key = { it["id"] as String }, contentType = { "episode" }) { row ->
                 PreviewEpisode(row, data, session, queue, open, result.positions)
             }
         }

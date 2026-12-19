@@ -55,6 +55,11 @@ internal enum class Destination(val title: Int, val icon: Int, val selectedIcon:
     Library(R.string.library, R.drawable.ic_nav_library_outline, R.drawable.ic_nav_library_filled)
 }
 
+// On a cutout display the visible status bar can be shallower than the camera.
+@Composable
+internal fun Modifier.safeTopPadding(): Modifier =
+    windowInsetsPadding(WindowInsets.safeDrawing.only(WindowInsetsSides.Top))
+
 @Composable
 internal fun compactHeight(): Boolean =
     LocalWindowInfo.current.containerSize.height < with(LocalDensity.current) { 480.dp.roundToPx() }
@@ -91,6 +96,8 @@ internal fun PodListNavigationSuite(selected: Destination, select: (Destination)
         navigationBarItemColors = NavigationBarItemDefaults.colors(selectedTextColor = MaterialTheme.colorScheme.onSurface,
             selectedIconColor = MaterialTheme.colorScheme.onSecondaryContainer))
     val rail = useRail()
+    val insetRail = rail && !compactHeight()
+    val enlarged = LocalDensity.current.fontScale >= 1.5f
     val chrome = LocalContextualChrome.current
     val contextual = chrome?.hidden == true
     val hidden = compactKeyboardVisible() || (contextual && !rail)
@@ -105,10 +112,12 @@ internal fun PodListNavigationSuite(selected: Destination, select: (Destination)
         Destination.entries.forEach { target ->
             val label = resources.getString(target.title)
             item(enabled = rail || !contextual, selected = selected == target, onClick = { select(target) },
-                modifier = Modifier.keyboardOutline().semantics { text = AnnotatedString(label) },
+                modifier = Modifier.padding(top = if (insetRail && target == Destination.entries.first()) 12.dp else 0.dp)
+                    .then(if (!rail && enlarged) Modifier.heightIn(min = 96.dp) else Modifier)
+                    .keyboardOutline().semantics { text = AnnotatedString(label) },
                 icon = { Icon(painterResource(if (selected == target) target.selectedIcon else target.icon), contentDescription = null) },
                 colors = itemColors,
-                label = { Text(label, Modifier.padding(horizontal = if (rail) 6.dp else 0.dp).clearAndSetSemantics {}, textAlign = TextAlign.Center) })
+                label = { Text(label, Modifier.padding(horizontal = if (rail && enlarged) 12.dp else if (rail) 6.dp else 0.dp).clearAndSetSemantics {}, textAlign = TextAlign.Center) })
         }
     }) {
         // The bottom bar owns its own system inset. A rail leaves that edge to the content.
@@ -126,8 +135,15 @@ internal fun rememberRouteNavigator(
     destination: Destination,
     browsing: BrowsingState,
 ): ThreePaneScaffoldNavigator<String> {
-    val directive = calculatePaneScaffoldDirective(currentWindowAdaptiveInfoV2())
-    val layout = if (compactHeight()) directive.copy(maxHorizontalPartitions = 1) else directive
+    val window = currentWindowAdaptiveInfoV2()
+    val directive = calculatePaneScaffoldDirective(window)
+    // At double text size a flat inner display leaves only ~274 dp for titles
+    // after the rail, directory and Entry controls. Keep real hinge partitions.
+    val enlargedSingle = with(LocalDensity.current) {
+        fontScale >= 1.8f && LocalWindowInfo.current.containerSize.width < 960.dp.roundToPx() &&
+            window.windowPosture.hingeList.none { it.isSeparating }
+    }
+    val layout = if (compactHeight() || enlargedSingle) directive.copy(maxHorizontalPartitions = 1) else directive
     val current = remember { mutableStateOf<ThreePaneScaffoldNavigator<String>?>(null) }
     val navigator = key(layout.maxHorizontalPartitions) {
         val history = remember {
@@ -192,12 +208,12 @@ private fun PaneScaffold(navigator: ThreePaneScaffoldNavigator<String>, list: @C
             val above = with(LocalDensity.current) { (hinge.bounds.top - top.floatValue).coerceAtLeast(0f).toDp() }
             // Stacked panes share a reading column, including the app bars when scrolled.
             Box(Modifier.fillMaxWidth().height(above)) {
-                list()
+                CompositionLocalProvider(LocalTabletopDirectory provides true) { list() }
                 // A zero-width crease leaves adjacent lists with no visible boundary.
                 HorizontalDivider(Modifier.align(Alignment.BottomCenter), color = MaterialTheme.colorScheme.outline)
             }
             Spacer(Modifier.height(with(LocalDensity.current) { hinge.bounds.height.toDp() }))
-            BoxWithConstraints(Modifier.weight(1f).fillMaxWidth().consumeWindowInsets(WindowInsets.statusBars)) {
+            BoxWithConstraints(Modifier.weight(1f).fillMaxWidth().consumeWindowInsets(WindowInsets.safeDrawing.only(WindowInsetsSides.Top))) {
                 CompositionLocalProvider(LocalShortTabletop provides (maxHeight < 360.dp)) { detail() }
             }
         }
@@ -214,23 +230,18 @@ private fun PaneScaffold(navigator: ThreePaneScaffoldNavigator<String>, list: @C
         navigator = navigator,
         defaultBackBehavior = BackNavigationBehavior.PopLatest,
         listPane = { AnimatedPane(if (narrowDirectory) Modifier.preferredWidth(directoryWidth) else Modifier) { list() } },
-        detailPane = { AnimatedPane { detail() } }
+        detailPane = { AnimatedPane(Modifier.sheetPane()) { detail() } }
     )
 }
 
 // Only the lower pane can be this short in an otherwise tall, unfolded window.
 internal val LocalShortTabletop = compositionLocalOf { false }
 
-// Give bars the full pane surface. Constrain the controls, fields and reading
-// column inside it. On tablets leave more space at the outer edge than beside
-// the directory. Above/below a horizontal hinge both panes stay centered.
-@Composable
-internal fun Modifier.paneContent(): Modifier {
-    val tablet = LocalWindowInfo.current.containerSize.width >= with(LocalDensity.current) { 1000.dp.roundToPx() }
-    val alignment = if (tablet && currentWindowAdaptiveInfoV2().windowPosture.hingeList.none { it.isSeparating })
-        androidx.compose.ui.BiasAlignment.Horizontal(-0.65f) else Alignment.CenterHorizontally
-    return fillMaxWidth().wrapContentWidth(alignment).widthIn(max = 592.dp).fillMaxWidth()
-}
+internal val LocalTabletopDirectory = compositionLocalOf { false }
+
+// Keep full-width surfaces and center the reading column within its own pane.
+internal fun Modifier.paneContent(): Modifier =
+    fillMaxWidth().wrapContentWidth(Alignment.CenterHorizontally).widthIn(max = 592.dp).fillMaxWidth()
 
 /** Keep related actions and labels together without narrowing the directory or the transport. */
 @Composable

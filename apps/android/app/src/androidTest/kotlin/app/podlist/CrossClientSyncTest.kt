@@ -83,7 +83,7 @@ class CrossClientSyncTest {
                         model.status.value == SyncStatus.Offline && model.session.value?.db?.outbox()?.isNotEmpty() == true
                     }
                     click("Settings")
-                    val settings = SemanticsMatcher.keyIsDefined(SettingsScrollPosition)
+                    val settings = hasTestTag(SettingsListTag)
                     shown(settings)
                     compose.onNode(settings).performScrollToNode(flowControl("Server"))
                     click("Server")

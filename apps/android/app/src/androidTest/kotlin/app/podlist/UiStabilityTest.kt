@@ -294,8 +294,9 @@ class UiStabilityTest {
             val tiles = listOf(
                 resources.getString(R.string.speed_accessibility, speedValue),
                 resources.getString(R.string.sleep_off_accessibility),
-                resources.getString(R.string.episode),
-                resources.getString(R.string.entries_accessibility, now.nextCount)
+                resources.getString(R.string.episode_with_duration, resources.getString(R.string.episode), duration(1800.0)),
+                resources.getString(R.string.entries_accessibility,
+                    resources.getQuantityString(R.plurals.entries_up_next, now.nextCount, now.nextCount))
             )
             for (label in tiles) {
                 val tile = hasContentDescription(label) and hasClickAction()
