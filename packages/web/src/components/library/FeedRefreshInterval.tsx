@@ -28,6 +28,7 @@ export function FeedRefreshInterval({
     >
       <select
         id={id}
+        aria-describedby={`${id}-help`}
         value={String(minutes)}
         onChange={(event) => {
           const chosen = feedRefreshIntervals.find(([m]) => String(m) === event.target.value)

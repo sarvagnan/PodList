@@ -128,6 +128,7 @@ function SettingsScreen() {
           >
             <select
               id={`${id}-speed`}
+              aria-describedby={`${id}-speed-help`}
               value={String(settings.speed)}
               onChange={(event) => set({ speed: Number(event.target.value) })}
               className={fieldControl}
@@ -182,6 +183,7 @@ function SettingsScreen() {
           <SettingsRow label="Volume boost" htmlFor={`${id}-boost`} help="Evens out quiet voices">
             <select
               id={`${id}-boost`}
+              aria-describedby={`${id}-boost-help`}
               value={String(settings.volumeBoost)}
               onChange={(event) => set({ volumeBoost: event.target.value === "true" })}
               className={fieldControl}
@@ -199,6 +201,7 @@ function SettingsScreen() {
             <select
               className={fieldControl}
               id={`${id}-context`}
+              aria-describedby={`${id}-context-help`}
               value={String(replay)}
               onChange={(event) => {
                 resumeContext.set(event.target.value === "true")
@@ -302,6 +305,7 @@ function SettingsScreen() {
           >
             <button
               id={`${id}-start`}
+              aria-describedby={`${id}-start-help`}
               type="button"
               aria-label="Show getting started"
               onClick={() => showGettingStarted((to) => navigate({ to }))}

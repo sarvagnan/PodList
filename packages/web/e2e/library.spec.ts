@@ -33,10 +33,15 @@ test("a Subscription's settings save, and Unsubscribe then Add by feed address",
   await page.goto(`${demo.base}/library`)
   await page.getByRole("link", { name: "Slow Build", exact: true }).click()
   await expect(page.getByRole("heading", { name: "Slow Build", level: 1 })).toBeVisible()
-  await page.getByRole("combobox", { name: "Speed" }).selectOption("1.5")
+  await expect(
+    page.getByRole("combobox", { name: "Trim silence", exact: true })
+  ).toHaveAccessibleDescription(
+    "Speed through longer pauses while keeping the original Episode timeline."
+  )
+  await page.getByRole("combobox", { name: "Speed", exact: true }).selectOption("1.5")
   await onServer("/subscriptions", '"speed":1.5')
   await page.reload()
-  await expect(page.getByRole("combobox", { name: "Speed" })).toHaveValue("1.5")
+  await expect(page.getByRole("combobox", { name: "Speed", exact: true })).toHaveValue("1.5")
 
   await page.getByRole("button", { name: "Subscribed to Slow Build" }).click()
   await page.getByRole("button", { name: "Unsubscribe", exact: true }).click()
@@ -73,7 +78,7 @@ test("Podcast settings stay available over an open Episode without losing select
   const settings = page.getByRole("dialog", { name: "Settings for Deep Field" })
   await expect(settings).toBeInViewport()
   await expect(page.getByRole("button", { name: "Refresh", exact: true })).toHaveCount(1)
-  await settings.getByRole("combobox", { name: "Speed" }).selectOption("1.5")
+  await settings.getByRole("combobox", { name: "Speed", exact: true }).selectOption("1.5")
   await onServer("/subscriptions", '"speed":1.5')
   await settings.getByRole("button", { name: "Subscribed to Deep Field" }).click()
   await expect(settings.getByRole("button", { name: "Unsubscribe", exact: true })).toBeVisible()
@@ -82,7 +87,7 @@ test("Podcast settings stay available over an open Episode without losing select
   await expect(trigger).toBeFocused()
   await expect(panel).toBeVisible()
   await trigger.click()
-  await expect(settings.getByRole("combobox", { name: "Speed" })).toHaveValue("1.5")
+  await expect(settings.getByRole("combobox", { name: "Speed", exact: true })).toHaveValue("1.5")
   await settings.getByRole("button", { name: "Mark all Played" }).click()
   await expect(page.locator("main header")).toContainText("0 unplayed")
   await settings.getByRole("button", { name: "Close podcast settings" }).click()
@@ -93,7 +98,7 @@ test("Podcast settings stay available over an open Episode without losing select
   await expect(panel).toBeVisible()
   await page.keyboard.press("Escape")
   await expect(panel).toHaveCount(0)
-  await expect(page.getByRole("combobox", { name: "Speed" })).toHaveValue("1.5")
+  await expect(page.getByRole("combobox", { name: "Speed", exact: true })).toHaveValue("1.5")
 })
 
 test("Mark all Played is one step, with Undo", async ({ page }) => {
@@ -143,12 +148,12 @@ test("Settings keep the default speed and how long the Trash keeps Playlists", a
     .getByRole("navigation", { name: "Library and lists" })
     .getByRole("link", { name: "Settings" })
     .click()
-  await page.getByRole("combobox", { name: /^Speed/ }).selectOption("1.5")
+  await page.getByRole("combobox", { name: "Speed", exact: true }).selectOption("1.5")
   await page.getByRole("combobox", { name: "Keep deleted Playlists" }).selectOption("14")
   await onServer("/sync/pull?since=0", '"trashDays":14')
   await onServer("/sync/pull?since=0", '"speed":1.5')
   await page.reload()
-  await expect(page.getByRole("combobox", { name: /^Speed/ })).toHaveValue("1.5")
+  await expect(page.getByRole("combobox", { name: "Speed", exact: true })).toHaveValue("1.5")
   await expect(page.getByRole("combobox", { name: "Keep deleted Playlists" })).toHaveValue("14")
 })
 

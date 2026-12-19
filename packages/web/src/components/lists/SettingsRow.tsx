@@ -24,12 +24,17 @@ export function SettingsRow({
     // card's own width (a narrow side column too), not the window's.
     <div className="@container border-b last:border-b-0">
       <div className="flex min-h-14 flex-wrap items-center gap-x-3 gap-y-1 px-4 py-2.5">
-        <label htmlFor={htmlFor} className="min-w-40 flex-1 text-row font-medium">
-          {label}
+        <div className="min-w-40 flex-1 text-row font-medium">
+          <label htmlFor={htmlFor}>{label}</label>
           {help && (
-            <span className="block text-small font-normal text-muted-foreground">{help}</span>
+            <span
+              id={`${htmlFor}-help`}
+              className="block text-small font-normal text-muted-foreground"
+            >
+              {help}
+            </span>
           )}
-        </label>
+        </div>
         <div className="w-full @min-[28rem]:w-56">{children}</div>
       </div>
     </div>

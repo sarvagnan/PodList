@@ -386,6 +386,7 @@ function SubscriptionScreen() {
         >
           <select
             id={`${id}-rule`}
+            aria-describedby={`${id}-rule-help`}
             disabled={deviceId === ""}
             value={rule.mode}
             onChange={(event) =>
@@ -423,6 +424,7 @@ function SubscriptionScreen() {
       >
         <select
           id={`${id}-threshold`}
+          aria-describedby={`${id}-threshold-help`}
           value={subscription.playedThreshold === null ? "" : String(subscription.playedThreshold)}
           onChange={(event) =>
             setOverrides(overrides, event.target.value === "" ? null : Number(event.target.value))

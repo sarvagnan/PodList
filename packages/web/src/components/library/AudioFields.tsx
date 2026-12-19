@@ -93,6 +93,7 @@ export function AudioFields({
             <select
               className={fieldControl}
               id={id + key}
+              aria-describedby={`${id}${key}-help`}
               value={value}
               disabled={saving}
               onChange={(e) => void update(key, e.target.value)}
