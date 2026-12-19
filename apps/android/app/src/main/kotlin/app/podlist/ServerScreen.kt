@@ -39,6 +39,11 @@ internal fun ServerScreen(model: AppModel, current: String?, connected: (() -> U
     Column(Modifier.fillMaxSize().imePadding()
         .verticalScroll(rememberScrollState()).padding(16.dp), verticalArrangement = Arrangement.spacedBy(20.dp)) {
         Text(stringResource(R.string.connect_help), style = MaterialTheme.typography.bodyLarge)
+        ScanPairingCode(enabled = !checking) { origin, link ->
+            pairing = ""
+            model.setServerDraft(origin, "0,0")
+            model.connect(origin, link) { connected?.invoke() }
+        }
         var fieldValue by remember { mutableStateOf(TextFieldValue(input, draftSelection(selection, input.length))) }
         if (fieldValue.text != input) fieldValue = TextFieldValue(input, draftSelection(selection, input.length))
         OutlinedTextField(value = fieldValue, onValueChange = {

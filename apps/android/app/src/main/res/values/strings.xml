@@ -17,7 +17,15 @@
     <string name="this_device">This device</string>
     <string name="back">Back</string>
     <string name="connect_title">Connect to a server</string>
-    <string name="connect_help">Paste a pairing link into Server address or enter the HTTPS address and a code from Devices.</string>
+    <string name="connect_help">On an administrator device, open Settings → Devices and create a pairing link. Scan its QR code, paste the link or enter the address and code below.</string>
+    <string name="scan_pairing">Scan QR code</string>
+    <string name="scan_aim">Point the camera at the PodList QR code</string>
+    <string name="scan_permission">Allow camera access to scan, or paste the pairing link below.</string>
+    <string name="scan_camera_error">Camera unavailable. Try again or paste the pairing link below.</string>
+    <string name="scan_invalid">This is not a PodList invitation. Scan the QR code from Devices.</string>
+    <string name="scan_confirm">Connect to this server?</string>
+    <string name="scan_verify">Check that this address matches the server shown on your other device.</string>
+    <string name="scan_connect">Connect</string>
     <string name="pairing_code">Pairing code or link</string>
     <string name="pairing_error">Check administrator access or pair with a fresh code from Devices on your server.</string>
     <string name="devices_panel">Manage devices</string>

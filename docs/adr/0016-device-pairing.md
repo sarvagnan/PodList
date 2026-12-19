@@ -27,7 +27,9 @@ for each app or browser. Standard access includes reading and changing the entir
 Library. Only administrators manage devices, sharing, server name and recovery.
 Invitations are bound to the intended origin, expire after five minutes and are
 consumed transactionally. Cancel unused links. Anyone with the link can use it
-before it expires. The locally generated QR opens the browser on a phone.
+before it expires. To pair Android, choose **Scan QR code** inside PodList, then verify the server
+address and tap **Connect**. Using the phone’s regular Camera app instead opens
+a browser. Each scan uses the same locally generated invitation format.
 
 Paste the full link into Server Address on Mac, Android or Desktop. Mac and
 Android also accept an address plus code. In an existing Mac connection use

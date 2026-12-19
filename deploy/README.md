@@ -28,8 +28,8 @@ are trusted. Verify the Serve route to 127.0.0.1:8787 and keep Funnel off.
 Open `/devices` from the owner's signed-in Tailscale device and click **Set up
 this server**. Otherwise use the one-time code from
 `/srv/podlist/podlist.db.access.setup` through a private console. Save a recovery
-code offline, then create a fresh invitation for each client. A phone camera
-pairs the browser. Paste the link in the Android app to pair the app itself.
+code offline, then create a fresh invitation for each client. On Android use **Scan QR code** in PodList to pair the app. A scan with the
+regular Camera app pairs the browser.
 
 Keep the access database (`podlist.db.access`) private. Daily Library backups
 exclude it. Restoring only a Library on a new installation requires fresh

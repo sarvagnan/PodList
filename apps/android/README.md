@@ -259,6 +259,13 @@ end-of-sample timezone behavior are preserved.
 
 ## Connection and sync
 
+To pair, generate a link in **Settings → Devices** on an administrator browser.
+Choose **Connect to a server → Scan QR code** or use **Settings → This device →
+Server**. Verify the displayed HTTPS origin and tap **Connect**. CameraX and
+ZXing decode QR codes locally. Only a confirmed invitation reaches the server.
+The camera is optional. Pasting the link or entering the address and code works
+without camera access. The phone’s regular Camera app opens the browser instead.
+
 First run presents the agreed welcome: Start on this device or Connect to a server. Starting on this device persists a Standalone Device
 session, creates its Default Playlist and creates the three FirstRun.tsx starter
 Views once. Their creation and once-only marker commit atomically; deleting them

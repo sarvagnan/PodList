@@ -59,6 +59,11 @@ composeCompiler {
 }
 dependencies {
     implementation(project(":data"))
+    // Decode pairing invitations on-device, including on phones without Play services.
+    implementation("androidx.camera:camera-camera2:1.7.0")
+    implementation("androidx.camera:camera-view:1.7.0")
+    implementation("androidx.camera:camera-lifecycle:1.7.0")
+    implementation("com.google.zxing:core:3.5.4")
     implementation("androidx.media3:media3-exoplayer:1.11.1")
     implementation("androidx.media3:media3-session:1.11.1")
     implementation("androidx.work:work-runtime-ktx:2.12.0")

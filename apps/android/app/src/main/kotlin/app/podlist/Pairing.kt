@@ -54,13 +54,11 @@ internal class Pairing(context: Context) {
         var code = input.trim()
         var expected = session(origin)?.getString("serverId")
         if (code.contains("://")) {
-            val link = Uri.parse(code)
-            require(link.path == "/devices" && link.query == null && "${link.scheme}://${link.authority}" == origin)
-            val fields = Uri.parse("https://localhost/?" + link.encodedFragment)
-            val server = requireNotNull(fields.getQueryParameter("server"))
-            if (expected != null && expected != server) throw HttpFailure(409)
-            expected = server
-            code = requireNotNull(fields.getQueryParameter("pair"))
+            val link = requireNotNull(PairingLink.parse(code))
+            require(link.origin == origin)
+            if (expected != null && expected != link.serverId) throw HttpFailure(409)
+            expected = link.serverId
+            code = link.code
         }
         val body = JSONObject().put("action", "pair").put("name", "PodList on Android")
             .put("code", code).put("native", true).put("serverId", expected)

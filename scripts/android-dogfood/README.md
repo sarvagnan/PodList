@@ -10,6 +10,13 @@ Already have an older **PodList Test** build? Read **queue step 6** in the field
 2. Open **PodList Test** and choose **Start on this device**. Open **Library → +**, search for a podcast or paste a feed URL, then Subscribe. No account or PodList server is required. Use Wi-Fi and a public podcast you trust.
 3. Follow [the field guide](TESTS.md) starting with **smoke**. All checks work as a paper checklist. Use a real recording for audio quality, network interruptions and headset tests.
 
+## Pair with your server
+
+1. Connect the phone to the server’s private network. In an administrator browser on your computer, open **Settings → Devices → Create pairing link**.
+2. In PodList Test, choose **Connect to a server** on first launch or **Settings → This device → Server** later. Tap **Scan QR code** and allow camera access when prompted.
+3. Scan the QR on the computer. Verify the address before tapping **Connect**. A link works once and expires after five minutes. Create a fresh link for each device.
+4. If camera access is unavailable, paste the link or enter the address and code. Scanning with the regular Camera app opens a browser.
+
 ## Guided tests on your computer
 
 Extract the entire ZIP, open a terminal in the extracted PodList-Test folder and use Python 3.9 or later. No Python packages, Android Studio or USB connection are required for the guided checks.
