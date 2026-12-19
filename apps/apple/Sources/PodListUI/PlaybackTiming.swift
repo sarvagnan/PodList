@@ -14,6 +14,10 @@ extension TrimSilence {
 // inside a confirmed source-time interval. The tap never calls into AVPlayer,
 // allocates storage, waits for the main actor, or posts a task per render quantum.
 final class PauseTimeline: Sendable {
+    #if DEBUG
+    private let decodedEnd = Atomic<UInt64>(0)
+    var decodedThrough: Double { Double(bitPattern: decodedEnd.load(ordering: .relaxed)) }
+    #endif
     private final class Slot: Sendable { let value = Atomic<UInt64>(0) }
     private let ranges = (0..<64).map { _ in Slot() }
     private let speech = (0..<64).map { _ in Slot() }
@@ -21,6 +25,9 @@ final class PauseTimeline: Sendable {
     init(_ strength: Int32) { self.strength = strength }
 
     func record(since: Double, through: Double, onset: Double) {
+        #if DEBUG
+        if through.isFinite { decodedEnd.store(through.bitPattern, ordering: .relaxed) }
+        #endif
         if onset >= 0, onset.isFinite {
             speech[Int(onset * 5) % speech.count].value.store((onset + 1).bitPattern, ordering: .relaxed)
         }

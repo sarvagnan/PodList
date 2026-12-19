@@ -25,12 +25,22 @@ def meter(data):
     return tuple(float(re.search(label + r':\s*(\S+)', summary).group(1)) for label in ('I', 'Peak'))
 
 
-def render(lib, raw, normalize=1, speech=0, mono=0, boost=0, integer=False, frames=2048):
+def render(lib, raw, normalize=1, speech=0, mono=0, boost=0, integer=False, frames=2048, planar=False):
     a = lib.pl_create(RATE, 2)
     assert a
     try:
+        if planar:
+            left, right = raw[::2], raw[1::2]
+            start = time.process_time()
+            for i in range(0, len(left), frames):
+                lib.pl_render(a, left.buffer_info()[0] + i * left.itemsize,
+                              right.buffer_info()[0] + i * right.itemsize,
+                              min(frames, len(left) - i), normalize, speech, mono, boost)
+            result = array.array('f', raw)
+            result[::2], result[1::2] = left, right
+            return result, time.process_time() - start
         if integer:
-            data = array.array('h', (int(x * 32767) for x in raw))
+            data = raw[:] if raw.typecode == 'h' else array.array('h', (int(x * 32767) for x in raw))
             render_block = lib.pl_render_i16
             args = (normalize, speech, mono)
         else:
@@ -138,20 +148,25 @@ def compare(lib, reference, tmp):
     print('C reference vs Rust float and PCM16 passed. Native vs worklet max sample difference:',delta)
 
 
+def build(tmp):
+    ref = tmp/'reference.so'
+    lib = tmp/'effects.so'
+    scripts = Path(__file__).resolve().parent
+    subprocess.run(['cc', '-std=c11', '-O3', '-Wall', '-Werror', '-fPIC', '-shared',
+                    '-I'+str(SRC/'include'), scripts/'reference/PodListAudio.c', '-lm', '-o', ref], check=True)
+    subprocess.run(['rustc', '+stable', '--edition=2021', '--crate-type', 'cdylib',
+                    '-C', 'opt-level=3', '-C', 'panic=abort',
+                    scripts.parents[1]/'packages/audio/src/lib.rs', '-o', lib], check=True)
+    processor, reference = c.CDLL(str(lib)), c.CDLL(str(ref))
+    configure(processor)
+    configure(reference)
+    return processor, reference
+
+
 if __name__ == '__main__':
     with tempfile.TemporaryDirectory() as directory:
         tmp = Path(directory)
-        ref = tmp/'reference.so'
-        lib = tmp/'effects.so'
-        scripts = Path(__file__).resolve().parent
-        subprocess.run(['cc', '-std=c11', '-O3', '-Wall', '-Werror', '-fPIC', '-shared',
-                        '-I'+str(SRC/'include'), scripts/'reference/PodListAudio.c', '-lm', '-o', ref], check=True)
-        subprocess.run(['rustc', '+stable', '--edition=2021', '--crate-type', 'cdylib',
-                        '-C', 'opt-level=3', '-C', 'panic=abort',
-                        scripts.parents[1]/'packages/audio/src/lib.rs', '-o', lib],check=True)
-        processor, reference = c.CDLL(str(lib)), c.CDLL(str(ref))
-        configure(processor)
-        configure(reference)
+        processor, reference = build(tmp)
         compare(processor, reference, tmp)
         verify(processor)
         if len(sys.argv) > 1:

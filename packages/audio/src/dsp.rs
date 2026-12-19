@@ -4,6 +4,11 @@ use std::f64::consts::PI;
 #[path = "map.rs"]
 pub mod map;
 
+// Opt-in host experiment. Reuse the exact filters without exposing the DSP state via FFI.
+#[cfg(feature = "buffered-prototype")]
+#[path = "buffered_prototype.rs"]
+pub mod buffered;
+
 pub const SLICE: usize = 256;
 const HISTORY: usize = 30;
 

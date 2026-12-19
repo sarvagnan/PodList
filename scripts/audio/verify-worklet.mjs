@@ -7,7 +7,7 @@ const read = (file) =>
   readFileSync(new URL("../../packages/web/src/platform/" + file, import.meta.url))
 const module = new WebAssembly.Module(read("effects.wasm"))
 let Processor
-runInNewContext(read("effects-worklet.js").toString(), {
+const context = {
   AudioWorkletProcessor: class {
     port = {}
   },
@@ -15,8 +15,10 @@ runInNewContext(read("effects-worklet.js").toString(), {
     assert.equal(name, "podlist-effects")
     Processor = type
   },
-  sampleRate: 48000
-})
+  sampleRate: 48000,
+  currentTime: 0
+}
+runInNewContext(read("effects-worklet.js").toString(), context)
 const settings = {
   normalizeVolume: false,
   enhanceSpeech: "off",
@@ -51,19 +53,49 @@ console.log(
 
 // The native verification harness supplies identical stereo float samples and
 // render quantum sizes to both engines. Keep binary output out of the console.
-if (process.argv.length === 4) {
+if (process.argv.length >= 4) {
   const { writeFileSync } = await import("node:fs")
   const raw = new Float32Array(new Uint8Array(readFileSync(process.argv[2])).buffer)
   assert.equal(raw.length % 256, 0)
   const stereo = new Float32Array(raw.length)
+  const events = []
+  worklet.port.postMessage = (event) => events.push(event)
   worklet.port.onmessage({ data: "seek" })
   worklet.port.onmessage({
-    data: { ...settings, normalizeVolume: true, enhanceSpeech: "strong", monoAudio: true }
+    data: {
+      ...settings,
+      normalizeVolume: true,
+      enhanceSpeech: "strong",
+      monoAudio: true,
+      trimSilence: process.argv[4]
+    }
   })
   for (let offset = 0; offset < raw.length; offset += 256) {
+    context.currentTime = offset / (2 * context.sampleRate)
     for (let i = 0; i < 256; ++i) input[i % 2][i >> 1] = raw[offset + i]
     run()
     for (let i = 0; i < 256; ++i) stereo[offset + i] = output[i % 2][i >> 1]
   }
   writeFileSync(process.argv[3], stereo)
+  if (process.argv[4]) writeFileSync(process.argv[3] + ".json", JSON.stringify(events))
+}
+
+// A cached map is indexed by the media clock including playback speed and seek resets.
+{
+  const mapped = new Processor({
+    processorOptions: { module, settings: { ...settings, normalizeVolume: true } }
+  })
+  const send = (data) => mapped.port.onmessage({ data })
+  const samples = [new Float32Array(128).fill(0.1), new Float32Array(128).fill(0.1)]
+  send({ gains: new Float32Array([0.5, 0.5, 2, 2]) })
+  for (const [position, expected] of [
+    [0.2, 0.2],
+    [0, 0.05],
+    [4, 0.1]
+  ]) {
+    send("seek")
+    send({ position, clock: context.currentTime, rate: 1 })
+    mapped.process([samples], [output])
+    assert.ok(Math.abs(output[0][0] - expected) < 0.00001)
+  }
 }

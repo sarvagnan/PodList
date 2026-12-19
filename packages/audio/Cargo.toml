@@ -4,6 +4,13 @@ version = "0.1.0"
 edition = "2021"
 publish = false
 
+[features]
+buffered-prototype = []
+
+[[example]]
+name = "buffered"
+required-features = ["buffered-prototype"]
+
 [profile.release]
 panic = "abort"
 lto = true

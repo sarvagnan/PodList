@@ -48,11 +48,21 @@ jobs:
           rustup target add --toolchain stable wasm32-unknown-unknown aarch64-linux-android armv7-linux-androideabi i686-linux-android x86_64-linux-android
       - name: Check formatting, strict lints, unit tests and generated cases
         run: sh scripts/audio/check-rust.sh
+      - name: Install the independent loudness meter and plot filters
+        run: sudo apt-get update && sudo apt-get install -y ffmpeg
       - name: Check shipped and freshly compiled WebAssembly against the audio worklet
         run: |
-          node scripts/audio/verify-worklet.mjs
+          python3 scripts/audio/verify.py
           sh scripts/audio/build-wasm.sh
-          node scripts/audio/verify-worklet.mjs
+          python3 scripts/audio/quality.py
+      - name: Keep failed synthetic waveform and spectrum comparisons
+        if: failure()
+        uses: actions/upload-artifact@v4
+        with:
+          name: audio-diagnostics
+          path: test-results/audio/failures/
+          if-no-files-found: ignore
+          retention-days: 7
       - name: Audit locked dependencies including test tools
         working-directory: packages/audio
         run: |

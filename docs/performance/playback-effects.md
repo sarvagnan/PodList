@@ -1,6 +1,6 @@
 # Playback Settings and audio verification
 
-17 December 2026, development builds. All new effects start off. Connected Libraries need a [protocol 12](../protocol/README.md#version-negotiation) server to save them. An older reader that encounters a new audio edit must update to continue sync. Upgrade the server and participating clients before enabling effects in a shared Library.
+18 December 2026, development builds. All new effects start off. Connected Libraries need a [protocol 12](../protocol/README.md#version-negotiation) server to save them. An older reader that encounters a new audio edit must update to continue sync. Upgrade the server and participating clients before enabling effects in a shared Library.
 
 | Setting | Android | Mac | Web and Electron |
 | --- | --- | --- | --- |
@@ -52,6 +52,164 @@ A muted AVPlayer run with 2 seconds of quiet between right-channel signals confi
 
 The browser suite renders a one-sided signal through Chromium’s offline audio context and checks both output channels. It checks the detector at the first speech window, exercises a real media element switching from 1.25× to 2.5× and back, checks context recovery against a Chapter and simulates an unsupported browser. A separate worklet test covers a live mono change, seek reset, speech processing, normalization and transient control.
 
+## Waveform and listening checks
+
+Run `python3 -B scripts/audio/quality.py` from the project root with the same tools as the measurement script. CI uses synthetic signals only. The tests compare decoded samples, independently meter loudness and true peaks with FFmpeg, and save before/after waveforms, spectrograms and failure details under `test-results/audio/failures/` when a numerical comparison fails. For timing failures the plot shows the expected and observed playback rate, with native on the left channel and web on the right.
+
+- The speech test measures 80 Hz, 1 kHz, 3 kHz and 10 kHz after settling. It removes the fundamental in both phases and limits the remaining RMS signal to 0.5%. The 1 kHz advantage over 80 Hz must increase by at least 1 dB per strength. Seeded noise gain must stay below 3 dB for Light and 5 dB for Strong. These are regression budgets for this processor.
+- A quiet / loud / quiet sequence runs without a reset. The last two seconds of each ten-second segment must reach −16 ± 1.5 LUFS, and the whole signal must stay at or below −1 dBTP.
+- One-sided bursts around quiet room tone exercise all three trim strengths. The worklet and native rate changes must agree to the render block. Replay checks use the original media clock, including short pauses, seeks, Chapter floors and clearing a stale onset. The Android JVM tests check the removed frame counts, exact edges, splice amplitude and resumed marker in the original PCM.
+
+### Local recordings
+
+Pass local audio files with at least 24 seconds available at the requested offset. Each run creates a new directory under the ignored `test-results/audio/`. The clips, answer key and comparison files can contain private audio. Keep them local.
+
+~~~sh
+python3 -B scripts/audio/quality.py --offset 48 /path/to/interview.mp3 /path/to/music-bed.m4a
+# Set the directory printed by the command, with /adapters appended.
+export PODLIST_AUDIO_FIXTURES="$PWD/test-results/audio/listening-EXAMPLE/adapters"
+sh scripts/audio/build-apple.sh
+(cd apps/apple && swift test --filter recordingsMatchWebWorkletThroughAppleTap)
+(cd apps/android && ./gradlew :app:testDebugUnitTest --rerun \
+  --tests 'app.podlist.AudioBridgeTest' --tests 'app.podlist.PauseTrimmerTest' \
+  --tests 'app.podlist.ResumeContextTest')
+unset PODLIST_AUDIO_FIXTURES
+~~~
+
+The script meters the original excerpt and its normalized output. A separate stress test attenuates the first and last eight seconds by about 14 dB with short fades. Compare the last two seconds of each segment. Very quiet sources may reach the +12 dB gain limit. A recording can also contain an intentional pause, so the script reports real segment levels without imposing the synthetic steady-tone target.
+
+When enabling both the local PCM fixtures and the time-sensitive AVPlayer transport test, use `swift test --no-parallel` so the main-thread checks can sample playback throughout the test.
+
+For the same-input comparison, the script leaves headroom to avoid block-dependent peak limiting and uses the same stereo PCM16 input for all engines. The Mac AVFoundation tap and Android host JNI tests compare their output with the actual WebAssembly worklet run in Node, with normalization, Strong and mono enabled. The tolerances are 0.00001 for Float32 and one sample step for PCM16. Android also tests trimming on the original-level PCM and compares every 10 ms block with a peak above the detector's maximum quiet threshold, in order. Quiet sounds below that threshold still need listening checks.
+
+For a blind comparison, open `listen.m3u8` or play the numbered A/B files in order. Disable player EQ, loudness correction and crossfade. Keep the volume fixed and alternate which letter you hear first. Each recording has three independently randomized pairs comparing original with Light, Light with Strong, and uneven levels with normalization. The two sides are matched within 0.2 LU. Record clarity, fatigue, preference and timestamps for pumping, background hiss or harsh consonants in `ratings.csv` before opening `reveal.json`. Repeat on headphones and a small speaker. This is an informal listening check with no claimed standards certification.
+
+## Background analysis for downloads
+
+Completed downloads are analyzed locally on Android, Mac and web, including the shared Electron player. The clients also check existing downloads when opening a library. The scan runs independently of the Normalize Volume setting so that a later change of Library or podcast preferences can use the same data. Only playback with Normalize Volume enabled uses the result. The audio file, synchronized settings, playback position and listening history stay unchanged.
+
+The [shared Rust scanner](../../packages/audio/src/map.rs) reads at most 4,096 Float32 samples per call and computes K-weighted energy and peak over 100 ms source intervals. Version 2 follows speech over roughly two seconds using overlapping 400 ms loudness windows. During a drop in level it considers the loudest 400 ms in the next 1.2 seconds, so a quieter speaker can recover sooner. Ordinary adjustments are limited to 0.5 dB per 100 ms, with up to 1 dB of recovery after a large drop. For an upcoming peak the planner ramps down as late as possible at 2.5 dB per 100 ms, reserving 20% sample headroom at both ends of the interval. The playback limiter remains active. All smoothing happens during analysis. Starting mid-episode reads the precomputed curve at that instant. The versioned local `.audio.gain` file contains ten Float32 gain values per second, roughly 144 kB per hour plus a small header and SHA-256 checksum. The scanner handles mono and stereo at 8–192 kHz up to 24 hours. The app keeps one decoder active at a time per process or browser page. It retains the small analysis records while decoding and discards them after constructing the gain table.
+
+- [Android](../../apps/android/app/src/main/kotlin/app/podlist/DownloadAnalysis.kt) uses MediaExtractor and MediaCodec with PCM16 output on an IO dispatcher. Media3's source offset and the counts of rendered and skipped frames determine the lookup position.
+- [Mac](../../apps/apple/Sources/PodListUI/DownloadAnalysis.swift) reads AVAudioFile on a utility queue. The audio tap reads an immutable table published to its item and indexes it by source timestamps.
+- [Web and Electron](../../packages/web/src/platform/analysis.worker.ts) use a worker with Mediabunny and the available browser decoders on the completed OPFS file. Media-element clock samples anchor the worklet on seek, rate change, play, pause and time updates. This estimate can differ from exact source timestamps.
+
+Clients discard version 1 gain maps and rebuild them from local audio on the next analysis request. The native caches check file identity, length and modification time. The browser checks length and modification time and invalidates on replacement through DownloadStore. Deleting or replacing an episode discards the cache. Interrupted work can restart on the next library load. There is no persistent system service for analysis after the app quits. A corrupt, missing or unsupported map leaves ordinary processing available. Playback never waits for analysis. A table arriving during playback fades in over 50 ms. A seek with a ready table can use the gain at the new position immediately. Speech enhancement, mono, silence trimming and context replay retain their existing paths.
+
+### Download verification
+
+Run the native scanner and renderer on the same 24-second clips as the listening test. The [comparison](../../scripts/audio/downloaded.py) makes 12 seeks per clip and repeats them after introducing artificial level changes. It compares RMS level in the same 400 ms source window after a seek and during uninterrupted playback. This checks volume consistency. It does not time a seek or measure listener preference.
+
+~~~sh
+python3 -B scripts/audio/downloaded.py /path/to/listening-run/adapters/originals/*.wav
+~~~
+
+In the first version on 18 December the largest absolute cached level difference across 96 seeks on four recordings and their altered versions was 0.011 dB. All measured true peaks stayed at or below −1.9 dBTP. These are native Float32 results with 1,024-frame render packets. The Mac tap test verifies applied gain at two positions. The Android API 36 Boat test exercises local WAV and MP3 analysis, cache damage and replacement, trimmed playback and seeking. Chromium tests cover OPFS storage, the worker, replacement, damage recovery and deletion. Electron produced a local gain table for a 1,985-second synthetic MP3 while the demo server API was blocked. Sustained real-world playback and physical battery cost still need verification.
+
+### Comparing normalization quality
+
+Use the [offline comparison](../../scripts/audio/compare.py) to check whether better seek consistency comes at an audible cost. It uses the current native Rust engine with only Normalize Volume enabled. The app has no dependency on the quality models. Install uv, FFmpeg, a C compiler and stable Rust. The first run downloads Python packages including PyTorch and model data. The audio stays local.
+
+~~~sh
+PYTHONDONTWRITEBYTECODE=1 uv run --script scripts/audio/compare.py /path/to/listening-run/adapters/originals/*.wav
+python3 -B scripts/audio/summary.py test-results/audio/comparison-EXAMPLE
+~~~
+
+For longer local files use `--offset 48` to start 48 seconds in. Use offset zero on the previously extracted clips. The script prints a new private directory under `test-results/audio`. Wait for `Complete` before scoring. Each clip contributes one original and one artificially uneven trial. The summary gives each clip equal weight within its group. A missing sub-band has no eligible signal and is excluded from that mean.
+
+- **Playback levels.** The 24-second renders preserve their original output levels. For each engine the script meters integrated loudness and true peak, checks 12 fresh seeks against continuous playback and measures changes in applied gain between adjacent active 100 ms windows above −60 dBFS. The pre-break measure compares mean gain at 7–8 s against 6–7 s. A negative change on the uneven test can indicate early attenuation. Listen for changes in room noise or the ends of words.
+- **Waveform differences.** The [reference metrics](../../scripts/audio/perceptual.py) follow [FLAME’s comparison methodology](https://github.com/marcoarment/flame/blob/28370fe33d6177208f731a3ef1f290605d117a04/benchmarks/comparison/README.md#measurement) with adaptations for changing playback gain. The reference is the same decoded input for both outputs, including any injected level changes. Use its central 16 seconds, estimate one stereo lag within ±4,500 samples and apply one least-squares stereo gain per output. Both inputs to each model share any necessary attenuation before PCM16 conversion. ViSQOL uses the Python audio-mode port at 48 kHz, averaged across active channels. CDPAM uses four-second windows at 22.05 kHz, with distance multiplied by 1,000. The benchmark uses Metal where available and otherwise runs on CPU. The custom Bark diagnostics use 2,048-sample Hann windows with 50% overlap. The 10 ms residual removes a new common gain in each short interval to expose waveform changes. The harness must recover a delayed half-level signal and both models must rank it above a hard-clipped control.
+- **Interpretation.** Higher ViSQOL and lower CDPAM distance, spectral distance and masking ratios indicate greater similarity to the input. A deliberate change in dynamics can move every score. The models cannot establish listener preference or prove audible distortion. No bitrate equivalence is inferred.
+- **Listening.** Play `natural/listen.m3u8` at fixed device volume to judge real level changes. Use `matched/listen.m3u8` for a separate pass matched within 0.2 LU. Turn off loudness correction, EQ and crossfade. Each pass has independently shuffled pairs and balanced A/B assignments. Record A, B or tie and timestamps for artifacts in `ratings.csv`. Run the summary again after rating a full pass to see preference counts. Keep `reveal.json` closed until finished. It contains assignments, measured levels, source PCM hashes, control results and per-seek errors.
+
+#### Initial gain map, 18 December
+
+Four local 24-second excerpts (48–72 s) supplied 48 seek positions per condition. Both processors used 1,024-frame packets. The table gives means across the four clips, including the mean of their individual 95th percentiles. The model input was the central 16 seconds of each clip. All 16 outputs were aligned at zero lag.
+
+| Signal and processing | Mean absolute seek error, dB | 95th percentile gain step, dB | ViSQOL audio ↑ | CDPAM × 1,000 ↓ | Spectral distance, dB ↓ |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| Original, online | 2.4974 | 0.50 | 4.55 | 43.1 | 1.83 |
+| Original, downloaded | 0.0008 | 1.62 | 4.43 | 65.1 | 3.31 |
+| Uneven, online | 5.3833 | 1.00 | 3.95 | 115.1 | 5.45 |
+| Uneven, downloaded | 0.0007 | 1.28 | 3.74 | 124.4 | 6.35 |
+
+The downloaded map made seek levels repeatable. Its upper-end gain steps were larger on every clip, including all four originals. On the uneven versions, gain fell by an average of 2.75 dB in the second before the louder passage, versus a 0.04 dB rise online. The short-window residual was smaller with the map on uneven material (−55.6 versus −36.6 dB). The full-window scores include intentional gain changes. Listen around 7–9 and 15–17 seconds before attributing a score change to distortion. The matched pairs agreed at the meter's 0.1 LU resolution. No human preference has been recorded.
+
+#### Smoothed gain map, 18 December
+
+The repeat used the same eight input PCM hashes, 1,024-frame render packets, model settings and seek positions. Online results were unchanged to the reported precision. The rows below cover downloaded playback only.
+
+| Input | Mean absolute seek error, dB | 95th percentile gain step, dB | ViSQOL audio ↑ | CDPAM × 1,000 ↓ | Spectral distance, dB ↓ |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| Original | 0.0005 | 0.61 | 4.54 | 49.6 | 2.34 |
+| Uneven | 0.0006 | 0.73 | 3.86 | 115.4 | 5.69 |
+
+Both perceptual models moved closer to the input on all eight trials. The mean gain drop immediately before the synthetic break fell from 2.75 to 0.88 dB. The largest absolute mismatch across 96 seeks fell from 0.0111 to 0.0083 dB. True peaks stayed at or below −1.9 dBTP. Average integrated loudness rose by 0.43 LU on originals and 0.85 LU on uneven trials, so level-match the two renders before judging artifacts.
+
+All eight 95th-percentile steps decreased. The largest individual step measured in adjacent 100 ms audio windows increased on three trials, including a rise from 1.99 to 3.50 dB on the third uneven clip. These measurements depend on where the speech falls inside each window. They differ from the planner's limits at the interval boundaries. Include these passages when listening for pumping. Four short source excerpts and their artificial variants cannot establish a general listening preference.
+
+## Buffered analysis prototype
+
+18 December 2026. The [analysis and renderer](../../packages/audio/src/buffered_prototype.rs) and [host driver](../../packages/audio/examples/buffered.rs) require the opt-in Cargo feature `buffered-prototype`. The host experiment retains per-window timing flags and simulates progressive delivery. The download implementation above persists only normalization gain. Run the [comparison](../../scripts/audio/buffered.py) on local recordings from the repository root.
+
+~~~sh
+cargo +stable test --manifest-path packages/audio/Cargo.toml --locked --features buffered-prototype
+python3 -B scripts/audio/buffered.py --listen --offset 48 /path/to/*.mp3
+~~~
+
+The worker accepts 48 kHz stereo Float32 PCM in packets of 983 frames. Every 100 ms it publishes one 12-byte record containing K-weighted energy, sample peak, ten quiet flags and onset flags. This costs 432 kB per hour on disk before file overhead. The source-frame index stays fixed while the renderer applies gain or selects quiet frames to skip. The driver also checks the map against a single-pass analysis with different packet boundaries.
+
+The prototype uses the same planner as downloaded audio and publishes only stable gain values. The original experiment below used a centered 2.5 s estimate with a shorter correction window. Subsequent builds use the version 2 curve described above. One simulation starts with 1.6 s of decoded audio available. A second starts immediately using the online processor and blends into mapped gain over 50 ms after a simulated burst of buffered audio at 1 s. The first second must match online playback exactly. A separate process reloads the map using the same decoded source. Its uninterrupted output must match the first simulation sample for sample. The limiter uses a common block schedule in both paths.
+
+### Original prototype measurements
+
+The local trial used seconds 48–72 of four episodes, then repeated the experiment with the same simulated level changes as the listening checks. Each clip had 12 seeks, including positions near both transitions. For each processor, the seek error is the absolute RMS level difference in dB between the first 400 ms after a fresh seek and the corresponding 400 ms of uninterrupted playback with that processor. This measures level consistency, not elapsed seek time.
+
+- The 48 original seeks averaged 2.50 dB online and below 0.01 dB with the map. The 48 uneven seeks averaged 5.39 dB online and below 0.01 dB with the map. The largest mapped difference across both sets was 0.0062 dB.
+- The mapped originals measured −16.6 to −16.0 LUFS. Their true peaks stayed at or below −1.9 dBTP. Balanced trim removed 220, 0, 60 and 200 ms, matching the earlier Android checks. The detector finds sound after quiet, which may also be music or noise.
+- During the artificial break, the first second of one louder segment went from −9.9 to −15.1 LUFS. In another recording the quiet second immediately before the break fell from −17.6 to −21.3 LUFS. Listen for early attenuation and pumping. The +12 dB limit still applies.
+- On this Mac the timed analysis pass took roughly 11–18 ms per 24 s of PCM. This excludes decoding, scheduling, storage and network costs. The driver holds decoded clips in memory for comparison. Only the analysis queue and render scratch space are bounded independently of clip length.
+
+The prototype models decoded buffer availability. It has no platform decoder integration, sparse HTTP range cache or device battery measurements. The harness uses a digest of decoded samples for test identity. A persistent map for streaming would require a stable media identity that detects inserted ads and changes across range requests. The experiment exercises normalization, pause decisions and replay boundaries. Speech enhancement and mono remain on the existing path. A listening comparison is still needed before shipping.
+
+### Streaming and seeking
+
+On 18 December 2026 we streamed the same four 24 s excerpts as 48 kHz stereo, 128 kb/s MP3s. The [loopback origin](../../scripts/audio/transport/stream.py) waits 50 ms per media request, then sends 4 KiB chunks at 64,000 bytes/s with byte ranges enabled. The players ran muted at 1× with normalization enabled. The Boat repeat used four synthetic tones with gaps and matching encoding. No private recordings left the Mac for that run.
+
+| Player | Start | Seek to 3 s, buffered | Seek to 20 s, outside buffer | Largest observed decoded lead |
+| --- | ---: | ---: | ---: | ---: |
+| Android 15 emulator on Mac | 964 ms | 407 ms | 905 ms | 602 ms |
+| Android 16 emulator on Boat | 684 ms | 409 ms | 825 ms | 605 ms |
+| AVPlayer on Mac | 901 ms | 314 ms | 946 ms | 241 ms |
+| Chromium on Mac | 569 ms | 56 ms | 567 ms | ≤519 ms, clock estimate |
+
+The first three columns are medians across four clips per row. We timed from the play or seek request until the player clock passed the target by 50 ms, including polling. These are transport checks. They cannot establish speaker latency or compare physical devices. At the first seek the players reported loading through roughly 8–10 s. Between 0.3 and 1.5 s of playback we sampled the end of consumed PCM on Media3 and the audio tap's end timestamp on AVPlayer relative to playback. Web Audio provides no equivalent media timestamp. Its estimate counts all graph time since start, including silence, and verifies nonzero worklet output.
+
+The prototype needs 1.6 s of future PCM. None of the existing callbacks supplied that lead here. In separate Mac and Chromium runs an extra FFmpeg decoder at the origin took only the first contiguous 32 KiB already sent to each player. All eight trials produced 16 usable 100 ms records without a second request for analysis. Time from the first request through decoding and analysis varied from 0.79 to 2.04 s including process startup. The experiment proves that the bytes suffice for these MP3s. It does not establish client access to the compressed cache or uninterrupted analysis after a seek.
+
+Separately, the live PodList server returned the requested 64 KiB with HTTP 206 for all four episodes at both offset zero and 10 MiB. Median time to first byte on fresh connections was 2.02 s and 1.26 s respectively, including connection setup. These are network observations only.
+
+Keep streaming on the online processor at startup and on range misses. Completed downloads can supply a verified map once the background scan finishes. Never delay a seek to fetch analysis data.
+
+### Process cost and reproduction
+
+The [macOS benchmark](../../scripts/audio/transport/energy.py) rotates three paths after warmup. Each of six samples per path processes 384 s of already decoded audio at full speed. Median CPU time and estimated process energy per second of audio on an Apple silicon MacBook Air on AC power were 1.31 ms and 5.50 mJ online, 2.01 ms and 8.23 mJ for analysis plus rendering, and 1.52 ms and 6.44 mJ with a cached map. The kernel counters exclude the external decoder, network, playback hardware and real-time scheduling. Physical battery drain remains unmeasured.
+
+Run from the repository root with four clips from the local recording checks and the web effects Wasm built. The energy command builds the release example required by the optional `--prefix` check. Omit that flag for baseline latency.
+
+~~~sh
+clips=/path/to/listening-run/adapters/originals
+python3 -B scripts/audio/transport/energy.py "$clips"
+python3 -B scripts/audio/transport/stream.py "$clips" node scripts/audio/transport/web.mjs
+python3 -B scripts/audio/transport/stream.py --prefix "$clips" swift test --package-path apps/apple --filter streamingBufferProbe
+~~~
+
+For a disposable Android emulator, build and install the debug and instrumentation APKs with `-PpodlistCrossClientSync=true` to use AndroidJUnitRunner. On the emulator host run the following with synthetic MP3s named `1.mp3` through `4.mp3`. The [test](../../apps/android/app/src/androidTest/kotlin/app/podlist/StreamingBufferTest.kt) requires stereo 48 kHz audio with more than 20.5 s available. The script routes the emulator to its host loopback.
+
+~~~sh
+python3 -B scripts/audio/transport/stream.py --encoded /path/to/synthetic sh scripts/audio/transport/android.sh emulator-5554
+~~~
+
 ## Rust safety checks
 
 The production crate uses the standard library only. [Cargo lint rules](../../packages/audio/Cargo.toml) reject unchecked indexing, undocumented unsafe blocks, implicit unsafe operations, ignored results and explicit panic shortcuts. Signal processing and timing forbid unsafe code. Raw pointer conversion is isolated in the [native interface](../../packages/audio/src/lib.rs). Android checks byte capacity and alignment. Mac checks the number of channels, available bytes, alignment and separation of stereo planes. The caller still owns the lifetime of each native handle.
@@ -97,4 +255,4 @@ cargo +stable kani --output-format terse
 
 ## Limits
 
-Physical headphones, Bluetooth, battery and sustained device CPU costs, hardware output latency, real interviews, crosstalk, music beds, sibilance and background noise still need listening checks. The short spoken fixture does not establish perceptual quality. Live Apple network streams and production Electron playback require further verification. No server rollout or changes to iPhone controls are included.
+Physical headphones, Bluetooth, battery and sustained device CPU costs, hardware output latency, crosstalk, music beds, sibilance and background noise still need listening checks. Sample agreement does not establish perceptual quality. Live Apple network streams and production Electron playback with real recordings require further verification. No server rollout or changes to iPhone controls are included.

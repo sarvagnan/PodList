@@ -3,6 +3,8 @@
 #![deny(unsafe_op_in_unsafe_fn, unused_must_use)]
 mod dsp;
 mod timing;
+#[cfg(feature = "buffered-prototype")]
+pub use dsp::buffered;
 use dsp::{Effects, Processor, SLICE};
 use std::slice;
 #[cfg(test)]
