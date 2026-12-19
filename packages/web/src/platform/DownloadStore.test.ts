@@ -41,3 +41,87 @@ describe("DownloadStore (OPFS)", () => {
     }).pipe(Effect.provide(DownloadStore.layerWeb))
   )
 })
+
+function wave(level: number) {
+  const pcm = new Int16Array(44100 + 22)
+  const view = new DataView(pcm.buffer)
+  const tag = (index: number, name: string) =>
+    new Uint8Array(pcm.buffer, index, 4).set(new TextEncoder().encode(name))
+  tag(0, "RIFF")
+  view.setUint32(4, pcm.byteLength - 8, true)
+  tag(8, "WAVE")
+  tag(12, "fmt ")
+  view.setUint32(16, 16, true)
+  view.setUint16(20, 1, true)
+  view.setUint16(22, 1, true)
+  view.setUint32(24, 44100, true)
+  view.setUint32(28, 88200, true)
+  view.setUint16(32, 2, true)
+  view.setUint16(34, 16, true)
+  tag(36, "data")
+  view.setUint32(40, pcm.byteLength - 44, true)
+  for (let i = 22; i < pcm.length; i++) pcm[i] = level * Math.sin(i * 0.1)
+  return URL.createObjectURL(new Blob([pcm], { type: "audio/wav" }))
+}
+
+it.effect(
+  "analyzes a completed file, replaces its gain table and removes it with the file",
+  () =>
+    Effect.gen(function* () {
+      const { downloadGain } = yield* Effect.promise(() => import("./DownloadAnalysis.ts"))
+      const store = yield* DownloadStore
+      const folder = yield* Effect.promise(async () =>
+        (await navigator.storage.getDirectory()).getDirectoryHandle("downloads")
+      )
+      const load = (url: string) => Effect.promise(async () => downloadGain(url))
+      const quiet = wave(1200)
+      const loud = wave(19000)
+      yield* store.save("testgain", quiet)
+      const url = yield* store.playableUrl("testgain")
+      const gain = yield* load(url!)
+      expect(gain?.length).toBe(10)
+      expect(yield* load(url!)).toEqual(gain)
+      const cache = "testgain.audio.gain"
+      // A correctly checksummed table from the previous gain planner is stale.
+      const handle = yield* Effect.promise(() => folder.getFileHandle(cache))
+      const readCache = () => Effect.promise(async () => (await handle.getFile()).arrayBuffer())
+      const original = yield* readCache()
+      expect(new Float64Array(original, 32, 1)[0]).toBe(2)
+      yield* Effect.promise(async () => {
+        const old = original.slice(0)
+        new Float64Array(old, 32, 1)[0] = 1
+        new Uint8Array(old).set(
+          new Uint8Array(await crypto.subtle.digest("SHA-256", old.slice(32)))
+        )
+        const writer = await handle.createWritable()
+        await writer.write(old)
+        await writer.close()
+      })
+      expect(yield* load(url!)).toEqual(gain)
+      expect(new Uint8Array(yield* readCache())).toEqual(new Uint8Array(original))
+      yield* Effect.promise(async () => {
+        const writer = await (await folder.getFileHandle(cache)).createWritable()
+        await writer.write("broken")
+        await writer.close()
+      })
+      expect(yield* load(url!)).toEqual(gain)
+      yield* store.save("testgain", loud)
+      expect(downloadGain(url!)).toBeUndefined()
+      const second = yield* store.playableUrl("testgain")
+      const other = yield* load(second!)
+      expect(other![4]!).toBeLessThan(gain![4]!)
+      yield* store.remove("testgain")
+      expect(downloadGain(second!)).toBeUndefined()
+      expect(
+        yield* Effect.promise(() =>
+          folder.getFileHandle(cache).then(
+            () => true,
+            () => false
+          )
+        )
+      ).toBe(false)
+      URL.revokeObjectURL(quiet)
+      URL.revokeObjectURL(loud)
+    }).pipe(Effect.provide(DownloadStore.layerWeb)),
+  20000
+)

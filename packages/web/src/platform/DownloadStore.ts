@@ -1,3 +1,4 @@
+import { bindDownload, unbindDownload, scheduleAnalysis } from "./DownloadAnalysis.ts"
 import { Context, Data, Effect, Layer } from "effect"
 import { publisherAudioUrl } from "../lib/desktopSession.ts"
 
@@ -54,6 +55,10 @@ export class DownloadStore extends Context.Service<
           }
         })
       const objectUrls = new Map<string, string>()
+      // Reconciliation lists the same directory frequently. Backfill existing
+      // files once per store and bound the number of concurrent cache reads.
+      let initialList = true
+      let backfill = Promise.resolve()
 
       const fileFor = (episodeId: string) =>
         Effect.tryPromise(async () =>
@@ -101,6 +106,17 @@ export class DownloadStore extends Context.Service<
             await (handle as FileSystemFileHandle & { move(name: string): Promise<void> }).move(
               fileName(episodeId)
             )
+            const previous = objectUrls.get(episodeId)
+            unbindDownload(fileName(episodeId), previous)
+            if (previous) URL.revokeObjectURL(previous)
+            objectUrls.delete(episodeId)
+            // Reading, decoding or caching a map can never fail a completed transfer.
+            await directory.removeEntry(fileName(episodeId) + ".gain").catch(() => undefined)
+            void directory
+              .getFileHandle(fileName(episodeId))
+              .then((handle) => handle.getFile())
+              .then((file) => scheduleAnalysis(directory, file))
+              .catch(() => undefined)
             return { episodeId, bytes: received }
           },
           catch: (e) =>
@@ -110,9 +126,11 @@ export class DownloadStore extends Context.Service<
       const remove = (episodeId: string) =>
         Effect.promise(async () => {
           const objectUrl = objectUrls.get(episodeId)
+          unbindDownload(fileName(episodeId), objectUrl)
           if (objectUrl !== undefined) URL.revokeObjectURL(objectUrl)
           objectUrls.delete(episodeId)
           await directory.removeEntry(fileName(episodeId)).catch(() => undefined)
+          await directory.removeEntry(fileName(episodeId) + ".gain").catch(() => undefined)
           await directory.removeEntry(typeName(episodeId)).catch(() => undefined)
           await directory.removeEntry(`${fileName(episodeId)}.part`).catch(() => undefined)
         })
@@ -124,11 +142,17 @@ export class DownloadStore extends Context.Service<
         ).entries()) {
           if (handle.kind !== "file" || !name.endsWith(".audio")) continue
           const file = await (handle as FileSystemFileHandle).getFile()
+          if (initialList) {
+            backfill = backfill.then(async () => {
+              await scheduleAnalysis(directory, file)
+            })
+          }
           stored.push({
             episodeId: decodeURIComponent(name.slice(0, -".audio".length)),
             bytes: file.size
           })
         }
+        initialList = false
         return stored
       })
 
@@ -154,6 +178,7 @@ export class DownloadStore extends Context.Service<
             // A typed view of the stored file (no copy): untyped OPFS files don't play.
             const typed = new Blob([file.value], { type: yield* typeOf(episodeId) })
             const created = URL.createObjectURL(typed)
+            bindDownload(created, directory, file.value)
             objectUrls.set(episodeId, created)
             return created
           })

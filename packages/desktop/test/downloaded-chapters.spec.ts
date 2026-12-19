@@ -23,6 +23,26 @@ test("finds Chapters in a downloaded episode while the server is unreachable", a
     await expect(row.getByRole("button", { name: "Downloaded", exact: true })).toBeVisible()
     await row.getByRole("link", { name: "Joinery without screws" }).click()
     await expect(page.getByText("From downloaded audio", { exact: true })).toBeVisible()
+    // A complete 1,985-second MP3 should also produce a local gain table while offline.
+    await expect
+      .poll(
+        () =>
+          page.evaluate(async () => {
+            const directory = await (
+              await navigator.storage.getDirectory()
+            ).getDirectoryHandle("downloads")
+            for await (const name of (
+              directory as unknown as { keys(): AsyncIterable<string> }
+            ).keys()) {
+              if (name.endsWith(".audio.gain")) {
+                return (await (await directory.getFileHandle(name)).getFile()).size
+              }
+            }
+            return 0
+          }),
+        { timeout: 40000 }
+      )
+      .toBeGreaterThan(79000)
   } finally {
     await close(app)
     demo.stop()

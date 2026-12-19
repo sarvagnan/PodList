@@ -24,3 +24,14 @@ double pl_since(const PLAudio *audio);
 // Seconds throughout. Up to 64 initialized timestamps. Negative means no replay.
 double pl_resume(double elapsed, double paused, double position, double floor,
                  const double *boundaries, int count);
+
+// Off-thread only. Input holds 4096 interleaved float samples. The output
+// holds pl_scan_finish() gains, ten per second, until pl_scan_destroy().
+typedef struct PLScan PLScan;
+PLScan *pl_scan_create(int rate, int channels);
+void pl_scan_destroy(PLScan *scan);
+float *pl_scan_input(PLScan *scan);
+int pl_scan_push(PLScan *scan, uintptr_t samples);
+uintptr_t pl_scan_finish(PLScan *scan);
+const float *pl_scan_gains(PLScan *scan);
+void pl_gain(PLAudio *audio, float from, float to, int frames);

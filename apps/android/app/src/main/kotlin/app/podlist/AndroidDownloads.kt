@@ -57,6 +57,15 @@ class AndroidDownloads(private val context: Context, private val model: AppModel
     private val refreshLock = Mutex()
 
     init {
+        // Includes startup recovery, completed transfers, Undo and brought-over files.
+        scope.launch(Dispatchers.IO) {
+            var known = emptySet<String>()
+            status.collect { snapshot ->
+                val stored = snapshot.filterValues { it.phase == DownloadPhase.Stored }.keys
+                for (id in stored - known) files.stored(id)?.let { DownloadAnalysis.prepare(it) }
+                known = stored
+            }
+        }
         scope.launch { withContext(Dispatchers.IO) {
             context.cacheDir.listFiles().orEmpty().filter { it.name.startsWith("download-undo-") && it.lastModified() < System.currentTimeMillis() - 10 * 60_000L }.forEach { it.delete() }
         } }
@@ -142,6 +151,7 @@ class AndroidDownloads(private val context: Context, private val model: AppModel
                 val original = files.stored(episode) ?: return@withCommitLock null
                 val backup = File.createTempFile("download-undo-", ".audio", context.cacheDir)
                 check(original.renameTo(backup))
+                File(original.path + ".gain").delete()
                 session.db.execute("DELETE FROM download WHERE episode_id = ?", listOf(episode))
                 Triple(original, backup, row)
             } }
@@ -161,6 +171,7 @@ class AndroidDownloads(private val context: Context, private val model: AppModel
                 session.db.execute("INSERT OR REPLACE INTO download VALUES (?, ?, ?, ?)", listOf(episode, row["manual"], row["bytes"], row["saved_at"]))
             } else {
                 check(original.exists() && original.renameTo(backup))
+                File(original.path + ".gain").delete()
                 session.db.execute("DELETE FROM download WHERE episode_id = ?", listOf(episode))
             }
         } }

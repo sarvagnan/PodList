@@ -3,11 +3,89 @@ package app.podlist
 import app.podlist.domain.TrimSilence
 import java.nio.ByteBuffer
 import java.nio.ByteOrder
+import kotlin.math.abs
+import kotlin.math.sin
 import org.junit.Assert.*
 import org.junit.Test
 
 class PauseTrimmerTest {
     private val rate = 48000
+
+    @Test fun recordedSpeechKeepsEveryWindowAboveTheDetectorsPeakCeiling() {
+        // Independently compare the audible blocks, even where the decoder
+        // packet size is not an integer multiple of the 10 ms detector window.
+        fun audibleWindows(bytes: ByteArray): ByteArray {
+            val window = rate / 100 * 4
+            val samples = ByteBuffer.wrap(bytes).order(ByteOrder.LITTLE_ENDIAN)
+            val result = ByteBuffer.allocate(bytes.size)
+            for (i in bytes.indices step window) {
+                if ((i until i+window step 2).any { abs(samples.getShort(it).toInt()) >= 508 }) {
+                    result.put(bytes, i, window)
+                }
+            }
+            return result.array().copyOf(result.position())
+        }
+        for (file in recordingFixtures()) {
+            val source = file.parentFile!!.resolve("originals").resolve(file.name).recordingPcm()
+            val expected = audibleWindows(source)
+            assertTrue(expected.isNotEmpty())
+            var previous = source.size
+            for (level in TrimSilence.entries) {
+                val result = render(source, level, 4100)
+                assertTrue(result.size <= previous)
+                assertArrayEquals(expected, audibleWindows(result))
+                previous = result.size
+                println("${file.name} $level skipped ${(source.size - result.size) / (4 * rate / 1000)} ms")
+            }
+        }
+    }
+
+    @Test fun quietConsonantsAndResumeMarkersSurviveTrimmingInSourceTime() {
+        // Low-level breath and sibilant bursts bracket two seconds of room tone.
+        // Different frequencies on the two sides catch repeated or reversed edges.
+        val edge = rate / 10
+        val gap = rate * 2
+        val pcm = ShortArray(edge * 2 + gap) { i ->
+            val (amplitude, hz) = when {
+                i < edge -> 220 to 800
+                i < edge + gap -> 24 to 73
+                else -> 290 to 6700
+            }
+            (amplitude * sin(2 * Math.PI * hz * i / rate)).toInt().toShort()
+        }
+        val source = ByteBuffer.allocate(pcm.size * 2).order(ByteOrder.LITTLE_ENDIAN)
+        source.asShortBuffer().put(pcm)
+        for (level in TrimSilence.entries) {
+            val trim = PauseTrimmer(rate, 1, offset = 30.0)
+            val output = ByteBuffer.allocate(source.capacity()).order(ByteOrder.LITTLE_ENDIAN)
+            source.rewind()
+            while (source.hasRemaining()) {
+                val chunk = source.slice()
+                chunk.limit(minOf(514, source.remaining()))
+                trim.process(chunk, output, level, detect = true)
+                source.position(source.position() + chunk.position())
+            }
+            trim.drain(output)
+            val actual = ShortArray(output.position() / 2)
+            output.flip()
+            output.asShortBuffer().get(actual)
+            assertEquals(listOf(0, 48, 82, 118)[level.ordinal] * rate / 100L, trim.skipped)
+            assertEquals(pcm.size.toLong(), actual.size + trim.skipped)
+            val ending = actual.copyOfRange(actual.size - edge, actual.size)
+            assertArrayEquals(pcm.copyOf(edge), actual.copyOf(edge))
+            assertArrayEquals(pcm.copyOfRange(pcm.size - edge, pcm.size), ending)
+            // Any splice must stay within the original room-tone range.
+            for (i in edge until actual.size - edge) assertTrue(abs(actual[i].toInt()) <= 24)
+
+            val context = ResumeContext()
+            context.pause(0, 34.0)
+            val start = context.consume(15_000, 34.0, 30.0, trim.boundaries)!!
+            assertEquals(32.02, start, 1.0 / rate)
+            // Replaying from the source must recover the high frequency marker after 80 ms.
+            val frame = Math.round((start - 30.0 + .08) * rate).toInt()
+            assertArrayEquals(pcm.copyOfRange(frame, frame + edge), ending)
+        }
+    }
     private fun fixture(gap: Int, noise: Int = 0): ByteArray {
         // Speech in the right channel alone, followed by a quiet syllable.
         val result = ByteBuffer.allocate(4 * (rate + gap)).order(ByteOrder.LITTLE_ENDIAN)

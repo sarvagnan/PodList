@@ -26,6 +26,7 @@ export default defineProject({
   optimizeDeps: {
     include: [
       "react/jsx-dev-runtime",
+      "mediabunny",
       "@podlist/domain > saxes",
       "@base-ui/react/alert-dialog",
       "@base-ui/react/drawer",

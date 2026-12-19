@@ -21,12 +21,19 @@ internal object PcmEffects {
     external fun resume(elapsed: Double, paused: Double, position: Double, floor: Double, boundaries: DoubleArray): Double
     external fun create(rate: Int, channels: Int): Long
     external fun destroy(handle: Long)
+    external fun gain(handle: Long, from: Float, to: Float, frames: Int)
+    external fun scanCreate(rate: Int, channels: Int): Long
+    external fun scanDestroy(handle: Long)
+    external fun scanPush(handle: Long, buffer: ByteBuffer, offset: Int, length: Int): Boolean
+    external fun scanFinish(handle: Long): FloatArray?
     external fun render(handle: Long, output: ByteBuffer, frames: Int, normalize: Boolean, speech: Int, mono: Boolean)
 }
 
 internal class PodcastProcessor : BaseAudioProcessor() {
     @Volatile var options = AudioSettings.Empty.resolve("", false)
     private var handle = 0L
+    @Volatile var gain: DownloadGain? = null
+    private var sourceSeconds = 0.0
     @Volatile var detectBoundaries = false
     @Volatile var trimmedSeconds = 0.0
         private set
@@ -43,7 +50,8 @@ internal class PodcastProcessor : BaseAudioProcessor() {
         release()
         if (!isActive) return
         val format = inputAudioFormat
-        trimmer = PauseTrimmer(format.sampleRate, format.channelCount, metadata.positionOffsetUs / 1e6)
+        sourceSeconds = metadata.positionOffsetUs / 1e6
+        trimmer = PauseTrimmer(format.sampleRate, format.channelCount, sourceSeconds)
         if (PcmEffects.available) handle = PcmEffects.create(format.sampleRate, format.channelCount)
     }
 
@@ -61,7 +69,11 @@ internal class PodcastProcessor : BaseAudioProcessor() {
         val output = replaceOutputBuffer(input.remaining() + trim.capacity)
         val before = trim.skipped
         trim.process(input, output, settings.trimSilence, detectBoundaries)
-        if (trim.skipped != before) trimmedSeconds += (trim.skipped - before).toDouble() / trim.rate
+        if (trim.skipped != before) {
+            val removed = (trim.skipped - before).toDouble() / trim.rate
+            trimmedSeconds += removed
+            sourceSeconds += removed
+        }
         finish(output, settings)
     }
 
@@ -74,9 +86,17 @@ internal class PodcastProcessor : BaseAudioProcessor() {
 
     private fun finish(output: ByteBuffer, settings: ResolvedAudio) {
         output.flip()
+        val frames = output.remaining() / inputAudioFormat.bytesPerFrame
+        val start = sourceSeconds
+        sourceSeconds += frames.toDouble() / inputAudioFormat.sampleRate
         if (handle != 0L && output.hasRemaining() &&
             (settings.normalizeVolume || settings.monoAudio || settings.enhanceSpeech != EnhanceSpeech.Off)) {
-            PcmEffects.render(handle, output, output.remaining() / inputAudioFormat.bytesPerFrame,
+            if (settings.normalizeVolume) gain?.let { map ->
+                val from = map.at(start)
+                val to = map.at(sourceSeconds)
+                if (from.isFinite()) PcmEffects.gain(handle, from, if (to.isFinite()) to else from, frames)
+            }
+            PcmEffects.render(handle, output, frames,
                 settings.normalizeVolume, settings.enhanceSpeech.ordinal, settings.monoAudio)
         }
     }

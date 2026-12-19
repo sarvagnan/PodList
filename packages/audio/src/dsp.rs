@@ -1,6 +1,9 @@
 #![forbid(unsafe_code)]
 use std::f64::consts::PI;
 
+#[path = "map.rs"]
+pub mod map;
+
 pub const SLICE: usize = 256;
 const HISTORY: usize = 30;
 
@@ -49,6 +52,11 @@ pub struct Processor {
     cursor: usize,
     gain: f64,
     target: f64,
+    mapped: f64,
+    step: f64,
+    remaining: usize,
+    blend: f64,
+    started: bool,
     slew: f64,
     release: f64,
     limiter: f64,
@@ -119,6 +127,11 @@ impl Processor {
             cursor: 0,
             gain: 1.0,
             target: 1.0,
+            mapped: 1.0,
+            step: 0.,
+            remaining: 0,
+            blend: 0.,
+            started: false,
             limiter: 1.0,
             slew: pole(0.32),
             release: pole(0.12),
@@ -163,6 +176,21 @@ impl Processor {
         } else {
             10f64.powf(db.clamp(-18.0, 12.0) / 20.0)
         };
+    }
+
+    // One source-time ramp for the next render call. An already-playing
+    // stream crossfades over 50 ms. A freshly reset seek starts at mapped gain.
+    pub fn ramp(&mut self, from: f32, to: f32, frames: usize) {
+        self.remaining = 0;
+        if frames == 0 || ![from, to].iter().all(|g| (0.0..=4.).contains(g)) {
+            return;
+        }
+        self.mapped = f64::from(from);
+        self.step = f64::from(to - from) / frames as f64;
+        self.remaining = frames;
+        if !self.started {
+            self.blend = 1.;
+        }
     }
 
     // In-place planar or interleaved PCM. All scratch space is bounded independently
@@ -222,12 +250,21 @@ impl Processor {
             }) * (peak - self.envelope);
             let comp = 1.0 + self.clarity * ((0.19 - self.envelope) * 1.3).clamp(-0.25, 0.30);
             self.gain += self.slew * ((if fx.normalize { self.target } else { 1.0 }) - self.gain);
+            self.started = true;
+            let active = fx.normalize && self.remaining > 0;
+            let fade = 20. / self.rate as f64;
+            self.blend = (self.blend + if active { fade } else { -fade }).clamp(0., 1.);
+            let applied = self.gain + self.blend * (self.mapped - self.gain);
+            if self.remaining > 0 {
+                self.remaining -= 1;
+                self.mapped += self.step;
+            }
             for (state, v) in self.state.iter_mut().zip(x.iter_mut()).take(ch) {
                 let value = (*v * comp) as f64;
                 let weighted = state.highpass.apply(state.shelf.apply(value));
                 self.energy += weighted * weighted;
                 *v = (value
-                    * self.gain
+                    * applied
                     * if fx.boost && !fx.normalize {
                         1.9952623
                     } else {

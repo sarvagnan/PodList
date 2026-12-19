@@ -12,7 +12,7 @@ add_custom_command(OUTPUT ${archive}
     COMMAND ${RUSTC} +stable --edition=2021 --target ${target_${ANDROID_ABI}}
         --crate-name podlist_dsp --crate-type staticlib -C opt-level=3 -C panic=abort
         ${RUST_SRC}/lib.rs -o ${archive}
-    DEPENDS ${RUST_SRC}/lib.rs ${RUST_SRC}/dsp.rs ${RUST_SRC}/timing.rs VERBATIM)
+    DEPENDS ${RUST_SRC}/lib.rs ${RUST_SRC}/dsp.rs ${RUST_SRC}/timing.rs ${RUST_SRC}/map.rs VERBATIM)
 add_custom_target(podlist_dsp DEPENDS ${archive})
 add_library(podlist_audio SHARED AudioBridge.c)
 add_dependencies(podlist_audio podlist_dsp)

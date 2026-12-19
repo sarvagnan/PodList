@@ -14,6 +14,7 @@ import java.net.InetAddress
 import java.net.ServerSocket
 import java.nio.ByteBuffer
 import java.nio.ByteOrder
+import java.security.MessageDigest
 import java.util.concurrent.CountDownLatch
 import java.util.concurrent.TimeUnit
 import kotlin.concurrent.thread
@@ -26,6 +27,33 @@ class AudioEffectsDeviceTest {
     private val instrumentation = InstrumentationRegistry.getInstrumentation()
     private val context = instrumentation.targetContext
     private val rate = 48000
+
+    @Test fun downloadedGainUsesLocalAudioAndRecoversAfterDamage() = kotlinx.coroutines.runBlocking {
+        val file = File.createTempFile("download", ".audio", context.cacheDir)
+        val cache = File(file.path + ".gain")
+        try {
+            file.writeBytes(recording())
+            val first = checkNotNull(DownloadAnalysis.prepare(file))
+            assertTrue(first.at(0.2).isFinite())
+            assertTrue(first.at(4.1).isNaN())
+            val bytes = cache.readBytes()
+            assertEquals(2, ByteBuffer.wrap(bytes).int)
+            val old = bytes.copyOf(bytes.size - 32)
+            ByteBuffer.wrap(old).putInt(1)
+            cache.writeBytes(old + MessageDigest.getInstance("SHA-256").digest(old))
+            checkNotNull(DownloadAnalysis.prepare(file))
+            assertArrayEquals(bytes, cache.readBytes())
+            cache.writeBytes(bytes.copyOf(38))
+            assertEquals(first.at(0.2), checkNotNull(DownloadAnalysis.prepare(file)).at(0.2), 0f)
+            assertArrayEquals(bytes, cache.readBytes())
+            val other = File.createTempFile("new", ".audio", context.cacheDir)
+            other.writeBytes(recording().also { it.fill(0, 44) })
+            check(other.renameTo(file))
+            assertNotEquals(first.at(0.2), checkNotNull(DownloadAnalysis.prepare(file)).at(0.2), 0.01f)
+            check(file.delete())
+            assertNull(DownloadAnalysis.prepare(file))
+        } finally { file.delete(); cache.delete() }
+    }
 
     @Test fun nativeMonoAndNormalizerAreLinked() {
         assertTrue(PcmEffects.available)
@@ -46,9 +74,10 @@ class AudioEffectsDeviceTest {
         val file = File.createTempFile("effects", ".wav", context.cacheDir)
         try {
             file.writeBytes(bytes)
-            play(file.toURI().toString(), 1f)
-            play(file.toURI().toString(), 1.25f, seek = true)
-        } finally { file.delete() }
+            val gain = kotlinx.coroutines.runBlocking { checkNotNull(DownloadAnalysis.prepare(file)) }
+            play(file.toURI().toString(), 1f, gain = gain)
+            play(file.toURI().toString(), 1.25f, seek = true, gain = gain)
+        } finally { file.delete(); File(file.path + ".gain").delete() }
         ServerSocket(0, 1, InetAddress.getByName("127.0.0.1")).use { server ->
             server.soTimeout = 15000
             val serve = thread(isDaemon = true) {
@@ -67,8 +96,9 @@ class AudioEffectsDeviceTest {
         }
     }
 
-    private fun play(uri: String, speed: Float, seek: Boolean = false) {
+    private fun play(uri: String, speed: Float, seek: Boolean = false, gain: DownloadGain? = null) {
         val processor = PodcastProcessor().apply {
+            this.gain = gain
             options = ResolvedAudio(TrimSilence.Balanced, true, EnhanceSpeech.Light, true, false)
         }
         val done = CountDownLatch(1)

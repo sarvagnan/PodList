@@ -20,9 +20,72 @@ import Testing
         }
         try writer.write(from: buffer)
     }
-    let asset = AVURLAsset(url: file)
-    let item = AVPlayerItem(asset: asset)
-    let change = Change.setAudioSettings(subscriptionId: nil, settings: .init(monoAudio: true))
+    let pcm = try await renderTap(file, choices: .init(monoAudio: true))
+    #expect(pcm.count == 96000)
+    var error: Float = 0, peak: Float = 0
+    for i in stride(from: 48000, to: pcm.count, by: 2) {
+        error = max(error, abs(pcm[i] - pcm[i+1]))
+        peak = max(peak, abs(pcm[i]))
+    }
+    #expect(error < 0.001)
+    #expect(abs(peak - 0.1) < 0.002)
+}
+
+@MainActor @Test(.enabled(if: ProcessInfo.processInfo.environment["PODLIST_AUDIO_FIXTURES"] != nil))
+func recordingsMatchWebWorkletThroughAppleTap() async throws {
+    let path = try #require(ProcessInfo.processInfo.environment["PODLIST_AUDIO_FIXTURES"])
+    let files = try FileManager.default.contentsOfDirectory(at: URL(filePath: path),
+        includingPropertiesForKeys: nil).filter { $0.pathExtension == "wav" }
+    try #require(!files.isEmpty)
+    for file in files {
+        let expected = try Data(contentsOf: file.deletingPathExtension().appendingPathExtension("f32"))
+        let pcm = try await renderTap(file, choices: .init(normalizeVolume: true,
+                                                           enhanceSpeech: .strong, monoAudio: true))
+        try #require(expected.count == pcm.count * MemoryLayout<Float>.size)
+        let error = expected.withUnsafeBytes { buffer in
+            zip(pcm, buffer.bindMemory(to: Float.self)).reduce(Float.zero) { worst, pair in
+                let delta = abs(pair.0 - pair.1)
+                return delta.isFinite ? max(worst, delta) : .infinity
+            }
+        }
+        #expect(error < 0.00001, "Maximum error for \(file.lastPathComponent): \(error)")
+    }
+}
+
+@MainActor @Test func downloadGainReachesAudioTap() async throws {
+    let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+    try FileManager.default.createDirectory(at: root, withIntermediateDirectories: false)
+    defer { try? FileManager.default.removeItem(at: root) }
+    let wav = root.appendingPathComponent("source.wav")
+    let url = root.appendingPathComponent("stored.audio")
+    let format = try #require(AVAudioFormat(standardFormatWithSampleRate: 48000, channels: 2))
+    do {
+        let writer = try AVAudioFile(forWriting: wav, settings: format.settings)
+        let buffer = try #require(AVAudioPCMBuffer(pcmFormat: writer.processingFormat, frameCapacity: 96000))
+        buffer.frameLength = 96000
+        let planes = try #require(buffer.floatChannelData)
+        for i in 0..<96000 {
+            let value = (i < 48000 ? Float(0.02) : Float(0.65)) * sin(Float(i) * 0.1)
+            planes[0][i] = value
+            planes[1][i] = value
+        }
+        try writer.write(from: buffer)
+    }
+    try FileManager.default.moveItem(at: wav, to: url)
+    let map = try #require(DownloadAnalysis.prepare(url))
+    let pcm = try await renderTap(url, choices: .init(normalizeVolume: true))
+    try #require(pcm.count == 192000)
+    for (frame, level) in [(24000, Float(0.02)), (72000, Float(0.65))] {
+        let expected = try #require(map.at(Double(frame) / 48000)) * level
+        let peak = pcm[(2*frame)..<(2*frame + 256)].map(abs).max() ?? 0
+        #expect(abs(peak - expected) < 0.005)
+    }
+}
+
+@MainActor private func renderTap(_ file: URL, choices: AudioChoices) async throws -> [Float] {
+    let item = await AVPlayerAudio.item(for: file)
+    let asset = item.asset
+    let change = Change.setAudioSettings(subscriptionId: nil, settings: choices)
     let applied = StateRules.apply(.initial(), change: change, at: 0)
     let options = try #require(applied.audioSettings?.resolve("show", legacyBoost: false))
     await AudioProcessing.attach(to: item, effects: options)
@@ -35,8 +98,7 @@ import Testing
     output.audioMix = item.audioMix
     reader.add(output)
     try reader.start()
-    var frames = 0
-    var error: Float = 0, peak: Float = 0
+    var samples: [Float] = []
     while let sample = output.copyNextSampleBuffer() {
         let data = try #require(sample.dataBuffer)
         let count = sample.numSamples
@@ -45,15 +107,10 @@ import Testing
             CMBlockBufferCopyDataBytes(data, atOffset: 0, dataLength: $0.count, destination: $0.baseAddress!)
         }
         #expect(result == noErr)
-        for i in 0..<count where frames + i > 24000 {
-            error = max(error, abs(pcm[2*i] - pcm[2*i+1]))
-            peak = max(peak, abs(pcm[2*i]))
-        }
-        frames += count
+        samples.append(contentsOf: pcm)
     }
-    #expect(frames == 48000)
-    #expect(error < 0.001)
-    #expect(abs(peak - 0.1) < 0.002)
+    #expect(reader.status == .completed)
+    return samples
 }
 #endif
 

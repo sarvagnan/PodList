@@ -1,3 +1,4 @@
+import { downloadGain } from "./DownloadAnalysis.ts"
 import { ContextReplay } from "./ContextReplay.ts"
 import { resumeContext } from "../lib/remembered.ts"
 import { PlaybackSession } from "@podlist/domain"
@@ -112,6 +113,9 @@ export class Player extends Context.Service<
           restoreRate()
           worklet?.port.postMessage({ reset: true, seek, sequence: ++sequence }, [])
         }
+        // Web Audio quanta carry no source timestamp. Anchor to the actual
+        // media clock on starts, seeks, rate changes and periodic updates.
+        let syncGain: (() => void) | undefined
         const connectTiming = (node: AudioWorkletNode, ctx: AudioContext) => {
           node.port.onmessage = ({ data }) => {
             if (
@@ -148,6 +152,7 @@ export class Player extends Context.Service<
           restoreRate()
           replay.clear()
           pendingStart = null
+          syncGain = undefined
           cleanup()
           audio.pause()
           audio.removeAttribute("src")
@@ -214,6 +219,20 @@ export class Player extends Context.Service<
                   }
                   worklet = node
                   connectTiming(node, ctx)
+                  void downloadGain(candidate.url)?.then((gains) => {
+                    if (!gains || node !== worklet || audio !== element) return
+                    node.port.postMessage({ gains }, [])
+                    syncGain = () =>
+                      node.port.postMessage(
+                        {
+                          position: element.currentTime,
+                          clock: ctx.currentTime,
+                          rate: element.paused || element.seeking ? 0 : element.playbackRate
+                        },
+                        []
+                      )
+                    syncGain()
+                  })
                   node.onprocessorerror = bypass
                   node.port.postMessage(track?.effects ?? effects, [])
                   node.connect(ctx.destination)
@@ -257,6 +276,7 @@ export class Player extends Context.Service<
             [
               "playing",
               () => {
+                syncGain?.()
                 clearTimer()
                 resetTiming()
                 offer(PlayerEvent.Playing())
@@ -265,6 +285,7 @@ export class Player extends Context.Service<
             [
               "pause",
               () => {
+                syncGain?.()
                 resetTiming()
                 offer(PlayerEvent.Paused())
               }
@@ -274,6 +295,7 @@ export class Player extends Context.Service<
               "seeking",
               () => {
                 resetTiming(true)
+                syncGain?.()
                 offer(PlayerEvent.Discontinuity())
               }
             ],
@@ -284,7 +306,14 @@ export class Player extends Context.Service<
                 offer(PlayerEvent.Discontinuity())
               }
             ],
-            ["ratechange", () => offer(PlayerEvent.Discontinuity())],
+            ["seeked", () => syncGain?.()],
+            [
+              "ratechange",
+              () => {
+                syncGain?.()
+                offer(PlayerEvent.Discontinuity())
+              }
+            ],
             [
               "ended",
               () => {
@@ -294,7 +323,8 @@ export class Player extends Context.Service<
             ],
             [
               "timeupdate",
-              () =>
+              () => {
+                syncGain?.()
                 offer(
                   PlayerEvent.Position({
                     seconds: element.currentTime,
@@ -302,6 +332,7 @@ export class Player extends Context.Service<
                     duration: Number.isFinite(element.duration) ? element.duration : null
                   })
                 )
+              }
             ],
             [
               "error",

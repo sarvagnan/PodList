@@ -208,6 +208,9 @@ unsafe extern "C" fn pl_resume(
 mod wasm {
     use super::*;
     use std::cell::RefCell;
+    pub(super) fn set_gain(from: f32, to: f32, frames: usize) {
+        STATE.with_borrow_mut(|w| w.audio.dsp.ramp(from, to, frames));
+    }
     struct Worklet {
         audio: Audio,
         pcm: [[f32; 2048]; 2],
@@ -279,4 +282,50 @@ thread_local! {static BOUNDARIES: std::cell::RefCell<[f64;64]> = const {std::cel
 #[no_mangle]
 extern "C" fn resume_input() -> *mut f64 {
     BOUNDARIES.with_borrow_mut(|v| v.as_mut_ptr())
+}
+
+// The background decoder owns this handle and writes <=4096 interleaved
+// Float32 samples per call. Both returned pointers expire on destruction.
+use dsp::map::Scan;
+#[no_mangle]
+extern "C" fn pl_scan_create(rate: i32, channels: i32) -> *mut Scan {
+    if !(8000..=192000).contains(&rate) || !(1..=2).contains(&channels) {
+        return std::ptr::null_mut();
+    }
+    Box::into_raw(Box::new(Scan::new(rate as usize, channels as usize)))
+}
+#[no_mangle]
+unsafe extern "C" fn pl_scan_destroy(ptr: *mut Scan) {
+    if !ptr.is_null() {
+        // SAFETY: unique ownership returned once after the last read of gains.
+        drop(unsafe { Box::from_raw(ptr) });
+    }
+}
+#[no_mangle]
+extern "C" fn pl_scan_input(scan: &mut Scan) -> *mut f32 {
+    scan.input.as_mut_ptr()
+}
+#[no_mangle]
+extern "C" fn pl_scan_push(scan: &mut Scan, samples: usize) -> i32 {
+    scan.push(samples) as i32
+}
+#[no_mangle]
+extern "C" fn pl_scan_finish(scan: &mut Scan) -> usize {
+    scan.finish().len()
+}
+#[no_mangle]
+extern "C" fn pl_scan_gains(scan: &mut Scan) -> *const f32 {
+    scan.finish().as_ptr()
+}
+#[no_mangle]
+extern "C" fn pl_gain(audio: Option<&mut Audio>, from: f32, to: f32, frames: i32) {
+    if let Some(audio) = audio {
+        audio.dsp.ramp(from, to, frames.max(0) as usize);
+    }
+}
+
+#[cfg(target_arch = "wasm32")]
+#[no_mangle]
+extern "C" fn ramp(from: f32, to: f32, frames: usize) {
+    wasm::set_gain(from, to, frames)
 }

@@ -25,10 +25,12 @@ public struct AudioFiles: Sendable {
         try FileManager.default.moveItem(at: partial, to: staging)
         defer { try? FileManager.default.removeItem(at: staging) }
         guard rename(staging.path, target(id).path) == 0 else { throw CocoaError(.fileWriteUnknown) }
+        try? FileManager.default.removeItem(at: target(id).appendingPathExtension("gain"))
         return bytes
     }
     public func remove(_ id: String) throws {
         let file = target(id)
         if FileManager.default.fileExists(atPath: file.path) { try FileManager.default.removeItem(at: file) }
+        try? FileManager.default.removeItem(at: file.appendingPathExtension("gain"))
     }
 }

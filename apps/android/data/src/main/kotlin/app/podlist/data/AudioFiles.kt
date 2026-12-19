@@ -28,7 +28,11 @@ class AudioFiles(private val directory: File) {
         if (original.length() != expectedBytes) throw IOException("Stored download is incomplete: $id")
         destination.save(destinationId, listOf("stored")) { _, output -> original.inputStream().use { it.copyTo(output) } }
     }
-    fun remove(id: String) { val file = target(id); check(!file.exists() || file.delete()) }
+    fun remove(id: String) {
+        val file = target(id)
+        check(!file.exists() || file.delete())
+        File(file.path + ".gain").delete()
+    }
     fun clearPartials() { directory.listFiles().orEmpty().filter { it.name.endsWith(".part") }.forEach { it.delete() } }
     fun save(id: String, candidates: List<String>, transfer: (String, OutputStream) -> Long): Long {
         var failure: IOException? = null
@@ -38,6 +42,7 @@ class AudioFiles(private val directory: File) {
                 val bytes = partial.outputStream().use { transfer(url, it) }
                 if (bytes <= 0 || partial.length() != bytes) throw IOException("Incomplete audio transfer")
                 if (!partial.renameTo(target(id))) throw IOException("Cannot commit audio file")
+                File(target(id).path + ".gain").delete()
                 return bytes
             } catch (error: AudioTransferCancelled) { throw error }
             catch (error: IOException) { failure = error }

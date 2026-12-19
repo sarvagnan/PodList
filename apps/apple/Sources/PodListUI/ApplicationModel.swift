@@ -459,7 +459,12 @@ public final class ApplicationModel {
         if automaticSync {
             let databaseKey = address.map { store.databaseID(for: $0.origin.absoluteString) } ?? "standalone"
             let directory = try Self.audioDirectory(databaseKey)
-            let downloads = try DownloadStore(directory: directory, identifier: "app.podlist.audio." + databaseKey) { [weak self] statuses in
+            let downloads = try DownloadStore(directory: directory, identifier: "app.podlist.audio." + databaseKey,
+                onStored: { file in
+                    #if os(macOS)
+                    DownloadAnalysis.schedule(file)
+                    #endif
+                }) { [weak self] statuses in
                 Task { @MainActor in
                     guard let self, self.generation == token else { return }
                     guard self.downloadStatuses != statuses else { return }

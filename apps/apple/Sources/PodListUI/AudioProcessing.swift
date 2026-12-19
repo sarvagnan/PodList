@@ -14,6 +14,7 @@ private struct RenderState {
     let mono: Int32
     let boost: Int32
     let timeline: PauseTimeline?
+    let analysis: DownloadAnalysis?
 }
 
 @MainActor enum AudioProcessing {
@@ -39,10 +40,13 @@ private struct RenderState {
     static func attach(to item: AVPlayerItem, effects: ResolvedAudio, timeline: PauseTimeline? = nil) async {
         guard let tracks = try? await item.asset.loadTracks(withMediaType: .audio), !Task.isCancelled else { return }
         let mix = AVMutableAudioMix()
+        let url = (item.asset as? AVURLAsset)?.url
+        let analysis = url.flatMap { effects.normalizeVolume && $0.isFileURL && $0.pathExtension == "audio"
+            ? DownloadAnalysis.request($0) : nil }
         mix.inputParameters = tracks.compactMap { track in
             var initial = RenderState(normalize: effects.normalizeVolume ? 1 : 0,
                 speech: effects.enhanceSpeech == .strong ? 2 : effects.enhanceSpeech == .light ? 1 : 0,
-                mono: effects.monoAudio ? 1 : 0, boost: effects.volumeBoost ? 1 : 0, timeline: timeline)
+                mono: effects.monoAudio ? 1 : 0, boost: effects.volumeBoost ? 1 : 0, timeline: timeline, analysis: analysis)
             return withUnsafeMutablePointer(to: &initial) { options in
                 var callbacks = MTAudioProcessingTapCallbacks(version: kMTAudioProcessingTapCallbacksVersion_0,
                     clientInfo: options, init: { _, info, storage in
@@ -81,6 +85,10 @@ private struct RenderState {
                             timeline.record(since: pl_since(processor), through: range.end.seconds, onset: pl_onset(processor))
                         }
                         guard state.normalize != 0 || state.speech != 0 || state.mono != 0 || state.boost != 0 else { return }
+                        if let gain = state.analysis?.ready.load(), range.isValid,
+                           let from = gain.at(range.start.seconds) {
+                            pl_gain(processor, from, gain.at(range.end.seconds) ?? from, frames)
+                        }
                         pl_render(processor, left, right, frames,
                                   state.normalize, state.speech, state.mono, state.boost)
                     })

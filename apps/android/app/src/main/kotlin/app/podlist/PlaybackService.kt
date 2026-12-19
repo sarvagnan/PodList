@@ -93,6 +93,7 @@ class PlaybackService : MediaLibraryService(), PlaybackHost {
     private var generation = 0L
     private var internalChange = false
     private val processor = PodcastProcessor()
+    private var analysis: Job? = null
     override val trimmedSeconds get() = processor.trimmedSeconds
     private val contextResume = ResumeContext()
     private var enhancer: LoudnessEnhancer? = null
@@ -358,6 +359,16 @@ class PlaybackService : MediaLibraryService(), PlaybackHost {
     }
     private fun loadSource(position: Double, speed: Float, play: Boolean) {
         generation++
+        analysis?.cancel()
+        processor.gain = null
+        val local = Uri.parse(candidates[candidate])
+        if (local.scheme == "file") local.path?.let { path ->
+            analysis = scope.launch {
+                val map = withContext(Dispatchers.IO) { DownloadAnalysis.prepare(java.io.File(path)) }
+                ensureActive()
+                processor.gain = map
+            }
+        }
         internalChange = true
         audio.setMediaItem(item(), (position.coerceAtLeast(0.0) * 1000).toLong())
         audio.setPlaybackSpeed(speed)

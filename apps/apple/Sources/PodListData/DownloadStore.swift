@@ -28,9 +28,11 @@ public actor DownloadStore {
     private var planTask: Task<Void, any Error>?
     private var started = false
     private var suspended = false
+    private let onStored: @Sendable (URL) -> Void
     private let changed: @Sendable ([String: DownloadStatus]) -> Void
 
     public init(directory: URL, identifier: String, transport: (any AudioDownloadTransport)? = nil,
+                onStored: @escaping @Sendable (URL) -> Void = { _ in },
                 changed: @escaping @Sendable ([String: DownloadStatus]) -> Void = { _ in }) throws {
         self.identifier = identifier
         files = try AudioFiles(directory: directory)
@@ -39,6 +41,7 @@ public actor DownloadStore {
             manifest = try JSONDecoder().decode(DownloadManifest.self, from: Data(contentsOf: manifestURL))
         } else { manifest = DownloadManifest() }
         self.transport = transport ?? URLSessionAudioTransport(identifier: identifier, directory: directory)
+        self.onStored = onStored
         self.changed = changed
     }
     public func start() async throws {
@@ -53,6 +56,7 @@ public actor DownloadStore {
             try? FileManager.default.removeItem(at: file)
         }
         try publish(); pump()
+        for (id, status) in manifest.statuses where status.phase == .stored { onStored(files.target(id)) }
     }
     func settle() async {
         while !running.isEmpty {
@@ -82,6 +86,7 @@ public actor DownloadStore {
         let received = try files.commit(partial, id: id, expected: bytes)
         manifest.statuses[id] = DownloadStatus(phase: .stored, manual: true, received: received, total: received)
         try publish()
+        onStored(files.target(id))
     }
     public func request(_ id: String, sources: [URL], manual: Bool = true) throws {
         if let status = manifest.statuses[id], status.phase != .failed {
@@ -184,6 +189,7 @@ public actor DownloadStore {
                 let bytes = try files.commit(result.file, id: id, expected: result.expectedBytes)
                 manifest.statuses[id]?.phase = .stored; manifest.statuses[id]?.received = bytes; manifest.statuses[id]?.total = bytes
                 do { try publish() } catch { try? files.remove(id); throw error }
+                onStored(files.target(id))
                 running.removeValue(forKey: id); pump(); return
             } catch is CancellationError { return }
             catch { failure = error }
