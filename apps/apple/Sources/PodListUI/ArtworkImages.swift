@@ -464,8 +464,12 @@ import UniformTypeIdentifiers
 
     /// The server's resized image. Its own cache headers are not relied on: the file is kept here.
     @Sendable nonisolated static func read(_ url: URL) async throws -> Data {
-        let request = makeRequest(for: url)
-        let (data, response) = try await URLSession.shared.data(for: request)
+        var request = makeRequest(for: url)
+        guard var origin = URLComponents(url: url, resolvingAgainstBaseURL: false), origin.path == "/api/artwork" else { throw ArtworkFailure() }
+        origin.path = ""; origin.query = nil
+        guard let address = origin.string else { throw ArtworkFailure() }
+        ServerAccess.authorize(&request, origin: address)
+        let (data, response) = try await URLSession.shared.data(for: request, delegate: NoRedirects())
         guard (response as? HTTPURLResponse)?.statusCode == 200, data.count <= 8 * 1024 * 1024 else { throw ArtworkFailure() }
         return data
     }

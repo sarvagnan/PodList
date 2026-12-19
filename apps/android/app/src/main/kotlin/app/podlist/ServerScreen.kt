@@ -22,9 +22,12 @@ internal fun ServerScreen(model: AppModel, current: String?, connected: (() -> U
     val selection by model.serverAddressSelection.collectAsStateWithLifecycle()
     val input = draft ?: current.orEmpty()
     val focus = androidx.compose.ui.platform.LocalFocusManager.current
+    var pairing by remember { mutableStateOf("") }
+    val browser = androidx.compose.ui.platform.LocalUriHandler.current
     fun checkAddress() {
         focus.clearFocus()
-        model.connect(input) { connected?.invoke() }
+        model.connect(input, pairing) { connected?.invoke() }
+        pairing = ""
     }
     val snackbar = remember { SnackbarHostState() }
     val scope = rememberCoroutineScope()
@@ -38,17 +41,35 @@ internal fun ServerScreen(model: AppModel, current: String?, connected: (() -> U
         Text(stringResource(R.string.connect_help), style = MaterialTheme.typography.bodyLarge)
         var fieldValue by remember { mutableStateOf(TextFieldValue(input, draftSelection(selection, input.length))) }
         if (fieldValue.text != input) fieldValue = TextFieldValue(input, draftSelection(selection, input.length))
-        OutlinedTextField(value = fieldValue, onValueChange = { fieldValue = it; model.setServerDraft(it.text, "${it.selection.start},${it.selection.end}"); model.connectionError.value = null },
+        OutlinedTextField(value = fieldValue, onValueChange = {
+                if (it.text.contains("#")) {
+                    pairing = it.text.trim()
+                    val origin = pairing.substringBefore("#").removeSuffix("/devices")
+                    fieldValue = TextFieldValue(origin)
+                    model.setServerDraft(origin, "0,0")
+                } else {
+                    fieldValue = it
+                    model.setServerDraft(it.text, "${it.selection.start},${it.selection.end}")
+                }
+                model.connectionError.value = null
+            },
             label = { Text(stringResource(R.string.server_address)) },
             singleLine = true, enabled = !checking, isError = error != null,
             supportingText = { val problem = error; if (problem == null) Text(stringResource(R.string.server_example)) else InlineError(stringResource(when (problem) {
                 ConnectionError.Address -> if (BuildConfig.DEBUG) R.string.address_error_debug else R.string.address_error
+                ConnectionError.Pair -> R.string.pairing_error
                 ConnectionError.Offline -> R.string.offline_error
                 ConnectionError.Tls -> R.string.tls_error
                 ConnectionError.Server -> R.string.server_error
                 ConnectionError.Response -> R.string.response_error
             })) },
             keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Uri, imeAction = ImeAction.Go), keyboardActions = KeyboardActions(onGo = { if (!checking && input.isNotBlank()) checkAddress() }), modifier = Modifier.fillMaxWidth().then(FocusedInputModifier()))
+        OutlinedTextField(value = pairing, onValueChange = { pairing = it }, label = { Text(stringResource(R.string.pairing_code)) },
+            enabled = !checking, singleLine = true, visualTransformation = androidx.compose.ui.text.input.PasswordVisualTransformation(),
+            keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Password, imeAction = ImeAction.Go),
+            keyboardActions = KeyboardActions(onGo = { if (!checking && input.isNotBlank()) checkAddress() }),
+            modifier = Modifier.fillMaxWidth().then(FocusedInputModifier()))
+        if (current != null) PodListTextButton(onClick = { model.devices(browser::openUri) }) { Text(stringResource(R.string.devices_panel)) }
         if (snackbar.currentSnackbarData != null) FeedbackSnackbarHost(snackbar)
         CommitActions(gap = 24.dp) {
             if (draft != null && draft != current.orEmpty()) PodListTextButton(onClick = { scope.launch {

@@ -61,6 +61,10 @@ export async function checkServer(origin: string, request: WebFetch) {
     await response.body?.cancel().catch(() => undefined)
     return `The server returned HTTP ${response.status}. Try again.`
   }
+  if (response.headers?.get("x-podlist-pairing") === "required") {
+    await response.body?.cancel().catch(() => undefined)
+    return "Paste a pairing link from Settings → Devices on an administrator device."
+  }
   const health = await readHealth(response)
   if (
     !health ||

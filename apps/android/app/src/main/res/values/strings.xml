@@ -17,7 +17,10 @@
     <string name="this_device">This device</string>
     <string name="back">Back</string>
     <string name="connect_title">Connect to a server</string>
-    <string name="connect_help">Enter the HTTPS address of your PodList server. If it uses a private network, connect to that network first.</string>
+    <string name="connect_help">Paste a pairing link into Server address or enter the HTTPS address and a code from Devices.</string>
+    <string name="pairing_code">Pairing code or link</string>
+    <string name="pairing_error">Check administrator access or pair with a fresh code from Devices on your server.</string>
+    <string name="devices_panel">Manage devices</string>
     <string name="server_scope">Each server address has its own Library on this device. Return to a saved address to reopen its Library.</string>
     <string name="server_address">Server address</string>
     <string name="server_example">For example, https://podlist.example</string>

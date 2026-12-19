@@ -25,13 +25,15 @@
           name="address"
           type="text"
           inputmode="url"
-          autocomplete="url"
+          autocomplete="off"
           spellcheck="false"
           placeholder="https://podlist.example.ts.net"
           required
           aria-describedby="server-hint error"
         />
-        <p id="server-hint">For the local demo, use http://127.0.0.1:PORT.</p>
+        <p id="server-hint">
+          Paste a pairing link from Devices. For the local demo, use http://127.0.0.1:PORT.
+        </p>
         <p class="error" id="error" role="alert"></p>
         <div class="actions">
           <button type="submit">Check and Connect</button>

@@ -62,7 +62,7 @@ const profiles: ReadonlyArray<Profile> = noCompressionOnly
     ]
 
 const repoRoot = resolve(import.meta.dirname, "..")
-const serverEntry = join(repoRoot, "packages/server/src/main.ts")
+const serverEntry = join(repoRoot, "packages/web/ui-flows/demo-server.mjs")
 const webDistDir = join(repoRoot, "packages/web/dist")
 const hasWebDist = existsSync(join(webDistDir, "index.html"))
 

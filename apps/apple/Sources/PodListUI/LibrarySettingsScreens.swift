@@ -112,6 +112,12 @@ public struct LibrarySettingsScreen: SwiftUI.View {
                         LabeledContent("Server Address") {
                             Text(origin).foregroundStyle(.primary).textSelection(.enabled)
                         }
+                        Button("Devices…") {
+                            Task { if let url = await app.deviceManagementURL() { NSWorkspace.shared.open(url) } }
+                        }
+                        SecureField("Pairing code or link", text: $app.pairingInput)
+                        Button("Pair This Mac") { Task { await app.pairCurrentServer() } }.disabled(app.pairingInput.isEmpty || app.connecting)
+                        if let error = app.connectionError { Text(error).foregroundStyle(Color.podListError) }
                         if app.bringOverAvailable { Button("Bring Library from This Mac…") { Task { await app.offerBringOver() } }.disabled(app.syncing) }
                         if let job = app.bringOverJob {
                             Text(job.complete ? "Library brought over. The original Library on this Mac is retained." : "Bringing over: \(CountText.format(job.imported.count, .podcast)) transferred, \(CountText.format(job.copied.count, .download)) copied. Progress is saved.")
@@ -126,11 +132,12 @@ public struct LibrarySettingsScreen: SwiftUI.View {
                         LabeledContent("Server Address") {
                             // One name only: a title plus an accessibility label read as
                             // "Server Address, Server Address"; LabeledContent adds none.
-                            TextField("", text: $app.serverInput, prompt: Text("https://podlist.example.ts.net"))
+                            TextField("", text: Binding(get: { app.serverInput }, set: { app.acceptAddress($0) }), prompt: Text("https://podlist.example.ts.net"))
                                 .labelsHidden()
                                 .accessibilityLabel("Server Address")
                                 .accessibilityIdentifier("settings.serverAddress")
                         }
+                        SecureField("Pairing code or link", text: $app.pairingInput)
                         VStack(alignment: .leading, spacing: 5) {
                             Button("Check and Connect") { Task { await app.connect() } }.disabled(app.connecting || app.serverInput.isEmpty)
                             if app.isStandalone {
@@ -150,7 +157,7 @@ public struct LibrarySettingsScreen: SwiftUI.View {
         }
         .focusedSceneValue(\.podListSettingsActions, settingsMenuActions)
         .onAppear { if app.serverInput.isEmpty { app.serverInput = serverDraft } }
-        .onChange(of: app.serverInput) { _, text in serverDraft = text }
+        .onChange(of: app.serverInput) { _, text in serverDraft = text.contains("#") ? "" : text }
     }
     private var settingsMenuActions: MenuActionContext {
         var actions: [MenuAction: () -> Void] = [:]

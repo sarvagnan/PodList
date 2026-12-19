@@ -60,7 +60,7 @@ A few things are worth knowing before you read the code:
 - **SQLite everywhere.** The server and every offline-capable client keep the same schema, so a View is the same query on each of them.
 - **One set of rules, checked in every language.** The rules live in `packages/domain`. The Kotlin and Swift apps reimplement them, and all three must pass the same JSON test vectors in `packages/domain/protocol`. Those vectors, not any one implementation, define correct behaviour. See the [protocol docs](docs/protocol/README.md).
 - **Playback uses the publisher’s audio or a downloaded copy.** Android, Mac, web and Electron share the [Rust audio processor](packages/audio/src/lib.rs). Browser playback can use the server proxy for cross-origin audio processing and fall back to the direct URL. See [Playback Settings and audio verification](docs/performance/playback-effects.md) for client support and limitations.
-- **The server has no login.** It is meant to be reachable only over a private network such as Tailscale. Do not expose it to the internet as it is. See [ADR 0004](docs/adr/0004-tailnet-is-the-auth-boundary.md).
+- **Pair each device.** Keep the server on a private network such as Tailscale. Open Settings → Devices in an administrator browser and create a separate link for each client. See [device pairing](docs/adr/0016-device-pairing.md).
 
 ## Running it
 
@@ -86,16 +86,16 @@ cd packages/server
 HOST=127.0.0.1 WEB_ROOT=../web/dist node src/main.ts
 ```
 
-Open http://127.0.0.1:8787, then subscribe to something or import an OPML file. The database is created at `packages/server/data/podlist.db`.
+Open http://127.0.0.1:8787/devices and enter the private setup code from `data/podlist.db.access.setup` in the server directory. Open the Library, then subscribe to something or import an OPML file. The database is created at `packages/server/data/podlist.db`.
 
 The server is configured through environment variables. All of them are optional.
 
 | Variable | Default | What it does |
 |---|---|---|
 | `PORT` | `8787` | Port to listen on. |
-| `HOST` | every interface | Address to listen on. Use `127.0.0.1` unless something in front of it handles access. |
+| `HOST` | `127.0.0.1` | Address to listen on. Keep this on loopback behind Tailscale Serve. |
 | `DATABASE_PATH` | `data/podlist.db` | Where the SQLite database lives. |
-| `WEB_ROOT` | unset | Folder with the built web app. Without it, only the API is served. |
+| `WEB_ROOT` | unset | Folder with the built web app. The pairing UI and API also work without the web build. |
 | `ARTWORK_DIR` | `artwork` beside the database | Cache of resized artwork. |
 | `BACKUP_DIR` | unset | Turns on a daily database backup into this folder. |
 | `BACKUP_KEEP` | `14` | How many daily backups to keep. |

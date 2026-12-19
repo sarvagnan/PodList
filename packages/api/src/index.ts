@@ -14,7 +14,7 @@ export * as Subscriptions from "./Subscriptions.ts"
 export * as Sync from "./Sync.ts"
 export * as System from "./System.ts"
 
-/** Everything the server serves under /api. No login: the tailnet is the boundary (ADR 0004). */
+/** Library API behind the device pairing boundary (ADR 0016). */
 export class PodListApi extends HttpApi.make("podlist")
   .add(SystemApi)
   .add(SyncApi)

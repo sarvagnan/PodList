@@ -19,7 +19,7 @@ Subscription, feed refresh, podcast preview, and online View, filter, Search and
 they can read. Missing means **4**, the deployed baseline before PurgePlaylist.
 Invalid or pre-v4 declarations receive the structured pull refusal below; v1–v3
 are archival inventories, not supported negotiation targets. A future client can
-read the current log. The declaration does not grant authorization (ADR 0004).
+read the current log. The declaration does not grant authorization (ADR 0016).
 
 `GET /api/health` returns `{ "status": "ok", "protocolVersion": 12 }`, with an
 optional `release`. `supportedOperations` is removed: it duplicates the frozen

@@ -1,0 +1,101 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width,initial-scale=1" />
+    <title>Devices · PodList</title>
+    <link rel="stylesheet" href="/devices.css" />
+    <script type="module" src="/devices.js"></script>
+  </head>
+  <body>
+    <main>
+      <header>
+        <strong
+          ><svg width="28" height="28" viewBox="0 0 28 28" aria-hidden="true">
+            <rect width="28" height="28" rx="8" fill="#3356c6" />
+            <path
+              stroke="white"
+              stroke-width="2.4"
+              stroke-linecap="round"
+              d="M6 13v2m4-6v10m4-14v18m4-13v8m4-6v4"
+            /></svg
+          >PodList</strong
+        ><a href="/" hidden id="library">Open Library →</a>
+      </header>
+      <h1 id="title">Devices</h1>
+      <p id="location"></p>
+      <p id="error" role="alert" hidden></p>
+      <p id="status" role="status">Checking access…</p>
+      <section hidden id="entry">
+        <form id="join">
+          <label for="name">Device name</label
+          ><input id="name" maxlength="64" required autocomplete="off" />
+          <div id="credentials">
+            <label id="codeLabel" for="code">Pairing code or link</label>
+            <input
+              type="password"
+              id="code"
+              required
+              autocomplete="one-time-code"
+              spellcheck="false"
+              autocapitalize="none"
+            />
+          </div>
+          <button class="primary" id="submit">Pair this device</button>
+        </form>
+        <button class="link" id="recover">Use a recovery code</button>
+      </section>
+      <div hidden id="management">
+        <section id="add">
+          <h2>Add a device</h2>
+          <p>
+            Open PodList on the new device and enter the code or paste the link. Scanning with a
+            phone camera pairs its browser.
+          </p>
+          <form id="invite">
+            <label for="role">Access</label>
+            <select id="role">
+              <option value="standard">Standard · use this Library</option>
+              <option value="admin">Administrator · manage access too</option>
+            </select>
+            <button class="primary">Create pairing link</button>
+          </form>
+          <div id="share" hidden>
+            <img alt="Pairing QR code" id="qr" width="200" height="200" />
+            <strong id="pairCode"></strong>
+            <p id="expiry"></p>
+            <input readonly aria-label="One-time pairing link" id="link" />
+            <button id="copy">Copy link</button><button id="cancel">Cancel link</button>
+          </div>
+        </section>
+        <section>
+          <h2>Paired devices</h2>
+          <div id="devices"></div>
+        </section>
+        <section id="pending">
+          <h2>Unused links</h2>
+          <div id="invites"></div>
+        </section>
+        <section>
+          <h2>Server</h2>
+          <form id="rename">
+            <label for="server">Server name</label
+            ><input id="server" required maxlength="64" /><button>Save name</button>
+          </form>
+          <p id="network"></p>
+          <button hidden id="sharing"></button>
+          <p id="identity"></p>
+        </section>
+        <section>
+          <h2>Account recovery</h2>
+          <p>
+            Keep a recovery code somewhere private. Using it removes every paired device and makes
+            the new browser your administrator.
+          </p>
+          <button id="generate">Generate recovery code</button><output id="recovery"></output>
+        </section>
+      </div>
+      <button hidden id="logout">Forget this device</button>
+    </main>
+  </body>
+</html>

@@ -52,7 +52,7 @@ internal fun Playlist.entryMove(episode: String, destination: Int): EntryMove? {
     )
 }
 
-enum class ConnectionError { Address, Offline, Tls, Server, Response }
+enum class ConnectionError { Pair, Address, Offline, Tls, Server, Response }
 enum class SyncStatus { Loading, Ready, Offline, Error, UpdateRequired }
 @Stable
 data class Session(val source: LibrarySource, val db: LocalDatabase, val deviceId: String) {
@@ -608,17 +608,32 @@ class AppModel(application: Application) : AndroidViewModel(application) {
         }
     }
 
-    fun connect(input: String, connected: () -> Unit) {
-        viewModelScope.launch { if (connectChecked(input)) connected() }
+    fun devices(open: (String) -> Unit) {
+        val address = session.value?.source?.server ?: return
+        viewModelScope.launch {
+            try {
+                open(withContext(Dispatchers.IO) { getApplication<PodListApplication>().pairing.panel(address) })
+            } catch (error: Exception) {
+                if (error is CancellationException) throw error
+                connectionError.value = classify(error)
+            }
+        }
     }
 
-    private suspend fun connectChecked(input: String): Boolean {
+    fun connect(input: String, code: String = "", connected: () -> Unit) {
+        viewModelScope.launch { if (connectChecked(input, code)) connected() }
+    }
+
+    private suspend fun connectChecked(input: String, code: String): Boolean {
         if (connecting.value) return false
         connecting.value = true
         connectionError.value = null
         return try {
             val address = ServerAddress.parse(input, BuildConfig.DEBUG)
-            withContext(Dispatchers.IO) { checkHealth(flowRunTransport(address)) }
+            withContext(Dispatchers.IO) {
+                if (code.isNotBlank()) getApplication<PodListApplication>().pairing.pair(address, code)
+                checkHealth(flowRunTransport(address))
+            }
             val fromStandalone = _session.value?.source?.server == null && _session.value != null
             if (_session.value?.source?.server?.origin != address.origin) activate(address)
             withContext(Dispatchers.IO) { check(preferences.edit().putString("server", address.origin).commit()) }
@@ -805,7 +820,7 @@ class AppModel(application: Application) : AndroidViewModel(application) {
 
 private fun classify(error: Exception): ConnectionError = when (error) {
     is SSLException -> ConnectionError.Tls
-    is HttpFailure -> ConnectionError.Server
+    is HttpFailure -> if (error.status in setOf(401,403,409)) ConnectionError.Pair else ConnectionError.Server
     is SerializationException, is SyncResponseFailure -> ConnectionError.Response
     is IllegalArgumentException -> ConnectionError.Address
     is IOException -> ConnectionError.Offline

@@ -132,7 +132,7 @@ struct Request: Decodable {
             return
         case "standalone": await app.startStandalone()
         case "connect":
-            app.serverInput = value
+            app.acceptAddress(value)
             Task { await app.connect() }
             return
         case "sync": Task { await app.sync(forceRefresh: true) }; return
@@ -351,13 +351,24 @@ struct Request: Decodable {
         let input = NSTextField(frame: NSRect(x: 0, y: 0, width: 350, height: 26))
         input.placeholderString = action == "connect" ? "https://…" : alert.messageText
         input.stringValue = initial
-        alert.accessoryView = input
+        let pairing = NSSecureTextField(frame: input.frame)
+        pairing.placeholderString = "Pairing code (or paste link above)"
+        if action == "connect" {
+            input.placeholderString = "Server or pairing link"
+            let stack = NSStackView(views: [input, pairing])
+            stack.orientation = .vertical
+            stack.frame = NSRect(x: 0, y: 0, width: 350, height: 62)
+            input.widthAnchor.constraint(equalToConstant: 350).isActive = true
+            pairing.widthAnchor.constraint(equalToConstant: 350).isActive = true
+            alert.accessoryView = stack
+        } else { alert.accessoryView = input }
         alert.addButton(withTitle: ["filter":"Find", "search":"Search", "create":"Create", "rename":"Rename"][action] ?? "Connect")
         alert.addButton(withTitle: "Cancel")
         alert.window.initialFirstResponder = input
         let target = key
         alert.beginSheetModal(for: window) { [weak self] result in
             guard result == .alertFirstButtonReturn else { return }
+            if action == "connect" { self?.app.pairingInput = pairing.stringValue }
             self?.submit(Request(action: action, id: target, value: input.stringValue.trimmingCharacters(in: .whitespacesAndNewlines), number: 0))
         }
     }

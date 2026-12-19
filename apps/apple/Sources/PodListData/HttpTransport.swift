@@ -18,8 +18,8 @@ public struct ServerAddress: Sendable, Equatable {
     }
 }
 public struct HttpFailure: Error, Sendable { public let status: Int }
-private final class NoRedirects: NSObject, URLSessionTaskDelegate {
-    func urlSession(_ session: URLSession, task: URLSessionTask, willPerformHTTPRedirection response: HTTPURLResponse,
+package final class NoRedirects: NSObject, URLSessionTaskDelegate {
+    package func urlSession(_ session: URLSession, task: URLSessionTask, willPerformHTTPRedirection response: HTTPURLResponse,
                     newRequest request: URLRequest, completionHandler: @escaping @Sendable (URLRequest?) -> Void) {
         completionHandler(nil)
     }
@@ -147,6 +147,7 @@ public struct HttpTransport: SyncTransport {
               url.host == address.origin.host, url.scheme == address.origin.scheme, url.port == address.origin.port
         else { throw SyncResponseFailure("Invalid API path") }
         var request = URLRequest(url: url, cachePolicy: path == "/api/health" ? .reloadIgnoringLocalCacheData : .useProtocolCachePolicy)
+        ServerAccess.authorize(&request, origin: address.origin.absoluteString)
         request.httpMethod = method
         request.timeoutInterval = Self.timeout(method: method, path: path)
         request.setValue("PodList Apple", forHTTPHeaderField: "User-Agent")
@@ -168,6 +169,7 @@ public struct HttpTransport: SyncTransport {
         }
         let (data, response) = try await state.session.data(for: request)
         guard let http = response as? HTTPURLResponse else { throw SyncResponseFailure() }
+        if http.value(forHTTPHeaderField: "X-PodList-Pairing") == "required" { throw HttpFailure(status: 401) }
         if let acceptEncoding = http.value(forHTTPHeaderField: "Accept-Encoding") {
             let supportsGzip = Self.advertisesGzip(acceptEncoding)
             state.acceptsGzip.withLock { $0 = supportsGzip }

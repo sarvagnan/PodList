@@ -36,6 +36,9 @@ public enum ConnectionValidation {
     public static func message(for error: any Error) -> String {
         LibraryMessages.log(error, operation: "Open or sync Library")
         if let failure = error as? SyncCompatibilityFailure { return failure.message }
+        if let error = error as? ServerAccess.Failure { return error.localizedDescription }
+        if let failure = error as? HttpFailure, failure.status == 401 { return "Pair this Mac under Settings → Server Connection using a new device link." }
+        if let failure = error as? HttpFailure, failure.status == 403 { return "Check administrator access or create a fresh pairing code." }
         if let failure = error as? HttpFailure { return "The server returned HTTP \(failure.status). Try again." }
         if error is SyncResponseFailure { return "The server response could not be read. Check the server address and try again. If it keeps failing, check for updates." }
         if error is DecodingError { return "The server returned an unreadable response. Check the address and try again." }
@@ -82,6 +85,34 @@ public final class ApplicationModel {
     }
     @ObservationIgnored public let donations: ActionDonations
     public var serverInput = ""
+    public var pairingInput = ""
+    public func acceptAddress(_ value: String) {
+        if let link = ServerAccess.link(value) {
+            pairingInput = value
+            serverInput = link.origin
+        } else { serverInput = value }
+    }
+    private func pairIfNeeded(_ address: ServerAddress) async throws {
+        let code = pairingInput.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !code.isEmpty else { return }
+        pairingInput = ""
+        try await ServerAccess.pair(address, input: code, name: Bundle.main.bundleIdentifier == "app.podlist.gpui" ? "PodList GPUI" : "PodList on Mac")
+    }
+    public func pairCurrentServer() async {
+        guard !connecting, let origin else { return }
+        connecting = true
+        defer { connecting = false }
+        do {
+            try await pairIfNeeded(ConnectionValidation.address(origin))
+            connectionError = nil
+            await sync()
+        } catch { connectionError = ConnectionValidation.message(for: error) }
+    }
+    public func deviceManagementURL() async -> URL? {
+        guard let origin else { return nil }
+        do { return try await ServerAccess.panel(ConnectionValidation.address(origin)) }
+        catch { connectionError = ConnectionValidation.message(for: error); return nil }
+    }
     public private(set) var origin: String?
     public private(set) var connecting = false
     public private(set) var starting = true
@@ -394,6 +425,7 @@ public final class ApplicationModel {
             let address: ServerAddress
             do { address = try ConnectionValidation.address(serverInput) }
             catch { connectionError = "Enter an HTTPS server address, or http://127.0.0.1:PORT for the local demo. Use only the address, without a path or sign-in details."; return }
+            try await pairIfNeeded(address)
             let db = try await loadDatabase(store.databaseID(for: address.origin.absoluteString))
             guard generation == token else { return }
             let client = SyncClient(db: db, transport: transportFactory(address))

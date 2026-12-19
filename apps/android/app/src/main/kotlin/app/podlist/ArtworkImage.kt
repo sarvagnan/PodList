@@ -398,6 +398,7 @@ internal fun fetchArtworkEntry(
                         connection.connectTimeout = 10_000
                         connection.readTimeout = 10_000
                         connection.instanceFollowRedirects = publisherSource
+                        if (!publisherSource) app.podlist.data.DeviceAuthorization.apply(connection, checkNotNull(source.server).origin)
                         connection.setRequestProperty("User-Agent", "PodList Android")
                         connection.setRequestProperty("Accept", "image/avif, image/webp, image/*;q=0.8")
                         connection.setRequestProperty("Accept-Encoding", "gzip")

@@ -112,8 +112,7 @@ If a socket cannot connect, poll `GET /api/live/cursors`, compare both cursors a
 refresh changed reads. The
 client adapter will own reconnection, polling and tab-return handling in milestone 3.
 
-Authentication follows [ADR 0004](../adr/0004-tailnet-is-the-auth-boundary.md): the tailnet is the
-boundary. There is no new login or token. Use a same-origin socket. Upgrades require
+Authentication uses a paired browser session under [ADR 0016](../adr/0016-device-pairing.md). Use a same-origin socket. Upgrades require
 an Origin equal to the request origin, including scheme and port. The HTTPS proxy
 must preserve Host and set `X-Forwarded-Proto`. Cross-origin and missing Origins
 receive 403 before upgrade.
@@ -200,7 +199,7 @@ and remains available for recovery.
 
 Pushes use the existing `Transport.push` path in batches of 100. They remain
 attributed to the old `pwa` Device even though normal online edits use the new
-profile `web` Device. Protocol v4 permits this: the tailnet authenticates requests,
+profile `web` Device. Protocol v4 permits this: the browser session authenticates requests,
 the Operation supplies its Device id, and SyncStore deduplicates by Operation id,
 without binding a browser session to a Device or rejecting an old sequence.
 An unregistered legacy Device is registered as `pwa` before its first push.

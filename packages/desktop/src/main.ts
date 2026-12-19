@@ -14,6 +14,7 @@ import {
   nativeTheme,
   net,
   protocol,
+  safeStorage,
   session,
   shell
 } from "electron"
@@ -83,6 +84,7 @@ interface Config {
   readonly bringOverOffer?: string | null
   readonly serverUrl?: string
   readonly lastServer?: string
+  readonly devices?: Record<string, { encrypted: string; serverId: string }>
   readonly bounds?: { x: number; y: number; width: number; height: number }
 }
 
@@ -273,15 +275,61 @@ const decodedResponse = (upstream: Response) => {
   })
 }
 
+// The renderer and publisher network stack never receive server credentials.
+const serverHeaders = (origin: string, initial?: HeadersInit) => {
+  const headers = new Headers(initial)
+  headers.delete("authorization")
+  headers.delete("cookie")
+  const device = readConfig().devices?.[origin]
+  if (device)
+    headers.set(
+      "Authorization",
+      "Bearer " + safeStorage.decryptString(Buffer.from(device.encrypted, "base64"))
+    )
+  return headers
+}
+const access = async (origin: string, body: Record<string, unknown>) => {
+  const response = await fetch(new URL("/api/access", origin), {
+    method: "POST",
+    headers: serverHeaders(origin, { "Content-Type": "application/json" }),
+    redirect: "error",
+    credentials: "omit",
+    signal: AbortSignal.timeout(8000),
+    body: JSON.stringify(body)
+  })
+  if (!response.ok) throw new Error("Access denied")
+  return (await response.json()) as { token?: string; serverId?: string; ticket?: string }
+}
+const showDevices = async () => {
+  const server = serverUrl()
+  if (!server) return
+  try {
+    const origin = serverOrigin(server)
+    const { ticket } = await access(origin, { action: "panel" })
+    if (!ticket) throw new Error("Invalid device link")
+    await shell.openExternal(origin + "/devices#manage=" + encodeURIComponent(ticket))
+  } catch {
+    dialog.showErrorBox(
+      "Cannot manage devices",
+      "Use an administrator device or pair again using Change Server."
+    )
+  }
+}
+
 /** Passes an API request to the server. Unreachable, it fails like a network error. */
 const forward = async (request: Request, server: string) => {
   const url = new URL(request.url)
   const hasBody = request.method !== "GET" && request.method !== "HEAD"
   let upstream: Response
   try {
-    upstream = await net.fetch(new URL(url.pathname + url.search, server).href, {
+    const target = new URL(url.pathname + url.search, server)
+    if (target.origin !== new URL(server).origin || target.pathname === "/api/access")
+      return new Response(null, { status: 403 })
+    upstream = await net.fetch(target.href, {
+      redirect: "error",
+      credentials: "omit",
       method: request.method,
-      headers: request.headers,
+      headers: serverHeaders(target.origin, request.headers),
       ...(hasBody ? { body: await request.arrayBuffer() } : {})
     })
   } catch {
@@ -796,7 +844,12 @@ let checkingServer = false
 const connect = async (address: string): Promise<string | null> => {
   let origin: string
   try {
-    origin = serverOrigin(address)
+    const link = new URL(address)
+    origin = serverOrigin(
+      link.pathname === "/devices" && link.hash && !link.username && !link.password && !link.search
+        ? link.origin
+        : address
+    )
   } catch (error) {
     return error instanceof Error ? error.message : "Enter a server address."
   }
@@ -804,7 +857,40 @@ const connect = async (address: string): Promise<string | null> => {
   const source = window
   checkingServer = true
   try {
-    const problem = await checkServer(origin, (url, init) => net.fetch(url, init))
+    const link = new URL(address)
+    if (link.hash) {
+      const fields = new URLSearchParams(link.hash.slice(1))
+      const code = fields.get("pair"),
+        serverId = fields.get("server")
+      if (
+        !code ||
+        !serverId ||
+        (readConfig().devices?.[origin] && readConfig().devices?.[origin]?.serverId !== serverId)
+      )
+        return "Use a link from the same PodList server."
+      if (
+        !safeStorage.isEncryptionAvailable() ||
+        (process.platform === "linux" && safeStorage.getSelectedStorageBackend() === "basic_text")
+      )
+        return "Unlock the system password store before pairing."
+      const result = await access(origin, {
+        action: "pair",
+        native: true,
+        name: "PodList Desktop",
+        code,
+        serverId
+      })
+      if (!result.token || result.serverId !== serverId)
+        return "Check the server and create another link."
+      const encrypted = safeStorage.encryptString(result.token).toString("base64")
+      await updateConfig((previous) => ({
+        ...previous,
+        devices: { ...previous.devices, [origin]: { encrypted, serverId } }
+      }))
+    }
+    const problem = await checkServer(origin, (url, init) =>
+      net.fetch(url, { ...init, headers: serverHeaders(origin) })
+    )
     if (problem) return problem
     if (source !== window || source?.isDestroyed() || source?.webContents.getURL() !== setupUrl)
       return "Connection cancelled."
@@ -818,6 +904,8 @@ const connect = async (address: string): Promise<string | null> => {
     }))
     reopen()
     return null
+  } catch {
+    return "Could not pair. Check the address and paste a fresh pairing link from Devices."
   } finally {
     checkingServer = false
   }
@@ -846,6 +934,11 @@ const menu = (): MenuItemConstructorOptions[] => [
       { type: "separator" },
       { label: "Settings…", accelerator: "CmdOrCtrl+,", click: () => goTo("/settings") },
       { type: "separator" },
+      {
+        label: "Devices…",
+        enabled: !!serverUrl() && !hiddenWindow,
+        click: () => void showDevices()
+      },
       { label: "Change Server…", enabled: !hiddenWindow, click: () => void changeServer() },
       { type: "separator" },
       { role: "services" },

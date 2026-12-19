@@ -74,7 +74,7 @@ export class DownloadStore extends Context.Service<
           try: async (signal) => {
             const source =
               location.protocol === "app:" && /^https?:/.test(url) ? publisherAudioUrl(url) : url
-            const response = await fetch(source, { signal, credentials: "omit" })
+            const response = await fetch(source, { signal, credentials: "same-origin" })
             if (!response.ok || response.body === null) throw new Error(`HTTP ${response.status}`)
             const total = Number(response.headers.get("content-length")) || null
             const type = response.headers.get("content-type")?.split(";")[0]?.trim() || "audio/mpeg"

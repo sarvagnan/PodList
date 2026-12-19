@@ -46,7 +46,13 @@ internal fun gzipBytes(input: ByteArray): ByteArray {
     return output.toByteArray()
 }
 
-/** JDK/Android networking: no extra HTTP stack, no application credentials, generic User-Agent. */
+object DeviceAuthorization {
+    @Volatile var lookup: (String) -> String? = { null }
+    fun apply(connection: HttpURLConnection, origin: String) {
+        require(!connection.instanceFollowRedirects && connection.url.toString().startsWith("$origin/api/"))
+        lookup(origin)?.let { connection.setRequestProperty("Authorization", "Bearer $it") }
+    }
+}
 class HttpTransport internal constructor(
     private val origin: String,
     private val subscriptionReadTimeoutMillis: Int = 2_000
@@ -86,6 +92,7 @@ class HttpTransport internal constructor(
             connection.connectTimeout = 2_000
             connection.readTimeout = serverReadTimeoutMillis(method, path, subscriptionReadTimeoutMillis)
             connection.instanceFollowRedirects = false
+            DeviceAuthorization.apply(connection, origin)
             connection.setRequestProperty("User-Agent", "PodList Android")
             connection.setRequestProperty("Accept", "application/json")
             connection.setRequestProperty("Accept-Encoding", "gzip")
@@ -102,6 +109,7 @@ class HttpTransport internal constructor(
                 connection.outputStream.use { it.write(payload) }
             }
             val status = connection.responseCode
+            if (connection.getHeaderField("X-PodList-Pairing") == "required") throw HttpFailure(401)
             observeGzipSupport(connection)
             if (status == HttpURLConnection.HTTP_NOT_MODIFIED) {
                 runCatching { connection.inputStream.close() }

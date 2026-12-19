@@ -2,8 +2,7 @@
 
 PodList runs in its own Incus container, `podlist`, on an IncusOS host. Node serves the API and
 the built web app on `127.0.0.1:8787`; Tailscale Serve publishes it over HTTPS at
-`https://podlist.<your-tailnet>.ts.net`, reachable only on the tailnet (ADR 0004). The
-phone needs that HTTPS origin for the service worker and browser storage.
+`https://podlist.<your-tailnet>.ts.net`, reachable only on the tailnet. Each client must also [pair](../docs/adr/0016-device-pairing.md).
 
 | Where | What |
 |---|---|
@@ -12,6 +11,38 @@ phone needs that HTTPS origin for the service worker and browser storage.
 | `/opt/node` | Node, pinned (26.13.0), with pnpm 12.18.0 |
 | `/etc/podlist/env` | Optional settings (`env.example`), readable only by root |
 | `podlist.service` | systemd unit, from `deploy/podlist.service`; runs as `podlist` and writes only to `/srv/podlist` |
+
+## Set up access
+
+The first pairing release locks existing installations. Upgrade clients and
+pair each one again. Local Libraries and queued edits stay on the devices.
+
+For a trusted, dedicated Tailscale Serve host, set `PODLIST_ORIGIN` to the exact
+HTTPS origin without a trailing slash and `PODLIST_TAILSCALE_OWNER` to the
+owner login reported by Tailscale. Supply both to the deploy command. The
+release environment retains these identifiers across deploys. They are readable
+by local users. To switch to setup-code enrollment, supply only the origin.
+Only enable login-based setup when Serve is the sole proxy and local processes
+are trusted. Verify the Serve route to 127.0.0.1:8787 and keep Funnel off.
+
+Open `/devices` from the owner's signed-in Tailscale device and click **Set up
+this server**. Otherwise use the one-time code from
+`/srv/podlist/podlist.db.access.setup` through a private console. Save a recovery
+code offline, then create a fresh invitation for each client. A phone camera
+pairs the browser. Paste the link in the Android app to pair the app itself.
+
+Keep the access database (`podlist.db.access`) private. Daily Library backups
+exclude it. Restoring only a Library on a new installation requires fresh
+pairing. With no administrator or recovery code, stop the service, run
+`DATABASE_PATH=/srv/podlist/podlist.db /opt/node/bin/node packages/server/src/recover.ts --revoke-all`
+as the service user from the release directory, then restart. This invalidates
+all paired devices and issues a new setup code. Do not roll back to a release
+without pairing while the server is reachable.
+
+The Devices page reports Tailscale Serve status when the service can read it.
+Sharing changes require explicit `PODLIST_MANAGE_TAILSCALE=1` and Tailscale
+operator permissions. Leave management disabled on managed installations.
+Disabling sharing remotely can require console access to restore it.
 
 ## Deploy from the Mac
 

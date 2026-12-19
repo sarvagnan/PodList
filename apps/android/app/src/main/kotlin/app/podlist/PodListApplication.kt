@@ -8,6 +8,11 @@ import kotlinx.coroutines.SupervisorJob
  * Databases outlive Activities so rotating or leaving the UI never stops playback.
  */
 class PodListApplication : Application() {
+    internal val pairing by lazy { Pairing(this) }
+    override fun onCreate() {
+        super.onCreate()
+        app.podlist.data.DeviceAuthorization.lookup = pairing::token
+    }
     internal val playbackWrites by lazy {
         PlaybackWrites(CoroutineScope(SupervisorJob())) { android.util.Log.e("PodList", "Could not save playback", it) }
     }

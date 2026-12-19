@@ -2,6 +2,11 @@
 # Beads / Dolt files (added by bd init)
 .dolt/
 *.db
+*.access
+*.access.setup
+*.access-journal
+*.access-shm
+*.access-wal
 .beads-credential-key
 .beads/proxieddb/
 *.gate.lock*

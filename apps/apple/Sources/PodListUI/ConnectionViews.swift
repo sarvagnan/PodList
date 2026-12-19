@@ -12,15 +12,16 @@ struct WelcomeView: SwiftUI.View {
                 Text("Welcome to PodList").macContentFont(.largeTitle).bold()
                 Text("Your Library, Views and Playlists, together on this Mac.").foregroundStyle(MacReadableSecondaryStyle())
                 Text("Connect to a Server").macContentFont(.title2).bold().padding(.top, 12)
-                Text("Enter your PodList server address. Your Library stays available on this Mac when the server is unreachable.")
+                Text("Paste a pairing link in Server Address, or enter an address and code from Settings → Devices.")
                 Form {
                     LabeledContent("Server Address") {
-                        TextField("", text: $app.serverInput, prompt: Text("https://podlist.example.ts.net"))
+                        TextField("", text: Binding(get: { app.serverInput }, set: { app.acceptAddress($0) }), prompt: Text("https://podlist.example.ts.net"))
                             .accessibilityLabel("Server Address")
                             .textFieldStyle(.roundedBorder).focused($addressFocused).disabled(app.connecting)
                             .labelsHidden()
                             .onSubmit { connect() }
                     }
+                    SecureField("Pairing code or link", text: $app.pairingInput).onSubmit { connect() }
                 }.formStyle(.columns)
                 Text("For the local demo, use http://127.0.0.1:PORT.").macContentFont(.caption).foregroundStyle(MacReadableSecondaryStyle())
                 if let error = app.connectionError {
@@ -45,7 +46,7 @@ struct WelcomeView: SwiftUI.View {
             .standalone: !app.connecting ? { Task { await app.startStandalone() } } : nil
         ].compactMapValues { $0 }))
         .onAppear { if app.serverInput.isEmpty { app.serverInput = serverDraft }; addressFocused = true }
-        .onChange(of: app.serverInput) { _, text in serverDraft = text }
+        .onChange(of: app.serverInput) { _, text in serverDraft = text.contains("#") ? "" : text }
     }
     private func connect() {
         guard !app.connecting, !app.serverInput.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else { return }

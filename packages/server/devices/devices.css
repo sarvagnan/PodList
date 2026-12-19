@@ -1,0 +1,161 @@
+:root {
+  color-scheme: light dark;
+  --bg: light-dark(#f5f6fa, #131419);
+  --panel: light-dark(white, #202228);
+  --ink: light-dark(#181e2d, #f1f3fc);
+  --quiet: light-dark(#515b70, #bfc7d9);
+  --rule: light-dark(#d4d8e4, #495061);
+  --blue: light-dark(#2147bb, #abc0ff);
+  font:
+    16px/1.5 system-ui,
+    sans-serif;
+  color: var(--ink);
+  background: var(--bg);
+}
+* {
+  box-sizing: border-box;
+}
+[hidden] {
+  display: none !important;
+}
+main {
+  max-width: 660px;
+  padding: 24px 18px 64px;
+  margin: auto;
+}
+header,
+header strong,
+.row {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  flex-wrap: wrap;
+}
+header {
+  justify-content: space-between;
+  margin-bottom: 36px;
+}
+header strong {
+  font-size: 20px;
+}
+h1,
+h2,
+p {
+  margin: 0 0 12px;
+}
+h1 {
+  line-height: 1.2;
+  font-size: 32px;
+  letter-spacing: -0.03em;
+}
+h2 {
+  font-size: 20px;
+}
+p,
+small {
+  color: var(--quiet);
+  overflow-wrap: anywhere;
+}
+section {
+  background: var(--panel);
+  padding: 22px;
+  border: 1px solid var(--rule);
+  border-radius: 18px;
+  margin: 20px 0;
+}
+label {
+  display: block;
+  font-weight: 600;
+}
+button,
+input,
+select {
+  font: inherit;
+  border: 1px solid var(--rule);
+  border-radius: 9px;
+  background: var(--panel);
+  color: var(--ink);
+  padding: 10px 14px;
+  min-height: 44px;
+}
+input,
+select {
+  display: block;
+  width: 100%;
+  margin: 5px 0 16px;
+}
+button,
+a {
+  font-weight: 600;
+  color: var(--blue);
+  cursor: pointer;
+}
+button:hover {
+  background: var(--bg);
+}
+button + button {
+  margin-left: 6px;
+}
+.primary,
+.primary:hover {
+  background: #254dc3;
+  color: white;
+  border-color: transparent;
+}
+.link {
+  border: 0;
+  margin-top: 12px;
+}
+.row {
+  border-top: 1px solid var(--rule);
+  padding: 14px 0;
+}
+.row div {
+  flex: 1;
+  min-width: 130px;
+  overflow-wrap: anywhere;
+}
+.row small,
+output,
+#qr {
+  display: block;
+}
+output {
+  font:
+    600 17px/1.6 ui-monospace,
+    monospace;
+  overflow-wrap: anywhere;
+  margin-top: 12px;
+  user-select: all;
+}
+#share {
+  text-align: center;
+}
+#qr {
+  margin: 16px auto;
+  width: min(100%, 220px);
+  height: auto;
+  image-rendering: pixelated;
+}
+#pairCode {
+  font:
+    700 clamp(19px, 5vw, 28px) ui-monospace,
+    monospace;
+  user-select: all;
+}
+#error {
+  border-left: 4px solid currentColor;
+  padding: 12px;
+  color: light-dark(#a21c20, #ffa9ad);
+  position: sticky;
+  top: 0;
+  background: var(--panel);
+}
+#identity {
+  font-size: 13px;
+  margin: 12px 0 0;
+}
+:focus-visible {
+  outline: 3px solid var(--blue);
+  outline-offset: 3px;
+}

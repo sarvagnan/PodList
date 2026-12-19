@@ -292,6 +292,16 @@ function SettingsScreen() {
         onChange={(minutes) => record(change({ _tag: "SetFeedRefreshInterval", minutes }))}
       />
       {desktopBuild && <DesktopConnectionSettings heading={heading} />}
+      {!desktopBuild && (
+        <section aria-labelledby={`${id}-devices`}>
+          <h2 id={`${id}-devices`} className={heading}>
+            Devices
+          </h2>
+          <a className="block rounded-xl border bg-card px-4 py-3 text-primary" href="/devices">
+            Manage devices and server access
+          </a>
+        </section>
+      )}
       {!desktopBuild && <AutomationSettings />}
       <section aria-labelledby={`${id}-help`}>
         <h2 id={`${id}-help`} className={heading}>
