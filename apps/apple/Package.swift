@@ -40,3 +40,14 @@ let package = Package(
     ],
     swiftLanguageModes: [.v6]
 )
+
+// Only the GPUI app embeds the dynamic session bridge. Keep the native app's
+// normal dependency graph and bundle products unchanged.
+#if os(macOS)
+if Context.environment["PODLIST_BUILD_GPUI"] == "1" {
+    package.products.append(.library(name: "PodListGPUI", type: .dynamic, targets: ["PodListGPUI"]))
+    package.targets.append(.target(name: "PodListGPUI", dependencies: [
+        "PodListUI", "PodListDomain", "PodListData", "PodListAutomation"
+    ]))
+}
+#endif

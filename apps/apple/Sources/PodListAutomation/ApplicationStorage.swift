@@ -5,11 +5,24 @@ import Foundation
 /// launch must never fall back to real data. Shipped Release builds ignore both.
 public enum ApplicationStorage {
     public static func directory() throws -> URL {
+        var identifier = Bundle.main.bundleIdentifier ?? ""
+        #if os(macOS)
+        // The bundled stdio bridge can have no bundle identifier of its own.
+        if let executable = Bundle.main.executableURL, executable.lastPathComponent == "podlist-mcp" {
+            let enclosing = executable.deletingLastPathComponent().deletingLastPathComponent().deletingLastPathComponent()
+            if let owner = Bundle(url: enclosing)?.bundleIdentifier { identifier = owner }
+        }
+        #endif
         #if DEBUG || PODLIST_UI_TOUR
         let environment = ProcessInfo.processInfo.environment
-        let identifier = Bundle.main.bundleIdentifier ?? ""
         if environment["PODLIST_UI_DATA_DIRECTORY"] != nil || identifier.hasPrefix("app.podlist.uitour.") {
             return try isolatedDirectory(environment["PODLIST_UI_DATA_DIRECTORY"], bundleIdentifier: identifier)
+        }
+        #endif
+        #if os(macOS)
+        if identifier == "app.podlist.gpui" {
+            return try FileManager.default.url(for: .applicationSupportDirectory, in: .userDomainMask, appropriateFor: nil, create: true)
+                .appendingPathComponent("PodList GPUI", isDirectory: true)
         }
         #endif
         #if os(tvOS)

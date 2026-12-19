@@ -1,0 +1,273 @@
+# PodList GPUI for Mac
+
+The Mac app opens a GPUI window for browsing, listening, managing downloads and editing Playlists. It uses the Mac client's Swift package for SQLite, offline operations, server sync, AVFoundation playback, listening history, media controls and the shared Rust audio effects. Settings, podcast discovery, statistics and advanced Library editors use native Mac views hosted in the same process.
+
+## Build and run
+
+On macOS 26 or later with Xcode, the Metal toolchain, rustup and stable Rust installed, run these commands from the repository root. The app builds locally and uses an ad hoc signature.
+
+```sh
+apps/gpui/build.sh
+open "apps/gpui/target/PodList GPUI.app"
+```
+
+Launch the app bundle. Its bundle identifier is `app.podlist.gpui`. It stores Library databases and downloads under `~/Library/Application Support/PodList GPUI/` and keeps preferences separate from the SwiftUI app. It requires no Node process or demo server to run.
+
+- Choose **Use this Mac** for a local Library. Use **+ Add** for discovery or a feed URL. Settings includes OPML import and export, feed refresh, audio preferences and the server connection.
+- Choose **Connect to server** to open a Library using its HTTPS address. The client registers as another device. Changes sync to that server and its other clients. Each server has its own local database. Use Settings to disconnect or bring over an existing local Library.
+- Browse Views, Playlists, Podcasts and Downloads. Use ⌘F to search the current Playlist, View or Podcast and ⇧⌘F to search every Episode. ⌘[ and ⌘] go back and forward. Scroll continuously or use ↑/↓, Page Up/Down and Home/End across the whole list. Select a row for notes, download controls, the episode website, Star, Played and queue actions. Double-click or press Return to play. Play next and Play last use the active Playlist. Add to Playlist lets you choose a destination.
+- Use ⌘N to create a Playlist, Option and the up or down arrow to move an Entry, and ⌘Z or ⇧⌘Z to undo or redo. The **Manage** buttons open the Mac Library tools for editing filters, subscriptions, Playlist settings and Timeline actions. Trash opens the recovery view.
+- Space plays or pauses. Left and right skip back 15 seconds or forward 30 seconds. Click the progress track to seek. Click the rate to cycle speeds. The sleep timer can stop after a preset interval or at episode end. Queue returns to the active Playlist.
+- Shift-click or use Shift with ↑/↓ for ranges. ⌘-click toggles individual rows. ⌘A selects all matching rows, including rows outside the viewport. Right-click or press Shift-F10 for Episode actions. Drag onto a Playlist to add, or onto a row to insert before it in an unfiltered Playlist. Swipe right to toggle a star or left to play or pause.
+- Click the player's artwork to open Now Playing and jump to a chapter. Use View to toggle either side pane. Tab and Shift-Tab move between controls. ⌘+ and ⌘− change text size in the main window and ⌘0 resets it. Drop an OPML file to review subscriptions before importing.
+- Close the main window to keep listening. Reopen from the Dock. ⌘Q saves playback and quits. Connecting this build to a real server can change that server's data. Use the isolated verification below for a disposable run.
+
+## Automation
+
+In Settings → Automation, enable the local MCP server and copy the client configuration for this build. The packaged `Contents/MacOS/podlist-mcp` bridge shares the 16 Mac tools. It uses the GPUI app's private socket and accesses its current Library. Keep the GPUI app running. Enable only for trusted clients because the tools can edit a connected Library and control playback. Disable in Settings to stop the listener.
+
+## Try the three Mac clients together
+
+GPUI started as a scrolling and rendering experiment. Its main window uses a Rust list, inspector, sidebar and player. SwiftUI supplies the shared session and several secondary windows. Electron renders the web UI. The three clients can show the same Library while keeping different layouts.
+
+On the development Mac with the local `podlist-grading/try-mac` fixture, catalogue and benchmark apps installed, run one of these from the repository root.
+
+```sh
+podlist-grading/try-mac/open-benchmark.sh gpui 10000
+podlist-grading/try-mac/open-benchmark.sh all 100000
+podlist-grading/try-mac/open-benchmark.sh all /path/to/subscriptions.opml
+```
+
+The local shortcut calls `apps/gpui/try-mac.sh`. The `mac`, `electron` and `both` options keep their previous meanings. The launcher builds **PodList GPUI Try** if absent. Run `apps/gpui/build.sh --try` after source changes. This release build has a separate bundle ID and requires a temporary Library directory.
+
+All selected apps use one loopback server and separate profiles. Synthetic runs get fresh directories under `/private/tmp`. OPML mode fetches the feeds on first import, then reuses the saved server Library and per-client profiles. Quit the apps to stop the server.
+
+## Verification
+
+With the repository Node dependencies installed, run the following from the repository root.
+
+```sh
+apps/gpui/build.sh --test
+node apps/gpui/check.mjs
+cd apps/gpui
+cargo clippy --release --locked --features verify --bin podlist -- -D warnings
+```
+
+The test build uses a separate bundle identifier, debug Swift session and a temporary data directory. The script opens hidden windows, runs a local Library, then creates a seeded server behind a disposable loopback TCP forwarder. It checks server readback, closes the forwarder, restarts from SQLite, plays an episode with a stored download and edits a Playlist. It checks the server before and after reconnecting. The fixture audio is silent. The forwarder interrupts the sync server connection only. Metal readbacks are saved under `target/`. The test does not open your Library.
+
+The run also checks the packaged MCP catalog and reads a Playlist created in the temporary profile. It exercises keyboard traversal, bulk editing and Undo, scoped search, navigation history, a Playlist link, download playback and reconnection. The test enables MCP only for the isolated local launch.
+
+### Scope of this build
+
+This is the Mac development build of the proposed Electron replacement. The native Mac client stays independent. The GPUI shell exchanges commands and snapshots with a Swift dynamic library. Windows and Linux still need a portable session, audio and window backend and replacements for the hosted panels. The earlier standalone Rust benchmark uses fixtures and cannot provide those services.
+
+| Area | Available in this build | Limits |
+|---|---|---|
+| Library | Virtual lists, multi-selection, contextual actions, drag, bulk edits, local and server Libraries | Advanced management, View editing, Trash and statistics open hosted SwiftUI windows. |
+| Navigation | Scoped and global search, history, sidebar and inspector toggles, PodList links and OPML | One main GPUI window. No multi-window restoration or resizable table columns. |
+| Playback | Background playback, chapters, speed, sleep timer, downloads, active Playlist, shared audio settings | Real headset controls, route changes and extended playback need device tests. |
+| Accessibility | AccessKit roles, selected state, list positions, labeled controls, adjustable seek slider, tab navigation and text sizing | End-to-end VoiceOver, high zoom and physical trackpad behavior need hands-on checks. |
+| Integration | Opt-in MCP bridge, native menus and alternate file and link handlers | Native macOS App Intents, Spotlight and the Share extension remain in the SwiftUI app. Finder and browser routing depend on the default handler. |
+
+The app is signed locally for development. The original benchmark below predates the Swift-backed client.
+
+## Original Electron comparison
+
+
+This is a runnable port of the Electron playlist screen for macOS. It reads the four playlists and 515 episodes from the repository's temporary demo server, including all 500 entries of **Long listening**. The Rust client uses GPUI 0.3.0, native font rendering, Metal, Symphonia and rodio's CoreAudio output. Zed's [November GPUI report](https://zed.dev/blog/this-month-in-gpui-2026-11) motivated the experiment. This comparison cannot isolate the impact of those framework changes.
+
+### Try the benchmark
+
+Use the repository's Node and pnpm versions with dependencies installed, Rust with edition 2024 support, Xcode and the Metal toolchain. From the repository root run the following commands.
+
+```sh
+pnpm install --frozen-lockfile
+cd apps/gpui
+cargo build --release --locked --features capture
+node run.mjs audible
+```
+
+Click a playlist and an episode, or use ↑/↓, Page Up/Down and Home/End. Enter toggles the inspector. Use ⌘F and type a title or podcast to filter, Enter to finish typing, and Escape to clear. Use the footer buttons or Option+↑/↓ to reorder an unfiltered list and ⌘Z to undo. ⌘W or ⌘Q closes the preview.
+
+Play the selected episode with **Space** or **Play selected**. The transport stays with the playing episode as you browse. It supports pause, resume, 15 seconds back, 30 seconds forward, previous and next. End of track advances through the unfiltered playlist in its current order. No audio starts on launch. Close the window before restarting.
+
+- `node run.mjs audible` generates a quiet two-minute WAV arpeggio for the 500 two-minute episodes in **Long listening**. Other playlists still play the fixtures' digital silence.
+- `node run.mjs` plays the original silent fixture MP3s in every list. These are real decodes. A worker fetches the full local file on demand, up to 8 MiB, and serializes loading, seeking and transport commands. Position comes from the audio sink, sampled every 200 ms while playing.
+- Both interactive modes use the same ignored `.demo/state.json`. A temporary file is renamed into place on edits, track changes, pause, seek, normal close and roughly every ten seconds while playing. Playback restarts paused. Stable fixture playlist IDs and feed GUIDs carry queue order, active track and per-entry positions across new server ports and episode IDs. Undo history and search text live only in the running process. Use one interactive instance at a time.
+- `node run.mjs verify` uses three hidden processes with disposable profiles. It plays and seeks the real MP3 through a muted sink, checks an edit and resume across independently seeded servers, and checks for nonzero decoded WAV samples before mute. On this machine the MP3 resumed at 15.865 s and advanced to 16.285 s. WAV peak was 0.103 before muting. This verifies decode and transport, without a listening test. It leaves the system volume and the interactive state file alone.
+
+The launcher always creates and disposes of a local fixture. The Rust client reads a single snapshot and library page over loopback. It uses text initials matching the demo covers. Search supports basic typed input and backspace. This prototype omits remote sync, user libraries, downloads, DSP effects, media keys, general text editing, menus, drag and drop, other screens and accessibility parity.
+
+## Reproduce the comparison
+
+Run these commands from the repository root after installing dependencies. The `capture` feature enables GPUI's Metal texture readback in the optimized binary. Both benchmark windows stay hidden. Neither client touches the user's library.
+
+```sh
+pnpm --filter @podlist/web exec vite build --mode desktop
+pnpm --filter @podlist/desktop build:native
+cd apps/gpui
+cargo test --release --locked --features capture
+cargo build --release --locked --features capture
+node run.mjs verify
+mkdir -p target/smoke
+PODLIST_BENCH_IMAGES="$PWD/target/smoke" node run.mjs smoke
+node run.mjs bench 4 > target/idle.jsonl
+node run.mjs playing 4 > target/playing.jsonl
+tail -2 target/idle.jsonl target/playing.jsonl
+```
+
+Check the two smoke images for the **Long Episode 500** inspector. Leave the image environment variable unset for the timed runs. Each stdout line contains one trial or one of the final two aggregate records. The driver runs the clients sequentially, alternating which goes first. Each launch gets a new profile. Idle runs share a seeded server. Playback runs reseed the same fixture for each process to prevent sync writes carrying over. The playing workload starts Long Episode 001 after the startup marker and checks that playback progresses while navigating. Electron is muted at the web contents and GPUI applies zero gain at the decoder output. The launcher and fixture server are excluded from CPU and memory.
+
+## What is measured
+
+- **Startup** runs from immediately before process spawn to a ready message after the first title is laid out. Electron loads its normal TypeScript entry and optimized desktop renderer, initializes its profile, and follows the sidebar link. GPUI fetches and parses the two demo responses and opens directly on the playlist. These are fresh processes with warm filesystem caches. They do different amounts of work.
+- **Inspector layout** starts at synthetic key dispatch in the UI thread. GPUI dispatches the event through its window, draws a scene immediately and verifies the prepainted heading. Electron uses a DOM keyboard event, a mutation observer and a bounds check on the expected heading. Both check the requested episode. The readout excludes physical input and display presentation.
+- **Readback** repeats the interaction in a separate pass, including a complete offscreen image via GPUI Metal `render_to_image` or Electron `capturePage`. This includes Electron main-to-renderer IPC. An initial readback warms each path. Electron sometimes supplied the previous image even after layout had changed. The extended harness crops the heading from the full image and retries until those pixels differ from the preceding heading and match any previously observed copy for this episode. Each trial logs the extra attempts in `staleReadbacks`. Electron timings and CPU include these pixel checks and retries. GPUI renders the newly drawn scene directly into a texture. Image copying and compositor behavior differ. These times do not measure frame rate, GPU execution alone or key-to-screen latency.
+- **CPU and memory** sum the client and all living descendants using macOS `ps`. CPU is the difference in cumulative user and system time across a phase, with 10 ms resolution per process. The layout phase requests no explicit readback and GPUI draws without presenting. Chromium can still composite. The readback phase includes rendering and copying. RSS is a point sample, can double-count shared pages, and excludes some GPU resources. It is distinct from Activity Monitor's memory footprint.
+
+Each launch settles for 900 ms and warms up with one Cmd+End, Cmd+Home, Down, Up sequence. The same sequence runs ten times for layout and three times for readback, with 65 ms between operations. Cmd+End/Home request episodes 500 and 1. Down/Up request 2 and 1. Hidden Electron updated the inspector to episode 500 while the grid stayed at the top in the smoke test. GPUI scrolled to row 500. The distant case therefore compares only the inspector outcome. The neighboring rows offer the closer comparison. The reported median and nearest-rank p95 pool individual interactions across runs. Process metrics use medians across launches.
+
+## Playback and persistence results on 18 December 2026
+
+The extended Rust prototype ran on the same M2 MacBook Air as the original baseline below. The comparison kept the 13:52 production desktop renderer from the working tree at HEAD 86a7c561, including the then-local web and audio changes. Later edits to downloaded-file analysis were outside this streaming workload. Both builds and unrelated audio tests had stopped before measurement, but one-minute system load averages were still 35.67 at idle-run start and 17.78 at playback-run start. Use these figures as estimates for this workload. The idle and playback passes ran in sequence, so the difference between them does not isolate the cost of decoding.
+
+| Median, four alternating pairs per condition | GPUI idle | Electron idle | GPUI playing | Electron playing |
+| --- | ---: | ---: | ---: | ---: |
+| Launch to playlist, before play | 241 ms | 911 ms | 191 ms | 773 ms |
+| RSS after warmup | 62.3 MiB | 607.0 MiB | 65.5 MiB | 659.1 MiB |
+| RSS after readbacks | 93.4 MiB | 648.2 MiB | 96.6 MiB | 700.1 MiB |
+| Processes | 1 | 5 | 1 | 6 |
+| CPU for 40 changes without explicit readback | 55 ms | 865 ms | 95 ms | 920 ms |
+| CPU for 12 changes with fresh readbacks | 115 ms | 415 ms | 170 ms | 440 ms |
+
+| Inspector update in ms, median / p95 | GPUI idle | Electron idle | GPUI playing | Electron playing |
+| --- | ---: | ---: | ---: | ---: |
+| Adjacent, layout | 0.75 / 2.61 | 5.10 / 10.80 | 1.25 / 2.59 | 6.60 / 11.40 |
+| Distant, layout | 1.11 / 3.25 | 5.30 / 10.80 | 1.73 / 3.68 | 6.45 / 11.80 |
+| Adjacent, including readback | 8.91 / 19.75 | 28.70 / 41.47 | 12.97 / 19.38 | 29.00 / 42.33 |
+| Distant, including readback | 9.52 / 20.00 | 18.54 / 42.67 | 15.18 / 23.16 | 25.76 / 42.43 |
+
+Each latency cell has 80 layout or 24 readback samples. Electron needed 27 extra capture attempts in idle trials and 31 during playback, each over 48 requested images. The most comparable interaction is **adjacent inspector layout**. The image results include different capture mechanisms and verification overhead. In every playback trial, the muted client reached at least six seconds of the first MP3 while navigating. These short runs exercise neither sustained power use nor the ten-second persistence checkpoint. Silent media also leave speech processing and audible quality untested.
+
+The smaller resident set persisted with active audio. The prototype still avoids Electron's database, sync, browser runtime, artwork pipeline and much of its UI. These measurements support further testing with a larger library and a full playback stack. They do not establish framework-only savings.
+
+## Original screen-only baseline on 18 December 2026
+
+**Readback limitation.** This earlier harness accepted any nonempty image after checking layout. The later playback test showed that Electron can return stale pixels in that situation. These earlier readback values are retained as a record of the first experiment only. Do not compare them or readback-phase CPU directly with the extended harness. Its added freshness check changes the work. The layout timings have no image dependency.
+
+Apple M2 MacBook Air, 24 GiB, macOS 27.3 (26C62), Rust 1.102.0-nightly (c82ce1563), Node 26.15.1 and Electron 44.9.3. The desktop build used the working tree at 86a7c561 with local web and audio changes. The hidden content size was requested at 1280 × 780 points. GPUI returned 2560 × 1562 pixels and Electron returned 2560 × 1560. The preceding audio workload stopped before this run, but the one-minute system load average was still 19.36 at launch. The first launch of each app was slower than subsequent launches. Keep these results directional.
+
+| Four alternating pairs | GPUI | Electron |
+| --- | ---: | ---: |
+| Launch to playlist, median | 320 ms | 1,147 ms |
+| RSS after warmup, median | 62.1 MiB | 607.8 MiB |
+| RSS after readbacks, median | 93.2 MiB | 642.3 MiB |
+| Processes sampled | 1 | 5 |
+| CPU time for 40 changes without explicit readback, median | 40 ms | 700 ms |
+| CPU time for 12 changes with readback, median | 100 ms | 300 ms |
+
+| Inspector latency, median / p95 | GPUI | Electron |
+| --- | ---: | ---: |
+| Adjacent, layout (80 samples per client) | 0.66 / 0.73 ms | 4.50 / 5.90 ms |
+| Adjacent, including readback (24) | 8.71 / 9.09 ms | 13.59 / 17.28 ms |
+| Distant, layout (80) | 0.96 / 1.07 ms | 4.50 / 6.30 ms |
+| Distant, including readback (24) | 9.02 / 11.46 ms | 12.58 / 16.43 ms |
+
+For adjacent selections, the median layout gap was 3.84 ms. The strongest practical signal was the smaller resident set even after exercising Metal. Electron also runs a full player, database, sync, routing and a richer inspector. The numbers describe the current implementations of this screen. They cannot predict what a feature-complete GPUI rewrite would save.
+
+## Three-client measurement and sync test
+
+Use the production web build and the full GPUI client for this comparison. Run these commands from the repository root on a Mac. Run one test driver at a time. The driver reserves separate test bundle identifiers and clears their preferences between trials.
+
+```sh
+pnpm --filter @podlist/web build
+cd apps/gpui
+sh bench/build.sh
+node bench/run.mjs sync
+node bench/run.mjs run 3
+node bench/results.mjs
+```
+
+The build stages a copy of the Apple package under `target/full/`. It adds test-only navigation, inspector measurement and invisible window setup in that copy, then builds the Mac application and the GPUI session library in Release with the temporary-storage switch. The Rust driver uses the real client and its GPUI test-support feature. Electron launches its normal entry point against the production web assets. The test requires local process inspection for the app and its child processes.
+
+The sync run uses a single temporary server and four clean clients. GPUI creates a Playlist and seeks. The native Mac client checks its identity and position, resumes, seeks and renames it. Electron verifies the Entry and renames it in the UI. A fresh GPUI client reads the resulting Playlist and position. The driver checks the server after each step. Run `node check.mjs` separately after `./build.sh --test` for disconnection and offline replay.
+
+The measurement run rotates the launch order, creating a fresh server and profile for each client. Each record includes startup through first episode selection, process-tree memory, CPU time and twenty adjacent inspector layout samples during playback. The process sampler uses macOS physical footprint and also records resident size, which can double-count shared pages. Run `node bench/run.mjs native gpui electron` for untimed preparation rounds excluded from the summary. Results accumulate under `target/full/trials.jsonl`. Set `PODLIST_TRIALS` to a new results filename and pass the same path to `node bench/results.mjs` for a separate comparison.
+
+### Full-client results with continuous scrolling on 18 December 2026
+
+On an M2 MacBook Air with 24 GB of memory running macOS 27.3, each optimized client opened the same seeded 515-episode Library with a 500-entry Playlist. The full GPUI build used its Swift session and AVFoundation. Electron 44.9.3 launched its normal desktop entry point. All three played the silent MP3 for at least seven seconds in every trial.
+
+| Client | Fresh launch to selection | Idle footprint | Playing footprint | Playing CPU | Selection median / p95 |
+|---|---:|---:|---:|---:|---:|
+| GPUI | 1,180 ms | 57.0 MiB | 58.4 MiB | 1.8% | 2.02 / 3.07 ms |
+| Native Mac | 4,208 ms | 88.0 MiB | 93.6 MiB | 4.5% | 7.88 / 12.58 ms |
+| Electron | 2,756 ms | 330.8 MiB | 298.7 MiB | 4.4% | 7.10 / 11.60 ms |
+
+The first four metrics are medians across three launches. Selection pools 60 adjacent arrow presses per client after four warm-up presses per trial. The hidden GPUI driver lays out the scene on updates. SwiftUI uses a transparent window and reports the inspector title through its geometry callback. Chromium measures its heading after a DOM change in a hidden window. The different endpoints make small latency differences inconclusive. These are layout times, excluding screen presentation. Launch includes initial sync. CPU is relative to one core over about 3.4 seconds of playback. The short samples cannot predict battery life, sustained listening cost, peak memory or performance on large personal libraries.
+
+Sync passed on one isolated server. The Mac resumed the GPUI Entry at 23 seconds, sought to 42 seconds and renamed the Playlist. Electron changed the name again. A fresh GPUI profile saw the same Playlist, Entry, cursor and 42-second position. The separate offline replay test passed too.
+
+Summarize the [rerun](bench/desktop-continuous-2026-12-18.jsonl) with `node bench/results.mjs bench/desktop-continuous-2026-12-18.jsonl` from this directory. The [earlier measurements](bench/desktop-2026-12-18.jsonl) predate continuous scrolling. Background fixture generation overlapped the rerun, and startup was slower across all three clients.
+
+### Continuous scrolling
+
+The Swift session retains a compact ordered array of row IDs for the current query. It sends the initial block containing the selection and loads further summaries in blocks of 64. The GPUI window requests visible rows first, prefetches half a block on either side and keeps a small cache around the viewport plus the selection. Moving away cancels distant requests. A new search or Library revision replaces the order, and results from older generations are ignored. Saved Views retain the inspected Episode if it still matches. The sidebar builds only the visible rows, including its section headings.
+
+### Large-library scrolling
+
+Build the full clients as above. Start the local fixture with `node ../apple/Benchmarks/sync-fixture.mjs 10000` from this directory. Pass its printed origin to `node bench/run.mjs scale 10000 http://127.0.0.1:PORT` in a second terminal. Optionally append client names in launch order, for example `native gpui electron`. Stop the fixture after the clients exit. Repeat at 100000 and 1000000. The larger fixtures can take a long time to prepare and sync. Each launch uses a new profile. Results append to `target/full/scale.jsonl` unless overridden by `PODLIST_TRIALS`. Run `node bench/scale-results.mjs` to summarize the default file, or pass a file path.
+
+The driver verifies the server count and opens the Benchmark Episodes View in the actual desktop clients. After four warm-ups, it scrolls down eight rows at a time for twenty samples, with an 80 ms pause before each request. It checks the first and eighth target titles and visible range. GPUI draws the scene and checks the list offset, viewport and backing titles. AppKit checks populated table cells and waits through placeholders. Chromium checks the virtualized DOM rows and bounds. Each endpoint includes different framework work. These are programmatic scroll-to-layout timings. They exclude physical trackpad input, display presentation and continuous frame pacing.
+
+The next sample reaches Episode 201, the first row beyond the old GPUI page boundary. Native Mac and GPUI also request the middle and the start of the final 200 rows. GPUI now scrolls to the requested row in the full list. It includes any wait for missing rows and redraws until the eight requested Episodes are populated. Electron's incremental list gets the common sequential test only. The memory sample covers the client process tree after these requests, before the sidebar experiment. Initial loading includes a fresh sync and does not represent reopening a saved Library.
+
+On larger GPUI runs the diagnostic compares full and limited sidebars on the same final 200 rows. It temporarily omits all but 29 podcasts from the sidebar model for one of each pair of draws, alternating the order and restoring all items. This leaves the episode data unchanged. The diagnostic runs only in the verification binary and is excluded from the main scrolling numbers.
+
+To measure the Mac interfaces against the same synced data, use a fresh output path for the seed and leave that fixture server running. The native driver checkpoints the test database after the process exits and copies it before profile cleanup. The GPUI and native test sessions share a test device identity in this mode, so run them sequentially and use only synthetic data.
+
+```sh
+PODLIST_SAVE_SCALE_SEED=target/full/catalogue.sqlite node bench/run.mjs scale 1000000 "$origin" native
+PODLIST_SCALE_SEED=target/full/catalogue.sqlite node bench/run.mjs scale 1000000 "$origin" gpui native native gpui gpui native
+```
+
+The summary separates preloaded and fresh runs. A failed run is excluded. The GPUI driver additionally records completed samples before each jump in `target/full/scale-checkpoints.jsonl`. That diagnostic log contains partial runs and is excluded from the summary.
+
+The million-episode Electron comparison uses the same fixture rows in Electron's own schema. To reproduce the preloaded run, pass the local synthetic server database as `fixtureDb`. Use only disposable data. The template and seed directories must be new. The seeder assumes the VFS layout of the pinned Electron and wa-sqlite versions. It reads the client's schema and migrations from an isolated template after Electron exits, checks the synthetic feed count and episode count, fills the catalogue from the read-only fixture and advances the test catalogue cursor. This bypasses bulk transfer for the scroll test.
+
+```sh
+node bench/run.mjs electron-template "$origin"
+python3 bench/electron-seed.py "$fixtureDb"
+PODLIST_SCALE_SEED=electron node bench/run.mjs scale 1000000 "$origin" electron electron electron
+```
+
+#### Continuous scrolling on 18 December 2026
+
+[Report](https://generatedpages.burmese-mountain.ts.net/podlist-continuous-scrolling/) · [Main runs](bench/scroll-continuous-2026-12-18.jsonl) · [Million-episode repeat](bench/scroll-confirm-2026-12-18.jsonl). Pass either JSONL file to `node bench/scale-results.mjs`. Each cell reports median / p95 milliseconds for 60 eight-row moves across three launches.
+
+| Episodes | GPUI | Native Mac | Electron |
+|---|---:|---:|---:|
+| 10,000 | 2.18 / 4.23 | 2.69 / 3.23 | 12.25 / 16.70 |
+| 100,000 | 1.41 / 5.53 | 3.12 / 4.05 | 8.30 / 10.00 |
+| 1,000,000 | 2.31 / 4.05 | 2.63 / 5.75 | 13.50 / 17.70 |
+| 1,000,000 repeat | 1.92 / 5.52 | 3.69 / 6.64 | 13.25 / 18.00 |
+
+Median time to reach Episode 201 fell to 1.79, 1.64 and 3.55 ms in GPUI. At one million episodes, the middle and final range took 8.95 and 8.34 ms. Drawing with all 2,858 sidebar podcasts took 1.44 ms versus 1.49 ms with 29, using the median of three launch medians. The 10,000-episode steady scroll median rose from 1.27 to 2.18 ms. Fixture generation and sync overlapped some smaller trials.
+
+One GPUI move took 412.4 ms on the first million-episode run under variable system load. The repeat rotated client order under lighter load and peaked at 6.16 ms for GPUI. The cause is unresolved. Footprints after scrolling were 136, 134 and 1,880 MiB for GPUI, native Mac and Electron in the first run, then 135, 134 and 1,864 MiB in the repeat. The native preparation run returned invalid memory samples and is excluded. Three preliminary 100,000-episode GPUI trials failed the separate sidebar check. The hidden-window driver now requests missing rows again and verifies titles before comparing draws.
+
+#### Earlier paginated build on 18 December 2026
+
+[Report](https://generatedpages.burmese-mountain.ts.net/podlist-scrolling/) · [Raw measurements](bench/scroll-2026-12-18.jsonl). Run `node bench/scale-results.mjs bench/scroll-2026-12-18.jsonl` from this directory.
+
+Each pair below is median / p95 in milliseconds for eight-row scroll requests, with 60 measurements across three launches per cell. The 10k and 100k clients synced first. At one million the two Mac clients used copies of the same synced database and Electron used its own schema populated from the server catalogue. Background fixture creation and sync overlapped some runs. The endpoints and test load make small differences inconclusive.
+
+| Episodes | GPUI | Native Mac | Electron |
+|---|---:|---:|---:|
+| 10,000 | 1.27 / 1.72 | 2.23 / 4.44 | 9.05 / 13.50 |
+| 100,000 | 2.21 / 10.30 | 1.68 / 2.22 | 7.85 / 12.00 |
+| 1,000,000 | 13.16 / 17.78 | 1.77 / 2.82 | 5.05 / 7.00 |
+
+The median GPUI jump to Episode 201 took 39, 42 and 393 ms respectively. At one million the GUI process trees occupied 105, 110 and 1,884 MiB after scrolling in GPUI, native Mac and Electron respectively. The last-page GPUI experiment reduced the median of the three run medians from 38.9 ms with 2,858 podcasts to 3.2 ms with 29. See pod-apx.40.
+
+A separate fresh million-episode native trial reached the View in 279 seconds and appears separately in the raw file. The corresponding GPUI trial loaded the View and timed out after 10 seconds on the final page request. All three preloaded retries with a 90-second timeout completed. Electron's separate fresh sync was stopped after more than 20 minutes with an incomplete catalogue. Neither incomplete trial is included.

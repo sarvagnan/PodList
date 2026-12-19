@@ -30,6 +30,7 @@ public struct PodListWindow: SwiftUI.View {
     @Environment(\.macTextScale) private var textScale
     @Environment(\.locale) private var locale
     @Environment(\.openWindow) private var openWindow
+    @Environment(\.hostedOpenWindow) private var hostedOpenWindow
     private let initialDestination: Destination?
 
     public init(app: ApplicationModel, initialDestination: Destination? = nil) {
@@ -215,7 +216,7 @@ public struct PodListWindow: SwiftUI.View {
         .modifier(LibraryCommandFocus(app: app, selection: episodeSelection, inspector: inspectorState,
             presentation: playlistPresentation, origin: origin, sidebarVisible: sidebarVisible, locale: locale,
             availableMenuActions: { windowMenuAvailability(followUp: followUp) },
-            callbacks: .init(add: { openWindow(id: "add-podcasts") }, newView: { newView() },
+            callbacks: .init(add: { hostedOpenWindow?("add-podcasts") ?? openWindow(id: "add-podcasts") }, newView: { newView() },
                 editView: { if let library = app.library { editCurrentView(library) } },
                 openInNewWindow: { if let destination = window.openableInNewWindow { openDestinationInNewWindow(destination) } },
                 renameView: { if let library = app.library { renameViewAction(library)?() } },
@@ -276,7 +277,7 @@ public struct PodListWindow: SwiftUI.View {
             }
         }
         .onChange(of: app.libraryEditing?.showGettingStarted == true, initial: true) { _, offer in
-            if offer { openWindow(id: "getting-started") }
+            if offer { hostedOpenWindow?("getting-started") ?? openWindow(id: "getting-started") }
         }
         .onChange(of: window.search) { _, text in
             if !isPodcastPage, window.destination == .search { app.libraryEditing?.setDraft(text, field: "librarySearch") }
@@ -307,7 +308,7 @@ public struct PodListWindow: SwiftUI.View {
             MacSidebarSections(counts: sidebarCounts, app: app, window: window, isPodcastPage: isPodcastPage,
                 newView: { newView() },
                 newPlaylist: { playlistPresentation.present(.newPlaylist, from: editOrigin(in: library)) },
-                addPodcasts: { openWindow(id: "add-podcasts") })
+                addPodcasts: { hostedOpenWindow?("add-podcasts") ?? openWindow(id: "add-podcasts") })
         }
         .contextMenu(forSelectionType: Destination.self) { targets in
             if let destination = targets.first { sidebarActions(destination, library: library) }
@@ -562,7 +563,7 @@ public struct PodListWindow: SwiftUI.View {
         if let stored {
             StoredEpisodeList(rows: stored, window: window, library: library, app: app,
                               presentation: playlistPresentation, origin: editOrigin(in: library),
-                              editView: { editCurrentView(library) }, addPodcasts: { openWindow(id: "add-podcasts") })
+                              editView: { editCurrentView(library) }, addPodcasts: { hostedOpenWindow?("add-podcasts") ?? openWindow(id: "add-podcasts") })
         }
     }
 
@@ -589,7 +590,7 @@ public struct PodListWindow: SwiftUI.View {
             if groups.isEmpty {
                 PodListEmptyState(window.search.isEmpty ? "No Subscriptions" : "No Matching Subscriptions", systemImage: "rectangle.stack",
                                   description: window.search.isEmpty ? "Add podcasts to see them here." : "Search by name or feed address, or clear Search.") {
-                    Button("Add Podcasts…") { openWindow(id: "add-podcasts") }
+                    Button("Add Podcasts…") { hostedOpenWindow?("add-podcasts") ?? openWindow(id: "add-podcasts") }
                     if !window.search.isEmpty { Button("Clear Search") { window.search = "" } }
                 }
             } else {

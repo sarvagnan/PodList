@@ -1,4 +1,5 @@
 import assert from "node:assert/strict"
+import { setTimeout as delay } from "node:timers/promises"
 import { once } from "node:events"
 import { createServer } from "node:http"
 import { startDemo } from "../../../packages/web/ui-flows/demo.mjs"
@@ -71,13 +72,21 @@ process.on("SIGINT", stop)
 process.on("SIGTERM", stop)
 const stopping = once(shutdown.signal, "abort")
 
-async function post(origin, path, body) {
+async function post(origin, path, body, attempt = 0) {
   const response = await fetch(origin + "/api" + path, {
     method: "POST",
     headers: { "content-type": "application/json" },
     body: JSON.stringify(body),
     signal: shutdown.signal
   })
+  // Only retry failed local RSS fetches, never a write with unknown outcome.
+  if (path === "/subscriptions" && response.status === 502 && attempt < 5) {
+    const error = await response.json()
+    if (error._tag !== "FeedFailed" || !/Transport error|Operation timed out/.test(error.message))
+      throw new Error(JSON.stringify(error))
+    await delay(500 * 2 ** attempt, undefined, { signal: shutdown.signal })
+    return post(origin, path, body, attempt + 1)
+  }
   if (!response.ok) throw new Error(`${path}: ${response.status} ${await response.text()}`)
   return response.json()
 }

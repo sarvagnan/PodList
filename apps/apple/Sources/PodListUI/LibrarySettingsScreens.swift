@@ -8,6 +8,7 @@ import PodListData
 
 struct AutomationSettingsScreen: SwiftUI.View {
     @Bindable var settings: AutomationSettings
+    @Environment(\.hostedOpenWindow) private var hostedOpenWindow
     var body: some SwiftUI.View {
         Group {
             Form {
@@ -17,7 +18,9 @@ struct AutomationSettingsScreen: SwiftUI.View {
                         .accessibilityLabel("Enable MCP Server")
                     Text("Any app running as this user on this Mac can then read the Library and control playback.")
                         .macContentFont(.caption).foregroundStyle(MacReadableSecondaryStyle())
-                    Text("This setting applies only to this Mac. App Intents and Shortcuts are always available.")
+                    Text(hostedOpenWindow == nil
+                         ? "This setting applies only to this Mac. App Intents and Shortcuts are always available."
+                         : "This setting applies only to PodList GPUI on this Mac. Use the GPUI bridge path below to access this Library.")
                         .macContentFont(.caption).foregroundStyle(MacReadableSecondaryStyle())
                     if let error = settings.error {
                         FailureFeedback(message: error, indexedElsewhere: true) {
@@ -50,6 +53,7 @@ public struct LibrarySettingsScreen: SwiftUI.View {
     @AppStorage("PodList.serverDraft") private var serverDraft = ""
     @AppStorage("PodList.appearance") private var appearance = "System"
     @Environment(\.openWindow) private var openWindow
+    @Environment(\.hostedOpenWindow) private var hostedOpenWindow
     public init(app: ApplicationModel) { self.app = app }
     public var body: some SwiftUI.View {
         // A grouped Form owns its scrolling and keeps labels and prose inside
@@ -66,8 +70,8 @@ public struct LibrarySettingsScreen: SwiftUI.View {
                             OPMLImportContent(editor: editor, choose: { LibraryFileActions.importOPML(app) }, showsFileChooser: false)
                         }
                         Button("Export OPML…") { LibraryFileActions.exportOPML(app) }
-                        Button("Listening Stats") { openWindow(id: "listening-stats") }
-                        Button("Getting Started") { openWindow(id: "getting-started") }.disabled(app.libraryEditing == nil)
+                        Button("Listening Stats") { hostedOpenWindow?("listening-stats") ?? openWindow(id: "listening-stats") }
+                        Button("Getting Started") { hostedOpenWindow?("getting-started") ?? openWindow(id: "getting-started") }.disabled(app.libraryEditing == nil)
                     }
                 }
                 if let library = app.library {
@@ -383,12 +387,13 @@ struct GettingStartedSteps: SwiftUI.View {
 public struct GettingStartedWindow: SwiftUI.View {
     @Bindable var app: ApplicationModel
     @Environment(\.openWindow) private var openWindow
+    @Environment(\.hostedOpenWindow) private var hostedOpenWindow
     @Environment(\.dismissWindow) private var dismissWindow
 
     public init(app: ApplicationModel) { self.app = app }
 
     public var body: some SwiftUI.View {
-        GettingStartedScreen(add: { openWindow(id: "add-podcasts") },
+        GettingStartedScreen(add: { hostedOpenWindow?("add-podcasts") ?? openWindow(id: "add-podcasts") },
                              close: { dismissWindow(id: "getting-started") })
             .onDisappear { app.libraryEditing?.showGettingStarted = false }
     }
@@ -397,13 +402,14 @@ public struct GettingStartedWindow: SwiftUI.View {
 public struct ListeningStatsScreen: SwiftUI.View {
     @Bindable var app: ApplicationModel
     @Environment(\.openWindow) private var openWindow
+    @Environment(\.hostedOpenWindow) private var hostedOpenWindow
     @State private var table = false
     @State private var content: ListeningStatsScreenContent?
     @State private var loadedDatabase: LocalDatabase?
 
     public init(app: ApplicationModel) { self.app = app }
     public var body: some SwiftUI.View {
-        let openPlaylist = app.activePlaylistLinkAction { openWindow(id: "library") }
+        let openPlaylist = app.activePlaylistLinkAction { hostedOpenWindow?("library") ?? openWindow(id: "library") }
         let database = app.database
         Group {
             if let content, loadedDatabase === database {

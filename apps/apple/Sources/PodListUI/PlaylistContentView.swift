@@ -382,7 +382,7 @@ private struct PlaylistSectionPicker: NSViewRepresentable {
     final class Coordinator: NSObject {
         var selection: Binding<PlaylistTab>
         init(selection: Binding<PlaylistTab>) { self.selection = selection }
-        @objc func changed(_ control: NSSegmentedControl) {
+        @MainActor @objc func changed(_ control: NSSegmentedControl) {
             guard PlaylistTab.allCases.indices.contains(control.selectedSegment) else { return }
             selection.wrappedValue = PlaylistTab.allCases[control.selectedSegment]
         }
