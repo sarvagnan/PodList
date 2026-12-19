@@ -30,6 +30,16 @@ android {
             "app.podlist.PodListTestRunner"
         }
     }
+    // Keep physical testing separate from personal Libraries. Use the release
+    // transport and local development signature, without instrumentation.
+    buildTypes.create("dogfood") {
+        initWith(buildTypes.getByName("release"))
+        applicationIdSuffix = ".dogfood"
+        versionNameSuffix = "-dogfood"
+        signingConfig = signingConfigs.getByName("debug")
+        matchingFallbacks.add("release")
+    }
+    sourceSets.getByName("dogfood").kotlin.directories.add("src/release/kotlin")
     sourceSets.getByName("androidTest").kotlin.directories.add("src/flowRun/kotlin")
     sourceSets.getByName("androidTest").kotlin.directories.add("../data/src/benchmark/kotlin")
     buildFeatures { compose = true; buildConfig = true }

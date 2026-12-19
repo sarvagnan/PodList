@@ -191,6 +191,23 @@ supply `sdk.dir` locally; it is ignored. No signing credentials are needed for d
 The application id is `app.podlist`, minSdk 34, targetSdk/compileSdk 37. The compile SDK selects minor API level 2 explicitly to use the installed
 `android-37.2` platform, while the target API remains 37.
 
+## Physical dogfooding
+
+From the repository root run `scripts/android-dogfood/package.sh` (append
+`--offline` with cached dependencies). This produces
+`dist/android/PodList-Test.zip` and `dist/android/PodList-Test/PodList-Test.apk`.
+The script uses SDK Build Tools 36.1.0. Set `BUILD_TOOLS` to the installed
+build-tools directory to override it. Keep the same local development key for updates.
+
+PodList Test uses the release transport and a separate non-debuggable
+`app.podlist.dogfood` install. The [kit guide](../../scripts/android-dogfood/README.md)
+explains installation, the [field checks](../../scripts/android-dogfood/TESTS.md),
+optional USB counters and the generated 500-Episode feed. Run
+`python3 scripts/android-dogfood/test_kit.py` for host checks without a device.
+Use a disposable install for the instrumentation upgrade benchmark. The regular
+instrumentation runner clears storage. A fresh test Library cannot establish
+upgrade timing for an older pre-index database.
+
 ## Build and test
 
 From the repository root:
