@@ -152,6 +152,8 @@ public final class PlaybackController {
         let isPlaying: Bool
         let periodic: Bool
     }
+    @ObservationIgnored private var pendingSeekID = 0
+    @ObservationIgnored private var pendingSeekTarget: Double?
     @ObservationIgnored private var pendingReport: PendingReport?
     @ObservationIgnored private var session: ListeningSession?
     @ObservationIgnored private var globalSettings: PlaybackSettings?
@@ -234,7 +236,7 @@ public final class PlaybackController {
             await previous?.value
             guard let self, !self.closed else { return }
             do { try await action(self) }
-            catch { self.audio.pause(); self.wantsPlayback = false; self.error = LibraryMessages.failure(error, operation: .playback); self.publish() }
+            catch { self.pendingSeekTarget = nil; self.audio.pause(); self.wantsPlayback = false; self.error = LibraryMessages.failure(error, operation: .playback); self.publish() }
         }
     }
     public func settle() async {
@@ -267,8 +269,28 @@ public final class PlaybackController {
         }
     }
     public func stop() { enqueue { try await $0.pauseAudio(); $0.audio.stop(); $0.prepared = false; $0.publish() } }
-    public func seek(_ seconds: Double) { enqueue { try await $0.seekAudio(seconds) } }
-    public func skip(_ delta: Double) { enqueue { try await $0.seekAudio($0.position + delta) } }
+    public func seek(_ seconds: Double) {
+        guard seconds.isFinite else { return }
+        if episodeID != nil {
+            let target = max(0, min(seconds, duration ?? max(0, seconds)))
+            if prepared, pendingSeekTarget != nil { audio.cancelPendingSeek() }
+            pendingSeekID += 1
+            let seekID = pendingSeekID
+            pendingSeekTarget = target
+            publish()
+            enqueue { try await $0.seekAudio(target, seekID: seekID) }
+        } else {
+            enqueue { try await $0.seekAudio(seconds, seekID: nil) }
+        }
+    }
+    public func skip(_ delta: Double) {
+        guard delta.isFinite else { return }
+        if episodeID != nil {
+            seek((pendingSeekTarget ?? position) + delta)
+        } else {
+            enqueue { try await $0.seekAudio($0.position + delta, seekID: nil) }
+        }
+    }
     public func setSpeed(_ speed: Double) {
         guard speed.isFinite, (0.25...4).contains(speed) else { return }
         enqueue { try await $0.applySpeed(speed) }
@@ -329,7 +351,7 @@ public final class PlaybackController {
             guard let target = PlayerControlPolicy.chapterTarget(chapters,
                 index: PlaybackPolicy.chapterIndex(chapters, position: position), position: position,
                 next: delta > 0) else { return }
-            try await controller.seekAudio(chapters[target].start)
+            try await controller.seekAudio(chapters[target].start, seekID: nil)
         }
     }
     public func playEntry(playlist: String, episode: String) {
@@ -508,6 +530,7 @@ public final class PlaybackController {
         expireSleepWithoutEntry()
         globalSettings = fresh.settings
         guard let entry = fresh.entry else {
+            pendingSeekID += 1; pendingSeekTarget = nil
             try await event(.flush); audio.stop(); prepared = false; wantsPlayback = false
             if display != nil { display = nil }
             if case .until = sleep {} else { sleep = nil; sleepMinutes = nil }
@@ -523,6 +546,7 @@ public final class PlaybackController {
             return
         }
         try await event(.flush)
+        pendingSeekID += 1; pendingSeekTarget = nil
         replay = ContextReplay()
         audio.stop(); prepared = false
         playlistID = fresh.playlistID; episodeID = entry.episodeId
@@ -594,13 +618,29 @@ public final class PlaybackController {
         wantsPlayback = false; audio.pause(); loadingAt = nil
         try await follow(); publish()
     }
-    private func seekAudio(_ seconds: Double) async throws {
-        guard seconds.isFinite, episodeID != nil else { return }
+    private func seekAudio(_ seconds: Double, seekID: Int?) async throws {
+        if let seekID, seekID != pendingSeekID { return }
+        guard seconds.isFinite, episodeID != nil else {
+            if let seekID, seekID == pendingSeekID { pendingSeekTarget = nil; publish() }
+            return
+        }
+        let target = max(0, min(seconds, duration ?? max(0, seconds)))
+        let activeID: Int
+        if let seekID {
+            activeID = seekID
+        } else {
+            pendingSeekID += 1
+            activeID = pendingSeekID
+            pendingSeekTarget = target
+            publish()
+        }
         replay = ContextReplay()
         try await sample()
-        let target = max(0, min(seconds, duration ?? max(0, seconds)))
+        if activeID != pendingSeekID { return }
         try await event(.seek(seconds: target)); position = target
         if prepared { await audio.seek(target) }
+        if activeID != pendingSeekID { return }
+        pendingSeekTarget = nil
         try await event(.discontinuity); publish()
     }
     private func audioEvent(_ value: PlayerAudioEvent) async throws {
@@ -677,12 +717,13 @@ public final class PlaybackController {
         if trimmedSeconds != trimmed { trimmedSeconds = trimmed }
         publishSleep()
         guard let episodeID, let playlistID else { return }
+        let shownPosition = pendingSeekTarget ?? position
         let chapters = episode?.chapters ?? []
-        let index = PlaybackPolicy.chapterIndex(chapters, position: position)
+        let index = PlaybackPolicy.chapterIndex(chapters, position: shownPosition)
         let artwork = index.flatMap { chapters[$0].artwork } ?? episode?.artwork ?? subscription?.artwork
         if chapterIndex != index { chapterIndex = index }
         let next = PlaybackDisplay(episodeID: episodeID, playlistID: playlistID, title: episode?.title ?? "Episode details pending sync",
-            podcast: subscription?.title ?? "Podcast details pending sync", position: position, duration: duration, speed: settings.speed,
+            podcast: subscription?.title ?? "Podcast details pending sync", position: shownPosition, duration: duration, speed: settings.speed,
             playing: wantsPlayback, buffering: wantsPlayback && loadingAt != nil, chapters: chapters,
             artwork: artwork.flatMap { URL(string: $0.url) }, sleep: sleep)
         guard display != next else { return }

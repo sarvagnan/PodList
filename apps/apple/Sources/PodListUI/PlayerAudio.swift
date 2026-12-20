@@ -13,6 +13,7 @@ public protocol PlayerAudio: AnyObject {
     func play(speed: Double)
     func pause()
     func seek(_ position: Double) async
+    func cancelPendingSeek()
     func stop()
     func configure(_ effects: ResolvedAudio)
     var speechBoundaries: [Double] { get }
@@ -20,6 +21,7 @@ public protocol PlayerAudio: AnyObject {
     func refreshContextPreference()
 }
 extension PlayerAudio {
+    public func cancelPendingSeek() {}
     public func configure(_ effects: ResolvedAudio) {}
     public var speechBoundaries: [Double] { [] }
     public var trimmedSeconds: Double { 0 }
@@ -89,8 +91,13 @@ public final class AVPlayerAudio: PlayerAudio {
     private var requestedPosition = 0.0
     private var requestedSpeed = 1.0
     private var requestedPlayback = false
+    private var activeSeeks = 0
     public var event: (@MainActor (PlayerAudioEvent) -> Void)?
-    public var position: Double { let value = player.currentTime().seconds; return value.isFinite ? max(0, value) : 0 }
+    public var position: Double {
+        if activeSeeks > 0 { return max(0, requestedPosition) }
+        let value = player.currentTime().seconds
+        return value.isFinite ? max(0, value) : 0
+    }
     public var duration: Double? {
         guard let seconds = player.currentItem?.duration.seconds, seconds.isFinite, seconds > 0 else { return nil }
         return seconds
@@ -103,7 +110,10 @@ public final class AVPlayerAudio: PlayerAudio {
         self.player = player
         player.automaticallyWaitsToMinimizeStalling = true
         timeToken = player.addPeriodicTimeObserver(forInterval: CMTime(seconds: 0.5, preferredTimescale: 600), queue: .main) { [weak self] _ in
-            Task { @MainActor in self?.event?(.tick) }
+            Task { @MainActor in
+                guard let self, self.activeSeeks == 0 else { return }
+                self.event?(.tick)
+            }
         }
         controlObservation = player.observe(\.timeControlStatus, options: [.new]) { [weak self] _, _ in
             Task { @MainActor in
@@ -191,8 +201,14 @@ public final class AVPlayerAudio: PlayerAudio {
                 }
             ]
             self.player.replaceCurrentItem(with: item)
+            self.activeSeeks += 1
             self.player.seek(to: CMTime(seconds: self.requestedPosition, preferredTimescale: 600), toleranceBefore: .zero, toleranceAfter: .zero) { [weak self] finished in
-                Task { @MainActor in guard let self, self.generation == token, finished else { return }; if self.requestedPlayback { self.play(speed: self.requestedSpeed) } }
+                Task { @MainActor in
+                    guard let self, self.generation == token else { return }
+                    self.activeSeeks = max(0, self.activeSeeks - 1)
+                    guard finished, self.activeSeeks == 0 else { return }
+                    if self.requestedPlayback { self.play(speed: self.requestedSpeed) }
+                }
             }
         }
     }
@@ -246,16 +262,28 @@ public final class AVPlayerAudio: PlayerAudio {
         #endif
         requestedPlayback = false; player.pause()
     }
+    public func cancelPendingSeek() {
+        player.currentItem?.cancelPendingSeeks()
+    }
     public func seek(_ position: Double) async {
         #if os(macOS)
         measureTrim()
         #endif
         requestedPosition = position
         guard player.currentItem != nil else { return }
-        await withCheckedContinuation { continuation in
-            player.seek(to: CMTime(seconds: position, preferredTimescale: 600), toleranceBefore: .zero, toleranceAfter: .zero) { _ in continuation.resume() }
+        let token = generation
+        activeSeeks += 1
+        let finished = await withCheckedContinuation { continuation in
+            player.seek(to: CMTime(seconds: position, preferredTimescale: 600), toleranceBefore: .zero, toleranceAfter: .zero) { finished in
+                continuation.resume(returning: finished)
+            }
         }
-        if requestedPlayback { player.playImmediately(atRate: Float(requestedSpeed)) }
+        if generation == token {
+            activeSeeks = max(0, activeSeeks - 1)
+            if finished, activeSeeks == 0, requestedPlayback {
+                player.playImmediately(atRate: Float(requestedSpeed))
+            }
+        }
     }
     public func stop() {
         #if os(macOS)
@@ -263,7 +291,7 @@ public final class AVPlayerAudio: PlayerAudio {
         trimmedSeconds = 0
         #endif
         updatingEffects?.cancel(); updatingEffects = nil
-        generation = UUID(); requestedPlayback = false; preparing?.cancel(); preparing = nil
+        generation = UUID(); activeSeeks = 0; requestedPlayback = false; preparing?.cancel(); preparing = nil
         statusObservation = nil
         notifications.forEach(NotificationCenter.default.removeObserver); notifications = []
         player.pause(); player.replaceCurrentItem(with: nil)

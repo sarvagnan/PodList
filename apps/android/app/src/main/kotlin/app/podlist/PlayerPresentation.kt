@@ -268,23 +268,25 @@ internal fun MiniPlayer(now: PlaybackUi, session: Session, model: AppModel, expa
             val inset = if (maxWidth < 352.dp) 4.dp else 16.dp
             val caption = (maxWidth - 240.dp - inset * 2).coerceIn(0.dp, 70.dp)
             Row(Modifier.fillMaxSize().padding(horizontal = inset), verticalAlignment = Alignment.CenterVertically) {
-                ActionTooltip(accessible) {
-                    Row(Modifier.height(56.dp).then(if (showTitles) Modifier.weight(1f) else Modifier).semantics { traversalIndex = 0f }.iconControlSemantics(accessible, action = expand)
-                        .clickable(onClick = expand), verticalAlignment = Alignment.CenterVertically) {
-                        ArtworkImage(session, now.artwork, 48.dp, placeholderTitle = now.metadata.podcast, subscriptionId = now.metadata.subscriptionId)
-                        if (showTitles) {
-                            Column(Modifier.weight(1f).padding(start = 12.dp, end = 8.dp).clearAndSetSemantics {}) {
-                                Text(now.metadata.title ?: stringResource(R.string.metadata_pending),
-                                    style = MaterialTheme.typography.titleSmall, maxLines = 1,
-                                    overflow = androidx.compose.ui.text.style.TextOverflow.Ellipsis)
-                                now.metadata.podcast?.takeIf { it.isNotBlank() }?.let { show ->
-                                    Text(show, style = MaterialTheme.typography.bodySmall,
-                                        color = MaterialTheme.colorScheme.onSurfaceVariant, maxLines = 1,
+                Box(if (showTitles) Modifier.weight(1f) else Modifier) {
+                    ActionTooltip(accessible) {
+                        Row(Modifier.height(56.dp).then(if (showTitles) Modifier.fillMaxWidth() else Modifier).semantics { traversalIndex = 0f }.iconControlSemantics(accessible, action = expand)
+                            .clickable(onClick = expand), verticalAlignment = Alignment.CenterVertically) {
+                            ArtworkImage(session, now.artwork, 48.dp, placeholderTitle = now.metadata.podcast, subscriptionId = now.metadata.subscriptionId)
+                            if (showTitles) {
+                                Column(Modifier.weight(1f).padding(start = 12.dp, end = 8.dp).clearAndSetSemantics {}) {
+                                    Text(now.metadata.title ?: stringResource(R.string.metadata_pending),
+                                        style = MaterialTheme.typography.titleSmall, maxLines = 1,
                                         overflow = androidx.compose.ui.text.style.TextOverflow.Ellipsis)
+                                    now.metadata.podcast?.takeIf { it.isNotBlank() }?.let { show ->
+                                        Text(show, style = MaterialTheme.typography.bodySmall,
+                                            color = MaterialTheme.colorScheme.onSurfaceVariant, maxLines = 1,
+                                            overflow = androidx.compose.ui.text.style.TextOverflow.Ellipsis)
+                                    }
                                 }
+                            } else if (caption >= 24.dp) {
+                                now.entryNumber?.let { QueuePosition(it, it + now.nextCount, Modifier.widthIn(max = caption).padding(start = 6.dp)) }
                             }
-                        } else if (caption >= 24.dp) {
-                            now.entryNumber?.let { QueuePosition(it, it + now.nextCount, Modifier.widthIn(max = caption).padding(start = 6.dp)) }
                         }
                     }
                 }

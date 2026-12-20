@@ -289,7 +289,12 @@ struct PlayerSeek: SwiftUI.View {
                     }
                 }), in: 0...upperBound) { editing in
                     scrubbing = editing
-                    if !editing {
+                    if editing {
+                        if draft == nil {
+                            draft = position
+                            draftText = PlaybackPositionText(position: position, duration: duration)
+                        }
+                    } else {
                         if let draft { controller.seek(draft) }
                         draft = nil
                         draftText = nil

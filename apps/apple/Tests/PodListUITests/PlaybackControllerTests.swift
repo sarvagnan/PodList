@@ -21,6 +21,8 @@ final class FakePlayerClock: Sendable {
     var event: (@MainActor (PlayerAudioEvent) -> Void)?
     var loads: [(URL, Double, Double, Bool)] = []
     var effects: ResolvedAudio?
+    var seekHook: ((Double) async -> Void)?
+    var cancelPendingSeekCount = 0
     func configure(_ value: ResolvedAudio) { effects = value }
     func load(_ url: URL, position: Double, speed: Double, boost: Bool, play: Bool) {
         self.position = position; loads.append((url, position, speed, boost)); isPlaying = play
@@ -28,7 +30,11 @@ final class FakePlayerClock: Sendable {
     }
     func play(speed: Double) { isPlaying = true; event?(.playing) }
     func pause() { isPlaying = false }
-    func seek(_ position: Double) async { self.position = position }
+    func seek(_ position: Double) async {
+        if let seekHook { await seekHook(position) }
+        self.position = position
+    }
+    func cancelPendingSeek() { cancelPendingSeekCount += 1 }
     func stop() { isPlaying = false }
     func tick(_ position: Double) { self.position = position; event?(.tick) }
 }
@@ -852,3 +858,56 @@ func phoneQueueEditsPreserveBothPlaylistsAndLoadedAudio(paused: Bool) async thro
     await player.shutdown()
 }
 #endif
+
+@MainActor @Test func playerSeekUpdatesDisplaySynchronouslyAndNeverSnapsBackDuringPendingSeek() async throws {
+    let (_, player, audio, clock) = try await playbackFixture()
+    player.play(); await player.settle()
+    clock.advance(10); audio.tick(10); await player.settle()
+    #expect(player.display?.position == 10)
+
+    var firstSeekStarted: CheckedContinuation<Void, Never>?
+    var releaseFirstSeek: CheckedContinuation<Void, Never>?
+    audio.seekHook = { target in
+        guard target == 60 else { return }
+        firstSeekStarted?.resume()
+        firstSeekStarted = nil
+        await withCheckedContinuation { continuation in
+            releaseFirstSeek = continuation
+        }
+    }
+
+    let enteredSeek = Task { @MainActor in
+        await withCheckedContinuation { continuation in
+            firstSeekStarted = continuation
+        }
+    }
+
+    player.seek(60)
+    // Display updates synchronously before the async seek finishes — zero snap-back.
+    #expect(player.display?.position == 60)
+
+    await enteredSeek.value
+    // A stale tick arriving while audio.seek is in flight must not pull the bar back.
+    clock.advance(1); audio.tick(11)
+    #expect(player.display?.position == 60)
+
+    // A second seek supersedes the in-flight seek, cancels it, and updates display immediately.
+    player.seek(80)
+    #expect(player.display?.position == 80)
+    #expect(audio.cancelPendingSeekCount == 1)
+
+    releaseFirstSeek?.resume()
+    releaseFirstSeek = nil
+    await player.settle()
+    #expect(player.display?.position == 80)
+    #expect(audio.position == 80)
+
+    // Consecutive skips accumulate smoothly from the optimistic target.
+    player.skip(10)
+    player.skip(5)
+    #expect(player.display?.position == 95)
+    await player.settle()
+    #expect(player.display?.position == 95)
+    #expect(audio.position == 95)
+    await player.shutdown()
+}
