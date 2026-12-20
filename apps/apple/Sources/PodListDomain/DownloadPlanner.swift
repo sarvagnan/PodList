@@ -1,6 +1,7 @@
 import Foundation
+import PodListCore
 
-public struct DownloadEpisode: Sendable {
+public struct DownloadEpisode: Codable, Sendable {
     public let id: String, subscriptionId: String
     public let published: Int64
     public let entry: Bool, played: Bool, starred: Bool
@@ -9,7 +10,7 @@ public struct DownloadEpisode: Sendable {
         self.entry = entry; self.played = played; self.starred = starred
     }
 }
-public struct StoredDownload: Sendable {
+public struct StoredDownload: Codable, Sendable {
     public let episodeId: String
     public let manual: Bool
     public init(episodeId: String, manual: Bool) { self.episodeId = episodeId; self.manual = manual }
@@ -18,6 +19,19 @@ public struct DownloadPlan: Equatable, Sendable {
     public let fetch: [String], discard: [String]
     public let legacySince: [String: Int64]
 }
+
+private struct RustRuleFacts: Encodable {
+    let subscriptionId: String
+    let mode: DownloadMode
+    let keepAtMost: Int64?
+    let since: Int64
+}
+
+private struct RustDownloadPlan: Decodable {
+    let fetch: [String]
+    let discard: [String]
+}
+
 public enum DownloadPlanner {
     public static func activeEntries(_ state: State) -> Set<String> {
         Set(state.playlists.flatMap(\.entries).map(\.episodeId))
@@ -27,20 +41,26 @@ public enum DownloadPlanner {
         let mine = rules.filter { $0.deviceId == deviceId }
         let legacy = Dictionary(uniqueKeysWithValues: mine.filter { $0.mode == .allNew && $0.since == nil }
             .map { ($0.subscriptionId, legacySince[$0.subscriptionId] ?? now) })
-        var wanted: [String] = []
-        for rule in mine where rule.mode != .never {
-            let own = episodes.filter { $0.subscriptionId == rule.subscriptionId && !$0.played }
-            wanted += own.filter(\.entry).map(\.id)
-            if rule.mode == .allNew {
-                let fresh = own.filter { !$0.entry && $0.published >= (rule.since ?? legacy[rule.subscriptionId] ?? now) }
-                    .sorted { $0.published > $1.published }
-                wanted += fresh.prefix(rule.keepAtMost.map { Int(clamping: max(0, $0)) } ?? fresh.count).map(\.id)
-            }
+        let ruleFacts = mine.map { rule in
+            RustRuleFacts(
+                subscriptionId: rule.subscriptionId,
+                mode: rule.mode,
+                keepAtMost: rule.keepAtMost,
+                since: rule.mode == .allNew ? (rule.since ?? legacy[rule.subscriptionId] ?? now) : 0
+            )
         }
-        let storedIDs = Set(stored.map(\.episodeId)), wantedIDs = Set(wanted)
-        let stars = Set(episodes.filter(\.starred).map(\.id))
-        return DownloadPlan(fetch: wanted.filter { !storedIDs.contains($0) },
-            discard: stored.filter { !$0.manual && !wantedIDs.contains($0.episodeId) && !stars.contains($0.episodeId) }.map(\.episodeId), legacySince: legacy)
+        let encoder = JSONEncoder()
+        if let rulesData = try? encoder.encode(ruleFacts),
+           let episodesData = try? encoder.encode(episodes),
+           let storedData = try? encoder.encode(stored),
+           let rulesJson = String(data: rulesData, encoding: .utf8),
+           let episodesJson = String(data: episodesData, encoding: .utf8),
+           let storedJson = String(data: storedData, encoding: .utf8),
+           let raw = try? corePlanDownloadsJson(rulesJson: rulesJson, episodesJson: episodesJson, storedJson: storedJson),
+           let parsed = try? JSONDecoder().decode(RustDownloadPlan.self, from: Data(raw.utf8)) {
+            return DownloadPlan(fetch: parsed.fetch, discard: parsed.discard, legacySince: legacy)
+        }
+        return DownloadPlan(fetch: [], discard: [], legacySince: legacy)
     }
 }
 public struct DownloadProgress: Equatable, Sendable {

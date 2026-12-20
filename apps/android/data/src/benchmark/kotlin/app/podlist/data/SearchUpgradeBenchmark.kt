@@ -1,6 +1,5 @@
 package app.podlist.data
 
-import androidx.sqlite.driver.bundled.BundledSQLiteDriver
 import app.podlist.domain.View
 import app.podlist.domain.ViewFilter
 import app.podlist.domain.ViewSort
@@ -56,7 +55,7 @@ object SearchUpgradeBenchmark {
     // Seed the pre-index schema directly. Creating a current Library and deleting the
     // indexes would leave free pages and distort the measurement of file growth.
     fun createPreviousLibrary(path: Path, count: Int) {
-        BundledSQLiteDriver().open(path.toString()).use { connection ->
+        RustSqliteDriver.open(path.toString()).use { connection ->
             fun execute(sql: String) = connection.prepare(sql).use { it.step() }
             execute("BEGIN")
             execute("CREATE TABLE android_migration (scope TEXT NOT NULL, id INTEGER NOT NULL, name TEXT NOT NULL, PRIMARY KEY (scope, id))")

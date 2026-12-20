@@ -42,14 +42,8 @@ internal fun safeXml(document: String): Element {
 }
 internal fun Element.children(name: String): List<Element> = (0 until childNodes.length).mapNotNull { childNodes.item(it) as? Element }.filter { it.tagName == name }
 
-fun parseDuration(raw: String?): Double? {
-    if (raw == null) return null
-    val parts = raw.split(':')
-    if (parts.size > 3) return null
-    val values = parts.map { if (it.isBlank()) 0.0 else it.trim().toDoubleOrNull() ?: return null }
-    if (values.any { !it.isFinite() || it < 0 }) return null
-    return values.fold(0.0) { total, part -> total * 60 + part }.takeIf { it.isFinite() }
-}
+fun parseDuration(raw: String?): Double? =
+    raw?.let { uniffi.podlist_core_ffi.coreParseDuration(it) }
 private val rfc2822Formatters = listOf(
     DateTimeFormatter.ofPattern("d MMM yyyy HH:mm:ss Z", Locale.US),
     DateTimeFormatter.ofPattern("d MMM yyyy HH:mm Z", Locale.US),

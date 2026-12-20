@@ -1,4 +1,5 @@
 import Foundation
+import PodListCore
 import PodListDomain
 
 /// Whether a feed may be checked now (packages/domain/protocol/feed-polling.json). Every check obeys
@@ -18,6 +19,15 @@ public enum FeedPolling {
         checkedAt.map { $0 + max(interval(minutes: intervalMinutes), backoff(failures: failures)) }
     }
     public static func isDue(checkedAt: Int64?, failures: Int64, now: Int64, intervalMinutes: Int64) -> Bool {
+        struct RustDecision: Decodable { let due: Bool }
+        if let raw = try? coreFeedPollDecisionJson(
+            checkedAt: checkedAt,
+            failures: failures,
+            now: now,
+            intervalMillis: interval(minutes: intervalMinutes)
+        ), let decoded = try? JSONDecoder().decode(RustDecision.self, from: Data(raw.utf8)) {
+            return decoded.due
+        }
         guard let next = nextCheckAt(checkedAt: checkedAt, failures: failures, intervalMinutes: intervalMinutes) else { return true }
         return now >= next
     }

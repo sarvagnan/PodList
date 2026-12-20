@@ -19,7 +19,7 @@ import kotlinx.serialization.Serializable
     val monoAudio: Boolean? = null
 )
 
-data class ResolvedAudio(
+@Serializable data class ResolvedAudio(
     val trimSilence: TrimSilence, val normalizeVolume: Boolean, val enhanceSpeech: EnhanceSpeech,
     val monoAudio: Boolean, val volumeBoost: Boolean
 )
@@ -37,15 +37,12 @@ data class ResolvedAudio(
     }
 
     fun resolve(id: String, legacyBoost: Boolean): ResolvedAudio {
-        val local = subscriptions[id]
-        val normalize = local?.normalizeVolume ?: defaults.normalizeVolume ?: false
-        return ResolvedAudio(
-            local?.trimSilence ?: defaults.trimSilence ?: TrimSilence.Off,
-            normalize,
-            local?.enhanceSpeech ?: defaults.enhanceSpeech ?: EnhanceSpeech.Off,
-            local?.monoAudio ?: defaults.monoAudio ?: false,
-            legacyBoost && !normalize
+        val raw = uniffi.podlist_core_ffi.coreResolveAudioSettingsJson(
+            ProtocolJson.encodeToString(serializer(), this),
+            id,
+            legacyBoost,
         )
+        return ProtocolJson.decodeFromString(ResolvedAudio.serializer(), raw)
     }
 
     companion object { val Empty = AudioSettings(AudioChoices(), emptyMap()) }

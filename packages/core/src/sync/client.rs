@@ -12,8 +12,8 @@ use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use std::collections::HashSet;
 use std::fmt;
-use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, Mutex};
 use std::thread;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 use tungstenite::client::IntoClientRequest;
@@ -135,6 +135,7 @@ struct PushResult {
 /// Protocol 12 sync engine operating over [`LocalDatabase`] and [`SyncTransport`].
 pub struct SyncClient<T: SyncTransport> {
     transport: T,
+    device_kind: DeviceKind,
     blocked: Option<SyncCompatibilityFailure>,
 }
 
@@ -142,8 +143,14 @@ impl<T: SyncTransport> SyncClient<T> {
     pub fn new(transport: T) -> Self {
         Self {
             transport,
+            device_kind: DeviceKind::Desktop,
             blocked: None,
         }
+    }
+
+    pub fn with_device_kind(mut self, device_kind: DeviceKind) -> Self {
+        self.device_kind = device_kind;
+        self
     }
 
     pub fn transport(&self) -> &T {
@@ -192,7 +199,7 @@ impl<T: SyncTransport> SyncClient<T> {
         Ok(Device {
             id,
             name: device_name.to_string(),
-            kind: DeviceKind::Desktop,
+            kind: self.device_kind,
             registered_at,
         })
     }
@@ -443,6 +450,228 @@ impl<T: SyncTransport> SyncClient<T> {
             ));
         }
         db.set_meta("librarySyncCompleted", "true")?;
+        Ok(())
+    }
+
+    /// Non-blocking sync variant that locks `db` only for short SQLite reads/writes,
+    /// never holding the database mutex across HTTP requests.
+    pub fn sync_with_db_mutex(
+        &mut self,
+        db: &Mutex<LocalDatabase>,
+        device_name: &str,
+    ) -> Result<(), SyncError> {
+        if let Some(compat) = &self.blocked {
+            return Err(SyncError::Compatibility(compat.clone()));
+        }
+
+        let needs_reg = {
+            let guard = db
+                .lock()
+                .map_err(|_| SyncError::InvalidResponse("Database mutex poisoned".into()))?;
+            guard.get_meta("registered")?.as_deref() != Some("true")
+        };
+        if needs_reg {
+            let device = {
+                let guard = db
+                    .lock()
+                    .map_err(|_| SyncError::InvalidResponse("Database mutex poisoned".into()))?;
+                self.ensure_device(&guard, device_name)?
+            };
+            let body = serde_json::to_string(&device)?;
+            let text = self
+                .transport
+                .request("POST", "/api/devices", Some(&body))?;
+            let registered: Device = serde_json::from_str(&text)?;
+            if registered.id != device.id {
+                return Err(SyncError::InvalidResponse(
+                    "Registration returned a different Device".into(),
+                ));
+            }
+            let guard = db
+                .lock()
+                .map_err(|_| SyncError::InvalidResponse("Database mutex poisoned".into()))?;
+            guard.set_meta("registered", "true")?;
+        }
+
+        let state_res = self.sync_state_with_db_mutex(db);
+        if let Err(SyncError::Compatibility(ref c)) = state_res {
+            self.blocked = Some(c.clone());
+        }
+        let lib_res = self.sync_library_with_db_mutex(db);
+
+        match (state_res, lib_res) {
+            (Err(e @ SyncError::Compatibility(_)), _) => Err(e),
+            (_, Err(e @ SyncError::Compatibility(_))) => Err(e),
+            (Err(e), _) => Err(e),
+            (Ok(()), Err(e)) => Err(e),
+            (Ok(()), Ok(())) => Ok(()),
+        }
+    }
+
+    pub fn sync_state_with_db_mutex(&self, db: &Mutex<LocalDatabase>) -> Result<(), SyncError> {
+        let (sent, since) = {
+            let guard = db
+                .lock()
+                .map_err(|_| SyncError::InvalidResponse("Database mutex poisoned".into()))?;
+            let sent = guard.load_outbox()?;
+            let since = guard
+                .get_meta("userCursor")?
+                .and_then(|s| s.parse::<i64>().ok())
+                .unwrap_or(0);
+            (sent, since)
+        };
+
+        let min_needed = sent
+            .iter()
+            .filter_map(|op| minimum_version(op.change.tag()))
+            .max()
+            .unwrap_or(LEGACY_VERSION);
+        if min_needed > LEGACY_VERSION {
+            let text = self.transport.request("GET", "/api/health", None)?;
+            let health: Health = serde_json::from_str(&text)?;
+            if health.status != "ok" {
+                return Err(SyncError::InvalidResponse("Unhealthy server status".into()));
+            }
+            {
+                let guard = db
+                    .lock()
+                    .map_err(|_| SyncError::InvalidResponse("Database mutex poisoned".into()))?;
+                guard.set_meta(
+                    "serverProtocolVersion",
+                    &health.protocol_version.to_string(),
+                )?;
+            }
+            if health.protocol_version < min_needed {
+                return Err(SyncError::Compatibility(SyncCompatibilityFailure {
+                    tag: "UnsupportedOperation".into(),
+                    minimum_protocol_version: Some(min_needed),
+                    server_protocol_version: Some(health.protocol_version),
+                }));
+            }
+        }
+
+        if !sent.is_empty() {
+            let body = serde_json::to_string(&PushBody { operations: &sent })?;
+            let text = self
+                .transport
+                .request("POST", "/api/sync/push", Some(&body))?;
+            let _: PushResult = serde_json::from_str(&text)?;
+        }
+
+        let text = self
+            .transport
+            .request("GET", &format!("/api/sync/pull?since={since}"), None)?;
+        let page: PullPage = match serde_json::from_str(&text) {
+            Ok(p) => p,
+            Err(err) => {
+                if let Ok(raw) = serde_json::from_str::<Value>(&text)
+                    && let Some(ops) = raw.get("operations").and_then(Value::as_array)
+                    && !unknown_operations(ops).is_empty()
+                {
+                    return Err(SyncError::Compatibility(SyncCompatibilityFailure {
+                        tag: "UpdateRequired".into(),
+                        minimum_protocol_version: Some(PROTOCOL_VERSION + 1),
+                        server_protocol_version: None,
+                    }));
+                }
+                return Err(SyncError::Json(err));
+            }
+        };
+        if page.cursor < since {
+            return Err(SyncError::InvalidResponse(
+                "State cursor moved backwards".into(),
+            ));
+        }
+
+        let mut guard = db
+            .lock()
+            .map_err(|_| SyncError::InvalidResponse("Database mutex poisoned".into()))?;
+        let replica = Self::load_replica(&guard)?;
+        let next = replica.commit(ReplicaEvent::Pull {
+            cursor: page.cursor,
+            snapshot: page.snapshot.as_ref(),
+            operations: &page.operations,
+            sent: &sent,
+        });
+        let sent_ids: Vec<String> = sent.into_iter().map(|op| op.id).collect();
+        guard.remove_outbox_ids(&sent_ids)?;
+        guard.set_meta("confirmedState", &serde_json::to_string(&next.confirmed)?)?;
+        guard.set_meta("userCursor", &next.user.to_string())?;
+        guard.save_state(&next.local)?;
+        Ok(())
+    }
+
+    pub fn sync_library_with_db_mutex(&self, db: &Mutex<LocalDatabase>) -> Result<(), SyncError> {
+        let mut cursor = {
+            let guard = db
+                .lock()
+                .map_err(|_| SyncError::InvalidResponse("Database mutex poisoned".into()))?;
+            guard
+                .get_meta("libraryCursor")?
+                .and_then(|s| s.parse::<i64>().ok())
+                .unwrap_or(0)
+        };
+        let mut waiting: Vec<Episode> = Vec::new();
+
+        loop {
+            let text = self.transport.request(
+                "GET",
+                &format!("/api/library/changes?since={cursor}"),
+                None,
+            )?;
+            let page: LibraryPage = serde_json::from_str(&text)?;
+            if page.cursor < cursor || (page.more && page.cursor == cursor) {
+                return Err(SyncError::InvalidResponse(
+                    "Library cursor did not advance".into(),
+                ));
+            }
+
+            let mut subs = page.subscriptions;
+            if let Some(referenced) = page.referenced_subscriptions {
+                subs.extend(referenced);
+            }
+
+            let mut guard = db
+                .lock()
+                .map_err(|_| SyncError::InvalidResponse("Database mutex poisoned".into()))?;
+            guard.upsert_subscriptions(&subs)?;
+            let known_subs: HashSet<String> = guard
+                .list_subscriptions(true)?
+                .into_iter()
+                .map(|s| s.id)
+                .collect();
+
+            let mut combined = std::mem::take(&mut waiting);
+            combined.extend(page.episodes);
+            let mut ready = Vec::with_capacity(combined.len());
+            for ep in combined {
+                if known_subs.contains(&ep.subscription_id) {
+                    ready.push(ep);
+                } else {
+                    waiting.push(ep);
+                }
+            }
+            guard.upsert_episodes(&ready)?;
+            if waiting.is_empty() {
+                guard.set_meta("libraryCursor", &page.cursor.to_string())?;
+            }
+            drop(guard);
+
+            cursor = page.cursor;
+            if !page.more {
+                break;
+            }
+        }
+
+        if !waiting.is_empty() {
+            return Err(SyncError::InvalidResponse(
+                "Episodes still waiting for their Subscription".into(),
+            ));
+        }
+        let guard = db
+            .lock()
+            .map_err(|_| SyncError::InvalidResponse("Database mutex poisoned".into()))?;
+        guard.set_meta("librarySyncCompleted", "true")?;
         Ok(())
     }
 }

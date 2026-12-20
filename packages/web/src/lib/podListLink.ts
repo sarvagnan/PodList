@@ -1,3 +1,5 @@
+import { getCoreWasm } from "../platform/CoreWasm.ts"
+
 export interface PodListLink {
   readonly kind: "episode" | "playlist" | "view" | "podcast"
   readonly value: string
@@ -24,6 +26,14 @@ const validId = (value: string) =>
   !Array.from(value).some((char) => char.charCodeAt(0) < 32)
 
 export function parsePodListLink(input: string): PodListLink | null {
+  const core = getCoreWasm()
+  if (core) {
+    const parsed = core.parsePodListLink(input)
+    if (!parsed) return null
+    return parsed.kind === "podcast"
+      ? { kind: "podcast", value: parsed.feedUrl }
+      : { kind: parsed.kind, value: parsed.id }
+  }
   if (input.length > 16384) return null
   const match = /^podlist:\/\/(episode|playlist|view|podcast)\/([^/?#]+)$/i.exec(input)
   if (!match?.[1] || !match[2]) return null

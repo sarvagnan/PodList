@@ -2,6 +2,7 @@
 
 use super::listening;
 use super::playlist;
+use serde::{Deserialize, Serialize};
 
 pub const REPORT_EVERY_MILLIS: i64 = 15_000;
 
@@ -13,7 +14,8 @@ pub fn hold_loaded(playing: bool, finished: bool, ended: bool) -> bool {
     playing || (finished && !ended)
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
 pub enum AudioEndAction {
     Sleep,
     Advance,
@@ -30,7 +32,8 @@ pub fn at_audio_end(sleep_at_end: bool, has_next: bool) -> AudioEndAction {
     }
 }
 
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
 pub struct SourceCandidate {
     pub url: String,
     pub boost: bool,

@@ -1,3 +1,8 @@
+declare module "*.wasm?url&no-inline" {
+  const src: string
+  export default src
+}
+
 interface Window {
   readonly podlist: {
     readonly connect: (address: string) => Promise<string | null>

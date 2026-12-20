@@ -1,4 +1,5 @@
 import { ArtworkRules } from "@podlist/domain"
+import { getCoreWasm } from "../platform/CoreWasm.ts"
 /** A Chapter as the player uses it. */
 export interface PlayerChapter {
   readonly start: number
@@ -49,4 +50,19 @@ export const playingArtwork = (
   chapters: ReadonlyArray<PlayerChapter>,
   position: number,
   catalogueArt: string | null
-) => ArtworkRules.chapterAtPosition(chapters, position)?.artworkUrl ?? catalogueArt
+) => {
+  const core = getCoreWasm()
+  if (core) {
+    const match = core.chapterAtPosition(
+      chapters.map((c) => ({
+        start: c.start,
+        title: c.title,
+        artwork: c.artworkUrl ? { url: c.artworkUrl } : null,
+        url: null
+      })),
+      position
+    )
+    return match?.artwork?.url ?? catalogueArt
+  }
+  return ArtworkRules.chapterAtPosition(chapters, position)?.artworkUrl ?? catalogueArt
+}

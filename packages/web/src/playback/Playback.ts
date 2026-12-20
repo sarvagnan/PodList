@@ -22,6 +22,7 @@ import {
   SubscriptionRef
 } from "effect"
 import * as Reactivity from "effect/reactivity/Reactivity"
+import { getCoreWasm } from "../platform/CoreWasm.ts"
 import {
   catalogueKey,
   chaptersKey,
@@ -245,11 +246,13 @@ export class Playback extends Context.Service<
             const { threshold, subscriptionId, override, audioUrl, ...info } =
               yield* engine.playbackEpisode(next.entry.episodeId)
             const settings = effectiveSettings(state.playbackSettings, override)
-            const effects = AudioSettings.resolve(
-              state.audioSettings,
-              subscriptionId ?? "",
-              settings.volumeBoost
-            )
+            const effects =
+              getCoreWasm()?.resolveAudioSettings(
+                state.audioSettings ?? null,
+                subscriptionId ?? "",
+                settings.volumeBoost
+              ) ??
+              AudioSettings.resolve(state.audioSettings, subscriptionId ?? "", settings.volumeBoost)
             // Skip intro: an Episode started from (near) the beginning starts after it.
             const startAt =
               settings.skipIntro > 0 &&
@@ -319,11 +322,19 @@ export class Playback extends Context.Service<
               !isAttached(active) ||
               current.playlistId !== active.playlistId ||
               current.episodeId !== active.episodeId ||
-              !PlaybackSession.shouldReport(
-                position,
-                lastReport.position,
-                active.finished,
-                pending.length > 0
+              !(
+                getCoreWasm()?.playbackShouldReport(
+                  position,
+                  lastReport.position,
+                  active.finished,
+                  pending.length > 0
+                ) ??
+                PlaybackSession.shouldReport(
+                  position,
+                  lastReport.position,
+                  active.finished,
+                  pending.length > 0
+                )
               )
             )
               return
@@ -516,10 +527,15 @@ export class Playback extends Context.Service<
           yield* update((n) => ({ ...n, playing: false }))
           yield* follow(yield* SubscriptionRef.get(engine.state))
           const next = yield* SubscriptionRef.get(now)
-          const action = PlaybackSession.atAudioEnd(
-            ended?.sleep?._tag === "EndOfEpisode",
-            next !== null && next.episodeId !== ended?.episodeId
-          )
+          const action =
+            getCoreWasm()?.playbackAtAudioEnd(
+              ended?.sleep?._tag === "EndOfEpisode",
+              next !== null && next.episodeId !== ended?.episodeId
+            ) ??
+            PlaybackSession.atAudioEnd(
+              ended?.sleep?._tag === "EndOfEpisode",
+              next !== null && next.episodeId !== ended?.episodeId
+            )
           if (action === "sleep") return yield* clearSleep
           if (action === "advance") yield* start
         })
@@ -569,12 +585,15 @@ export class Playback extends Context.Service<
                   if (!stillCurrent()) return
                   if (previous.playing && active.subscriptionId !== null) {
                     const subscriptionId = active.subscriptionId
-                    for (const amount of Listening.sample(
-                      sample,
-                      point,
-                      previous.speed,
-                      new Date(point.at).getTimezoneOffset()
-                    )) {
+                    const offsetMinutes = new Date(point.at).getTimezoneOffset()
+                    const amounts =
+                      getCoreWasm()?.listeningSample(
+                        sample,
+                        point,
+                        previous.speed,
+                        offsetMinutes
+                      ) ?? Listening.sample(sample, point, previous.speed, offsetMinutes)
+                    for (const amount of amounts) {
                       const existing = pending.find(
                         (a) => a.day === amount.day && a.subscriptionId === subscriptionId
                       )
@@ -605,6 +624,7 @@ export class Playback extends Context.Service<
                   if (!stillCurrent() || current === null || current.episodeId !== active.episodeId)
                     return
                   if (
+                    getCoreWasm()?.isFinished(event.seconds, current.duration, active.threshold) ??
                     PlayedRules.isFinished(
                       Units.Seconds.make(event.seconds),
                       current.duration === null ? null : Units.Seconds.make(current.duration),
@@ -716,7 +736,12 @@ export class Playback extends Context.Service<
               if (player.setEffects && loaded) {
                 const boost = effectiveSettings(state.playbackSettings, loaded.override).volumeBoost
                 yield* player.setEffects(
-                  AudioSettings.resolve(state.audioSettings, loaded.subscriptionId ?? "", boost)
+                  getCoreWasm()?.resolveAudioSettings(
+                    state.audioSettings ?? null,
+                    loaded.subscriptionId ?? "",
+                    boost
+                  ) ??
+                    AudioSettings.resolve(state.audioSettings, loaded.subscriptionId ?? "", boost)
                 )
               }
               if (holding(yield* SubscriptionRef.get(now))) return

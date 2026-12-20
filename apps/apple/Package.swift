@@ -35,7 +35,7 @@ let package = Package(
             swiftSettings: [.swiftLanguageMode(.v5)]
         ),
         .target(name: "PodListDomain", dependencies: ["PodListCore"], resources: [.copy("Resources/operation.schema.json")]),
-        .target(name: "PodListData", dependencies: ["PodListCore", "PodListDomain"], linkerSettings: [.linkedLibrary("sqlite3"), .linkedLibrary("z")]),
+        .target(name: "PodListData", dependencies: ["PodListCore", "PodListDomain"], linkerSettings: [.linkedLibrary("z")]),
         .target(name: "PodListAutomation"),
         .target(name: "PodListUI", dependencies: ["PodListAudio", "PodListCore", "PodListDomain", "PodListData", "PodListAutomation"], resources: [.process("Resources")]),
         .executableTarget(name: "PodListMCPBridge", dependencies: ["PodListAutomation"]),

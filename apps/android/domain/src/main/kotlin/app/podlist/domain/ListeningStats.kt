@@ -1,32 +1,60 @@
 package app.podlist.domain
 
+import kotlinx.serialization.Serializable
+import kotlinx.serialization.builtins.ListSerializer
+import kotlinx.serialization.builtins.MapSerializer
+import kotlinx.serialization.builtins.serializer
+import kotlinx.serialization.json.JsonArray
+import kotlinx.serialization.json.JsonElement
+import kotlinx.serialization.json.double
+import kotlinx.serialization.json.jsonPrimitive
 import java.time.Instant
 import java.time.LocalDate
 import java.time.ZoneId
+import java.time.format.DateTimeFormatter
 
-data class ListeningTotal(val seconds: Double, val finished: Int)
+@Serializable data class ListeningTotal(val seconds: Double, val finished: Int)
 data class ListeningDay(val day: LocalDate, val seconds: Double)
+
+@Serializable private data class RustListeningDay(val day: String, val seconds: Double)
+@Serializable private data class RustListeningStats(
+    val totals: List<ListeningTotal>,
+    val days: List<RustListeningDay>,
+    val streak: Int,
+    val podcasts: List<JsonArray>,
+)
+
+private val localDateTimeFormatter = DateTimeFormatter.ofPattern("yyyy-MM-dd'T'HH:mm:ss")
+
 data class ListeningStats(val totals: List<ListeningTotal>, val days: List<ListeningDay>, val streak: Int, val podcasts: List<Pair<String, Double>>) {
     companion object {
         fun playedForStoredEpisodes(facts: Map<String, EpisodeState>, ids: Set<String>): List<Played> =
             facts.values.filter { it.episodeId in ids }.mapNotNull { it.played }
 
-        /** Logged days keep their original Device calendar; Played timestamps use this Device's zone. */
+        /** Logged days keep their original Device calendar; Played timestamps use this Device's zone. Backed by Rust `packages/core`. */
         fun calculate(log: ListeningLog, played: List<Played>, now: Instant, zone: ZoneId): ListeningStats {
-            val today = now.atZone(zone).toLocalDate()
-            val starts = listOf(today.minusDays(today.dayOfWeek.value - 1L), today.withDayOfMonth(1), null)
-            val totals = starts.map { start ->
-                ListeningTotal(log.filterKeys { start == null || (it >= start.toString() && it <= today.toString()) }.values.sumOf { it.values.sum() },
-                    played.count { it.source is PlayedSource.Playback && it.at <= now.toEpochMilli() && (start == null || Instant.ofEpochMilli(it.at).atZone(zone).toLocalDate() >= start) })
-            }
-            fun seconds(day: LocalDate) = log[day.toString()].orEmpty().values.sum()
-            val days = (29L downTo 0L).map { today.minusDays(it).let { day -> ListeningDay(day, seconds(day)) } }
-            var cursor = if (seconds(today) > 0) today else today.minusDays(1)
-            var streak = 0
-            while (seconds(cursor) > 0) { streak++; cursor = cursor.minusDays(1) }
-            val podcasts = mutableMapOf<String, Double>()
-            log.values.forEach { amounts -> amounts.forEach { (id, amount) -> podcasts[id] = (podcasts[id] ?: 0.0) + amount } }
-            return ListeningStats(totals, days, streak, podcasts.toList().filter { it.second > 0 }.sortedWith(compareByDescending<Pair<String, Double>> { it.second }.thenBy { it.first }))
+            val zonedNow = now.atZone(zone)
+            val today = zonedNow.toLocalDate()
+            val weekStartMs = today.minusDays(today.dayOfWeek.value - 1L).atStartOfDay(zone).toInstant().toEpochMilli()
+            val monthStartMs = today.withDayOfMonth(1).atStartOfDay(zone).toInstant().toEpochMilli()
+            val logSerializer = MapSerializer(String.serializer(), MapSerializer(String.serializer(), Double.serializer()))
+            val raw = uniffi.podlist_core_ffi.coreListeningStatsWithBoundsJson(
+                ProtocolJson.encodeToString(logSerializer, log),
+                ProtocolJson.encodeToString(ListSerializer(Played.serializer()), played),
+                zonedNow.toLocalDateTime().format(localDateTimeFormatter),
+                now.toEpochMilli(),
+                weekStartMs,
+                monthStartMs,
+            )
+            val parsed = ProtocolJson.decodeFromString(RustListeningStats.serializer(), raw)
+            return ListeningStats(
+                totals = parsed.totals,
+                days = parsed.days.map { ListeningDay(LocalDate.parse(it.day), it.seconds) },
+                streak = parsed.streak,
+                podcasts = parsed.podcasts.map { pair ->
+                    pair[0].jsonPrimitive.content to pair[1].jsonPrimitive.double
+                },
+            )
         }
     }
 }

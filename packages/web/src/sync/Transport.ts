@@ -3,6 +3,7 @@ import { type Device, type Library, Operation, Protocol } from "@podlist/domain"
 import { Context, Effect, Layer, Schema } from "effect"
 import { FetchHttpClient, HttpClient, HttpClientRequest, HttpClientResponse } from "effect/http"
 import { HttpApiClient } from "effect/http-api"
+import { getCoreWasm } from "../platform/CoreWasm.ts"
 
 // How the sync engine reaches the server. The web build talks to the same origin
 // (the server also serves the app); tests substitute an in-memory server.
@@ -170,7 +171,9 @@ export class Transport extends Context.Service<
               .pipe(Effect.asVoid, Effect.mapError(offline)),
           push: (operations) =>
             Effect.gen(function* () {
-              const required = Protocol.requiredVersion(operations.map((o) => o.change._tag))
+              const tags = operations.map((o) => o.change._tag)
+              const required =
+                getCoreWasm()?.requiredProtocolVersion(tags) ?? Protocol.requiredVersion(tags)
               if (required > Protocol.legacyVersion) {
                 const version = yield* serverVersion
                 if (version < required) {
@@ -190,13 +193,15 @@ export class Transport extends Context.Service<
           pull: (since) =>
             Effect.gen(function* () {
               const raw = yield* json(`sync/pull?since=${since}`)
-              if (
+              const unknown =
                 typeof raw === "object" &&
                 raw !== null &&
                 "operations" in raw &&
-                Array.isArray(raw.operations) &&
-                Protocol.unknownOperations(raw.operations).length
-              )
+                Array.isArray(raw.operations)
+                  ? (getCoreWasm()?.unknownOperations(raw.operations) ??
+                    Protocol.unknownOperations(raw.operations))
+                  : []
+              if (unknown.length)
                 return yield* Effect.fail(new SyncBlocked("UpdateRequired", Protocol.version + 1))
               return yield* Schema.decodeUnknownEffect(Sync.PullResponse)(raw).pipe(
                 Effect.mapError(offline)

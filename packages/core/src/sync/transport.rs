@@ -19,11 +19,21 @@ pub trait SyncTransport: Send + Sync {
 pub struct HttpTransport {
     address: ServerAddress,
     access: ServerAccess,
+    user_agent: String,
 }
 
 impl HttpTransport {
     pub fn new(address: ServerAddress, access: ServerAccess) -> Self {
-        Self { address, access }
+        Self {
+            address,
+            access,
+            user_agent: "PodList Desktop".into(),
+        }
+    }
+
+    pub fn with_user_agent(mut self, user_agent: impl Into<String>) -> Self {
+        self.user_agent = user_agent.into();
+        self
     }
 
     pub fn address(&self) -> &ServerAddress {
@@ -37,6 +47,7 @@ impl HttpTransport {
     fn timeout_for(method: &str, path: &str) -> Duration {
         let route = path.split('?').next().unwrap_or(path);
         match route {
+            "/api/library/refresh" => Duration::from_secs(600),
             "/api/subscriptions/import" | "/api/subscriptions/bring-over" => {
                 Duration::from_secs(120)
             }
@@ -81,7 +92,7 @@ impl SyncTransport for HttpTransport {
             "GET" => {
                 let mut req = agent
                     .get(url.as_str())
-                    .header("User-Agent", "PodList Desktop")
+                    .header("User-Agent", &self.user_agent)
                     .header("Accept", "application/json")
                     .header(VERSION_HEADER, &version_str);
                 if let Some(bearer) = &auth {
@@ -92,7 +103,7 @@ impl SyncTransport for HttpTransport {
             "POST" => {
                 let mut req = agent
                     .post(url.as_str())
-                    .header("User-Agent", "PodList Desktop")
+                    .header("User-Agent", &self.user_agent)
                     .header("Accept", "application/json")
                     .header("Content-Type", "application/json; charset=utf-8")
                     .header(VERSION_HEADER, &version_str);
@@ -105,7 +116,7 @@ impl SyncTransport for HttpTransport {
             "DELETE" => {
                 let mut req = agent
                     .delete(url.as_str())
-                    .header("User-Agent", "PodList Desktop")
+                    .header("User-Agent", &self.user_agent)
                     .header("Accept", "application/json")
                     .header(VERSION_HEADER, &version_str);
                 if let Some(bearer) = &auth {

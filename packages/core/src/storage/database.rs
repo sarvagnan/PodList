@@ -5,12 +5,13 @@ use super::schema;
 use crate::domain::mentions;
 use crate::domain::types::{
     Artwork, AudioSettings, Chapter, DownloadMode, DownloadRule, Episode, EpisodeState,
-    ListeningLog, Operation, PlaybackSettings, PlaybackSettingsOverride, Played, Playlist, State,
-    Subscription, TrashedPlaylist, View, ViewFilter, ViewSort,
+    ListeningLog, Operation, PlaybackSettings, PlaybackSettingsOverride, Played, PlayedSource,
+    Playlist, State, Subscription, TrashedPlaylist, View, ViewFilter, ViewSort,
 };
 use crate::domain::view_query::{self, CompileOptions, SqlParam, ViewQueryInput};
+use rusqlite::functions::FunctionFlags;
 use rusqlite::types::Value as SqlValue;
-use rusqlite::{Connection, OptionalExtension, params_from_iter};
+use rusqlite::{Connection, InterruptHandle, OpenFlags, OptionalExtension, params_from_iter};
 use std::collections::{BTreeMap, HashMap};
 use std::fmt;
 use std::path::Path;
@@ -135,6 +136,29 @@ impl LocalDatabase {
         })
     }
 
+    /// Open a read-only WAL connection for concurrent queries without blocking writers.
+    pub fn open_read_only(path: impl AsRef<Path>) -> Result<Self, StorageError> {
+        let conn = Connection::open_with_flags(
+            path,
+            OpenFlags::SQLITE_OPEN_READ_ONLY | OpenFlags::SQLITE_OPEN_NO_MUTEX,
+        )?;
+        conn.execute_batch(
+            "PRAGMA busy_timeout = 5000;
+             PRAGMA cache_size = -16384;
+             PRAGMA query_only = ON;",
+        )?;
+        register_podlist_functions(&conn)?;
+        Ok(Self {
+            conn,
+            revision: AtomicI64::new(1),
+        })
+    }
+
+    /// Return a thread-safe SQLite interrupt handle (`sqlite3_interrupt`) for cancelling reads.
+    pub fn interrupt_handle(&self) -> InterruptHandle {
+        self.conn.get_interrupt_handle()
+    }
+
     pub fn connection(&self) -> &Connection {
         &self.conn
     }
@@ -170,6 +194,54 @@ impl LocalDatabase {
     pub fn delete_meta(&self, key: &str) -> Result<(), StorageError> {
         self.conn
             .execute("DELETE FROM sync_meta WHERE key = ?", [key])?;
+        Ok(())
+    }
+
+    pub fn list_meta_by_prefix(&self, prefix: &str) -> Result<Vec<(String, String)>, StorageError> {
+        let escaped = prefix
+            .replace('\\', "\\\\")
+            .replace('%', "\\%")
+            .replace('_', "\\_");
+        let pattern = format!("{escaped}%");
+        let mut stmt = self.conn.prepare(
+            "SELECT key, value FROM sync_meta WHERE key LIKE ? ESCAPE '\\' ORDER BY key",
+        )?;
+        let rows = stmt.query_map([pattern], |r| {
+            Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?))
+        })?;
+        Ok(rows.collect::<rusqlite::Result<_>>()?)
+    }
+
+    pub fn set_meta_batch(&mut self, entries: &[(String, String)]) -> Result<(), StorageError> {
+        if entries.is_empty() {
+            return Ok(());
+        }
+        let tx = self.conn.transaction()?;
+        {
+            let mut stmt = tx.prepare(
+                "INSERT INTO sync_meta (key, value) VALUES (?, ?)
+                 ON CONFLICT(key) DO UPDATE SET value = excluded.value",
+            )?;
+            for (key, value) in entries {
+                stmt.execute(rusqlite::params![key, value])?;
+            }
+        }
+        tx.commit()?;
+        Ok(())
+    }
+
+    pub fn delete_meta_keys(&mut self, keys: &[String]) -> Result<(), StorageError> {
+        if keys.is_empty() {
+            return Ok(());
+        }
+        let tx = self.conn.transaction()?;
+        {
+            let mut stmt = tx.prepare("DELETE FROM sync_meta WHERE key = ?")?;
+            for key in keys {
+                stmt.execute([key])?;
+            }
+        }
+        tx.commit()?;
         Ok(())
     }
 
@@ -252,10 +324,14 @@ impl LocalDatabase {
                 let played_source: Option<String> = row.get(2)?;
                 let starred: i64 = row.get(3)?;
                 let played = match (played_at, played_source) {
-                    (Some(at), Some(src)) => Some(Played {
-                        at,
-                        source: serde_json::from_str(&src)?,
-                    }),
+                    (Some(at), Some(src)) => {
+                        if let Ok(full) = serde_json::from_str::<Played>(&src) {
+                            Some(full)
+                        } else {
+                            let source: PlayedSource = serde_json::from_str(&src)?;
+                            Some(Played { at, source })
+                        }
+                    }
                     _ => None,
                 };
                 if played.is_some() || starred != 0 {
@@ -395,8 +471,9 @@ impl LocalDatabase {
             )?;
             for st in state.episode_states.values() {
                 let played_at = st.played.as_ref().map(|p| p.at);
+                // Store full Played JSON matching Sql.ts, Apple LocalDatabase.swift, and Android LocalDatabase.kt.
                 let played_source = match &st.played {
-                    Some(p) => Some(serde_json::to_string(&p.source)?),
+                    Some(p) => Some(serde_json::to_string(p)?),
                     None => None,
                 };
                 ins_st.execute(rusqlite::params![
@@ -584,7 +661,19 @@ impl LocalDatabase {
                     audio_url = excluded.audio_url,
                     website_url = excluded.website_url,
                     artwork_url = excluded.artwork_url,
-                    chapters = excluded.chapters,
+                    chapters = CASE
+                        WHEN excluded.chapters = '[]'
+                             AND episode.audio_url = excluded.audio_url
+                             AND episode.audio_updated_at IS excluded.audio_updated_at
+                        THEN episode.chapters
+                        ELSE excluded.chapters
+                    END,
+                    chapters_fetched_at = CASE
+                        WHEN episode.audio_url != excluded.audio_url
+                             OR episode.audio_updated_at IS NOT excluded.audio_updated_at
+                        THEN NULL
+                        ELSE episode.chapters_fetched_at
+                    END,
                     audio_updated_at = excluded.audio_updated_at",
             )?;
             let mut stmt_preserve_url = tx.prepare(
@@ -603,7 +692,19 @@ impl LocalDatabase {
                     duration = excluded.duration,
                     audio_url = excluded.audio_url,
                     artwork_url = excluded.artwork_url,
-                    chapters = excluded.chapters,
+                    chapters = CASE
+                        WHEN excluded.chapters = '[]'
+                             AND episode.audio_url = excluded.audio_url
+                             AND episode.audio_updated_at IS excluded.audio_updated_at
+                        THEN episode.chapters
+                        ELSE excluded.chapters
+                    END,
+                    chapters_fetched_at = CASE
+                        WHEN episode.audio_url != excluded.audio_url
+                             OR episode.audio_updated_at IS NOT excluded.audio_updated_at
+                        THEN NULL
+                        ELSE episode.chapters_fetched_at
+                    END,
                     audio_updated_at = excluded.audio_updated_at",
             )?;
             for e in episodes {
@@ -1075,6 +1176,33 @@ impl LocalDatabase {
         Ok(())
     }
 
+    pub fn get_download(&self, episode_id: &str) -> Result<Option<DownloadRecord>, StorageError> {
+        Ok(self
+            .conn
+            .query_row(
+                "SELECT episode_id, manual, bytes, saved_at FROM download WHERE episode_id = ?",
+                [episode_id],
+                |r| {
+                    Ok(DownloadRecord {
+                        episode_id: r.get(0)?,
+                        manual: r.get::<_, i64>(1)? != 0,
+                        bytes: r.get(2)?,
+                        saved_at: r.get(3)?,
+                    })
+                },
+            )
+            .optional()?)
+    }
+
+    pub fn mark_download_manual(&self, episode_id: &str) -> Result<(), StorageError> {
+        self.conn.execute(
+            "UPDATE download SET manual = 1 WHERE episode_id = ?",
+            [episode_id],
+        )?;
+        self.bump_revision();
+        Ok(())
+    }
+
     pub fn delete_download(&self, episode_id: &str) -> Result<(), StorageError> {
         self.conn
             .execute("DELETE FROM download WHERE episode_id = ?", [episode_id])?;
@@ -1126,13 +1254,31 @@ impl LocalDatabase {
     }
 }
 
+fn register_podlist_functions(conn: &Connection) -> rusqlite::Result<()> {
+    let flags = FunctionFlags::SQLITE_UTF8 | FunctionFlags::SQLITE_DETERMINISTIC;
+    conn.create_scalar_function("podlist_fold", 1, flags, |ctx| {
+        let text: Option<String> = ctx.get(0)?;
+        Ok(text.map(|s| mentions::fold(&s)))
+    })?;
+    conn.create_scalar_function("podlist_contains", 2, flags, |ctx| {
+        let haystack: Option<String> = ctx.get(0)?;
+        let needle: Option<String> = ctx.get(1)?;
+        match (haystack, needle) {
+            (Some(h), Some(n)) => Ok(i64::from(h.contains(&n))),
+            _ => Ok(0_i64),
+        }
+    })?;
+    Ok(())
+}
+
 fn configure_connection(conn: &Connection) -> rusqlite::Result<()> {
     conn.execute_batch(
         "PRAGMA journal_mode = WAL;
          PRAGMA synchronous = NORMAL;
          PRAGMA foreign_keys = ON;
          PRAGMA busy_timeout = 5000;",
-    )
+    )?;
+    register_podlist_functions(conn)
 }
 
 fn to_rusqlite_params(params: &[SqlParam]) -> Vec<SqlValue> {

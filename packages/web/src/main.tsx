@@ -11,7 +11,7 @@ import { initCoreWasm } from "./platform/CoreWasm.ts"
 import { routeTree } from "./routeTree.gen.ts"
 import "./index.css"
 
-void initCoreWasm().catch(() => {})
+const coreReady = initCoreWasm().catch(() => undefined)
 
 // A new screen starts at the top; lists restore their own position (lib/scrollMemory.ts).
 if (import.meta.env.MODE === "desktop") document.documentElement.dataset.podlistDesktop = ""
@@ -31,7 +31,7 @@ declare module "@tanstack/react-router" {
 }
 
 if (import.meta.env.MODE === "desktop" && window.podlistApp?.bringOverSource) {
-  const source = () => import("./library/BringOverSource.ts")
+  const source = () => coreReady.then(() => import("./library/BringOverSource.ts"))
   window.podlistBringOverSource = {
     snapshot: () => source().then((module) => module.snapshot()),
     audioInfo: (id) => source().then((module) => module.audioInfo(id)),
@@ -42,15 +42,17 @@ if (import.meta.env.MODE === "desktop" && window.podlistApp?.bringOverSource) {
   const root = document.getElementById("root")
   if (!root) throw new Error("Missing #root element")
 
-  createRoot(root).render(
-    <StrictMode>
-      <ClientGate>
-        <RegistryProvider>
-          <Toast.Provider limit={1}>
-            <RouterProvider router={router} />
-          </Toast.Provider>
-        </RegistryProvider>
-      </ClientGate>
-    </StrictMode>
-  )
+  void coreReady.then(() => {
+    createRoot(root).render(
+      <StrictMode>
+        <ClientGate>
+          <RegistryProvider>
+            <Toast.Provider limit={1}>
+              <RouterProvider router={router} />
+            </Toast.Provider>
+          </RegistryProvider>
+        </ClientGate>
+      </StrictMode>
+    )
+  })
 }

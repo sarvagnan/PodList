@@ -1,6 +1,7 @@
 //! ID3v2.3 / ID3v2.4 CHAP chapter extraction (`Id3Chapters.ts`).
 
-use super::types::Chapter;
+use super::types::{Artwork, Chapter};
+use serde_json::Value;
 
 pub const INITIAL_PROBE_BYTES: usize = 16 * 1024;
 pub const MAX_PROBE_BYTES: usize = 512 * 1024;
@@ -22,13 +23,18 @@ pub fn id3_tag_byte_length(bytes: &[u8]) -> Option<usize> {
         return None;
     }
     let version = bytes[3];
-    if version != 3 && version != 4 {
+    let flags = bytes[5];
+    if (version != 3 && version != 4) || (flags & 0xc0) != 0 {
         return None;
     }
     if (bytes[6] | bytes[7] | bytes[8] | bytes[9]) & 0x80 != 0 {
         return None;
     }
-    let footer = if (bytes[5] & 0x10) != 0 { 10 } else { 0 };
+    let footer = if version == 4 && (flags & 0x10) != 0 {
+        10
+    } else {
+        0
+    };
     Some(10 + syncsafe(bytes, 6) + footer)
 }
 
@@ -144,6 +150,60 @@ pub fn from_id3(bytes: &[u8]) -> Vec<Chapter> {
             title,
             artwork: None,
             url: None,
+        });
+    }
+    chapters.sort_by(|a, b| {
+        a.start
+            .partial_cmp(&b.start)
+            .unwrap_or(std::cmp::Ordering::Equal)
+    });
+    chapters
+}
+
+/// Parse Podcasting 2.0 JSON chapters (`{"chapters":[{"startTime":0,"title":"...","img":"...","url":"..."}]}`).
+pub fn parse_json_chapters(raw: &str) -> Vec<Chapter> {
+    let Ok(Value::Object(root)) = serde_json::from_str::<Value>(raw) else {
+        return Vec::new();
+    };
+    let Some(Value::Array(items)) = root.get("chapters") else {
+        return Vec::new();
+    };
+    let mut chapters = Vec::new();
+    for item in items {
+        let Some(obj) = item.as_object() else {
+            continue;
+        };
+        if obj.get("toc").and_then(Value::as_bool) == Some(false) {
+            continue;
+        }
+        let Some(start) = obj.get("startTime").and_then(Value::as_f64) else {
+            continue;
+        };
+        if !start.is_finite() || start < 0.0 {
+            continue;
+        }
+        let title = obj
+            .get("title")
+            .and_then(Value::as_str)
+            .unwrap_or("")
+            .to_string();
+        let artwork = obj
+            .get("img")
+            .and_then(Value::as_str)
+            .map(str::trim)
+            .filter(|u| !u.is_empty() && (u.starts_with("http://") || u.starts_with("https://")))
+            .map(|u| Artwork { url: u.to_string() });
+        let url = obj
+            .get("url")
+            .and_then(Value::as_str)
+            .map(str::trim)
+            .filter(|u| !u.is_empty() && (u.starts_with("http://") || u.starts_with("https://")))
+            .map(str::to_string);
+        chapters.push(Chapter {
+            start,
+            title,
+            artwork,
+            url,
         });
     }
     chapters.sort_by(|a, b| {

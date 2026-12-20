@@ -1,12 +1,12 @@
 import Foundation
+import PodListCore
 
 public enum PlayedRules {
     public static let defaultPlayedThreshold = 30.0
     public static let historyLimit = 500
 
     public static func isFinished(position: Double, duration: Double?, threshold: Double?) -> Bool {
-        guard let duration else { return false }
-        return position >= max(0, duration - (threshold ?? defaultPlayedThreshold))
+        coreIsFinished(position: position, duration: duration, threshold: threshold)
     }
 
     public static func onPlayed(_ playlist: Playlist, episodeId: String, finishedHere: Bool, at: Int64) -> Playlist {

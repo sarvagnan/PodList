@@ -1,8 +1,5 @@
 package app.podlist.data
 
-import androidx.sqlite.SQLiteConnection
-import androidx.sqlite.SQLiteStatement
-import androidx.sqlite.driver.bundled.BundledSQLiteDriver
 import app.podlist.domain.*
 import kotlinx.serialization.encodeToString
 import java.util.Collections
@@ -62,10 +59,10 @@ class LocalDatabase(private val path: String, private val standalone: Boolean = 
     // Regular sync and bring-over can create separate clients over this connection.
     internal val syncLock = Any()
     private var transactionDepth = 0
-    private val connection: SQLiteConnection = BundledSQLiteDriver().open(path)
-    private val statementCache = LinkedHashMap<String, SQLiteStatement>(MaxCachedStatements, 0.75f, true)
+    private val connection: PodListSqliteConnection = RustSqliteDriver.open(path)
+    private val statementCache = LinkedHashMap<String, PodListSqliteStatement>(MaxCachedStatements, 0.75f, true)
     private var cacheEnabled = false
-    private var dataVersionStmt: SQLiteStatement? = null
+    private var dataVersionStmt: PodListSqliteStatement? = null
     private var cachedDataVersion = -1L
     private var cachedState: State? = null
     private var cachedConfirmedState: State? = null
@@ -264,9 +261,9 @@ class LocalDatabase(private val path: String, private val standalone: Boolean = 
     }
 
     @Synchronized
-    internal fun <T> withCachedStatement(sql: String, block: (SQLiteStatement) -> T): T = withStatement(sql, block)
+    internal fun <T> withCachedStatement(sql: String, block: (PodListSqliteStatement) -> T): T = withStatement(sql, block)
 
-    private inline fun <T> withStatement(sql: String, block: (SQLiteStatement) -> T): T {
+    private inline fun <T> withStatement(sql: String, block: (PodListSqliteStatement) -> T): T {
         if (!cacheEnabled || isUncacheable(sql)) {
             return connection.prepare(sql).use(block)
         }
@@ -354,7 +351,7 @@ class LocalDatabase(private val path: String, private val standalone: Boolean = 
         rows
     }
 
-    private fun bind(statement: SQLiteStatement, params: List<Any?>) {
+    private fun bind(statement: PodListSqliteStatement, params: List<Any?>) {
         for (i in params.indices) {
             val idx = i + 1
             when (val value = params[i]) {
@@ -369,15 +366,15 @@ class LocalDatabase(private val path: String, private val standalone: Boolean = 
         }
     }
 
-    private fun bindNullableText(statement: SQLiteStatement, idx: Int, value: String?) {
+    private fun bindNullableText(statement: PodListSqliteStatement, idx: Int, value: String?) {
         if (value == null) statement.bindNull(idx) else statement.bindText(idx, value)
     }
 
-    private fun bindNullableLong(statement: SQLiteStatement, idx: Int, value: Long?) {
+    private fun bindNullableLong(statement: PodListSqliteStatement, idx: Int, value: Long?) {
         if (value == null) statement.bindNull(idx) else statement.bindLong(idx, value)
     }
 
-    private fun bindNullableDouble(statement: SQLiteStatement, idx: Int, value: Double?) {
+    private fun bindNullableDouble(statement: PodListSqliteStatement, idx: Int, value: Double?) {
         if (value == null) statement.bindNull(idx) else statement.bindDouble(idx, value)
     }
 

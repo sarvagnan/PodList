@@ -1,4 +1,5 @@
 import Foundation
+import PodListCore
 import Security
 import Synchronization
 
@@ -44,16 +45,12 @@ public enum ServerAccess {
         }
     }
     public static func link(_ input: String) -> (origin: String, code: String, id: String)? {
-        guard var parts = URLComponents(string: input.trimmingCharacters(in: .whitespacesAndNewlines)),
-              parts.path == "/devices", let fragment = parts.fragment else { return nil }
-        var fields = URLComponents()
-        fields.query = fragment
-        guard let code = fields.queryItems?.first(where: { $0.name == "pair" })?.value,
-              let id = fields.queryItems?.first(where: { $0.name == "server" })?.value,
-              UUID(uuidString: id) != nil, !code.isEmpty else { return nil }
-        parts.fragment = nil; parts.path = ""
-        guard let raw = parts.string, let address = try? ServerAddress(raw, allowInsecureLocalhost: true) else { return nil }
-        return (address.origin.absoluteString, code, id)
+        struct RustPairingLink: Decodable { let origin, code, serverId: String }
+        guard let raw = coreParsePairingLinkJson(input: input),
+              let parsed = try? JSONDecoder().decode(RustPairingLink.self, from: Data(raw.utf8)) else {
+            return nil
+        }
+        return (parsed.origin, parsed.code, parsed.serverId)
     }
     package static func authorize(_ request: inout URLRequest, origin: String) {
         request.httpShouldHandleCookies = false

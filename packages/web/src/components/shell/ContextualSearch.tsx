@@ -5,6 +5,7 @@ import { Search, X } from "lucide-react"
 import { useCallback, useDeferredValue, useEffect, useRef, useState } from "react"
 import { localClient } from "#client"
 import { contextualEpisodesAtom } from "../../app/data.ts"
+import { getCoreWasm } from "../../platform/CoreWasm.ts"
 import { desktopBuild } from "./DesktopPanes.tsx"
 
 const foldCacheLimit = 4096
@@ -14,7 +15,7 @@ const foldCached = (value: string): string => {
   if (!value) return ""
   const cached = foldCache.get(value)
   if (cached !== undefined) return cached
-  const folded = Mentions.fold(value)
+  const folded = getCoreWasm()?.foldMentions(value) ?? Mentions.fold(value)
   if (foldCache.size >= foldCacheLimit) foldCache.clear()
   foldCache.set(value, folded)
   return folded

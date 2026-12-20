@@ -13,6 +13,7 @@ import { FetchHttpClient, HttpClient, HttpClientRequest } from "effect/http"
 import { HttpApiClient } from "effect/http-api"
 import * as Reactivity from "effect/reactivity/Reactivity"
 import { toPlayerChapter } from "../lib/chapters.ts"
+import { getCoreWasm } from "../platform/CoreWasm.ts"
 import { hasEarlierTimelinePoint } from "../sync/positionReports.ts"
 import { Offline, SyncBlocked, Transport } from "../sync/Transport.ts"
 import { BrowserDevice } from "./BrowserDevice.ts"
@@ -434,7 +435,10 @@ export const serverDataLayer = (options: {
               (change._tag === "MarkPlayed" && change.source._tag === "Playback")
             if ((knownOffline || !navigator.onLine) && !report)
               return yield* Effect.die(new Error("New edits need a connection to your server."))
-            const minimum = Protocol.minimumVersion(change._tag) ?? Protocol.version + 1
+            const minimum =
+              getCoreWasm()?.minimumProtocolVersion(change._tag) ??
+              Protocol.minimumVersion(change._tag) ??
+              Protocol.version + 1
             if (minimum > Protocol.legacyVersion) {
               serverVersion ??= yield* (
                 transport.serverVersion ?? Effect.succeed(Protocol.legacyVersion)

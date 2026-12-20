@@ -1,6 +1,9 @@
 import { type Library, Mentions } from "@podlist/domain"
 import { Effect } from "effect"
 import { SqlClient } from "effect/sql"
+import { getCoreWasm } from "../platform/CoreWasm.ts"
+
+const foldMentions = (text: string) => getCoreWasm()?.foldMentions(text) ?? Mentions.fold(text)
 
 // Writes catalogue changes from the server into the local subscription and episode
 // tables, which Views query offline.
@@ -9,7 +12,7 @@ export const subscriptionRow = (s: Library.Subscription) => ({
   id: s.id,
   feed_url: s.feedUrl,
   title: s.title,
-  title_folded: Mentions.fold(s.title),
+  title_folded: foldMentions(s.title),
   author: s.author,
   description: s.description,
   artwork_url: s.artwork?.url ?? null,
@@ -24,8 +27,8 @@ export const episodeRow = (e: Library.Episode) => ({
   subscription_id: e.subscriptionId,
   guid: e.guid,
   title: e.title,
-  title_folded: Mentions.fold(e.title),
-  description_folded: Mentions.fold(e.description),
+  title_folded: foldMentions(e.title),
+  description_folded: foldMentions(e.description),
   description: e.description,
   published: e.published,
   duration: e.duration,

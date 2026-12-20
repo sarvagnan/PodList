@@ -62,7 +62,7 @@ class SearchUpgradeTest {
             // leave duplicate terms or advance the cursor past the failed batch.
             db.execute("CREATE TRIGGER fail_batch BEFORE UPDATE ON android_search_progress BEGIN SELECT RAISE(ABORT, 'failed write'); END")
             checkNotNull(db.pendingSearchUpgrade()).use { upgrade ->
-                assertFailsWith<androidx.sqlite.SQLiteException> { upgrade.indexNextBatch() }
+                assertFailsWith<PodListSqliteException> { upgrade.indexNextBatch() }
             }
             db.execute("DROP TRIGGER fail_batch")
             assertEquals(512L, db.query("SELECT last_rowid FROM android_search_progress").single()["last_rowid"])

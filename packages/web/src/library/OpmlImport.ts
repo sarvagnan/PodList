@@ -17,10 +17,7 @@ export interface ImportState {
 export function readOpml(xml: string): ReadonlyArray<ImportPodcast> {
   const core = getCoreWasm()
   if (core) {
-    const podcasts = core.call<ReadonlyArray<{ feedUrl: string; title: string }>>("parse_opml", {
-      xml
-    })
-    return podcasts.map((podcast) => ({ ...podcast, result: "pending" }))
+    return core.parseOpmlXml(xml).map((podcast) => ({ ...podcast, result: "pending" }))
   }
   const result = Opml.read(xml)
   if ("error" in result) throw new Error(result.error)
@@ -76,10 +73,18 @@ export class OpmlImport {
       if (files.reduce((bytes, file) => bytes + file.size, 0) > Opml.sizeLimit)
         throw new Error("Choose OPML files totalling at most 8 MiB.")
       const podcasts = new Map<string, ImportPodcast>()
+      const core = getCoreWasm()
       for (const file of files) {
-        const decoded = Opml.decode(new Uint8Array(await file.arrayBuffer()))
-        if ("error" in decoded) throw new Error(decoded.error)
-        for (const podcast of await parse(decoded.text)) {
+        const bytes = new Uint8Array(await file.arrayBuffer())
+        let xml: string
+        if (core) {
+          xml = core.decodeOpml(bytes)
+        } else {
+          const decoded = Opml.decode(bytes)
+          if ("error" in decoded) throw new Error(decoded.error)
+          xml = decoded.text
+        }
+        for (const podcast of await parse(xml)) {
           if (!podcasts.has(podcast.feedUrl)) podcasts.set(podcast.feedUrl, podcast)
         }
       }

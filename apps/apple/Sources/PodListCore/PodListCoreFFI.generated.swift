@@ -406,6 +406,22 @@ private let UNIFFI_CALLBACK_UNEXPECTED_ERROR: Int32 = 2
 #if swift(>=5.8)
 @_documentation(visibility: private)
 #endif
+fileprivate struct FfiConverterInt32: FfiConverterPrimitive {
+    typealias FfiType = Int32
+    typealias SwiftType = Int32
+
+    public static func read(from buf: inout (data: Data, offset: Data.Index)) throws -> Int32 {
+        return try lift(readInt(&buf))
+    }
+
+    public static func write(_ value: Int32, into buf: inout [UInt8]) {
+        writeInt(&buf, lower(value))
+    }
+}
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
 fileprivate struct FfiConverterUInt64: FfiConverterPrimitive {
     typealias FfiType = UInt64
     typealias SwiftType = UInt64
@@ -537,11 +553,142 @@ fileprivate struct FfiConverterData: FfiConverterRustBuffer {
 
 
 
+public protocol CoreCancelHandleProtocol: AnyObject, Sendable {
+    
+    func cancel() 
+    
+}
+open class CoreCancelHandle: CoreCancelHandleProtocol, @unchecked Sendable {
+    fileprivate let pointer: UnsafeMutableRawPointer!
+
+    /// Used to instantiate a [FFIObject] without an actual pointer, for fakes in tests, mostly.
+#if swift(>=5.8)
+    @_documentation(visibility: private)
+#endif
+    public struct NoPointer {
+        public init() {}
+    }
+
+    // TODO: We'd like this to be `private` but for Swifty reasons,
+    // we can't implement `FfiConverter` without making this `required` and we can't
+    // make it `required` without making it `public`.
+#if swift(>=5.8)
+    @_documentation(visibility: private)
+#endif
+    required public init(unsafeFromRawPointer pointer: UnsafeMutableRawPointer) {
+        self.pointer = pointer
+    }
+
+    // This constructor can be used to instantiate a fake object.
+    // - Parameter noPointer: Placeholder value so we can have a constructor separate from the default empty one that may be implemented for classes extending [FFIObject].
+    //
+    // - Warning:
+    //     Any object instantiated with this constructor cannot be passed to an actual Rust-backed object. Since there isn't a backing [Pointer] the FFI lower functions will crash.
+#if swift(>=5.8)
+    @_documentation(visibility: private)
+#endif
+    public init(noPointer: NoPointer) {
+        self.pointer = nil
+    }
+
+#if swift(>=5.8)
+    @_documentation(visibility: private)
+#endif
+    public func uniffiClonePointer() -> UnsafeMutableRawPointer {
+        return try! rustCall { uniffi_podlist_core_ffi_fn_clone_corecancelhandle(self.pointer, $0) }
+    }
+    // No primary constructor declared for this class.
+
+    deinit {
+        guard let pointer = pointer else {
+            return
+        }
+
+        try! rustCall { uniffi_podlist_core_ffi_fn_free_corecancelhandle(pointer, $0) }
+    }
+
+    
+
+    
+open func cancel()  {try! rustCall() {
+    uniffi_podlist_core_ffi_fn_method_corecancelhandle_cancel(self.uniffiClonePointer(),$0
+    )
+}
+}
+    
+
+}
+
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public struct FfiConverterTypeCoreCancelHandle: FfiConverter {
+
+    typealias FfiType = UnsafeMutableRawPointer
+    typealias SwiftType = CoreCancelHandle
+
+    public static func lift(_ pointer: UnsafeMutableRawPointer) throws -> CoreCancelHandle {
+        return CoreCancelHandle(unsafeFromRawPointer: pointer)
+    }
+
+    public static func lower(_ value: CoreCancelHandle) -> UnsafeMutableRawPointer {
+        return value.uniffiClonePointer()
+    }
+
+    public static func read(from buf: inout (data: Data, offset: Data.Index)) throws -> CoreCancelHandle {
+        let v: UInt64 = try readInt(&buf)
+        // The Rust code won't compile if a pointer won't fit in a UInt64.
+        // We have to go via `UInt` because that's the thing that's the size of a pointer.
+        let ptr = UnsafeMutableRawPointer(bitPattern: UInt(truncatingIfNeeded: v))
+        if (ptr == nil) {
+            throw UniffiInternalError.unexpectedNullPointer
+        }
+        return try lift(ptr!)
+    }
+
+    public static func write(_ value: CoreCancelHandle, into buf: inout [UInt8]) {
+        // This fiddling is because `Int` is the thing that's the same size as a pointer.
+        // The Rust code won't compile if a pointer won't fit in a `UInt64`.
+        writeInt(&buf, UInt64(bitPattern: Int64(Int(bitPattern: lower(value)))))
+    }
+}
+
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public func FfiConverterTypeCoreCancelHandle_lift(_ pointer: UnsafeMutableRawPointer) throws -> CoreCancelHandle {
+    return try FfiConverterTypeCoreCancelHandle.lift(pointer)
+}
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public func FfiConverterTypeCoreCancelHandle_lower(_ value: CoreCancelHandle) -> UnsafeMutableRawPointer {
+    return FfiConverterTypeCoreCancelHandle.lower(value)
+}
+
+
+
+
+
+
 public protocol CoreLibraryProtocol: AnyObject, Sendable {
+    
+    func deleteDownload(episodeId: String) throws 
+    
+    func deleteMeta(key: String) throws 
     
     func episodeDetailJson(episodeId: String) throws  -> String?
     
     func exportOpmlXml() throws  -> String
+    
+    func getMeta(key: String) throws  -> String?
+    
+    func listDownloadsJson() throws  -> String
+    
+    func listMetaByPrefixJson(prefix: String) throws  -> String
     
     func listSubscriptionsJson(includeUnsubscribed: Bool) throws  -> String
     
@@ -549,9 +696,13 @@ public protocol CoreLibraryProtocol: AnyObject, Sendable {
     
     func pairServer(origin: String, pairingInput: String, deviceName: String, allowInsecureLocalhost: Bool) throws  -> String
     
+    func pairingPanelUrl(origin: String, allowInsecureLocalhost: Bool) throws  -> String
+    
     func queryViewCount(inputJson: String, now: Int64, useFts5: Bool) throws  -> Int64
     
     func queryViewIds(inputJson: String, now: Int64, useFts5: Bool) throws  -> [String]
+    
+    func recordDownload(episodeId: String, manual: Bool, bytes: Int64, savedAt: Int64) throws 
     
     func recordEditJson(deviceId: String, changeJson: String, at: Int64, standalone: Bool) throws  -> String
     
@@ -561,11 +712,21 @@ public protocol CoreLibraryProtocol: AnyObject, Sendable {
     
     func searchDirectoryJson(query: String) throws  -> String
     
+    func serverBearerToken(origin: String)  -> String?
+    
+    func setMeta(key: String, value: String) throws 
+    
     func subscribeStandaloneFeedJson(feedUrl: String) throws  -> String
     
     func summariesByIdsJson(ids: [String], playlistId: String?) throws  -> String
     
+    /**
+     * Non-blocking sync pass: serializes overlapping syncs via `sync_lock` while
+     * acquiring `self.db` only for short SQLite commits (never across HTTP calls).
+     */
     func syncServer(origin: String, deviceName: String, allowInsecureLocalhost: Bool) throws  -> String
+    
+    func syncServerAs(origin: String, deviceName: String, deviceKind: String, userAgent: String, allowInsecureLocalhost: Bool) throws  -> String
     
 }
 open class CoreLibrary: CoreLibraryProtocol, @unchecked Sendable {
@@ -637,6 +798,20 @@ public static func openInMemory(secrets: CoreSecretsStore)throws  -> CoreLibrary
     
 
     
+open func deleteDownload(episodeId: String)throws   {try rustCallWithError(FfiConverterTypeCoreFfiError_lift) {
+    uniffi_podlist_core_ffi_fn_method_corelibrary_delete_download(self.uniffiClonePointer(),
+        FfiConverterString.lower(episodeId),$0
+    )
+}
+}
+    
+open func deleteMeta(key: String)throws   {try rustCallWithError(FfiConverterTypeCoreFfiError_lift) {
+    uniffi_podlist_core_ffi_fn_method_corelibrary_delete_meta(self.uniffiClonePointer(),
+        FfiConverterString.lower(key),$0
+    )
+}
+}
+    
 open func episodeDetailJson(episodeId: String)throws  -> String?  {
     return try  FfiConverterOptionString.lift(try rustCallWithError(FfiConverterTypeCoreFfiError_lift) {
     uniffi_podlist_core_ffi_fn_method_corelibrary_episode_detail_json(self.uniffiClonePointer(),
@@ -648,6 +823,29 @@ open func episodeDetailJson(episodeId: String)throws  -> String?  {
 open func exportOpmlXml()throws  -> String  {
     return try  FfiConverterString.lift(try rustCallWithError(FfiConverterTypeCoreFfiError_lift) {
     uniffi_podlist_core_ffi_fn_method_corelibrary_export_opml_xml(self.uniffiClonePointer(),$0
+    )
+})
+}
+    
+open func getMeta(key: String)throws  -> String?  {
+    return try  FfiConverterOptionString.lift(try rustCallWithError(FfiConverterTypeCoreFfiError_lift) {
+    uniffi_podlist_core_ffi_fn_method_corelibrary_get_meta(self.uniffiClonePointer(),
+        FfiConverterString.lower(key),$0
+    )
+})
+}
+    
+open func listDownloadsJson()throws  -> String  {
+    return try  FfiConverterString.lift(try rustCallWithError(FfiConverterTypeCoreFfiError_lift) {
+    uniffi_podlist_core_ffi_fn_method_corelibrary_list_downloads_json(self.uniffiClonePointer(),$0
+    )
+})
+}
+    
+open func listMetaByPrefixJson(prefix: String)throws  -> String  {
+    return try  FfiConverterString.lift(try rustCallWithError(FfiConverterTypeCoreFfiError_lift) {
+    uniffi_podlist_core_ffi_fn_method_corelibrary_list_meta_by_prefix_json(self.uniffiClonePointer(),
+        FfiConverterString.lower(prefix),$0
     )
 })
 }
@@ -678,6 +876,15 @@ open func pairServer(origin: String, pairingInput: String, deviceName: String, a
 })
 }
     
+open func pairingPanelUrl(origin: String, allowInsecureLocalhost: Bool)throws  -> String  {
+    return try  FfiConverterString.lift(try rustCallWithError(FfiConverterTypeCoreFfiError_lift) {
+    uniffi_podlist_core_ffi_fn_method_corelibrary_pairing_panel_url(self.uniffiClonePointer(),
+        FfiConverterString.lower(origin),
+        FfiConverterBool.lower(allowInsecureLocalhost),$0
+    )
+})
+}
+    
 open func queryViewCount(inputJson: String, now: Int64, useFts5: Bool)throws  -> Int64  {
     return try  FfiConverterInt64.lift(try rustCallWithError(FfiConverterTypeCoreFfiError_lift) {
     uniffi_podlist_core_ffi_fn_method_corelibrary_query_view_count(self.uniffiClonePointer(),
@@ -696,6 +903,16 @@ open func queryViewIds(inputJson: String, now: Int64, useFts5: Bool)throws  -> [
         FfiConverterBool.lower(useFts5),$0
     )
 })
+}
+    
+open func recordDownload(episodeId: String, manual: Bool, bytes: Int64, savedAt: Int64)throws   {try rustCallWithError(FfiConverterTypeCoreFfiError_lift) {
+    uniffi_podlist_core_ffi_fn_method_corelibrary_record_download(self.uniffiClonePointer(),
+        FfiConverterString.lower(episodeId),
+        FfiConverterBool.lower(manual),
+        FfiConverterInt64.lower(bytes),
+        FfiConverterInt64.lower(savedAt),$0
+    )
+}
 }
     
 open func recordEditJson(deviceId: String, changeJson: String, at: Int64, standalone: Bool)throws  -> String  {
@@ -731,6 +948,22 @@ open func searchDirectoryJson(query: String)throws  -> String  {
 })
 }
     
+open func serverBearerToken(origin: String) -> String?  {
+    return try!  FfiConverterOptionString.lift(try! rustCall() {
+    uniffi_podlist_core_ffi_fn_method_corelibrary_server_bearer_token(self.uniffiClonePointer(),
+        FfiConverterString.lower(origin),$0
+    )
+})
+}
+    
+open func setMeta(key: String, value: String)throws   {try rustCallWithError(FfiConverterTypeCoreFfiError_lift) {
+    uniffi_podlist_core_ffi_fn_method_corelibrary_set_meta(self.uniffiClonePointer(),
+        FfiConverterString.lower(key),
+        FfiConverterString.lower(value),$0
+    )
+}
+}
+    
 open func subscribeStandaloneFeedJson(feedUrl: String)throws  -> String  {
     return try  FfiConverterString.lift(try rustCallWithError(FfiConverterTypeCoreFfiError_lift) {
     uniffi_podlist_core_ffi_fn_method_corelibrary_subscribe_standalone_feed_json(self.uniffiClonePointer(),
@@ -748,11 +981,27 @@ open func summariesByIdsJson(ids: [String], playlistId: String?)throws  -> Strin
 })
 }
     
+    /**
+     * Non-blocking sync pass: serializes overlapping syncs via `sync_lock` while
+     * acquiring `self.db` only for short SQLite commits (never across HTTP calls).
+     */
 open func syncServer(origin: String, deviceName: String, allowInsecureLocalhost: Bool)throws  -> String  {
     return try  FfiConverterString.lift(try rustCallWithError(FfiConverterTypeCoreFfiError_lift) {
     uniffi_podlist_core_ffi_fn_method_corelibrary_sync_server(self.uniffiClonePointer(),
         FfiConverterString.lower(origin),
         FfiConverterString.lower(deviceName),
+        FfiConverterBool.lower(allowInsecureLocalhost),$0
+    )
+})
+}
+    
+open func syncServerAs(origin: String, deviceName: String, deviceKind: String, userAgent: String, allowInsecureLocalhost: Bool)throws  -> String  {
+    return try  FfiConverterString.lift(try rustCallWithError(FfiConverterTypeCoreFfiError_lift) {
+    uniffi_podlist_core_ffi_fn_method_corelibrary_sync_server_as(self.uniffiClonePointer(),
+        FfiConverterString.lower(origin),
+        FfiConverterString.lower(deviceName),
+        FfiConverterString.lower(deviceKind),
+        FfiConverterString.lower(userAgent),
         FfiConverterBool.lower(allowInsecureLocalhost),$0
     )
 })
@@ -812,6 +1061,437 @@ public func FfiConverterTypeCoreLibrary_lower(_ value: CoreLibrary) -> UnsafeMut
 }
 
 
+
+
+
+
+public protocol CoreSqliteDbProtocol: AnyObject, Sendable {
+    
+    func cancelHandle()  -> CoreCancelHandle
+    
+    func drainUpdateLog() throws  -> [CoreTableChange]
+    
+    func enableUpdateLog(enabled: Bool) throws 
+    
+    func execute(sql: String, params: [CoreSqlValue]) throws  -> UInt64
+    
+    func executeBatch(sql: String) throws 
+    
+    func lastInsertRowid() throws  -> Int64
+    
+    func query(sql: String, params: [CoreSqlValue]) throws  -> CoreSqlResult
+    
+    func walCheckpointPassive() throws  -> CoreWalCheckpoint
+    
+}
+open class CoreSqliteDb: CoreSqliteDbProtocol, @unchecked Sendable {
+    fileprivate let pointer: UnsafeMutableRawPointer!
+
+    /// Used to instantiate a [FFIObject] without an actual pointer, for fakes in tests, mostly.
+#if swift(>=5.8)
+    @_documentation(visibility: private)
+#endif
+    public struct NoPointer {
+        public init() {}
+    }
+
+    // TODO: We'd like this to be `private` but for Swifty reasons,
+    // we can't implement `FfiConverter` without making this `required` and we can't
+    // make it `required` without making it `public`.
+#if swift(>=5.8)
+    @_documentation(visibility: private)
+#endif
+    required public init(unsafeFromRawPointer pointer: UnsafeMutableRawPointer) {
+        self.pointer = pointer
+    }
+
+    // This constructor can be used to instantiate a fake object.
+    // - Parameter noPointer: Placeholder value so we can have a constructor separate from the default empty one that may be implemented for classes extending [FFIObject].
+    //
+    // - Warning:
+    //     Any object instantiated with this constructor cannot be passed to an actual Rust-backed object. Since there isn't a backing [Pointer] the FFI lower functions will crash.
+#if swift(>=5.8)
+    @_documentation(visibility: private)
+#endif
+    public init(noPointer: NoPointer) {
+        self.pointer = nil
+    }
+
+#if swift(>=5.8)
+    @_documentation(visibility: private)
+#endif
+    public func uniffiClonePointer() -> UnsafeMutableRawPointer {
+        return try! rustCall { uniffi_podlist_core_ffi_fn_clone_coresqlitedb(self.pointer, $0) }
+    }
+    // No primary constructor declared for this class.
+
+    deinit {
+        guard let pointer = pointer else {
+            return
+        }
+
+        try! rustCall { uniffi_podlist_core_ffi_fn_free_coresqlitedb(pointer, $0) }
+    }
+
+    
+public static func `open`(path: String, readOnly: Bool)throws  -> CoreSqliteDb  {
+    return try  FfiConverterTypeCoreSqliteDb_lift(try rustCallWithError(FfiConverterTypeCoreFfiError_lift) {
+    uniffi_podlist_core_ffi_fn_constructor_coresqlitedb_open(
+        FfiConverterString.lower(path),
+        FfiConverterBool.lower(readOnly),$0
+    )
+})
+}
+    
+public static func openInMemory()throws  -> CoreSqliteDb  {
+    return try  FfiConverterTypeCoreSqliteDb_lift(try rustCallWithError(FfiConverterTypeCoreFfiError_lift) {
+    uniffi_podlist_core_ffi_fn_constructor_coresqlitedb_open_in_memory($0
+    )
+})
+}
+    
+
+    
+open func cancelHandle() -> CoreCancelHandle  {
+    return try!  FfiConverterTypeCoreCancelHandle_lift(try! rustCall() {
+    uniffi_podlist_core_ffi_fn_method_coresqlitedb_cancel_handle(self.uniffiClonePointer(),$0
+    )
+})
+}
+    
+open func drainUpdateLog()throws  -> [CoreTableChange]  {
+    return try  FfiConverterSequenceTypeCoreTableChange.lift(try rustCallWithError(FfiConverterTypeCoreFfiError_lift) {
+    uniffi_podlist_core_ffi_fn_method_coresqlitedb_drain_update_log(self.uniffiClonePointer(),$0
+    )
+})
+}
+    
+open func enableUpdateLog(enabled: Bool)throws   {try rustCallWithError(FfiConverterTypeCoreFfiError_lift) {
+    uniffi_podlist_core_ffi_fn_method_coresqlitedb_enable_update_log(self.uniffiClonePointer(),
+        FfiConverterBool.lower(enabled),$0
+    )
+}
+}
+    
+open func execute(sql: String, params: [CoreSqlValue])throws  -> UInt64  {
+    return try  FfiConverterUInt64.lift(try rustCallWithError(FfiConverterTypeCoreFfiError_lift) {
+    uniffi_podlist_core_ffi_fn_method_coresqlitedb_execute(self.uniffiClonePointer(),
+        FfiConverterString.lower(sql),
+        FfiConverterSequenceTypeCoreSqlValue.lower(params),$0
+    )
+})
+}
+    
+open func executeBatch(sql: String)throws   {try rustCallWithError(FfiConverterTypeCoreFfiError_lift) {
+    uniffi_podlist_core_ffi_fn_method_coresqlitedb_execute_batch(self.uniffiClonePointer(),
+        FfiConverterString.lower(sql),$0
+    )
+}
+}
+    
+open func lastInsertRowid()throws  -> Int64  {
+    return try  FfiConverterInt64.lift(try rustCallWithError(FfiConverterTypeCoreFfiError_lift) {
+    uniffi_podlist_core_ffi_fn_method_coresqlitedb_last_insert_rowid(self.uniffiClonePointer(),$0
+    )
+})
+}
+    
+open func query(sql: String, params: [CoreSqlValue])throws  -> CoreSqlResult  {
+    return try  FfiConverterTypeCoreSqlResult_lift(try rustCallWithError(FfiConverterTypeCoreFfiError_lift) {
+    uniffi_podlist_core_ffi_fn_method_coresqlitedb_query(self.uniffiClonePointer(),
+        FfiConverterString.lower(sql),
+        FfiConverterSequenceTypeCoreSqlValue.lower(params),$0
+    )
+})
+}
+    
+open func walCheckpointPassive()throws  -> CoreWalCheckpoint  {
+    return try  FfiConverterTypeCoreWalCheckpoint_lift(try rustCallWithError(FfiConverterTypeCoreFfiError_lift) {
+    uniffi_podlist_core_ffi_fn_method_coresqlitedb_wal_checkpoint_passive(self.uniffiClonePointer(),$0
+    )
+})
+}
+    
+
+}
+
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public struct FfiConverterTypeCoreSqliteDb: FfiConverter {
+
+    typealias FfiType = UnsafeMutableRawPointer
+    typealias SwiftType = CoreSqliteDb
+
+    public static func lift(_ pointer: UnsafeMutableRawPointer) throws -> CoreSqliteDb {
+        return CoreSqliteDb(unsafeFromRawPointer: pointer)
+    }
+
+    public static func lower(_ value: CoreSqliteDb) -> UnsafeMutableRawPointer {
+        return value.uniffiClonePointer()
+    }
+
+    public static func read(from buf: inout (data: Data, offset: Data.Index)) throws -> CoreSqliteDb {
+        let v: UInt64 = try readInt(&buf)
+        // The Rust code won't compile if a pointer won't fit in a UInt64.
+        // We have to go via `UInt` because that's the thing that's the size of a pointer.
+        let ptr = UnsafeMutableRawPointer(bitPattern: UInt(truncatingIfNeeded: v))
+        if (ptr == nil) {
+            throw UniffiInternalError.unexpectedNullPointer
+        }
+        return try lift(ptr!)
+    }
+
+    public static func write(_ value: CoreSqliteDb, into buf: inout [UInt8]) {
+        // This fiddling is because `Int` is the thing that's the same size as a pointer.
+        // The Rust code won't compile if a pointer won't fit in a `UInt64`.
+        writeInt(&buf, UInt64(bitPattern: Int64(Int(bitPattern: lower(value)))))
+    }
+}
+
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public func FfiConverterTypeCoreSqliteDb_lift(_ pointer: UnsafeMutableRawPointer) throws -> CoreSqliteDb {
+    return try FfiConverterTypeCoreSqliteDb.lift(pointer)
+}
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public func FfiConverterTypeCoreSqliteDb_lower(_ value: CoreSqliteDb) -> UnsafeMutableRawPointer {
+    return FfiConverterTypeCoreSqliteDb.lower(value)
+}
+
+
+
+
+public struct CoreSqlResult {
+    public var columns: [String]
+    public var rows: [[CoreSqlValue]]
+
+    // Default memberwise initializers are never public by default, so we
+    // declare one manually.
+    public init(columns: [String], rows: [[CoreSqlValue]]) {
+        self.columns = columns
+        self.rows = rows
+    }
+}
+
+#if compiler(>=6)
+extension CoreSqlResult: Sendable {}
+#endif
+
+
+extension CoreSqlResult: Equatable, Hashable {
+    public static func ==(lhs: CoreSqlResult, rhs: CoreSqlResult) -> Bool {
+        if lhs.columns != rhs.columns {
+            return false
+        }
+        if lhs.rows != rhs.rows {
+            return false
+        }
+        return true
+    }
+
+    public func hash(into hasher: inout Hasher) {
+        hasher.combine(columns)
+        hasher.combine(rows)
+    }
+}
+
+
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public struct FfiConverterTypeCoreSqlResult: FfiConverterRustBuffer {
+    public static func read(from buf: inout (data: Data, offset: Data.Index)) throws -> CoreSqlResult {
+        return
+            try CoreSqlResult(
+                columns: FfiConverterSequenceString.read(from: &buf), 
+                rows: FfiConverterSequenceSequenceTypeCoreSqlValue.read(from: &buf)
+        )
+    }
+
+    public static func write(_ value: CoreSqlResult, into buf: inout [UInt8]) {
+        FfiConverterSequenceString.write(value.columns, into: &buf)
+        FfiConverterSequenceSequenceTypeCoreSqlValue.write(value.rows, into: &buf)
+    }
+}
+
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public func FfiConverterTypeCoreSqlResult_lift(_ buf: RustBuffer) throws -> CoreSqlResult {
+    return try FfiConverterTypeCoreSqlResult.lift(buf)
+}
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public func FfiConverterTypeCoreSqlResult_lower(_ value: CoreSqlResult) -> RustBuffer {
+    return FfiConverterTypeCoreSqlResult.lower(value)
+}
+
+
+public struct CoreTableChange {
+    public var action: String
+    public var table: String
+    public var rowid: Int64
+
+    // Default memberwise initializers are never public by default, so we
+    // declare one manually.
+    public init(action: String, table: String, rowid: Int64) {
+        self.action = action
+        self.table = table
+        self.rowid = rowid
+    }
+}
+
+#if compiler(>=6)
+extension CoreTableChange: Sendable {}
+#endif
+
+
+extension CoreTableChange: Equatable, Hashable {
+    public static func ==(lhs: CoreTableChange, rhs: CoreTableChange) -> Bool {
+        if lhs.action != rhs.action {
+            return false
+        }
+        if lhs.table != rhs.table {
+            return false
+        }
+        if lhs.rowid != rhs.rowid {
+            return false
+        }
+        return true
+    }
+
+    public func hash(into hasher: inout Hasher) {
+        hasher.combine(action)
+        hasher.combine(table)
+        hasher.combine(rowid)
+    }
+}
+
+
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public struct FfiConverterTypeCoreTableChange: FfiConverterRustBuffer {
+    public static func read(from buf: inout (data: Data, offset: Data.Index)) throws -> CoreTableChange {
+        return
+            try CoreTableChange(
+                action: FfiConverterString.read(from: &buf), 
+                table: FfiConverterString.read(from: &buf), 
+                rowid: FfiConverterInt64.read(from: &buf)
+        )
+    }
+
+    public static func write(_ value: CoreTableChange, into buf: inout [UInt8]) {
+        FfiConverterString.write(value.action, into: &buf)
+        FfiConverterString.write(value.table, into: &buf)
+        FfiConverterInt64.write(value.rowid, into: &buf)
+    }
+}
+
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public func FfiConverterTypeCoreTableChange_lift(_ buf: RustBuffer) throws -> CoreTableChange {
+    return try FfiConverterTypeCoreTableChange.lift(buf)
+}
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public func FfiConverterTypeCoreTableChange_lower(_ value: CoreTableChange) -> RustBuffer {
+    return FfiConverterTypeCoreTableChange.lower(value)
+}
+
+
+public struct CoreWalCheckpoint {
+    public var busy: Int32
+    public var logFrames: Int32
+    public var checkpointedFrames: Int32
+
+    // Default memberwise initializers are never public by default, so we
+    // declare one manually.
+    public init(busy: Int32, logFrames: Int32, checkpointedFrames: Int32) {
+        self.busy = busy
+        self.logFrames = logFrames
+        self.checkpointedFrames = checkpointedFrames
+    }
+}
+
+#if compiler(>=6)
+extension CoreWalCheckpoint: Sendable {}
+#endif
+
+
+extension CoreWalCheckpoint: Equatable, Hashable {
+    public static func ==(lhs: CoreWalCheckpoint, rhs: CoreWalCheckpoint) -> Bool {
+        if lhs.busy != rhs.busy {
+            return false
+        }
+        if lhs.logFrames != rhs.logFrames {
+            return false
+        }
+        if lhs.checkpointedFrames != rhs.checkpointedFrames {
+            return false
+        }
+        return true
+    }
+
+    public func hash(into hasher: inout Hasher) {
+        hasher.combine(busy)
+        hasher.combine(logFrames)
+        hasher.combine(checkpointedFrames)
+    }
+}
+
+
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public struct FfiConverterTypeCoreWalCheckpoint: FfiConverterRustBuffer {
+    public static func read(from buf: inout (data: Data, offset: Data.Index)) throws -> CoreWalCheckpoint {
+        return
+            try CoreWalCheckpoint(
+                busy: FfiConverterInt32.read(from: &buf), 
+                logFrames: FfiConverterInt32.read(from: &buf), 
+                checkpointedFrames: FfiConverterInt32.read(from: &buf)
+        )
+    }
+
+    public static func write(_ value: CoreWalCheckpoint, into buf: inout [UInt8]) {
+        FfiConverterInt32.write(value.busy, into: &buf)
+        FfiConverterInt32.write(value.logFrames, into: &buf)
+        FfiConverterInt32.write(value.checkpointedFrames, into: &buf)
+    }
+}
+
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public func FfiConverterTypeCoreWalCheckpoint_lift(_ buf: RustBuffer) throws -> CoreWalCheckpoint {
+    return try FfiConverterTypeCoreWalCheckpoint.lift(buf)
+}
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public func FfiConverterTypeCoreWalCheckpoint_lower(_ value: CoreWalCheckpoint) -> RustBuffer {
+    return FfiConverterTypeCoreWalCheckpoint.lower(value)
+}
 
 
 /**
@@ -888,6 +1568,109 @@ extension CoreFfiError: Foundation.LocalizedError {
         String(reflecting: self)
     }
 }
+
+
+
+
+// Note that we don't yet support `indirect` for enums.
+// See https://github.com/mozilla/uniffi-rs/issues/396 for further discussion.
+
+public enum CoreSqlValue {
+    
+    case null
+    case integer(value: Int64
+    )
+    case real(value: Double
+    )
+    case text(value: String
+    )
+    case blob(value: Data
+    )
+}
+
+
+#if compiler(>=6)
+extension CoreSqlValue: Sendable {}
+#endif
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public struct FfiConverterTypeCoreSqlValue: FfiConverterRustBuffer {
+    typealias SwiftType = CoreSqlValue
+
+    public static func read(from buf: inout (data: Data, offset: Data.Index)) throws -> CoreSqlValue {
+        let variant: Int32 = try readInt(&buf)
+        switch variant {
+        
+        case 1: return .null
+        
+        case 2: return .integer(value: try FfiConverterInt64.read(from: &buf)
+        )
+        
+        case 3: return .real(value: try FfiConverterDouble.read(from: &buf)
+        )
+        
+        case 4: return .text(value: try FfiConverterString.read(from: &buf)
+        )
+        
+        case 5: return .blob(value: try FfiConverterData.read(from: &buf)
+        )
+        
+        default: throw UniffiInternalError.unexpectedEnumCase
+        }
+    }
+
+    public static func write(_ value: CoreSqlValue, into buf: inout [UInt8]) {
+        switch value {
+        
+        
+        case .null:
+            writeInt(&buf, Int32(1))
+        
+        
+        case let .integer(value):
+            writeInt(&buf, Int32(2))
+            FfiConverterInt64.write(value, into: &buf)
+            
+        
+        case let .real(value):
+            writeInt(&buf, Int32(3))
+            FfiConverterDouble.write(value, into: &buf)
+            
+        
+        case let .text(value):
+            writeInt(&buf, Int32(4))
+            FfiConverterString.write(value, into: &buf)
+            
+        
+        case let .blob(value):
+            writeInt(&buf, Int32(5))
+            FfiConverterData.write(value, into: &buf)
+            
+        }
+    }
+}
+
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public func FfiConverterTypeCoreSqlValue_lift(_ buf: RustBuffer) throws -> CoreSqlValue {
+    return try FfiConverterTypeCoreSqlValue.lift(buf)
+}
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public func FfiConverterTypeCoreSqlValue_lower(_ value: CoreSqlValue) -> RustBuffer {
+    return FfiConverterTypeCoreSqlValue.lower(value)
+}
+
+
+extension CoreSqlValue: Equatable, Hashable {}
+
+
 
 
 
@@ -1071,6 +1854,54 @@ public func FfiConverterCallbackInterfaceCoreSecretsStore_lower(_ v: CoreSecrets
 #if swift(>=5.8)
 @_documentation(visibility: private)
 #endif
+fileprivate struct FfiConverterOptionUInt64: FfiConverterRustBuffer {
+    typealias SwiftType = UInt64?
+
+    public static func write(_ value: SwiftType, into buf: inout [UInt8]) {
+        guard let value = value else {
+            writeInt(&buf, Int8(0))
+            return
+        }
+        writeInt(&buf, Int8(1))
+        FfiConverterUInt64.write(value, into: &buf)
+    }
+
+    public static func read(from buf: inout (data: Data, offset: Data.Index)) throws -> SwiftType {
+        switch try readInt(&buf) as Int8 {
+        case 0: return nil
+        case 1: return try FfiConverterUInt64.read(from: &buf)
+        default: throw UniffiInternalError.unexpectedOptionalTag
+        }
+    }
+}
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+fileprivate struct FfiConverterOptionInt64: FfiConverterRustBuffer {
+    typealias SwiftType = Int64?
+
+    public static func write(_ value: SwiftType, into buf: inout [UInt8]) {
+        guard let value = value else {
+            writeInt(&buf, Int8(0))
+            return
+        }
+        writeInt(&buf, Int8(1))
+        FfiConverterInt64.write(value, into: &buf)
+    }
+
+    public static func read(from buf: inout (data: Data, offset: Data.Index)) throws -> SwiftType {
+        switch try readInt(&buf) as Int8 {
+        case 0: return nil
+        case 1: return try FfiConverterInt64.read(from: &buf)
+        default: throw UniffiInternalError.unexpectedOptionalTag
+        }
+    }
+}
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
 fileprivate struct FfiConverterOptionDouble: FfiConverterRustBuffer {
     typealias SwiftType = Double?
 
@@ -1140,6 +1971,81 @@ fileprivate struct FfiConverterSequenceString: FfiConverterRustBuffer {
         return seq
     }
 }
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+fileprivate struct FfiConverterSequenceTypeCoreTableChange: FfiConverterRustBuffer {
+    typealias SwiftType = [CoreTableChange]
+
+    public static func write(_ value: [CoreTableChange], into buf: inout [UInt8]) {
+        let len = Int32(value.count)
+        writeInt(&buf, len)
+        for item in value {
+            FfiConverterTypeCoreTableChange.write(item, into: &buf)
+        }
+    }
+
+    public static func read(from buf: inout (data: Data, offset: Data.Index)) throws -> [CoreTableChange] {
+        let len: Int32 = try readInt(&buf)
+        var seq = [CoreTableChange]()
+        seq.reserveCapacity(Int(len))
+        for _ in 0 ..< len {
+            seq.append(try FfiConverterTypeCoreTableChange.read(from: &buf))
+        }
+        return seq
+    }
+}
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+fileprivate struct FfiConverterSequenceTypeCoreSqlValue: FfiConverterRustBuffer {
+    typealias SwiftType = [CoreSqlValue]
+
+    public static func write(_ value: [CoreSqlValue], into buf: inout [UInt8]) {
+        let len = Int32(value.count)
+        writeInt(&buf, len)
+        for item in value {
+            FfiConverterTypeCoreSqlValue.write(item, into: &buf)
+        }
+    }
+
+    public static func read(from buf: inout (data: Data, offset: Data.Index)) throws -> [CoreSqlValue] {
+        let len: Int32 = try readInt(&buf)
+        var seq = [CoreSqlValue]()
+        seq.reserveCapacity(Int(len))
+        for _ in 0 ..< len {
+            seq.append(try FfiConverterTypeCoreSqlValue.read(from: &buf))
+        }
+        return seq
+    }
+}
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+fileprivate struct FfiConverterSequenceSequenceTypeCoreSqlValue: FfiConverterRustBuffer {
+    typealias SwiftType = [[CoreSqlValue]]
+
+    public static func write(_ value: [[CoreSqlValue]], into buf: inout [UInt8]) {
+        let len = Int32(value.count)
+        writeInt(&buf, len)
+        for item in value {
+            FfiConverterSequenceTypeCoreSqlValue.write(item, into: &buf)
+        }
+    }
+
+    public static func read(from buf: inout (data: Data, offset: Data.Index)) throws -> [[CoreSqlValue]] {
+        let len: Int32 = try readInt(&buf)
+        var seq = [[CoreSqlValue]]()
+        seq.reserveCapacity(Int(len))
+        for _ in 0 ..< len {
+            seq.append(try FfiConverterSequenceTypeCoreSqlValue.read(from: &buf))
+        }
+        return seq
+    }
+}
 public func coreApplyChangeJson(stateJson: String, changeJson: String, at: Int64)throws  -> String  {
     return try  FfiConverterString.lift(try rustCallWithError(FfiConverterTypeCoreFfiError_lift) {
     uniffi_podlist_core_ffi_fn_func_core_apply_change_json(
@@ -1154,6 +2060,14 @@ public func coreApplyOperationsJson(stateJson: String, operationsJson: String)th
     uniffi_podlist_core_ffi_fn_func_core_apply_operations_json(
         FfiConverterString.lower(stateJson),
         FfiConverterString.lower(operationsJson),$0
+    )
+})
+}
+public func coreChapterAtPositionJson(chaptersJson: String, position: Double?)throws  -> String?  {
+    return try  FfiConverterOptionString.lift(try rustCallWithError(FfiConverterTypeCoreFfiError_lift) {
+    uniffi_podlist_core_ffi_fn_func_core_chapter_at_position_json(
+        FfiConverterString.lower(chaptersJson),
+        FfiConverterOptionDouble.lower(position),$0
     )
 })
 }
@@ -1177,10 +2091,27 @@ public func coreCompileViewJson(inputJson: String, now: Int64, useFts5: Bool, al
     )
 })
 }
+public func coreFeedPollDecisionJson(checkedAt: Int64?, failures: Int64, now: Int64, intervalMillis: Int64)throws  -> String  {
+    return try  FfiConverterString.lift(try rustCallWithError(FfiConverterTypeCoreFfiError_lift) {
+    uniffi_podlist_core_ffi_fn_func_core_feed_poll_decision_json(
+        FfiConverterOptionInt64.lower(checkedAt),
+        FfiConverterInt64.lower(failures),
+        FfiConverterInt64.lower(now),
+        FfiConverterInt64.lower(intervalMillis),$0
+    )
+})
+}
 public func coreFoldMentions(text: String) -> String  {
     return try!  FfiConverterString.lift(try! rustCall() {
     uniffi_podlist_core_ffi_fn_func_core_fold_mentions(
         FfiConverterString.lower(text),$0
+    )
+})
+}
+public func coreId3TagSize(bytes: Data) -> UInt64?  {
+    return try!  FfiConverterOptionUInt64.lift(try! rustCall() {
+    uniffi_podlist_core_ffi_fn_func_core_id3_tag_size(
+        FfiConverterData.lower(bytes),$0
     )
 })
 }
@@ -1202,6 +2133,16 @@ public func coreIsFinished(position: Double, duration: Double?, threshold: Doubl
     )
 })
 }
+public func coreListeningSampleJson(beforeJson: String?, afterJson: String, speed: Double, offsetMinutes: Int64)throws  -> String  {
+    return try  FfiConverterString.lift(try rustCallWithError(FfiConverterTypeCoreFfiError_lift) {
+    uniffi_podlist_core_ffi_fn_func_core_listening_sample_json(
+        FfiConverterOptionString.lower(beforeJson),
+        FfiConverterString.lower(afterJson),
+        FfiConverterDouble.lower(speed),
+        FfiConverterInt64.lower(offsetMinutes),$0
+    )
+})
+}
 public func coreListeningStatsJson(logJson: String, playedJson: String, localNow: String, offsetMinutes: Int64)throws  -> String  {
     return try  FfiConverterString.lift(try rustCallWithError(FfiConverterTypeCoreFfiError_lift) {
     uniffi_podlist_core_ffi_fn_func_core_listening_stats_json(
@@ -1209,6 +2150,41 @@ public func coreListeningStatsJson(logJson: String, playedJson: String, localNow
         FfiConverterString.lower(playedJson),
         FfiConverterString.lower(localNow),
         FfiConverterInt64.lower(offsetMinutes),$0
+    )
+})
+}
+public func coreListeningStatsWithBoundsJson(logJson: String, playedJson: String, localNow: String, nowMs: Int64, weekStartMs: Int64, monthStartMs: Int64)throws  -> String  {
+    return try  FfiConverterString.lift(try rustCallWithError(FfiConverterTypeCoreFfiError_lift) {
+    uniffi_podlist_core_ffi_fn_func_core_listening_stats_with_bounds_json(
+        FfiConverterString.lower(logJson),
+        FfiConverterString.lower(playedJson),
+        FfiConverterString.lower(localNow),
+        FfiConverterInt64.lower(nowMs),
+        FfiConverterInt64.lower(weekStartMs),
+        FfiConverterInt64.lower(monthStartMs),$0
+    )
+})
+}
+public func coreMatchEpisodesJson(incomingJson: String, storedJson: String, completeFeed: Bool)throws  -> String  {
+    return try  FfiConverterString.lift(try rustCallWithError(FfiConverterTypeCoreFfiError_lift) {
+    uniffi_podlist_core_ffi_fn_func_core_match_episodes_json(
+        FfiConverterString.lower(incomingJson),
+        FfiConverterString.lower(storedJson),
+        FfiConverterBool.lower(completeFeed),$0
+    )
+})
+}
+public func coreMinimumProtocolVersion(tag: String) -> Int64?  {
+    return try!  FfiConverterOptionInt64.lift(try! rustCall() {
+    uniffi_podlist_core_ffi_fn_func_core_minimum_protocol_version(
+        FfiConverterString.lower(tag),$0
+    )
+})
+}
+public func coreParseDuration(raw: String) -> Double?  {
+    return try!  FfiConverterOptionDouble.lift(try! rustCall() {
+    uniffi_podlist_core_ffi_fn_func_core_parse_duration(
+        FfiConverterString.lower(raw),$0
     )
 })
 }
@@ -1226,6 +2202,13 @@ public func coreParseId3ChaptersJson(bytes: Data)throws  -> String  {
     )
 })
 }
+public func coreParseJsonChaptersJson(raw: String)throws  -> String  {
+    return try  FfiConverterString.lift(try rustCallWithError(FfiConverterTypeCoreFfiError_lift) {
+    uniffi_podlist_core_ffi_fn_func_core_parse_json_chapters_json(
+        FfiConverterString.lower(raw),$0
+    )
+})
+}
 public func coreParseOpmlBytesJson(bytes: Data)throws  -> String  {
     return try  FfiConverterString.lift(try rustCallWithError(FfiConverterTypeCoreFfiError_lift) {
     uniffi_podlist_core_ffi_fn_func_core_parse_opml_bytes_json(
@@ -1233,10 +2216,25 @@ public func coreParseOpmlBytesJson(bytes: Data)throws  -> String  {
     )
 })
 }
+public func coreParsePairingLinkJson(input: String) -> String?  {
+    return try!  FfiConverterOptionString.lift(try! rustCall() {
+    uniffi_podlist_core_ffi_fn_func_core_parse_pairing_link_json(
+        FfiConverterString.lower(input),$0
+    )
+})
+}
 public func coreParsePodlistLinkJson(raw: String) -> String?  {
     return try!  FfiConverterOptionString.lift(try! rustCall() {
     uniffi_podlist_core_ffi_fn_func_core_parse_podlist_link_json(
         FfiConverterString.lower(raw),$0
+    )
+})
+}
+public func coreParseServerAddress(input: String, allowInsecureLocalhost: Bool)throws  -> String  {
+    return try  FfiConverterString.lift(try rustCallWithError(FfiConverterTypeCoreFfiError_lift) {
+    uniffi_podlist_core_ffi_fn_func_core_parse_server_address(
+        FfiConverterString.lower(input),
+        FfiConverterBool.lower(allowInsecureLocalhost),$0
     )
 })
 }
@@ -1253,6 +2251,42 @@ public func corePlanDownloadsJson(rulesJson: String, episodesJson: String, store
         FfiConverterString.lower(rulesJson),
         FfiConverterString.lower(episodesJson),
         FfiConverterString.lower(storedJson),$0
+    )
+})
+}
+public func corePlaybackAtAudioEnd(sleepAtEnd: Bool, hasNext: Bool) -> String  {
+    return try!  FfiConverterString.lift(try! rustCall() {
+    uniffi_podlist_core_ffi_fn_func_core_playback_at_audio_end(
+        FfiConverterBool.lower(sleepAtEnd),
+        FfiConverterBool.lower(hasNext),$0
+    )
+})
+}
+public func corePlaybackHoldLoaded(playing: Bool, finished: Bool, ended: Bool) -> Bool  {
+    return try!  FfiConverterBool.lift(try! rustCall() {
+    uniffi_podlist_core_ffi_fn_func_core_playback_hold_loaded(
+        FfiConverterBool.lower(playing),
+        FfiConverterBool.lower(finished),
+        FfiConverterBool.lower(ended),$0
+    )
+})
+}
+public func corePlaybackShouldReport(position: Double, last: Double, finished: Bool, pending: Bool) -> Bool  {
+    return try!  FfiConverterBool.lift(try! rustCall() {
+    uniffi_podlist_core_ffi_fn_func_core_playback_should_report(
+        FfiConverterDouble.lower(position),
+        FfiConverterDouble.lower(last),
+        FfiConverterBool.lower(finished),
+        FfiConverterBool.lower(pending),$0
+    )
+})
+}
+public func corePlaybackSourceCandidatesJson(url: String, proxy: String?, boost: Bool)throws  -> String  {
+    return try  FfiConverterString.lift(try rustCallWithError(FfiConverterTypeCoreFfiError_lift) {
+    uniffi_podlist_core_ffi_fn_func_core_playback_source_candidates_json(
+        FfiConverterString.lower(url),
+        FfiConverterOptionString.lower(proxy),
+        FfiConverterBool.lower(boost),$0
     )
 })
 }
@@ -1275,6 +2309,13 @@ public func coreResolveAudioSettingsJson(currentJson: String?, subscriptionId: S
         FfiConverterOptionString.lower(currentJson),
         FfiConverterString.lower(subscriptionId),
         FfiConverterBool.lower(legacyBoost),$0
+    )
+})
+}
+public func coreUnknownOperationsJson(operationsJson: String)throws  -> [String]  {
+    return try  FfiConverterSequenceString.lift(try rustCallWithError(FfiConverterTypeCoreFfiError_lift) {
+    uniffi_podlist_core_ffi_fn_func_core_unknown_operations_json(
+        FfiConverterString.lower(operationsJson),$0
     )
 })
 }
@@ -1307,13 +2348,22 @@ private let initializationResult: InitializationResult = {
     if (uniffi_podlist_core_ffi_checksum_func_core_apply_operations_json() != 56625) {
         return InitializationResult.apiChecksumMismatch
     }
+    if (uniffi_podlist_core_ffi_checksum_func_core_chapter_at_position_json() != 46484) {
+        return InitializationResult.apiChecksumMismatch
+    }
     if (uniffi_podlist_core_ffi_checksum_func_core_compile_view_count_json() != 13859) {
         return InitializationResult.apiChecksumMismatch
     }
     if (uniffi_podlist_core_ffi_checksum_func_core_compile_view_json() != 14376) {
         return InitializationResult.apiChecksumMismatch
     }
+    if (uniffi_podlist_core_ffi_checksum_func_core_feed_poll_decision_json() != 55899) {
+        return InitializationResult.apiChecksumMismatch
+    }
     if (uniffi_podlist_core_ffi_checksum_func_core_fold_mentions() != 42618) {
+        return InitializationResult.apiChecksumMismatch
+    }
+    if (uniffi_podlist_core_ffi_checksum_func_core_id3_tag_size() != 56479) {
         return InitializationResult.apiChecksumMismatch
     }
     if (uniffi_podlist_core_ffi_checksum_func_core_inverse_changes_json() != 18091) {
@@ -1322,7 +2372,22 @@ private let initializationResult: InitializationResult = {
     if (uniffi_podlist_core_ffi_checksum_func_core_is_finished() != 46077) {
         return InitializationResult.apiChecksumMismatch
     }
+    if (uniffi_podlist_core_ffi_checksum_func_core_listening_sample_json() != 37344) {
+        return InitializationResult.apiChecksumMismatch
+    }
     if (uniffi_podlist_core_ffi_checksum_func_core_listening_stats_json() != 27288) {
+        return InitializationResult.apiChecksumMismatch
+    }
+    if (uniffi_podlist_core_ffi_checksum_func_core_listening_stats_with_bounds_json() != 45977) {
+        return InitializationResult.apiChecksumMismatch
+    }
+    if (uniffi_podlist_core_ffi_checksum_func_core_match_episodes_json() != 14638) {
+        return InitializationResult.apiChecksumMismatch
+    }
+    if (uniffi_podlist_core_ffi_checksum_func_core_minimum_protocol_version() != 4545) {
+        return InitializationResult.apiChecksumMismatch
+    }
+    if (uniffi_podlist_core_ffi_checksum_func_core_parse_duration() != 37965) {
         return InitializationResult.apiChecksumMismatch
     }
     if (uniffi_podlist_core_ffi_checksum_func_core_parse_feed_json() != 10039) {
@@ -1331,16 +2396,37 @@ private let initializationResult: InitializationResult = {
     if (uniffi_podlist_core_ffi_checksum_func_core_parse_id3_chapters_json() != 3251) {
         return InitializationResult.apiChecksumMismatch
     }
+    if (uniffi_podlist_core_ffi_checksum_func_core_parse_json_chapters_json() != 18163) {
+        return InitializationResult.apiChecksumMismatch
+    }
     if (uniffi_podlist_core_ffi_checksum_func_core_parse_opml_bytes_json() != 18088) {
         return InitializationResult.apiChecksumMismatch
     }
+    if (uniffi_podlist_core_ffi_checksum_func_core_parse_pairing_link_json() != 10947) {
+        return InitializationResult.apiChecksumMismatch
+    }
     if (uniffi_podlist_core_ffi_checksum_func_core_parse_podlist_link_json() != 53589) {
+        return InitializationResult.apiChecksumMismatch
+    }
+    if (uniffi_podlist_core_ffi_checksum_func_core_parse_server_address() != 24433) {
         return InitializationResult.apiChecksumMismatch
     }
     if (uniffi_podlist_core_ffi_checksum_func_core_plain_show_notes() != 12859) {
         return InitializationResult.apiChecksumMismatch
     }
     if (uniffi_podlist_core_ffi_checksum_func_core_plan_downloads_json() != 38098) {
+        return InitializationResult.apiChecksumMismatch
+    }
+    if (uniffi_podlist_core_ffi_checksum_func_core_playback_at_audio_end() != 15174) {
+        return InitializationResult.apiChecksumMismatch
+    }
+    if (uniffi_podlist_core_ffi_checksum_func_core_playback_hold_loaded() != 21743) {
+        return InitializationResult.apiChecksumMismatch
+    }
+    if (uniffi_podlist_core_ffi_checksum_func_core_playback_should_report() != 57247) {
+        return InitializationResult.apiChecksumMismatch
+    }
+    if (uniffi_podlist_core_ffi_checksum_func_core_playback_source_candidates_json() != 50731) {
         return InitializationResult.apiChecksumMismatch
     }
     if (uniffi_podlist_core_ffi_checksum_func_core_protocol_version() != 57339) {
@@ -1352,13 +2438,34 @@ private let initializationResult: InitializationResult = {
     if (uniffi_podlist_core_ffi_checksum_func_core_resolve_audio_settings_json() != 31937) {
         return InitializationResult.apiChecksumMismatch
     }
+    if (uniffi_podlist_core_ffi_checksum_func_core_unknown_operations_json() != 56484) {
+        return InitializationResult.apiChecksumMismatch
+    }
     if (uniffi_podlist_core_ffi_checksum_func_core_write_opml_xml() != 31670) {
+        return InitializationResult.apiChecksumMismatch
+    }
+    if (uniffi_podlist_core_ffi_checksum_method_corecancelhandle_cancel() != 59711) {
+        return InitializationResult.apiChecksumMismatch
+    }
+    if (uniffi_podlist_core_ffi_checksum_method_corelibrary_delete_download() != 39875) {
+        return InitializationResult.apiChecksumMismatch
+    }
+    if (uniffi_podlist_core_ffi_checksum_method_corelibrary_delete_meta() != 47036) {
         return InitializationResult.apiChecksumMismatch
     }
     if (uniffi_podlist_core_ffi_checksum_method_corelibrary_episode_detail_json() != 49553) {
         return InitializationResult.apiChecksumMismatch
     }
     if (uniffi_podlist_core_ffi_checksum_method_corelibrary_export_opml_xml() != 21301) {
+        return InitializationResult.apiChecksumMismatch
+    }
+    if (uniffi_podlist_core_ffi_checksum_method_corelibrary_get_meta() != 13381) {
+        return InitializationResult.apiChecksumMismatch
+    }
+    if (uniffi_podlist_core_ffi_checksum_method_corelibrary_list_downloads_json() != 5960) {
+        return InitializationResult.apiChecksumMismatch
+    }
+    if (uniffi_podlist_core_ffi_checksum_method_corelibrary_list_meta_by_prefix_json() != 6194) {
         return InitializationResult.apiChecksumMismatch
     }
     if (uniffi_podlist_core_ffi_checksum_method_corelibrary_list_subscriptions_json() != 9695) {
@@ -1370,10 +2477,16 @@ private let initializationResult: InitializationResult = {
     if (uniffi_podlist_core_ffi_checksum_method_corelibrary_pair_server() != 3793) {
         return InitializationResult.apiChecksumMismatch
     }
+    if (uniffi_podlist_core_ffi_checksum_method_corelibrary_pairing_panel_url() != 57376) {
+        return InitializationResult.apiChecksumMismatch
+    }
     if (uniffi_podlist_core_ffi_checksum_method_corelibrary_query_view_count() != 65307) {
         return InitializationResult.apiChecksumMismatch
     }
     if (uniffi_podlist_core_ffi_checksum_method_corelibrary_query_view_ids() != 8317) {
+        return InitializationResult.apiChecksumMismatch
+    }
+    if (uniffi_podlist_core_ffi_checksum_method_corelibrary_record_download() != 17728) {
         return InitializationResult.apiChecksumMismatch
     }
     if (uniffi_podlist_core_ffi_checksum_method_corelibrary_record_edit_json() != 59842) {
@@ -1388,19 +2501,58 @@ private let initializationResult: InitializationResult = {
     if (uniffi_podlist_core_ffi_checksum_method_corelibrary_search_directory_json() != 63515) {
         return InitializationResult.apiChecksumMismatch
     }
+    if (uniffi_podlist_core_ffi_checksum_method_corelibrary_server_bearer_token() != 13681) {
+        return InitializationResult.apiChecksumMismatch
+    }
+    if (uniffi_podlist_core_ffi_checksum_method_corelibrary_set_meta() != 44870) {
+        return InitializationResult.apiChecksumMismatch
+    }
     if (uniffi_podlist_core_ffi_checksum_method_corelibrary_subscribe_standalone_feed_json() != 61378) {
         return InitializationResult.apiChecksumMismatch
     }
     if (uniffi_podlist_core_ffi_checksum_method_corelibrary_summaries_by_ids_json() != 29700) {
         return InitializationResult.apiChecksumMismatch
     }
-    if (uniffi_podlist_core_ffi_checksum_method_corelibrary_sync_server() != 21522) {
+    if (uniffi_podlist_core_ffi_checksum_method_corelibrary_sync_server() != 49987) {
+        return InitializationResult.apiChecksumMismatch
+    }
+    if (uniffi_podlist_core_ffi_checksum_method_corelibrary_sync_server_as() != 60819) {
+        return InitializationResult.apiChecksumMismatch
+    }
+    if (uniffi_podlist_core_ffi_checksum_method_coresqlitedb_cancel_handle() != 14557) {
+        return InitializationResult.apiChecksumMismatch
+    }
+    if (uniffi_podlist_core_ffi_checksum_method_coresqlitedb_drain_update_log() != 2483) {
+        return InitializationResult.apiChecksumMismatch
+    }
+    if (uniffi_podlist_core_ffi_checksum_method_coresqlitedb_enable_update_log() != 16814) {
+        return InitializationResult.apiChecksumMismatch
+    }
+    if (uniffi_podlist_core_ffi_checksum_method_coresqlitedb_execute() != 39629) {
+        return InitializationResult.apiChecksumMismatch
+    }
+    if (uniffi_podlist_core_ffi_checksum_method_coresqlitedb_execute_batch() != 65108) {
+        return InitializationResult.apiChecksumMismatch
+    }
+    if (uniffi_podlist_core_ffi_checksum_method_coresqlitedb_last_insert_rowid() != 31779) {
+        return InitializationResult.apiChecksumMismatch
+    }
+    if (uniffi_podlist_core_ffi_checksum_method_coresqlitedb_query() != 55011) {
+        return InitializationResult.apiChecksumMismatch
+    }
+    if (uniffi_podlist_core_ffi_checksum_method_coresqlitedb_wal_checkpoint_passive() != 46074) {
         return InitializationResult.apiChecksumMismatch
     }
     if (uniffi_podlist_core_ffi_checksum_constructor_corelibrary_open() != 35946) {
         return InitializationResult.apiChecksumMismatch
     }
     if (uniffi_podlist_core_ffi_checksum_constructor_corelibrary_open_in_memory() != 23590) {
+        return InitializationResult.apiChecksumMismatch
+    }
+    if (uniffi_podlist_core_ffi_checksum_constructor_coresqlitedb_open() != 4424) {
+        return InitializationResult.apiChecksumMismatch
+    }
+    if (uniffi_podlist_core_ffi_checksum_constructor_coresqlitedb_open_in_memory() != 62957) {
         return InitializationResult.apiChecksumMismatch
     }
     if (uniffi_podlist_core_ffi_checksum_method_coresecretsstore_read() != 32679) {

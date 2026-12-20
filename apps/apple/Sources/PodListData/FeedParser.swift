@@ -1,4 +1,5 @@
 import Foundation
+import PodListCore
 
 public struct ParsedEpisode: Codable, Equatable, Sendable {
     public let guid: String
@@ -26,15 +27,7 @@ public enum FeedParser {
 
     public static func duration(_ raw: String?) -> Double? {
         guard let raw else { return nil }
-        let parts = raw.split(separator: ":", omittingEmptySubsequences: false)
-        guard parts.count <= 3 else { return nil }
-        var total = 0.0
-        for part in parts {
-            let trimmed = trimWhitespace(part)
-            guard let value = trimmed.isEmpty ? 0 : Double(trimmed), value.isFinite, value >= 0 else { return nil }
-            total = total * 60 + value
-        }
-        return total.isFinite ? total : nil
+        return coreParseDuration(raw: raw)
     }
 
     public static func parse(_ xml: String) throws -> ParsedFeed {

@@ -44,7 +44,7 @@ keyring = { version = "3", features = [
   "sync-secret-service"
 ], optional = true }
 podlist-audio = { path = "../audio", optional = true }
-rusqlite = { version = "0.41", features = ["bundled"], optional = true }
+rusqlite = { version = "0.41", features = ["bundled", "functions", "hooks"], optional = true }
 sha2 = { version = "0.10", optional = true }
 souvlaki = { version = "0.8", optional = true }
 symphonia = { version = "0.5", features = [

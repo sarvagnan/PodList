@@ -817,6 +817,84 @@ internal open class UniffiVTableCallbackInterfaceCoreSecretsStore(
 
 
 
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
 // For large crates we prevent `MethodTooLargeException` (see #2340)
 // N.B. the name of the extension is very misleading, since it is 
 // rather `InterfaceTooLargeException`, caused by too many methods 
@@ -836,29 +914,59 @@ internal interface IntegrityCheckingUniffiLib : Library {
 ): Short
 fun uniffi_podlist_core_ffi_checksum_func_core_apply_operations_json(
 ): Short
+fun uniffi_podlist_core_ffi_checksum_func_core_chapter_at_position_json(
+): Short
 fun uniffi_podlist_core_ffi_checksum_func_core_compile_view_count_json(
 ): Short
 fun uniffi_podlist_core_ffi_checksum_func_core_compile_view_json(
 ): Short
+fun uniffi_podlist_core_ffi_checksum_func_core_feed_poll_decision_json(
+): Short
 fun uniffi_podlist_core_ffi_checksum_func_core_fold_mentions(
+): Short
+fun uniffi_podlist_core_ffi_checksum_func_core_id3_tag_size(
 ): Short
 fun uniffi_podlist_core_ffi_checksum_func_core_inverse_changes_json(
 ): Short
 fun uniffi_podlist_core_ffi_checksum_func_core_is_finished(
 ): Short
+fun uniffi_podlist_core_ffi_checksum_func_core_listening_sample_json(
+): Short
 fun uniffi_podlist_core_ffi_checksum_func_core_listening_stats_json(
+): Short
+fun uniffi_podlist_core_ffi_checksum_func_core_listening_stats_with_bounds_json(
+): Short
+fun uniffi_podlist_core_ffi_checksum_func_core_match_episodes_json(
+): Short
+fun uniffi_podlist_core_ffi_checksum_func_core_minimum_protocol_version(
+): Short
+fun uniffi_podlist_core_ffi_checksum_func_core_parse_duration(
 ): Short
 fun uniffi_podlist_core_ffi_checksum_func_core_parse_feed_json(
 ): Short
 fun uniffi_podlist_core_ffi_checksum_func_core_parse_id3_chapters_json(
 ): Short
+fun uniffi_podlist_core_ffi_checksum_func_core_parse_json_chapters_json(
+): Short
 fun uniffi_podlist_core_ffi_checksum_func_core_parse_opml_bytes_json(
 ): Short
+fun uniffi_podlist_core_ffi_checksum_func_core_parse_pairing_link_json(
+): Short
 fun uniffi_podlist_core_ffi_checksum_func_core_parse_podlist_link_json(
+): Short
+fun uniffi_podlist_core_ffi_checksum_func_core_parse_server_address(
 ): Short
 fun uniffi_podlist_core_ffi_checksum_func_core_plain_show_notes(
 ): Short
 fun uniffi_podlist_core_ffi_checksum_func_core_plan_downloads_json(
+): Short
+fun uniffi_podlist_core_ffi_checksum_func_core_playback_at_audio_end(
+): Short
+fun uniffi_podlist_core_ffi_checksum_func_core_playback_hold_loaded(
+): Short
+fun uniffi_podlist_core_ffi_checksum_func_core_playback_should_report(
+): Short
+fun uniffi_podlist_core_ffi_checksum_func_core_playback_source_candidates_json(
 ): Short
 fun uniffi_podlist_core_ffi_checksum_func_core_protocol_version(
 ): Short
@@ -866,11 +974,25 @@ fun uniffi_podlist_core_ffi_checksum_func_core_required_protocol_version(
 ): Short
 fun uniffi_podlist_core_ffi_checksum_func_core_resolve_audio_settings_json(
 ): Short
+fun uniffi_podlist_core_ffi_checksum_func_core_unknown_operations_json(
+): Short
 fun uniffi_podlist_core_ffi_checksum_func_core_write_opml_xml(
+): Short
+fun uniffi_podlist_core_ffi_checksum_method_corecancelhandle_cancel(
+): Short
+fun uniffi_podlist_core_ffi_checksum_method_corelibrary_delete_download(
+): Short
+fun uniffi_podlist_core_ffi_checksum_method_corelibrary_delete_meta(
 ): Short
 fun uniffi_podlist_core_ffi_checksum_method_corelibrary_episode_detail_json(
 ): Short
 fun uniffi_podlist_core_ffi_checksum_method_corelibrary_export_opml_xml(
+): Short
+fun uniffi_podlist_core_ffi_checksum_method_corelibrary_get_meta(
+): Short
+fun uniffi_podlist_core_ffi_checksum_method_corelibrary_list_downloads_json(
+): Short
+fun uniffi_podlist_core_ffi_checksum_method_corelibrary_list_meta_by_prefix_json(
 ): Short
 fun uniffi_podlist_core_ffi_checksum_method_corelibrary_list_subscriptions_json(
 ): Short
@@ -878,9 +1000,13 @@ fun uniffi_podlist_core_ffi_checksum_method_corelibrary_load_state_json(
 ): Short
 fun uniffi_podlist_core_ffi_checksum_method_corelibrary_pair_server(
 ): Short
+fun uniffi_podlist_core_ffi_checksum_method_corelibrary_pairing_panel_url(
+): Short
 fun uniffi_podlist_core_ffi_checksum_method_corelibrary_query_view_count(
 ): Short
 fun uniffi_podlist_core_ffi_checksum_method_corelibrary_query_view_ids(
+): Short
+fun uniffi_podlist_core_ffi_checksum_method_corelibrary_record_download(
 ): Short
 fun uniffi_podlist_core_ffi_checksum_method_corelibrary_record_edit_json(
 ): Short
@@ -890,15 +1016,41 @@ fun uniffi_podlist_core_ffi_checksum_method_corelibrary_save_state_json(
 ): Short
 fun uniffi_podlist_core_ffi_checksum_method_corelibrary_search_directory_json(
 ): Short
+fun uniffi_podlist_core_ffi_checksum_method_corelibrary_server_bearer_token(
+): Short
+fun uniffi_podlist_core_ffi_checksum_method_corelibrary_set_meta(
+): Short
 fun uniffi_podlist_core_ffi_checksum_method_corelibrary_subscribe_standalone_feed_json(
 ): Short
 fun uniffi_podlist_core_ffi_checksum_method_corelibrary_summaries_by_ids_json(
 ): Short
 fun uniffi_podlist_core_ffi_checksum_method_corelibrary_sync_server(
 ): Short
+fun uniffi_podlist_core_ffi_checksum_method_corelibrary_sync_server_as(
+): Short
+fun uniffi_podlist_core_ffi_checksum_method_coresqlitedb_cancel_handle(
+): Short
+fun uniffi_podlist_core_ffi_checksum_method_coresqlitedb_drain_update_log(
+): Short
+fun uniffi_podlist_core_ffi_checksum_method_coresqlitedb_enable_update_log(
+): Short
+fun uniffi_podlist_core_ffi_checksum_method_coresqlitedb_execute(
+): Short
+fun uniffi_podlist_core_ffi_checksum_method_coresqlitedb_execute_batch(
+): Short
+fun uniffi_podlist_core_ffi_checksum_method_coresqlitedb_last_insert_rowid(
+): Short
+fun uniffi_podlist_core_ffi_checksum_method_coresqlitedb_query(
+): Short
+fun uniffi_podlist_core_ffi_checksum_method_coresqlitedb_wal_checkpoint_passive(
+): Short
 fun uniffi_podlist_core_ffi_checksum_constructor_corelibrary_open(
 ): Short
 fun uniffi_podlist_core_ffi_checksum_constructor_corelibrary_open_in_memory(
+): Short
+fun uniffi_podlist_core_ffi_checksum_constructor_coresqlitedb_open(
+): Short
+fun uniffi_podlist_core_ffi_checksum_constructor_coresqlitedb_open_in_memory(
 ): Short
 fun uniffi_podlist_core_ffi_checksum_method_coresecretsstore_read(
 ): Short
@@ -956,7 +1108,13 @@ internal interface UniffiLib : Library {
     }
 
     // FFI functions
-    fun uniffi_podlist_core_ffi_fn_clone_corelibrary(`ptr`: Pointer,uniffi_out_err: UniffiRustCallStatus, 
+    fun uniffi_podlist_core_ffi_fn_clone_corecancelhandle(`ptr`: Pointer,uniffi_out_err: UniffiRustCallStatus, 
+): Pointer
+fun uniffi_podlist_core_ffi_fn_free_corecancelhandle(`ptr`: Pointer,uniffi_out_err: UniffiRustCallStatus, 
+): Unit
+fun uniffi_podlist_core_ffi_fn_method_corecancelhandle_cancel(`ptr`: Pointer,uniffi_out_err: UniffiRustCallStatus, 
+): Unit
+fun uniffi_podlist_core_ffi_fn_clone_corelibrary(`ptr`: Pointer,uniffi_out_err: UniffiRustCallStatus, 
 ): Pointer
 fun uniffi_podlist_core_ffi_fn_free_corelibrary(`ptr`: Pointer,uniffi_out_err: UniffiRustCallStatus, 
 ): Unit
@@ -964,9 +1122,19 @@ fun uniffi_podlist_core_ffi_fn_constructor_corelibrary_open(`dbPath`: RustBuffer
 ): Pointer
 fun uniffi_podlist_core_ffi_fn_constructor_corelibrary_open_in_memory(`secrets`: Long,uniffi_out_err: UniffiRustCallStatus, 
 ): Pointer
+fun uniffi_podlist_core_ffi_fn_method_corelibrary_delete_download(`ptr`: Pointer,`episodeId`: RustBuffer.ByValue,uniffi_out_err: UniffiRustCallStatus, 
+): Unit
+fun uniffi_podlist_core_ffi_fn_method_corelibrary_delete_meta(`ptr`: Pointer,`key`: RustBuffer.ByValue,uniffi_out_err: UniffiRustCallStatus, 
+): Unit
 fun uniffi_podlist_core_ffi_fn_method_corelibrary_episode_detail_json(`ptr`: Pointer,`episodeId`: RustBuffer.ByValue,uniffi_out_err: UniffiRustCallStatus, 
 ): RustBuffer.ByValue
 fun uniffi_podlist_core_ffi_fn_method_corelibrary_export_opml_xml(`ptr`: Pointer,uniffi_out_err: UniffiRustCallStatus, 
+): RustBuffer.ByValue
+fun uniffi_podlist_core_ffi_fn_method_corelibrary_get_meta(`ptr`: Pointer,`key`: RustBuffer.ByValue,uniffi_out_err: UniffiRustCallStatus, 
+): RustBuffer.ByValue
+fun uniffi_podlist_core_ffi_fn_method_corelibrary_list_downloads_json(`ptr`: Pointer,uniffi_out_err: UniffiRustCallStatus, 
+): RustBuffer.ByValue
+fun uniffi_podlist_core_ffi_fn_method_corelibrary_list_meta_by_prefix_json(`ptr`: Pointer,`prefix`: RustBuffer.ByValue,uniffi_out_err: UniffiRustCallStatus, 
 ): RustBuffer.ByValue
 fun uniffi_podlist_core_ffi_fn_method_corelibrary_list_subscriptions_json(`ptr`: Pointer,`includeUnsubscribed`: Byte,uniffi_out_err: UniffiRustCallStatus, 
 ): RustBuffer.ByValue
@@ -974,10 +1142,14 @@ fun uniffi_podlist_core_ffi_fn_method_corelibrary_load_state_json(`ptr`: Pointer
 ): RustBuffer.ByValue
 fun uniffi_podlist_core_ffi_fn_method_corelibrary_pair_server(`ptr`: Pointer,`origin`: RustBuffer.ByValue,`pairingInput`: RustBuffer.ByValue,`deviceName`: RustBuffer.ByValue,`allowInsecureLocalhost`: Byte,uniffi_out_err: UniffiRustCallStatus, 
 ): RustBuffer.ByValue
+fun uniffi_podlist_core_ffi_fn_method_corelibrary_pairing_panel_url(`ptr`: Pointer,`origin`: RustBuffer.ByValue,`allowInsecureLocalhost`: Byte,uniffi_out_err: UniffiRustCallStatus, 
+): RustBuffer.ByValue
 fun uniffi_podlist_core_ffi_fn_method_corelibrary_query_view_count(`ptr`: Pointer,`inputJson`: RustBuffer.ByValue,`now`: Long,`useFts5`: Byte,uniffi_out_err: UniffiRustCallStatus, 
 ): Long
 fun uniffi_podlist_core_ffi_fn_method_corelibrary_query_view_ids(`ptr`: Pointer,`inputJson`: RustBuffer.ByValue,`now`: Long,`useFts5`: Byte,uniffi_out_err: UniffiRustCallStatus, 
 ): RustBuffer.ByValue
+fun uniffi_podlist_core_ffi_fn_method_corelibrary_record_download(`ptr`: Pointer,`episodeId`: RustBuffer.ByValue,`manual`: Byte,`bytes`: Long,`savedAt`: Long,uniffi_out_err: UniffiRustCallStatus, 
+): Unit
 fun uniffi_podlist_core_ffi_fn_method_corelibrary_record_edit_json(`ptr`: Pointer,`deviceId`: RustBuffer.ByValue,`changeJson`: RustBuffer.ByValue,`at`: Long,`standalone`: Byte,uniffi_out_err: UniffiRustCallStatus, 
 ): RustBuffer.ByValue
 fun uniffi_podlist_core_ffi_fn_method_corelibrary_refresh_due_standalone_feeds(`ptr`: Pointer,uniffi_out_err: UniffiRustCallStatus, 
@@ -986,11 +1158,41 @@ fun uniffi_podlist_core_ffi_fn_method_corelibrary_save_state_json(`ptr`: Pointer
 ): Unit
 fun uniffi_podlist_core_ffi_fn_method_corelibrary_search_directory_json(`ptr`: Pointer,`query`: RustBuffer.ByValue,uniffi_out_err: UniffiRustCallStatus, 
 ): RustBuffer.ByValue
+fun uniffi_podlist_core_ffi_fn_method_corelibrary_server_bearer_token(`ptr`: Pointer,`origin`: RustBuffer.ByValue,uniffi_out_err: UniffiRustCallStatus, 
+): RustBuffer.ByValue
+fun uniffi_podlist_core_ffi_fn_method_corelibrary_set_meta(`ptr`: Pointer,`key`: RustBuffer.ByValue,`value`: RustBuffer.ByValue,uniffi_out_err: UniffiRustCallStatus, 
+): Unit
 fun uniffi_podlist_core_ffi_fn_method_corelibrary_subscribe_standalone_feed_json(`ptr`: Pointer,`feedUrl`: RustBuffer.ByValue,uniffi_out_err: UniffiRustCallStatus, 
 ): RustBuffer.ByValue
 fun uniffi_podlist_core_ffi_fn_method_corelibrary_summaries_by_ids_json(`ptr`: Pointer,`ids`: RustBuffer.ByValue,`playlistId`: RustBuffer.ByValue,uniffi_out_err: UniffiRustCallStatus, 
 ): RustBuffer.ByValue
 fun uniffi_podlist_core_ffi_fn_method_corelibrary_sync_server(`ptr`: Pointer,`origin`: RustBuffer.ByValue,`deviceName`: RustBuffer.ByValue,`allowInsecureLocalhost`: Byte,uniffi_out_err: UniffiRustCallStatus, 
+): RustBuffer.ByValue
+fun uniffi_podlist_core_ffi_fn_method_corelibrary_sync_server_as(`ptr`: Pointer,`origin`: RustBuffer.ByValue,`deviceName`: RustBuffer.ByValue,`deviceKind`: RustBuffer.ByValue,`userAgent`: RustBuffer.ByValue,`allowInsecureLocalhost`: Byte,uniffi_out_err: UniffiRustCallStatus, 
+): RustBuffer.ByValue
+fun uniffi_podlist_core_ffi_fn_clone_coresqlitedb(`ptr`: Pointer,uniffi_out_err: UniffiRustCallStatus, 
+): Pointer
+fun uniffi_podlist_core_ffi_fn_free_coresqlitedb(`ptr`: Pointer,uniffi_out_err: UniffiRustCallStatus, 
+): Unit
+fun uniffi_podlist_core_ffi_fn_constructor_coresqlitedb_open(`path`: RustBuffer.ByValue,`readOnly`: Byte,uniffi_out_err: UniffiRustCallStatus, 
+): Pointer
+fun uniffi_podlist_core_ffi_fn_constructor_coresqlitedb_open_in_memory(uniffi_out_err: UniffiRustCallStatus, 
+): Pointer
+fun uniffi_podlist_core_ffi_fn_method_coresqlitedb_cancel_handle(`ptr`: Pointer,uniffi_out_err: UniffiRustCallStatus, 
+): Pointer
+fun uniffi_podlist_core_ffi_fn_method_coresqlitedb_drain_update_log(`ptr`: Pointer,uniffi_out_err: UniffiRustCallStatus, 
+): RustBuffer.ByValue
+fun uniffi_podlist_core_ffi_fn_method_coresqlitedb_enable_update_log(`ptr`: Pointer,`enabled`: Byte,uniffi_out_err: UniffiRustCallStatus, 
+): Unit
+fun uniffi_podlist_core_ffi_fn_method_coresqlitedb_execute(`ptr`: Pointer,`sql`: RustBuffer.ByValue,`params`: RustBuffer.ByValue,uniffi_out_err: UniffiRustCallStatus, 
+): Long
+fun uniffi_podlist_core_ffi_fn_method_coresqlitedb_execute_batch(`ptr`: Pointer,`sql`: RustBuffer.ByValue,uniffi_out_err: UniffiRustCallStatus, 
+): Unit
+fun uniffi_podlist_core_ffi_fn_method_coresqlitedb_last_insert_rowid(`ptr`: Pointer,uniffi_out_err: UniffiRustCallStatus, 
+): Long
+fun uniffi_podlist_core_ffi_fn_method_coresqlitedb_query(`ptr`: Pointer,`sql`: RustBuffer.ByValue,`params`: RustBuffer.ByValue,uniffi_out_err: UniffiRustCallStatus, 
+): RustBuffer.ByValue
+fun uniffi_podlist_core_ffi_fn_method_coresqlitedb_wal_checkpoint_passive(`ptr`: Pointer,uniffi_out_err: UniffiRustCallStatus, 
 ): RustBuffer.ByValue
 fun uniffi_podlist_core_ffi_fn_init_callback_vtable_coresecretsstore(`vtable`: UniffiVTableCallbackInterfaceCoreSecretsStore,
 ): Unit
@@ -998,35 +1200,67 @@ fun uniffi_podlist_core_ffi_fn_func_core_apply_change_json(`stateJson`: RustBuff
 ): RustBuffer.ByValue
 fun uniffi_podlist_core_ffi_fn_func_core_apply_operations_json(`stateJson`: RustBuffer.ByValue,`operationsJson`: RustBuffer.ByValue,uniffi_out_err: UniffiRustCallStatus, 
 ): RustBuffer.ByValue
+fun uniffi_podlist_core_ffi_fn_func_core_chapter_at_position_json(`chaptersJson`: RustBuffer.ByValue,`position`: RustBuffer.ByValue,uniffi_out_err: UniffiRustCallStatus, 
+): RustBuffer.ByValue
 fun uniffi_podlist_core_ffi_fn_func_core_compile_view_count_json(`inputJson`: RustBuffer.ByValue,`now`: Long,`useFts5`: Byte,`allSubscribed`: Byte,uniffi_out_err: UniffiRustCallStatus, 
 ): RustBuffer.ByValue
 fun uniffi_podlist_core_ffi_fn_func_core_compile_view_json(`inputJson`: RustBuffer.ByValue,`now`: Long,`useFts5`: Byte,`allSubscribed`: Byte,uniffi_out_err: UniffiRustCallStatus, 
 ): RustBuffer.ByValue
+fun uniffi_podlist_core_ffi_fn_func_core_feed_poll_decision_json(`checkedAt`: RustBuffer.ByValue,`failures`: Long,`now`: Long,`intervalMillis`: Long,uniffi_out_err: UniffiRustCallStatus, 
+): RustBuffer.ByValue
 fun uniffi_podlist_core_ffi_fn_func_core_fold_mentions(`text`: RustBuffer.ByValue,uniffi_out_err: UniffiRustCallStatus, 
+): RustBuffer.ByValue
+fun uniffi_podlist_core_ffi_fn_func_core_id3_tag_size(`bytes`: RustBuffer.ByValue,uniffi_out_err: UniffiRustCallStatus, 
 ): RustBuffer.ByValue
 fun uniffi_podlist_core_ffi_fn_func_core_inverse_changes_json(`beforeJson`: RustBuffer.ByValue,`changeJson`: RustBuffer.ByValue,`at`: Long,uniffi_out_err: UniffiRustCallStatus, 
 ): RustBuffer.ByValue
 fun uniffi_podlist_core_ffi_fn_func_core_is_finished(`position`: Double,`duration`: RustBuffer.ByValue,`threshold`: RustBuffer.ByValue,uniffi_out_err: UniffiRustCallStatus, 
 ): Byte
+fun uniffi_podlist_core_ffi_fn_func_core_listening_sample_json(`beforeJson`: RustBuffer.ByValue,`afterJson`: RustBuffer.ByValue,`speed`: Double,`offsetMinutes`: Long,uniffi_out_err: UniffiRustCallStatus, 
+): RustBuffer.ByValue
 fun uniffi_podlist_core_ffi_fn_func_core_listening_stats_json(`logJson`: RustBuffer.ByValue,`playedJson`: RustBuffer.ByValue,`localNow`: RustBuffer.ByValue,`offsetMinutes`: Long,uniffi_out_err: UniffiRustCallStatus, 
+): RustBuffer.ByValue
+fun uniffi_podlist_core_ffi_fn_func_core_listening_stats_with_bounds_json(`logJson`: RustBuffer.ByValue,`playedJson`: RustBuffer.ByValue,`localNow`: RustBuffer.ByValue,`nowMs`: Long,`weekStartMs`: Long,`monthStartMs`: Long,uniffi_out_err: UniffiRustCallStatus, 
+): RustBuffer.ByValue
+fun uniffi_podlist_core_ffi_fn_func_core_match_episodes_json(`incomingJson`: RustBuffer.ByValue,`storedJson`: RustBuffer.ByValue,`completeFeed`: Byte,uniffi_out_err: UniffiRustCallStatus, 
+): RustBuffer.ByValue
+fun uniffi_podlist_core_ffi_fn_func_core_minimum_protocol_version(`tag`: RustBuffer.ByValue,uniffi_out_err: UniffiRustCallStatus, 
+): RustBuffer.ByValue
+fun uniffi_podlist_core_ffi_fn_func_core_parse_duration(`raw`: RustBuffer.ByValue,uniffi_out_err: UniffiRustCallStatus, 
 ): RustBuffer.ByValue
 fun uniffi_podlist_core_ffi_fn_func_core_parse_feed_json(`xml`: RustBuffer.ByValue,uniffi_out_err: UniffiRustCallStatus, 
 ): RustBuffer.ByValue
 fun uniffi_podlist_core_ffi_fn_func_core_parse_id3_chapters_json(`bytes`: RustBuffer.ByValue,uniffi_out_err: UniffiRustCallStatus, 
 ): RustBuffer.ByValue
+fun uniffi_podlist_core_ffi_fn_func_core_parse_json_chapters_json(`raw`: RustBuffer.ByValue,uniffi_out_err: UniffiRustCallStatus, 
+): RustBuffer.ByValue
 fun uniffi_podlist_core_ffi_fn_func_core_parse_opml_bytes_json(`bytes`: RustBuffer.ByValue,uniffi_out_err: UniffiRustCallStatus, 
 ): RustBuffer.ByValue
+fun uniffi_podlist_core_ffi_fn_func_core_parse_pairing_link_json(`input`: RustBuffer.ByValue,uniffi_out_err: UniffiRustCallStatus, 
+): RustBuffer.ByValue
 fun uniffi_podlist_core_ffi_fn_func_core_parse_podlist_link_json(`raw`: RustBuffer.ByValue,uniffi_out_err: UniffiRustCallStatus, 
+): RustBuffer.ByValue
+fun uniffi_podlist_core_ffi_fn_func_core_parse_server_address(`input`: RustBuffer.ByValue,`allowInsecureLocalhost`: Byte,uniffi_out_err: UniffiRustCallStatus, 
 ): RustBuffer.ByValue
 fun uniffi_podlist_core_ffi_fn_func_core_plain_show_notes(`html`: RustBuffer.ByValue,uniffi_out_err: UniffiRustCallStatus, 
 ): RustBuffer.ByValue
 fun uniffi_podlist_core_ffi_fn_func_core_plan_downloads_json(`rulesJson`: RustBuffer.ByValue,`episodesJson`: RustBuffer.ByValue,`storedJson`: RustBuffer.ByValue,uniffi_out_err: UniffiRustCallStatus, 
+): RustBuffer.ByValue
+fun uniffi_podlist_core_ffi_fn_func_core_playback_at_audio_end(`sleepAtEnd`: Byte,`hasNext`: Byte,uniffi_out_err: UniffiRustCallStatus, 
+): RustBuffer.ByValue
+fun uniffi_podlist_core_ffi_fn_func_core_playback_hold_loaded(`playing`: Byte,`finished`: Byte,`ended`: Byte,uniffi_out_err: UniffiRustCallStatus, 
+): Byte
+fun uniffi_podlist_core_ffi_fn_func_core_playback_should_report(`position`: Double,`last`: Double,`finished`: Byte,`pending`: Byte,uniffi_out_err: UniffiRustCallStatus, 
+): Byte
+fun uniffi_podlist_core_ffi_fn_func_core_playback_source_candidates_json(`url`: RustBuffer.ByValue,`proxy`: RustBuffer.ByValue,`boost`: Byte,uniffi_out_err: UniffiRustCallStatus, 
 ): RustBuffer.ByValue
 fun uniffi_podlist_core_ffi_fn_func_core_protocol_version(uniffi_out_err: UniffiRustCallStatus, 
 ): Long
 fun uniffi_podlist_core_ffi_fn_func_core_required_protocol_version(`tags`: RustBuffer.ByValue,uniffi_out_err: UniffiRustCallStatus, 
 ): Long
 fun uniffi_podlist_core_ffi_fn_func_core_resolve_audio_settings_json(`currentJson`: RustBuffer.ByValue,`subscriptionId`: RustBuffer.ByValue,`legacyBoost`: Byte,uniffi_out_err: UniffiRustCallStatus, 
+): RustBuffer.ByValue
+fun uniffi_podlist_core_ffi_fn_func_core_unknown_operations_json(`operationsJson`: RustBuffer.ByValue,uniffi_out_err: UniffiRustCallStatus, 
 ): RustBuffer.ByValue
 fun uniffi_podlist_core_ffi_fn_func_core_write_opml_xml(`podcastsJson`: RustBuffer.ByValue,uniffi_out_err: UniffiRustCallStatus, 
 ): RustBuffer.ByValue
@@ -1162,13 +1396,22 @@ private fun uniffiCheckApiChecksums(lib: IntegrityCheckingUniffiLib) {
     if (lib.uniffi_podlist_core_ffi_checksum_func_core_apply_operations_json() != 56625.toShort()) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
+    if (lib.uniffi_podlist_core_ffi_checksum_func_core_chapter_at_position_json() != 46484.toShort()) {
+        throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
+    }
     if (lib.uniffi_podlist_core_ffi_checksum_func_core_compile_view_count_json() != 13859.toShort()) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
     if (lib.uniffi_podlist_core_ffi_checksum_func_core_compile_view_json() != 14376.toShort()) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
+    if (lib.uniffi_podlist_core_ffi_checksum_func_core_feed_poll_decision_json() != 55899.toShort()) {
+        throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
+    }
     if (lib.uniffi_podlist_core_ffi_checksum_func_core_fold_mentions() != 42618.toShort()) {
+        throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
+    }
+    if (lib.uniffi_podlist_core_ffi_checksum_func_core_id3_tag_size() != 56479.toShort()) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
     if (lib.uniffi_podlist_core_ffi_checksum_func_core_inverse_changes_json() != 18091.toShort()) {
@@ -1177,7 +1420,22 @@ private fun uniffiCheckApiChecksums(lib: IntegrityCheckingUniffiLib) {
     if (lib.uniffi_podlist_core_ffi_checksum_func_core_is_finished() != 46077.toShort()) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
+    if (lib.uniffi_podlist_core_ffi_checksum_func_core_listening_sample_json() != 37344.toShort()) {
+        throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
+    }
     if (lib.uniffi_podlist_core_ffi_checksum_func_core_listening_stats_json() != 27288.toShort()) {
+        throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
+    }
+    if (lib.uniffi_podlist_core_ffi_checksum_func_core_listening_stats_with_bounds_json() != 45977.toShort()) {
+        throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
+    }
+    if (lib.uniffi_podlist_core_ffi_checksum_func_core_match_episodes_json() != 14638.toShort()) {
+        throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
+    }
+    if (lib.uniffi_podlist_core_ffi_checksum_func_core_minimum_protocol_version() != 4545.toShort()) {
+        throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
+    }
+    if (lib.uniffi_podlist_core_ffi_checksum_func_core_parse_duration() != 37965.toShort()) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
     if (lib.uniffi_podlist_core_ffi_checksum_func_core_parse_feed_json() != 10039.toShort()) {
@@ -1186,16 +1444,37 @@ private fun uniffiCheckApiChecksums(lib: IntegrityCheckingUniffiLib) {
     if (lib.uniffi_podlist_core_ffi_checksum_func_core_parse_id3_chapters_json() != 3251.toShort()) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
+    if (lib.uniffi_podlist_core_ffi_checksum_func_core_parse_json_chapters_json() != 18163.toShort()) {
+        throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
+    }
     if (lib.uniffi_podlist_core_ffi_checksum_func_core_parse_opml_bytes_json() != 18088.toShort()) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
+    if (lib.uniffi_podlist_core_ffi_checksum_func_core_parse_pairing_link_json() != 10947.toShort()) {
+        throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
+    }
     if (lib.uniffi_podlist_core_ffi_checksum_func_core_parse_podlist_link_json() != 53589.toShort()) {
+        throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
+    }
+    if (lib.uniffi_podlist_core_ffi_checksum_func_core_parse_server_address() != 24433.toShort()) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
     if (lib.uniffi_podlist_core_ffi_checksum_func_core_plain_show_notes() != 12859.toShort()) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
     if (lib.uniffi_podlist_core_ffi_checksum_func_core_plan_downloads_json() != 38098.toShort()) {
+        throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
+    }
+    if (lib.uniffi_podlist_core_ffi_checksum_func_core_playback_at_audio_end() != 15174.toShort()) {
+        throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
+    }
+    if (lib.uniffi_podlist_core_ffi_checksum_func_core_playback_hold_loaded() != 21743.toShort()) {
+        throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
+    }
+    if (lib.uniffi_podlist_core_ffi_checksum_func_core_playback_should_report() != 57247.toShort()) {
+        throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
+    }
+    if (lib.uniffi_podlist_core_ffi_checksum_func_core_playback_source_candidates_json() != 50731.toShort()) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
     if (lib.uniffi_podlist_core_ffi_checksum_func_core_protocol_version() != 57339.toShort()) {
@@ -1207,13 +1486,34 @@ private fun uniffiCheckApiChecksums(lib: IntegrityCheckingUniffiLib) {
     if (lib.uniffi_podlist_core_ffi_checksum_func_core_resolve_audio_settings_json() != 31937.toShort()) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
+    if (lib.uniffi_podlist_core_ffi_checksum_func_core_unknown_operations_json() != 56484.toShort()) {
+        throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
+    }
     if (lib.uniffi_podlist_core_ffi_checksum_func_core_write_opml_xml() != 31670.toShort()) {
+        throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
+    }
+    if (lib.uniffi_podlist_core_ffi_checksum_method_corecancelhandle_cancel() != 59711.toShort()) {
+        throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
+    }
+    if (lib.uniffi_podlist_core_ffi_checksum_method_corelibrary_delete_download() != 39875.toShort()) {
+        throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
+    }
+    if (lib.uniffi_podlist_core_ffi_checksum_method_corelibrary_delete_meta() != 47036.toShort()) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
     if (lib.uniffi_podlist_core_ffi_checksum_method_corelibrary_episode_detail_json() != 49553.toShort()) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
     if (lib.uniffi_podlist_core_ffi_checksum_method_corelibrary_export_opml_xml() != 21301.toShort()) {
+        throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
+    }
+    if (lib.uniffi_podlist_core_ffi_checksum_method_corelibrary_get_meta() != 13381.toShort()) {
+        throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
+    }
+    if (lib.uniffi_podlist_core_ffi_checksum_method_corelibrary_list_downloads_json() != 5960.toShort()) {
+        throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
+    }
+    if (lib.uniffi_podlist_core_ffi_checksum_method_corelibrary_list_meta_by_prefix_json() != 6194.toShort()) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
     if (lib.uniffi_podlist_core_ffi_checksum_method_corelibrary_list_subscriptions_json() != 9695.toShort()) {
@@ -1225,10 +1525,16 @@ private fun uniffiCheckApiChecksums(lib: IntegrityCheckingUniffiLib) {
     if (lib.uniffi_podlist_core_ffi_checksum_method_corelibrary_pair_server() != 3793.toShort()) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
+    if (lib.uniffi_podlist_core_ffi_checksum_method_corelibrary_pairing_panel_url() != 57376.toShort()) {
+        throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
+    }
     if (lib.uniffi_podlist_core_ffi_checksum_method_corelibrary_query_view_count() != 65307.toShort()) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
     if (lib.uniffi_podlist_core_ffi_checksum_method_corelibrary_query_view_ids() != 8317.toShort()) {
+        throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
+    }
+    if (lib.uniffi_podlist_core_ffi_checksum_method_corelibrary_record_download() != 17728.toShort()) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
     if (lib.uniffi_podlist_core_ffi_checksum_method_corelibrary_record_edit_json() != 59842.toShort()) {
@@ -1243,19 +1549,58 @@ private fun uniffiCheckApiChecksums(lib: IntegrityCheckingUniffiLib) {
     if (lib.uniffi_podlist_core_ffi_checksum_method_corelibrary_search_directory_json() != 63515.toShort()) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
+    if (lib.uniffi_podlist_core_ffi_checksum_method_corelibrary_server_bearer_token() != 13681.toShort()) {
+        throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
+    }
+    if (lib.uniffi_podlist_core_ffi_checksum_method_corelibrary_set_meta() != 44870.toShort()) {
+        throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
+    }
     if (lib.uniffi_podlist_core_ffi_checksum_method_corelibrary_subscribe_standalone_feed_json() != 61378.toShort()) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
     if (lib.uniffi_podlist_core_ffi_checksum_method_corelibrary_summaries_by_ids_json() != 29700.toShort()) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
-    if (lib.uniffi_podlist_core_ffi_checksum_method_corelibrary_sync_server() != 21522.toShort()) {
+    if (lib.uniffi_podlist_core_ffi_checksum_method_corelibrary_sync_server() != 49987.toShort()) {
+        throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
+    }
+    if (lib.uniffi_podlist_core_ffi_checksum_method_corelibrary_sync_server_as() != 60819.toShort()) {
+        throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
+    }
+    if (lib.uniffi_podlist_core_ffi_checksum_method_coresqlitedb_cancel_handle() != 14557.toShort()) {
+        throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
+    }
+    if (lib.uniffi_podlist_core_ffi_checksum_method_coresqlitedb_drain_update_log() != 2483.toShort()) {
+        throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
+    }
+    if (lib.uniffi_podlist_core_ffi_checksum_method_coresqlitedb_enable_update_log() != 16814.toShort()) {
+        throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
+    }
+    if (lib.uniffi_podlist_core_ffi_checksum_method_coresqlitedb_execute() != 39629.toShort()) {
+        throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
+    }
+    if (lib.uniffi_podlist_core_ffi_checksum_method_coresqlitedb_execute_batch() != 65108.toShort()) {
+        throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
+    }
+    if (lib.uniffi_podlist_core_ffi_checksum_method_coresqlitedb_last_insert_rowid() != 31779.toShort()) {
+        throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
+    }
+    if (lib.uniffi_podlist_core_ffi_checksum_method_coresqlitedb_query() != 55011.toShort()) {
+        throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
+    }
+    if (lib.uniffi_podlist_core_ffi_checksum_method_coresqlitedb_wal_checkpoint_passive() != 46074.toShort()) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
     if (lib.uniffi_podlist_core_ffi_checksum_constructor_corelibrary_open() != 35946.toShort()) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
     if (lib.uniffi_podlist_core_ffi_checksum_constructor_corelibrary_open_in_memory() != 23590.toShort()) {
+        throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
+    }
+    if (lib.uniffi_podlist_core_ffi_checksum_constructor_coresqlitedb_open() != 4424.toShort()) {
+        throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
+    }
+    if (lib.uniffi_podlist_core_ffi_checksum_constructor_coresqlitedb_open_in_memory() != 62957.toShort()) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
     if (lib.uniffi_podlist_core_ffi_checksum_method_coresecretsstore_read() != 32679.toShort()) {
@@ -1439,6 +1784,29 @@ private class JavaLangRefCleanable(
     val cleanable: java.lang.ref.Cleaner.Cleanable
 ) : UniffiCleaner.Cleanable {
     override fun clean() = cleanable.clean()
+}
+
+/**
+ * @suppress
+ */
+public object FfiConverterInt: FfiConverter<Int, Int> {
+    override fun lift(value: Int): Int {
+        return value
+    }
+
+    override fun read(buf: ByteBuffer): Int {
+        return buf.getInt()
+    }
+
+    override fun lower(value: Int): Int {
+        return value
+    }
+
+    override fun allocationSize(value: Int) = 4UL
+
+    override fun write(value: Int, buf: ByteBuffer) {
+        buf.putInt(value)
+    }
 }
 
 /**
@@ -1708,11 +2076,256 @@ public object FfiConverterByteArray: FfiConverterRustBuffer<ByteArray> {
 //
 
 
+public interface CoreCancelHandleInterface {
+    
+    fun `cancel`()
+    
+    companion object
+}
+
+open class CoreCancelHandle: Disposable, AutoCloseable, CoreCancelHandleInterface
+{
+
+    constructor(pointer: Pointer) {
+        this.pointer = pointer
+        this.cleanable = UniffiLib.CLEANER.register(this, UniffiCleanAction(pointer))
+    }
+
+    /**
+     * This constructor can be used to instantiate a fake object. Only used for tests. Any
+     * attempt to actually use an object constructed this way will fail as there is no
+     * connected Rust object.
+     */
+    @Suppress("UNUSED_PARAMETER")
+    constructor(noPointer: NoPointer) {
+        this.pointer = null
+        this.cleanable = UniffiLib.CLEANER.register(this, UniffiCleanAction(pointer))
+    }
+
+    protected val pointer: Pointer?
+    protected val cleanable: UniffiCleaner.Cleanable
+
+    private val wasDestroyed = AtomicBoolean(false)
+    private val callCounter = AtomicLong(1)
+
+    override fun destroy() {
+        // Only allow a single call to this method.
+        // TODO: maybe we should log a warning if called more than once?
+        if (this.wasDestroyed.compareAndSet(false, true)) {
+            // This decrement always matches the initial count of 1 given at creation time.
+            if (this.callCounter.decrementAndGet() == 0L) {
+                cleanable.clean()
+            }
+        }
+    }
+
+    @Synchronized
+    override fun close() {
+        this.destroy()
+    }
+
+    internal inline fun <R> callWithPointer(block: (ptr: Pointer) -> R): R {
+        // Check and increment the call counter, to keep the object alive.
+        // This needs a compare-and-set retry loop in case of concurrent updates.
+        do {
+            val c = this.callCounter.get()
+            if (c == 0L) {
+                throw IllegalStateException("${this.javaClass.simpleName} object has already been destroyed")
+            }
+            if (c == Long.MAX_VALUE) {
+                throw IllegalStateException("${this.javaClass.simpleName} call counter would overflow")
+            }
+        } while (! this.callCounter.compareAndSet(c, c + 1L))
+        // Now we can safely do the method call without the pointer being freed concurrently.
+        try {
+            return block(this.uniffiClonePointer())
+        } finally {
+            // This decrement always matches the increment we performed above.
+            if (this.callCounter.decrementAndGet() == 0L) {
+                cleanable.clean()
+            }
+        }
+    }
+
+    // Use a static inner class instead of a closure so as not to accidentally
+    // capture `this` as part of the cleanable's action.
+    private class UniffiCleanAction(private val pointer: Pointer?) : Runnable {
+        override fun run() {
+            pointer?.let { ptr ->
+                uniffiRustCall { status ->
+                    UniffiLib.INSTANCE.uniffi_podlist_core_ffi_fn_free_corecancelhandle(ptr, status)
+                }
+            }
+        }
+    }
+
+    fun uniffiClonePointer(): Pointer {
+        return uniffiRustCall() { status ->
+            UniffiLib.INSTANCE.uniffi_podlist_core_ffi_fn_clone_corecancelhandle(pointer!!, status)
+        }
+    }
+
+    override fun `cancel`()
+        = 
+    callWithPointer {
+    uniffiRustCall() { _status ->
+    UniffiLib.INSTANCE.uniffi_podlist_core_ffi_fn_method_corecancelhandle_cancel(
+        it, _status)
+}
+    }
+    
+    
+
+    
+
+    
+    
+    companion object
+    
+}
+
+/**
+ * @suppress
+ */
+public object FfiConverterTypeCoreCancelHandle: FfiConverter<CoreCancelHandle, Pointer> {
+
+    override fun lower(value: CoreCancelHandle): Pointer {
+        return value.uniffiClonePointer()
+    }
+
+    override fun lift(value: Pointer): CoreCancelHandle {
+        return CoreCancelHandle(value)
+    }
+
+    override fun read(buf: ByteBuffer): CoreCancelHandle {
+        // The Rust code always writes pointers as 8 bytes, and will
+        // fail to compile if they don't fit.
+        return lift(Pointer(buf.getLong()))
+    }
+
+    override fun allocationSize(value: CoreCancelHandle) = 8UL
+
+    override fun write(value: CoreCancelHandle, buf: ByteBuffer) {
+        // The Rust code always expects pointers written as 8 bytes,
+        // and will fail to compile if they don't fit.
+        buf.putLong(Pointer.nativeValue(lower(value)))
+    }
+}
+
+
+// This template implements a class for working with a Rust struct via a Pointer/Arc<T>
+// to the live Rust struct on the other side of the FFI.
+//
+// Each instance implements core operations for working with the Rust `Arc<T>` and the
+// Kotlin Pointer to work with the live Rust struct on the other side of the FFI.
+//
+// There's some subtlety here, because we have to be careful not to operate on a Rust
+// struct after it has been dropped, and because we must expose a public API for freeing
+// theq Kotlin wrapper object in lieu of reliable finalizers. The core requirements are:
+//
+//   * Each instance holds an opaque pointer to the underlying Rust struct.
+//     Method calls need to read this pointer from the object's state and pass it in to
+//     the Rust FFI.
+//
+//   * When an instance is no longer needed, its pointer should be passed to a
+//     special destructor function provided by the Rust FFI, which will drop the
+//     underlying Rust struct.
+//
+//   * Given an instance, calling code is expected to call the special
+//     `destroy` method in order to free it after use, either by calling it explicitly
+//     or by using a higher-level helper like the `use` method. Failing to do so risks
+//     leaking the underlying Rust struct.
+//
+//   * We can't assume that calling code will do the right thing, and must be prepared
+//     to handle Kotlin method calls executing concurrently with or even after a call to
+//     `destroy`, and to handle multiple (possibly concurrent!) calls to `destroy`.
+//
+//   * We must never allow Rust code to operate on the underlying Rust struct after
+//     the destructor has been called, and must never call the destructor more than once.
+//     Doing so may trigger memory unsafety.
+//
+//   * To mitigate many of the risks of leaking memory and use-after-free unsafety, a `Cleaner`
+//     is implemented to call the destructor when the Kotlin object becomes unreachable.
+//     This is done in a background thread. This is not a panacea, and client code should be aware that
+//      1. the thread may starve if some there are objects that have poorly performing
+//     `drop` methods or do significant work in their `drop` methods.
+//      2. the thread is shared across the whole library. This can be tuned by using `android_cleaner = true`,
+//         or `android = true` in the [`kotlin` section of the `uniffi.toml` file](https://mozilla.github.io/uniffi-rs/kotlin/configuration.html).
+//
+// If we try to implement this with mutual exclusion on access to the pointer, there is the
+// possibility of a race between a method call and a concurrent call to `destroy`:
+//
+//    * Thread A starts a method call, reads the value of the pointer, but is interrupted
+//      before it can pass the pointer over the FFI to Rust.
+//    * Thread B calls `destroy` and frees the underlying Rust struct.
+//    * Thread A resumes, passing the already-read pointer value to Rust and triggering
+//      a use-after-free.
+//
+// One possible solution would be to use a `ReadWriteLock`, with each method call taking
+// a read lock (and thus allowed to run concurrently) and the special `destroy` method
+// taking a write lock (and thus blocking on live method calls). However, we aim not to
+// generate methods with any hidden blocking semantics, and a `destroy` method that might
+// block if called incorrectly seems to meet that bar.
+//
+// So, we achieve our goals by giving each instance an associated `AtomicLong` counter to track
+// the number of in-flight method calls, and an `AtomicBoolean` flag to indicate whether `destroy`
+// has been called. These are updated according to the following rules:
+//
+//    * The initial value of the counter is 1, indicating a live object with no in-flight calls.
+//      The initial value for the flag is false.
+//
+//    * At the start of each method call, we atomically check the counter.
+//      If it is 0 then the underlying Rust struct has already been destroyed and the call is aborted.
+//      If it is nonzero them we atomically increment it by 1 and proceed with the method call.
+//
+//    * At the end of each method call, we atomically decrement and check the counter.
+//      If it has reached zero then we destroy the underlying Rust struct.
+//
+//    * When `destroy` is called, we atomically flip the flag from false to true.
+//      If the flag was already true we silently fail.
+//      Otherwise we atomically decrement and check the counter.
+//      If it has reached zero then we destroy the underlying Rust struct.
+//
+// Astute readers may observe that this all sounds very similar to the way that Rust's `Arc<T>` works,
+// and indeed it is, with the addition of a flag to guard against multiple calls to `destroy`.
+//
+// The overall effect is that the underlying Rust struct is destroyed only when `destroy` has been
+// called *and* all in-flight method calls have completed, avoiding violating any of the expectations
+// of the underlying Rust code.
+//
+// This makes a cleaner a better alternative to _not_ calling `destroy()` as
+// and when the object is finished with, but the abstraction is not perfect: if the Rust object's `drop`
+// method is slow, and/or there are many objects to cleanup, and it's on a low end Android device, then the cleaner
+// thread may be starved, and the app will leak memory.
+//
+// In this case, `destroy`ing manually may be a better solution.
+//
+// The cleaner can live side by side with the manual calling of `destroy`. In the order of responsiveness, uniffi objects
+// with Rust peers are reclaimed:
+//
+// 1. By calling the `destroy` method of the object, which calls `rustObject.free()`. If that doesn't happen:
+// 2. When the object becomes unreachable, AND the Cleaner thread gets to call `rustObject.free()`. If the thread is starved then:
+// 3. The memory is reclaimed when the process terminates.
+//
+// [1] https://stackoverflow.com/questions/24376768/can-java-finalize-an-object-when-it-is-still-in-scope/24380219
+//
+
+
 public interface CoreLibraryInterface {
+    
+    fun `deleteDownload`(`episodeId`: kotlin.String)
+    
+    fun `deleteMeta`(`key`: kotlin.String)
     
     fun `episodeDetailJson`(`episodeId`: kotlin.String): kotlin.String?
     
     fun `exportOpmlXml`(): kotlin.String
+    
+    fun `getMeta`(`key`: kotlin.String): kotlin.String?
+    
+    fun `listDownloadsJson`(): kotlin.String
+    
+    fun `listMetaByPrefixJson`(`prefix`: kotlin.String): kotlin.String
     
     fun `listSubscriptionsJson`(`includeUnsubscribed`: kotlin.Boolean): kotlin.String
     
@@ -1720,9 +2333,13 @@ public interface CoreLibraryInterface {
     
     fun `pairServer`(`origin`: kotlin.String, `pairingInput`: kotlin.String, `deviceName`: kotlin.String, `allowInsecureLocalhost`: kotlin.Boolean): kotlin.String
     
+    fun `pairingPanelUrl`(`origin`: kotlin.String, `allowInsecureLocalhost`: kotlin.Boolean): kotlin.String
+    
     fun `queryViewCount`(`inputJson`: kotlin.String, `now`: kotlin.Long, `useFts5`: kotlin.Boolean): kotlin.Long
     
     fun `queryViewIds`(`inputJson`: kotlin.String, `now`: kotlin.Long, `useFts5`: kotlin.Boolean): List<kotlin.String>
+    
+    fun `recordDownload`(`episodeId`: kotlin.String, `manual`: kotlin.Boolean, `bytes`: kotlin.Long, `savedAt`: kotlin.Long)
     
     fun `recordEditJson`(`deviceId`: kotlin.String, `changeJson`: kotlin.String, `at`: kotlin.Long, `standalone`: kotlin.Boolean): kotlin.String
     
@@ -1732,11 +2349,21 @@ public interface CoreLibraryInterface {
     
     fun `searchDirectoryJson`(`query`: kotlin.String): kotlin.String
     
+    fun `serverBearerToken`(`origin`: kotlin.String): kotlin.String?
+    
+    fun `setMeta`(`key`: kotlin.String, `value`: kotlin.String)
+    
     fun `subscribeStandaloneFeedJson`(`feedUrl`: kotlin.String): kotlin.String
     
     fun `summariesByIdsJson`(`ids`: List<kotlin.String>, `playlistId`: kotlin.String?): kotlin.String
     
+    /**
+     * Non-blocking sync pass: serializes overlapping syncs via `sync_lock` while
+     * acquiring `self.db` only for short SQLite commits (never across HTTP calls).
+     */
     fun `syncServer`(`origin`: kotlin.String, `deviceName`: kotlin.String, `allowInsecureLocalhost`: kotlin.Boolean): kotlin.String
+    
+    fun `syncServerAs`(`origin`: kotlin.String, `deviceName`: kotlin.String, `deviceKind`: kotlin.String, `userAgent`: kotlin.String, `allowInsecureLocalhost`: kotlin.Boolean): kotlin.String
     
     companion object
 }
@@ -1824,6 +2451,30 @@ open class CoreLibrary: Disposable, AutoCloseable, CoreLibraryInterface
     }
 
     
+    @Throws(CoreFfiException::class)override fun `deleteDownload`(`episodeId`: kotlin.String)
+        = 
+    callWithPointer {
+    uniffiRustCallWithError(CoreFfiException) { _status ->
+    UniffiLib.INSTANCE.uniffi_podlist_core_ffi_fn_method_corelibrary_delete_download(
+        it, FfiConverterString.lower(`episodeId`),_status)
+}
+    }
+    
+    
+
+    
+    @Throws(CoreFfiException::class)override fun `deleteMeta`(`key`: kotlin.String)
+        = 
+    callWithPointer {
+    uniffiRustCallWithError(CoreFfiException) { _status ->
+    UniffiLib.INSTANCE.uniffi_podlist_core_ffi_fn_method_corelibrary_delete_meta(
+        it, FfiConverterString.lower(`key`),_status)
+}
+    }
+    
+    
+
+    
     @Throws(CoreFfiException::class)override fun `episodeDetailJson`(`episodeId`: kotlin.String): kotlin.String? {
             return FfiConverterOptionalString.lift(
     callWithPointer {
@@ -1843,6 +2494,45 @@ open class CoreLibrary: Disposable, AutoCloseable, CoreLibraryInterface
     uniffiRustCallWithError(CoreFfiException) { _status ->
     UniffiLib.INSTANCE.uniffi_podlist_core_ffi_fn_method_corelibrary_export_opml_xml(
         it, _status)
+}
+    }
+    )
+    }
+    
+
+    
+    @Throws(CoreFfiException::class)override fun `getMeta`(`key`: kotlin.String): kotlin.String? {
+            return FfiConverterOptionalString.lift(
+    callWithPointer {
+    uniffiRustCallWithError(CoreFfiException) { _status ->
+    UniffiLib.INSTANCE.uniffi_podlist_core_ffi_fn_method_corelibrary_get_meta(
+        it, FfiConverterString.lower(`key`),_status)
+}
+    }
+    )
+    }
+    
+
+    
+    @Throws(CoreFfiException::class)override fun `listDownloadsJson`(): kotlin.String {
+            return FfiConverterString.lift(
+    callWithPointer {
+    uniffiRustCallWithError(CoreFfiException) { _status ->
+    UniffiLib.INSTANCE.uniffi_podlist_core_ffi_fn_method_corelibrary_list_downloads_json(
+        it, _status)
+}
+    }
+    )
+    }
+    
+
+    
+    @Throws(CoreFfiException::class)override fun `listMetaByPrefixJson`(`prefix`: kotlin.String): kotlin.String {
+            return FfiConverterString.lift(
+    callWithPointer {
+    uniffiRustCallWithError(CoreFfiException) { _status ->
+    UniffiLib.INSTANCE.uniffi_podlist_core_ffi_fn_method_corelibrary_list_meta_by_prefix_json(
+        it, FfiConverterString.lower(`prefix`),_status)
 }
     }
     )
@@ -1889,6 +2579,19 @@ open class CoreLibrary: Disposable, AutoCloseable, CoreLibraryInterface
     
 
     
+    @Throws(CoreFfiException::class)override fun `pairingPanelUrl`(`origin`: kotlin.String, `allowInsecureLocalhost`: kotlin.Boolean): kotlin.String {
+            return FfiConverterString.lift(
+    callWithPointer {
+    uniffiRustCallWithError(CoreFfiException) { _status ->
+    UniffiLib.INSTANCE.uniffi_podlist_core_ffi_fn_method_corelibrary_pairing_panel_url(
+        it, FfiConverterString.lower(`origin`),FfiConverterBoolean.lower(`allowInsecureLocalhost`),_status)
+}
+    }
+    )
+    }
+    
+
+    
     @Throws(CoreFfiException::class)override fun `queryViewCount`(`inputJson`: kotlin.String, `now`: kotlin.Long, `useFts5`: kotlin.Boolean): kotlin.Long {
             return FfiConverterLong.lift(
     callWithPointer {
@@ -1912,6 +2615,18 @@ open class CoreLibrary: Disposable, AutoCloseable, CoreLibraryInterface
     }
     )
     }
+    
+
+    
+    @Throws(CoreFfiException::class)override fun `recordDownload`(`episodeId`: kotlin.String, `manual`: kotlin.Boolean, `bytes`: kotlin.Long, `savedAt`: kotlin.Long)
+        = 
+    callWithPointer {
+    uniffiRustCallWithError(CoreFfiException) { _status ->
+    UniffiLib.INSTANCE.uniffi_podlist_core_ffi_fn_method_corelibrary_record_download(
+        it, FfiConverterString.lower(`episodeId`),FfiConverterBoolean.lower(`manual`),FfiConverterLong.lower(`bytes`),FfiConverterLong.lower(`savedAt`),_status)
+}
+    }
+    
     
 
     
@@ -1965,6 +2680,30 @@ open class CoreLibrary: Disposable, AutoCloseable, CoreLibraryInterface
     }
     
 
+    override fun `serverBearerToken`(`origin`: kotlin.String): kotlin.String? {
+            return FfiConverterOptionalString.lift(
+    callWithPointer {
+    uniffiRustCall() { _status ->
+    UniffiLib.INSTANCE.uniffi_podlist_core_ffi_fn_method_corelibrary_server_bearer_token(
+        it, FfiConverterString.lower(`origin`),_status)
+}
+    }
+    )
+    }
+    
+
+    
+    @Throws(CoreFfiException::class)override fun `setMeta`(`key`: kotlin.String, `value`: kotlin.String)
+        = 
+    callWithPointer {
+    uniffiRustCallWithError(CoreFfiException) { _status ->
+    UniffiLib.INSTANCE.uniffi_podlist_core_ffi_fn_method_corelibrary_set_meta(
+        it, FfiConverterString.lower(`key`),FfiConverterString.lower(`value`),_status)
+}
+    }
+    
+    
+
     
     @Throws(CoreFfiException::class)override fun `subscribeStandaloneFeedJson`(`feedUrl`: kotlin.String): kotlin.String {
             return FfiConverterString.lift(
@@ -1992,12 +2731,29 @@ open class CoreLibrary: Disposable, AutoCloseable, CoreLibraryInterface
     
 
     
+    /**
+     * Non-blocking sync pass: serializes overlapping syncs via `sync_lock` while
+     * acquiring `self.db` only for short SQLite commits (never across HTTP calls).
+     */
     @Throws(CoreFfiException::class)override fun `syncServer`(`origin`: kotlin.String, `deviceName`: kotlin.String, `allowInsecureLocalhost`: kotlin.Boolean): kotlin.String {
             return FfiConverterString.lift(
     callWithPointer {
     uniffiRustCallWithError(CoreFfiException) { _status ->
     UniffiLib.INSTANCE.uniffi_podlist_core_ffi_fn_method_corelibrary_sync_server(
         it, FfiConverterString.lower(`origin`),FfiConverterString.lower(`deviceName`),FfiConverterBoolean.lower(`allowInsecureLocalhost`),_status)
+}
+    }
+    )
+    }
+    
+
+    
+    @Throws(CoreFfiException::class)override fun `syncServerAs`(`origin`: kotlin.String, `deviceName`: kotlin.String, `deviceKind`: kotlin.String, `userAgent`: kotlin.String, `allowInsecureLocalhost`: kotlin.Boolean): kotlin.String {
+            return FfiConverterString.lift(
+    callWithPointer {
+    uniffiRustCallWithError(CoreFfiException) { _status ->
+    UniffiLib.INSTANCE.uniffi_podlist_core_ffi_fn_method_corelibrary_sync_server_as(
+        it, FfiConverterString.lower(`origin`),FfiConverterString.lower(`deviceName`),FfiConverterString.lower(`deviceKind`),FfiConverterString.lower(`userAgent`),FfiConverterBoolean.lower(`allowInsecureLocalhost`),_status)
 }
     }
     )
@@ -2064,6 +2820,472 @@ public object FfiConverterTypeCoreLibrary: FfiConverter<CoreLibrary, Pointer> {
 }
 
 
+// This template implements a class for working with a Rust struct via a Pointer/Arc<T>
+// to the live Rust struct on the other side of the FFI.
+//
+// Each instance implements core operations for working with the Rust `Arc<T>` and the
+// Kotlin Pointer to work with the live Rust struct on the other side of the FFI.
+//
+// There's some subtlety here, because we have to be careful not to operate on a Rust
+// struct after it has been dropped, and because we must expose a public API for freeing
+// theq Kotlin wrapper object in lieu of reliable finalizers. The core requirements are:
+//
+//   * Each instance holds an opaque pointer to the underlying Rust struct.
+//     Method calls need to read this pointer from the object's state and pass it in to
+//     the Rust FFI.
+//
+//   * When an instance is no longer needed, its pointer should be passed to a
+//     special destructor function provided by the Rust FFI, which will drop the
+//     underlying Rust struct.
+//
+//   * Given an instance, calling code is expected to call the special
+//     `destroy` method in order to free it after use, either by calling it explicitly
+//     or by using a higher-level helper like the `use` method. Failing to do so risks
+//     leaking the underlying Rust struct.
+//
+//   * We can't assume that calling code will do the right thing, and must be prepared
+//     to handle Kotlin method calls executing concurrently with or even after a call to
+//     `destroy`, and to handle multiple (possibly concurrent!) calls to `destroy`.
+//
+//   * We must never allow Rust code to operate on the underlying Rust struct after
+//     the destructor has been called, and must never call the destructor more than once.
+//     Doing so may trigger memory unsafety.
+//
+//   * To mitigate many of the risks of leaking memory and use-after-free unsafety, a `Cleaner`
+//     is implemented to call the destructor when the Kotlin object becomes unreachable.
+//     This is done in a background thread. This is not a panacea, and client code should be aware that
+//      1. the thread may starve if some there are objects that have poorly performing
+//     `drop` methods or do significant work in their `drop` methods.
+//      2. the thread is shared across the whole library. This can be tuned by using `android_cleaner = true`,
+//         or `android = true` in the [`kotlin` section of the `uniffi.toml` file](https://mozilla.github.io/uniffi-rs/kotlin/configuration.html).
+//
+// If we try to implement this with mutual exclusion on access to the pointer, there is the
+// possibility of a race between a method call and a concurrent call to `destroy`:
+//
+//    * Thread A starts a method call, reads the value of the pointer, but is interrupted
+//      before it can pass the pointer over the FFI to Rust.
+//    * Thread B calls `destroy` and frees the underlying Rust struct.
+//    * Thread A resumes, passing the already-read pointer value to Rust and triggering
+//      a use-after-free.
+//
+// One possible solution would be to use a `ReadWriteLock`, with each method call taking
+// a read lock (and thus allowed to run concurrently) and the special `destroy` method
+// taking a write lock (and thus blocking on live method calls). However, we aim not to
+// generate methods with any hidden blocking semantics, and a `destroy` method that might
+// block if called incorrectly seems to meet that bar.
+//
+// So, we achieve our goals by giving each instance an associated `AtomicLong` counter to track
+// the number of in-flight method calls, and an `AtomicBoolean` flag to indicate whether `destroy`
+// has been called. These are updated according to the following rules:
+//
+//    * The initial value of the counter is 1, indicating a live object with no in-flight calls.
+//      The initial value for the flag is false.
+//
+//    * At the start of each method call, we atomically check the counter.
+//      If it is 0 then the underlying Rust struct has already been destroyed and the call is aborted.
+//      If it is nonzero them we atomically increment it by 1 and proceed with the method call.
+//
+//    * At the end of each method call, we atomically decrement and check the counter.
+//      If it has reached zero then we destroy the underlying Rust struct.
+//
+//    * When `destroy` is called, we atomically flip the flag from false to true.
+//      If the flag was already true we silently fail.
+//      Otherwise we atomically decrement and check the counter.
+//      If it has reached zero then we destroy the underlying Rust struct.
+//
+// Astute readers may observe that this all sounds very similar to the way that Rust's `Arc<T>` works,
+// and indeed it is, with the addition of a flag to guard against multiple calls to `destroy`.
+//
+// The overall effect is that the underlying Rust struct is destroyed only when `destroy` has been
+// called *and* all in-flight method calls have completed, avoiding violating any of the expectations
+// of the underlying Rust code.
+//
+// This makes a cleaner a better alternative to _not_ calling `destroy()` as
+// and when the object is finished with, but the abstraction is not perfect: if the Rust object's `drop`
+// method is slow, and/or there are many objects to cleanup, and it's on a low end Android device, then the cleaner
+// thread may be starved, and the app will leak memory.
+//
+// In this case, `destroy`ing manually may be a better solution.
+//
+// The cleaner can live side by side with the manual calling of `destroy`. In the order of responsiveness, uniffi objects
+// with Rust peers are reclaimed:
+//
+// 1. By calling the `destroy` method of the object, which calls `rustObject.free()`. If that doesn't happen:
+// 2. When the object becomes unreachable, AND the Cleaner thread gets to call `rustObject.free()`. If the thread is starved then:
+// 3. The memory is reclaimed when the process terminates.
+//
+// [1] https://stackoverflow.com/questions/24376768/can-java-finalize-an-object-when-it-is-still-in-scope/24380219
+//
+
+
+public interface CoreSqliteDbInterface {
+    
+    fun `cancelHandle`(): CoreCancelHandle
+    
+    fun `drainUpdateLog`(): List<CoreTableChange>
+    
+    fun `enableUpdateLog`(`enabled`: kotlin.Boolean)
+    
+    fun `execute`(`sql`: kotlin.String, `params`: List<CoreSqlValue>): kotlin.ULong
+    
+    fun `executeBatch`(`sql`: kotlin.String)
+    
+    fun `lastInsertRowid`(): kotlin.Long
+    
+    fun `query`(`sql`: kotlin.String, `params`: List<CoreSqlValue>): CoreSqlResult
+    
+    fun `walCheckpointPassive`(): CoreWalCheckpoint
+    
+    companion object
+}
+
+open class CoreSqliteDb: Disposable, AutoCloseable, CoreSqliteDbInterface
+{
+
+    constructor(pointer: Pointer) {
+        this.pointer = pointer
+        this.cleanable = UniffiLib.CLEANER.register(this, UniffiCleanAction(pointer))
+    }
+
+    /**
+     * This constructor can be used to instantiate a fake object. Only used for tests. Any
+     * attempt to actually use an object constructed this way will fail as there is no
+     * connected Rust object.
+     */
+    @Suppress("UNUSED_PARAMETER")
+    constructor(noPointer: NoPointer) {
+        this.pointer = null
+        this.cleanable = UniffiLib.CLEANER.register(this, UniffiCleanAction(pointer))
+    }
+
+    protected val pointer: Pointer?
+    protected val cleanable: UniffiCleaner.Cleanable
+
+    private val wasDestroyed = AtomicBoolean(false)
+    private val callCounter = AtomicLong(1)
+
+    override fun destroy() {
+        // Only allow a single call to this method.
+        // TODO: maybe we should log a warning if called more than once?
+        if (this.wasDestroyed.compareAndSet(false, true)) {
+            // This decrement always matches the initial count of 1 given at creation time.
+            if (this.callCounter.decrementAndGet() == 0L) {
+                cleanable.clean()
+            }
+        }
+    }
+
+    @Synchronized
+    override fun close() {
+        this.destroy()
+    }
+
+    internal inline fun <R> callWithPointer(block: (ptr: Pointer) -> R): R {
+        // Check and increment the call counter, to keep the object alive.
+        // This needs a compare-and-set retry loop in case of concurrent updates.
+        do {
+            val c = this.callCounter.get()
+            if (c == 0L) {
+                throw IllegalStateException("${this.javaClass.simpleName} object has already been destroyed")
+            }
+            if (c == Long.MAX_VALUE) {
+                throw IllegalStateException("${this.javaClass.simpleName} call counter would overflow")
+            }
+        } while (! this.callCounter.compareAndSet(c, c + 1L))
+        // Now we can safely do the method call without the pointer being freed concurrently.
+        try {
+            return block(this.uniffiClonePointer())
+        } finally {
+            // This decrement always matches the increment we performed above.
+            if (this.callCounter.decrementAndGet() == 0L) {
+                cleanable.clean()
+            }
+        }
+    }
+
+    // Use a static inner class instead of a closure so as not to accidentally
+    // capture `this` as part of the cleanable's action.
+    private class UniffiCleanAction(private val pointer: Pointer?) : Runnable {
+        override fun run() {
+            pointer?.let { ptr ->
+                uniffiRustCall { status ->
+                    UniffiLib.INSTANCE.uniffi_podlist_core_ffi_fn_free_coresqlitedb(ptr, status)
+                }
+            }
+        }
+    }
+
+    fun uniffiClonePointer(): Pointer {
+        return uniffiRustCall() { status ->
+            UniffiLib.INSTANCE.uniffi_podlist_core_ffi_fn_clone_coresqlitedb(pointer!!, status)
+        }
+    }
+
+    override fun `cancelHandle`(): CoreCancelHandle {
+            return FfiConverterTypeCoreCancelHandle.lift(
+    callWithPointer {
+    uniffiRustCall() { _status ->
+    UniffiLib.INSTANCE.uniffi_podlist_core_ffi_fn_method_coresqlitedb_cancel_handle(
+        it, _status)
+}
+    }
+    )
+    }
+    
+
+    
+    @Throws(CoreFfiException::class)override fun `drainUpdateLog`(): List<CoreTableChange> {
+            return FfiConverterSequenceTypeCoreTableChange.lift(
+    callWithPointer {
+    uniffiRustCallWithError(CoreFfiException) { _status ->
+    UniffiLib.INSTANCE.uniffi_podlist_core_ffi_fn_method_coresqlitedb_drain_update_log(
+        it, _status)
+}
+    }
+    )
+    }
+    
+
+    
+    @Throws(CoreFfiException::class)override fun `enableUpdateLog`(`enabled`: kotlin.Boolean)
+        = 
+    callWithPointer {
+    uniffiRustCallWithError(CoreFfiException) { _status ->
+    UniffiLib.INSTANCE.uniffi_podlist_core_ffi_fn_method_coresqlitedb_enable_update_log(
+        it, FfiConverterBoolean.lower(`enabled`),_status)
+}
+    }
+    
+    
+
+    
+    @Throws(CoreFfiException::class)override fun `execute`(`sql`: kotlin.String, `params`: List<CoreSqlValue>): kotlin.ULong {
+            return FfiConverterULong.lift(
+    callWithPointer {
+    uniffiRustCallWithError(CoreFfiException) { _status ->
+    UniffiLib.INSTANCE.uniffi_podlist_core_ffi_fn_method_coresqlitedb_execute(
+        it, FfiConverterString.lower(`sql`),FfiConverterSequenceTypeCoreSqlValue.lower(`params`),_status)
+}
+    }
+    )
+    }
+    
+
+    
+    @Throws(CoreFfiException::class)override fun `executeBatch`(`sql`: kotlin.String)
+        = 
+    callWithPointer {
+    uniffiRustCallWithError(CoreFfiException) { _status ->
+    UniffiLib.INSTANCE.uniffi_podlist_core_ffi_fn_method_coresqlitedb_execute_batch(
+        it, FfiConverterString.lower(`sql`),_status)
+}
+    }
+    
+    
+
+    
+    @Throws(CoreFfiException::class)override fun `lastInsertRowid`(): kotlin.Long {
+            return FfiConverterLong.lift(
+    callWithPointer {
+    uniffiRustCallWithError(CoreFfiException) { _status ->
+    UniffiLib.INSTANCE.uniffi_podlist_core_ffi_fn_method_coresqlitedb_last_insert_rowid(
+        it, _status)
+}
+    }
+    )
+    }
+    
+
+    
+    @Throws(CoreFfiException::class)override fun `query`(`sql`: kotlin.String, `params`: List<CoreSqlValue>): CoreSqlResult {
+            return FfiConverterTypeCoreSqlResult.lift(
+    callWithPointer {
+    uniffiRustCallWithError(CoreFfiException) { _status ->
+    UniffiLib.INSTANCE.uniffi_podlist_core_ffi_fn_method_coresqlitedb_query(
+        it, FfiConverterString.lower(`sql`),FfiConverterSequenceTypeCoreSqlValue.lower(`params`),_status)
+}
+    }
+    )
+    }
+    
+
+    
+    @Throws(CoreFfiException::class)override fun `walCheckpointPassive`(): CoreWalCheckpoint {
+            return FfiConverterTypeCoreWalCheckpoint.lift(
+    callWithPointer {
+    uniffiRustCallWithError(CoreFfiException) { _status ->
+    UniffiLib.INSTANCE.uniffi_podlist_core_ffi_fn_method_coresqlitedb_wal_checkpoint_passive(
+        it, _status)
+}
+    }
+    )
+    }
+    
+
+    
+
+    
+    companion object {
+        
+    @Throws(CoreFfiException::class) fun `open`(`path`: kotlin.String, `readOnly`: kotlin.Boolean): CoreSqliteDb {
+            return FfiConverterTypeCoreSqliteDb.lift(
+    uniffiRustCallWithError(CoreFfiException) { _status ->
+    UniffiLib.INSTANCE.uniffi_podlist_core_ffi_fn_constructor_coresqlitedb_open(
+        FfiConverterString.lower(`path`),FfiConverterBoolean.lower(`readOnly`),_status)
+}
+    )
+    }
+    
+
+        
+    @Throws(CoreFfiException::class) fun `openInMemory`(): CoreSqliteDb {
+            return FfiConverterTypeCoreSqliteDb.lift(
+    uniffiRustCallWithError(CoreFfiException) { _status ->
+    UniffiLib.INSTANCE.uniffi_podlist_core_ffi_fn_constructor_coresqlitedb_open_in_memory(
+        _status)
+}
+    )
+    }
+    
+
+        
+    }
+    
+}
+
+/**
+ * @suppress
+ */
+public object FfiConverterTypeCoreSqliteDb: FfiConverter<CoreSqliteDb, Pointer> {
+
+    override fun lower(value: CoreSqliteDb): Pointer {
+        return value.uniffiClonePointer()
+    }
+
+    override fun lift(value: Pointer): CoreSqliteDb {
+        return CoreSqliteDb(value)
+    }
+
+    override fun read(buf: ByteBuffer): CoreSqliteDb {
+        // The Rust code always writes pointers as 8 bytes, and will
+        // fail to compile if they don't fit.
+        return lift(Pointer(buf.getLong()))
+    }
+
+    override fun allocationSize(value: CoreSqliteDb) = 8UL
+
+    override fun write(value: CoreSqliteDb, buf: ByteBuffer) {
+        // The Rust code always expects pointers written as 8 bytes,
+        // and will fail to compile if they don't fit.
+        buf.putLong(Pointer.nativeValue(lower(value)))
+    }
+}
+
+
+
+data class CoreSqlResult (
+    var `columns`: List<kotlin.String>, 
+    var `rows`: List<List<CoreSqlValue>>
+) {
+    
+    companion object
+}
+
+/**
+ * @suppress
+ */
+public object FfiConverterTypeCoreSqlResult: FfiConverterRustBuffer<CoreSqlResult> {
+    override fun read(buf: ByteBuffer): CoreSqlResult {
+        return CoreSqlResult(
+            FfiConverterSequenceString.read(buf),
+            FfiConverterSequenceSequenceTypeCoreSqlValue.read(buf),
+        )
+    }
+
+    override fun allocationSize(value: CoreSqlResult) = (
+            FfiConverterSequenceString.allocationSize(value.`columns`) +
+            FfiConverterSequenceSequenceTypeCoreSqlValue.allocationSize(value.`rows`)
+    )
+
+    override fun write(value: CoreSqlResult, buf: ByteBuffer) {
+            FfiConverterSequenceString.write(value.`columns`, buf)
+            FfiConverterSequenceSequenceTypeCoreSqlValue.write(value.`rows`, buf)
+    }
+}
+
+
+
+data class CoreTableChange (
+    var `action`: kotlin.String, 
+    var `table`: kotlin.String, 
+    var `rowid`: kotlin.Long
+) {
+    
+    companion object
+}
+
+/**
+ * @suppress
+ */
+public object FfiConverterTypeCoreTableChange: FfiConverterRustBuffer<CoreTableChange> {
+    override fun read(buf: ByteBuffer): CoreTableChange {
+        return CoreTableChange(
+            FfiConverterString.read(buf),
+            FfiConverterString.read(buf),
+            FfiConverterLong.read(buf),
+        )
+    }
+
+    override fun allocationSize(value: CoreTableChange) = (
+            FfiConverterString.allocationSize(value.`action`) +
+            FfiConverterString.allocationSize(value.`table`) +
+            FfiConverterLong.allocationSize(value.`rowid`)
+    )
+
+    override fun write(value: CoreTableChange, buf: ByteBuffer) {
+            FfiConverterString.write(value.`action`, buf)
+            FfiConverterString.write(value.`table`, buf)
+            FfiConverterLong.write(value.`rowid`, buf)
+    }
+}
+
+
+
+data class CoreWalCheckpoint (
+    var `busy`: kotlin.Int, 
+    var `logFrames`: kotlin.Int, 
+    var `checkpointedFrames`: kotlin.Int
+) {
+    
+    companion object
+}
+
+/**
+ * @suppress
+ */
+public object FfiConverterTypeCoreWalCheckpoint: FfiConverterRustBuffer<CoreWalCheckpoint> {
+    override fun read(buf: ByteBuffer): CoreWalCheckpoint {
+        return CoreWalCheckpoint(
+            FfiConverterInt.read(buf),
+            FfiConverterInt.read(buf),
+            FfiConverterInt.read(buf),
+        )
+    }
+
+    override fun allocationSize(value: CoreWalCheckpoint) = (
+            FfiConverterInt.allocationSize(value.`busy`) +
+            FfiConverterInt.allocationSize(value.`logFrames`) +
+            FfiConverterInt.allocationSize(value.`checkpointedFrames`)
+    )
+
+    override fun write(value: CoreWalCheckpoint, buf: ByteBuffer) {
+            FfiConverterInt.write(value.`busy`, buf)
+            FfiConverterInt.write(value.`logFrames`, buf)
+            FfiConverterInt.write(value.`checkpointedFrames`, buf)
+    }
+}
+
+
 
 
 
@@ -2124,6 +3346,130 @@ public object FfiConverterTypeCoreFfiError : FfiConverterRustBuffer<CoreFfiExcep
     }
 
 }
+
+
+
+sealed class CoreSqlValue {
+    
+    object Null : CoreSqlValue()
+    
+    
+    data class Integer(
+        val `value`: kotlin.Long) : CoreSqlValue() {
+        companion object
+    }
+    
+    data class Real(
+        val `value`: kotlin.Double) : CoreSqlValue() {
+        companion object
+    }
+    
+    data class Text(
+        val `value`: kotlin.String) : CoreSqlValue() {
+        companion object
+    }
+    
+    data class Blob(
+        val `value`: kotlin.ByteArray) : CoreSqlValue() {
+        companion object
+    }
+    
+
+    
+    companion object
+}
+
+/**
+ * @suppress
+ */
+public object FfiConverterTypeCoreSqlValue : FfiConverterRustBuffer<CoreSqlValue>{
+    override fun read(buf: ByteBuffer): CoreSqlValue {
+        return when(buf.getInt()) {
+            1 -> CoreSqlValue.Null
+            2 -> CoreSqlValue.Integer(
+                FfiConverterLong.read(buf),
+                )
+            3 -> CoreSqlValue.Real(
+                FfiConverterDouble.read(buf),
+                )
+            4 -> CoreSqlValue.Text(
+                FfiConverterString.read(buf),
+                )
+            5 -> CoreSqlValue.Blob(
+                FfiConverterByteArray.read(buf),
+                )
+            else -> throw RuntimeException("invalid enum value, something is very wrong!!")
+        }
+    }
+
+    override fun allocationSize(value: CoreSqlValue) = when(value) {
+        is CoreSqlValue.Null -> {
+            // Add the size for the Int that specifies the variant plus the size needed for all fields
+            (
+                4UL
+            )
+        }
+        is CoreSqlValue.Integer -> {
+            // Add the size for the Int that specifies the variant plus the size needed for all fields
+            (
+                4UL
+                + FfiConverterLong.allocationSize(value.`value`)
+            )
+        }
+        is CoreSqlValue.Real -> {
+            // Add the size for the Int that specifies the variant plus the size needed for all fields
+            (
+                4UL
+                + FfiConverterDouble.allocationSize(value.`value`)
+            )
+        }
+        is CoreSqlValue.Text -> {
+            // Add the size for the Int that specifies the variant plus the size needed for all fields
+            (
+                4UL
+                + FfiConverterString.allocationSize(value.`value`)
+            )
+        }
+        is CoreSqlValue.Blob -> {
+            // Add the size for the Int that specifies the variant plus the size needed for all fields
+            (
+                4UL
+                + FfiConverterByteArray.allocationSize(value.`value`)
+            )
+        }
+    }
+
+    override fun write(value: CoreSqlValue, buf: ByteBuffer) {
+        when(value) {
+            is CoreSqlValue.Null -> {
+                buf.putInt(1)
+                Unit
+            }
+            is CoreSqlValue.Integer -> {
+                buf.putInt(2)
+                FfiConverterLong.write(value.`value`, buf)
+                Unit
+            }
+            is CoreSqlValue.Real -> {
+                buf.putInt(3)
+                FfiConverterDouble.write(value.`value`, buf)
+                Unit
+            }
+            is CoreSqlValue.Text -> {
+                buf.putInt(4)
+                FfiConverterString.write(value.`value`, buf)
+                Unit
+            }
+            is CoreSqlValue.Blob -> {
+                buf.putInt(5)
+                FfiConverterByteArray.write(value.`value`, buf)
+                Unit
+            }
+        }.let { /* this makes the `when` an expression, which ensures it is exhaustive */ }
+    }
+}
+
+
 
 
 
@@ -2233,6 +3579,70 @@ public object FfiConverterTypeCoreSecretsStore: FfiConverterCallbackInterface<Co
 /**
  * @suppress
  */
+public object FfiConverterOptionalULong: FfiConverterRustBuffer<kotlin.ULong?> {
+    override fun read(buf: ByteBuffer): kotlin.ULong? {
+        if (buf.get().toInt() == 0) {
+            return null
+        }
+        return FfiConverterULong.read(buf)
+    }
+
+    override fun allocationSize(value: kotlin.ULong?): ULong {
+        if (value == null) {
+            return 1UL
+        } else {
+            return 1UL + FfiConverterULong.allocationSize(value)
+        }
+    }
+
+    override fun write(value: kotlin.ULong?, buf: ByteBuffer) {
+        if (value == null) {
+            buf.put(0)
+        } else {
+            buf.put(1)
+            FfiConverterULong.write(value, buf)
+        }
+    }
+}
+
+
+
+
+/**
+ * @suppress
+ */
+public object FfiConverterOptionalLong: FfiConverterRustBuffer<kotlin.Long?> {
+    override fun read(buf: ByteBuffer): kotlin.Long? {
+        if (buf.get().toInt() == 0) {
+            return null
+        }
+        return FfiConverterLong.read(buf)
+    }
+
+    override fun allocationSize(value: kotlin.Long?): ULong {
+        if (value == null) {
+            return 1UL
+        } else {
+            return 1UL + FfiConverterLong.allocationSize(value)
+        }
+    }
+
+    override fun write(value: kotlin.Long?, buf: ByteBuffer) {
+        if (value == null) {
+            buf.put(0)
+        } else {
+            buf.put(1)
+            FfiConverterLong.write(value, buf)
+        }
+    }
+}
+
+
+
+
+/**
+ * @suppress
+ */
 public object FfiConverterOptionalDouble: FfiConverterRustBuffer<kotlin.Double?> {
     override fun read(buf: ByteBuffer): kotlin.Double? {
         if (buf.get().toInt() == 0) {
@@ -2318,6 +3728,90 @@ public object FfiConverterSequenceString: FfiConverterRustBuffer<List<kotlin.Str
         }
     }
 }
+
+
+
+
+/**
+ * @suppress
+ */
+public object FfiConverterSequenceTypeCoreTableChange: FfiConverterRustBuffer<List<CoreTableChange>> {
+    override fun read(buf: ByteBuffer): List<CoreTableChange> {
+        val len = buf.getInt()
+        return List<CoreTableChange>(len) {
+            FfiConverterTypeCoreTableChange.read(buf)
+        }
+    }
+
+    override fun allocationSize(value: List<CoreTableChange>): ULong {
+        val sizeForLength = 4UL
+        val sizeForItems = value.map { FfiConverterTypeCoreTableChange.allocationSize(it) }.sum()
+        return sizeForLength + sizeForItems
+    }
+
+    override fun write(value: List<CoreTableChange>, buf: ByteBuffer) {
+        buf.putInt(value.size)
+        value.iterator().forEach {
+            FfiConverterTypeCoreTableChange.write(it, buf)
+        }
+    }
+}
+
+
+
+
+/**
+ * @suppress
+ */
+public object FfiConverterSequenceTypeCoreSqlValue: FfiConverterRustBuffer<List<CoreSqlValue>> {
+    override fun read(buf: ByteBuffer): List<CoreSqlValue> {
+        val len = buf.getInt()
+        return List<CoreSqlValue>(len) {
+            FfiConverterTypeCoreSqlValue.read(buf)
+        }
+    }
+
+    override fun allocationSize(value: List<CoreSqlValue>): ULong {
+        val sizeForLength = 4UL
+        val sizeForItems = value.map { FfiConverterTypeCoreSqlValue.allocationSize(it) }.sum()
+        return sizeForLength + sizeForItems
+    }
+
+    override fun write(value: List<CoreSqlValue>, buf: ByteBuffer) {
+        buf.putInt(value.size)
+        value.iterator().forEach {
+            FfiConverterTypeCoreSqlValue.write(it, buf)
+        }
+    }
+}
+
+
+
+
+/**
+ * @suppress
+ */
+public object FfiConverterSequenceSequenceTypeCoreSqlValue: FfiConverterRustBuffer<List<List<CoreSqlValue>>> {
+    override fun read(buf: ByteBuffer): List<List<CoreSqlValue>> {
+        val len = buf.getInt()
+        return List<List<CoreSqlValue>>(len) {
+            FfiConverterSequenceTypeCoreSqlValue.read(buf)
+        }
+    }
+
+    override fun allocationSize(value: List<List<CoreSqlValue>>): ULong {
+        val sizeForLength = 4UL
+        val sizeForItems = value.map { FfiConverterSequenceTypeCoreSqlValue.allocationSize(it) }.sum()
+        return sizeForLength + sizeForItems
+    }
+
+    override fun write(value: List<List<CoreSqlValue>>, buf: ByteBuffer) {
+        buf.putInt(value.size)
+        value.iterator().forEach {
+            FfiConverterSequenceTypeCoreSqlValue.write(it, buf)
+        }
+    }
+}
     @Throws(CoreFfiException::class) fun `coreApplyChangeJson`(`stateJson`: kotlin.String, `changeJson`: kotlin.String, `at`: kotlin.Long): kotlin.String {
             return FfiConverterString.lift(
     uniffiRustCallWithError(CoreFfiException) { _status ->
@@ -2333,6 +3827,16 @@ public object FfiConverterSequenceString: FfiConverterRustBuffer<List<kotlin.Str
     uniffiRustCallWithError(CoreFfiException) { _status ->
     UniffiLib.INSTANCE.uniffi_podlist_core_ffi_fn_func_core_apply_operations_json(
         FfiConverterString.lower(`stateJson`),FfiConverterString.lower(`operationsJson`),_status)
+}
+    )
+    }
+    
+
+    @Throws(CoreFfiException::class) fun `coreChapterAtPositionJson`(`chaptersJson`: kotlin.String, `position`: kotlin.Double?): kotlin.String? {
+            return FfiConverterOptionalString.lift(
+    uniffiRustCallWithError(CoreFfiException) { _status ->
+    UniffiLib.INSTANCE.uniffi_podlist_core_ffi_fn_func_core_chapter_at_position_json(
+        FfiConverterString.lower(`chaptersJson`),FfiConverterOptionalDouble.lower(`position`),_status)
 }
     )
     }
@@ -2357,11 +3861,30 @@ public object FfiConverterSequenceString: FfiConverterRustBuffer<List<kotlin.Str
     )
     }
     
+
+    @Throws(CoreFfiException::class) fun `coreFeedPollDecisionJson`(`checkedAt`: kotlin.Long?, `failures`: kotlin.Long, `now`: kotlin.Long, `intervalMillis`: kotlin.Long): kotlin.String {
+            return FfiConverterString.lift(
+    uniffiRustCallWithError(CoreFfiException) { _status ->
+    UniffiLib.INSTANCE.uniffi_podlist_core_ffi_fn_func_core_feed_poll_decision_json(
+        FfiConverterOptionalLong.lower(`checkedAt`),FfiConverterLong.lower(`failures`),FfiConverterLong.lower(`now`),FfiConverterLong.lower(`intervalMillis`),_status)
+}
+    )
+    }
+    
  fun `coreFoldMentions`(`text`: kotlin.String): kotlin.String {
             return FfiConverterString.lift(
     uniffiRustCall() { _status ->
     UniffiLib.INSTANCE.uniffi_podlist_core_ffi_fn_func_core_fold_mentions(
         FfiConverterString.lower(`text`),_status)
+}
+    )
+    }
+    
+ fun `coreId3TagSize`(`bytes`: kotlin.ByteArray): kotlin.ULong? {
+            return FfiConverterOptionalULong.lift(
+    uniffiRustCall() { _status ->
+    UniffiLib.INSTANCE.uniffi_podlist_core_ffi_fn_func_core_id3_tag_size(
+        FfiConverterByteArray.lower(`bytes`),_status)
 }
     )
     }
@@ -2386,11 +3909,59 @@ public object FfiConverterSequenceString: FfiConverterRustBuffer<List<kotlin.Str
     }
     
 
+    @Throws(CoreFfiException::class) fun `coreListeningSampleJson`(`beforeJson`: kotlin.String?, `afterJson`: kotlin.String, `speed`: kotlin.Double, `offsetMinutes`: kotlin.Long): kotlin.String {
+            return FfiConverterString.lift(
+    uniffiRustCallWithError(CoreFfiException) { _status ->
+    UniffiLib.INSTANCE.uniffi_podlist_core_ffi_fn_func_core_listening_sample_json(
+        FfiConverterOptionalString.lower(`beforeJson`),FfiConverterString.lower(`afterJson`),FfiConverterDouble.lower(`speed`),FfiConverterLong.lower(`offsetMinutes`),_status)
+}
+    )
+    }
+    
+
     @Throws(CoreFfiException::class) fun `coreListeningStatsJson`(`logJson`: kotlin.String, `playedJson`: kotlin.String, `localNow`: kotlin.String, `offsetMinutes`: kotlin.Long): kotlin.String {
             return FfiConverterString.lift(
     uniffiRustCallWithError(CoreFfiException) { _status ->
     UniffiLib.INSTANCE.uniffi_podlist_core_ffi_fn_func_core_listening_stats_json(
         FfiConverterString.lower(`logJson`),FfiConverterString.lower(`playedJson`),FfiConverterString.lower(`localNow`),FfiConverterLong.lower(`offsetMinutes`),_status)
+}
+    )
+    }
+    
+
+    @Throws(CoreFfiException::class) fun `coreListeningStatsWithBoundsJson`(`logJson`: kotlin.String, `playedJson`: kotlin.String, `localNow`: kotlin.String, `nowMs`: kotlin.Long, `weekStartMs`: kotlin.Long, `monthStartMs`: kotlin.Long): kotlin.String {
+            return FfiConverterString.lift(
+    uniffiRustCallWithError(CoreFfiException) { _status ->
+    UniffiLib.INSTANCE.uniffi_podlist_core_ffi_fn_func_core_listening_stats_with_bounds_json(
+        FfiConverterString.lower(`logJson`),FfiConverterString.lower(`playedJson`),FfiConverterString.lower(`localNow`),FfiConverterLong.lower(`nowMs`),FfiConverterLong.lower(`weekStartMs`),FfiConverterLong.lower(`monthStartMs`),_status)
+}
+    )
+    }
+    
+
+    @Throws(CoreFfiException::class) fun `coreMatchEpisodesJson`(`incomingJson`: kotlin.String, `storedJson`: kotlin.String, `completeFeed`: kotlin.Boolean): kotlin.String {
+            return FfiConverterString.lift(
+    uniffiRustCallWithError(CoreFfiException) { _status ->
+    UniffiLib.INSTANCE.uniffi_podlist_core_ffi_fn_func_core_match_episodes_json(
+        FfiConverterString.lower(`incomingJson`),FfiConverterString.lower(`storedJson`),FfiConverterBoolean.lower(`completeFeed`),_status)
+}
+    )
+    }
+    
+ fun `coreMinimumProtocolVersion`(`tag`: kotlin.String): kotlin.Long? {
+            return FfiConverterOptionalLong.lift(
+    uniffiRustCall() { _status ->
+    UniffiLib.INSTANCE.uniffi_podlist_core_ffi_fn_func_core_minimum_protocol_version(
+        FfiConverterString.lower(`tag`),_status)
+}
+    )
+    }
+    
+ fun `coreParseDuration`(`raw`: kotlin.String): kotlin.Double? {
+            return FfiConverterOptionalDouble.lift(
+    uniffiRustCall() { _status ->
+    UniffiLib.INSTANCE.uniffi_podlist_core_ffi_fn_func_core_parse_duration(
+        FfiConverterString.lower(`raw`),_status)
 }
     )
     }
@@ -2416,6 +3987,16 @@ public object FfiConverterSequenceString: FfiConverterRustBuffer<List<kotlin.Str
     }
     
 
+    @Throws(CoreFfiException::class) fun `coreParseJsonChaptersJson`(`raw`: kotlin.String): kotlin.String {
+            return FfiConverterString.lift(
+    uniffiRustCallWithError(CoreFfiException) { _status ->
+    UniffiLib.INSTANCE.uniffi_podlist_core_ffi_fn_func_core_parse_json_chapters_json(
+        FfiConverterString.lower(`raw`),_status)
+}
+    )
+    }
+    
+
     @Throws(CoreFfiException::class) fun `coreParseOpmlBytesJson`(`bytes`: kotlin.ByteArray): kotlin.String {
             return FfiConverterString.lift(
     uniffiRustCallWithError(CoreFfiException) { _status ->
@@ -2425,11 +4006,30 @@ public object FfiConverterSequenceString: FfiConverterRustBuffer<List<kotlin.Str
     )
     }
     
+ fun `coreParsePairingLinkJson`(`input`: kotlin.String): kotlin.String? {
+            return FfiConverterOptionalString.lift(
+    uniffiRustCall() { _status ->
+    UniffiLib.INSTANCE.uniffi_podlist_core_ffi_fn_func_core_parse_pairing_link_json(
+        FfiConverterString.lower(`input`),_status)
+}
+    )
+    }
+    
  fun `coreParsePodlistLinkJson`(`raw`: kotlin.String): kotlin.String? {
             return FfiConverterOptionalString.lift(
     uniffiRustCall() { _status ->
     UniffiLib.INSTANCE.uniffi_podlist_core_ffi_fn_func_core_parse_podlist_link_json(
         FfiConverterString.lower(`raw`),_status)
+}
+    )
+    }
+    
+
+    @Throws(CoreFfiException::class) fun `coreParseServerAddress`(`input`: kotlin.String, `allowInsecureLocalhost`: kotlin.Boolean): kotlin.String {
+            return FfiConverterString.lift(
+    uniffiRustCallWithError(CoreFfiException) { _status ->
+    UniffiLib.INSTANCE.uniffi_podlist_core_ffi_fn_func_core_parse_server_address(
+        FfiConverterString.lower(`input`),FfiConverterBoolean.lower(`allowInsecureLocalhost`),_status)
 }
     )
     }
@@ -2449,6 +4049,43 @@ public object FfiConverterSequenceString: FfiConverterRustBuffer<List<kotlin.Str
     uniffiRustCallWithError(CoreFfiException) { _status ->
     UniffiLib.INSTANCE.uniffi_podlist_core_ffi_fn_func_core_plan_downloads_json(
         FfiConverterString.lower(`rulesJson`),FfiConverterString.lower(`episodesJson`),FfiConverterString.lower(`storedJson`),_status)
+}
+    )
+    }
+    
+ fun `corePlaybackAtAudioEnd`(`sleepAtEnd`: kotlin.Boolean, `hasNext`: kotlin.Boolean): kotlin.String {
+            return FfiConverterString.lift(
+    uniffiRustCall() { _status ->
+    UniffiLib.INSTANCE.uniffi_podlist_core_ffi_fn_func_core_playback_at_audio_end(
+        FfiConverterBoolean.lower(`sleepAtEnd`),FfiConverterBoolean.lower(`hasNext`),_status)
+}
+    )
+    }
+    
+ fun `corePlaybackHoldLoaded`(`playing`: kotlin.Boolean, `finished`: kotlin.Boolean, `ended`: kotlin.Boolean): kotlin.Boolean {
+            return FfiConverterBoolean.lift(
+    uniffiRustCall() { _status ->
+    UniffiLib.INSTANCE.uniffi_podlist_core_ffi_fn_func_core_playback_hold_loaded(
+        FfiConverterBoolean.lower(`playing`),FfiConverterBoolean.lower(`finished`),FfiConverterBoolean.lower(`ended`),_status)
+}
+    )
+    }
+    
+ fun `corePlaybackShouldReport`(`position`: kotlin.Double, `last`: kotlin.Double, `finished`: kotlin.Boolean, `pending`: kotlin.Boolean): kotlin.Boolean {
+            return FfiConverterBoolean.lift(
+    uniffiRustCall() { _status ->
+    UniffiLib.INSTANCE.uniffi_podlist_core_ffi_fn_func_core_playback_should_report(
+        FfiConverterDouble.lower(`position`),FfiConverterDouble.lower(`last`),FfiConverterBoolean.lower(`finished`),FfiConverterBoolean.lower(`pending`),_status)
+}
+    )
+    }
+    
+
+    @Throws(CoreFfiException::class) fun `corePlaybackSourceCandidatesJson`(`url`: kotlin.String, `proxy`: kotlin.String?, `boost`: kotlin.Boolean): kotlin.String {
+            return FfiConverterString.lift(
+    uniffiRustCallWithError(CoreFfiException) { _status ->
+    UniffiLib.INSTANCE.uniffi_podlist_core_ffi_fn_func_core_playback_source_candidates_json(
+        FfiConverterString.lower(`url`),FfiConverterOptionalString.lower(`proxy`),FfiConverterBoolean.lower(`boost`),_status)
 }
     )
     }
@@ -2477,6 +4114,16 @@ public object FfiConverterSequenceString: FfiConverterRustBuffer<List<kotlin.Str
     uniffiRustCallWithError(CoreFfiException) { _status ->
     UniffiLib.INSTANCE.uniffi_podlist_core_ffi_fn_func_core_resolve_audio_settings_json(
         FfiConverterOptionalString.lower(`currentJson`),FfiConverterString.lower(`subscriptionId`),FfiConverterBoolean.lower(`legacyBoost`),_status)
+}
+    )
+    }
+    
+
+    @Throws(CoreFfiException::class) fun `coreUnknownOperationsJson`(`operationsJson`: kotlin.String): List<kotlin.String> {
+            return FfiConverterSequenceString.lift(
+    uniffiRustCallWithError(CoreFfiException) { _status ->
+    UniffiLib.INSTANCE.uniffi_podlist_core_ffi_fn_func_core_unknown_operations_json(
+        FfiConverterString.lower(`operationsJson`),_status)
 }
     )
     }

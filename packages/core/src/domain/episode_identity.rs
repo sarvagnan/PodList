@@ -1,8 +1,10 @@
 //! Episode identity reconciliation (`EpisodeIdentity.ts`).
 
+use serde::{Deserialize, Serialize};
 use std::collections::{HashMap, HashSet};
 
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
 pub struct EpisodeIdentity {
     pub guid: String,
     pub audio_url: String,

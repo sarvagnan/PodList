@@ -3,27 +3,32 @@
 use super::types::{ListeningAmount, ListeningLog, Played, PlayedSource};
 use jiff::civil::{Date, DateTime};
 use jiff::{Timestamp, ToSpan};
+use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, HashMap, HashSet};
 
-#[derive(Debug, Clone, Copy, PartialEq)]
+#[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
 pub struct Sample {
     pub at: i64,
     pub position: f64,
 }
 
-#[derive(Debug, Clone, PartialEq)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
 pub struct DaySeconds {
     pub day: String,
     pub seconds: f64,
 }
 
-#[derive(Debug, Clone, PartialEq)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
 pub struct PeriodTotal {
     pub seconds: f64,
     pub finished: usize,
 }
 
-#[derive(Debug, Clone, PartialEq)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
 pub struct ListeningStats {
     pub totals: [PeriodTotal; 3],
     pub days: Vec<DaySeconds>,

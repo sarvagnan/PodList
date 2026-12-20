@@ -1,5 +1,6 @@
 import { useAtomValue } from "@effect/atom-react"
 import { Listening } from "@podlist/domain"
+import { getCoreWasm } from "../platform/CoreWasm.ts"
 import { createFileRoute } from "@tanstack/react-router"
 import { AsyncResult } from "effect/reactivity"
 import { useEffect, useMemo, useState } from "react"
@@ -62,11 +63,34 @@ function ListeningStats() {
         : Listening.playedForStoredEpisodes(Object.values(facts ?? {}), episodes),
     [facts, episodes]
   )
-  const stats = useMemo(
-    () =>
-      Listening.stats(listeningLog ?? {}, played, new Date(Math.max(dayRollover.at, Date.now()))),
-    [listeningLog, played, dayRollover.at]
-  )
+  const stats = useMemo(() => {
+    const now = new Date(Math.max(dayRollover.at, Date.now()))
+    const core = getCoreWasm()
+    if (core) {
+      const pad = (n: number) => String(n).padStart(2, "0")
+      const localNow = `${now.getFullYear()}-${pad(now.getMonth() + 1)}-${pad(now.getDate())}T${pad(now.getHours())}:${pad(now.getMinutes())}:${pad(now.getSeconds())}`
+      const mondayOffset = (now.getDay() + 6) % 7
+      const weekStart = new Date(
+        now.getFullYear(),
+        now.getMonth(),
+        now.getDate() - mondayOffset,
+        0,
+        0,
+        0,
+        0
+      )
+      const monthStart = new Date(now.getFullYear(), now.getMonth(), 1, 0, 0, 0, 0)
+      return core.listeningStatsWithBounds({
+        log: listeningLog ?? {},
+        played,
+        localNow,
+        nowMs: now.getTime(),
+        weekStartMs: weekStart.getTime(),
+        monthStartMs: monthStart.getTime()
+      })
+    }
+    return Listening.stats(listeningLog ?? {}, played, now)
+  }, [listeningLog, played, dayRollover.at])
   const { empty, maximum, sameTotals } = useMemo(() => {
     const isEmpty = stats.totals.every((p) => p.seconds === 0 && p.finished === 0)
     const maxSeconds = Math.max(60, ...stats.days.map((d) => d.seconds))

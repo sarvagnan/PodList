@@ -1,3 +1,6 @@
+import Foundation
+import PodListCore
+
 public enum TrimSilence: String, Codable, Sendable { case off, gentle, balanced, aggressive }
 public enum EnhanceSpeech: String, Codable, Sendable { case off, light, strong }
 
@@ -17,7 +20,7 @@ public struct AudioChoices: Codable, Equatable, Sendable {
     }
 }
 
-public struct ResolvedAudio: Equatable, Sendable {
+public struct ResolvedAudio: Codable, Equatable, Sendable {
     public let trimSilence: TrimSilence
     public let normalizeVolume: Bool
     public let enhanceSpeech: EnhanceSpeech
@@ -42,6 +45,16 @@ public struct AudioSettings: Codable, Equatable, Sendable {
     }
 
     public func resolve(_ id: String, legacyBoost: Bool) -> ResolvedAudio {
+        if let encoded = try? JSONEncoder().encode(self),
+           let json = String(data: encoded, encoding: .utf8),
+           let raw = try? coreResolveAudioSettingsJson(
+               currentJson: json,
+               subscriptionId: id,
+               legacyBoost: legacyBoost
+           ),
+           let resolved = try? JSONDecoder().decode(ResolvedAudio.self, from: Data(raw.utf8)) {
+            return resolved
+        }
         let local = subscriptions[id]
         let normalize = local?.normalizeVolume ?? defaults.normalizeVolume ?? false
         return ResolvedAudio(trimSilence: local?.trimSilence ?? defaults.trimSilence ?? .off,

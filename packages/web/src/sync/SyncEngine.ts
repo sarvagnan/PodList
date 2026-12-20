@@ -22,6 +22,7 @@ import {
   type RecordBatch
 } from "../data/DataLayer.ts"
 import { LocalWork } from "../platform/LocalWork.ts"
+import { getCoreWasm } from "../platform/CoreWasm.ts"
 import { restoreStateClasses } from "../platform/workerState.ts"
 import { episodeRow, insertCatalogueRows, subscriptionRow } from "./Catalogue.ts"
 import { hasEarlierTimelinePoint } from "./positionReports.ts"
@@ -408,7 +409,10 @@ export class SyncEngine extends Context.Service<
                     }
                   } else append(change, at)
                 } else {
-                  const minimum = Protocol.minimumVersion(change._tag) ?? Protocol.version + 1
+                  const minimum =
+                    getCoreWasm()?.minimumProtocolVersion(change._tag) ??
+                    Protocol.minimumVersion(change._tag) ??
+                    Protocol.version + 1
                   if (minimum > Protocol.legacyVersion) {
                     serverVersion ??= yield* (
                       transport.serverVersion ?? Effect.succeed(Protocol.legacyVersion)

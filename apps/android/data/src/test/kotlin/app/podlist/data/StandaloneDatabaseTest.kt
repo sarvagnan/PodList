@@ -1,6 +1,5 @@
 package app.podlist.data
 
-import androidx.sqlite.driver.bundled.BundledSQLiteDriver
 import app.podlist.domain.*
 import org.junit.jupiter.api.Test
 import java.nio.file.Files
@@ -35,7 +34,7 @@ class StandaloneDatabaseTest {
     @Test fun `pre-Standalone database migrates without losing Library State or pending sync`() {
         val path = Files.createTempFile("old-android", ".sqlite")
         try {
-            BundledSQLiteDriver().open(path.toString()).use { connection ->
+            RustSqliteDriver.open(path.toString()).use { connection ->
                 fun execute(sql: String) = connection.prepare(sql).use { it.step(); Unit }
                 execute("CREATE TABLE android_migration (scope TEXT NOT NULL, id INTEGER NOT NULL, name TEXT NOT NULL, PRIMARY KEY(scope,id))")
                 for ((scope, migrations) in listOf("shared" to SharedSchema.migrations, "client" to SharedSchema.clientMigrations)) for (m in migrations) {

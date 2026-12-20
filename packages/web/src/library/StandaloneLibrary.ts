@@ -7,6 +7,7 @@ import * as Reactivity from "effect/reactivity/Reactivity"
 import { SqlClient } from "effect/sql"
 import { catalogueKey } from "../data/DataLayer.ts"
 import { LocalWork } from "../platform/LocalWork.ts"
+import { getCoreWasm } from "../platform/CoreWasm.ts"
 import { episodeRow, insertCatalogueRows, upsertSubscriptions } from "../sync/Catalogue.ts"
 import { LibraryError } from "./LibraryClient.ts"
 
@@ -356,14 +357,14 @@ export const makeStandaloneLibrary = (publisher: Publisher, now = Date.now) =>
         const checkAt = now()
         for (const row of rows) {
           const state = statesBySub.get(row.id)
-          if (
-            !feedPollDecision({
-              checkedAt: state?.checked_at ?? null,
-              failures: state?.failures ?? 0,
-              now: checkAt,
-              intervalMillis
-            }).due
-          ) {
+          const pollInput = {
+            checkedAt: state?.checked_at ?? null,
+            failures: state?.failures ?? 0,
+            now: checkAt,
+            intervalMillis
+          }
+          const decision = getCoreWasm()?.feedPollDecision(pollInput) ?? feedPollDecision(pollInput)
+          if (!decision.due) {
             if (state) skipped.push({ subscriptionId: row.id, checkedAt: state.checked_at })
             continue
           }

@@ -347,3 +347,170 @@ fn standalone_opml_export_import_round_trip() {
     assert!(state.episode_states["ep-1"].starred);
     assert!(db.load_outbox().unwrap().is_empty());
 }
+
+#[test]
+fn multi_client_storage_and_sync_parity() {
+    use podlist_core::domain::id3_chapters::parse_json_chapters;
+    use podlist_core::domain::types::{Chapter, Episode, EpisodeState, Played, PlayedSource};
+
+    let tmp_db = std::env::temp_dir().join("podlist-multi-client-parity.sqlite");
+    let _ = fs::remove_file(&tmp_db);
+    let _ = fs::remove_file(tmp_db.with_extension("sqlite-wal"));
+    let _ = fs::remove_file(tmp_db.with_extension("sqlite-shm"));
+
+    let mut db = LocalDatabase::open(&tmp_db).unwrap();
+
+    // 1. episode_state.played_source writes full Played JSON (Sql.ts/Apple/Android format)
+    //    and reads both full Played JSON and legacy PlayedSource JSON.
+    let mut state = State::initial(PlaybackSettings::default());
+    state.episode_states.insert(
+        "ep-full".into(),
+        EpisodeState {
+            episode_id: "ep-full".into(),
+            played: Some(Played {
+                at: 5_000,
+                source: PlayedSource::User {},
+            }),
+            starred: false,
+        },
+    );
+    db.save_state(&state).unwrap();
+    let stored_raw: String = db
+        .connection()
+        .query_row(
+            "SELECT played_source FROM episode_state WHERE episode_id = 'ep-full'",
+            [],
+            |r| r.get(0),
+        )
+        .unwrap();
+    let parsed_full: Played = serde_json::from_str(&stored_raw).unwrap();
+    assert_eq!(parsed_full.at, 5_000);
+    assert_eq!(parsed_full.source, PlayedSource::User {});
+
+    // Insert a legacy PlayedSource-only row and verify load_state still handles it seamlessly.
+    db.connection()
+        .execute(
+            "INSERT INTO episode_state (episode_id, played_at, played_source, starred) VALUES ('ep-legacy', 6000, '{\"_tag\":\"User\"}', 0)",
+            [],
+        )
+        .unwrap();
+    let loaded = db.load_state().unwrap();
+    assert_eq!(
+        loaded.episode_states["ep-full"].played,
+        Some(Played {
+            at: 5_000,
+            source: PlayedSource::User {}
+        })
+    );
+    assert_eq!(
+        loaded.episode_states["ep-legacy"].played,
+        Some(Played {
+            at: 6_000,
+            source: PlayedSource::User {}
+        })
+    );
+
+    // 2. upsert_episodes preserves cached chapters when incoming chapters are empty & audio unchanged,
+    //    and resets chapters_fetched_at when audio_url changes.
+    db.upsert_subscriptions(&[Subscription {
+        id: "sub-1".into(),
+        feed_url: "https://example.test/feed.xml".into(),
+        website_url: None,
+        title: "Show".into(),
+        author: None,
+        description: None,
+        artwork: None,
+        subscribed_at: 100,
+        unsubscribed_at: None,
+        played_threshold: None,
+        playback_settings: Default::default(),
+    }])
+    .unwrap();
+    let ep = Episode {
+        id: "ep-ch".into(),
+        subscription_id: "sub-1".into(),
+        guid: "g1".into(),
+        title: "Episode".into(),
+        description: String::new(),
+        published: 1000,
+        duration: Some(300.0),
+        audio_url: "https://example.test/a.mp3".into(),
+        website_url: None,
+        artwork: None,
+        chapters: vec![Chapter {
+            start: 0.0,
+            title: "Intro".into(),
+            artwork: None,
+            url: None,
+        }],
+        audio_updated_at: Some(1000),
+    };
+    db.upsert_episodes(std::slice::from_ref(&ep)).unwrap();
+    db.update_episode_chapters(&ep.id, &ep.chapters, 9999)
+        .unwrap();
+
+    // Catalogue update with empty chapters + same audio keeps local chapters & fetched_at.
+    let mut ep_empty_chapters = ep.clone();
+    ep_empty_chapters.chapters = Vec::new();
+    db.upsert_episodes(&[ep_empty_chapters]).unwrap();
+    let detail = db.episode_detail("ep-ch").unwrap().unwrap();
+    assert_eq!(detail.episode.chapters.len(), 1);
+    assert_eq!(detail.episode.chapters[0].title, "Intro");
+    let fetched: Option<i64> = db
+        .connection()
+        .query_row(
+            "SELECT chapters_fetched_at FROM episode WHERE id = 'ep-ch'",
+            [],
+            |r| r.get(0),
+        )
+        .unwrap();
+    assert_eq!(fetched, Some(9999));
+
+    // Audio replacement clears chapters & resets chapters_fetched_at.
+    let mut ep_new_audio = ep;
+    ep_new_audio.chapters = Vec::new();
+    ep_new_audio.audio_url = "https://example.test/b.mp3".into();
+    db.upsert_episodes(&[ep_new_audio]).unwrap();
+    let detail2 = db.episode_detail("ep-ch").unwrap().unwrap();
+    assert!(detail2.episode.chapters.is_empty());
+    let fetched2: Option<i64> = db
+        .connection()
+        .query_row(
+            "SELECT chapters_fetched_at FROM episode WHERE id = 'ep-ch'",
+            [],
+            |r| r.get(0),
+        )
+        .unwrap();
+    assert_eq!(fetched2, None);
+
+    // 3. Concurrent read-only WAL connection + podlist_fold scalar function + InterruptHandle.
+    let ro = LocalDatabase::open_read_only(&tmp_db).unwrap();
+    let _handle = ro.interrupt_handle();
+    let folded: String = ro
+        .connection()
+        .query_row("SELECT podlist_fold('Café Résumé')", [], |r| r.get(0))
+        .unwrap();
+    assert_eq!(folded, "cafe resume");
+
+    // 4. Android emulator 10.0.2.2 loopback + panel URL + Podcasting 2.0 JSON chapters.
+    let emu_addr = ServerAddress::parse("http://10.0.2.2:8787", true).unwrap();
+    assert_eq!(emu_addr.origin(), "http://10.0.2.2:8787");
+    let access = ServerAccess::new(Arc::new(MemorySecretsStore::default()));
+    let panel = access
+        .panel_url_with_transport(&emu_addr, |_| Ok(r#"{"ticket":"abc+123"}"#.into()))
+        .unwrap();
+    assert_eq!(panel, "http://10.0.2.2:8787/devices#manage=abc%2B123");
+
+    let json_ch = parse_json_chapters(
+        r#"{"chapters":[{"startTime":30,"title":"Part 2"},{"startTime":0,"title":"Intro","img":"https://example.test/c.jpg"},{"startTime":10,"title":"Hidden","toc":false}]}"#,
+    );
+    assert_eq!(json_ch.len(), 2);
+    assert_eq!(json_ch[0].title, "Intro");
+    assert_eq!(json_ch[1].title, "Part 2");
+
+    drop(ro);
+    drop(db);
+    let _ = fs::remove_file(&tmp_db);
+    let _ = fs::remove_file(tmp_db.with_extension("sqlite-wal"));
+    let _ = fs::remove_file(tmp_db.with_extension("sqlite-shm"));
+}

@@ -2,8 +2,9 @@
 
 use super::reducer;
 use super::types::{Operation, State};
+use serde::{Deserialize, Serialize};
 use serde_json::Value;
-use std::collections::BTreeSet;
+use std::collections::{BTreeSet, HashSet};
 
 pub const PROTOCOL_VERSION: i64 = 12;
 pub const LEGACY_VERSION: i64 = 4;
@@ -118,15 +119,38 @@ pub fn rebuild(
     operations: &[Operation],
     pending: &[Operation],
 ) -> (State, State) {
-    let confirmed = match snapshot {
-        Some(snap) => snap.clone(),
-        None => reducer::apply_operations(previous, operations, None).state,
+    rebuild_with_seen(previous, snapshot, operations, pending, None)
+}
+
+/// Commit a server pull (replaying any post-snapshot operations and honoring optional
+/// `seen` operation ID deduplication), then replay only edits still in the local outbox.
+pub fn rebuild_with_seen(
+    previous: &State,
+    snapshot: Option<&State>,
+    operations: &[Operation],
+    pending: &[Operation],
+    seen: Option<&HashSet<String>>,
+) -> (State, State) {
+    let base = snapshot.unwrap_or(previous);
+    let confirmed_seen = if snapshot.is_some() { None } else { seen };
+    let mut combined_seen: HashSet<String> = confirmed_seen.cloned().unwrap_or_default();
+    let confirmed = if operations.is_empty() {
+        base.clone()
+    } else {
+        let replayed = reducer::apply_operations(base, operations, confirmed_seen);
+        combined_seen.extend(replayed.applied);
+        replayed.state
     };
-    let local = reducer::apply_operations(&confirmed, pending, None).state;
+    let local = if pending.is_empty() {
+        confirmed.clone()
+    } else {
+        reducer::apply_operations(&confirmed, pending, Some(&combined_seen)).state
+    };
     (confirmed, local)
 }
 
-#[derive(Debug, Clone, PartialEq)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
 pub struct Replica {
     pub confirmed: State,
     pub local: State,

@@ -68,7 +68,10 @@ impl ServerAddress {
         {
             return Err(AccessError::InvalidOrigin);
         }
-        let is_loopback = matches!(host.as_str(), "localhost" | "127.0.0.1" | "[::1]");
+        let is_loopback = matches!(
+            host.as_str(),
+            "localhost" | "127.0.0.1" | "[::1]" | "10.0.2.2"
+        );
         let scheme_ok =
             scheme == "https" || (allow_insecure_localhost && scheme == "http" && is_loopback);
         if !scheme_ok {
@@ -271,5 +274,26 @@ impl ServerAccess {
         }
         self.save(origin, session.clone())?;
         Ok(session)
+    }
+
+    /// Request a one-time `/devices#manage=<ticket>` panel URL via `POST /api/access`.
+    pub fn panel_url_with_transport(
+        &self,
+        address: &ServerAddress,
+        post_access: impl FnOnce(&str) -> Result<String, String>,
+    ) -> Result<String, AccessError> {
+        #[derive(Deserialize)]
+        struct PanelResponse {
+            ticket: String,
+        }
+        let response = post_access(r#"{"action":"panel"}"#).map_err(AccessError::PairingFailed)?;
+        let parsed: PanelResponse = serde_json::from_str(&response)
+            .map_err(|_| AccessError::PairingFailed("Invalid server panel response.".into()))?;
+        if parsed.ticket.is_empty() {
+            return Err(AccessError::PairingFailed("Empty panel ticket.".into()));
+        }
+        let encoded: String =
+            url::form_urlencoded::byte_serialize(parsed.ticket.as_bytes()).collect();
+        Ok(format!("{}/devices#manage={encoded}", address.origin()))
     }
 }

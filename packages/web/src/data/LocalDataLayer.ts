@@ -16,6 +16,7 @@ import { type DownloadStatus, Downloads } from "../downloads/DownloadService.ts"
 import { resolveLocalChapters } from "../library/DownloadedChapters.ts"
 import { makeStandaloneChapters } from "../library/StandaloneChapters.ts"
 import { DownloadStore } from "../platform/DownloadStore.ts"
+import { getCoreWasm } from "../platform/CoreWasm.ts"
 import { SyncEngine } from "../sync/SyncEngine.ts"
 import { Offline, Transport } from "../sync/Transport.ts"
 import {
@@ -29,9 +30,47 @@ import {
   type ViewEpisode
 } from "./DataLayer.ts"
 
+const compileView = (
+  input: ViewQuery.ViewQueryInput,
+  now: Units.EpochMillis,
+  options?: ViewQuery.CompileOptions
+): ViewQuery.CompiledQuery => {
+  const core = getCoreWasm()
+  if (core) {
+    return core.compileView({
+      filter: input.filter,
+      sort: input.sort,
+      limit: input.limit,
+      now,
+      useFts5: options?.useFts5 ?? false,
+      allSubscribed: options?.allSubscribed ?? false
+    })
+  }
+  return ViewQuery.compile(input, now, options)
+}
+
+const compileViewCount = (
+  input: ViewQuery.ViewQueryInput,
+  now: Units.EpochMillis,
+  options?: ViewQuery.CompileOptions
+): ViewQuery.CompiledQuery => {
+  const core = getCoreWasm()
+  if (core) {
+    return core.compileViewCount({
+      filter: input.filter,
+      sort: input.sort,
+      limit: input.limit,
+      now,
+      useFts5: options?.useFts5 ?? false,
+      allSubscribed: options?.allSubscribed ?? false
+    })
+  }
+  return ViewQuery.compileCount(input, now, options)
+}
+
 const compiled = (state: State.State, viewId: string) => {
   const view = state.views.find((v) => v.id === viewId)
-  return view && ViewQuery.compile(view, Units.EpochMillis.make(Date.now()))
+  return view && compileView(view, Units.EpochMillis.make(Date.now()))
 }
 
 const SUMMARY_CACHE_MAX = 4096
@@ -342,7 +381,7 @@ export const LocalDataLayer = Layer.effect(
           return yield* withSql(episodesFor(compiled(state, viewId)))
         }),
       filterEpisodes: (input) =>
-        withSql(episodesFor(ViewQuery.compile(input, Units.EpochMillis.make(Date.now())))),
+        withSql(episodesFor(compileView(input, Units.EpochMillis.make(Date.now())))),
       episodePage: (source, offset, limit) =>
         Effect.gen(function* () {
           const input: ViewQuery.ViewQueryInput | undefined =
@@ -354,11 +393,11 @@ export const LocalDataLayer = Layer.effect(
             SELECT EXISTS (SELECT 1 FROM subscription WHERE unsubscribed_at IS NOT NULL) AS hasUnsub`
           const compileOptions = { allSubscribed: (unsubRow?.hasUnsub ?? 0) === 0 }
           const now = Units.EpochMillis.make(Date.now())
-          const countQuery = ViewQuery.compileCount(input, now, compileOptions)
+          const countQuery = compileViewCount(input, now, compileOptions)
           const [row] = yield* sql.unsafe<{ total: number }>(countQuery.sql, [...countQuery.params])
           const total = row?.total ?? 0
           if (total === 0 || offset >= total) return { items: [], total }
-          const itemsQuery = ViewQuery.compile(input, now, compileOptions)
+          const itemsQuery = compileView(input, now, compileOptions)
           const itemsSql =
             input.limit !== null
               ? `SELECT * FROM (${itemsQuery.sql}) LIMIT ? OFFSET ?`
@@ -401,7 +440,7 @@ export const LocalDataLayer = Layer.effect(
 
           for (let i = 0; i < state.views.length; i++) {
             const view = state.views[i]!
-            const query = ViewQuery.compileCount(view, now, options)
+            const query = compileViewCount(view, now, options)
             const neededParams = 1 + query.params.length
             if (neededParams > VIEW_COUNT_MAX_PARAMS_PER_BATCH) {
               yield* flushBatch()

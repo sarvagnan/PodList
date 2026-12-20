@@ -26,8 +26,16 @@ object FeedPolling {
         checkedAt + maxOf(maxOf(intervalMinutes, MinimumMinutes) * 60_000, backoffMillis(failures))
 
     fun decide(checkedAt: Long?, failures: Int, now: Long, intervalMinutes: Long): Decision {
-        val next = checkedAt?.let { nextCheckAt(it, failures, intervalMinutes) }
-        return Decision(next == null || now >= next, next)
+        val raw = uniffi.podlist_core_ffi.coreFeedPollDecisionJson(
+            checkedAt,
+            failures.toLong(),
+            now,
+            maxOf(intervalMinutes, MinimumMinutes) * 60_000L,
+        )
+        val obj = ProtocolJson.parseToJsonElement(raw) as kotlinx.serialization.json.JsonObject
+        val due = (obj["due"] as kotlinx.serialization.json.JsonPrimitive).content.toBoolean()
+        val next = (obj["nextCheckAt"] as? kotlinx.serialization.json.JsonPrimitive)?.content?.toLongOrNull()
+        return Decision(due, next)
     }
 }
 

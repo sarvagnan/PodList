@@ -1,6 +1,7 @@
 import { useAtomSet, useAtomValue } from "@effect/atom-react"
 import type { Subscriptions } from "@podlist/api"
 import { Mentions } from "@podlist/domain"
+import { getCoreWasm } from "../../platform/CoreWasm.ts"
 import { Link } from "@tanstack/react-router"
 import { AsyncResult } from "effect/reactivity"
 import { useEffect, useMemo, useRef, useState } from "react"
@@ -147,12 +148,15 @@ function LoadedPodcast({
       .sort((left, right) => right.published - left.published)
       .map((episode) => ({
         episode,
-        searchable: Mentions.fold(
-          `${episode.title} ${showNotesText(episode.description).join(" ")}`
-        )
+        searchable:
+          getCoreWasm()?.foldMentions(
+            `${episode.title} ${showNotesText(episode.description).join(" ")}`
+          ) ?? Mentions.fold(`${episode.title} ${showNotesText(episode.description).join(" ")}`)
       }))
   }, [podcast.episodes])
-  const words = Mentions.fold(query.trim()).split(/\s+/).filter(Boolean)
+  const words = (getCoreWasm()?.foldMentions(query.trim()) ?? Mentions.fold(query.trim()))
+    .split(/\s+/)
+    .filter(Boolean)
   const matching = episodes.filter(({ searchable }) =>
     words.every((word) => searchable.includes(word))
   )

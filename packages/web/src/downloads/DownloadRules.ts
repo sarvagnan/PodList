@@ -3,6 +3,7 @@ import { Duration, Effect, Layer, Stream, SubscriptionRef } from "effect"
 import * as Reactivity from "effect/reactivity/Reactivity"
 import { SqlClient } from "effect/sql"
 import { entryMembershipKey, episodeFactsKey } from "../data/DataLayer.ts"
+import { getCoreWasm } from "../platform/CoreWasm.ts"
 import { catalogueKey, SyncEngine } from "../sync/SyncEngine.ts"
 import { Downloads } from "./DownloadService.ts"
 
@@ -84,7 +85,10 @@ export const DownloadRulesLive = Layer.effectDiscard(
           })
         }
       }
-      const plan = DownloadPlanner.planDownloads(rules, episodes, stored)
+      const core = getCoreWasm()
+      const plan = core
+        ? core.planDownloads({ rules, episodes, stored })
+        : DownloadPlanner.planDownloads(rules, episodes, stored)
       for (const id of plan.discard) yield* downloads.remove(id)
       const busy = [...status.values()].filter((s) => s._tag === "Downloading").length
       const slots = Math.max(0, atOnce - busy)

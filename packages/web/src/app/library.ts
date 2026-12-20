@@ -5,6 +5,7 @@ import { DataLayer } from "../data/DataLayer.ts"
 import { pageControls } from "../data/PagedRead.ts"
 import { LibraryClient, LibraryError } from "../library/LibraryClient.ts"
 import { opmlImport } from "../library/OpmlImport.ts"
+import { getCoreWasm } from "../platform/CoreWasm.ts"
 import { LocalWork } from "../platform/LocalWork.ts"
 import { runtime } from "./runtime.ts"
 
@@ -112,6 +113,10 @@ export const exportOpmlAtom = runtime.fn(() =>
       const more = pageControls(items)?.more
       if (!more) break
       items = yield* Effect.tryPromise(() => more())
+    }
+    const core = getCoreWasm()
+    if (core) {
+      return core.writeOpml(items.map((s) => ({ title: s.title, feedUrl: s.feedUrl })))
     }
     const xmlEscape = (s: string) =>
       s

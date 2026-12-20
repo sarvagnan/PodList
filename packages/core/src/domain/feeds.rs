@@ -1000,7 +1000,8 @@ pub fn conditional_feed_headers(validators: Option<&FeedValidators>) -> BTreeMap
     headers
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
 pub struct FeedPollDecision {
     pub due: bool,
     pub next_check_at: Option<i64>,

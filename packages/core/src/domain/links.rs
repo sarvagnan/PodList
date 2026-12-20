@@ -25,23 +25,58 @@ pub enum PodListLink {
     Podcast(String),
 }
 
+fn is_valid_id(value: &str) -> bool {
+    !value.is_empty()
+        && value != "."
+        && value != ".."
+        && !value.contains('/')
+        && !value.contains('\\')
+        && !value.chars().any(|c| (c as u32) < 32)
+}
+
+fn is_valid_feed_address(value: &str) -> bool {
+    let trimmed = value.trim();
+    if trimmed != value || trimmed.chars().any(char::is_whitespace) {
+        return false;
+    }
+    let lower = trimmed.to_ascii_lowercase();
+    if !lower.starts_with("http://") && !lower.starts_with("https://") {
+        return false;
+    }
+    let Ok(parsed) = Url::parse(trimmed) else {
+        return false;
+    };
+    parsed.host_str().is_some_and(|h| !h.is_empty())
+        && parsed.username().is_empty()
+        && parsed.password().is_none()
+}
+
 impl PodListLink {
     pub fn parse(raw: &str) -> Option<Self> {
-        let parsed = Url::parse(raw.trim()).ok()?;
-        if parsed.scheme() != "podlist" {
+        if raw.len() > 16_384 {
             return None;
         }
-        let host = parsed.host_str()?;
-        let path = parsed.path().trim_start_matches('/');
-        if path.is_empty() {
+        let rest = raw.strip_prefix("podlist://").or_else(|| {
+            let prefix = raw.get(..10)?;
+            prefix
+                .eq_ignore_ascii_case("podlist://")
+                .then(|| &raw[10..])
+        })?;
+        let (kind_raw, segment) = rest.split_once('/')?;
+        if segment.is_empty()
+            || segment.contains('/')
+            || segment.contains('?')
+            || segment.contains('#')
+        {
             return None;
         }
-        let decoded = percent_decode(path)?;
-        match host {
-            "episode" => Some(Self::Episode(decoded)),
-            "view" => Some(Self::View(decoded)),
-            "playlist" => Some(Self::Playlist(decoded)),
-            "podcast" => Some(Self::Podcast(decoded)),
+        let kind = kind_raw.to_ascii_lowercase();
+        let decoded = percent_decode(segment)?;
+        match kind.as_str() {
+            "episode" if is_valid_id(&decoded) => Some(Self::Episode(decoded)),
+            "view" if is_valid_id(&decoded) => Some(Self::View(decoded)),
+            "playlist" if is_valid_id(&decoded) => Some(Self::Playlist(decoded)),
+            "podcast" if is_valid_feed_address(&decoded) => Some(Self::Podcast(decoded)),
             _ => None,
         }
     }

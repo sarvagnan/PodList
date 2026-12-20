@@ -2,31 +2,44 @@
 //!
 //! Apple (`apps/apple`) and Android (`apps/android`) keep their native audio
 //! engines (`AVFoundation` / `Media3`) and OS secure storage (`Keychain` /
-//! `Keystore` via [`CoreSecretsStore`]) while sharing one Rust core.
+//! `Keystore` via [`CoreSecretsStore`]) while sharing one Rust core and one
+//! bundled SQLite engine ([`CoreSqliteDb`] / [`CoreLibrary`]).
 
+use podlist_core::domain::artwork;
 use podlist_core::domain::downloads::{EpisodeFacts, RuleFacts, StoredFacts, plan_downloads};
 use podlist_core::domain::edit_history::inverse_changes;
-use podlist_core::domain::feeds::parse_feed;
-use podlist_core::domain::id3_chapters::from_id3;
+use podlist_core::domain::episode_identity::{
+    EpisodeCandidateIndex, EpisodeIdentity, match_episode,
+};
+use podlist_core::domain::feeds::{feed_poll_decision, parse_duration, parse_feed};
+use podlist_core::domain::id3_chapters::{from_id3, id3_tag_byte_length, parse_json_chapters};
 use podlist_core::domain::links::PodListLink;
 use podlist_core::domain::listening;
 use podlist_core::domain::mentions;
 use podlist_core::domain::opml::{self, OpmlPodcast};
+use podlist_core::domain::playback_session::{
+    at_audio_end, hold_loaded, should_report, source_candidates,
+};
 use podlist_core::domain::playlist::is_finished;
-use podlist_core::domain::protocol::{PROTOCOL_VERSION, required_version};
+use podlist_core::domain::protocol::{
+    PROTOCOL_VERSION, minimum_version, required_version, unknown_operations,
+};
 use podlist_core::domain::reducer::{apply, apply_operations, resolve_audio_settings};
+use podlist_core::domain::show_notes::plain_show_notes;
 use podlist_core::domain::types::{
-    AudioSettings, Change, ListeningLog, Operation, Played, State, ViewFilter, ViewSort,
+    AudioSettings, Change, Chapter, DeviceKind, ListeningLog, Operation, Played, State, ViewFilter,
+    ViewSort,
 };
 use podlist_core::domain::view_query::{self, CompileOptions, SqlParam, ViewQueryInput};
 use podlist_core::platform::{SecretError, SecretsStore};
-use podlist_core::storage::{LocalDatabase, plain_show_notes};
+use podlist_core::storage::{DownloadRecord, LocalDatabase, SqlBridgeValue, SqliteBridge};
 use podlist_core::sync::{
-    HttpTransport, ServerAccess, ServerAddress, SyncClient, SyncTransport, export_opml,
-    refresh_due_feeds, search_directory, subscribe_feed,
+    HttpTransport, PairingLink, ServerAccess, ServerAddress, SyncClient, SyncTransport,
+    export_opml, refresh_due_feeds, search_directory, subscribe_feed,
 };
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
+use std::collections::HashSet;
 use std::fmt;
 use std::sync::{Arc, Mutex};
 
@@ -96,6 +109,11 @@ pub fn core_protocol_version() -> i64 {
 }
 
 #[uniffi::export]
+pub fn core_minimum_protocol_version(tag: String) -> Option<i64> {
+    minimum_version(&tag)
+}
+
+#[uniffi::export]
 pub fn core_fold_mentions(text: String) -> String {
     mentions::fold(&text)
 }
@@ -112,8 +130,167 @@ pub fn core_required_protocol_version(tags: Vec<String>) -> i64 {
 }
 
 #[uniffi::export]
+pub fn core_unknown_operations_json(operations_json: String) -> Result<Vec<String>, CoreFfiError> {
+    let ops: Vec<Value> = serde_json::from_str(&operations_json).map_err(err_msg)?;
+    Ok(unknown_operations(&ops))
+}
+
+#[uniffi::export]
 pub fn core_is_finished(position: f64, duration: Option<f64>, threshold: Option<f64>) -> bool {
     is_finished(position, duration, threshold)
+}
+
+#[uniffi::export]
+pub fn core_parse_duration(raw: String) -> Option<f64> {
+    parse_duration(Some(&raw))
+}
+
+#[uniffi::export]
+pub fn core_id3_tag_size(bytes: Vec<u8>) -> Option<u64> {
+    id3_tag_byte_length(&bytes).map(|n| n as u64)
+}
+
+#[uniffi::export]
+pub fn core_parse_json_chapters_json(raw: String) -> Result<String, CoreFfiError> {
+    let chapters = parse_json_chapters(&raw);
+    serde_json::to_string(&chapters).map_err(err_msg)
+}
+
+#[uniffi::export]
+pub fn core_playback_should_report(
+    position: f64,
+    last: f64,
+    finished: bool,
+    pending: bool,
+) -> bool {
+    should_report(position, last, finished, pending)
+}
+
+#[uniffi::export]
+pub fn core_playback_hold_loaded(playing: bool, finished: bool, ended: bool) -> bool {
+    hold_loaded(playing, finished, ended)
+}
+
+#[uniffi::export]
+pub fn core_playback_at_audio_end(sleep_at_end: bool, has_next: bool) -> String {
+    match at_audio_end(sleep_at_end, has_next) {
+        podlist_core::domain::playback_session::AudioEndAction::Sleep => "sleep".into(),
+        podlist_core::domain::playback_session::AudioEndAction::Advance => "advance".into(),
+        podlist_core::domain::playback_session::AudioEndAction::Stop => "stop".into(),
+    }
+}
+
+#[uniffi::export]
+pub fn core_playback_source_candidates_json(
+    url: String,
+    proxy: Option<String>,
+    boost: bool,
+) -> Result<String, CoreFfiError> {
+    let list = source_candidates(&url, proxy.as_deref(), boost);
+    serde_json::to_string(&list).map_err(err_msg)
+}
+
+#[uniffi::export]
+pub fn core_feed_poll_decision_json(
+    checked_at: Option<i64>,
+    failures: i64,
+    now: i64,
+    interval_millis: i64,
+) -> Result<String, CoreFfiError> {
+    let d = feed_poll_decision(checked_at, failures, now, interval_millis);
+    serde_json::to_string(&d).map_err(err_msg)
+}
+
+#[uniffi::export]
+pub fn core_match_episodes_json(
+    incoming_json: String,
+    stored_json: String,
+    complete_feed: bool,
+) -> Result<String, CoreFfiError> {
+    #[derive(Deserialize)]
+    #[serde(rename_all = "camelCase")]
+    struct StoredItem {
+        id: String,
+        #[serde(flatten)]
+        identity: EpisodeIdentity,
+    }
+    impl podlist_core::domain::episode_identity::HasEpisodeIdentity for StoredItem {
+        fn guid(&self) -> &str {
+            &self.identity.guid
+        }
+        fn audio_url(&self) -> &str {
+            &self.identity.audio_url
+        }
+        fn title(&self) -> &str {
+            &self.identity.title
+        }
+        fn published(&self) -> i64 {
+            self.identity.published
+        }
+    }
+    let incoming: Vec<EpisodeIdentity> = serde_json::from_str(&incoming_json).map_err(err_msg)?;
+    let stored: Vec<StoredItem> = serde_json::from_str(&stored_json).map_err(err_msg)?;
+    let guids: Option<HashSet<String>> =
+        complete_feed.then(|| incoming.iter().map(|e| e.guid.clone()).collect());
+    let index = EpisodeCandidateIndex::new(&stored);
+    let matched: Vec<Option<String>> = incoming
+        .iter()
+        .map(|ep| {
+            let cands = index.candidates(ep);
+            match_episode(ep, cands, guids.as_ref()).map(|m| m.id.clone())
+        })
+        .collect();
+    serde_json::to_string(&matched).map_err(err_msg)
+}
+
+#[uniffi::export]
+pub fn core_listening_sample_json(
+    before_json: Option<String>,
+    after_json: String,
+    speed: f64,
+    offset_minutes: i64,
+) -> Result<String, CoreFfiError> {
+    let before: Option<listening::Sample> = match before_json {
+        Some(ref s) if !s.is_empty() => Some(serde_json::from_str(s).map_err(err_msg)?),
+        _ => None,
+    };
+    let after: listening::Sample = serde_json::from_str(&after_json).map_err(err_msg)?;
+    let out = listening::sample(before, after, speed, offset_minutes);
+    serde_json::to_string(&out).map_err(err_msg)
+}
+
+#[uniffi::export]
+pub fn core_chapter_at_position_json(
+    chapters_json: String,
+    position: Option<f64>,
+) -> Result<Option<String>, CoreFfiError> {
+    let chapters: Vec<Chapter> = serde_json::from_str(&chapters_json).map_err(err_msg)?;
+    let found = artwork::chapter_at_position(&chapters, position);
+    match found {
+        Some(ch) => Ok(Some(serde_json::to_string(ch).map_err(err_msg)?)),
+        None => Ok(None),
+    }
+}
+
+#[uniffi::export]
+pub fn core_parse_server_address(
+    input: String,
+    allow_insecure_localhost: bool,
+) -> Result<String, CoreFfiError> {
+    let addr = ServerAddress::parse(&input, allow_insecure_localhost).map_err(err_msg)?;
+    Ok(addr.origin().to_string())
+}
+
+#[uniffi::export]
+pub fn core_parse_pairing_link_json(input: String) -> Option<String> {
+    PairingLink::parse(&input).map(|l| {
+        json!({
+            "origin": l.origin,
+            "code": l.code,
+            "serverId": l.server_id,
+        })
+        .to_string()
+    })
 }
 
 #[uniffi::export]
@@ -238,17 +415,7 @@ pub fn core_parse_id3_chapters_json(bytes: Vec<u8>) -> Result<String, CoreFfiErr
     serde_json::to_string(&chapters).map_err(err_msg)
 }
 
-#[uniffi::export]
-pub fn core_listening_stats_json(
-    log_json: String,
-    played_json: String,
-    local_now: String,
-    offset_minutes: i64,
-) -> Result<String, CoreFfiError> {
-    let log: ListeningLog = serde_json::from_str(&log_json).map_err(err_msg)?;
-    let played: Vec<Played> = serde_json::from_str(&played_json).map_err(err_msg)?;
-    let dt: jiff::civil::DateTime = local_now.parse().map_err(err_msg)?;
-    let stats = listening::stats(&log, &played, dt, offset_minutes);
+fn serialize_stats(stats: listening::ListeningStats) -> Result<String, CoreFfiError> {
     #[derive(Serialize)]
     struct StatsOut {
         totals: Vec<Value>,
@@ -271,6 +438,41 @@ pub fn core_listening_stats_json(
         podcasts: stats.podcasts,
     };
     serde_json::to_string(&out).map_err(err_msg)
+}
+
+#[uniffi::export]
+pub fn core_listening_stats_json(
+    log_json: String,
+    played_json: String,
+    local_now: String,
+    offset_minutes: i64,
+) -> Result<String, CoreFfiError> {
+    let log: ListeningLog = serde_json::from_str(&log_json).map_err(err_msg)?;
+    let played: Vec<Played> = serde_json::from_str(&played_json).map_err(err_msg)?;
+    let dt: jiff::civil::DateTime = local_now.parse().map_err(err_msg)?;
+    serialize_stats(listening::stats(&log, &played, dt, offset_minutes))
+}
+
+#[uniffi::export]
+pub fn core_listening_stats_with_bounds_json(
+    log_json: String,
+    played_json: String,
+    local_now: String,
+    now_ms: i64,
+    week_start_ms: i64,
+    month_start_ms: i64,
+) -> Result<String, CoreFfiError> {
+    let log: ListeningLog = serde_json::from_str(&log_json).map_err(err_msg)?;
+    let played: Vec<Played> = serde_json::from_str(&played_json).map_err(err_msg)?;
+    let dt: jiff::civil::DateTime = local_now.parse().map_err(err_msg)?;
+    serialize_stats(listening::stats_with_bounds(
+        &log,
+        &played,
+        dt,
+        now_ms,
+        week_start_ms,
+        month_start_ms,
+    ))
 }
 
 #[uniffi::export]
@@ -314,13 +516,193 @@ pub fn core_plan_downloads_json(
 }
 
 // ============================================================================
+// Bundled Rust SQLite Engine Bridge (`CoreSqliteDb`)
+// Replaces duplicate native SQLite drivers (androidx.sqlite / -lsqlite3) on
+// Android and Apple while preserving statement caching, `podlist_fold`,
+// `sqlite3_interrupt` cancellation, and `update_hook` change tracking.
+// ============================================================================
+
+#[derive(Debug, Clone, uniffi::Enum)]
+pub enum CoreSqlValue {
+    Null,
+    Integer { value: i64 },
+    Real { value: f64 },
+    Text { value: String },
+    Blob { value: Vec<u8> },
+}
+
+impl From<CoreSqlValue> for SqlBridgeValue {
+    fn from(v: CoreSqlValue) -> Self {
+        match v {
+            CoreSqlValue::Null => Self::Null,
+            CoreSqlValue::Integer { value } => Self::Integer(value),
+            CoreSqlValue::Real { value } => Self::Real(value),
+            CoreSqlValue::Text { value } => Self::Text(value),
+            CoreSqlValue::Blob { value } => Self::Blob(value),
+        }
+    }
+}
+
+impl From<SqlBridgeValue> for CoreSqlValue {
+    fn from(v: SqlBridgeValue) -> Self {
+        match v {
+            SqlBridgeValue::Null => Self::Null,
+            SqlBridgeValue::Integer(value) => Self::Integer { value },
+            SqlBridgeValue::Real(value) => Self::Real { value },
+            SqlBridgeValue::Text(value) => Self::Text { value },
+            SqlBridgeValue::Blob(value) => Self::Blob { value },
+        }
+    }
+}
+
+#[derive(Debug, Clone, uniffi::Record)]
+pub struct CoreSqlResult {
+    pub columns: Vec<String>,
+    pub rows: Vec<Vec<CoreSqlValue>>,
+}
+
+#[derive(Debug, Clone, uniffi::Record)]
+pub struct CoreTableChange {
+    pub action: String,
+    pub table: String,
+    pub rowid: i64,
+}
+
+#[derive(Debug, Clone, uniffi::Record)]
+pub struct CoreWalCheckpoint {
+    pub busy: i32,
+    pub log_frames: i32,
+    pub checkpointed_frames: i32,
+}
+
+#[derive(uniffi::Object)]
+pub struct CoreCancelHandle {
+    handle: Arc<podlist_core::storage::sqlite_bridge::InterruptHandleReexport>,
+}
+
+#[uniffi::export]
+impl CoreCancelHandle {
+    pub fn cancel(&self) {
+        self.handle.interrupt();
+    }
+}
+
+#[derive(uniffi::Object)]
+pub struct CoreSqliteDb {
+    inner: Mutex<SqliteBridge>,
+    interrupt: Arc<podlist_core::storage::sqlite_bridge::InterruptHandleReexport>,
+}
+
+#[uniffi::export]
+impl CoreSqliteDb {
+    #[uniffi::constructor]
+    pub fn open(path: String, read_only: bool) -> Result<Arc<Self>, CoreFfiError> {
+        let bridge = SqliteBridge::open(&path, read_only).map_err(err_msg)?;
+        let interrupt = Arc::new(bridge.interrupt_handle());
+        Ok(Arc::new(Self {
+            inner: Mutex::new(bridge),
+            interrupt,
+        }))
+    }
+
+    #[uniffi::constructor]
+    pub fn open_in_memory() -> Result<Arc<Self>, CoreFfiError> {
+        let bridge = SqliteBridge::open_in_memory().map_err(err_msg)?;
+        let interrupt = Arc::new(bridge.interrupt_handle());
+        Ok(Arc::new(Self {
+            inner: Mutex::new(bridge),
+            interrupt,
+        }))
+    }
+
+    pub fn cancel_handle(&self) -> Arc<CoreCancelHandle> {
+        Arc::new(CoreCancelHandle {
+            handle: Arc::clone(&self.interrupt),
+        })
+    }
+
+    pub fn execute(&self, sql: String, params: Vec<CoreSqlValue>) -> Result<u64, CoreFfiError> {
+        let guard = self.inner.lock().map_err(err_msg)?;
+        let converted: Vec<SqlBridgeValue> = params.into_iter().map(SqlBridgeValue::from).collect();
+        let changed = guard.execute(&sql, &converted).map_err(err_msg)?;
+        Ok(changed as u64)
+    }
+
+    pub fn execute_batch(&self, sql: String) -> Result<(), CoreFfiError> {
+        let guard = self.inner.lock().map_err(err_msg)?;
+        guard.execute_batch(&sql).map_err(err_msg)
+    }
+
+    pub fn query(
+        &self,
+        sql: String,
+        params: Vec<CoreSqlValue>,
+    ) -> Result<CoreSqlResult, CoreFfiError> {
+        let guard = self.inner.lock().map_err(err_msg)?;
+        let converted: Vec<SqlBridgeValue> = params.into_iter().map(SqlBridgeValue::from).collect();
+        let res = guard.query(&sql, &converted).map_err(err_msg)?;
+        Ok(CoreSqlResult {
+            columns: res.columns,
+            rows: res
+                .rows
+                .into_iter()
+                .map(|r| r.into_iter().map(CoreSqlValue::from).collect())
+                .collect(),
+        })
+    }
+
+    pub fn last_insert_rowid(&self) -> Result<i64, CoreFfiError> {
+        let guard = self.inner.lock().map_err(err_msg)?;
+        Ok(guard.last_insert_rowid())
+    }
+
+    pub fn enable_update_log(&self, enabled: bool) -> Result<(), CoreFfiError> {
+        let mut guard = self.inner.lock().map_err(err_msg)?;
+        guard.enable_update_log(enabled).map_err(err_msg)
+    }
+
+    pub fn drain_update_log(&self) -> Result<Vec<CoreTableChange>, CoreFfiError> {
+        let guard = self.inner.lock().map_err(err_msg)?;
+        Ok(guard
+            .drain_update_log()
+            .into_iter()
+            .map(|c| CoreTableChange {
+                action: c.action,
+                table: c.table,
+                rowid: c.rowid,
+            })
+            .collect())
+    }
+
+    pub fn wal_checkpoint_passive(&self) -> Result<CoreWalCheckpoint, CoreFfiError> {
+        let guard = self.inner.lock().map_err(err_msg)?;
+        let cp = guard.wal_checkpoint_passive().map_err(err_msg)?;
+        Ok(CoreWalCheckpoint {
+            busy: cp.busy,
+            log_frames: cp.log_frames,
+            checkpointed_frames: cp.checkpointed_frames,
+        })
+    }
+}
+
+// ============================================================================
 // Stateful Shared-Schema SQLite & Sync Core Object
 // ============================================================================
 
 #[derive(uniffi::Object)]
 pub struct CoreLibrary {
     db: Mutex<LocalDatabase>,
+    sync_lock: Mutex<()>,
     access: ServerAccess,
+}
+
+fn parse_device_kind(kind: &str) -> DeviceKind {
+    match kind {
+        "android" => DeviceKind::Android,
+        "pwa" => DeviceKind::Pwa,
+        "web" => DeviceKind::Web,
+        _ => DeviceKind::Desktop,
+    }
 }
 
 #[uniffi::export]
@@ -334,6 +716,7 @@ impl CoreLibrary {
         let access = ServerAccess::new(Arc::new(SecretsBridge { inner: secrets }));
         Ok(Arc::new(Self {
             db: Mutex::new(db),
+            sync_lock: Mutex::new(()),
             access,
         }))
     }
@@ -344,8 +727,30 @@ impl CoreLibrary {
         let access = ServerAccess::new(Arc::new(SecretsBridge { inner: secrets }));
         Ok(Arc::new(Self {
             db: Mutex::new(db),
+            sync_lock: Mutex::new(()),
             access,
         }))
+    }
+
+    pub fn get_meta(&self, key: String) -> Result<Option<String>, CoreFfiError> {
+        let db = self.db.lock().map_err(err_msg)?;
+        db.get_meta(&key).map_err(err_msg)
+    }
+
+    pub fn set_meta(&self, key: String, value: String) -> Result<(), CoreFfiError> {
+        let db = self.db.lock().map_err(err_msg)?;
+        db.set_meta(&key, &value).map_err(err_msg)
+    }
+
+    pub fn delete_meta(&self, key: String) -> Result<(), CoreFfiError> {
+        let db = self.db.lock().map_err(err_msg)?;
+        db.delete_meta(&key).map_err(err_msg)
+    }
+
+    pub fn list_meta_by_prefix_json(&self, prefix: String) -> Result<String, CoreFfiError> {
+        let db = self.db.lock().map_err(err_msg)?;
+        let entries = db.list_meta_by_prefix(&prefix).map_err(err_msg)?;
+        serde_json::to_string(&entries).map_err(err_msg)
     }
 
     pub fn load_state_json(&self) -> Result<String, CoreFfiError> {
@@ -466,6 +871,45 @@ impl CoreLibrary {
         serde_json::to_string(&json_rows).map_err(err_msg)
     }
 
+    pub fn list_downloads_json(&self) -> Result<String, CoreFfiError> {
+        let db = self.db.lock().map_err(err_msg)?;
+        let items = db.list_downloads().map_err(err_msg)?;
+        let out: Vec<Value> = items
+            .into_iter()
+            .map(|d| {
+                json!({
+                    "episodeId": d.episode_id,
+                    "manual": d.manual,
+                    "bytes": d.bytes,
+                    "savedAt": d.saved_at,
+                })
+            })
+            .collect();
+        serde_json::to_string(&out).map_err(err_msg)
+    }
+
+    pub fn record_download(
+        &self,
+        episode_id: String,
+        manual: bool,
+        bytes: i64,
+        saved_at: i64,
+    ) -> Result<(), CoreFfiError> {
+        let db = self.db.lock().map_err(err_msg)?;
+        db.record_download(&DownloadRecord {
+            episode_id,
+            manual,
+            bytes,
+            saved_at,
+        })
+        .map_err(err_msg)
+    }
+
+    pub fn delete_download(&self, episode_id: String) -> Result<(), CoreFfiError> {
+        let db = self.db.lock().map_err(err_msg)?;
+        db.delete_download(&episode_id).map_err(err_msg)
+    }
+
     pub fn pair_server(
         &self,
         origin: String,
@@ -486,17 +930,60 @@ impl CoreLibrary {
         serde_json::to_string(&session).map_err(err_msg)
     }
 
+    pub fn pairing_panel_url(
+        &self,
+        origin: String,
+        allow_insecure_localhost: bool,
+    ) -> Result<String, CoreFfiError> {
+        let addr = ServerAddress::parse(&origin, allow_insecure_localhost).map_err(err_msg)?;
+        let transport = HttpTransport::new(addr.clone(), self.access.clone());
+        self.access
+            .panel_url_with_transport(&addr, |body| {
+                transport
+                    .request("POST", "/api/access", Some(body))
+                    .map_err(|e| e.to_string())
+            })
+            .map_err(err_msg)
+    }
+
+    pub fn server_bearer_token(&self, origin: String) -> Option<String> {
+        self.access.lookup(&origin).map(|s| s.token)
+    }
+
+    /// Non-blocking sync pass: serializes overlapping syncs via `sync_lock` while
+    /// acquiring `self.db` only for short SQLite commits (never across HTTP calls).
     pub fn sync_server(
         &self,
         origin: String,
         device_name: String,
         allow_insecure_localhost: bool,
     ) -> Result<String, CoreFfiError> {
+        self.sync_server_as(
+            origin,
+            device_name,
+            "desktop".into(),
+            "PodList Desktop".into(),
+            allow_insecure_localhost,
+        )
+    }
+
+    pub fn sync_server_as(
+        &self,
+        origin: String,
+        device_name: String,
+        device_kind: String,
+        user_agent: String,
+        allow_insecure_localhost: bool,
+    ) -> Result<String, CoreFfiError> {
+        let _sync_guard = self.sync_lock.lock().map_err(err_msg)?;
         let addr = ServerAddress::parse(&origin, allow_insecure_localhost).map_err(err_msg)?;
-        let transport = HttpTransport::new(addr, self.access.clone());
-        let mut client = SyncClient::new(transport);
-        let mut db = self.db.lock().map_err(err_msg)?;
-        client.sync(&mut db, &device_name).map_err(err_msg)?;
+        let transport = HttpTransport::new(addr, self.access.clone()).with_user_agent(user_agent);
+        let mut client =
+            SyncClient::new(transport).with_device_kind(parse_device_kind(&device_kind));
+        client
+            .sync_with_db_mutex(&self.db, &device_name)
+            .map_err(err_msg)?;
+        let db = self.db.lock().map_err(err_msg)?;
         let state = db.load_state().map_err(err_msg)?;
         serde_json::to_string(&state).map_err(err_msg)
     }
@@ -547,10 +1034,46 @@ mod tests {
     }
 
     #[test]
-    fn ffi_domain_and_library_roundtrip() {
+    fn ffi_domain_sqlite_bridge_and_library_roundtrip() {
         assert_eq!(core_protocol_version(), 12);
+        assert_eq!(
+            core_minimum_protocol_version("SetAudioSettings".into()),
+            Some(12)
+        );
         assert_eq!(core_fold_mentions("Café".into()), "cafe");
         assert!(core_is_finished(95.0, Some(100.0), Some(10.0)));
+        assert_eq!(core_parse_duration("01:02:03".into()), Some(3723.0));
+        assert_eq!(
+            core_parse_server_address("http://10.0.2.2:8787".into(), true).unwrap(),
+            "http://10.0.2.2:8787"
+        );
+
+        // Verify CoreSqliteDb (bundled rusqlite engine bridge)
+        let sql_db = CoreSqliteDb::open_in_memory().unwrap();
+        sql_db.enable_update_log(true).unwrap();
+        sql_db
+            .execute_batch("CREATE TABLE items (id INTEGER PRIMARY KEY, name TEXT);".into())
+            .unwrap();
+        sql_db
+            .execute(
+                "INSERT INTO items (id, name) VALUES (?, podlist_fold(?))".into(),
+                vec![
+                    CoreSqlValue::Integer { value: 1 },
+                    CoreSqlValue::Text {
+                        value: "Café".into(),
+                    },
+                ],
+            )
+            .unwrap();
+        let res = sql_db
+            .query("SELECT id, name FROM items".into(), vec![])
+            .unwrap();
+        assert_eq!(res.columns, vec!["id", "name"]);
+        assert_eq!(res.rows.len(), 1);
+        assert!(matches!(res.rows[0][1], CoreSqlValue::Text { ref value } if value == "cafe"));
+        let changes = sql_db.drain_update_log().unwrap();
+        assert_eq!(changes.len(), 1);
+        assert_eq!(changes[0].table, "items");
 
         let lib =
             CoreLibrary::open_in_memory(Box::new(MemSecrets(Mutex::new(HashMap::new())))).unwrap();

@@ -794,7 +794,7 @@ class AppModel(application: Application) : AndroidViewModel(application) {
                                 while (canContinue() && upgrade.indexNextBatch()) delay(16)
                             }
                         }
-                    } catch (error: androidx.sqlite.SQLiteException) {
+                    } catch (error: app.podlist.data.PodListSqliteException) {
                         android.util.Log.w("PodList", "Search indexing paused until the next Library open", error)
                     }
                 }

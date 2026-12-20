@@ -59,7 +59,7 @@ class DatabaseTest {
         val fixture = document(protocol.resolve("migrations.json")).jsonObject.getValue("mentions").jsonObject
         val path = Files.createTempFile("podlist-mentions-", ".sqlite")
         try {
-            androidx.sqlite.driver.bundled.BundledSQLiteDriver().open(path.toString()).use { connection ->
+            RustSqliteDriver.open(path.toString()).use { connection ->
                 fun execute(sql: String) = connection.prepare(sql).use { it.step() }
                 execute("CREATE TABLE android_migration (scope TEXT NOT NULL, id INTEGER NOT NULL, name TEXT NOT NULL, PRIMARY KEY (scope, id))")
                 for ((scope, migrations) in listOf("shared" to SharedSchema.migrations.filter { it.id <= fixture.getValue("schemaVersion").jsonPrimitive.int }, "client" to SharedSchema.clientMigrations)) {

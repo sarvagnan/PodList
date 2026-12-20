@@ -2,13 +2,14 @@ package app.podlist.domain
 
 import kotlinx.serialization.json.JsonNull
 import kotlinx.serialization.json.JsonPrimitive
+import uniffi.podlist_core_ffi.coreIsFinished
 
 object PlayedRules {
     const val DefaultPlayedThreshold = 30.0
     const val HistoryLimit = 500
 
     fun isFinished(position: Double, duration: Double?, threshold: Double?): Boolean =
-        duration != null && position >= maxOf(0.0, duration - (threshold ?: DefaultPlayedThreshold))
+        coreIsFinished(position, duration, threshold)
 
     fun onPlayed(playlist: Playlist, episodeId: String, finishedHere: Boolean, at: Long): Playlist {
         val index = playlist.entries.indexOfFirst { it.episodeId == episodeId }

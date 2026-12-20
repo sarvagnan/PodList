@@ -20,5 +20,6 @@ pub mod playback_session;
 pub mod playlist;
 pub mod protocol;
 pub mod reducer;
+pub mod show_notes;
 pub mod types;
 pub mod view_query;

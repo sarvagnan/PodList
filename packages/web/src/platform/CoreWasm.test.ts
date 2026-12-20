@@ -81,8 +81,33 @@ describe("CoreWasm (podlist-core compiled to wasm32-unknown-unknown)", () => {
     )
 
     // Protocol version rules
+    expect(core.minimumProtocolVersion("SetAudioSettings")).toBe(12)
+    expect(core.minimumProtocolVersion("UnknownOp")).toBeNull()
     expect(core.requiredProtocolVersion(["SetAudioSettings"])).toBe(12)
+    expect(core.unknownOperations([{ change: { _tag: "FutureThing" } }])).toEqual(["FutureThing"])
     expect(core.isFinished(95, 100, 10)).toBe(true)
     expect(core.isFinished(50, 100, 10)).toBe(false)
+
+    // Playback, listening, chapters, show notes & feed polling
+    expect(core.playbackShouldReport(12, 10, false, false)).toBe(true)
+    expect(core.playbackHoldLoaded(false, true, false)).toBe(true)
+    expect(core.playbackAtAudioEnd(false, true)).toBe("advance")
+    expect(core.playbackSourceCandidates("https://a.test/1.mp3", "/api/proxy", true)).toEqual([
+      { url: "/api/proxy", boost: true },
+      { url: "https://a.test/1.mp3", boost: false }
+    ])
+    expect(core.foldMentionsBatch(["Café", "Straße"])).toEqual(["cafe", "strasse"])
+    expect(core.plainShowNotes("<p>Hello <b>world</b></p>")).toBe("Hello world")
+    expect(core.parseJsonChapters('{"chapters":[{"startTime":0,"title":"Intro"}]}')).toEqual([
+      { start: 0, title: "Intro", artwork: null, url: null }
+    ])
+    expect(
+      core.feedPollDecision({
+        checkedAt: 1_000,
+        failures: 0,
+        now: 1_000 + 3_600_000,
+        intervalMillis: 3_600_000
+      }).due
+    ).toBe(true)
   })
 })

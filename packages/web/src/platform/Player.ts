@@ -2,6 +2,7 @@ import { downloadGain } from "./DownloadAnalysis.ts"
 import { ContextReplay } from "./ContextReplay.ts"
 import { resumeContext } from "../lib/remembered.ts"
 import { PlaybackSession } from "@podlist/domain"
+import { getCoreWasm } from "./CoreWasm.ts"
 import { type Effects, effectsNode, hasEffects, supportsEffects } from "./Effects.ts"
 import { Context, Data, Effect, Layer, Queue, Stream } from "effect"
 
@@ -445,11 +446,11 @@ export class Player extends Context.Service<
         const prepare = (next: Track) => {
           track = next
           source = 0
-          candidates = PlaybackSession.sourceCandidates(
-            next.url,
-            next.proxyUrl ?? undefined,
-            !!next.volumeBoost || (hasEffects(next.effects) && supportsEffects())
-          )
+          const boost = !!next.volumeBoost || (hasEffects(next.effects) && supportsEffects())
+          const core = getCoreWasm()
+          candidates = core
+            ? core.playbackSourceCandidates(next.url, next.proxyUrl ?? null, boost)
+            : PlaybackSession.sourceCandidates(next.url, next.proxyUrl ?? undefined, boost)
         }
         const load = (next: Track) =>
           Effect.gen(function* () {
