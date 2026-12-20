@@ -7,8 +7,8 @@ class Socket {
   onmessage?: (event: { data: string }) => void
   onclose?: () => void
   onerror?: () => void
-  constructor(url: string) {
-    this.url = String(url)
+  constructor(url: string | URL) {
+    this.url = typeof url === "string" ? url : url.href
     Socket.opened.push(this)
   }
   close() {

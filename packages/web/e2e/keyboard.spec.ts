@@ -59,7 +59,7 @@ test("closing the Episode panel puts focus back on its row; modified clicks are 
 
   const popup = page.context().waitForEvent("page")
   await title.click({ modifiers: ["ControlOrMeta"] })
-  await expect((await popup).url()).toMatch(/\/episodes\//)
+  expect((await popup).url()).toMatch(/\/episodes\//)
   await expect(page).not.toHaveURL(/\?episode=/)
 })
 

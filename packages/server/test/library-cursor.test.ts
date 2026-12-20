@@ -372,7 +372,15 @@ describe("library cursor during a feed check", () => {
         { headers: { origin } }
       )
       socket.on("error", () => {})
-      socket.on("message", (data) => notices.push(JSON.parse(data.toString())))
+      socket.on("message", (data) =>
+        notices.push(
+          JSON.parse(
+            Buffer.isBuffer(data)
+              ? data.toString("utf8")
+              : Buffer.from(data as ArrayBuffer).toString("utf8")
+          )
+        )
+      )
       try {
         const check = yield* startCheck(before)
         // Several notification ticks pass while a's Episodes sit behind the hold.
@@ -410,7 +418,15 @@ describe("library cursor during a feed check", () => {
         const socket = new NodeWS.WebSocket(url, { headers: { origin } })
         socket.on("error", () => {})
         socket.once("message", (data) => {
-          resume(Effect.succeed(JSON.parse(data.toString())))
+          resume(
+            Effect.succeed(
+              JSON.parse(
+                Buffer.isBuffer(data)
+                  ? data.toString("utf8")
+                  : Buffer.from(data as ArrayBuffer).toString("utf8")
+              )
+            )
+          )
           socket.terminate()
         })
         return Effect.sync(() => socket.terminate())

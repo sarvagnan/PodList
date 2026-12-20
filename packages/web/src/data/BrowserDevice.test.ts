@@ -9,7 +9,7 @@ describe("browser profile identity and sequences", () => {
       const identities = await Promise.all(tabs.map((tab) => tab.allocate(false)))
       expect(new Set(identities.map((profile) => profile.id)).size).toBe(1)
       const allocated = await Promise.all(
-        Array.from({ length: 160 }, (_, i) => tabs[i % tabs.length]?.allocate(true))
+        Array.from({ length: 160 }, (_, i) => tabs[i % tabs.length]!.allocate(true))
       )
       expect(
         allocated.map((profile) => profile?.nextSequence).sort((a, b) => (a ?? 0) - (b ?? 0))

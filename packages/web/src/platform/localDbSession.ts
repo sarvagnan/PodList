@@ -47,7 +47,8 @@ export const createSqliteSession = (
   // WAL mode without shared-memory (-shm) support; fall back to PERSIST if WAL is unavailable.
   execPragma("PRAGMA locking_mode = EXCLUSIVE")
   const journalRows = execPragma("PRAGMA journal_mode = WAL")
-  const journalMode = String(journalRows[0]?.[0] ?? "").toLowerCase()
+  const rawJournalMode = journalRows[0]?.[0]
+  const journalMode = (typeof rawJournalMode === "string" ? rawJournalMode : "").toLowerCase()
   if (journalMode !== "wal") {
     execPragma("PRAGMA journal_mode = PERSIST")
   }
@@ -170,7 +171,8 @@ export const createSqliteSession = (
   }
 
   const exportDatabase = (): Uint8Array => {
-    const mode = String(execPragma("PRAGMA journal_mode")[0]?.[0] ?? "").toLowerCase()
+    const rawMode = execPragma("PRAGMA journal_mode")[0]?.[0]
+    const mode = (typeof rawMode === "string" ? rawMode : "").toLowerCase()
     if (mode !== "wal") {
       return sqlite3.serialize(db, "main")
     }

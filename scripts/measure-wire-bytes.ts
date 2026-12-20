@@ -232,7 +232,7 @@ const generateShowNotes = (podcastIdx: number, epIdx: number): string => {
     `we also dive into ${topicB}, comparing measurements across desktop, mobile, and self-hosted Linux servers.</p>`,
     `<h3>Timestamps &amp; Highlights</h3>`,
     `<ul>`,
-    `<li><strong>00:00</strong> — Opening notes, listener mailbag, and release notes for build ${2026}.${podcastIdx + 1}.${epIdx % 30}.</li>`,
+    `<li><strong>00:00</strong> — Opening notes, listener mailbag, and release notes for build 2026.${podcastIdx + 1}.${epIdx % 30}.</li>`,
     `<li><strong>${String(mins1).padStart(2, "0")}:15</strong> — Profiling wire bytes with ${guest}: measuring headers, framing, and body payloads on localhost and WAN links.</li>`,
     `<li><strong>${String(mins2).padStart(2, "0")}:42</strong> — Deep dive into ${topicA} with concrete benchmarks from commit <code>${slug}</code>.</li>`,
     `<li><strong>${String(mins3).padStart(2, "0")}:08</strong> — Tradeoffs around ${topicB}, memory limits, zip-bomb protection, and streaming backpressure.</li>`,

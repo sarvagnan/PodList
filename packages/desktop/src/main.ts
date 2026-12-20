@@ -1205,7 +1205,7 @@ if (!app.requestSingleInstanceLock()) {
     for (const arg of argv.slice(1)) receiveArgument(arg)
     showLibrary()
   })
-  app.whenReady().then(async () => {
+  void app.whenReady().then(async () => {
     config = await loadConfig()
     if (app.isPackaged && !hiddenWindow && !process.env.PODLIST_USER_DATA) {
       if (process.platform === "win32") app.setAsDefaultProtocolClient("podlist")

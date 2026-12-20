@@ -45,7 +45,9 @@ export const test = base.extend<{ desktop: DesktopFixture }>({
           await app.context().tracing.start({ screenshots: true, snapshots: true, sources: true })
           session.tracing = true
         } catch (error) {
-          diagnosticErrors.push(`Launch ${session.id} could not start tracing: ${error}`)
+          diagnosticErrors.push(
+            `Launch ${session.id} could not start tracing: ${error instanceof Error ? error.message : String(error)}`
+          )
         }
       }
       return app
@@ -68,7 +70,9 @@ export const test = base.extend<{ desktop: DesktopFixture }>({
               await page.screenshot({ path, timeout: 5000 })
               attachments.push({ name: "screenshot", path })
             } catch (error) {
-              diagnosticErrors.push(`Screenshot ${path}: ${error}`)
+              diagnosticErrors.push(
+                `Screenshot ${path}: ${error instanceof Error ? error.message : String(error)}`
+              )
             }
           })
         )
@@ -78,7 +82,9 @@ export const test = base.extend<{ desktop: DesktopFixture }>({
             await app.context().tracing.stop({ path })
             attachments.push({ name: "trace", path })
           } catch (error) {
-            diagnosticErrors.push(`Trace ${path}: ${error}`)
+            diagnosticErrors.push(
+              `Trace ${path}: ${error instanceof Error ? error.message : String(error)}`
+            )
           }
         }
       }

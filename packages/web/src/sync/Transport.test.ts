@@ -85,7 +85,7 @@ it.effect("malformed known operations remain ordinary response failures", () => 
 it.effect("blocks a v5 emission before contacting an older server's push endpoint", () => {
   const requests: string[] = []
   const fetch = vi.spyOn(globalThis, "fetch").mockImplementation(async (input) => {
-    requests.push(String(input))
+    requests.push(input instanceof Request ? input.url : input instanceof URL ? input.href : input)
     return Response.json({
       status: "ok",
       protocolVersion: 4,

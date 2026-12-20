@@ -52,7 +52,10 @@ it("replays the offline client's sync exchanges and durable checkpoints", async 
             paths.push(url.pathname + url.search)
             const req = requests.shift()
             if (!req) throw new Error("Unexpected request")
-            if (req.sent) expect(JSON.parse(String(init?.body)).operations).toEqual(req.sent)
+            if (req.sent)
+              expect(
+                JSON.parse(typeof init?.body === "string" ? init.body : "").operations
+              ).toEqual(req.sent)
             if (req.during) await Effect.runPromise(record(req.during))
             if (req.failure === "offline") throw new Error("response lost")
             if (req.failure)

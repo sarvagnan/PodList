@@ -9,7 +9,7 @@ function makeWidthQuery(width: string) {
     for (const listener of listeners) listener()
   }
   return {
-    subscribe(listener: () => void) {
+    subscribe: (listener: () => void) => {
       if (listeners.size === 0) list.addEventListener("change", notify)
       listeners.add(listener)
       return () => {

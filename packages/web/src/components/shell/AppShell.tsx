@@ -338,12 +338,19 @@ function NowPlaying({ variant }: { readonly variant: "phone" | "desktop" }) {
   useEffect(() => {
     if (!hasCurrent) return
     if (typeof window.requestIdleCallback === "function") {
-      const idleId = window.requestIdleCallback(() => void preloadNowPlayingDrawer(), {
-        timeout: 1000
-      })
+      const idleId = window.requestIdleCallback(
+        () => {
+          preloadNowPlayingDrawer()
+        },
+        {
+          timeout: 1000
+        }
+      )
       return () => window.cancelIdleCallback(idleId)
     }
-    const timer = setTimeout(() => void preloadNowPlayingDrawer(), 600)
+    const timer = setTimeout(() => {
+      preloadNowPlayingDrawer()
+    }, 600)
     return () => clearTimeout(timer)
   }, [hasCurrent])
   useEffect(() => {
@@ -479,8 +486,12 @@ function NowPlaying({ variant }: { readonly variant: "phone" | "desktop" }) {
         <button
           type="button"
           aria-label={`Open Now Playing: ${current.title}`}
-          onPointerEnter={() => void preloadNowPlayingDrawer()}
-          onFocus={() => void preloadNowPlayingDrawer()}
+          onPointerEnter={() => {
+            preloadNowPlayingDrawer()
+          }}
+          onFocus={() => {
+            preloadNowPlayingDrawer()
+          }}
           onClick={() => openDrawer([])}
           className="flex min-w-0 flex-1 items-center gap-3 rounded-xl text-left"
         >
@@ -521,8 +532,12 @@ function NowPlaying({ variant }: { readonly variant: "phone" | "desktop" }) {
           <button
             type="button"
             aria-label={`Up next: ${queued} in ${playlistName}`}
-            onPointerEnter={() => void preloadNowPlayingDrawer()}
-            onFocus={() => void preloadNowPlayingDrawer()}
+            onPointerEnter={() => {
+              preloadNowPlayingDrawer()
+            }}
+            onFocus={() => {
+              preloadNowPlayingDrawer()
+            }}
             onClick={() => openDrawer(["queue"])}
             className={`${button} relative @max-[17rem]:hidden`}
           >
@@ -565,8 +580,12 @@ function NowPlaying({ variant }: { readonly variant: "phone" | "desktop" }) {
         <button
           type="button"
           aria-label={`Open Now Playing: ${current.title}`}
-          onPointerEnter={() => void preloadNowPlayingDrawer()}
-          onFocus={() => void preloadNowPlayingDrawer()}
+          onPointerEnter={() => {
+            preloadNowPlayingDrawer()
+          }}
+          onFocus={() => {
+            preloadNowPlayingDrawer()
+          }}
           onClick={() => openDrawer([])}
           className="flex min-w-0 items-center gap-3 rounded-xl text-left"
         >
@@ -623,8 +642,12 @@ function NowPlaying({ variant }: { readonly variant: "phone" | "desktop" }) {
           <Tip label={`Up next in ${playlistName}`}>
             <button
               type="button"
-              onPointerEnter={() => void preloadNowPlayingDrawer()}
-              onFocus={() => void preloadNowPlayingDrawer()}
+              onPointerEnter={() => {
+                preloadNowPlayingDrawer()
+              }}
+              onFocus={() => {
+                preloadNowPlayingDrawer()
+              }}
               onClick={() => openDrawer(["queue"])}
               className="inline-flex min-h-10 items-center gap-2 rounded-full px-3 text-row whitespace-nowrap text-player-foreground hover:bg-player-track active:bg-player-track/70"
             >

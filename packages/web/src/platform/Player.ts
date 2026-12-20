@@ -26,6 +26,7 @@ export interface Track extends TrackInfo {
   readonly startAt: number
 }
 
+// oxlint-disable-next-line typescript/no-generated-empty-object-type -- Effect Data.TaggedEnum needs a zero-key field record (Record<string, never> collides with _tag).
 type NoFields = Record<never, never>
 export type PlayerEvent = Data.TaggedEnum<{
   Discontinuity: NoFields

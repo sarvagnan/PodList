@@ -200,7 +200,7 @@ export class Directory extends Context.Service<
         ) as Effect.Effect<S["Type"], unknown>
       }
 
-      const podcastIndex = (key: string, secret: Redacted.Redacted<string>, query: string) => {
+      const podcastIndex = (key: string, secret: Redacted.Redacted, query: string) => {
         const date = String(Math.floor(Date.now() / 1000))
         const authorization = createHash("sha1")
           .update(key + Redacted.value(secret) + date)

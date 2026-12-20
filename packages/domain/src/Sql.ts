@@ -268,13 +268,13 @@ const settingEncoders = {
 
 export const settingKeys = Object.keys(settingEncoders) as Array<keyof typeof settingEncoders>
 
-export const settingRow = <K extends keyof typeof settingEncoders>(
+export const settingRow = (
   state: State,
-  key: K
+  key: keyof typeof settingEncoders
 ): StateRows["setting"][number] | undefined => {
   const value = state[key]
   if (value === undefined) return undefined
-  const encode = settingEncoders[key] as (input: NonNullable<State[K]>) => string
+  const encode = settingEncoders[key] as (input: unknown) => string
   return { key, value: encode(value) }
 }
 

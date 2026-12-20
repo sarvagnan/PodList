@@ -21,7 +21,12 @@ const connect = (url: string, origin: string) => {
   let receive: ((notice: Notice) => void) | undefined
   socket.on("error", () => {})
   socket.on("message", (data) => {
-    const notice = JSON.parse(data.toString()) as Notice
+    const raw = Buffer.isBuffer(data)
+      ? data.toString("utf8")
+      : Array.isArray(data)
+        ? Buffer.concat(data).toString("utf8")
+        : Buffer.from(data).toString("utf8")
+    const notice = JSON.parse(raw) as Notice
     if (receive) {
       const take = receive
       receive = undefined

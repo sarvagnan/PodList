@@ -440,7 +440,9 @@ test("Add podcasts has only Search and Feed address; Settings exports current Su
       ),
     xml
   )
-  expect(feeds.sort()).toEqual(subscriptions.map((s) => s.feedUrl).sort())
+  expect(feeds.sort((a, b) => (a ?? "").localeCompare(b ?? ""))).toEqual(
+    subscriptions.map((s) => s.feedUrl).sort((a, b) => a.localeCompare(b))
+  )
   expect(feeds).not.toContain(removed.feedUrl)
 })
 

@@ -47,6 +47,7 @@
     "react/react-in-jsx-scope": "off",
     "react/refs": "off",
     "react/set-state-in-effect": "off",
+    "typescript/consistent-return": "off",
     "typescript/consistent-type-imports": [
       "error",
       {
@@ -54,6 +55,10 @@
       }
     ],
     "typescript/no-explicit-any": "error",
+    "typescript/no-misused-spread": "off",
+    "typescript/no-unnecessary-type-assertion": "off",
+    "typescript/no-unnecessary-type-parameters": "off",
+    "typescript/no-unsafe-type-assertion": "off",
     "unicorn/consistent-function-scoping": "off",
     "unicorn/no-array-reverse": "off",
     "unicorn/no-array-sort": "off",

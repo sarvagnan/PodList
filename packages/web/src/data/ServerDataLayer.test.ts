@@ -243,8 +243,9 @@ describe("online State adapter", () => {
         `${location.origin}/api/sync/push`,
         expect.objectContaining({ method: "POST", keepalive: true })
       )
+      const rawBody = fetch.mock.calls[0]?.[1]?.body
       const sent = Schema.decodeUnknownSync(Schema.Array(Operations.Operation))(
-        JSON.parse(String(fetch.mock.calls[0]?.[1]?.body)).operations
+        JSON.parse(typeof rawBody === "string" ? rawBody : "").operations
       )
       expect(sent[0]).toEqual(server.submitted[0]?.[0])
       expect(sent[1]?.change).toMatchObject({ _tag: "RenamePlaylist", name: "Second" })
@@ -294,7 +295,8 @@ describe("online State adapter", () => {
           `${location.origin}/api/sync/push`,
           expect.objectContaining({ method: "POST", keepalive: true })
         )
-        const body = String(fetch.mock.calls[0]?.[1]?.body)
+        const rawBody = fetch.mock.calls[0]?.[1]?.body
+        const body = typeof rawBody === "string" ? rawBody : ""
         const bytes = new TextEncoder().encode(body).byteLength
         expect(bytes).toBeGreaterThan(60_000)
         expect(bytes).toBeLessThanOrEqual(64 * 1024)

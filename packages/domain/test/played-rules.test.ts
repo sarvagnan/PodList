@@ -87,7 +87,7 @@ describe("Played", () => {
 })
 
 describe("Played threshold", () => {
-  const sec = Units.Seconds.make
+  const sec = (n: number) => Units.Seconds.make(n)
   it("counts the last 30 seconds as finished, with a per-Subscription override", () => {
     expect(PlayedRules.isFinished(sec(3570), sec(3600), null)).toBe(true)
     expect(PlayedRules.isFinished(sec(3569), sec(3600), null)).toBe(false)

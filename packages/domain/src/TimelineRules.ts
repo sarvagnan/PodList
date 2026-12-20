@@ -14,7 +14,7 @@ export const retentionMillis = 30 * 24 * 60 * 60 * 1000
 /** At most one point a minute per Episode, so the Timeline stays small. */
 export const spacingMillis = 60 * 1000
 
-const isSortedByAt = <T extends { readonly at: number }>(items: ReadonlyArray<T>): boolean => {
+const isSortedByAt = (items: ReadonlyArray<{ readonly at: number }>): boolean => {
   for (let i = 1; i < items.length; i++) {
     if (items[i]!.at < items[i - 1]!.at) return false
   }

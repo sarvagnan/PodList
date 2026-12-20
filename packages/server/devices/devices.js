@@ -41,12 +41,12 @@ async function run(task) {
 const on = (id, task) =>
   $(id).addEventListener($(id).tagName === "FORM" ? "submit" : "click", (event) => {
     event.preventDefault()
-    run(task)
+    void run(task)
   })
 const button = (title, task) => {
   const el = document.createElement("button")
   el.textContent = title
-  el.onclick = () => run(task)
+  el.onclick = () => void run(task)
   return el
 }
 function row(title, description, ...buttons) {
@@ -241,6 +241,6 @@ on("generate", async () => {
 })
 setInterval(clock, 1000)
 setInterval(() => {
-  if (!document.hidden && state?.device) run(refresh)
+  if (!document.hidden && state?.device) void run(refresh)
 }, 15000)
-run(refresh)
+void run(refresh)

@@ -55,8 +55,8 @@ test("phased trackpad swipes play or star a row, with Undo and no momentum actio
       if (!origin) throw new Error("No test gesture has started")
       await app.evaluate(
         ({ BrowserWindow }, { addon, x, y, samples }) => {
-          const loader = process.getBuiltinModule("module")!.createRequire(addon)
-          const { sendTestScroll } = loader(addon) as {
+          const loader = process.getBuiltinModule("module").createRequire(addon)
+          const nativeAddon = loader(addon) as {
             sendTestScroll(
               x: number,
               y: number,
@@ -68,7 +68,7 @@ test("phased trackpad swipes play or star a row, with Undo and no momentum actio
           }
           const zoom = BrowserWindow.getAllWindows()[0]!.webContents.getZoomFactor()
           for (const [dx, dy, phase, momentum = 0] of samples)
-            sendTestScroll(x * zoom, y * zoom, dx * zoom, dy * zoom, phase, momentum)
+            nativeAddon.sendTestScroll(x * zoom, y * zoom, dx * zoom, dy * zoom, phase, momentum)
         },
         { addon, ...origin, samples }
       )

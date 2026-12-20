@@ -2,7 +2,7 @@ import { describe, expect, it } from "@effect/vitest"
 import { Exit, Schema } from "effect"
 import { Device, Library, PlaybackSettings, View } from "../src/index.ts"
 
-const accepts = <S extends Schema.Top>(schema: S, input: unknown) =>
+const accepts = (schema: Schema.Top, input: unknown) =>
   Exit.isSuccess(Schema.decodeUnknownExit(schema as never)(input))
 
 const episode = {

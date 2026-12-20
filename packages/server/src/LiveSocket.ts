@@ -65,7 +65,9 @@ export const guardSocket = (
           ? data.byteLength
           : ArrayBuffer.isView(data)
             ? data.byteLength
-            : Buffer.byteLength(String(data))
+            : Array.isArray(data)
+              ? data.reduce((sum, chunk) => sum + chunk.byteLength, 0)
+              : 0
     if (socket.bufferedAmount + bytes > limits.bufferedBytes) {
       socket.terminate()
       return
