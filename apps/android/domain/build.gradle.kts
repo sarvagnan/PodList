@@ -8,6 +8,8 @@ kotlin {
 java { sourceCompatibility = JavaVersion.VERSION_17; targetCompatibility = JavaVersion.VERSION_17 }
 dependencies {
     api("org.jetbrains.kotlinx:kotlinx-serialization-json:1.12.0")
+    compileOnly("net.java.dev.jna:jna:5.16.0")
+    testImplementation("net.java.dev.jna:jna:5.16.0")
     testImplementation(kotlin("test-junit5"))
     testImplementation(platform("org.junit:junit-bom:6.1.3"))
     testImplementation("org.junit.jupiter:junit-jupiter")
@@ -22,6 +24,8 @@ tasks.register<JavaExec>("reclassifyFlowRun") {
 }
 tasks.test {
     useJUnitPlatform()
+    jvmArgs("--enable-native-access=ALL-UNNAMED")
+    systemProperty("jna.library.path", rootProject.file("build/core-host").absolutePath)
     systemProperty("podlist.protocol", rootProject.file("../../packages/domain/protocol").absolutePath)
     inputs.dir(rootProject.file("../../packages/domain/protocol"))
     inputs.file(rootProject.file("app/src/main/res/values/strings.xml"))

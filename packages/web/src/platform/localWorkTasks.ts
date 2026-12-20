@@ -2,6 +2,7 @@ import { Library as LibraryApi } from "@podlist/api"
 import { type Library, Mentions, Sql, State } from "@podlist/domain"
 import { Schema } from "effect"
 import { type ImportPodcast, readOpml } from "../library/OpmlImport.ts"
+import { getCoreWasm } from "./CoreWasm.ts"
 import { episodeRow, subscriptionRow } from "../sync/Catalogue.ts"
 
 const StateJson = Schema.fromJsonString(State.State)
@@ -36,8 +37,10 @@ export const execute = (request: Request) => {
     }
     case "episodeRows":
       return request.episodes.map(episodeRow)
-    case "fold":
-      return request.text.map(Mentions.fold)
+    case "fold": {
+      const core = getCoreWasm()
+      return core ? request.text.map((t) => core.foldMentions(t)) : request.text.map(Mentions.fold)
+    }
     case "encodeState":
       // State is already validated in-memory and all fields have identity JSON encoding.
       return JSON.stringify(request.state)

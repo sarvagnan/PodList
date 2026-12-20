@@ -42,6 +42,7 @@ packages/desktop/out/
 .gradle/
 .kotlin/
 /apps/android/app/.cxx/
+/apps/android/app/src/main/jniLibs/
 local.properties
 *.jks
 *.keystore

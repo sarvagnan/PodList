@@ -59,6 +59,7 @@ composeCompiler {
 }
 dependencies {
     implementation(project(":data"))
+    implementation("net.java.dev.jna:jna:5.16.0@aar")
     // Decode pairing invitations on-device, including on phones without Play services.
     implementation("androidx.camera:camera-camera2:1.7.0")
     implementation("androidx.camera:camera-view:1.7.0")
@@ -79,6 +80,7 @@ dependencies {
     implementation("androidx.lifecycle:lifecycle-runtime-compose:2.9.4")
     implementation("org.jetbrains.kotlinx:kotlinx-coroutines-android:1.9.0")
     testImplementation("junit:junit:4.13.2")
+    testImplementation("net.java.dev.jna:jna:5.16.0")
     // Phone, foldable and tablet layouts run on the JVM: Robolectric, Compose UI tests and fake folds.
     testImplementation(platform("androidx.compose:compose-bom:2026.09.00"))
     testImplementation("androidx.compose.ui:ui-test-junit4")
@@ -109,5 +111,7 @@ val hostAudio by tasks.registering(Exec::class) {
 }
 tasks.withType<Test>().configureEach {
     dependsOn(hostAudio)
+    jvmArgs("--enable-native-access=ALL-UNNAMED")
+    systemProperty("jna.library.path", rootProject.file("build/core-host").absolutePath)
     systemProperty("podlist.audio.test", hostAudioDir.get().asFile.absolutePath)
 }

@@ -106,6 +106,10 @@ jobs:
         uses: gradle/actions/setup-gradle@v6
         with:
           cache-provider: basic
+      - name: Build host Rust core library for JVM tests
+        run: |
+          rustup toolchain install stable --profile minimal
+          sh scripts/core/build-android.sh
       - name: Android domain and data unit tests
         working-directory: apps/android
         env:
@@ -132,10 +136,11 @@ jobs:
       # targets). PodListUITests is excluded on hosted macOS runners because it includes
       # tests that require a window server, drag-and-drop, or local Unix sockets (such as
       # AutomationTests, EpisodeDropTests and NSWindow/NSHostingView layout tests).
-      - name: Build and test shared audio
+      - name: Build and test shared audio and portable Rust core
         run: |
           cargo +stable test --locked --manifest-path packages/audio/Cargo.toml
           sh scripts/audio/build-apple.sh
+          sh scripts/core/build-apple.sh
       - name: Apple domain, data and protocol-conformance tests
         working-directory: apps/apple
         run: |

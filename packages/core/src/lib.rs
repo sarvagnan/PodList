@@ -5,19 +5,25 @@
 //! actor. It intentionally has zero UI or OS-toolkit dependencies so desktop
 //! (GPUI) and future mobile (UniFFI) shells can share one core.
 
+#[cfg(feature = "desktop")]
 pub mod automation;
 pub mod domain;
 pub mod platform;
+#[cfg(feature = "playback")]
 pub mod playback;
 #[cfg(kani)]
 mod proofs;
+#[cfg(feature = "desktop")]
 pub mod session;
+#[cfg(feature = "storage")]
 pub mod storage;
+#[cfg(feature = "sync")]
 pub mod sync;
 
+#[cfg(feature = "playback")]
 pub use podlist_audio as audio;
 
-#[cfg(test)]
+#[cfg(all(test, feature = "playback"))]
 #[allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
 mod miri_unit_tests {
     use crate::domain::edit_history::inverse_changes;

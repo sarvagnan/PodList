@@ -10,6 +10,8 @@ java { sourceCompatibility = JavaVersion.VERSION_17; targetCompatibility = JavaV
 dependencies {
     api(project(":domain"))
     api("androidx.sqlite:sqlite-bundled:2.7.1")
+    compileOnly("net.java.dev.jna:jna:5.16.0")
+    testImplementation("net.java.dev.jna:jna:5.16.0")
     testImplementation(kotlin("test-junit5"))
     testImplementation(platform("org.junit:junit-bom:6.1.3"))
     testImplementation("org.junit.jupiter:junit-jupiter")
@@ -17,6 +19,8 @@ dependencies {
 }
 tasks.test {
     useJUnitPlatform()
+    jvmArgs("--enable-native-access=ALL-UNNAMED")
+    systemProperty("jna.library.path", rootProject.file("build/core-host").absolutePath)
     systemProperty("podlist.protocol", rootProject.file("../../packages/domain/protocol").absolutePath)
     systemProperty("podlist.repo", rootProject.file("../..").absolutePath)
     System.getProperty("podlist.bench.full")?.let { systemProperty("podlist.bench.full", it) }

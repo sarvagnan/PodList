@@ -2,12 +2,14 @@
 
 use encoding_rs::Encoding;
 use roxmltree::Document;
+use serde::{Deserialize, Serialize};
 use std::collections::HashSet;
 
 pub const SIZE_LIMIT: usize = 8 * 1024 * 1024;
 pub const SIZE_MESSAGE: &str = "Choose an OPML file under 8 MiB.";
 
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
 pub struct OpmlPodcast {
     pub feed_url: String,
     pub title: String,

@@ -1,4 +1,5 @@
 import { Opml } from "@podlist/domain"
+import { getCoreWasm } from "../platform/CoreWasm.ts"
 
 export interface ImportPodcast {
   readonly feedUrl: string
@@ -14,6 +15,13 @@ export interface ImportState {
 }
 
 export function readOpml(xml: string): ReadonlyArray<ImportPodcast> {
+  const core = getCoreWasm()
+  if (core) {
+    const podcasts = core.call<ReadonlyArray<{ feedUrl: string; title: string }>>("parse_opml", {
+      xml
+    })
+    return podcasts.map((podcast) => ({ ...podcast, result: "pending" }))
+  }
   const result = Opml.read(xml)
   if ("error" in result) throw new Error(result.error)
   return result.podcasts.map((podcast) => ({ ...podcast, result: "pending" }))

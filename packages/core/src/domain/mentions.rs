@@ -31,13 +31,20 @@ fn mappings() -> &'static HashMap<u32, String> {
 }
 
 pub fn fold(text: &str) -> String {
-    if text.is_ascii() {
-        return text.to_ascii_lowercase();
+    if text
+        .bytes()
+        .all(|b| b > 0 && b < 0x80 && !b.is_ascii_uppercase())
+    {
+        return text.to_owned();
     }
     let map = mappings();
     let mut out = String::with_capacity(text.len());
     for ch in text.chars() {
         let cp = ch as u32;
+        if cp == 0 {
+            // SQLite LIKE and FTS5 treat embedded NUL bytes as string terminators.
+            continue;
+        }
         if cp < 0x80 {
             out.push(ch.to_ascii_lowercase());
         } else if (0xac00..=0xd7a3).contains(&cp) {

@@ -5,6 +5,7 @@ use crate::domain::playback_session::{AudioEndAction, at_audio_end, hold_loaded,
 use crate::domain::playlist::is_finished;
 use crate::domain::reducer::resolve_audio_settings;
 use crate::domain::types::{AudioChoices, AudioSettings, EnhanceSpeech, TrimSilence};
+#[cfg(feature = "playback")]
 use crate::playback::WsolaTimeScaler;
 
 #[kani::proof]
@@ -111,6 +112,7 @@ fn audio_settings_resolution_honors_defaults_and_legacy_boost() {
     );
 }
 
+#[cfg(feature = "playback")]
 #[kani::proof]
 fn wsola_speed_clamping_and_construction_never_panics() {
     let speed = f64::from(kani::any::<u8>()) * 0.05;

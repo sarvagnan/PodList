@@ -8,6 +8,7 @@ if [[ -z "${JAVA_HOME:-}" && -d '/Applications/Android Studio.app/Contents/jbr/C
     export JAVA_HOME='/Applications/Android Studio.app/Contents/jbr/Contents/Home'
 fi
 export ANDROID_HOME="${ANDROID_HOME:-${ANDROID_SDK_ROOT:-$HOME/Library/Android/sdk}}"
+sh "$root/scripts/core/build-android.sh" --android-abis
 tools="${BUILD_TOOLS:-$ANDROID_HOME/build-tools/36.1.0}"
 ./gradlew "$@" --console=plain :app:assembleDogfood
 apk="app/build/outputs/apk/dogfood/app-dogfood.apk"

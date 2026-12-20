@@ -7,8 +7,11 @@ import { ClientGate } from "#client"
 import { listScrollSelector } from "./lib/listScroll.ts"
 import { preserveOverlayScroll } from "./lib/overlayScroll.ts"
 import { lastScreen } from "./lib/remembered.ts"
+import { initCoreWasm } from "./platform/CoreWasm.ts"
 import { routeTree } from "./routeTree.gen.ts"
 import "./index.css"
+
+void initCoreWasm().catch(() => {})
 
 // A new screen starts at the top; lists restore their own position (lib/scrollMemory.ts).
 if (import.meta.env.MODE === "desktop") document.documentElement.dataset.podlistDesktop = ""

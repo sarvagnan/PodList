@@ -1,6 +1,7 @@
 import { Library } from "@podlist/domain"
 import { fromId3, id3ProbeBytes } from "@podlist/feeds/id3"
 import { Effect, Schema } from "effect"
+import { getCoreWasm } from "../platform/CoreWasm.ts"
 
 const decode = Schema.decodeUnknownSync(Library.Chapter)
 
@@ -17,9 +18,8 @@ export function resolveLocalChapters<E>(options: {
     const downloaded = Effect.map(options.readPrefix(id3ProbeBytes), (bytes) => {
       if (bytes === null) return []
       stored = true
-      return fromId3(bytes).map(({ start, title }) =>
-        decode({ start, title, artwork: null, url: null })
-      )
+      const parsed = getCoreWasm()?.parseId3Chapters(bytes) ?? fromId3(bytes)
+      return parsed.map(({ start, title }) => decode({ start, title, artwork: null, url: null }))
     })
     const remote = options.remote.pipe(Effect.orElseSucceed(() => []))
     // Prefer publisher JSON where the feed explicitly declares it. Otherwise a complete

@@ -18,7 +18,9 @@ const mcpBinary =
   process.platform === "win32"
     ? join(target, "PodList-GPUI-windows", "podlist-mcp.exe")
     : binary + "-mcp"
-const profile = mkdtempSync(join(process.platform === "darwin" ? "/private/tmp" : tmpdir(), "podlist-gpui-"))
+const profile = mkdtempSync(
+  join(process.platform === "darwin" ? "/private/tmp" : tmpdir(), "podlist-gpui-")
+)
 
 function checkAutomation() {
   const _meta = {

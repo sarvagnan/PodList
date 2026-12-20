@@ -27,11 +27,13 @@ pub trait SecretsStore: Send + Sync {
 
 /// Cross-platform OS keyring implementation backed by `keyring`
 /// (macOS Keychain, Windows Credential Manager, Linux Secret Service).
+#[cfg(feature = "keyring")]
 #[derive(Debug, Clone)]
 pub struct OsKeyringStore {
     service: String,
 }
 
+#[cfg(feature = "keyring")]
 impl OsKeyringStore {
     pub fn new(service: impl Into<String>) -> Self {
         Self {
@@ -40,12 +42,14 @@ impl OsKeyringStore {
     }
 }
 
+#[cfg(feature = "keyring")]
 impl Default for OsKeyringStore {
     fn default() -> Self {
         Self::new("app.podlist.gpui.server")
     }
 }
 
+#[cfg(feature = "keyring")]
 impl SecretsStore for OsKeyringStore {
     fn read(&self, account: &str) -> Result<Option<String>, SecretError> {
         let entry =

@@ -3,6 +3,7 @@
 set -euo pipefail
 cd "$(dirname "$0")/.."
 ../../scripts/audio/build-apple.sh
+../../scripts/core/build-apple.sh
 export CLANG_MODULE_CACHE_PATH="$PWD/.build/module-cache"
 export SWIFTPM_MODULECACHE_OVERRIDE="$PWD/.build/module-cache"
 configuration="${PODLIST_BUILD_CONFIGURATION:-debug}"

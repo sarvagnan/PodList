@@ -1,6 +1,7 @@
 //! Pure offline download planning (`DownloadPlanner.ts`).
 
 use super::types::{DownloadMode, State};
+use serde::{Deserialize, Serialize};
 use std::collections::{HashMap, HashSet};
 
 pub fn active_entries(state: &State) -> HashSet<String> {
@@ -11,7 +12,8 @@ pub fn active_entries(state: &State) -> HashSet<String> {
         .collect()
 }
 
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
 pub struct RuleFacts {
     pub subscription_id: String,
     pub mode: DownloadMode,
@@ -19,7 +21,8 @@ pub struct RuleFacts {
     pub since: i64,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
 pub struct EpisodeFacts {
     pub id: String,
     pub subscription_id: String,
@@ -29,13 +32,15 @@ pub struct EpisodeFacts {
     pub entry: bool,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
 pub struct StoredFacts {
     pub episode_id: String,
     pub manual: bool,
 }
 
-#[derive(Debug, Clone, Default, PartialEq, Eq)]
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
 pub struct DownloadPlan {
     pub fetch: Vec<String>,
     pub discard: Vec<String>,
