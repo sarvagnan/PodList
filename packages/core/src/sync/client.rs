@@ -1,0 +1,501 @@
+//! Protocol 12 SyncClient and WebSocket live-update listener (`SyncClient.swift`).
+
+use super::address::{ServerAccess, ServerAddress};
+use super::transport::SyncTransport;
+use crate::domain::protocol::{
+    LEGACY_VERSION, PROTOCOL_VERSION, Replica, ReplicaEvent, minimum_version, required_version,
+    unknown_operations,
+};
+use crate::domain::types::{Change, Device, DeviceKind, Episode, Operation, State, Subscription};
+use crate::storage::{LocalDatabase, StorageError};
+use serde::{Deserialize, Serialize};
+use serde_json::Value;
+use std::collections::HashSet;
+use std::fmt;
+use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::thread;
+use std::time::{Duration, SystemTime, UNIX_EPOCH};
+use tungstenite::client::IntoClientRequest;
+use uuid::Uuid;
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Health {
+    pub status: String,
+    pub protocol_version: i64,
+    #[serde(default)]
+    pub release: Option<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct PullPage {
+    pub cursor: i64,
+    pub snapshot: Option<State>,
+    pub operations: Vec<Operation>,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct LibraryPage {
+    pub cursor: i64,
+    pub subscriptions: Vec<Subscription>,
+    pub episodes: Vec<Episode>,
+    pub more: bool,
+    #[serde(default)]
+    pub referenced_subscriptions: Option<Vec<Subscription>>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SyncCompatibilityFailure {
+    #[serde(rename = "_tag")]
+    pub tag: String,
+    #[serde(default)]
+    pub minimum_protocol_version: Option<i64>,
+    #[serde(default)]
+    pub server_protocol_version: Option<i64>,
+}
+
+impl SyncCompatibilityFailure {
+    pub fn is_compatibility_error(&self) -> bool {
+        matches!(self.tag.as_str(), "UpdateRequired" | "UnsupportedOperation")
+    }
+
+    pub fn message(&self) -> &'static str {
+        if self.tag == "UpdateRequired" {
+            "Update PodList to keep syncing"
+        } else {
+            "Update the PodList server to keep syncing"
+        }
+    }
+}
+
+#[derive(Debug)]
+pub enum SyncError {
+    Unauthorized,
+    HttpStatus(u16),
+    Network(String),
+    InvalidResponse(String),
+    Compatibility(SyncCompatibilityFailure),
+    Storage(StorageError),
+    Json(serde_json::Error),
+}
+
+impl fmt::Display for SyncError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::Unauthorized => {
+                f.write_str("Device pairing required. Pair this device in Settings → Devices.")
+            }
+            Self::HttpStatus(code) => write!(f, "Server returned HTTP {code}"),
+            Self::Network(msg) => write!(f, "Network error: {msg}"),
+            Self::InvalidResponse(msg) => write!(f, "Invalid PodList response: {msg}"),
+            Self::Compatibility(c) => f.write_str(c.message()),
+            Self::Storage(e) => write!(f, "{e}"),
+            Self::Json(e) => write!(f, "JSON error: {e}"),
+        }
+    }
+}
+
+impl std::error::Error for SyncError {}
+
+impl From<StorageError> for SyncError {
+    fn from(e: StorageError) -> Self {
+        Self::Storage(e)
+    }
+}
+
+impl From<serde_json::Error> for SyncError {
+    fn from(e: serde_json::Error) -> Self {
+        Self::Json(e)
+    }
+}
+
+fn now_millis() -> i64 {
+    SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map(|d| d.as_millis() as i64)
+        .unwrap_or(0)
+}
+
+#[derive(Serialize)]
+struct PushBody<'a> {
+    operations: &'a [Operation],
+}
+
+#[derive(Deserialize)]
+struct PushResult {
+    #[allow(dead_code)]
+    cursor: i64,
+    #[allow(dead_code)]
+    accepted: i64,
+}
+
+/// Protocol 12 sync engine operating over [`LocalDatabase`] and [`SyncTransport`].
+pub struct SyncClient<T: SyncTransport> {
+    transport: T,
+    blocked: Option<SyncCompatibilityFailure>,
+}
+
+impl<T: SyncTransport> SyncClient<T> {
+    pub fn new(transport: T) -> Self {
+        Self {
+            transport,
+            blocked: None,
+        }
+    }
+
+    pub fn transport(&self) -> &T {
+        &self.transport
+    }
+
+    pub fn retry(&mut self) {
+        self.blocked = None;
+    }
+
+    pub fn health(&self, db: &LocalDatabase) -> Result<Health, SyncError> {
+        db.set_meta("serverProtocolVersion", &LEGACY_VERSION.to_string())?;
+        let text = self.transport.request("GET", "/api/health", None)?;
+        let health: Health = serde_json::from_str(&text)?;
+        if health.status != "ok" {
+            return Err(SyncError::InvalidResponse("Unhealthy server status".into()));
+        }
+        db.set_meta(
+            "serverProtocolVersion",
+            &health.protocol_version.to_string(),
+        )?;
+        Ok(health)
+    }
+
+    pub fn ensure_device(
+        &self,
+        db: &LocalDatabase,
+        device_name: &str,
+    ) -> Result<Device, SyncError> {
+        let id = match db.get_meta("deviceId")? {
+            Some(existing) if !existing.is_empty() => existing,
+            _ => {
+                let generated = Uuid::new_v4().to_string();
+                db.set_meta("deviceId", &generated)?;
+                generated
+            }
+        };
+        let registered_at = db
+            .get_meta("deviceRegisteredAt")?
+            .and_then(|s| s.parse::<i64>().ok())
+            .unwrap_or_else(|| {
+                let ts = now_millis();
+                let _ = db.set_meta("deviceRegisteredAt", &ts.to_string());
+                ts
+            });
+        Ok(Device {
+            id,
+            name: device_name.to_string(),
+            kind: DeviceKind::Desktop,
+            registered_at,
+        })
+    }
+
+    pub fn server_protocol_version(db: &LocalDatabase) -> Result<i64, SyncError> {
+        Ok(db
+            .get_meta("serverProtocolVersion")?
+            .and_then(|s| s.parse::<i64>().ok())
+            .unwrap_or(LEGACY_VERSION))
+    }
+
+    pub fn load_replica(db: &LocalDatabase) -> Result<Replica, SyncError> {
+        let local = db.load_state()?;
+        let confirmed: State = match db.get_meta("confirmedState")? {
+            Some(raw) => serde_json::from_str(&raw)?,
+            None => local.clone(),
+        };
+        let outbox = db.load_outbox()?;
+        let user = db
+            .get_meta("userCursor")?
+            .and_then(|s| s.parse::<i64>().ok())
+            .unwrap_or(0);
+        let library = db
+            .get_meta("libraryCursor")?
+            .and_then(|s| s.parse::<i64>().ok())
+            .unwrap_or(0);
+        Ok(Replica {
+            confirmed,
+            local,
+            outbox,
+            user,
+            library,
+        })
+    }
+
+    /// Record a local edit into `outbox` and optimistically apply it to local SQLite state.
+    pub fn record_edit(
+        db: &mut LocalDatabase,
+        device_id: &str,
+        change: Change,
+        at: i64,
+        standalone: bool,
+    ) -> Result<Option<Operation>, SyncError> {
+        let server_version = if standalone {
+            PROTOCOL_VERSION
+        } else {
+            Self::server_protocol_version(db)?
+        };
+        let req = required_version(&[change.tag()]);
+        if req > server_version {
+            return Err(SyncError::Compatibility(SyncCompatibilityFailure {
+                tag: "UnsupportedOperation".into(),
+                minimum_protocol_version: Some(req),
+                server_protocol_version: Some(server_version),
+            }));
+        }
+
+        let seq = db
+            .get_meta("nextSequence")?
+            .and_then(|s| s.parse::<i64>().ok())
+            .unwrap_or(0);
+        let op = Operation {
+            id: Uuid::new_v4().to_string(),
+            device_id: device_id.to_string(),
+            sequence: seq,
+            recorded_at: at,
+            change,
+        };
+        let replica = Self::load_replica(db)?;
+        let next = replica.commit(ReplicaEvent::Edit {
+            operation: Box::new(op.clone()),
+            server_version,
+        });
+        db.set_meta("nextSequence", &(seq + 1).to_string())?;
+        if !standalone {
+            db.append_outbox(&op)?;
+        }
+        db.save_state(&next.local)?;
+        if standalone {
+            db.set_meta("confirmedState", &serde_json::to_string(&next.local)?)?;
+        }
+        Ok(Some(op))
+    }
+
+    /// Full sync pass: device registration → state push/pull → paginated catalogue changes.
+    pub fn sync(&mut self, db: &mut LocalDatabase, device_name: &str) -> Result<(), SyncError> {
+        if let Some(compat) = &self.blocked {
+            return Err(SyncError::Compatibility(compat.clone()));
+        }
+
+        if db.get_meta("registered")?.as_deref() != Some("true") {
+            let device = self.ensure_device(db, device_name)?;
+            let body = serde_json::to_string(&device)?;
+            let text = self
+                .transport
+                .request("POST", "/api/devices", Some(&body))?;
+            let registered: Device = serde_json::from_str(&text)?;
+            if registered.id != device.id {
+                return Err(SyncError::InvalidResponse(
+                    "Registration returned a different Device".into(),
+                ));
+            }
+            db.set_meta("registered", "true")?;
+        }
+
+        let state_res = self.sync_state(db);
+        if let Err(SyncError::Compatibility(ref c)) = state_res {
+            self.blocked = Some(c.clone());
+        }
+        let lib_res = self.sync_library(db);
+
+        match (state_res, lib_res) {
+            (Err(e @ SyncError::Compatibility(_)), _) => Err(e),
+            (_, Err(e @ SyncError::Compatibility(_))) => Err(e),
+            (Err(e), _) => Err(e),
+            (Ok(()), Err(e)) => Err(e),
+            (Ok(()), Ok(())) => Ok(()),
+        }
+    }
+
+    pub fn sync_state(&self, db: &mut LocalDatabase) -> Result<(), SyncError> {
+        let sent = db.load_outbox()?;
+        let min_needed = sent
+            .iter()
+            .filter_map(|op| minimum_version(op.change.tag()))
+            .max()
+            .unwrap_or(LEGACY_VERSION);
+        if min_needed > LEGACY_VERSION {
+            let health = self.health(db)?;
+            if health.protocol_version < min_needed {
+                return Err(SyncError::Compatibility(SyncCompatibilityFailure {
+                    tag: "UnsupportedOperation".into(),
+                    minimum_protocol_version: Some(min_needed),
+                    server_protocol_version: Some(health.protocol_version),
+                }));
+            }
+        }
+        if !sent.is_empty() {
+            let body = serde_json::to_string(&PushBody { operations: &sent })?;
+            let text = self
+                .transport
+                .request("POST", "/api/sync/push", Some(&body))?;
+            let _: PushResult = serde_json::from_str(&text)?;
+        }
+
+        let since = db
+            .get_meta("userCursor")?
+            .and_then(|s| s.parse::<i64>().ok())
+            .unwrap_or(0);
+        let text = self
+            .transport
+            .request("GET", &format!("/api/sync/pull?since={since}"), None)?;
+        let page: PullPage = match serde_json::from_str(&text) {
+            Ok(p) => p,
+            Err(err) => {
+                if let Ok(raw) = serde_json::from_str::<Value>(&text)
+                    && let Some(ops) = raw.get("operations").and_then(Value::as_array)
+                    && !unknown_operations(ops).is_empty()
+                {
+                    return Err(SyncError::Compatibility(SyncCompatibilityFailure {
+                        tag: "UpdateRequired".into(),
+                        minimum_protocol_version: Some(PROTOCOL_VERSION + 1),
+                        server_protocol_version: None,
+                    }));
+                }
+                return Err(SyncError::Json(err));
+            }
+        };
+        if page.cursor < since {
+            return Err(SyncError::InvalidResponse(
+                "State cursor moved backwards".into(),
+            ));
+        }
+
+        // Reload replica AFTER the network pull so any concurrent local edits
+        // appended to the outbox while the request was in flight are preserved.
+        let replica = Self::load_replica(db)?;
+        let next = replica.commit(ReplicaEvent::Pull {
+            cursor: page.cursor,
+            snapshot: page.snapshot.as_ref(),
+            operations: &page.operations,
+            sent: &sent,
+        });
+        let sent_ids: Vec<String> = sent.into_iter().map(|op| op.id).collect();
+        db.remove_outbox_ids(&sent_ids)?;
+        db.set_meta("confirmedState", &serde_json::to_string(&next.confirmed)?)?;
+        db.set_meta("userCursor", &next.user.to_string())?;
+        db.save_state(&next.local)?;
+        Ok(())
+    }
+
+    pub fn sync_library(&self, db: &mut LocalDatabase) -> Result<(), SyncError> {
+        let mut cursor = db
+            .get_meta("libraryCursor")?
+            .and_then(|s| s.parse::<i64>().ok())
+            .unwrap_or(0);
+        let mut waiting: Vec<Episode> = Vec::new();
+
+        loop {
+            let text = self.transport.request(
+                "GET",
+                &format!("/api/library/changes?since={cursor}"),
+                None,
+            )?;
+            let page: LibraryPage = serde_json::from_str(&text)?;
+            if page.cursor < cursor || (page.more && page.cursor == cursor) {
+                return Err(SyncError::InvalidResponse(
+                    "Library cursor did not advance".into(),
+                ));
+            }
+
+            let mut subs = page.subscriptions;
+            if let Some(referenced) = page.referenced_subscriptions {
+                subs.extend(referenced);
+            }
+            db.upsert_subscriptions(&subs)?;
+
+            let known_subs: HashSet<String> = db
+                .list_subscriptions(true)?
+                .into_iter()
+                .map(|s| s.id)
+                .collect();
+
+            let mut combined = std::mem::take(&mut waiting);
+            combined.extend(page.episodes);
+            let mut ready = Vec::with_capacity(combined.len());
+            for ep in combined {
+                if known_subs.contains(&ep.subscription_id) {
+                    ready.push(ep);
+                } else {
+                    waiting.push(ep);
+                }
+            }
+            db.upsert_episodes(&ready)?;
+
+            if waiting.is_empty() {
+                db.set_meta("libraryCursor", &page.cursor.to_string())?;
+            }
+            cursor = page.cursor;
+            if !page.more {
+                break;
+            }
+        }
+
+        if !waiting.is_empty() {
+            return Err(SyncError::InvalidResponse(
+                "Episodes still waiting for their Subscription".into(),
+            ));
+        }
+        db.set_meta("librarySyncCompleted", "true")?;
+        Ok(())
+    }
+}
+
+/// Spawn a background WebSocket listener for `/api/live` that calls `on_change`
+/// whenever the server announces new state/catalogue cursors.
+pub fn spawn_live_updates(
+    address: ServerAddress,
+    access: ServerAccess,
+    stop: Arc<AtomicBool>,
+    on_change: impl Fn() + Send + 'static,
+) -> Option<thread::JoinHandle<()>> {
+    let ws_url = address.websocket_url("/api/live").ok()?;
+    thread::Builder::new()
+        .name("podlist-live-ws".into())
+        .spawn(move || {
+            let mut backoff_secs = 1u64;
+            while !stop.load(Ordering::Acquire) {
+                let mut req = match ws_url.as_str().into_client_request() {
+                    Ok(r) => r,
+                    Err(_) => break,
+                };
+                if let Some(bearer) = access.bearer_header(address.origin())
+                    && let Ok(val) = bearer.parse()
+                {
+                    req.headers_mut().insert("Authorization", val);
+                }
+                match tungstenite::connect(req) {
+                    Ok((mut socket, _)) => {
+                        backoff_secs = 1;
+                        while !stop.load(Ordering::Acquire) {
+                            match socket.read() {
+                                Ok(tungstenite::Message::Text(_)) => on_change(),
+                                Ok(tungstenite::Message::Ping(payload)) => {
+                                    let _ = socket.send(tungstenite::Message::Pong(payload));
+                                }
+                                Ok(tungstenite::Message::Close(_)) => break,
+                                Ok(_) => {}
+                                Err(_) => break,
+                            }
+                        }
+                    }
+                    Err(_) => {
+                        for _ in 0..(backoff_secs * 10) {
+                            if stop.load(Ordering::Acquire) {
+                                return;
+                            }
+                            thread::sleep(Duration::from_millis(100));
+                        }
+                        backoff_secs = (backoff_secs * 2).min(30);
+                    }
+                }
+            }
+        })
+        .ok()
+}

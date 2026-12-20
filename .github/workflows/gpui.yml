@@ -1,0 +1,105 @@
+name: Portable Core & GPUI Desktop
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+concurrency:
+  group: gpui-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  core:
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, macos-latest, windows-latest]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@v5
+      - name: Install Linux audio and keyring libraries
+        if: runner.os == 'Linux'
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y libasound2-dev libdbus-1-dev pkg-config
+      - name: Install Rust toolchain
+        run: |
+          rustup toolchain install stable --profile minimal --component clippy,rustfmt
+          rustup default stable
+      - name: Format check (packages/core)
+        run: cargo fmt --manifest-path packages/core/Cargo.toml --check
+      - name: Strict Clippy (packages/core)
+        run: cargo clippy --locked --all-targets --manifest-path packages/core/Cargo.toml -- -D warnings
+      - name: Conformance, storage, sync, playback, MCP & proptest suites (packages/core)
+        run: cargo test --locked --manifest-path packages/core/Cargo.toml
+      - name: Dependency audit & license policy (cargo-deny)
+        if: runner.os == 'Linux'
+        working-directory: packages/core
+        run: |
+          cargo +stable install --locked cargo-deny --version 0.22.3
+          cargo +stable deny --locked check
+
+  core-safety:
+    runs-on: ubuntu-latest
+    timeout-minutes: 25
+    defaults:
+      run:
+        working-directory: packages/core
+    steps:
+      - uses: actions/checkout@v5
+      - name: Install Linux audio and keyring libraries
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y libasound2-dev libdbus-1-dev pkg-config
+      - name: Check pure domain & DSP under Miri
+        run: |
+          rustup toolchain install nightly-2026-11-28 --profile minimal --component miri,rust-src
+          cargo +nightly-2026-11-28 miri test --lib --locked
+      - name: Formal verification with Kani
+        run: |
+          cargo +stable install --locked kani-verifier --version 0.68.0
+          cargo +stable kani setup
+          cargo +stable kani --output-format terse
+
+  gpui:
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, macos-latest, windows-latest]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v5
+      - name: Install Linux GPUI & audio system dependencies
+        if: runner.os == 'Linux'
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y \
+            libasound2-dev libdbus-1-dev libfontconfig1-dev \
+            libvulkan-dev libwayland-dev libxkbcommon-dev libxkbcommon-x11-dev \
+            libxcb1-dev libxcb-render0-dev libxcb-shape0-dev libxcb-xfixes0-dev \
+            pkg-config
+      - name: Install Rust toolchain
+        run: |
+          rustup toolchain install stable --profile minimal --component clippy,rustfmt
+          rustup default stable
+      - name: Format & strict Clippy (apps/gpui)
+        working-directory: apps/gpui
+        run: |
+          cargo fmt --check
+          cargo clippy --release --locked --features verify --bin podlist --bin podlist-mcp -- -D warnings
+      - name: Dependency audit & license policy (apps/gpui cargo-deny)
+        if: runner.os == 'Linux'
+        working-directory: apps/gpui
+        run: |
+          cargo +stable install --locked cargo-deny --version 0.22.3
+          cargo +stable deny --locked check
+      - name: Package GPUI desktop app (Unix)
+        if: runner.os != 'Windows'
+        run: sh apps/gpui/build.sh
+      - name: Package GPUI desktop app (Windows)
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: .\apps\gpui\build.ps1

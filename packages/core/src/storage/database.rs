@@ -1,0 +1,1147 @@
+//! Local SQLite database implementation using the shared PodList schema.
+
+use super::order::EpisodeListQuery;
+use super::schema;
+use crate::domain::mentions;
+use crate::domain::types::{
+    Artwork, AudioSettings, Chapter, DownloadMode, DownloadRule, Episode, EpisodeState,
+    ListeningLog, Operation, PlaybackSettings, PlaybackSettingsOverride, Played, Playlist, State,
+    Subscription, TrashedPlaylist, View, ViewFilter, ViewSort,
+};
+use crate::domain::view_query::{self, CompileOptions, SqlParam, ViewQueryInput};
+use rusqlite::types::Value as SqlValue;
+use rusqlite::{Connection, OptionalExtension, params_from_iter};
+use std::collections::{BTreeMap, HashMap};
+use std::fmt;
+use std::path::Path;
+use std::sync::atomic::{AtomicI64, Ordering};
+
+#[derive(Debug)]
+pub enum StorageError {
+    Sqlite(rusqlite::Error),
+    Json(serde_json::Error),
+    Io(std::io::Error),
+}
+
+impl fmt::Display for StorageError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::Sqlite(e) => write!(f, "SQLite error: {e}"),
+            Self::Json(e) => write!(f, "JSON error: {e}"),
+            Self::Io(e) => write!(f, "IO error: {e}"),
+        }
+    }
+}
+
+impl std::error::Error for StorageError {}
+
+impl From<rusqlite::Error> for StorageError {
+    fn from(e: rusqlite::Error) -> Self {
+        Self::Sqlite(e)
+    }
+}
+
+impl From<serde_json::Error> for StorageError {
+    fn from(e: serde_json::Error) -> Self {
+        Self::Json(e)
+    }
+}
+
+impl From<std::io::Error> for StorageError {
+    fn from(e: std::io::Error) -> Self {
+        Self::Io(e)
+    }
+}
+
+#[derive(Debug, Clone, PartialEq)]
+pub struct EpisodeSummary {
+    pub id: String,
+    pub subscription_id: String,
+    pub title: String,
+    pub podcast: String,
+    pub published: i64,
+    pub duration: Option<f64>,
+    pub entry_position: Option<f64>,
+    pub played: bool,
+    pub starred: bool,
+    pub is_cursor: bool,
+    pub artwork_url: Option<String>,
+    pub website_url: Option<String>,
+    pub audio_url: String,
+}
+
+#[derive(Debug, Clone, PartialEq)]
+pub struct EpisodeDetail {
+    pub episode: Episode,
+    pub podcast_title: String,
+    pub podcast_artwork: Option<String>,
+    pub played_threshold: Option<f64>,
+    pub playback_settings: PlaybackSettingsOverride,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct DownloadRecord {
+    pub episode_id: String,
+    pub manual: bool,
+    pub bytes: i64,
+    pub saved_at: i64,
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct FeedPollRecord {
+    pub subscription_id: String,
+    pub checked_at: Option<i64>,
+    pub failures: i64,
+    pub etag: Option<String>,
+    pub last_modified: Option<String>,
+}
+
+pub struct LocalDatabase {
+    conn: Connection,
+    revision: AtomicI64,
+}
+
+impl LocalDatabase {
+    pub fn open(path: impl AsRef<Path>) -> Result<Self, StorageError> {
+        if let Some(parent) = path.as_ref().parent() {
+            std::fs::create_dir_all(parent)?;
+        }
+        let mut conn = Connection::open(path)?;
+        configure_connection(&conn)?;
+        schema::migrate_all(&mut conn)?;
+        Ok(Self {
+            conn,
+            revision: AtomicI64::new(1),
+        })
+    }
+
+    pub fn open_in_memory() -> Result<Self, StorageError> {
+        let mut conn = Connection::open_in_memory()?;
+        configure_connection(&conn)?;
+        schema::migrate_all(&mut conn)?;
+        Ok(Self {
+            conn,
+            revision: AtomicI64::new(1),
+        })
+    }
+
+    /// Construct from a pre-migrated connection (for schema upgrade tests).
+    pub fn from_connection(mut conn: Connection) -> Result<Self, StorageError> {
+        configure_connection(&conn)?;
+        schema::migrate_all(&mut conn)?;
+        Ok(Self {
+            conn,
+            revision: AtomicI64::new(1),
+        })
+    }
+
+    pub fn connection(&self) -> &Connection {
+        &self.conn
+    }
+
+    pub fn revision(&self) -> i64 {
+        self.revision.load(Ordering::Acquire)
+    }
+
+    fn bump_revision(&self) {
+        self.revision.fetch_add(1, Ordering::AcqRel);
+    }
+
+    // ---------- Sync metadata & Outbox ----------
+
+    pub fn get_meta(&self, key: &str) -> Result<Option<String>, StorageError> {
+        Ok(self
+            .conn
+            .query_row("SELECT value FROM sync_meta WHERE key = ?", [key], |r| {
+                r.get(0)
+            })
+            .optional()?)
+    }
+
+    pub fn set_meta(&self, key: &str, value: &str) -> Result<(), StorageError> {
+        self.conn.execute(
+            "INSERT INTO sync_meta (key, value) VALUES (?, ?)
+             ON CONFLICT(key) DO UPDATE SET value = excluded.value",
+            rusqlite::params![key, value],
+        )?;
+        Ok(())
+    }
+
+    pub fn delete_meta(&self, key: &str) -> Result<(), StorageError> {
+        self.conn
+            .execute("DELETE FROM sync_meta WHERE key = ?", [key])?;
+        Ok(())
+    }
+
+    pub fn load_outbox(&self) -> Result<Vec<Operation>, StorageError> {
+        let mut stmt = self
+            .conn
+            .prepare("SELECT operation FROM outbox ORDER BY seq ASC")?;
+        let rows = stmt.query_map([], |r| r.get::<_, String>(0))?;
+        let mut ops = Vec::new();
+        for raw in rows {
+            ops.push(serde_json::from_str(&raw?)?);
+        }
+        Ok(ops)
+    }
+
+    pub fn append_outbox(&self, op: &Operation) -> Result<(), StorageError> {
+        let json = serde_json::to_string(op)?;
+        self.conn.execute(
+            "INSERT OR IGNORE INTO outbox (id, operation) VALUES (?, ?)",
+            rusqlite::params![op.id, json],
+        )?;
+        Ok(())
+    }
+
+    pub fn remove_outbox_ids(&mut self, ids: &[String]) -> Result<(), StorageError> {
+        if ids.is_empty() {
+            return Ok(());
+        }
+        let tx = self.conn.transaction()?;
+        {
+            let mut stmt = tx.prepare("DELETE FROM outbox WHERE id = ?")?;
+            for id in ids {
+                stmt.execute([id])?;
+            }
+        }
+        tx.commit()?;
+        Ok(())
+    }
+
+    // ---------- State persistence ----------
+
+    pub fn load_state(&self) -> Result<State, StorageError> {
+        let playlists: Vec<Playlist> = {
+            let mut stmt = self
+                .conn
+                .prepare("SELECT doc FROM playlist ORDER BY ordinal ASC, rowid ASC")?;
+            let rows = stmt.query_map([], |r| r.get::<_, String>(0))?;
+            let mut out = Vec::new();
+            for doc in rows {
+                out.push(serde_json::from_str(&doc?)?);
+            }
+            out
+        };
+
+        if playlists.is_empty() {
+            return Ok(State::initial(PlaybackSettings::default()));
+        }
+
+        let views: Vec<View> = {
+            let mut stmt = self
+                .conn
+                .prepare("SELECT doc FROM view ORDER BY ordinal ASC, rowid ASC")?;
+            let rows = stmt.query_map([], |r| r.get::<_, String>(0))?;
+            let mut out = Vec::new();
+            for doc in rows {
+                out.push(serde_json::from_str(&doc?)?);
+            }
+            out
+        };
+
+        let mut episode_states = BTreeMap::new();
+        {
+            let mut stmt = self.conn.prepare(
+                "SELECT episode_id, played_at, played_source, starred FROM episode_state",
+            )?;
+            let mut rows = stmt.query([])?;
+            while let Some(row) = rows.next()? {
+                let episode_id: String = row.get(0)?;
+                let played_at: Option<i64> = row.get(1)?;
+                let played_source: Option<String> = row.get(2)?;
+                let starred: i64 = row.get(3)?;
+                let played = match (played_at, played_source) {
+                    (Some(at), Some(src)) => Some(Played {
+                        at,
+                        source: serde_json::from_str(&src)?,
+                    }),
+                    _ => None,
+                };
+                if played.is_some() || starred != 0 {
+                    episode_states.insert(
+                        episode_id.clone(),
+                        EpisodeState {
+                            episode_id,
+                            played,
+                            starred: starred != 0,
+                        },
+                    );
+                }
+            }
+        }
+
+        let mut download_rules = Vec::new();
+        {
+            let mut stmt = self.conn.prepare(
+                "SELECT subscription_id, device_id, mode, keep_at_most, since
+                 FROM download_rule ORDER BY ordinal ASC, rowid ASC",
+            )?;
+            let mut rows = stmt.query([])?;
+            while let Some(row) = rows.next()? {
+                let mode_str: String = row.get(2)?;
+                let mode = match mode_str.as_str() {
+                    "onEntry" => DownloadMode::OnEntry,
+                    "allNew" => DownloadMode::AllNew,
+                    _ => DownloadMode::Never,
+                };
+                download_rules.push(DownloadRule {
+                    subscription_id: row.get(0)?,
+                    device_id: row.get(1)?,
+                    mode,
+                    keep_at_most: row.get(3)?,
+                    since: row.get(4)?,
+                });
+            }
+        }
+
+        let mut settings: HashMap<String, String> = HashMap::new();
+        {
+            let mut stmt = self.conn.prepare("SELECT key, value FROM setting")?;
+            let mut rows = stmt.query([])?;
+            while let Some(row) = rows.next()? {
+                settings.insert(row.get(0)?, row.get(1)?);
+            }
+        }
+
+        let active_playlist_id = settings
+            .get("activePlaylistId")
+            .and_then(|v| serde_json::from_str::<String>(v).ok())
+            .unwrap_or_else(|| "default".into());
+        let playback_settings: PlaybackSettings = settings
+            .get("playbackSettings")
+            .and_then(|v| serde_json::from_str(v).ok())
+            .unwrap_or_default();
+        let audio_settings: Option<AudioSettings> = settings
+            .get("audioSettings")
+            .and_then(|v| serde_json::from_str(v).ok());
+        let trash: Option<Vec<TrashedPlaylist>> = settings
+            .get("trash")
+            .and_then(|v| serde_json::from_str(v).ok());
+        let trash_days: Option<i64> = settings
+            .get("trashDays")
+            .and_then(|v| serde_json::from_str(v).ok());
+        let listening_log: Option<ListeningLog> = settings
+            .get("listeningLog")
+            .and_then(|v| serde_json::from_str(v).ok());
+        let feed_refresh_minutes: Option<i64> = settings
+            .get("feedRefreshMinutes")
+            .and_then(|v| serde_json::from_str(v).ok());
+
+        Ok(State {
+            playlists,
+            active_playlist_id,
+            episode_states,
+            views,
+            download_rules,
+            playback_settings,
+            audio_settings,
+            trash,
+            trash_days,
+            listening_log,
+            feed_refresh_minutes,
+        })
+    }
+
+    pub fn save_state(&mut self, state: &State) -> Result<(), StorageError> {
+        let tx = self.conn.transaction()?;
+        tx.execute("DELETE FROM playlist", [])?;
+        tx.execute("DELETE FROM entry_index", [])?;
+        tx.execute("DELETE FROM view", [])?;
+        tx.execute("DELETE FROM episode_state", [])?;
+        tx.execute("DELETE FROM download_rule", [])?;
+        tx.execute("DELETE FROM setting", [])?;
+
+        {
+            let mut ins_pl =
+                tx.prepare("INSERT INTO playlist (id, doc, ordinal) VALUES (?, ?, ?)")?;
+            let mut ins_entry = tx.prepare(
+                "INSERT INTO entry_index (playlist_id, episode_id, ordinal, position)
+                 VALUES (?, ?, ?, ?)",
+            )?;
+            for (ordinal, p) in state.playlists.iter().enumerate() {
+                ins_pl.execute(rusqlite::params![
+                    p.id,
+                    serde_json::to_string(p)?,
+                    ordinal as i64
+                ])?;
+                for (e_ord, entry) in p.entries.iter().enumerate() {
+                    ins_entry.execute(rusqlite::params![
+                        p.id,
+                        entry.episode_id,
+                        e_ord as i64,
+                        entry.position
+                    ])?;
+                }
+            }
+        }
+
+        {
+            let mut ins_view =
+                tx.prepare("INSERT INTO view (id, doc, ordinal) VALUES (?, ?, ?)")?;
+            for (ordinal, v) in state.views.iter().enumerate() {
+                ins_view.execute(rusqlite::params![
+                    v.id,
+                    serde_json::to_string(v)?,
+                    ordinal as i64
+                ])?;
+            }
+        }
+
+        {
+            let mut ins_st = tx.prepare(
+                "INSERT INTO episode_state (episode_id, played_at, played_source, starred)
+                 VALUES (?, ?, ?, ?)",
+            )?;
+            for st in state.episode_states.values() {
+                let played_at = st.played.as_ref().map(|p| p.at);
+                let played_source = match &st.played {
+                    Some(p) => Some(serde_json::to_string(&p.source)?),
+                    None => None,
+                };
+                ins_st.execute(rusqlite::params![
+                    st.episode_id,
+                    played_at,
+                    played_source,
+                    i64::from(st.starred)
+                ])?;
+            }
+        }
+
+        {
+            let mut ins_rule = tx.prepare(
+                "INSERT INTO download_rule (subscription_id, device_id, mode, keep_at_most, since, ordinal)
+                 VALUES (?, ?, ?, ?, ?, ?)",
+            )?;
+            for (ordinal, r) in state.download_rules.iter().enumerate() {
+                let mode = match r.mode {
+                    DownloadMode::Never => "never",
+                    DownloadMode::OnEntry => "onEntry",
+                    DownloadMode::AllNew => "allNew",
+                };
+                ins_rule.execute(rusqlite::params![
+                    r.subscription_id,
+                    r.device_id,
+                    mode,
+                    r.keep_at_most,
+                    r.since,
+                    ordinal as i64
+                ])?;
+            }
+        }
+
+        {
+            let mut ins_set = tx.prepare("INSERT INTO setting (key, value) VALUES (?, ?)")?;
+            ins_set.execute(rusqlite::params![
+                "activePlaylistId",
+                serde_json::to_string(&state.active_playlist_id)?
+            ])?;
+            ins_set.execute(rusqlite::params![
+                "playbackSettings",
+                serde_json::to_string(&state.playback_settings)?
+            ])?;
+            if let Some(audio) = &state.audio_settings {
+                ins_set.execute(rusqlite::params![
+                    "audioSettings",
+                    serde_json::to_string(audio)?
+                ])?;
+            }
+            if let Some(trash) = &state.trash {
+                ins_set.execute(rusqlite::params!["trash", serde_json::to_string(trash)?])?;
+            }
+            if let Some(days) = state.trash_days {
+                ins_set.execute(rusqlite::params![
+                    "trashDays",
+                    serde_json::to_string(&days)?
+                ])?;
+            }
+            if let Some(log) = &state.listening_log {
+                ins_set.execute(rusqlite::params![
+                    "listeningLog",
+                    serde_json::to_string(log)?
+                ])?;
+            }
+            if let Some(minutes) = state.feed_refresh_minutes {
+                ins_set.execute(rusqlite::params![
+                    "feedRefreshMinutes",
+                    serde_json::to_string(&minutes)?
+                ])?;
+            }
+        }
+
+        tx.commit()?;
+        self.bump_revision();
+        Ok(())
+    }
+
+    // ---------- Catalogue (Subscriptions & Episodes) ----------
+
+    pub fn upsert_subscriptions(&mut self, subs: &[Subscription]) -> Result<(), StorageError> {
+        if subs.is_empty() {
+            return Ok(());
+        }
+        let tx = self.conn.transaction()?;
+        {
+            let mut stmt_with_url = tx.prepare(
+                "INSERT INTO subscription (
+                    id, feed_url, website_url, title, title_folded, author, description,
+                    artwork_url, subscribed_at, unsubscribed_at, played_threshold, playback_settings
+                 ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                 ON CONFLICT(id) DO UPDATE SET
+                    feed_url = excluded.feed_url,
+                    website_url = excluded.website_url,
+                    title = excluded.title,
+                    title_folded = excluded.title_folded,
+                    author = excluded.author,
+                    description = excluded.description,
+                    artwork_url = excluded.artwork_url,
+                    subscribed_at = excluded.subscribed_at,
+                    unsubscribed_at = excluded.unsubscribed_at,
+                    played_threshold = excluded.played_threshold,
+                    playback_settings = excluded.playback_settings",
+            )?;
+            let mut stmt_preserve_url = tx.prepare(
+                "INSERT INTO subscription (
+                    id, feed_url, website_url, title, title_folded, author, description,
+                    artwork_url, subscribed_at, unsubscribed_at, played_threshold, playback_settings
+                 ) VALUES (?, ?, NULL, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                 ON CONFLICT(id) DO UPDATE SET
+                    feed_url = excluded.feed_url,
+                    title = excluded.title,
+                    title_folded = excluded.title_folded,
+                    author = excluded.author,
+                    description = excluded.description,
+                    artwork_url = excluded.artwork_url,
+                    subscribed_at = excluded.subscribed_at,
+                    unsubscribed_at = excluded.unsubscribed_at,
+                    played_threshold = excluded.played_threshold,
+                    playback_settings = excluded.playback_settings",
+            )?;
+            for s in subs {
+                let folded = mentions::fold(&s.title);
+                let pb = serde_json::to_string(&s.playback_settings)?;
+                let art = s.artwork.as_ref().map(|a| a.url.as_str());
+                match &s.website_url {
+                    Some(website_url) => {
+                        stmt_with_url.execute(rusqlite::params![
+                            s.id,
+                            s.feed_url,
+                            website_url.as_deref(),
+                            s.title,
+                            folded,
+                            s.author,
+                            s.description,
+                            art,
+                            s.subscribed_at,
+                            s.unsubscribed_at,
+                            s.played_threshold,
+                            pb,
+                        ])?;
+                    }
+                    None => {
+                        stmt_preserve_url.execute(rusqlite::params![
+                            s.id,
+                            s.feed_url,
+                            s.title,
+                            folded,
+                            s.author,
+                            s.description,
+                            art,
+                            s.subscribed_at,
+                            s.unsubscribed_at,
+                            s.played_threshold,
+                            pb,
+                        ])?;
+                    }
+                }
+            }
+        }
+        tx.commit()?;
+        self.bump_revision();
+        Ok(())
+    }
+
+    pub fn upsert_episodes(&mut self, episodes: &[Episode]) -> Result<(), StorageError> {
+        if episodes.is_empty() {
+            return Ok(());
+        }
+        let tx = self.conn.transaction()?;
+        {
+            let mut stmt_with_url = tx.prepare(
+                "INSERT INTO episode (
+                    id, subscription_id, guid, title, title_folded, description, description_folded,
+                    published, duration, audio_url, website_url, artwork_url, chapters, audio_updated_at
+                 ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                 ON CONFLICT(id) DO UPDATE SET
+                    subscription_id = excluded.subscription_id,
+                    guid = excluded.guid,
+                    title = excluded.title,
+                    title_folded = excluded.title_folded,
+                    description = excluded.description,
+                    description_folded = excluded.description_folded,
+                    published = excluded.published,
+                    duration = excluded.duration,
+                    audio_url = excluded.audio_url,
+                    website_url = excluded.website_url,
+                    artwork_url = excluded.artwork_url,
+                    chapters = excluded.chapters,
+                    audio_updated_at = excluded.audio_updated_at",
+            )?;
+            let mut stmt_preserve_url = tx.prepare(
+                "INSERT INTO episode (
+                    id, subscription_id, guid, title, title_folded, description, description_folded,
+                    published, duration, audio_url, website_url, artwork_url, chapters, audio_updated_at
+                 ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, NULL, ?, ?, ?)
+                 ON CONFLICT(id) DO UPDATE SET
+                    subscription_id = excluded.subscription_id,
+                    guid = excluded.guid,
+                    title = excluded.title,
+                    title_folded = excluded.title_folded,
+                    description = excluded.description,
+                    description_folded = excluded.description_folded,
+                    published = excluded.published,
+                    duration = excluded.duration,
+                    audio_url = excluded.audio_url,
+                    artwork_url = excluded.artwork_url,
+                    chapters = excluded.chapters,
+                    audio_updated_at = excluded.audio_updated_at",
+            )?;
+            for e in episodes {
+                let title_folded = mentions::fold(&e.title);
+                let desc_folded = mentions::fold(&e.description);
+                let art = e.artwork.as_ref().map(|a| a.url.as_str());
+                let chapters = serde_json::to_string(&e.chapters)?;
+                match &e.website_url {
+                    Some(website_url) => {
+                        stmt_with_url.execute(rusqlite::params![
+                            e.id,
+                            e.subscription_id,
+                            e.guid,
+                            e.title,
+                            title_folded,
+                            e.description,
+                            desc_folded,
+                            e.published,
+                            e.duration,
+                            e.audio_url,
+                            website_url.as_deref(),
+                            art,
+                            chapters,
+                            e.audio_updated_at,
+                        ])?;
+                    }
+                    None => {
+                        stmt_preserve_url.execute(rusqlite::params![
+                            e.id,
+                            e.subscription_id,
+                            e.guid,
+                            e.title,
+                            title_folded,
+                            e.description,
+                            desc_folded,
+                            e.published,
+                            e.duration,
+                            e.audio_url,
+                            art,
+                            chapters,
+                            e.audio_updated_at,
+                        ])?;
+                    }
+                }
+            }
+        }
+        tx.commit()?;
+        self.bump_revision();
+        Ok(())
+    }
+
+    pub fn list_subscriptions(
+        &self,
+        include_unsubscribed: bool,
+    ) -> Result<Vec<Subscription>, StorageError> {
+        let sql = if include_unsubscribed {
+            "SELECT id, feed_url, website_url, title, author, description, artwork_url,
+                    subscribed_at, unsubscribed_at, played_threshold, playback_settings
+             FROM subscription ORDER BY lower(title) ASC, id ASC"
+        } else {
+            "SELECT id, feed_url, website_url, title, author, description, artwork_url,
+                    subscribed_at, unsubscribed_at, played_threshold, playback_settings
+             FROM subscription WHERE unsubscribed_at IS NULL ORDER BY lower(title) ASC, id ASC"
+        };
+        let mut stmt = self.conn.prepare(sql)?;
+        let mut rows = stmt.query([])?;
+        let mut out = Vec::new();
+        while let Some(row) = rows.next()? {
+            let art: Option<String> = row.get(6)?;
+            let pb: String = row.get(10)?;
+            out.push(Subscription {
+                id: row.get(0)?,
+                feed_url: row.get(1)?,
+                website_url: Some(row.get::<_, Option<String>>(2)?),
+                title: row.get(3)?,
+                author: row.get(4)?,
+                description: row.get(5)?,
+                artwork: art.map(|url| Artwork { url }),
+                subscribed_at: row.get(7)?,
+                unsubscribed_at: row.get(8)?,
+                played_threshold: row.get(9)?,
+                playback_settings: serde_json::from_str(&pb).unwrap_or_default(),
+            });
+        }
+        Ok(out)
+    }
+
+    pub fn episode_detail(&self, id: &str) -> Result<Option<EpisodeDetail>, StorageError> {
+        let row = self
+            .conn
+            .query_row(
+                "SELECT e.id, e.subscription_id, e.guid, e.title, e.description, e.published,
+                        e.duration, e.audio_url, e.website_url, e.artwork_url, e.chapters,
+                        e.audio_updated_at, s.title, s.artwork_url, s.played_threshold, s.playback_settings
+                 FROM episode e
+                 JOIN subscription s ON s.id = e.subscription_id
+                 WHERE e.id = ?",
+                [id],
+                |r| {
+                    let art: Option<String> = r.get(9)?;
+                    let chapters_raw: String = r.get(10)?;
+                    let pb_raw: String = r.get(15)?;
+                    Ok((
+                        Episode {
+                            id: r.get(0)?,
+                            subscription_id: r.get(1)?,
+                            guid: r.get(2)?,
+                            title: r.get(3)?,
+                            description: r.get(4)?,
+                            published: r.get(5)?,
+                            duration: r.get(6)?,
+                            audio_url: r.get(7)?,
+                            website_url: Some(r.get::<_, Option<String>>(8)?),
+                            artwork: art.map(|url| Artwork { url }),
+                            chapters: serde_json::from_str::<Vec<Chapter>>(&chapters_raw)
+                                .unwrap_or_default(),
+                            audio_updated_at: r.get(11)?,
+                        },
+                        r.get::<_, String>(12)?,
+                        r.get::<_, Option<String>>(13)?,
+                        r.get::<_, Option<f64>>(14)?,
+                        serde_json::from_str::<PlaybackSettingsOverride>(&pb_raw)
+                            .unwrap_or_default(),
+                    ))
+                },
+            )
+            .optional()?;
+
+        Ok(row.map(
+            |(episode, podcast_title, podcast_artwork, played_threshold, playback_settings)| {
+                EpisodeDetail {
+                    episode,
+                    podcast_title,
+                    podcast_artwork,
+                    played_threshold,
+                    playback_settings,
+                }
+            },
+        ))
+    }
+
+    pub fn contains_episode(&self, id: &str) -> Result<bool, StorageError> {
+        let found: Option<i64> = self
+            .conn
+            .query_row(
+                "SELECT 1 FROM episode e
+                 JOIN subscription s ON s.id = e.subscription_id
+                 LEFT JOIN episode_state st ON st.episode_id = e.id
+                 WHERE e.id = ?
+                   AND (s.unsubscribed_at IS NULL OR st.starred = 1
+                        OR EXISTS (SELECT 1 FROM entry_index x WHERE x.episode_id = e.id))",
+                [id],
+                |r| r.get(0),
+            )
+            .optional()?;
+        Ok(found.is_some())
+    }
+
+    pub fn update_episode_chapters(
+        &mut self,
+        episode_id: &str,
+        chapters: &[Chapter],
+        fetched_at: i64,
+    ) -> Result<(), StorageError> {
+        self.conn.execute(
+            "UPDATE episode SET chapters = ?, chapters_fetched_at = ? WHERE id = ?",
+            rusqlite::params![serde_json::to_string(chapters)?, fetched_at, episode_id],
+        )?;
+        self.bump_revision();
+        Ok(())
+    }
+
+    // ---------- View / Search / Playlist queries ----------
+
+    pub fn all_subscribed(&self) -> Result<bool, StorageError> {
+        let count: i64 = self.conn.query_row(
+            "SELECT count(*) FROM subscription WHERE unsubscribed_at IS NOT NULL",
+            [],
+            |r| r.get(0),
+        )?;
+        Ok(count == 0)
+    }
+
+    /// Execute a compiled `ViewQuery` directly against SQLite and return matching episode IDs.
+    pub fn query_view_ids(
+        &self,
+        input: &ViewQueryInput,
+        now: i64,
+        use_fts5: bool,
+    ) -> Result<Vec<String>, StorageError> {
+        let compiled = view_query::compile(
+            input,
+            now,
+            &CompileOptions {
+                use_fts5,
+                all_subscribed: self.all_subscribed()?,
+            },
+        );
+        let sql_params = to_rusqlite_params(&compiled.params);
+        let mut stmt = self.conn.prepare(&compiled.sql)?;
+        let rows = stmt.query_map(params_from_iter(sql_params), |r| r.get::<_, String>(0))?;
+        Ok(rows.collect::<rusqlite::Result<_>>()?)
+    }
+
+    pub fn query_view_count(
+        &self,
+        input: &ViewQueryInput,
+        now: i64,
+        use_fts5: bool,
+    ) -> Result<i64, StorageError> {
+        let compiled = view_query::compile_count(
+            input,
+            now,
+            &CompileOptions {
+                use_fts5,
+                all_subscribed: self.all_subscribed()?,
+            },
+        );
+        let sql_params = to_rusqlite_params(&compiled.params);
+        Ok(self
+            .conn
+            .query_row(&compiled.sql, params_from_iter(sql_params), |r| r.get(0))?)
+    }
+
+    pub fn list_episode_ids(&self, query: &EpisodeListQuery) -> Result<Vec<String>, StorageError> {
+        match query {
+            EpisodeListQuery::Search { query: text } => {
+                let filter = ViewFilter {
+                    text: (!text.trim().is_empty()).then(|| text.clone()),
+                    ..Default::default()
+                };
+                self.query_view_ids(
+                    &ViewQueryInput {
+                        filter,
+                        sort: ViewSort::PublishedDesc,
+                        limit: None,
+                    },
+                    0,
+                    true,
+                )
+            }
+            EpisodeListQuery::View { view, now, search } => {
+                let mut filter = view.filter.clone();
+                if let Some(extra) = search.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
+                    filter.text = Some(match &filter.text {
+                        Some(prev) if !prev.trim().is_empty() => format!("{prev} {extra}"),
+                        _ => extra.to_string(),
+                    });
+                }
+                self.query_view_ids(
+                    &ViewQueryInput {
+                        filter,
+                        sort: view.sort,
+                        limit: view.limit,
+                    },
+                    *now,
+                    true,
+                )
+            }
+            EpisodeListQuery::Podcast {
+                subscription_id,
+                search,
+            } => {
+                let filter = ViewFilter {
+                    podcasts: Some(crate::domain::types::PodcastFilter {
+                        mode: crate::domain::types::PodcastFilterMode::Include,
+                        subscription_ids: vec![subscription_id.clone()],
+                    }),
+                    text: (!search.trim().is_empty()).then(|| search.clone()),
+                    ..Default::default()
+                };
+                self.query_view_ids(
+                    &ViewQueryInput {
+                        filter,
+                        sort: ViewSort::PublishedDesc,
+                        limit: None,
+                    },
+                    0,
+                    true,
+                )
+            }
+            EpisodeListQuery::Playlist {
+                playlist_id,
+                search,
+            } => {
+                let search_text = search.as_deref().map(str::trim).unwrap_or("");
+                if search_text.is_empty() {
+                    let mut stmt = self.conn.prepare(
+                        "SELECT x.episode_id FROM entry_index x
+                         JOIN episode e ON e.id = x.episode_id
+                         WHERE x.playlist_id = ?
+                         ORDER BY x.ordinal ASC",
+                    )?;
+                    let rows = stmt.query_map([playlist_id], |r| r.get::<_, String>(0))?;
+                    return Ok(rows.collect::<rusqlite::Result<_>>()?);
+                }
+                let mut where_clauses = vec!["x.playlist_id = ?".to_string()];
+                let mut params = vec![SqlParam::Text(playlist_id.clone())];
+                for word in search_text.split_whitespace() {
+                    let folded = mentions::fold(word);
+                    let escaped = folded
+                        .replace('\\', "\\\\")
+                        .replace('%', "\\%")
+                        .replace('_', "\\_");
+                    let pattern = format!("%{escaped}%");
+                    where_clauses.push(
+                        "(e.title_folded LIKE ? ESCAPE '\\' OR e.description_folded LIKE ? ESCAPE '\\' OR s.title_folded LIKE ? ESCAPE '\\')"
+                            .into(),
+                    );
+                    params.push(SqlParam::Text(pattern.clone()));
+                    params.push(SqlParam::Text(pattern.clone()));
+                    params.push(SqlParam::Text(pattern));
+                }
+                let sql = format!(
+                    "SELECT x.episode_id FROM entry_index x
+                     JOIN episode e ON e.id = x.episode_id
+                     JOIN subscription s ON s.id = e.subscription_id
+                     WHERE {}
+                     ORDER BY x.ordinal ASC",
+                    where_clauses.join(" AND ")
+                );
+                let mut stmt = self.conn.prepare(&sql)?;
+                let rows = stmt.query_map(params_from_iter(to_rusqlite_params(&params)), |r| {
+                    r.get::<_, String>(0)
+                })?;
+                Ok(rows.collect::<rusqlite::Result<_>>()?)
+            }
+            EpisodeListQuery::History { playlist_id } => {
+                let doc: Option<String> = self
+                    .conn
+                    .query_row(
+                        "SELECT doc FROM playlist WHERE id = ?",
+                        [playlist_id],
+                        |r| r.get(0),
+                    )
+                    .optional()?;
+                let Some(doc) = doc else {
+                    return Ok(Vec::new());
+                };
+                let playlist: Playlist = serde_json::from_str(&doc)?;
+                Ok(playlist.history.into_iter().map(|h| h.episode_id).collect())
+            }
+            EpisodeListQuery::Downloads { episode_ids } => Ok(episode_ids.clone()),
+        }
+    }
+
+    pub fn summaries_by_ids(
+        &self,
+        ids: &[String],
+        playlist_id: Option<&str>,
+    ) -> Result<Vec<EpisodeSummary>, StorageError> {
+        if ids.is_empty() {
+            return Ok(Vec::new());
+        }
+        let cursor_id: Option<String> = match playlist_id {
+            Some(pid) => self
+                .conn
+                .query_row("SELECT doc FROM playlist WHERE id = ?", [pid], |r| {
+                    r.get::<_, String>(0)
+                })
+                .optional()?
+                .and_then(|raw| serde_json::from_str::<Playlist>(&raw).ok())
+                .and_then(|p| p.cursor),
+            None => None,
+        };
+
+        let placeholders = vec!["?"; ids.len()].join(", ");
+        let (sql, params): (String, Vec<SqlValue>) = if let Some(pid) = playlist_id {
+            let mut p = Vec::with_capacity(ids.len() + 1);
+            p.push(SqlValue::Text(pid.to_string()));
+            for id in ids {
+                p.push(SqlValue::Text(id.clone()));
+            }
+            (
+                format!(
+                    "SELECT e.id, e.subscription_id, e.title, s.title, e.published, e.duration,
+                            x.position, st.played_at, COALESCE(st.starred, 0),
+                            COALESCE(e.artwork_url, s.artwork_url), e.website_url, e.audio_url
+                     FROM episode e
+                     JOIN subscription s ON s.id = e.subscription_id
+                     LEFT JOIN episode_state st ON st.episode_id = e.id
+                     LEFT JOIN entry_index x ON x.playlist_id = ? AND x.episode_id = e.id
+                     WHERE e.id IN ({placeholders})"
+                ),
+                p,
+            )
+        } else {
+            let p: Vec<SqlValue> = ids.iter().cloned().map(SqlValue::Text).collect();
+            (
+                format!(
+                    "SELECT e.id, e.subscription_id, e.title, s.title, e.published, e.duration,
+                            NULL, st.played_at, COALESCE(st.starred, 0),
+                            COALESCE(e.artwork_url, s.artwork_url), e.website_url, e.audio_url
+                     FROM episode e
+                     JOIN subscription s ON s.id = e.subscription_id
+                     LEFT JOIN episode_state st ON st.episode_id = e.id
+                     WHERE e.id IN ({placeholders})"
+                ),
+                p,
+            )
+        };
+
+        let mut stmt = self.conn.prepare(&sql)?;
+        let mut by_id: HashMap<String, EpisodeSummary> = HashMap::with_capacity(ids.len());
+        let mut rows = stmt.query(params_from_iter(params))?;
+        while let Some(row) = rows.next()? {
+            let id: String = row.get(0)?;
+            let played_at: Option<i64> = row.get(7)?;
+            let starred: i64 = row.get(8)?;
+            let summary = EpisodeSummary {
+                is_cursor: cursor_id.as_deref() == Some(id.as_str()),
+                id: id.clone(),
+                subscription_id: row.get(1)?,
+                title: row.get(2)?,
+                podcast: row.get(3)?,
+                published: row.get(4)?,
+                duration: row.get(5)?,
+                entry_position: row.get(6)?,
+                played: played_at.is_some(),
+                starred: starred != 0,
+                artwork_url: row.get(9)?,
+                website_url: row.get(10)?,
+                audio_url: row.get(11)?,
+            };
+            by_id.insert(id, summary);
+        }
+
+        let mut ordered = Vec::with_capacity(ids.len());
+        for id in ids {
+            if let Some(summary) = by_id.get(id) {
+                ordered.push(summary.clone());
+            }
+        }
+        Ok(ordered)
+    }
+
+    // ---------- Downloads & Feed polling records ----------
+
+    pub fn list_downloads(&self) -> Result<Vec<DownloadRecord>, StorageError> {
+        let mut stmt = self.conn.prepare(
+            "SELECT episode_id, manual, bytes, saved_at FROM download ORDER BY saved_at DESC",
+        )?;
+        let rows = stmt.query_map([], |r| {
+            Ok(DownloadRecord {
+                episode_id: r.get(0)?,
+                manual: r.get::<_, i64>(1)? != 0,
+                bytes: r.get(2)?,
+                saved_at: r.get(3)?,
+            })
+        })?;
+        Ok(rows.collect::<rusqlite::Result<_>>()?)
+    }
+
+    pub fn record_download(&self, record: &DownloadRecord) -> Result<(), StorageError> {
+        self.conn.execute(
+            "INSERT INTO download (episode_id, manual, bytes, saved_at) VALUES (?, ?, ?, ?)
+             ON CONFLICT(episode_id) DO UPDATE SET
+                manual = excluded.manual,
+                bytes = excluded.bytes,
+                saved_at = excluded.saved_at",
+            rusqlite::params![
+                record.episode_id,
+                i64::from(record.manual),
+                record.bytes,
+                record.saved_at
+            ],
+        )?;
+        self.bump_revision();
+        Ok(())
+    }
+
+    pub fn delete_download(&self, episode_id: &str) -> Result<(), StorageError> {
+        self.conn
+            .execute("DELETE FROM download WHERE episode_id = ?", [episode_id])?;
+        self.bump_revision();
+        Ok(())
+    }
+
+    pub fn get_feed_poll(
+        &self,
+        subscription_id: &str,
+    ) -> Result<Option<FeedPollRecord>, StorageError> {
+        Ok(self
+            .conn
+            .query_row(
+                "SELECT subscription_id, checked_at, failures, etag, last_modified
+                 FROM feed_poll WHERE subscription_id = ?",
+                [subscription_id],
+                |r| {
+                    Ok(FeedPollRecord {
+                        subscription_id: r.get(0)?,
+                        checked_at: r.get(1)?,
+                        failures: r.get(2)?,
+                        etag: r.get(3)?,
+                        last_modified: r.get(4)?,
+                    })
+                },
+            )
+            .optional()?)
+    }
+
+    pub fn save_feed_poll(&self, record: &FeedPollRecord) -> Result<(), StorageError> {
+        self.conn.execute(
+            "INSERT INTO feed_poll (subscription_id, checked_at, failures, etag, last_modified)
+             VALUES (?, ?, ?, ?, ?)
+             ON CONFLICT(subscription_id) DO UPDATE SET
+                checked_at = excluded.checked_at,
+                failures = excluded.failures,
+                etag = excluded.etag,
+                last_modified = excluded.last_modified",
+            rusqlite::params![
+                record.subscription_id,
+                record.checked_at,
+                record.failures,
+                record.etag,
+                record.last_modified
+            ],
+        )?;
+        Ok(())
+    }
+}
+
+fn configure_connection(conn: &Connection) -> rusqlite::Result<()> {
+    conn.execute_batch(
+        "PRAGMA journal_mode = WAL;
+         PRAGMA synchronous = NORMAL;
+         PRAGMA foreign_keys = ON;
+         PRAGMA busy_timeout = 5000;",
+    )
+}
+
+fn to_rusqlite_params(params: &[SqlParam]) -> Vec<SqlValue> {
+    params
+        .iter()
+        .map(|p| match p {
+            SqlParam::Text(s) => SqlValue::Text(s.clone()),
+            SqlParam::Int(i) => SqlValue::Integer(*i),
+            SqlParam::Float(f) => SqlValue::Real(*f),
+        })
+        .collect()
+}

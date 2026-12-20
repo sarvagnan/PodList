@@ -1,3 +1,4 @@
+#![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
 // Compiled only into the disposable application. Exercise the same event path,
 // database, decoder and Metal scene as an interactive launch.
 use super::*;

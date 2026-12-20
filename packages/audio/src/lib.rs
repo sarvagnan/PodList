@@ -5,7 +5,8 @@ mod dsp;
 mod timing;
 #[cfg(feature = "buffered-prototype")]
 pub use dsp::buffered;
-use dsp::{Effects, Processor, SLICE};
+pub use dsp::Effects;
+use dsp::{Processor, SLICE};
 use std::slice;
 #[cfg(test)]
 mod boundary_check;
@@ -14,6 +15,67 @@ mod proofs;
 #[cfg(all(test, not(miri), not(kani)))]
 mod properties;
 use timing::{Analysis, Detector};
+
+/// Safe Rust entry point for in-process Rust callers (such as `podlist-core`).
+pub struct StreamProcessor {
+    dsp: Processor,
+    timing: Analysis,
+}
+
+impl StreamProcessor {
+    pub fn new(rate: usize, channels: usize) -> Option<Self> {
+        if !(8_000..=192_000).contains(&rate) || !(1..=2).contains(&channels) {
+            return None;
+        }
+        Some(Self {
+            dsp: Processor::new(rate, channels),
+            timing: Analysis::default(),
+        })
+    }
+
+    pub fn channels(&self) -> usize {
+        self.dsp.channels
+    }
+
+    pub fn reset(&mut self) {
+        self.dsp = Processor::new(self.dsp.rate, self.dsp.channels);
+        self.timing = Analysis::default();
+    }
+
+    pub fn render_interleaved(&mut self, samples: &mut [f32], effects: Effects) {
+        let stride = self.dsp.channels;
+        for packet in samples.chunks_mut(SLICE * stride) {
+            self.dsp.block(packet, None, effects);
+        }
+    }
+
+    pub fn render_planar(&mut self, left: &mut [f32], right: &mut [f32], effects: Effects) {
+        if self.dsp.channels != 2 {
+            return;
+        }
+        let len = left.len().min(right.len());
+        if let (Some(l), Some(r)) = (left.get_mut(..len), right.get_mut(..len)) {
+            for (lc, rc) in l.chunks_mut(SLICE).zip(r.chunks_mut(SLICE)) {
+                self.dsp.block(lc, Some(rc), effects);
+            }
+        }
+    }
+
+    pub fn analyze_interleaved(&mut self, samples: &[f32], start: f64, strength: i32) -> f64 {
+        self.timing.inspect(
+            samples,
+            None,
+            self.dsp.channels,
+            self.dsp.rate,
+            start,
+            strength,
+        )
+    }
+
+    pub fn ramp_gain(&mut self, from: f32, to: f32, frames: usize) {
+        self.dsp.ramp(from, to, frames);
+    }
+}
 
 struct Audio {
     dsp: Processor,

@@ -3,19 +3,23 @@ import { createServer, connect } from "node:net"
 import { once } from "node:events"
 import { spawn, execFileSync } from "node:child_process"
 import { mkdtempSync, rmSync, writeFileSync } from "node:fs"
+import { tmpdir } from "node:os"
 import { join } from "node:path"
 import { startDemo } from "../../packages/web/ui-flows/demo.mjs"
 
 const target = join(import.meta.dirname, "target")
-const binary = join(target, "PodList GPUI Test.app/Contents/MacOS/podlist")
-const profile = mkdtempSync(join("/private/tmp", "podlist-gpui-"))
-function clearDefaults() {
-  try {
-    execFileSync("defaults", ["delete", "app.podlist.uitour.gpui.test"], { stdio: "ignore" })
-  } catch {
-    /* No profile has been saved yet. */
-  }
-}
+const binary =
+  process.platform === "darwin"
+    ? join(target, "PodList GPUI Test.app/Contents/MacOS/podlist")
+    : process.platform === "win32"
+      ? join(target, "PodList-GPUI-windows", "podlist.exe")
+      : join(target, "PodList-GPUI-linux", "bin", "podlist")
+const mcpBinary =
+  process.platform === "win32"
+    ? join(target, "PodList-GPUI-windows", "podlist-mcp.exe")
+    : binary + "-mcp"
+const profile = mkdtempSync(join(process.platform === "darwin" ? "/private/tmp" : tmpdir(), "podlist-gpui-"))
+
 function checkAutomation() {
   const _meta = {
     "io.modelcontextprotocol/protocolVersion": "2026-07-28",
@@ -23,7 +27,7 @@ function checkAutomation() {
   }
   const send = (id, method, params = {}) =>
     JSON.stringify({ jsonrpc: "2.0", id, method, params: { _meta, ...params } }) + "\n"
-  const responses = execFileSync(binary + "-mcp", {
+  const responses = execFileSync(mcpBinary, {
     env: { ...process.env, PODLIST_UI_DATA_DIRECTORY: profile },
     input: send(1, "tools/list") + send(2, "tools/call", { name: "list_playlists", arguments: {} }),
     timeout: 5000,
@@ -36,13 +40,14 @@ function checkAutomation() {
   assert.match(JSON.stringify(responses.find((r) => r.id === 2)?.result), /On my Mac/)
   console.log("PASS bundled MCP bridge and isolated Playlist read")
 }
+
 function launch(mode, origin) {
   return new Promise((resolve, reject) => {
     const proc = spawn(binary, mode === "local" ? ["-PodList.mcpEnabled", "YES"] : [], {
       env: {
         ...process.env,
         PODLIST_UI_DATA_DIRECTORY: profile,
-        GPUI_DEMO: origin,
+        GPUI_DEMO: origin ?? "",
         GPUI_CHECK: mode,
         GPUI_IMAGE: join(target, mode + ".png")
       },
@@ -75,6 +80,7 @@ function launch(mode, origin) {
     })
   })
 }
+
 // Disconnect a TCP forwarding port between launches without destroying the
 // server database. The cache and server must converge after reconnect.
 async function playlists(base) {
@@ -82,10 +88,9 @@ async function playlists(base) {
   assert.equal(res.status, 200)
   return (await res.json()).snapshot.playlists
 }
+
 try {
-  clearDefaults()
   await launch("local")
-  clearDefaults()
   const demo = await startDemo({ large: true })
   const proxy = createServer((socket) => {
     const upstream = connect(Number(new URL(demo.base).port), "127.0.0.1")
@@ -116,6 +121,5 @@ try {
     await demo.stopped
   }
 } finally {
-  clearDefaults()
   rmSync(profile, { recursive: true, force: true })
 }

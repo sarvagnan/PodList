@@ -1,0 +1,3513 @@
+//! In-process portable session actor driving `domain`, `storage`, `sync`,
+//! `playback`, and `automation` for GPUI and future desktop/mobile shells.
+
+use super::{
+    Chapter as UiChapter, Command, DayStatRow, DirectoryEntry, Episode as UiEpisode, Event, Item,
+    Library, OpenedRustSession, PanelState, Player, PodcastStatRow, RustSession, SessionConfig,
+    SettingsSnapshot, StatsSnapshot, ToolPlaylistRow, ToolPodcastRow, ToolTrashRow, ToolViewRow,
+    ToolsSnapshot, local_source_label,
+};
+use crate::automation::{AutomationCall, McpListenerHandle, start_mcp_listener};
+use crate::domain::edit_history::{
+    EditHistory, add_many_changes, can_move_selection, inverse_changes, move_selection_to_boundary,
+    next_free_playlist_name, restore_playlist_changes, undo_add_changes, undo_played_changes,
+};
+use crate::domain::id3_chapters;
+use crate::domain::links::{self, PodListLink};
+use crate::domain::listening;
+use crate::domain::playback_session::{
+    AudioEndAction, PlaybackSessionTracker, SessionReport, at_audio_end,
+};
+use crate::domain::reducer::{self, available_trash, resolve_audio_settings};
+use crate::domain::types::{
+    AudioChoices, Change, DownloadMode, DownloadRule, ListeningAmount, Placement, PlaybackSettings,
+    PlayedSource, State, View,
+};
+use crate::domain::view_query::ViewQueryInput;
+use crate::platform::{MemorySecretsStore, OsKeyringStore, SecretsStore};
+use crate::playback::{
+    AudioInput, AudioTrack, MediaControlAction, OsMediaControls, PlaybackCommand, PlaybackEngine,
+    PlaybackEvent, SleepMode,
+};
+use crate::storage::{
+    ArtworkCache, BLOCK_SIZE, BatchSelection, DownloadFiles, DownloadRecord, EpisodeListQuery,
+    EpisodeOrder, EpisodeSummary, LocalDatabase, default_data_dir, plain_show_notes,
+};
+use crate::sync::{
+    HttpTransport, PairingLink, ServerAccess, ServerAddress, SyncClient, SyncTransport,
+    export_opml, fetch_artwork_base64, fetch_episode_audio, import_opml_bytes, refresh_due_feeds,
+    search_directory, spawn_live_updates, subscribe_feed,
+};
+use serde::{Deserialize, Serialize};
+use serde_json::{Value, json};
+use sha2::{Digest, Sha256};
+use std::collections::{HashMap, HashSet};
+use std::fs;
+use std::path::PathBuf;
+use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::thread;
+use std::time::{SystemTime, UNIX_EPOCH};
+use uuid::Uuid;
+
+// ============================================================================
+// Profile & Resume Persistence
+// ============================================================================
+
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(tag = "mode", rename_all = "lowercase")]
+enum ProfileMode {
+    #[default]
+    Unconfigured,
+    Standalone,
+    Connected {
+        origin: String,
+    },
+}
+
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+#[serde(default)]
+struct ProfileConfig {
+    mode: ProfileMode,
+    mcp_enabled: bool,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+struct LastPlayback {
+    episode_id: String,
+    playlist_id: String,
+    position: f64,
+    speed: f64,
+}
+
+#[derive(Debug, Clone)]
+struct UndoStep {
+    title: String,
+    changes: Vec<Change>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct NavLocation {
+    scope: String,
+    key: String,
+    query: String,
+}
+
+enum InternalMsg {
+    Ui(Command),
+    Playback(PlaybackEvent),
+    MediaControl(MediaControlAction),
+    Automation(AutomationCall),
+    SyncDone {
+        profile_epoch: u64,
+        result: Result<(), String>,
+    },
+    FeedsRefreshed {
+        profile_epoch: u64,
+        result: Result<usize, String>,
+    },
+    ArtworkLoaded {
+        profile_epoch: u64,
+        url: String,
+        png: String,
+    },
+    DownloadDone {
+        profile_epoch: u64,
+        episode_id: String,
+        result: Result<(), String>,
+    },
+    DirectoryResults {
+        query: String,
+        result: Result<Vec<DirectoryEntry>, String>,
+    },
+    SubscribeDone {
+        profile_epoch: u64,
+        result: Result<String, String>,
+    },
+    OpmlImportDone {
+        profile_epoch: u64,
+        result: Result<usize, String>,
+    },
+    LiveWakeup {
+        profile_epoch: u64,
+    },
+}
+
+// ============================================================================
+// Public Spawn Entry Point
+// ============================================================================
+
+pub(super) fn spawn_session(config: SessionConfig) -> OpenedRustSession {
+    let (ui_tx, ui_rx) = async_channel::unbounded::<Command>();
+    let (event_tx, event_rx) = async_channel::unbounded::<Event>();
+    let (closed_tx, closed_rx) = async_channel::bounded::<()>(1);
+    let (msg_tx, msg_rx) = async_channel::unbounded::<InternalMsg>();
+
+    let fwd_tx = msg_tx.clone();
+    let _ = thread::Builder::new()
+        .name("podlist-ui-fwd".into())
+        .spawn(move || {
+            while let Ok(cmd) = ui_rx.recv_blocking() {
+                if fwd_tx.try_send(InternalMsg::Ui(cmd)).is_err() {
+                    break;
+                }
+            }
+        });
+
+    let _ = thread::Builder::new()
+        .name("podlist-core-session".into())
+        .spawn(move || {
+            let mut actor = SessionActor::new(config, msg_tx, event_tx, closed_tx);
+            actor.run(msg_rx);
+        });
+
+    OpenedRustSession {
+        backend: RustSession { commands: ui_tx },
+        events: event_rx,
+        closed: closed_rx,
+    }
+}
+
+// ============================================================================
+// Session Actor
+// ============================================================================
+
+struct SessionActor {
+    config: SessionConfig,
+    data_dir: PathBuf,
+    profile: ProfileConfig,
+    profile_epoch: u64,
+
+    // Channels
+    msg_tx: async_channel::Sender<InternalMsg>,
+    events: async_channel::Sender<Event>,
+    closed: async_channel::Sender<()>,
+
+    // Active profile state
+    db: Option<LocalDatabase>,
+    db_path: Option<PathBuf>,
+    artwork: Option<ArtworkCache>,
+    downloads: Option<DownloadFiles>,
+    download_status: HashMap<String, String>,
+    access: ServerAccess,
+    server: Option<ServerAddress>,
+    ws_stop: Option<Arc<AtomicBool>>,
+    mcp_listener: Option<McpListenerHandle>,
+
+    // Library view / navigation / edit state
+    state: State,
+    scope: String,
+    key: String,
+    query: String,
+    generation: u64,
+    order: Option<EpisodeOrder>,
+    selected_id: String,
+    selected_index: usize,
+    prior: Vec<NavLocation>,
+    later: Vec<NavLocation>,
+    history: EditHistory<UndoStep>,
+    busy: bool,
+    sync_in_flight: bool,
+    sync_pending: bool,
+    library_error: String,
+    in_flight_artwork: HashSet<String>,
+
+    // Playback state
+    playback: PlaybackEngine,
+    player: Player,
+    active_track_loaded: bool,
+    tracker: Option<PlaybackSessionTracker>,
+    last_playback: Option<LastPlayback>,
+    last_reported_position: f64,
+
+    // Active secondary panel
+    active_panel: PanelState,
+}
+
+impl SessionActor {
+    fn new(
+        config: SessionConfig,
+        msg_tx: async_channel::Sender<InternalMsg>,
+        events: async_channel::Sender<Event>,
+        closed: async_channel::Sender<()>,
+    ) -> Self {
+        let data_dir = config.data_dir.clone().unwrap_or_else(default_data_dir);
+        let secrets: Arc<dyn SecretsStore> = if config.use_memory_secrets {
+            Arc::new(MemorySecretsStore::default())
+        } else {
+            Arc::new(OsKeyringStore::new("app.podlist.gpui"))
+        };
+        let access = ServerAccess::new(secrets);
+
+        let (playback, pb_rx) = if config.muted {
+            PlaybackEngine::spawn_headless(true)
+        } else {
+            let ctrl_tx = msg_tx.clone();
+            let controls = OsMediaControls::try_new(move |action| {
+                let _ = ctrl_tx.try_send(InternalMsg::MediaControl(action));
+            });
+            PlaybackEngine::spawn(false, Arc::new(controls))
+        };
+
+        let pb_tx = msg_tx.clone();
+        let _ = thread::Builder::new()
+            .name("podlist-playback-fwd".into())
+            .spawn(move || {
+                while let Ok(evt) = pb_rx.recv_blocking() {
+                    if pb_tx.try_send(InternalMsg::Playback(evt)).is_err() {
+                        break;
+                    }
+                }
+            });
+
+        Self {
+            config,
+            data_dir,
+            profile: ProfileConfig::default(),
+            profile_epoch: 0,
+            msg_tx,
+            events,
+            closed,
+            db: None,
+            db_path: None,
+            artwork: None,
+            downloads: None,
+            download_status: HashMap::new(),
+            access,
+            server: None,
+            ws_stop: None,
+            mcp_listener: None,
+            state: State::default(),
+            scope: "all".into(),
+            key: String::new(),
+            query: String::new(),
+            generation: 0,
+            order: None,
+            selected_id: String::new(),
+            selected_index: 0,
+            prior: Vec::new(),
+            later: Vec::new(),
+            history: EditHistory::default(),
+            busy: false,
+            sync_in_flight: false,
+            sync_pending: false,
+            library_error: String::new(),
+            in_flight_artwork: HashSet::new(),
+            playback,
+            player: Player {
+                speed: 1.0,
+                ..Default::default()
+            },
+            active_track_loaded: false,
+            tracker: None,
+            last_playback: None,
+            last_reported_position: 0.0,
+            active_panel: PanelState::None,
+        }
+    }
+
+    fn run(&mut self, rx: async_channel::Receiver<InternalMsg>) {
+        while let Ok(msg) = rx.recv_blocking() {
+            match msg {
+                InternalMsg::Ui(cmd) => {
+                    if cmd.action == "quit" {
+                        self.handle_quit();
+                        return;
+                    }
+                    self.handle_command(cmd);
+                }
+                InternalMsg::Playback(evt) => self.handle_playback_event(evt),
+                InternalMsg::MediaControl(action) => self.handle_media_control(action),
+                InternalMsg::Automation(call) => {
+                    let result = self.handle_automation(&call.tool, &call.arguments);
+                    let _ = call.reply.try_send(result);
+                }
+                InternalMsg::SyncDone {
+                    profile_epoch,
+                    result,
+                } => {
+                    if profile_epoch != self.profile_epoch {
+                        continue;
+                    }
+                    self.sync_in_flight = false;
+                    match result {
+                        Ok(()) => {
+                            self.library_error.clear();
+                            self.reload_state_from_db();
+                        }
+                        Err(err) => {
+                            self.library_error = err;
+                        }
+                    }
+                    if self.sync_pending {
+                        self.sync_pending = false;
+                        self.trigger_sync();
+                    } else {
+                        self.busy = false;
+                        self.emit_library();
+                        self.refresh_active_panel();
+                    }
+                }
+                InternalMsg::FeedsRefreshed {
+                    profile_epoch,
+                    result,
+                } => {
+                    if profile_epoch != self.profile_epoch {
+                        continue;
+                    }
+                    self.busy = false;
+                    match result {
+                        Ok(_) => {
+                            self.library_error.clear();
+                            self.reload_state_from_db();
+                        }
+                        Err(err) => {
+                            self.library_error = err;
+                        }
+                    }
+                    self.emit_library();
+                    self.refresh_active_panel();
+                }
+                InternalMsg::ArtworkLoaded {
+                    profile_epoch,
+                    url,
+                    png,
+                } => {
+                    self.in_flight_artwork.remove(&url);
+                    if profile_epoch == self.profile_epoch && !png.is_empty() {
+                        let _ = self.events.try_send(Event::Artwork { url, png });
+                    }
+                }
+                InternalMsg::DownloadDone {
+                    profile_epoch,
+                    episode_id,
+                    result,
+                } => {
+                    if profile_epoch != self.profile_epoch {
+                        continue;
+                    }
+                    match result {
+                        Ok(()) => {
+                            self.download_status
+                                .insert(episode_id.clone(), "stored".into());
+                        }
+                        Err(err) => {
+                            self.download_status
+                                .insert(episode_id.clone(), "failed".into());
+                            self.emit_error(format!("Download failed: {err}"));
+                        }
+                    }
+                    if self.player.id == episode_id
+                        && let Some(db) = self.db.as_ref()
+                        && let Ok(Some(detail)) = db.episode_detail(&episode_id)
+                    {
+                        self.player.chapter_list = detail
+                            .episode
+                            .chapters
+                            .iter()
+                            .map(|c| UiChapter {
+                                title: c.title.clone(),
+                                start: c.start,
+                            })
+                            .collect();
+                        self.player.chapters = self.player.chapter_list.len();
+                        self.emit_player();
+                    }
+                    self.emit_library();
+                }
+                InternalMsg::DirectoryResults { query, result } => {
+                    if matches!(self.active_panel, PanelState::Subscribe { .. }) {
+                        let subscribed_urls = self.subscribed_feed_urls();
+                        let panel = match result {
+                            Ok(mut results) => {
+                                for r in &mut results {
+                                    r.subscribed = subscribed_urls.contains(&r.feed_url);
+                                }
+                                PanelState::Subscribe {
+                                    query,
+                                    busy: false,
+                                    error: String::new(),
+                                    results,
+                                }
+                            }
+                            Err(err) => PanelState::Subscribe {
+                                query,
+                                busy: false,
+                                error: err,
+                                results: Vec::new(),
+                            },
+                        };
+                        self.active_panel = panel.clone();
+                        let _ = self.events.try_send(Event::Panel(panel));
+                    }
+                }
+                InternalMsg::SubscribeDone {
+                    profile_epoch,
+                    result,
+                } => {
+                    if profile_epoch != self.profile_epoch {
+                        continue;
+                    }
+                    self.busy = false;
+                    match result {
+                        Ok(title) => {
+                            self.reload_state_from_db();
+                            self.emit_library();
+                            self.emit_notice(format!("Subscribed to {title}"));
+                            self.refresh_active_panel();
+                        }
+                        Err(err) => {
+                            self.emit_error(err);
+                            self.emit_library();
+                        }
+                    }
+                }
+                InternalMsg::OpmlImportDone {
+                    profile_epoch,
+                    result,
+                } => {
+                    if profile_epoch != self.profile_epoch {
+                        continue;
+                    }
+                    self.busy = false;
+                    match result {
+                        Ok(count) => {
+                            self.reload_state_from_db();
+                            self.emit_library();
+                            self.emit_notice(format!("Imported {count} podcasts from OPML"));
+                            self.refresh_active_panel();
+                        }
+                        Err(err) => {
+                            self.emit_error(format!("OPML import failed: {err}"));
+                            self.emit_library();
+                        }
+                    }
+                }
+                InternalMsg::LiveWakeup { profile_epoch } => {
+                    if profile_epoch == self.profile_epoch && self.server.is_some() {
+                        self.trigger_sync();
+                    }
+                }
+            }
+        }
+        let _ = self.closed.try_send(());
+    }
+
+    // ========================================================================
+    // Lifecycle
+    // ========================================================================
+
+    fn profile_path(&self) -> PathBuf {
+        self.data_dir.join("profile.json")
+    }
+
+    fn load_profile(&mut self) {
+        let mut cfg = fs::read_to_string(self.profile_path())
+            .ok()
+            .and_then(|s| serde_json::from_str::<ProfileConfig>(&s).ok())
+            .unwrap_or_default();
+        if let Some(forced) = self.config.mcp_enabled {
+            cfg.mcp_enabled = forced;
+        }
+        self.profile = cfg;
+    }
+
+    fn save_profile(&self) {
+        let _ = fs::create_dir_all(&self.data_dir);
+        if let Ok(json) = serde_json::to_string_pretty(&self.profile) {
+            let _ = fs::write(self.profile_path(), json);
+        }
+    }
+
+    fn sync_mcp_listener(&mut self) {
+        if self.profile.mcp_enabled {
+            if self.mcp_listener.is_none() {
+                let (call_tx, call_rx) = async_channel::unbounded::<AutomationCall>();
+                let msg_tx = self.msg_tx.clone();
+                let _ = thread::Builder::new()
+                    .name("podlist-mcp-fwd".into())
+                    .spawn(move || {
+                        while let Ok(call) = call_rx.recv_blocking() {
+                            if msg_tx.try_send(InternalMsg::Automation(call)).is_err() {
+                                break;
+                            }
+                        }
+                    });
+                match start_mcp_listener(self.data_dir.clone(), call_tx) {
+                    Ok(handle) => self.mcp_listener = Some(handle),
+                    Err(err) => self.emit_error(format!("Could not start MCP server: {err}")),
+                }
+            }
+        } else if let Some(handle) = self.mcp_listener.take() {
+            handle.stop();
+        }
+    }
+
+    fn handle_start(&mut self) {
+        self.load_profile();
+        self.sync_mcp_listener();
+
+        match self.profile.mode.clone() {
+            ProfileMode::Unconfigured => {
+                self.busy = false;
+                self.emit_library();
+                self.emit_player();
+            }
+            ProfileMode::Standalone => {
+                self.open_standalone();
+            }
+            ProfileMode::Connected { origin } => {
+                if let Ok(address) = ServerAddress::parse(&origin, true) {
+                    self.open_connected(address, true);
+                } else {
+                    self.profile.mode = ProfileMode::Unconfigured;
+                    self.busy = false;
+                    self.emit_library();
+                    self.emit_player();
+                }
+            }
+        }
+    }
+
+    fn handle_quit(&mut self) {
+        self.flush_playback_state();
+        self.stop_live_updates();
+        if let Some(handle) = self.mcp_listener.take() {
+            handle.stop();
+        }
+        self.playback.send(PlaybackCommand::Shutdown);
+
+        if let (Some(addr), Some(db_path)) = (self.server.clone(), self.db_path.clone()) {
+            let access = self.access.clone();
+            let _ = thread::spawn(move || {
+                if let Ok(mut db) = LocalDatabase::open(&db_path)
+                    && let Ok(outbox) = db.load_outbox()
+                    && !outbox.is_empty()
+                {
+                    let transport = HttpTransport::new(addr, access);
+                    let client = SyncClient::new(transport);
+                    let _ = client.sync_state(&mut db);
+                }
+            })
+            .join();
+        }
+
+        let _ = self.events.try_send(Event::Closed);
+        let _ = self.closed.try_send(());
+    }
+
+    fn stop_live_updates(&mut self) {
+        if let Some(flag) = self.ws_stop.take() {
+            flag.store(true, Ordering::SeqCst);
+        }
+    }
+
+    fn reset_runtime_for_profile(&mut self) {
+        self.profile_epoch = self.profile_epoch.wrapping_add(1);
+        self.stop_live_updates();
+        if self.active_track_loaded {
+            self.playback.send(PlaybackCommand::Stop);
+            self.active_track_loaded = false;
+        }
+        self.tracker = None;
+        self.last_playback = None;
+        self.download_status.clear();
+        self.player = Player {
+            speed: 1.0,
+            ..Default::default()
+        };
+        self.scope = "all".into();
+        self.key.clear();
+        self.query.clear();
+        self.prior.clear();
+        self.later.clear();
+        self.history.clear();
+        self.selected_id.clear();
+        self.selected_index = 0;
+        self.library_error.clear();
+        self.in_flight_artwork.clear();
+        self.sync_in_flight = false;
+        self.sync_pending = false;
+        self.order = None;
+    }
+
+    fn open_profile_storage(&mut self, subdir: &str) -> Result<(), String> {
+        let base = self.data_dir.join(subdir);
+        fs::create_dir_all(&base).map_err(|e| e.to_string())?;
+        let db_path = base.join("library.sqlite");
+        let db = LocalDatabase::open(&db_path).map_err(|e| e.to_string())?;
+        let state = db.load_state().map_err(|e| e.to_string())?;
+        let artwork = ArtworkCache::new(base.join("artwork")).map_err(|e| e.to_string())?;
+        let downloads = DownloadFiles::new(base.join("downloads")).map_err(|e| e.to_string())?;
+
+        self.download_status.clear();
+        if let Ok(records) = db.list_downloads() {
+            for rec in records {
+                if downloads.exists(&rec.episode_id) {
+                    self.download_status.insert(rec.episode_id, "stored".into());
+                }
+            }
+        }
+
+        self.db = Some(db);
+        self.db_path = Some(db_path);
+        self.artwork = Some(artwork);
+        self.downloads = Some(downloads);
+        self.state = state;
+        self.restore_last_playback();
+        Ok(())
+    }
+
+    fn open_standalone(&mut self) {
+        self.reset_runtime_for_profile();
+        self.server = None;
+        self.profile.mode = ProfileMode::Standalone;
+        self.save_profile();
+
+        if let Err(err) = self.open_profile_storage("standalone") {
+            self.emit_error(format!("Could not open local Library: {err}"));
+            return;
+        }
+        self.busy = false;
+        self.emit_library();
+        self.emit_player();
+    }
+
+    fn open_connected(&mut self, address: ServerAddress, sync_now: bool) {
+        self.reset_runtime_for_profile();
+        let origin = address.origin().to_owned();
+        let mut hasher = Sha256::new();
+        hasher.update(origin.as_bytes());
+        let hash = format!("{:x}", hasher.finalize());
+        let subdir = format!("server-{}", &hash[..16]);
+
+        self.server = Some(address.clone());
+        self.profile.mode = ProfileMode::Connected { origin };
+        self.save_profile();
+
+        if let Err(err) = self.open_profile_storage(&subdir) {
+            self.emit_error(format!("Could not open synced Library: {err}"));
+            return;
+        }
+
+        self.start_live_updates(address);
+
+        if sync_now {
+            self.trigger_sync();
+        } else {
+            self.busy = false;
+            self.emit_library();
+        }
+        self.emit_player();
+    }
+
+    fn start_live_updates(&mut self, address: ServerAddress) {
+        self.stop_live_updates();
+        let epoch = self.profile_epoch;
+        let msg_tx = self.msg_tx.clone();
+        let stop = Arc::new(AtomicBool::new(false));
+        let _ = spawn_live_updates(address, self.access.clone(), stop.clone(), move || {
+            let _ = msg_tx.try_send(InternalMsg::LiveWakeup {
+                profile_epoch: epoch,
+            });
+        });
+        self.ws_stop = Some(stop);
+    }
+
+    fn restore_last_playback(&mut self) {
+        let Some(db) = self.db.as_ref() else {
+            return;
+        };
+        let saved = db
+            .get_meta("last_playback")
+            .ok()
+            .flatten()
+            .and_then(|s| serde_json::from_str::<LastPlayback>(&s).ok());
+        let Some(last) = saved else {
+            self.player.speed = self.state.playback_settings.speed;
+            return;
+        };
+        let Ok(Some(detail)) = db.episode_detail(&last.episode_id) else {
+            return;
+        };
+        let chapters: Vec<UiChapter> = detail
+            .episode
+            .chapters
+            .iter()
+            .map(|c| UiChapter {
+                title: c.title.clone(),
+                start: c.start,
+            })
+            .collect();
+        let duration = detail.episode.duration.unwrap_or(0.0);
+        let art = detail
+            .episode
+            .artwork
+            .as_ref()
+            .map(|a| a.url.clone())
+            .or(detail.podcast_artwork.clone())
+            .unwrap_or_default();
+        self.player = Player {
+            chapters: chapters.len(),
+            chapter_list: chapters,
+            id: last.episode_id.clone(),
+            key: last.playlist_id.clone(),
+            title: detail.episode.title,
+            podcast: detail.podcast_title,
+            speed: last.speed.clamp(0.5, 3.0),
+            playing: false,
+            buffering: false,
+            duration,
+            position: last.position.max(0.0),
+            art,
+            sleep: false,
+            error: String::new(),
+        };
+        self.last_reported_position = last.position.max(0.0);
+        self.last_playback = Some(last);
+        self.active_track_loaded = false;
+    }
+
+    fn save_last_playback(&self) {
+        let Some(db) = self.db.as_ref() else {
+            return;
+        };
+        if self.player.id.is_empty() {
+            let _ = db.delete_meta("last_playback");
+            return;
+        }
+        let lp = LastPlayback {
+            episode_id: self.player.id.clone(),
+            playlist_id: self.player.key.clone(),
+            position: self.player.position,
+            speed: self.player.speed,
+        };
+        if let Ok(json) = serde_json::to_string(&lp) {
+            let _ = db.set_meta("last_playback", &json);
+        }
+    }
+
+    fn reload_state_from_db(&mut self) {
+        if let Some(db) = self.db.as_ref()
+            && let Ok(state) = db.load_state()
+        {
+            self.state = state;
+        }
+    }
+
+    fn trigger_sync(&mut self) {
+        let Some(addr) = self.server.clone() else {
+            let Some(db_path) = self.db_path.clone() else {
+                return;
+            };
+            self.busy = true;
+            self.emit_library();
+            let epoch = self.profile_epoch;
+            let msg_tx = self.msg_tx.clone();
+            let _ = thread::Builder::new()
+                .name("podlist-feed-refresh".into())
+                .spawn(move || {
+                    let result = LocalDatabase::open(&db_path)
+                        .map_err(|e| e.to_string())
+                        .and_then(|mut db| refresh_due_feeds(&mut db).map_err(|e| e.to_string()));
+                    let _ = msg_tx.try_send(InternalMsg::FeedsRefreshed {
+                        profile_epoch: epoch,
+                        result,
+                    });
+                });
+            return;
+        };
+
+        if self.sync_in_flight {
+            self.sync_pending = true;
+            return;
+        }
+        let Some(db_path) = self.db_path.clone() else {
+            return;
+        };
+
+        self.sync_in_flight = true;
+        self.busy = true;
+        self.emit_library();
+
+        let access = self.access.clone();
+        let epoch = self.profile_epoch;
+        let msg_tx = self.msg_tx.clone();
+        let device_name = device_display_name();
+
+        let _ = thread::Builder::new()
+            .name("podlist-sync".into())
+            .spawn(move || {
+                let result = LocalDatabase::open(&db_path)
+                    .map_err(|e| e.to_string())
+                    .and_then(|mut db| {
+                        let transport = HttpTransport::new(addr, access);
+                        let mut client = SyncClient::new(transport);
+                        client
+                            .sync(&mut db, &device_name)
+                            .map_err(|e| e.to_string())
+                    });
+                let _ = msg_tx.try_send(InternalMsg::SyncDone {
+                    profile_epoch: epoch,
+                    result,
+                });
+            });
+    }
+
+    // ========================================================================
+    // Command Dispatch
+    // ========================================================================
+
+    fn handle_command(&mut self, cmd: Command) {
+        match cmd.action.as_str() {
+            "start" => self.handle_start(),
+            "standalone" => self.open_standalone(),
+            "connect" => self.handle_connect(&cmd.value),
+            "disconnect" => {
+                if let Some(addr) = self.server.take() {
+                    let _ = self.access.clear(addr.origin());
+                }
+                if cmd.id == "standalone" {
+                    self.open_standalone();
+                } else {
+                    self.reset_runtime_for_profile();
+                    self.db = None;
+                    self.db_path = None;
+                    self.profile.mode = ProfileMode::Unconfigured;
+                    self.save_profile();
+                    self.active_panel = PanelState::None;
+                    let _ = self.events.try_send(Event::Panel(PanelState::None));
+                    self.emit_library();
+                    self.emit_player();
+                }
+            }
+            "sync" => self.trigger_sync(),
+            "browse" => self.navigate(&cmd.id, &cmd.value, "", true),
+            "filter" => {
+                let scope = self.scope.clone();
+                let key = self.key.clone();
+                self.navigate(&scope, &key, &cmd.value, true);
+            }
+            "search" => self.navigate("all", "", &cmd.value, true),
+            "back" => self.navigate_back(),
+            "forward" => self.navigate_forward(),
+            "select" => self.handle_select(&cmd.id, &cmd.value, cmd.number as usize),
+            "range" => self.handle_range(&cmd.id, cmd.number as usize),
+            "cancelRange" => {}
+            "cover" => self.handle_cover(&cmd.id),
+            "play" => self.handle_play(&cmd.id, &cmd.value),
+            "toggle" => self.handle_toggle(),
+            "stop" => self.handle_stop(),
+            "skip" => self.handle_skip(cmd.number),
+            "seek" => self.handle_seek(cmd.number),
+            "speed" => self.handle_speed(&cmd.id, cmd.number),
+            "chapter" => self.handle_chapter(cmd.number),
+            "sleep" => self.handle_sleep(cmd.number),
+            "star" => self.handle_star(&cmd.id, cmd.number != 0.0),
+            "played" => self.handle_played(&cmd.id, cmd.number != 0.0),
+            "create" => self.handle_create_playlist(&cmd.value),
+            "rename" => self.handle_rename_playlist(&cmd.id, &cmd.value),
+            "activate" => self.handle_activate_playlist(&cmd.id),
+            "add" => self.handle_add_entry(&cmd.id, &cmd.value, cmd.number > 0.5),
+            "remove" => self.handle_remove_entry(&cmd.id, &cmd.value),
+            "move" => self.handle_move_entry(&cmd.id, &cmd.value, cmd.number),
+            "batch" => self.handle_batch(&cmd.id, &cmd.value),
+            "undo" => self.handle_undo(false),
+            "redo" => self.handle_undo(true),
+            "download" => self.handle_download(&cmd.id),
+            "removeDownload" => self.handle_remove_download(&cmd.id),
+            "open" => self.handle_open_url(&cmd.value),
+            "file" => self.handle_open_file(&cmd.value),
+            "copy" => {
+                if !cmd.id.is_empty() {
+                    let text = PodListLink::Episode(cmd.id).to_url_string();
+                    let _ = self.events.try_send(Event::Clipboard { text });
+                    self.emit_notice("Copied episode link".into());
+                }
+            }
+            "link" => {
+                if let Some(url) = links::web_url(Some(&cmd.value)) {
+                    let _ = self.events.try_send(Event::OpenUrl {
+                        url: url.to_string(),
+                    });
+                }
+            }
+            "selectAll" => {
+                let _ = self.events.try_send(Event::SelectAll);
+            }
+            "sidebar" => {
+                let _ = self.events.try_send(Event::Sidebar);
+            }
+            "inspector" => {
+                let _ = self.events.try_send(Event::Inspector);
+            }
+            "prompt" => self.handle_open_prompt(&cmd.id, &cmd.value),
+            "settings" => self.open_settings_panel(),
+            "guide" => {
+                self.active_panel = PanelState::Guide;
+                let _ = self.events.try_send(Event::Panel(PanelState::Guide));
+            }
+            "subscribe" => {
+                let panel = PanelState::Subscribe {
+                    query: String::new(),
+                    busy: false,
+                    error: String::new(),
+                    results: Vec::new(),
+                };
+                self.active_panel = panel.clone();
+                let _ = self.events.try_send(Event::Panel(panel));
+            }
+            "stats" => self.open_stats_panel(),
+            "tools" => self.open_tools_panel(&cmd.id, &cmd.value),
+            "closePanel" => {
+                self.active_panel = PanelState::None;
+                let _ = self.events.try_send(Event::Panel(PanelState::None));
+            }
+            "directorySearch" => self.handle_directory_search(&cmd.value),
+            "subscribeFeed" => self.handle_subscribe_feed(&cmd.value),
+            "unsubscribe" => self.handle_unsubscribe(&cmd.id),
+            "importOpml" => self.handle_import_opml(&cmd.value),
+            "exportOpml" => self.handle_export_opml(&cmd.value),
+            "saveView" => self.handle_save_view(&cmd.value),
+            "deleteView" => self.handle_delete_view(&cmd.id),
+            "deletePlaylist" => self.handle_delete_playlist(&cmd.id),
+            "restorePlaylist" => self.handle_restore_playlist(&cmd.id),
+            "purgePlaylist" => self.handle_purge_playlist(&cmd.id),
+            "setClearOnPlayed" => {
+                self.apply_single_undoable(
+                    "Playlist setting",
+                    Change::SetClearOnPlayed {
+                        playlist_id: cmd.id,
+                        clear_on_played: cmd.number != 0.0,
+                    },
+                );
+                self.refresh_active_panel();
+            }
+            "setAudioSettings" => self.handle_set_audio_settings(&cmd.id, &cmd.value),
+            "setPlaybackSettings" => self.handle_set_playback_settings(&cmd.value),
+            "setFeedRefreshInterval" => {
+                let minutes = (cmd.number as i64).clamp(5, 1440);
+                self.apply_single_undoable(
+                    "Refresh interval",
+                    Change::SetFeedRefreshInterval { minutes },
+                );
+                self.refresh_active_panel();
+            }
+            "setTrashDays" => {
+                let days = (cmd.number as i64).clamp(1, 365);
+                self.apply_single_undoable("Trash retention", Change::SetTrashDays { days });
+                self.refresh_active_panel();
+            }
+            "setDownloadRule" => self.handle_set_download_rule(&cmd.id, &cmd.value, cmd.number),
+            "mcpToggle" => {
+                self.profile.mcp_enabled = cmd.number != 0.0;
+                self.save_profile();
+                self.sync_mcp_listener();
+                self.refresh_active_panel();
+            }
+            other => {
+                self.emit_error(format!("Unknown action '{other}'"));
+            }
+        }
+    }
+
+    fn handle_connect(&mut self, input: &str) {
+        let trimmed = input.trim();
+        if trimmed.is_empty() {
+            self.emit_error("Enter a PodList server address or pairing link.".into());
+            return;
+        }
+
+        if let Some(pairing) = PairingLink::parse(trimmed) {
+            let Ok(addr) = ServerAddress::parse(&pairing.origin, true) else {
+                self.emit_error("Invalid server address in pairing link.".into());
+                return;
+            };
+            let transport = HttpTransport::new(addr.clone(), self.access.clone());
+            if let Err(err) =
+                self.access
+                    .pair_with_transport(&addr, trimmed, &device_display_name(), |body| {
+                        transport
+                            .request("POST", "/api/access", Some(body))
+                            .map_err(|e| e.to_string())
+                    })
+            {
+                self.emit_error(format!("Pairing failed: {err}"));
+                return;
+            }
+            self.active_panel = PanelState::None;
+            let _ = self.events.try_send(Event::Panel(PanelState::None));
+            self.open_connected(addr, true);
+            return;
+        }
+
+        match ServerAddress::parse(trimmed, true) {
+            Ok(addr) => {
+                self.active_panel = PanelState::None;
+                let _ = self.events.try_send(Event::Panel(PanelState::None));
+                self.open_connected(addr, true);
+            }
+            Err(err) => {
+                self.emit_error(err.to_string());
+            }
+        }
+    }
+
+    // ========================================================================
+    // Navigation, Rows & Notes
+    // ========================================================================
+
+    fn navigate(&mut self, scope: &str, key: &str, query: &str, push_history: bool) {
+        let next = NavLocation {
+            scope: scope.to_owned(),
+            key: key.to_owned(),
+            query: query.trim().to_owned(),
+        };
+        let current = NavLocation {
+            scope: self.scope.clone(),
+            key: self.key.clone(),
+            query: self.query.clone(),
+        };
+        if push_history && current != next {
+            self.prior.push(current);
+            if self.prior.len() > 100 {
+                self.prior.remove(0);
+            }
+            self.later.clear();
+        }
+        self.scope = next.scope;
+        self.key = next.key;
+        self.query = next.query;
+
+        if self.scope == "playlist" {
+            if let Some(pl) = self.state.playlists.iter().find(|p| p.id == self.key) {
+                self.selected_id = pl.cursor.clone().unwrap_or_default();
+                self.selected_index = 0;
+            }
+        } else if self.scope == "view" {
+            // Retain the inspected episode when switching into a saved View if it matches.
+            self.selected_index = 0;
+        } else {
+            self.selected_id.clear();
+            self.selected_index = 0;
+        }
+
+        self.emit_library();
+    }
+
+    fn navigate_back(&mut self) {
+        let Some(prev) = self.prior.pop() else {
+            return;
+        };
+        self.later.push(NavLocation {
+            scope: self.scope.clone(),
+            key: self.key.clone(),
+            query: self.query.clone(),
+        });
+        self.scope = prev.scope;
+        self.key = prev.key;
+        self.query = prev.query;
+        self.selected_id.clear();
+        self.selected_index = 0;
+        self.emit_library();
+    }
+
+    fn navigate_forward(&mut self) {
+        let Some(next) = self.later.pop() else {
+            return;
+        };
+        self.prior.push(NavLocation {
+            scope: self.scope.clone(),
+            key: self.key.clone(),
+            query: self.query.clone(),
+        });
+        self.scope = next.scope;
+        self.key = next.key;
+        self.query = next.query;
+        self.selected_id.clear();
+        self.selected_index = 0;
+        self.emit_library();
+    }
+
+    fn handle_select(&mut self, id: &str, generation_str: &str, index: usize) {
+        if let Ok(gen_id) = generation_str.parse::<u64>()
+            && gen_id == self.generation
+        {
+            self.selected_id = id.to_owned();
+            self.selected_index = index;
+        }
+        let notes = self
+            .db
+            .as_ref()
+            .and_then(|db| db.episode_detail(id).ok().flatten())
+            .map(|d| plain_show_notes(&d.episode.description))
+            .unwrap_or_default();
+        let _ = self.events.try_send(Event::Notes {
+            id: id.to_owned(),
+            notes,
+        });
+    }
+
+    fn handle_range(&mut self, generation_str: &str, offset: usize) {
+        let Ok(gen_id) = generation_str.parse::<u64>() else {
+            return;
+        };
+        if gen_id != self.generation {
+            return;
+        }
+        let (Some(order), Some(db)) = (self.order.as_ref(), self.db.as_ref()) else {
+            return;
+        };
+        match order.rows(db, offset) {
+            Ok(Some(summaries)) => {
+                let rows = summaries
+                    .into_iter()
+                    .map(|s| self.ui_episode_from_summary(s))
+                    .collect();
+                let _ = self.events.try_send(Event::Rows {
+                    generation: gen_id,
+                    offset,
+                    rows,
+                    error: String::new(),
+                });
+            }
+            Ok(None) => {
+                self.emit_library();
+            }
+            Err(err) => {
+                let _ = self.events.try_send(Event::Rows {
+                    generation: gen_id,
+                    offset,
+                    rows: Vec::new(),
+                    error: err.to_string(),
+                });
+            }
+        }
+    }
+
+    fn handle_cover(&mut self, url: &str) {
+        if url.is_empty() || !self.in_flight_artwork.insert(url.to_owned()) {
+            return;
+        }
+        let cache = self.artwork.clone();
+        let server = self.server.clone();
+        let access = self.access.clone();
+        let url_owned = url.to_owned();
+        let epoch = self.profile_epoch;
+        let msg_tx = self.msg_tx.clone();
+
+        let _ = thread::Builder::new()
+            .name("podlist-artwork".into())
+            .spawn(move || {
+                let srv_ref = server.as_ref().map(|a| (a, &access));
+                let png = fetch_artwork_base64(&url_owned, srv_ref, cache.as_ref());
+                let _ = msg_tx.try_send(InternalMsg::ArtworkLoaded {
+                    profile_epoch: epoch,
+                    url: url_owned,
+                    png,
+                });
+            });
+    }
+
+    // ========================================================================
+    // Library Snapshot Assembly
+    // ========================================================================
+
+    fn source_label(&self) -> String {
+        match &self.profile.mode {
+            ProfileMode::Unconfigured => String::new(),
+            ProfileMode::Standalone => local_source_label().to_owned(),
+            ProfileMode::Connected { .. } => self
+                .server
+                .as_ref()
+                .map(|a| {
+                    let u = a.url();
+                    match (u.host_str(), u.port()) {
+                        (Some(h), Some(p)) => format!("{h}:{p}"),
+                        (Some(h), None) => h.to_owned(),
+                        _ => a.origin().to_owned(),
+                    }
+                })
+                .unwrap_or_default(),
+        }
+    }
+
+    fn current_query(&self, db: &LocalDatabase, now: i64) -> (EpisodeListQuery, String) {
+        let search = (!self.query.is_empty()).then(|| self.query.clone());
+        match self.scope.as_str() {
+            "downloads" => {
+                let mut ids: Vec<String> = db
+                    .list_downloads()
+                    .unwrap_or_default()
+                    .into_iter()
+                    .map(|d| d.episode_id)
+                    .collect();
+                for (id, status) in &self.download_status {
+                    if matches!(status.as_str(), "queued" | "transferring" | "stored")
+                        && !ids.contains(id)
+                    {
+                        ids.push(id.clone());
+                    }
+                }
+                (
+                    EpisodeListQuery::Downloads { episode_ids: ids },
+                    "Downloads".into(),
+                )
+            }
+            "view" => {
+                if let Some(view) = self.state.views.iter().find(|v| v.id == self.key) {
+                    (
+                        EpisodeListQuery::View {
+                            view: view.clone(),
+                            now,
+                            search,
+                        },
+                        view.name.clone(),
+                    )
+                } else {
+                    (
+                        EpisodeListQuery::Search {
+                            query: self.query.clone(),
+                        },
+                        "All Episodes".into(),
+                    )
+                }
+            }
+            "playlist" => {
+                let name = self
+                    .state
+                    .playlists
+                    .iter()
+                    .find(|p| p.id == self.key)
+                    .map(|p| p.name.clone())
+                    .unwrap_or_else(|| "Playlist".into());
+                (
+                    EpisodeListQuery::Playlist {
+                        playlist_id: self.key.clone(),
+                        search,
+                    },
+                    name,
+                )
+            }
+            "history" => {
+                let name = self
+                    .state
+                    .playlists
+                    .iter()
+                    .find(|p| p.id == self.key)
+                    .map(|p| p.name.clone())
+                    .unwrap_or_else(|| "Playlist".into());
+                (
+                    EpisodeListQuery::History {
+                        playlist_id: self.key.clone(),
+                    },
+                    name,
+                )
+            }
+            "podcast" => {
+                let name = db
+                    .list_subscriptions(true)
+                    .unwrap_or_default()
+                    .into_iter()
+                    .find(|s| s.id == self.key)
+                    .map(|s| s.title)
+                    .unwrap_or_else(|| "Podcast".into());
+                (
+                    EpisodeListQuery::Podcast {
+                        subscription_id: self.key.clone(),
+                        search: self.query.clone(),
+                    },
+                    name,
+                )
+            }
+            _ => {
+                let title = if self.query.is_empty() {
+                    "All Episodes".into()
+                } else {
+                    format!("Search · {}", self.query)
+                };
+                (
+                    EpisodeListQuery::Search {
+                        query: self.query.clone(),
+                    },
+                    title,
+                )
+            }
+        }
+    }
+
+    fn download_state_for(&self, episode_id: &str) -> String {
+        if let Some(status) = self.download_status.get(episode_id) {
+            return status.clone();
+        }
+        if let Some(files) = self.downloads.as_ref()
+            && files.exists(episode_id)
+        {
+            return "stored".into();
+        }
+        String::new()
+    }
+
+    fn ui_episode_from_summary(&self, s: EpisodeSummary) -> UiEpisode {
+        let download = self.download_state_for(&s.id);
+        UiEpisode {
+            id: s.id,
+            title: s.title,
+            podcast: s.podcast,
+            date: format_date_ms(s.published),
+            duration: s.duration.unwrap_or(0.0),
+            position: s.entry_position.unwrap_or(0.0),
+            played: s.played,
+            starred: s.starred,
+            cursor: s.is_cursor,
+            art: s.artwork_url.unwrap_or_default(),
+            download,
+            url: s.website_url.unwrap_or_default(),
+        }
+    }
+
+    fn emit_library(&mut self) {
+        let source = self.source_label();
+        let Some(db) = self.db.as_ref() else {
+            let _ = self.events.try_send(Event::Library(Library {
+                block: BLOCK_SIZE,
+                scope: "all".into(),
+                title: "All Episodes".into(),
+                source,
+                error: self.library_error.clone(),
+                busy: self.busy,
+                ..Default::default()
+            }));
+            return;
+        };
+
+        let now = now_millis();
+
+        // Sidebar items MUST be grouped: views -> playlists -> podcasts.
+        let mut items = Vec::new();
+        for view in &self.state.views {
+            items.push(Item {
+                scope: "view".into(),
+                key: view.id.clone(),
+                name: view.name.clone(),
+                count: 0,
+                active: false,
+            });
+        }
+        for pl in &self.state.playlists {
+            items.push(Item {
+                scope: "playlist".into(),
+                key: pl.id.clone(),
+                name: pl.name.clone(),
+                count: pl.entries.len(),
+                active: pl.id == self.state.active_playlist_id,
+            });
+        }
+        if let Ok(subs) = db.list_subscriptions(false) {
+            for sub in subs {
+                items.push(Item {
+                    scope: "podcast".into(),
+                    key: sub.id,
+                    name: sub.title,
+                    count: 0,
+                    active: false,
+                });
+            }
+        }
+
+        let missing_playlist =
+            self.scope == "playlist" && !self.state.playlists.iter().any(|p| p.id == self.key);
+        let missing_view =
+            self.scope == "view" && !self.state.views.iter().any(|v| v.id == self.key);
+        if missing_playlist || missing_view {
+            self.scope = "all".into();
+            self.key.clear();
+        }
+
+        self.generation = self.generation.wrapping_add(1);
+        let (list_query, title) = self.current_query(db, now);
+        let order = match EpisodeOrder::build(db, list_query, self.generation) {
+            Ok(o) => o,
+            Err(err) => {
+                self.emit_error(err.to_string());
+                return;
+            }
+        };
+
+        let total = order.count();
+        let selection = if total == 0 {
+            0
+        } else {
+            order.index_of(&self.selected_id, self.selected_index)
+        };
+        if let Some(id) = order.ids.get(selection) {
+            self.selected_id = id.clone();
+            self.selected_index = selection;
+        }
+        let offset = (selection / BLOCK_SIZE) * BLOCK_SIZE;
+        let summaries = order.rows(db, offset).ok().flatten().unwrap_or_default();
+        let rows: Vec<UiEpisode> = summaries
+            .into_iter()
+            .map(|s| self.ui_episode_from_summary(s))
+            .collect();
+
+        let revision = order.revision;
+        self.order = Some(order);
+
+        let _ = self.events.try_send(Event::Library(Library {
+            revision,
+            generation: self.generation,
+            block: BLOCK_SIZE,
+            selection,
+            items,
+            rows,
+            scope: self.scope.clone(),
+            key: self.key.clone(),
+            title,
+            source,
+            query: self.query.clone(),
+            error: self.library_error.clone(),
+            busy: self.busy,
+            offset,
+            total,
+        }));
+    }
+
+    fn emit_player(&self) {
+        let _ = self.events.try_send(Event::Player(self.player.clone()));
+    }
+
+    fn emit_error(&self, message: String) {
+        let _ = self.events.try_send(Event::Error { message });
+    }
+
+    fn emit_notice(&self, message: String) {
+        let _ = self.events.try_send(Event::Notice { message });
+    }
+
+    // ========================================================================
+    // Domain Edits, Undo / Redo & Batch Operations
+    // ========================================================================
+
+    fn ensure_device_id(&self) -> String {
+        if let Some(db) = self.db.as_ref() {
+            if let Ok(Some(id)) = db.get_meta("deviceId") {
+                return id;
+            }
+            let id = Uuid::new_v4().to_string();
+            let _ = db.set_meta("deviceId", &id);
+            id
+        } else {
+            Uuid::new_v4().to_string()
+        }
+    }
+
+    fn record_changes(&mut self, changes: Vec<Change>) {
+        if changes.is_empty() {
+            return;
+        }
+        let connected = self.server.is_some();
+        let device_id = self.ensure_device_id();
+        let Some(db) = self.db.as_mut() else {
+            return;
+        };
+        let now = now_millis();
+
+        for change in changes {
+            let _ =
+                SyncClient::<HttpTransport>::record_edit(db, &device_id, change, now, !connected);
+        }
+        if let Ok(state) = db.load_state() {
+            self.state = state;
+        }
+        if connected {
+            self.trigger_sync();
+        }
+    }
+
+    fn apply_single_undoable(&mut self, title: &str, change: Change) {
+        let now = now_millis();
+        let inv = inverse_changes(&self.state, &change, now);
+        self.record_changes(vec![change]);
+        if !inv.is_empty() {
+            self.history.record(
+                UndoStep {
+                    title: title.to_owned(),
+                    changes: inv,
+                },
+                None,
+            );
+        }
+        self.emit_library();
+    }
+
+    fn handle_undo(&mut self, redo: bool) {
+        let step = if redo {
+            self.history.redo_step().cloned()
+        } else {
+            self.history.undo_step().cloned()
+        };
+        let Some(step) = step else {
+            return;
+        };
+        let now = now_millis();
+        let mut forward_state = self.state.clone();
+        let mut reverse_changes = Vec::new();
+        for ch in &step.changes {
+            let inv = inverse_changes(&forward_state, ch, now);
+            forward_state = reducer::apply(&forward_state, ch, now);
+            reverse_changes.extend(inv);
+        }
+        reverse_changes.reverse();
+
+        self.record_changes(step.changes);
+        self.history.complete_reverse(
+            UndoStep {
+                title: step.title,
+                changes: reverse_changes,
+            },
+            redo,
+        );
+        self.emit_library();
+    }
+
+    fn handle_star(&mut self, id: &str, starred: bool) {
+        if id.is_empty() {
+            return;
+        }
+        self.apply_single_undoable(
+            if starred { "Star" } else { "Unstar" },
+            Change::SetStar {
+                episode_id: id.to_owned(),
+                starred,
+            },
+        );
+    }
+
+    fn handle_played(&mut self, id: &str, played: bool) {
+        if id.is_empty() {
+            return;
+        }
+        let change = if played {
+            Change::MarkPlayed {
+                episode_id: id.to_owned(),
+                source: PlayedSource::User {},
+            }
+        } else {
+            Change::MarkUnplayed {
+                episode_id: id.to_owned(),
+            }
+        };
+        self.apply_single_undoable(
+            if played {
+                "Mark played"
+            } else {
+                "Mark unplayed"
+            },
+            change,
+        );
+    }
+
+    fn handle_create_playlist(&mut self, raw_name: &str) {
+        let trimmed = raw_name.trim();
+        let name = if trimmed.is_empty() {
+            next_free_playlist_name("Playlist", &self.state.playlists)
+        } else {
+            trimmed.to_owned()
+        };
+        let id = Uuid::new_v4().to_string();
+        self.apply_single_undoable(
+            "Create Playlist",
+            Change::CreatePlaylist {
+                playlist_id: id.clone(),
+                name,
+                clear_on_played: true,
+            },
+        );
+        self.navigate("playlist", &id, "", true);
+    }
+
+    fn handle_rename_playlist(&mut self, id: &str, name: &str) {
+        let trimmed = name.trim();
+        if id.is_empty() || trimmed.is_empty() {
+            return;
+        }
+        self.apply_single_undoable(
+            "Rename Playlist",
+            Change::RenamePlaylist {
+                playlist_id: id.to_owned(),
+                name: trimmed.to_owned(),
+            },
+        );
+        self.refresh_active_panel();
+    }
+
+    fn handle_activate_playlist(&mut self, id: &str) {
+        if id.is_empty() {
+            return;
+        }
+        self.apply_single_undoable(
+            "Set active Playlist",
+            Change::SetActivePlaylist {
+                playlist_id: id.to_owned(),
+            },
+        );
+        self.refresh_active_panel();
+    }
+
+    fn handle_add_entry(&mut self, episode_id: &str, playlist_id: &str, next: bool) {
+        if episode_id.is_empty() {
+            return;
+        }
+        let target = if playlist_id.is_empty() {
+            self.state.active_playlist_id.clone()
+        } else {
+            playlist_id.to_owned()
+        };
+        self.apply_single_undoable(
+            "Add to Playlist",
+            Change::AddEntry {
+                playlist_id: target,
+                episode_id: episode_id.to_owned(),
+                placement: if next {
+                    Placement::Next
+                } else {
+                    Placement::Last
+                },
+            },
+        );
+    }
+
+    fn handle_remove_entry(&mut self, episode_id: &str, playlist_id: &str) {
+        if episode_id.is_empty() || playlist_id.is_empty() {
+            return;
+        }
+        self.apply_single_undoable(
+            "Remove from Playlist",
+            Change::RemoveEntry {
+                playlist_id: playlist_id.to_owned(),
+                episode_id: episode_id.to_owned(),
+            },
+        );
+    }
+
+    fn handle_move_entry(&mut self, episode_id: &str, playlist_id: &str, delta: f64) {
+        let Some(pl) = self.state.playlists.iter().find(|p| p.id == playlist_id) else {
+            return;
+        };
+        let Some(idx) = pl.entries.iter().position(|e| e.episode_id == episode_id) else {
+            return;
+        };
+        let target_idx = if delta < 0.0 {
+            if idx == 0 {
+                return;
+            }
+            idx - 1
+        } else {
+            if idx + 1 >= pl.entries.len() {
+                return;
+            }
+            idx + 1
+        };
+        let after = if delta < 0.0 {
+            if target_idx == 0 {
+                None
+            } else {
+                Some(pl.entries[target_idx - 1].episode_id.clone())
+            }
+        } else {
+            Some(pl.entries[target_idx].episode_id.clone())
+        };
+        self.selected_id = episode_id.to_owned();
+        self.selected_index = target_idx;
+        self.apply_single_undoable(
+            "Reorder Playlist",
+            Change::MoveEntry {
+                playlist_id: playlist_id.to_owned(),
+                episode_id: episode_id.to_owned(),
+                after,
+            },
+        );
+    }
+
+    fn handle_batch(&mut self, op: &str, payload: &str) {
+        let Ok(sel) = serde_json::from_str::<BatchSelection>(payload) else {
+            return;
+        };
+        let Some(order) = self.order.as_ref() else {
+            return;
+        };
+        let Some(ids) = order.resolve_batch(&sel) else {
+            return;
+        };
+        if ids.is_empty() {
+            return;
+        }
+        let now = now_millis();
+
+        let (title, changes, inv) = match op {
+            "star" | "unstar" => {
+                let starred = op == "star";
+                let changes: Vec<Change> = ids
+                    .iter()
+                    .map(|id| Change::SetStar {
+                        episode_id: id.clone(),
+                        starred,
+                    })
+                    .collect();
+                let mut inv = Vec::new();
+                let mut sim = self.state.clone();
+                for ch in &changes {
+                    inv.extend(inverse_changes(&sim, ch, now));
+                    sim = reducer::apply(&sim, ch, now);
+                }
+                inv.reverse();
+                (if starred { "Star" } else { "Unstar" }, changes, inv)
+            }
+            "played" | "unplayed" => {
+                let played = op == "played";
+                let changes: Vec<Change> = ids
+                    .iter()
+                    .map(|id| {
+                        if played {
+                            Change::MarkPlayed {
+                                episode_id: id.clone(),
+                                source: PlayedSource::User {},
+                            }
+                        } else {
+                            Change::MarkUnplayed {
+                                episode_id: id.clone(),
+                            }
+                        }
+                    })
+                    .collect();
+                let inv = undo_played_changes(&self.state, &ids, now);
+                (
+                    if played {
+                        "Mark played"
+                    } else {
+                        "Mark unplayed"
+                    },
+                    changes,
+                    inv,
+                )
+            }
+            "add" | "next" => {
+                let target_id = if sel.target.is_empty() {
+                    self.state.active_playlist_id.clone()
+                } else {
+                    sel.target.clone()
+                };
+                let Some(pl) = self.state.playlists.iter().find(|p| p.id == target_id) else {
+                    return;
+                };
+                let placement = if op == "next" {
+                    Placement::Next
+                } else {
+                    Placement::Last
+                };
+                let changes = add_many_changes(&ids, pl, placement);
+                let inv = undo_add_changes(pl, &ids);
+                ("Add to Playlist", changes, inv)
+            }
+            "remove" => {
+                if self.scope != "playlist" || self.key.is_empty() {
+                    return;
+                }
+                let pl_id = self.key.clone();
+                let changes: Vec<Change> = ids
+                    .iter()
+                    .map(|id| Change::RemoveEntry {
+                        playlist_id: pl_id.clone(),
+                        episode_id: id.clone(),
+                    })
+                    .collect();
+                let mut inv = Vec::new();
+                let mut sim = self.state.clone();
+                for ch in &changes {
+                    inv.extend(inverse_changes(&sim, ch, now));
+                    sim = reducer::apply(&sim, ch, now);
+                }
+                inv.reverse();
+                ("Remove from Playlist", changes, inv)
+            }
+            "up" | "down" | "move" => {
+                if self.scope != "playlist" || self.key.is_empty() || !self.query.is_empty() {
+                    return;
+                }
+                let Some(pl) = self.state.playlists.iter().find(|p| p.id == self.key) else {
+                    return;
+                };
+                let id_set: HashSet<String> = ids.iter().cloned().collect();
+                let boundary = if op == "move" {
+                    sel.boundary.unwrap_or(0)
+                } else {
+                    let down = op == "down";
+                    if !can_move_selection(&id_set, pl, down) {
+                        return;
+                    }
+                    let positions: Vec<usize> = pl
+                        .entries
+                        .iter()
+                        .enumerate()
+                        .filter(|(_, e)| id_set.contains(&e.episode_id))
+                        .map(|(i, _)| i)
+                        .collect();
+                    if down {
+                        positions.last().copied().unwrap_or(0) + 2
+                    } else {
+                        positions.first().copied().unwrap_or(1).saturating_sub(1)
+                    }
+                };
+                let changes = move_selection_to_boundary(&id_set, pl, boundary);
+                let mut inv = Vec::new();
+                let mut sim = self.state.clone();
+                for ch in &changes {
+                    inv.extend(inverse_changes(&sim, ch, now));
+                    sim = reducer::apply(&sim, ch, now);
+                }
+                inv.reverse();
+                ("Reorder Playlist", changes, inv)
+            }
+            _ => return,
+        };
+
+        if changes.is_empty() {
+            return;
+        }
+        self.record_changes(changes);
+        if !inv.is_empty() {
+            self.history.record(
+                UndoStep {
+                    title: title.to_owned(),
+                    changes: inv,
+                },
+                None,
+            );
+        }
+        self.emit_library();
+    }
+
+    // ========================================================================
+    // Playback Control & Session Reporting
+    // ========================================================================
+
+    fn handle_play(&mut self, episode_id: &str, playlist_id: &str) {
+        if episode_id.is_empty() {
+            return;
+        }
+        let target_pl = if playlist_id.is_empty() {
+            self.state.active_playlist_id.clone()
+        } else {
+            playlist_id.to_owned()
+        };
+
+        if self.active_track_loaded
+            && self.player.id == episode_id
+            && (playlist_id.is_empty() || self.player.key == target_pl)
+        {
+            self.handle_toggle();
+            return;
+        }
+
+        self.flush_playback_state();
+
+        let Some(db) = self.db.as_ref() else {
+            return;
+        };
+        let Ok(Some(detail)) = db.episode_detail(episode_id) else {
+            self.emit_error("Episode not found in Library.".into());
+            return;
+        };
+
+        let in_playlist = self
+            .state
+            .playlists
+            .iter()
+            .find(|p| p.id == target_pl)
+            .is_some_and(|p| p.entries.iter().any(|e| e.episode_id == episode_id));
+        if in_playlist {
+            self.record_changes(vec![Change::SetCursor {
+                playlist_id: target_pl.clone(),
+                episode_id: Some(episode_id.to_owned()),
+            }]);
+        } else {
+            self.record_changes(vec![Change::AddEntry {
+                playlist_id: target_pl.clone(),
+                episode_id: episode_id.to_owned(),
+                placement: Placement::Now,
+            }]);
+        }
+
+        let speed = detail
+            .playback_settings
+            .speed
+            .unwrap_or(self.state.playback_settings.speed)
+            .clamp(0.5, 3.0);
+        let skip_intro = detail
+            .playback_settings
+            .skip_intro
+            .unwrap_or(self.state.playback_settings.skip_intro)
+            .max(0.0);
+        let volume_boost = detail
+            .playback_settings
+            .volume_boost
+            .unwrap_or(self.state.playback_settings.volume_boost);
+        let audio_settings = resolve_audio_settings(
+            self.state.audio_settings.as_ref(),
+            &detail.episode.subscription_id,
+            volume_boost,
+        );
+
+        let saved_pos = self
+            .state
+            .playlists
+            .iter()
+            .find(|p| p.id == target_pl)
+            .and_then(|p| p.entries.iter().find(|e| e.episode_id == episode_id))
+            .map(|e| e.position)
+            .unwrap_or(0.0);
+        let start_position = if saved_pos > 1.0 {
+            saved_pos
+        } else {
+            skip_intro
+        };
+
+        let input = self.resolve_audio_input(episode_id, &detail.episode.audio_url);
+        let chapters: Vec<UiChapter> = detail
+            .episode
+            .chapters
+            .iter()
+            .map(|c| UiChapter {
+                title: c.title.clone(),
+                start: c.start,
+            })
+            .collect();
+        let art = detail
+            .episode
+            .artwork
+            .as_ref()
+            .map(|a| a.url.clone())
+            .or(detail.podcast_artwork.clone())
+            .unwrap_or_default();
+
+        self.player = Player {
+            chapters: chapters.len(),
+            chapter_list: chapters,
+            id: episode_id.to_owned(),
+            key: target_pl.clone(),
+            title: detail.episode.title.clone(),
+            podcast: detail.podcast_title.clone(),
+            speed,
+            playing: false,
+            buffering: true,
+            duration: detail.episode.duration.unwrap_or(0.0),
+            position: start_position,
+            art: art.clone(),
+            sleep: self.player.sleep,
+            error: String::new(),
+        };
+        self.active_track_loaded = true;
+        self.last_reported_position = start_position;
+
+        let mut tracker = PlaybackSessionTracker::new(
+            start_position,
+            speed,
+            detail.episode.duration,
+            detail.played_threshold,
+        );
+        let reports = tracker.play(now_millis());
+        self.tracker = Some(tracker);
+        self.apply_session_reports(reports);
+
+        self.playback
+            .send(PlaybackCommand::Load(Box::new(AudioTrack {
+                episode_id: episode_id.to_owned(),
+                playlist_id: target_pl,
+                title: detail.episode.title,
+                podcast: detail.podcast_title,
+                artwork_url: art,
+                input,
+                start_position,
+                duration_hint: detail.episode.duration,
+                speed,
+                audio_settings,
+                chapters: detail.episode.chapters,
+                autoplay: true,
+            })));
+
+        self.save_last_playback();
+        self.emit_player();
+        self.emit_library();
+    }
+
+    fn resolve_audio_input(&self, episode_id: &str, remote_url: &str) -> AudioInput {
+        let hint = remote_url
+            .split('?')
+            .next()
+            .and_then(|s| s.rsplit('.').next())
+            .filter(|ext| ext.len() <= 5 && ext.chars().all(|c| c.is_ascii_alphanumeric()))
+            .map(str::to_owned);
+        if let Some(files) = self.downloads.as_ref()
+            && files.exists(episode_id)
+        {
+            return AudioInput::LocalFile {
+                path: files.path_for(episode_id),
+                hint,
+            };
+        }
+        AudioInput::RemoteUrl {
+            url: remote_url.to_owned(),
+            bearer: self.server.as_ref().and_then(|addr| {
+                let parsed = url::Url::parse(remote_url).ok()?;
+                let o = addr.url();
+                (parsed.scheme() == o.scheme()
+                    && parsed.host_str() == o.host_str()
+                    && parsed.port_or_known_default() == o.port_or_known_default())
+                .then(|| self.access.bearer_header(addr.origin()))?
+            }),
+            hint,
+        }
+    }
+
+    fn handle_toggle(&mut self) {
+        if self.active_track_loaded {
+            if self.player.playing {
+                self.flush_playback_state();
+            } else if let Some(tracker) = self.tracker.as_mut() {
+                let reports = tracker.play(now_millis());
+                self.apply_session_reports(reports);
+            }
+            self.playback.send(PlaybackCommand::Toggle);
+            return;
+        }
+
+        if let Some(lp) = self.last_playback.clone() {
+            let Some(db) = self.db.as_ref() else {
+                return;
+            };
+            let Ok(Some(detail)) = db.episode_detail(&lp.episode_id) else {
+                return;
+            };
+            let volume_boost = detail
+                .playback_settings
+                .volume_boost
+                .unwrap_or(self.state.playback_settings.volume_boost);
+            let audio_settings = resolve_audio_settings(
+                self.state.audio_settings.as_ref(),
+                &detail.episode.subscription_id,
+                volume_boost,
+            );
+            let input = self.resolve_audio_input(&lp.episode_id, &detail.episode.audio_url);
+            let art = self.player.art.clone();
+
+            self.active_track_loaded = true;
+            let mut tracker = PlaybackSessionTracker::new(
+                lp.position,
+                lp.speed,
+                detail.episode.duration,
+                detail.played_threshold,
+            );
+            let reports = tracker.play(now_millis());
+            self.tracker = Some(tracker);
+            self.apply_session_reports(reports);
+
+            self.playback
+                .send(PlaybackCommand::Load(Box::new(AudioTrack {
+                    episode_id: lp.episode_id,
+                    playlist_id: lp.playlist_id,
+                    title: detail.episode.title,
+                    podcast: detail.podcast_title,
+                    artwork_url: art,
+                    input,
+                    start_position: lp.position,
+                    duration_hint: detail.episode.duration,
+                    speed: lp.speed,
+                    audio_settings,
+                    chapters: detail.episode.chapters,
+                    autoplay: true,
+                })));
+            return;
+        }
+
+        if let Some(pl) = self
+            .state
+            .playlists
+            .iter()
+            .find(|p| p.id == self.state.active_playlist_id)
+            && let Some(cursor) = pl
+                .cursor
+                .clone()
+                .or_else(|| pl.entries.first().map(|e| e.episode_id.clone()))
+        {
+            let pl_id = pl.id.clone();
+            self.handle_play(&cursor, &pl_id);
+        }
+    }
+
+    fn handle_stop(&mut self) {
+        self.flush_playback_state();
+        self.playback.send(PlaybackCommand::Stop);
+        self.active_track_loaded = false;
+        self.tracker = None;
+        self.last_playback = None;
+        self.player = Player {
+            speed: self.player.speed,
+            ..Default::default()
+        };
+        self.save_last_playback();
+        self.emit_player();
+    }
+
+    fn handle_skip(&mut self, delta: f64) {
+        if !self.active_track_loaded {
+            return;
+        }
+        let target = (self.player.position + delta).max(0.0);
+        self.handle_seek(target);
+    }
+
+    fn handle_seek(&mut self, target: f64) {
+        if !self.active_track_loaded {
+            return;
+        }
+        let clamped = if self.player.duration > 0.0 {
+            target.clamp(0.0, self.player.duration)
+        } else {
+            target.max(0.0)
+        };
+        if let Some(tracker) = self.tracker.as_mut() {
+            let reports = tracker.seek(now_millis(), clamped);
+            self.apply_session_reports(reports);
+        }
+        self.player.position = clamped;
+        self.playback.send(PlaybackCommand::Seek(clamped));
+        self.persist_position_now(clamped);
+        self.save_last_playback();
+        self.emit_player();
+    }
+
+    fn handle_speed(&mut self, _subscription_id: &str, rate: f64) {
+        let clamped = rate.clamp(0.5, 3.0);
+        self.player.speed = clamped;
+        if let Some(tracker) = self.tracker.as_mut() {
+            let reports = tracker.set_speed(now_millis(), clamped);
+            self.apply_session_reports(reports);
+        }
+        self.playback.send(PlaybackCommand::SetSpeed(clamped));
+        let mut settings = self.state.playback_settings.clone();
+        settings.speed = clamped;
+        self.record_changes(vec![Change::SetPlaybackSettings { settings }]);
+        self.save_last_playback();
+        self.emit_player();
+        self.refresh_active_panel();
+    }
+
+    fn handle_chapter(&mut self, delta: f64) {
+        if self.player.chapter_list.is_empty() {
+            return;
+        }
+        let pos = self.player.position;
+        let current = self
+            .player
+            .chapter_list
+            .iter()
+            .rposition(|c| c.start <= pos + 0.5)
+            .unwrap_or(0);
+        let next_idx = if delta < 0.0 {
+            if pos - self.player.chapter_list[current].start > 3.0 {
+                current
+            } else {
+                current.saturating_sub(1)
+            }
+        } else {
+            (current + 1).min(self.player.chapter_list.len() - 1)
+        };
+        let target = self.player.chapter_list[next_idx].start;
+        self.handle_seek(target);
+    }
+
+    fn handle_sleep(&mut self, minutes: f64) {
+        let mode = if minutes == 0.0 {
+            None
+        } else if minutes < 0.0 {
+            Some(SleepMode::EpisodeEnd)
+        } else {
+            Some(SleepMode::AfterSeconds(minutes * 60.0))
+        };
+        self.player.sleep = mode.is_some();
+        self.playback.send(PlaybackCommand::SetSleep(mode));
+        self.emit_player();
+    }
+
+    fn handle_playback_event(&mut self, event: PlaybackEvent) {
+        match event {
+            PlaybackEvent::Snapshot(snap) => {
+                if !self.active_track_loaded {
+                    return;
+                }
+                let was_playing = self.player.playing;
+                self.player.playing = snap.playing;
+                self.player.buffering = snap.buffering;
+                if snap.duration > 0.0 {
+                    self.player.duration = snap.duration;
+                }
+                self.player.position = snap.position;
+                self.player.speed = snap.speed;
+                self.player.sleep = snap.sleep_active;
+                self.player.error = snap.error;
+
+                if let Some(tracker) = self.tracker.as_mut() {
+                    let reports = tracker.position_update(now_millis(), snap.position);
+                    self.apply_session_reports(reports);
+                }
+
+                if (was_playing && !snap.playing)
+                    || (snap.position - self.last_reported_position).abs() >= 10.0
+                {
+                    self.persist_position_now(snap.position);
+                }
+                self.save_last_playback();
+                self.emit_player();
+            }
+            PlaybackEvent::TrackEnded {
+                episode_id,
+                playlist_id,
+                sleep_at_end,
+            } => {
+                if let Some(tracker) = self.tracker.as_mut() {
+                    let reports = tracker.end(now_millis());
+                    self.apply_session_reports(reports);
+                }
+                self.record_changes(vec![Change::MarkPlayed {
+                    episode_id: episode_id.clone(),
+                    source: PlayedSource::Playback {
+                        playlist_id: playlist_id.clone(),
+                    },
+                }]);
+                self.emit_library();
+
+                let next_ep = self
+                    .state
+                    .playlists
+                    .iter()
+                    .find(|p| p.id == playlist_id)
+                    .and_then(|p| p.cursor.clone())
+                    .filter(|id| id != &episode_id);
+
+                match at_audio_end(sleep_at_end, next_ep.is_some()) {
+                    AudioEndAction::Advance => {
+                        if let Some(next_id) = next_ep {
+                            self.handle_play(&next_id, &playlist_id);
+                        }
+                    }
+                    AudioEndAction::Sleep | AudioEndAction::Stop => {
+                        self.player.playing = false;
+                        self.save_last_playback();
+                        self.emit_player();
+                    }
+                }
+            }
+        }
+    }
+
+    fn handle_media_control(&mut self, action: MediaControlAction) {
+        match action {
+            MediaControlAction::Play => {
+                if !self.player.playing {
+                    self.handle_toggle();
+                }
+            }
+            MediaControlAction::Pause => {
+                if self.player.playing {
+                    self.handle_toggle();
+                }
+            }
+            MediaControlAction::Toggle => self.handle_toggle(),
+            MediaControlAction::Stop => self.handle_stop(),
+            MediaControlAction::Next => self.handle_skip(30.0),
+            MediaControlAction::Previous => self.handle_skip(-15.0),
+            MediaControlAction::Seek(pos) => self.handle_seek(pos),
+            MediaControlAction::Skip(delta) => self.handle_skip(delta),
+        }
+    }
+
+    fn flush_playback_state(&mut self) {
+        if let Some(tracker) = self.tracker.as_mut() {
+            let reports = tracker.pause(now_millis());
+            self.apply_session_reports(reports);
+        }
+        if !self.player.id.is_empty() {
+            self.persist_position_now(self.player.position);
+            self.save_last_playback();
+        }
+    }
+
+    fn persist_position_now(&mut self, position: f64) {
+        if self.player.id.is_empty() || self.player.key.is_empty() {
+            return;
+        }
+        self.last_reported_position = position;
+        self.record_changes(vec![Change::ReportPosition {
+            playlist_id: self.player.key.clone(),
+            episode_id: self.player.id.clone(),
+            position,
+            listened_at: now_millis(),
+            listening: None,
+        }]);
+    }
+
+    fn apply_session_reports(&mut self, reports: Vec<SessionReport>) {
+        if reports.is_empty() || self.player.id.is_empty() {
+            return;
+        }
+        let now = now_millis();
+        let position = self
+            .tracker
+            .as_ref()
+            .map(|t| t.position)
+            .unwrap_or(self.player.position);
+        let pending_secs = self
+            .tracker
+            .as_mut()
+            .map(|t| {
+                let s = t.pending_listening_seconds;
+                t.pending_listening_seconds = 0.0;
+                s
+            })
+            .unwrap_or(0.0);
+        let sub_id = self.playing_subscription_id();
+        let day = local_day_string(now);
+
+        let mut changes = Vec::new();
+        for report in reports {
+            match report {
+                SessionReport::ReportPosition => {
+                    self.last_reported_position = position;
+                    let listening_vec = (pending_secs > 0.0 && !sub_id.is_empty()).then(|| {
+                        vec![ListeningAmount {
+                            day: day.clone(),
+                            subscription_id: sub_id.clone(),
+                            seconds: pending_secs,
+                        }]
+                    });
+                    if !self.player.key.is_empty() {
+                        changes.push(Change::ReportPosition {
+                            playlist_id: self.player.key.clone(),
+                            episode_id: self.player.id.clone(),
+                            position,
+                            listened_at: now,
+                            listening: listening_vec,
+                        });
+                    }
+                }
+                SessionReport::RecordListening => {
+                    if pending_secs > 0.0 && !sub_id.is_empty() {
+                        changes.push(Change::RecordListening {
+                            amounts: vec![ListeningAmount {
+                                day: day.clone(),
+                                subscription_id: sub_id.clone(),
+                                seconds: pending_secs,
+                            }],
+                        });
+                    }
+                }
+                SessionReport::MarkPlayed => {
+                    changes.push(Change::MarkPlayed {
+                        episode_id: self.player.id.clone(),
+                        source: PlayedSource::Playback {
+                            playlist_id: self.player.key.clone(),
+                        },
+                    });
+                }
+            }
+        }
+        if !changes.is_empty() {
+            self.record_changes(changes);
+        }
+    }
+
+    fn playing_subscription_id(&self) -> String {
+        self.db
+            .as_ref()
+            .and_then(|db| db.episode_detail(&self.player.id).ok().flatten())
+            .map(|d| d.episode.subscription_id)
+            .unwrap_or_default()
+    }
+
+    // ========================================================================
+    // Downloads, Deep Links & Files
+    // ========================================================================
+
+    fn handle_download(&mut self, episode_id: &str) {
+        if episode_id.is_empty() {
+            return;
+        }
+        let (Some(db), Some(db_path), Some(files)) = (
+            self.db.as_ref(),
+            self.db_path.clone(),
+            self.downloads.clone(),
+        ) else {
+            return;
+        };
+        let Ok(Some(detail)) = db.episode_detail(episode_id) else {
+            return;
+        };
+
+        self.download_status
+            .insert(episode_id.to_owned(), "transferring".into());
+        self.emit_library();
+
+        let ep_id = episode_id.to_owned();
+        let audio_url = detail.episode.audio_url;
+        let has_chapters = !detail.episode.chapters.is_empty();
+        let server = self.server.clone();
+        let access = self.access.clone();
+        let epoch = self.profile_epoch;
+        let msg_tx = self.msg_tx.clone();
+
+        let _ = thread::Builder::new()
+            .name("podlist-download".into())
+            .spawn(move || {
+                let srv_ref = server.as_ref().map(|a| (a, &access));
+                let result = (|| -> Result<(), String> {
+                    let bytes =
+                        fetch_episode_audio(&audio_url, srv_ref).map_err(|e| e.to_string())?;
+                    let len = bytes.len() as i64;
+                    files.write(&ep_id, &bytes).map_err(|e| e.to_string())?;
+                    let mut db = LocalDatabase::open(&db_path).map_err(|e| e.to_string())?;
+                    if !has_chapters {
+                        let parsed = id3_chapters::from_id3(&bytes);
+                        if !parsed.is_empty() {
+                            let _ = db.update_episode_chapters(&ep_id, &parsed, now_millis());
+                        }
+                    }
+                    db.record_download(&DownloadRecord {
+                        episode_id: ep_id.clone(),
+                        manual: true,
+                        bytes: len,
+                        saved_at: now_millis(),
+                    })
+                    .map_err(|e| e.to_string())?;
+                    Ok(())
+                })();
+                let _ = msg_tx.try_send(InternalMsg::DownloadDone {
+                    profile_epoch: epoch,
+                    episode_id: ep_id,
+                    result,
+                });
+            });
+    }
+
+    fn handle_remove_download(&mut self, episode_id: &str) {
+        if episode_id.is_empty() {
+            return;
+        }
+        self.download_status.remove(episode_id);
+        if let Some(files) = self.downloads.as_ref() {
+            let _ = files.remove(episode_id);
+        }
+        if let Some(db) = self.db.as_ref() {
+            let _ = db.delete_download(episode_id);
+        }
+        self.emit_library();
+    }
+
+    fn handle_open_url(&mut self, raw: &str) {
+        if PairingLink::parse(raw).is_some() {
+            self.handle_connect(raw);
+            return;
+        }
+        if let Some(link) = PodListLink::parse(raw) {
+            match link {
+                PodListLink::Playlist(id) => self.navigate("playlist", &id, "", true),
+                PodListLink::View(id) => self.navigate("view", &id, "", true),
+                PodListLink::Podcast(id) => self.navigate("podcast", &id, "", true),
+                PodListLink::Episode(id) => {
+                    self.selected_id = id;
+                    self.navigate("all", "", "", true);
+                }
+            }
+            return;
+        }
+        if raw.ends_with(".opml") || raw.ends_with(".xml") {
+            let path = raw.strip_prefix("file://").unwrap_or(raw);
+            self.handle_import_opml(path);
+        }
+    }
+
+    fn handle_open_file(&mut self, path: &str) {
+        let lower = path.to_ascii_lowercase();
+        if lower.ends_with(".opml") || lower.ends_with(".xml") {
+            self.handle_import_opml(path);
+        }
+    }
+
+    // ========================================================================
+    // Native GPUI Secondary Panels & Prompts
+    // ========================================================================
+
+    fn handle_open_prompt(&mut self, kind: &str, value: &str) {
+        let title = match kind {
+            "connect" => "Connect to PodList server",
+            "filter" => "Find in current list",
+            "search" => "Search Library",
+            "create" => "New Playlist",
+            "rename" => "Rename Playlist",
+            _ => "Enter value",
+        };
+        let _ = self.events.try_send(Event::Prompt {
+            prompt: kind.to_owned(),
+            title: title.to_owned(),
+            value: value.to_owned(),
+            target_id: if kind == "rename" {
+                self.key.clone()
+            } else {
+                String::new()
+            },
+        });
+    }
+
+    fn build_settings_snapshot(&self) -> SettingsSnapshot {
+        let mode = match &self.profile.mode {
+            ProfileMode::Unconfigured => "unconfigured".into(),
+            ProfileMode::Standalone => "standalone".into(),
+            ProfileMode::Connected { .. } => "connected".into(),
+        };
+        let server_origin = self
+            .server
+            .as_ref()
+            .map(|s| s.origin().to_owned())
+            .unwrap_or_default();
+        let paired = self
+            .server
+            .as_ref()
+            .is_some_and(|s| self.access.lookup(s.origin()).is_some());
+        let audio = resolve_audio_settings(
+            self.state.audio_settings.as_ref(),
+            "",
+            self.state.playback_settings.volume_boost,
+        );
+        let raw_audio = self.state.audio_settings.clone().unwrap_or_default();
+        let mcp_command = std::env::current_exe()
+            .ok()
+            .and_then(|p| p.parent().map(|d| d.join(mcp_binary_name())))
+            .map(|p| p.display().to_string())
+            .unwrap_or_else(|| mcp_binary_name().to_owned());
+
+        SettingsSnapshot {
+            mode,
+            server_origin,
+            paired,
+            playback: self.state.playback_settings.clone(),
+            audio,
+            raw_audio,
+            feed_refresh_minutes: self.state.feed_refresh_minutes_or_default(),
+            trash_days: self.state.trash_days_or_default(),
+            mcp_enabled: self.profile.mcp_enabled,
+            mcp_command,
+        }
+    }
+
+    fn open_settings_panel(&mut self) {
+        let panel = PanelState::Settings(self.build_settings_snapshot());
+        self.active_panel = panel.clone();
+        let _ = self.events.try_send(Event::Panel(panel));
+    }
+
+    fn build_stats_snapshot(&self) -> StatsSnapshot {
+        let now = now_millis();
+        let Some(db) = self.db.as_ref() else {
+            return StatsSnapshot::default();
+        };
+        let subs = db.list_subscriptions(true).unwrap_or_default();
+        let sub_names: HashMap<String, String> =
+            subs.into_iter().map(|s| (s.id, s.title)).collect();
+        let all_ids = db
+            .list_episode_ids(&EpisodeListQuery::Search {
+                query: String::new(),
+            })
+            .unwrap_or_default();
+        let stored_set: HashSet<String> = all_ids.into_iter().collect();
+        let played_refs = listening::played_for_stored_episodes(
+            self.state
+                .episode_states
+                .iter()
+                .map(|(id, st)| (id.as_str(), st.played.as_ref())),
+            &stored_set,
+        );
+        let ts = jiff::Timestamp::from_millisecond(now).unwrap_or(jiff::Timestamp::UNIX_EPOCH);
+        let zdt = ts.to_zoned(jiff::tz::TimeZone::system());
+        let local_now = zdt.datetime();
+        let offset_minutes = -(zdt.offset().seconds() as i64) / 60;
+        let empty_log = Default::default();
+        let log = self.state.listening_log.as_ref().unwrap_or(&empty_log);
+        let computed = listening::stats(log, &played_refs, local_now, offset_minutes);
+
+        let top_podcasts: Vec<PodcastStatRow> = computed
+            .podcasts
+            .into_iter()
+            .take(8)
+            .map(|(sub_id, seconds)| PodcastStatRow {
+                title: sub_names.get(&sub_id).cloned().unwrap_or(sub_id),
+                seconds,
+            })
+            .collect();
+
+        let recent_days = computed
+            .days
+            .into_iter()
+            .map(|d| DayStatRow {
+                date: d.day,
+                seconds: d.seconds,
+            })
+            .collect();
+
+        StatsSnapshot {
+            week_seconds: computed.totals[0].seconds,
+            week_episodes: computed.totals[0].finished,
+            month_seconds: computed.totals[1].seconds,
+            month_episodes: computed.totals[1].finished,
+            all_time_seconds: computed.totals[2].seconds,
+            all_time_episodes: computed.totals[2].finished,
+            current_streak_days: computed.streak,
+            longest_streak_days: computed.streak,
+            top_podcasts,
+            recent_days,
+        }
+    }
+
+    fn open_stats_panel(&mut self) {
+        let panel = PanelState::Stats(self.build_stats_snapshot());
+        self.active_panel = panel.clone();
+        let _ = self.events.try_send(Event::Panel(panel));
+    }
+
+    fn build_tools_snapshot(&self, tab: &str, focus_key: &str) -> ToolsSnapshot {
+        let normalized_tab = match tab {
+            "view" | "views" => "views",
+            "playlist" | "playlists" | "history" => "playlists",
+            "podcast" | "podcasts" => "podcasts",
+            "trash" => "trash",
+            _ => "views",
+        };
+        let now = now_millis();
+        let views = self
+            .state
+            .views
+            .iter()
+            .map(|v| {
+                let q = ViewQueryInput {
+                    filter: v.filter.clone(),
+                    sort: v.sort,
+                    limit: v.limit,
+                };
+                let count = self
+                    .db
+                    .as_ref()
+                    .and_then(|db| db.query_view_count(&q, now, true).ok())
+                    .unwrap_or(0);
+                ToolViewRow {
+                    id: v.id.clone(),
+                    name: v.name.clone(),
+                    filter: v.filter.clone(),
+                    sort: v.sort,
+                    limit: v.limit,
+                    count: count.max(0) as usize,
+                }
+            })
+            .collect();
+
+        let playlists = self
+            .state
+            .playlists
+            .iter()
+            .map(|p| ToolPlaylistRow {
+                id: p.id.clone(),
+                name: p.name.clone(),
+                count: p.entries.len(),
+                active: p.id == self.state.active_playlist_id,
+                clear_on_played: p.clear_on_played,
+            })
+            .collect();
+
+        let rule_map: HashMap<&str, &DownloadRule> = self
+            .state
+            .download_rules
+            .iter()
+            .map(|r| (r.subscription_id.as_str(), r))
+            .collect();
+        let podcasts = self
+            .db
+            .as_ref()
+            .and_then(|db| db.list_subscriptions(false).ok())
+            .unwrap_or_default()
+            .into_iter()
+            .map(|s| {
+                let rule = rule_map.get(s.id.as_str()).copied();
+                let (download_mode, download_count) = match rule {
+                    Some(r) => (
+                        match r.mode {
+                            DownloadMode::Never => "never",
+                            DownloadMode::OnEntry => "onEntry",
+                            DownloadMode::AllNew => "allNew",
+                        }
+                        .to_owned(),
+                        r.keep_at_most.unwrap_or(3) as usize,
+                    ),
+                    None => ("never".into(), 3),
+                };
+                ToolPodcastRow {
+                    id: s.id,
+                    title: s.title,
+                    author: s.author.unwrap_or_default(),
+                    feed_url: s.feed_url,
+                    download_mode,
+                    download_count,
+                }
+            })
+            .collect();
+
+        let trash = available_trash(&self.state, now)
+            .into_iter()
+            .map(|t| ToolTrashRow {
+                id: t.playlist.id,
+                name: t.playlist.name,
+                count: t.playlist.entries.len(),
+                deleted_at: t.deleted_at,
+            })
+            .collect();
+
+        ToolsSnapshot {
+            tab: normalized_tab.to_owned(),
+            focus_key: focus_key.to_owned(),
+            views,
+            playlists,
+            podcasts,
+            trash,
+        }
+    }
+
+    fn open_tools_panel(&mut self, tab: &str, focus_key: &str) {
+        let panel = PanelState::Tools(self.build_tools_snapshot(tab, focus_key));
+        self.active_panel = panel.clone();
+        let _ = self.events.try_send(Event::Panel(panel));
+    }
+
+    fn refresh_active_panel(&mut self) {
+        match self.active_panel.clone() {
+            PanelState::None | PanelState::Guide => {}
+            PanelState::Settings(_) => self.open_settings_panel(),
+            PanelState::Stats(_) => self.open_stats_panel(),
+            PanelState::Tools(t) => self.open_tools_panel(&t.tab, &t.focus_key),
+            PanelState::Subscribe {
+                query,
+                busy,
+                error,
+                mut results,
+            } => {
+                let subscribed = self.subscribed_feed_urls();
+                for r in &mut results {
+                    r.subscribed = subscribed.contains(&r.feed_url);
+                }
+                let panel = PanelState::Subscribe {
+                    query,
+                    busy,
+                    error,
+                    results,
+                };
+                self.active_panel = panel.clone();
+                let _ = self.events.try_send(Event::Panel(panel));
+            }
+        }
+    }
+
+    fn subscribed_feed_urls(&self) -> HashSet<String> {
+        self.db
+            .as_ref()
+            .and_then(|db| db.list_subscriptions(false).ok())
+            .unwrap_or_default()
+            .into_iter()
+            .map(|s| s.feed_url)
+            .collect()
+    }
+
+    fn handle_directory_search(&mut self, raw_query: &str) {
+        let query = raw_query.trim().to_owned();
+        if query.is_empty() {
+            return;
+        }
+        let panel = PanelState::Subscribe {
+            query: query.clone(),
+            busy: true,
+            error: String::new(),
+            results: Vec::new(),
+        };
+        self.active_panel = panel.clone();
+        let _ = self.events.try_send(Event::Panel(panel));
+
+        let msg_tx = self.msg_tx.clone();
+        let _ = thread::Builder::new()
+            .name("podlist-dir-search".into())
+            .spawn(move || {
+                let result = search_directory(&query)
+                    .map(|items| {
+                        items
+                            .into_iter()
+                            .map(|item| DirectoryEntry {
+                                title: item.title,
+                                author: item.author.unwrap_or_default(),
+                                feed_url: item.feed_url,
+                                artwork_url: item.artwork_url.unwrap_or_default(),
+                                subscribed: false,
+                            })
+                            .collect()
+                    })
+                    .map_err(|e| e.to_string());
+                let _ = msg_tx.try_send(InternalMsg::DirectoryResults { query, result });
+            });
+    }
+
+    fn handle_subscribe_feed(&mut self, feed_url: &str) {
+        let trimmed = feed_url.trim().to_owned();
+        if trimmed.is_empty() {
+            return;
+        }
+        let Some(db_path) = self.db_path.clone() else {
+            return;
+        };
+        self.busy = true;
+        self.emit_library();
+        let server = self.server.clone();
+        let access = self.access.clone();
+        let epoch = self.profile_epoch;
+        let msg_tx = self.msg_tx.clone();
+
+        let _ = thread::Builder::new()
+            .name("podlist-subscribe".into())
+            .spawn(move || {
+                let result = if let Some(addr) = server {
+                    let transport = HttpTransport::new(addr, access);
+                    let body = json!({ "feedUrl": trimmed }).to_string();
+                    transport
+                        .request("POST", "/api/subscriptions", Some(&body))
+                        .map_err(|e| e.to_string())
+                        .and_then(|_| {
+                            let mut db =
+                                LocalDatabase::open(&db_path).map_err(|e| e.to_string())?;
+                            let client = SyncClient::new(transport);
+                            client.sync_library(&mut db).map_err(|e| e.to_string())?;
+                            Ok(trimmed.clone())
+                        })
+                } else {
+                    LocalDatabase::open(&db_path)
+                        .map_err(|e| e.to_string())
+                        .and_then(|mut db| {
+                            subscribe_feed(&mut db, &trimmed)
+                                .map(|sub| sub.title)
+                                .map_err(|e| e.to_string())
+                        })
+                };
+                let _ = msg_tx.try_send(InternalMsg::SubscribeDone {
+                    profile_epoch: epoch,
+                    result,
+                });
+            });
+    }
+
+    fn handle_unsubscribe(&mut self, subscription_id: &str) {
+        if subscription_id.is_empty() {
+            return;
+        }
+        if let Some(addr) = self.server.clone() {
+            let transport = HttpTransport::new(addr, self.access.clone());
+            if let Err(err) = transport.request(
+                "DELETE",
+                &format!("/api/subscriptions/{subscription_id}"),
+                None,
+            ) {
+                self.emit_error(format!("Could not unsubscribe: {err}"));
+                return;
+            }
+            self.trigger_sync();
+            return;
+        }
+        if let Some(db) = self.db.as_mut()
+            && let Ok(subs) = db.list_subscriptions(true)
+            && let Some(mut sub) = subs.into_iter().find(|s| s.id == subscription_id)
+        {
+            sub.unsubscribed_at = Some(now_millis());
+            let _ = db.upsert_subscriptions(&[sub]);
+            self.emit_library();
+            self.refresh_active_panel();
+        }
+    }
+
+    fn handle_import_opml(&mut self, path: &str) {
+        let Some(db_path) = self.db_path.clone() else {
+            return;
+        };
+        let Ok(bytes) = fs::read(path) else {
+            self.emit_error(format!("Could not read OPML file: {path}"));
+            return;
+        };
+        let podcasts = match import_opml_bytes(&bytes) {
+            Ok(p) => p,
+            Err(err) => {
+                self.emit_error(format!("Invalid OPML file: {err}"));
+                return;
+            }
+        };
+        self.busy = true;
+        self.emit_library();
+
+        let server = self.server.clone();
+        let access = self.access.clone();
+        let epoch = self.profile_epoch;
+        let msg_tx = self.msg_tx.clone();
+
+        let _ = thread::Builder::new()
+            .name("podlist-opml-import".into())
+            .spawn(move || {
+                let result = (|| -> Result<usize, String> {
+                    let mut imported = 0usize;
+                    if let Some(addr) = server {
+                        let transport = HttpTransport::new(addr, access);
+                        for pod in &podcasts {
+                            let body = json!({ "feedUrl": pod.feed_url }).to_string();
+                            if transport
+                                .request("POST", "/api/subscriptions", Some(&body))
+                                .is_ok()
+                            {
+                                imported += 1;
+                            }
+                        }
+                        let mut db = LocalDatabase::open(&db_path).map_err(|e| e.to_string())?;
+                        let client = SyncClient::new(transport);
+                        let _ = client.sync_library(&mut db);
+                    } else {
+                        let mut db = LocalDatabase::open(&db_path).map_err(|e| e.to_string())?;
+                        for pod in &podcasts {
+                            if subscribe_feed(&mut db, &pod.feed_url).is_ok() {
+                                imported += 1;
+                            }
+                        }
+                    }
+                    Ok(imported)
+                })();
+                let _ = msg_tx.try_send(InternalMsg::OpmlImportDone {
+                    profile_epoch: epoch,
+                    result,
+                });
+            });
+    }
+
+    fn handle_export_opml(&mut self, path: &str) {
+        let Some(db) = self.db.as_ref() else {
+            return;
+        };
+        match export_opml(db) {
+            Ok(xml) => match fs::write(path, xml) {
+                Ok(()) => self.emit_notice(format!("Exported OPML to {path}")),
+                Err(err) => self.emit_error(format!("Could not write OPML: {err}")),
+            },
+            Err(err) => self.emit_error(format!("Could not export OPML: {err}")),
+        }
+    }
+
+    fn handle_save_view(&mut self, json_str: &str) {
+        let Ok(view) = serde_json::from_str::<View>(json_str) else {
+            self.emit_error("Invalid view definition.".into());
+            return;
+        };
+        self.apply_single_undoable("Save View", Change::SaveView { view });
+        self.refresh_active_panel();
+    }
+
+    fn handle_delete_view(&mut self, view_id: &str) {
+        if view_id.is_empty() {
+            return;
+        }
+        self.apply_single_undoable(
+            "Delete View",
+            Change::DeleteView {
+                view_id: view_id.to_owned(),
+            },
+        );
+        self.refresh_active_panel();
+    }
+
+    fn handle_delete_playlist(&mut self, playlist_id: &str) {
+        if playlist_id.is_empty() {
+            return;
+        }
+        self.apply_single_undoable(
+            "Delete Playlist",
+            Change::DeletePlaylist {
+                playlist_id: playlist_id.to_owned(),
+            },
+        );
+        self.refresh_active_panel();
+    }
+
+    fn handle_restore_playlist(&mut self, playlist_id: &str) {
+        if playlist_id.is_empty() {
+            return;
+        }
+        let changes = restore_playlist_changes(&self.state, playlist_id, now_millis());
+        self.record_changes(changes);
+        self.emit_library();
+        self.refresh_active_panel();
+    }
+
+    fn handle_purge_playlist(&mut self, playlist_id: &str) {
+        if playlist_id.is_empty() {
+            return;
+        }
+        self.record_changes(vec![Change::PurgePlaylist {
+            playlist_id: playlist_id.to_owned(),
+        }]);
+        self.emit_library();
+        self.refresh_active_panel();
+    }
+
+    fn handle_set_audio_settings(&mut self, subscription_id: &str, json_str: &str) {
+        let Ok(settings) = serde_json::from_str::<AudioChoices>(json_str) else {
+            return;
+        };
+        let sub = (!subscription_id.is_empty()).then(|| subscription_id.to_owned());
+        self.record_changes(vec![Change::SetAudioSettings {
+            subscription_id: sub,
+            settings,
+        }]);
+        let resolved = resolve_audio_settings(
+            self.state.audio_settings.as_ref(),
+            &self.playing_subscription_id(),
+            self.state.playback_settings.volume_boost,
+        );
+        self.playback
+            .send(PlaybackCommand::SetAudioSettings(resolved));
+        self.refresh_active_panel();
+    }
+
+    fn handle_set_playback_settings(&mut self, json_str: &str) {
+        let Ok(settings) = serde_json::from_str::<PlaybackSettings>(json_str) else {
+            return;
+        };
+        self.player.speed = settings.speed.clamp(0.5, 3.0);
+        self.playback
+            .send(PlaybackCommand::SetSpeed(self.player.speed));
+        self.record_changes(vec![Change::SetPlaybackSettings { settings }]);
+        self.emit_player();
+        self.refresh_active_panel();
+    }
+
+    fn handle_set_download_rule(&mut self, subscription_id: &str, mode_str: &str, count: f64) {
+        if subscription_id.is_empty() {
+            return;
+        }
+        let mode = match mode_str {
+            "onEntry" => DownloadMode::OnEntry,
+            "allNew" => DownloadMode::AllNew,
+            _ => DownloadMode::Never,
+        };
+        let device_id = self.ensure_device_id();
+        self.record_changes(vec![Change::SetDownloadRule {
+            rule: DownloadRule {
+                subscription_id: subscription_id.to_owned(),
+                device_id,
+                mode,
+                keep_at_most: (count > 0.0).then_some(count as i64),
+                since: None,
+            },
+        }]);
+        self.refresh_active_panel();
+    }
+
+    // ========================================================================
+    // Live MCP Automation Executor (All 16 Tools)
+    // ========================================================================
+
+    fn handle_automation(&mut self, tool: &str, args: &Value) -> Result<Value, String> {
+        let Some(db) = self.db.as_ref() else {
+            return Err("Open PodList and choose a Library first.".into());
+        };
+        let offset = args.get("offset").and_then(Value::as_u64).unwrap_or(0) as usize;
+        let limit = args.get("limit").and_then(Value::as_u64).unwrap_or(100) as usize;
+        let now = now_millis();
+
+        match tool {
+            "list_views" => {
+                let total = self.state.views.len();
+                let mut rows = Vec::new();
+                for view in self.state.views.iter().skip(offset).take(limit) {
+                    let q = ViewQueryInput {
+                        filter: view.filter.clone(),
+                        sort: view.sort,
+                        limit: view.limit,
+                    };
+                    let count = db.query_view_count(&q, now, true).unwrap_or(0);
+                    rows.push(json!({
+                        "id": view.id,
+                        "name": view.name,
+                        "count": count
+                    }));
+                }
+                Ok(mcp_page(rows, total, offset, limit, "views"))
+            }
+            "list_playlists" => {
+                let total = self.state.playlists.len();
+                let rows: Vec<Value> = self
+                    .state
+                    .playlists
+                    .iter()
+                    .skip(offset)
+                    .take(limit)
+                    .map(|p| {
+                        json!({
+                            "id": p.id,
+                            "name": p.name,
+                            "count": p.entries.len(),
+                            "active": p.id == self.state.active_playlist_id
+                        })
+                    })
+                    .collect();
+                Ok(mcp_page(rows, total, offset, limit, "playlists"))
+            }
+            "list_episodes" | "search_episodes" => {
+                let (query, playlist_id) = if tool == "search_episodes" {
+                    let text = args
+                        .get("text")
+                        .and_then(Value::as_str)
+                        .unwrap_or("")
+                        .to_owned();
+                    (EpisodeListQuery::Search { query: text }, None)
+                } else {
+                    let view_id = args.get("view_id").and_then(Value::as_str);
+                    let pl_id = args.get("playlist_id").and_then(Value::as_str);
+                    match (view_id, pl_id) {
+                        (Some(vid), None) => {
+                            let Some(view) = self.state.views.iter().find(|v| v.id == vid) else {
+                                return Err("View unavailable. List Views again.".into());
+                            };
+                            (
+                                EpisodeListQuery::View {
+                                    view: view.clone(),
+                                    now,
+                                    search: None,
+                                },
+                                None,
+                            )
+                        }
+                        (None, Some(pid)) => {
+                            if !self.state.playlists.iter().any(|p| p.id == pid) {
+                                return Err("Playlist unavailable. List Playlists again.".into());
+                            }
+                            (
+                                EpisodeListQuery::Playlist {
+                                    playlist_id: pid.to_owned(),
+                                    search: None,
+                                },
+                                Some(pid),
+                            )
+                        }
+                        _ => return Err("Supply exactly one of view_id or playlist_id.".into()),
+                    }
+                };
+
+                let ids = db.list_episode_ids(&query).map_err(|e| e.to_string())?;
+                let total = ids.len();
+                let end = total.min(offset.saturating_add(limit));
+                let slice = if offset < total {
+                    &ids[offset..end]
+                } else {
+                    &[]
+                };
+                let summaries = db
+                    .summaries_by_ids(slice, playlist_id)
+                    .map_err(|e| e.to_string())?;
+                let rows: Vec<Value> = summaries
+                    .into_iter()
+                    .map(|r| {
+                        json!({
+                            "id": r.id,
+                            "title": r.title,
+                            "podcast": r.podcast,
+                            "position": r.entry_position.map(|p| json!(p)).unwrap_or(Value::Null),
+                            "starred": r.starred,
+                            "played": r.played
+                        })
+                    })
+                    .collect();
+                Ok(mcp_page(rows, total, offset, limit, "episodes"))
+            }
+            "now_playing" => Ok(self.mcp_now_playing()),
+            "play" | "pause" | "toggle" | "skip_back" | "skip_forward" => {
+                match tool {
+                    "play" => {
+                        if !self.player.playing {
+                            self.handle_toggle();
+                        }
+                    }
+                    "pause" => {
+                        if self.player.playing {
+                            self.handle_toggle();
+                        }
+                    }
+                    "toggle" => self.handle_toggle(),
+                    "skip_back" => self.handle_skip(-15.0),
+                    "skip_forward" => self.handle_skip(30.0),
+                    _ => {}
+                }
+                Ok(self.mcp_now_playing())
+            }
+            "play_in_playlist" => {
+                let ep_id = args.get("episode_id").and_then(Value::as_str).unwrap_or("");
+                let pl_id = args
+                    .get("playlist_id")
+                    .and_then(Value::as_str)
+                    .unwrap_or("");
+                let Some(pl) = self.state.playlists.iter().find(|p| p.id == pl_id) else {
+                    return Err("Playlist unavailable. List Playlists again.".into());
+                };
+                if !pl.entries.iter().any(|e| e.episode_id == ep_id) {
+                    return Err("The Episode is not in that Playlist.".into());
+                }
+                self.handle_play(ep_id, pl_id);
+                Ok(json!({
+                    "playlist_id": pl_id,
+                    "episode_ids": [ep_id],
+                    "undo": "Play episode"
+                }))
+            }
+            "play_episode" | "add_episodes" | "add_current" => {
+                let ids: Vec<String> = if tool == "play_episode" {
+                    vec![
+                        args.get("episode_id")
+                            .and_then(Value::as_str)
+                            .unwrap_or("")
+                            .to_owned(),
+                    ]
+                } else if tool == "add_current" {
+                    if self.player.id.is_empty() {
+                        return Err("There is no current Episode.".into());
+                    }
+                    vec![self.player.id.clone()]
+                } else {
+                    args.get("episode_ids")
+                        .and_then(Value::as_array)
+                        .map(|arr| {
+                            arr.iter()
+                                .filter_map(Value::as_str)
+                                .map(str::to_owned)
+                                .collect()
+                        })
+                        .unwrap_or_default()
+                };
+
+                for id in &ids {
+                    if !db.contains_episode(id).unwrap_or(false) {
+                        return Err(
+                            "An Episode is unavailable. Search or list Episodes again.".into()
+                        );
+                    }
+                }
+                let target_pl = args
+                    .get("playlist_id")
+                    .and_then(Value::as_str)
+                    .map(str::to_owned)
+                    .unwrap_or_else(|| self.state.active_playlist_id.clone());
+                let Some(pl) = self.state.playlists.iter().find(|p| p.id == target_pl) else {
+                    return Err("Playlist unavailable. List Playlists again.".into());
+                };
+
+                if tool == "play_episode" {
+                    self.handle_play(&ids[0], &target_pl);
+                } else {
+                    let placement = if args.get("placement").and_then(Value::as_str) == Some("next")
+                    {
+                        Placement::Next
+                    } else {
+                        Placement::Last
+                    };
+                    let changes = add_many_changes(&ids, pl, placement);
+                    let inv = undo_add_changes(pl, &ids);
+                    self.record_changes(changes);
+                    if !inv.is_empty() {
+                        self.history.record(
+                            UndoStep {
+                                title: "Add Episodes".into(),
+                                changes: inv,
+                            },
+                            None,
+                        );
+                    }
+                    self.emit_library();
+                }
+
+                Ok(json!({
+                    "playlist_id": target_pl,
+                    "episode_ids": ids,
+                    "undo": "Add Episodes"
+                }))
+            }
+            "set_starred" | "set_played" => {
+                let ids: Vec<String> = args
+                    .get("episode_ids")
+                    .and_then(Value::as_array)
+                    .map(|arr| {
+                        arr.iter()
+                            .filter_map(Value::as_str)
+                            .map(str::to_owned)
+                            .collect()
+                    })
+                    .unwrap_or_default();
+                for id in &ids {
+                    if !db.contains_episode(id).unwrap_or(false) {
+                        return Err(
+                            "An Episode is unavailable. Search or list Episodes again.".into()
+                        );
+                    }
+                }
+                let changes: Vec<Change> = if tool == "set_starred" {
+                    let starred = args
+                        .get("starred")
+                        .and_then(Value::as_bool)
+                        .unwrap_or(false);
+                    ids.iter()
+                        .map(|id| Change::SetStar {
+                            episode_id: id.clone(),
+                            starred,
+                        })
+                        .collect()
+                } else {
+                    let played = args.get("played").and_then(Value::as_bool).unwrap_or(false);
+                    ids.iter()
+                        .map(|id| {
+                            if played {
+                                Change::MarkPlayed {
+                                    episode_id: id.clone(),
+                                    source: PlayedSource::User {},
+                                }
+                            } else {
+                                Change::MarkUnplayed {
+                                    episode_id: id.clone(),
+                                }
+                            }
+                        })
+                        .collect()
+                };
+                let mut inv = Vec::new();
+                let mut sim = self.state.clone();
+                for ch in &changes {
+                    inv.extend(inverse_changes(&sim, ch, now));
+                    sim = reducer::apply(&sim, ch, now);
+                }
+                inv.reverse();
+                self.record_changes(changes);
+                if !inv.is_empty() {
+                    self.history.record(
+                        UndoStep {
+                            title: tool.to_owned(),
+                            changes: inv,
+                        },
+                        None,
+                    );
+                }
+                self.emit_library();
+                Ok(json!({
+                    "episode_ids": ids,
+                    "undo": tool
+                }))
+            }
+            _ => Err("Unknown action.".into()),
+        }
+    }
+
+    fn mcp_now_playing(&self) -> Value {
+        let active_name = self
+            .state
+            .playlists
+            .iter()
+            .find(|p| p.id == self.state.active_playlist_id)
+            .map(|p| Value::String(p.name.clone()))
+            .unwrap_or(Value::Null);
+        let has_track = !self.player.id.is_empty();
+        json!({
+            "episode_id": if has_track { json!(self.player.id) } else { Value::Null },
+            "title": if has_track { json!(self.player.title) } else { Value::Null },
+            "podcast": if has_track { json!(self.player.podcast) } else { Value::Null },
+            "position": if has_track { json!(self.player.position) } else { Value::Null },
+            "playing": self.player.playing,
+            "active_playlist": {
+                "id": self.state.active_playlist_id,
+                "name": active_name
+            }
+        })
+    }
+}
+
+// ============================================================================
+// Helpers
+// ============================================================================
+
+fn now_millis() -> i64 {
+    SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map(|d| d.as_millis() as i64)
+        .unwrap_or(0)
+}
+
+fn local_day_string(ms: i64) -> String {
+    let ts = jiff::Timestamp::from_millisecond(ms).unwrap_or(jiff::Timestamp::UNIX_EPOCH);
+    let zdt = ts.to_zoned(jiff::tz::TimeZone::system());
+    listening::format_date(zdt.date())
+}
+
+fn device_display_name() -> String {
+    if cfg!(target_os = "macos") {
+        "PodList Desktop (macOS)".into()
+    } else if cfg!(target_os = "windows") {
+        "PodList Desktop (Windows)".into()
+    } else {
+        "PodList Desktop (Linux)".into()
+    }
+}
+
+fn mcp_binary_name() -> &'static str {
+    if cfg!(windows) {
+        "podlist-mcp.exe"
+    } else {
+        "podlist-mcp"
+    }
+}
+
+fn format_date_ms(ms: i64) -> String {
+    if ms <= 0 {
+        return String::new();
+    }
+    let Ok(ts) = jiff::Timestamp::from_millisecond(ms) else {
+        return String::new();
+    };
+    let zdt = ts.to_zoned(jiff::tz::TimeZone::system());
+    let months = [
+        "Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec",
+    ];
+    let month = months
+        .get((zdt.month() as usize).saturating_sub(1))
+        .copied()
+        .unwrap_or("");
+    format!("{month} {}, {}", zdt.day(), zdt.year())
+}
+
+fn mcp_page(values: Vec<Value>, total: usize, offset: usize, limit: usize, key: &str) -> Value {
+    let mut map = serde_json::Map::new();
+    map.insert(key.to_owned(), Value::Array(values));
+    map.insert("total".into(), json!(total));
+    map.insert("offset".into(), json!(offset));
+    map.insert(
+        "has_more".into(),
+        json!(offset.saturating_add(limit) < total),
+    );
+    Value::Object(map)
+}

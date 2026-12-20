@@ -8,6 +8,7 @@ default-run = "podlist-gpui"
 [dependencies]
 gpui = "0.3.0"
 gpui_platform = { version = "0.3.0", features = ["font-kit"] }
+podlist-core = { path = "../../packages/core" }
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 rodio = { version = "0.21.1", default-features = false, features = ["playback", "mp3", "wav"] }
@@ -17,10 +18,27 @@ ureq = { version = "3", default-features = false, features = ["json"] }
 
 [features]
 capture = ["gpui_platform/test-support"]
-native = []
+client = []
+native = ["client"]
 verify = ["native", "capture"]
 
 [[bin]]
 name = "podlist"
 path = "src/client/main.rs"
-required-features = ["native"]
+required-features = ["client"]
+
+[[bin]]
+name = "podlist-mcp"
+path = "src/bin/podlist-mcp.rs"
+
+[lints.rust]
+unsafe_code = "forbid"
+unused_must_use = "deny"
+
+[lints.clippy]
+unwrap_used = "deny"
+expect_used = "deny"
+panic = "deny"
+todo = "deny"
+unimplemented = "deny"
+dbg_macro = "deny"

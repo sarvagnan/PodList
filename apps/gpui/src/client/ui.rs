@@ -2,15 +2,15 @@ use super::*;
 
 #[derive(Clone, Copy)]
 pub struct Palette {
-    bg: u32,
-    rail: u32,
-    accent: u32,
-    ink: u32,
-    secondary: u32,
-    rule: u32,
-    tint: u32,
-    warning: u32,
-    zoom: f32,
+    pub(super) bg: u32,
+    pub(super) rail: u32,
+    pub(super) accent: u32,
+    pub(super) ink: u32,
+    pub(super) secondary: u32,
+    pub(super) rule: u32,
+    pub(super) tint: u32,
+    pub(super) warning: u32,
+    pub(super) zoom: f32,
 }
 impl Palette {
     pub fn new(w: &Window) -> Self {
@@ -39,14 +39,14 @@ impl Palette {
             },
         }
     }
-    fn sub(self, text: impl Into<SharedString>) -> Div {
+    pub(super) fn sub(self, text: impl Into<SharedString>) -> Div {
         div()
             .text_size(px(12. * self.zoom))
             .text_color(rgb(self.secondary))
             .truncate()
             .child(text.into())
     }
-    fn button(self, label: impl Into<SharedString>) -> Stateful<Div> {
+    pub(super) fn button(self, label: impl Into<SharedString>) -> Stateful<Div> {
         let label = label.into();
         div()
             .id(label.clone())
@@ -69,7 +69,7 @@ impl Palette {
             .hover(move |s| s.bg(rgb(self.rule)))
             .child(label)
     }
-    fn action(
+    pub(super) fn action(
         self,
         label: impl Into<SharedString>,
         action: &'static str,
@@ -972,6 +972,7 @@ impl Render for Client {
             });
         if self.library.source.is_empty() {
             return root
+                .relative()
                 .items_center()
                 .justify_center()
                 .gap_4()
@@ -984,26 +985,29 @@ impl Render for Client {
                 .child(if self.library.busy {
                     "Opening Library…"
                 } else {
-                    "Listen on this Mac or sync with a PodList server."
+                    "Listen locally or sync with a PodList server."
                 })
                 .when(!self.library.busy, |s| {
                     s.child(
                         welcome_buttons()
-                            .child(p.simple("Use this Mac", "standalone"))
+                            .child(p.simple(session::local_action_label(), "standalone"))
                             .child(p.action("Connect to server…", "prompt", "connect", "", 0.)),
                     )
-                });
+                })
+                .when_some(self.overlay(cx), |s, modal| s.child(modal));
         }
-        root.child(
-            div()
-                .flex()
-                .flex_1()
-                .min_h_0()
-                .when(!self.sidebar_hidden, |s| s.child(self.sidebar(cx)))
-                .child(self.entries(cx))
-                .when(!self.inspector_hidden, |s| s.child(self.inspector(cx))),
-        )
-        .child(self.transport(cx))
+        root.relative()
+            .child(
+                div()
+                    .flex()
+                    .flex_1()
+                    .min_h_0()
+                    .when(!self.sidebar_hidden, |s| s.child(self.sidebar(cx)))
+                    .child(self.entries(cx))
+                    .when(!self.inspector_hidden, |s| s.child(self.inspector(cx))),
+            )
+            .child(self.transport(cx))
+            .when_some(self.overlay(cx), |s, modal| s.child(modal))
     }
 }
 

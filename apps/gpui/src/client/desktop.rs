@@ -1,3 +1,4 @@
+#![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
 // Test-only driver for the complete client, with the production session dylib
 // rebuilt for isolated storage. Hidden GPUI windows require explicit layout.
 use super::verify::wait;

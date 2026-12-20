@@ -1,17 +1,23 @@
-# PodList GPUI for Mac
+# PodList GPUI (macOS, Windows, Linux)
 
-The Mac app opens a GPUI window for browsing, listening, managing downloads and editing Playlists. It uses the Mac client's Swift package for SQLite, offline operations, server sync, AVFoundation playback, listening history, media controls and the shared Rust audio effects. Settings, podcast discovery, statistics and advanced Library editors use native Mac views hosted in the same process.
+The GPUI desktop client opens a native GPUI window for browsing, listening, managing downloads and editing Playlists across **macOS, Windows, and Linux**. It runs entirely on the portable Rust core ([`packages/core`](../../packages/core)) for domain rules, local SQLite storage with FTS5 search, 64-row continuous paging, protocol 12 sync, device pairing, OS keyring storage, Symphonia + `podlist-audio` DSP + WSOLA + `cpal` playback, OS media controls (`souvlaki`), and the stateless MCP `2026-07-28` server. Settings, Getting Started, Add Podcasts, Listening Stats, Library Tools, prompts, menus, and file dialogs are native GPUI views with **zero Swift or AppKit library linkage**.
 
 ## Build and run
 
-On macOS 26 or later with Xcode, the Metal toolchain, rustup and stable Rust installed, run these commands from the repository root. The app builds locally and uses an ad hoc signature.
+With Rust (edition 2024) installed, run from the repository root:
 
 ```sh
-apps/gpui/build.sh
+# macOS (produces apps/gpui/target/PodList GPUI.app) or Linux (produces apps/gpui/target/PodList-GPUI-linux)
+sh apps/gpui/build.sh
 open "apps/gpui/target/PodList GPUI.app"
 ```
 
-Launch the app bundle. Its bundle identifier is `app.podlist.gpui`. It stores Library databases and downloads under `~/Library/Application Support/PodList GPUI/` and keeps preferences separate from the SwiftUI app. It requires no Node process or demo server to run.
+```powershell
+# Windows (produces apps\gpui\target\PodList-GPUI-windows)
+.\apps\gpui\build.ps1
+```
+
+On macOS, the bundle identifier is `app.podlist.gpui`, using an ad hoc signature with no embedded Swift dylib. Library databases, artwork cache, and downloads live in your platform data directory (`~/Library/Application Support/PodList GPUI/`, `%APPDATA%\PodList GPUI\`, or `~/.local/share/PodList GPUI/`). It requires no Node process or demo server to run.
 
 - Choose **Use this Mac** for a local Library. Use **+ Add** for discovery or a feed URL. Settings includes OPML import and export, feed refresh, audio preferences and the server connection.
 - Choose **Connect to server** to open a Library using its HTTPS address. The client registers as another device. Changes sync to that server and its other clients. Each server has its own local database. Use Settings to disconnect or bring over an existing local Library.

@@ -1,0 +1,253 @@
+//! SQL View query compiler matching `ViewQuery.ts` and `views.json`.
+
+use super::mentions;
+use super::types::{PlayedFilter, PodcastFilterMode, PublishedFilter, ViewFilter, ViewSort};
+
+const DAY_MILLIS: i64 = 24 * 60 * 60 * 1000;
+
+#[derive(Debug, Clone, PartialEq)]
+pub enum SqlParam {
+    Text(String),
+    Int(i64),
+    Float(f64),
+}
+
+#[derive(Debug, Clone, PartialEq)]
+pub struct CompiledQuery {
+    pub sql: String,
+    pub params: Vec<SqlParam>,
+}
+
+#[derive(Debug, Clone, Default)]
+pub struct CompileOptions {
+    pub use_fts5: bool,
+    pub all_subscribed: bool,
+}
+
+#[derive(Debug, Clone)]
+pub struct ViewQueryInput {
+    pub filter: ViewFilter,
+    pub sort: ViewSort,
+    pub limit: Option<i64>,
+}
+
+pub const COLUMNS: &[&str] = &[
+    "e.id",
+    "e.subscription_id",
+    "e.title",
+    "e.published",
+    "e.duration",
+    "e.artwork_url",
+    "s.title AS podcast",
+    "s.artwork_url AS podcast_artwork_url",
+    "st.played_at",
+    "COALESCE(st.starred, 0) AS starred",
+];
+
+const IN_ENTRY: &str = "EXISTS (SELECT 1 FROM entry_index x WHERE x.episode_id = e.id)";
+
+const FROM_CLAUSE: &str = "FROM episode e\nJOIN subscription s ON s.id = e.subscription_id\nLEFT JOIN episode_state st ON st.episode_id = e.id";
+
+fn escape_like(text: &str) -> String {
+    let mut out = String::with_capacity(text.len());
+    for ch in text.chars() {
+        if matches!(ch, '\\' | '%' | '_') {
+            out.push('\\');
+        }
+        out.push(ch);
+    }
+    out
+}
+
+fn quote_fts5_phrase(text: &str) -> String {
+    format!("\"{}\"", text.replace('"', "\"\""))
+}
+
+fn order_by(sort: ViewSort) -> &'static str {
+    match sort {
+        ViewSort::PublishedDesc => "e.published DESC, e.id",
+        ViewSort::PublishedAsc => "e.published ASC, e.id",
+        ViewSort::DurationAsc => "e.duration ASC NULLS LAST, e.id",
+        ViewSort::DurationDesc => "e.duration DESC NULLS LAST, e.id",
+    }
+}
+
+fn build_where(f: &ViewFilter, now: i64, options: &CompileOptions) -> (Vec<String>, Vec<SqlParam>) {
+    let mut clauses = Vec::new();
+    let mut params = Vec::new();
+
+    if !options.all_subscribed
+        && f.starred != Some(true)
+        && f.played != Some(PlayedFilter::InProgress)
+    {
+        clauses.push(format!(
+            "(s.unsubscribed_at IS NULL OR st.starred = 1 OR {IN_ENTRY})"
+        ));
+    }
+
+    if let Some(pub_filter) = &f.published {
+        match pub_filter {
+            PublishedFilter::LastDays { days } => {
+                clauses.push("e.published >= ?".into());
+                params.push(SqlParam::Int(now - days.saturating_mul(DAY_MILLIS)));
+            }
+            PublishedFilter::Between { from, to } => {
+                if let Some(from) = from {
+                    clauses.push("e.published >= ?".into());
+                    params.push(SqlParam::Int(*from));
+                }
+                if let Some(to) = to {
+                    clauses.push("e.published <= ?".into());
+                    params.push(SqlParam::Int(*to));
+                }
+            }
+        }
+    }
+
+    if let Some(podcasts) = &f.podcasts {
+        let placeholders = vec!["?"; podcasts.subscription_ids.len()].join(", ");
+        let op = match podcasts.mode {
+            PodcastFilterMode::Include => "IN",
+            PodcastFilterMode::Exclude => "NOT IN",
+        };
+        clauses.push(format!("e.subscription_id {op} ({placeholders})"));
+        for id in &podcasts.subscription_ids {
+            params.push(SqlParam::Text(id.clone()));
+        }
+    }
+
+    if let Some(text) = &f.text {
+        for word in text.split_whitespace() {
+            let folded = mentions::fold(word);
+            if options.use_fts5 && !folded.contains('\0') && folded.chars().count() >= 3 {
+                let phrase = quote_fts5_phrase(&folded);
+                clauses.push(
+                    "e.rowid IN (\n            SELECT rowid FROM episode_search WHERE episode_search MATCH ?\n            UNION\n            SELECT e2.rowid FROM episode e2\n            WHERE e2.subscription_id IN (\n              SELECT s2.id FROM subscription s2\n              WHERE s2.rowid IN (SELECT rowid FROM subscription_search WHERE subscription_search MATCH ?)\n            )\n          )"
+                        .into(),
+                );
+                params.push(SqlParam::Text(phrase.clone()));
+                params.push(SqlParam::Text(phrase));
+            }
+            clauses.push(
+                "(e.title_folded LIKE ? ESCAPE '\\' OR e.description_folded LIKE ? ESCAPE '\\' OR s.title_folded LIKE ? ESCAPE '\\')"
+                    .into(),
+            );
+            let pattern = format!("%{}%", escape_like(&folded));
+            params.push(SqlParam::Text(pattern.clone()));
+            params.push(SqlParam::Text(pattern.clone()));
+            params.push(SqlParam::Text(pattern));
+        }
+    }
+
+    match f.played {
+        Some(PlayedFilter::Unplayed) => clauses.push("st.played_at IS NULL".into()),
+        Some(PlayedFilter::Played) => clauses.push("st.played_at IS NOT NULL".into()),
+        Some(PlayedFilter::InProgress) => clauses.push(
+            "st.played_at IS NULL AND e.id IN (SELECT x.episode_id FROM entry_index x WHERE x.position > 0)"
+                .into(),
+        ),
+        None => {}
+    }
+
+    match f.starred {
+        Some(true) => clauses.push("st.starred = 1".into()),
+        Some(false) => clauses.push("COALESCE(st.starred, 0) = 0".into()),
+        None => {}
+    }
+
+    if f.not_in_any_playlist == Some(true) {
+        clauses.push(format!("NOT {IN_ENTRY}"));
+    }
+
+    if let Some(min_duration) = f.min_duration {
+        clauses.push("e.duration >= ?".into());
+        params.push(SqlParam::Float(min_duration));
+    }
+    if let Some(max_duration) = f.max_duration {
+        clauses.push("e.duration <= ?".into());
+        params.push(SqlParam::Float(max_duration));
+    }
+
+    (clauses, params)
+}
+
+pub fn compile(view: &ViewQueryInput, now: i64, options: &CompileOptions) -> CompiledQuery {
+    let (where_clauses, mut params) = build_where(&view.filter, now, options);
+    let where_sql = if where_clauses.is_empty() {
+        String::new()
+    } else {
+        format!("\nWHERE {}", where_clauses.join("\n  AND "))
+    };
+    let mut sql = format!(
+        "SELECT {}\n{}{}\nORDER BY {}",
+        COLUMNS.join(", "),
+        FROM_CLAUSE,
+        where_sql,
+        order_by(view.sort)
+    );
+    if let Some(limit) = view.limit {
+        sql.push_str("\nLIMIT ?");
+        params.push(SqlParam::Int(limit));
+    }
+    CompiledQuery { sql, params }
+}
+
+pub fn compile_count(view: &ViewQueryInput, now: i64, options: &CompileOptions) -> CompiledQuery {
+    let f = &view.filter;
+    if options.all_subscribed
+        && view.limit.is_none()
+        && f.played == Some(PlayedFilter::Unplayed)
+        && f.starred.is_none()
+        && f.published.is_none()
+        && f.podcasts.is_none()
+        && f.text.is_none()
+        && f.not_in_any_playlist != Some(true)
+        && f.min_duration.is_none()
+        && f.max_duration.is_none()
+    {
+        return CompiledQuery {
+            sql: "SELECT (SELECT count(*) FROM episode) - (\n  SELECT count(*) FROM episode_state st\n  JOIN episode e ON e.id = st.episode_id\n  WHERE st.played_at IS NOT NULL\n) AS total"
+                .into(),
+            params: Vec::new(),
+        };
+    }
+
+    let (where_clauses, mut params) = build_where(f, now, options);
+    let needs_subscription = !options.all_subscribed || f.text.is_some();
+    let needs_episode_state = !options.all_subscribed || f.played.is_some() || f.starred.is_some();
+
+    let mut joins = vec!["FROM episode e"];
+    if needs_subscription {
+        joins.push("JOIN subscription s ON s.id = e.subscription_id");
+    }
+    if needs_episode_state {
+        let inner = f.starred == Some(true) || f.played == Some(PlayedFilter::Played);
+        joins.push(if inner {
+            "JOIN episode_state st ON st.episode_id = e.id"
+        } else {
+            "LEFT JOIN episode_state st ON st.episode_id = e.id"
+        });
+    }
+    let count_from = joins.join("\n");
+    let where_sql = if where_clauses.is_empty() {
+        String::new()
+    } else {
+        format!("\nWHERE {}", where_clauses.join("\n  AND "))
+    };
+
+    if let Some(limit) = view.limit {
+        params.push(SqlParam::Int(limit));
+        CompiledQuery {
+            sql: format!(
+                "SELECT count(*) AS total FROM (\nSELECT 1\n{}{}\nLIMIT ?\n)",
+                count_from, where_sql
+            ),
+            params,
+        }
+    } else {
+        CompiledQuery {
+            sql: format!("SELECT count(*) AS total\n{}{}", count_from, where_sql),
+            params,
+        }
+    }
+}

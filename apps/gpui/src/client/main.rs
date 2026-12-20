@@ -1,7 +1,10 @@
 #[cfg(feature = "verify")]
 mod desktop;
+mod menus;
+mod panels;
 mod ranges;
 mod selection;
+use panels::PromptState;
 use selection::Selection;
 mod session;
 mod ui;
@@ -10,7 +13,7 @@ mod verify;
 
 use base64::prelude::*;
 use gpui::{prelude::*, *};
-use session::{Event, Library, Player, send};
+use session::{Event, Library, PanelState, Player, send};
 use std::{cell::RefCell, collections::HashMap, sync::Arc};
 use ui::Palette;
 
@@ -37,19 +40,21 @@ struct Client {
     inspector_hidden: bool,
     zoom: f32,
     swipe: Option<(usize, f32, f32)>,
+    panel: PanelState,
+    prompt: Option<PromptState>,
+    subscribe_input: String,
 }
 
 impl Client {
     fn new(
-        events: async_channel::Receiver<String>,
+        events: async_channel::Receiver<Event>,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Self {
         let focus = cx.focus_handle().tab_index(0).tab_stop(true);
         focus.focus(window, cx);
         cx.spawn(async move |this, cx| {
-            while let Ok(data) = events.recv().await {
-                let event = serde_json::from_str::<Event>(&data);
+            while let Ok(event) = events.recv().await {
                 if this
                     .update(cx, |client, cx| {
                         #[cfg(feature = "verify")]
@@ -57,13 +62,11 @@ impl Client {
                             client.event_number += 1;
                         }
                         match event {
-                            Ok(Event::Sidebar) => client.sidebar_hidden = !client.sidebar_hidden,
-                            Ok(Event::Inspector) => {
-                                client.inspector_hidden = !client.inspector_hidden
-                            }
-                            Ok(Event::Closed) => cx.quit(),
-                            Ok(Event::SelectAll) => client.select_all(),
-                            Ok(Event::Artwork { url, png }) => {
+                            Event::Sidebar => client.sidebar_hidden = !client.sidebar_hidden,
+                            Event::Inspector => client.inspector_hidden = !client.inspector_hidden,
+                            Event::Closed => cx.quit(),
+                            Event::SelectAll => client.select_all(),
+                            Event::Artwork { url, png } => {
                                 if !png.is_empty()
                                     && let Ok(bytes) = BASE64_STANDARD.decode(png)
                                     && let Some(slot) = client.covers.get_mut().get_mut(&url)
@@ -72,13 +75,13 @@ impl Client {
                                         Some(Arc::new(Image::from_bytes(ImageFormat::Png, bytes)));
                                 }
                             }
-                            Ok(Event::Library(lib)) => client.update_library(lib, cx),
-                            Ok(Event::Rows {
+                            Event::Library(lib) => client.update_library(lib, cx),
+                            Event::Rows {
                                 generation,
                                 offset,
                                 rows,
                                 error,
-                            }) => {
+                            } => {
                                 let selected_arrived = client
                                     .selected
                                     .is_some_and(|i| (offset..offset + rows.len()).contains(&i));
@@ -91,15 +94,41 @@ impl Client {
                                     }
                                 }
                             }
-                            Ok(Event::Player(player)) => client.player = player,
-                            Ok(Event::Notes { id, notes }) => {
+                            Event::Player(player) => client.player = player,
+                            Event::Notes { id, notes } => {
                                 if client.current().is_some_and(|r| r.id == id) {
                                     client.notes = notes;
                                 }
                             }
-                            Ok(Event::Error { message }) => client.message = message,
-                            Err(error) => {
-                                client.message = format!("Could not read Library update · {error}")
+                            Event::Error { message } | Event::Notice { message } => {
+                                client.message = message;
+                            }
+                            Event::Prompt {
+                                prompt,
+                                title,
+                                value,
+                                target_id,
+                            } => {
+                                client.prompt = Some(PromptState {
+                                    kind: prompt,
+                                    title,
+                                    value,
+                                    target_id,
+                                });
+                            }
+                            Event::Panel(panel) => {
+                                if let PanelState::Subscribe { ref query, .. } = panel
+                                    && !query.is_empty()
+                                {
+                                    client.subscribe_input = query.clone();
+                                }
+                                client.panel = panel;
+                            }
+                            Event::Clipboard { text } => {
+                                cx.write_to_clipboard(ClipboardItem::new_string(text));
+                            }
+                            Event::OpenUrl { url } => {
+                                cx.open_url(&url);
                             }
                         }
                         cx.notify();
@@ -137,6 +166,9 @@ impl Client {
             inspector_hidden: false,
             zoom: 1.,
             swipe: None,
+            panel: PanelState::None,
+            prompt: None,
+            subscribe_input: String::new(),
         }
     }
 
@@ -254,6 +286,10 @@ impl Client {
     }
 
     fn key(&mut self, event: &KeyDownEvent, window: &mut Window, cx: &mut Context<Self>) {
+        if self.handle_overlay_key(event, window, cx) {
+            cx.stop_propagation();
+            return;
+        }
         let k = &event.keystroke;
         let cmd = k.modifiers.platform || k.modifiers.control;
         let index = self.selected.unwrap_or_default();
@@ -359,6 +395,7 @@ fn main() {
         }
     });
     app.run(move |cx| {
+        menus::install(cx);
         let events = session::open(cx);
         let bounds = Bounds::centered(None, size(px(1280.), px(800.)), cx);
         cx.on_window_closed(|cx, _| cx.quit()).detach();
