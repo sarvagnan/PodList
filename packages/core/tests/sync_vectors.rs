@@ -514,3 +514,56 @@ fn multi_client_storage_and_sync_parity() {
     let _ = fs::remove_file(tmp_db.with_extension("sqlite-wal"));
     let _ = fs::remove_file(tmp_db.with_extension("sqlite-shm"));
 }
+
+#[test]
+fn failed_edit_rolls_back_library_sequence_journal_and_outbox() {
+    use podlist_core::sync::HttpTransport;
+    for standalone in [false, true] {
+        let mut db = LocalDatabase::open_in_memory().unwrap();
+        let before = db.load_state().unwrap();
+        db.connection()
+            .execute_batch(
+                "CREATE TRIGGER fail_write BEFORE INSERT ON episode_state
+             BEGIN SELECT RAISE(ABORT, 'simulated disk failure'); END;",
+            )
+            .unwrap();
+        let change = Change::MarkPlayed {
+            episode_id: "id".into(),
+            source: podlist_core::domain::types::PlayedSource::User {},
+        };
+        assert!(
+            SyncClient::<HttpTransport>::record_edit(
+                &mut db,
+                "tester",
+                change.clone(),
+                1000,
+                standalone
+            )
+            .is_err()
+        );
+        assert_eq!(db.load_state().unwrap(), before);
+        assert!(db.load_outbox().unwrap().is_empty());
+        for key in [
+            "nextSequence",
+            "confirmedState",
+            "playlistLogBase",
+            "playlistLogNext",
+        ] {
+            assert!(db.get_meta(key).unwrap().is_none());
+        }
+        db.connection()
+            .execute_batch("DROP TRIGGER fail_write")
+            .unwrap();
+        let edit =
+            SyncClient::<HttpTransport>::record_edit(&mut db, "tester", change, 1000, standalone)
+                .unwrap()
+                .unwrap();
+        assert_eq!(edit.sequence, 0);
+        assert_eq!(db.load_outbox().unwrap().len(), usize::from(!standalone));
+        assert!(
+            db.load_state().unwrap().episode_states["id"]
+                .played
+                .is_some()
+        );
+    }
+}

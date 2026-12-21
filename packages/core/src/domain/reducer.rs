@@ -111,9 +111,13 @@ fn set_episode_state(
 /// Applies one change at timestamp `at`.
 pub fn apply(state: &State, change: &Change, at: i64) -> State {
     let mut next = state.clone();
-    apply_change_in_place(&mut next, change, at);
-    purge_trash(&mut next, at);
+    apply_in_place(&mut next, change, at);
     next
+}
+
+pub(crate) fn apply_in_place(state: &mut State, change: &Change, at: i64) {
+    apply_change_in_place(state, change, at);
+    purge_trash(state, at);
 }
 
 fn apply_change_in_place(state: &mut State, change: &Change, at: i64) {

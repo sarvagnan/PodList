@@ -420,7 +420,62 @@ impl LocalDatabase {
     }
 
     pub fn save_state(&mut self, state: &State) -> Result<(), StorageError> {
+        self.save_state_with_edits(state, &[], None)
+    }
+
+    /// Publish an edit batch, its sequence and its outbox together. A large Podcast
+    /// must never leave a partially marked Library after a failed write.
+    pub(crate) fn save_state_with_edits(
+        &mut self,
+        state: &State,
+        edits: &[Operation],
+        standalone_before: Option<&State>,
+    ) -> Result<(), StorageError> {
         let tx = self.conn.transaction()?;
+        if let Some(last) = edits.last() {
+            let mut meta = tx.prepare("INSERT INTO sync_meta(key,value) VALUES (?,?) ON CONFLICT(key) DO UPDATE SET value=excluded.value")?;
+            meta.execute(["nextSequence", &(last.sequence + 1).to_string()])?;
+            if let Some(before) = standalone_before {
+                // This table is local to the standalone profile. Preserve the order of
+                // Playlist edits without ever adding them to the sync outbox. Keep a
+                // starting point for Libraries created before recording was available.
+                tx.execute_batch(
+                    "CREATE TABLE IF NOT EXISTS standalone_playlist_log (
+                    seq INTEGER PRIMARY KEY, operation TEXT NOT NULL)",
+                )?;
+                let seq = edits[0].sequence.to_string();
+                let previous: Option<String> = tx
+                    .query_row(
+                        "SELECT value FROM sync_meta WHERE key='playlistLogNext'",
+                        [],
+                        |r| r.get(0),
+                    )
+                    .optional()?;
+                if previous.as_ref() != Some(&seq) {
+                    // An intervening older build may have changed the Library.
+                    tx.execute("DELETE FROM standalone_playlist_log", [])?;
+                    meta.execute(["playlistLogBase", &serde_json::to_string(before)?])?;
+                }
+                let mut log =
+                    tx.prepare("INSERT INTO standalone_playlist_log(seq,operation) VALUES (?,?)")?;
+                for edit in edits
+                    .iter()
+                    .filter(|op| op.change.affects_playlist_history())
+                {
+                    log.execute(rusqlite::params![
+                        edit.sequence,
+                        serde_json::to_string(edit)?
+                    ])?;
+                }
+                meta.execute(["playlistLogNext", &(last.sequence + 1).to_string()])?;
+                meta.execute(["confirmedState", &serde_json::to_string(state)?])?;
+            } else {
+                let mut enqueue = tx.prepare("INSERT INTO outbox(id,operation) VALUES (?,?)")?;
+                for op in edits {
+                    enqueue.execute([&op.id, &serde_json::to_string(op)?])?;
+                }
+            }
+        }
         tx.execute("DELETE FROM playlist", [])?;
         tx.execute("DELETE FROM entry_index", [])?;
         tx.execute("DELETE FROM view", [])?;
@@ -558,6 +613,13 @@ impl LocalDatabase {
             return Ok(());
         }
         let tx = self.conn.transaction()?;
+        Self::write_subscriptions(&tx, subs)?;
+        tx.commit()?;
+        self.bump_revision();
+        Ok(())
+    }
+
+    fn write_subscriptions(tx: &Connection, subs: &[Subscription]) -> Result<(), StorageError> {
         {
             let mut stmt_with_url = tx.prepare(
                 "INSERT INTO subscription (
@@ -633,8 +695,6 @@ impl LocalDatabase {
                 }
             }
         }
-        tx.commit()?;
-        self.bump_revision();
         Ok(())
     }
 
@@ -643,6 +703,13 @@ impl LocalDatabase {
             return Ok(());
         }
         let tx = self.conn.transaction()?;
+        Self::write_episodes(&tx, episodes)?;
+        tx.commit()?;
+        self.bump_revision();
+        Ok(())
+    }
+
+    fn write_episodes(tx: &Connection, episodes: &[Episode]) -> Result<(), StorageError> {
         {
             let mut stmt_with_url = tx.prepare(
                 "INSERT INTO episode (
@@ -751,9 +818,86 @@ impl LocalDatabase {
                 }
             }
         }
+        Ok(())
+    }
+
+    /// Dedicated desktop writer only. Keep the per-statement rollback journal
+    /// in memory and avoid spilling a 500-episode page through SQLite's default
+    /// 2 MiB cache. WAL durability settings are unchanged.
+    #[cfg(feature = "desktop")]
+    pub(crate) fn configure_import(&self) -> Result<(), StorageError> {
+        self.conn.execute_batch(
+            "PRAGMA temp_store=MEMORY;
+             PRAGMA cache_size=-49152;
+             PRAGMA wal_autocheckpoint=16384;",
+        )?;
+        Ok(())
+    }
+
+    #[cfg(feature = "sync")]
+    pub(crate) fn subscription_ids(
+        &self,
+    ) -> Result<std::collections::HashSet<String>, StorageError> {
+        let mut stmt = self.conn.prepare("SELECT id FROM subscription")?;
+        Ok(stmt
+            .query_map([], |r| r.get(0))?
+            .collect::<rusqlite::Result<_>>()?)
+    }
+
+    /// Publish a whole page and its resume point together. The deferral marker
+    /// is transaction-local, including on crash or rollback.
+    #[cfg(feature = "sync")]
+    pub(crate) fn commit_catalogue_page(
+        &mut self,
+        subs: &[Subscription],
+        episodes: &[Episode],
+        cursor: Option<i64>,
+        defer: bool,
+    ) -> Result<(), StorageError> {
+        let tx = self.conn.transaction()?;
+        if !subs.is_empty() {
+            Self::write_subscriptions(&tx, subs)?;
+        }
+        if !episodes.is_empty() {
+            if defer {
+                tx.execute(
+                    "INSERT INTO sync_meta(key,value) VALUES ('deferSearch','1')",
+                    [],
+                )?;
+            }
+            Self::write_episodes(&tx, episodes)?;
+            if defer {
+                tx.execute("DELETE FROM sync_meta WHERE key='deferSearch'", [])?;
+            }
+        }
+        if let Some(cursor) = cursor {
+            tx.execute(
+                "INSERT INTO sync_meta(key,value) VALUES ('libraryCursor',?1)
+                ON CONFLICT(key) DO UPDATE SET value=excluded.value",
+                [cursor.to_string()],
+            )?;
+        }
         tx.commit()?;
         self.bump_revision();
         Ok(())
+    }
+
+    /// Resolve text at drain time, so updates made while waiting are included.
+    pub fn index_pending_episodes(&mut self, limit: u32) -> Result<usize, StorageError> {
+        let tx = self
+            .conn
+            .transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
+        let n = tx.execute("INSERT INTO episode_search(rowid,title_folded,description_folded)
+            SELECT e.rowid,e.title_folded,e.description_folded
+            FROM (SELECT episode_rowid FROM episode_search_pending ORDER BY episode_rowid LIMIT ?1) p
+            JOIN episode e ON e.rowid=p.episode_rowid", [limit])?;
+        tx.execute(
+            "DELETE FROM episode_search_pending WHERE episode_rowid IN
+            (SELECT episode_rowid FROM episode_search_pending ORDER BY episode_rowid LIMIT ?1)",
+            [limit],
+        )?;
+        tx.commit()?;
+        Ok(n)
     }
 
     pub fn list_subscriptions(
@@ -895,7 +1039,7 @@ impl LocalDatabase {
         now: i64,
         use_fts5: bool,
     ) -> Result<Vec<String>, StorageError> {
-        let compiled = view_query::compile(
+        let compiled = view_query::compile_ids(
             input,
             now,
             &CompileOptions {
@@ -915,7 +1059,7 @@ impl LocalDatabase {
         now: i64,
         use_fts5: bool,
     ) -> Result<i64, StorageError> {
-        let compiled = view_query::compile_count(
+        let compiled = view_query::compile_local_count(
             input,
             now,
             &CompileOptions {

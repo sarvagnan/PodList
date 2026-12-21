@@ -4,10 +4,10 @@
 use super::{
     Chapter as UiChapter, Command, DayStatRow, DirectoryEntry, Episode as UiEpisode, Event, Item,
     Library, OpenedRustSession, PanelState, Player, PodcastStatRow, RustSession, SessionConfig,
-    SettingsSnapshot, StatsSnapshot, ToolPlaylistRow, ToolPodcastRow, ToolTrashRow, ToolViewRow,
-    ToolsSnapshot, local_source_label,
+    SettingsSnapshot, StatsSnapshot, ToolPlaylistRow, ToolTrashRow, ToolViewRow, ToolsSnapshot,
+    local_source_label,
 };
-use crate::automation::{AutomationCall, McpListenerHandle, start_mcp_listener};
+use crate::automation::{AutomationCall, CLI_TOOLS, Endpoint, McpListenerHandle, start_listener};
 use crate::domain::edit_history::{
     EditHistory, add_many_changes, can_move_selection, inverse_changes, move_selection_to_boundary,
     next_free_playlist_name, restore_playlist_changes, undo_add_changes, undo_played_changes,
@@ -31,12 +31,11 @@ use crate::playback::{
 };
 use crate::storage::{
     ArtworkCache, BLOCK_SIZE, BatchSelection, DownloadFiles, DownloadRecord, EpisodeListQuery,
-    EpisodeOrder, EpisodeSummary, LocalDatabase, default_data_dir, plain_show_notes,
+    EpisodeOrder, EpisodeSummary, LocalDatabase, default_data_dir,
 };
 use crate::sync::{
     HttpTransport, PairingLink, ServerAccess, ServerAddress, SyncClient, SyncTransport,
-    export_opml, fetch_artwork_base64, fetch_episode_audio, import_opml_bytes, refresh_due_feeds,
-    search_directory, spawn_live_updates, subscribe_feed,
+    export_opml, fetch_artwork_base64, fetch_episode_audio, refresh_due_feeds, subscribe_feed,
 };
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
@@ -49,6 +48,15 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::thread;
 use std::time::{SystemTime, UNIX_EPOCH};
 use uuid::Uuid;
+
+mod bring_over;
+mod bring_over_plan;
+mod devices;
+mod feed_jobs;
+mod podcasts;
+mod queue_view;
+mod stream;
+use stream::PlaybackDetail;
 
 // ============================================================================
 // Profile & Resume Persistence
@@ -70,6 +78,8 @@ enum ProfileMode {
 struct ProfileConfig {
     mode: ProfileMode,
     mcp_enabled: bool,
+    /// The `podlist` command's own listener. Independent of MCP and off by default.
+    cli_enabled: bool,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -82,6 +92,7 @@ struct LastPlayback {
 
 #[derive(Debug, Clone)]
 struct UndoStep {
+    unsubscribe: Option<String>,
     title: String,
     changes: Vec<Change>,
 }
@@ -124,9 +135,11 @@ enum InternalMsg {
         profile_epoch: u64,
         result: Result<String, String>,
     },
-    OpmlImportDone {
+    Feeds(feed_jobs::FeedMsg),
+    /// Work finished off the actor thread, applied on it (Devices, Bring Over).
+    Task {
         profile_epoch: u64,
-        result: Result<usize, String>,
+        run: Box<dyn FnOnce(&mut SessionActor) + Send>,
     },
     LiveWakeup {
         profile_epoch: u64,
@@ -137,11 +150,27 @@ enum InternalMsg {
 // Public Spawn Entry Point
 // ============================================================================
 
-pub(super) fn spawn_session(config: SessionConfig) -> OpenedRustSession {
+pub(super) fn spawn_session(
+    config: SessionConfig,
+    hwnd: Option<std::num::NonZeroIsize>,
+) -> OpenedRustSession {
     let (ui_tx, ui_rx) = async_channel::unbounded::<Command>();
     let (event_tx, event_rx) = async_channel::unbounded::<Event>();
     let (closed_tx, closed_rx) = async_channel::bounded::<()>(1);
     let (msg_tx, msg_rx) = async_channel::unbounded::<InternalMsg>();
+
+    let ctrl_tx = msg_tx.clone();
+    let register_controls = move || {
+        (!config.muted).then(|| {
+            OsMediaControls::try_new_with_hwnd(hwnd, move |action| {
+                let _ = ctrl_tx.try_send(InternalMsg::MediaControl(action));
+            })
+        })
+    };
+    // GPUI initializes COM on the window thread. Resolve the HWND here,
+    // while the window is alive. Keep D-Bus and other setup off the UI thread.
+    #[cfg(windows)]
+    let controls = register_controls();
 
     let fwd_tx = msg_tx.clone();
     let _ = thread::Builder::new()
@@ -157,7 +186,9 @@ pub(super) fn spawn_session(config: SessionConfig) -> OpenedRustSession {
     let _ = thread::Builder::new()
         .name("podlist-core-session".into())
         .spawn(move || {
-            let mut actor = SessionActor::new(config, msg_tx, event_tx, closed_tx);
+            #[cfg(not(windows))]
+            let controls = register_controls();
+            let mut actor = SessionActor::new(config, msg_tx, event_tx, closed_tx, controls);
             actor.run(msg_rx);
         });
 
@@ -193,6 +224,7 @@ struct SessionActor {
     server: Option<ServerAddress>,
     ws_stop: Option<Arc<AtomicBool>>,
     mcp_listener: Option<McpListenerHandle>,
+    cli_listener: Option<McpListenerHandle>,
 
     // Library view / navigation / edit state
     state: State,
@@ -209,6 +241,9 @@ struct SessionActor {
     busy: bool,
     sync_in_flight: bool,
     sync_pending: bool,
+    play_request: u64,
+    live_retry: Arc<AtomicBool>,
+    index_stop: Option<Arc<AtomicBool>>,
     library_error: String,
     in_flight_artwork: HashSet<String>,
 
@@ -222,6 +257,19 @@ struct SessionActor {
 
     // Active secondary panel
     active_panel: PanelState,
+
+    // Up next, Playlist target and Listening Timeline snapshots
+    queue: queue_view::QueueViews,
+
+    // Feed refresh and OPML import progress
+    feeds: feed_jobs::FeedJobs,
+
+    // Podcast counts and Unsubscribe steps for the Library and Podcast settings
+    podcasts: podcasts::PodcastViews,
+
+    // Devices window and Bring Over of the Standalone Library
+    devices: devices::DevicesView,
+    bring_over: bring_over::BringOverView,
 }
 
 impl SessionActor {
@@ -230,6 +278,7 @@ impl SessionActor {
         msg_tx: async_channel::Sender<InternalMsg>,
         events: async_channel::Sender<Event>,
         closed: async_channel::Sender<()>,
+        controls: Option<OsMediaControls>,
     ) -> Self {
         let data_dir = config.data_dir.clone().unwrap_or_else(default_data_dir);
         let secrets: Arc<dyn SecretsStore> = if config.use_memory_secrets {
@@ -239,14 +288,9 @@ impl SessionActor {
         };
         let access = ServerAccess::new(secrets);
 
-        let (playback, pb_rx) = if config.muted {
-            PlaybackEngine::spawn_headless(true)
-        } else {
-            let ctrl_tx = msg_tx.clone();
-            let controls = OsMediaControls::try_new(move |action| {
-                let _ = ctrl_tx.try_send(InternalMsg::MediaControl(action));
-            });
-            PlaybackEngine::spawn(false, Arc::new(controls))
+        let (playback, pb_rx) = match controls {
+            Some(controls) => PlaybackEngine::spawn(false, Arc::new(controls)),
+            None => PlaybackEngine::spawn_headless(true),
         };
 
         let pb_tx = msg_tx.clone();
@@ -277,6 +321,7 @@ impl SessionActor {
             server: None,
             ws_stop: None,
             mcp_listener: None,
+            cli_listener: None,
             state: State::default(),
             scope: "all".into(),
             key: String::new(),
@@ -291,6 +336,9 @@ impl SessionActor {
             busy: false,
             sync_in_flight: false,
             sync_pending: false,
+            play_request: 0,
+            live_retry: Arc::new(AtomicBool::new(false)),
+            index_stop: None,
             library_error: String::new(),
             in_flight_artwork: HashSet::new(),
             playback,
@@ -303,6 +351,11 @@ impl SessionActor {
             last_playback: None,
             last_reported_position: 0.0,
             active_panel: PanelState::None,
+            queue: queue_view::QueueViews::default(),
+            podcasts: podcasts::PodcastViews::default(),
+            feeds: feed_jobs::FeedJobs::default(),
+            devices: devices::DevicesView::default(),
+            bring_over: bring_over::BringOverView::default(),
         }
     }
 
@@ -319,7 +372,13 @@ impl SessionActor {
                 InternalMsg::Playback(evt) => self.handle_playback_event(evt),
                 InternalMsg::MediaControl(action) => self.handle_media_control(action),
                 InternalMsg::Automation(call) => {
-                    let result = self.handle_automation(&call.tool, &call.arguments);
+                    let result = if CLI_TOOLS.contains(&call.tool.as_str())
+                        && call.endpoint != Endpoint::Cli
+                    {
+                        Err("Unknown action.".into())
+                    } else {
+                        self.handle_automation(&call.tool, &call.arguments)
+                    };
                     let _ = call.reply.try_send(result);
                 }
                 InternalMsg::SyncDone {
@@ -330,6 +389,7 @@ impl SessionActor {
                         continue;
                     }
                     self.sync_in_flight = false;
+                    self.live_retry.store(result.is_err(), Ordering::Release);
                     match result {
                         Ok(()) => {
                             self.library_error.clear();
@@ -401,22 +461,19 @@ impl SessionActor {
                         && let Some(db) = self.db.as_ref()
                         && let Ok(Some(detail)) = db.episode_detail(&episode_id)
                     {
-                        self.player.chapter_list = detail
-                            .episode
-                            .chapters
-                            .iter()
-                            .map(|c| UiChapter {
-                                title: c.title.clone(),
-                                start: c.start,
-                            })
-                            .collect();
+                        self.player.chapter_list = ui_chapters(&detail.episode.chapters);
                         self.player.chapters = self.player.chapter_list.len();
                         self.emit_player();
                     }
                     self.emit_library();
                 }
                 InternalMsg::DirectoryResults { query, result } => {
-                    if matches!(self.active_panel, PanelState::Subscribe { .. }) {
+                    // A later search replaces this one; its answer is stale.
+                    let current = matches!(
+                        &self.active_panel,
+                        PanelState::Subscribe { query: shown, busy: true, .. } if *shown == query
+                    );
+                    if current {
                         let subscribed_urls = self.subscribed_feed_urls();
                         let panel = match result {
                             Ok(mut results) => {
@@ -428,6 +485,7 @@ impl SessionActor {
                                     busy: false,
                                     error: String::new(),
                                     results,
+                                    preview: None,
                                 }
                             }
                             Err(err) => PanelState::Subscribe {
@@ -435,6 +493,7 @@ impl SessionActor {
                                 busy: false,
                                 error: err,
                                 results: Vec::new(),
+                                preview: None,
                             },
                         };
                         self.active_panel = panel.clone();
@@ -453,7 +512,7 @@ impl SessionActor {
                         Ok(title) => {
                             self.reload_state_from_db();
                             self.emit_library();
-                            self.emit_notice(format!("Subscribed to {title}"));
+                            self.emit_notice(format!("Subscribed to “{title}”"));
                             self.refresh_active_panel();
                         }
                         Err(err) => {
@@ -462,25 +521,10 @@ impl SessionActor {
                         }
                     }
                 }
-                InternalMsg::OpmlImportDone {
-                    profile_epoch,
-                    result,
-                } => {
-                    if profile_epoch != self.profile_epoch {
-                        continue;
-                    }
-                    self.busy = false;
-                    match result {
-                        Ok(count) => {
-                            self.reload_state_from_db();
-                            self.emit_library();
-                            self.emit_notice(format!("Imported {count} podcasts from OPML"));
-                            self.refresh_active_panel();
-                        }
-                        Err(err) => {
-                            self.emit_error(format!("OPML import failed: {err}"));
-                            self.emit_library();
-                        }
+                InternalMsg::Feeds(msg) => self.handle_feed_msg(msg),
+                InternalMsg::Task { profile_epoch, run } => {
+                    if profile_epoch == self.profile_epoch {
+                        run(self);
                     }
                 }
                 InternalMsg::LiveWakeup { profile_epoch } => {
@@ -509,6 +553,9 @@ impl SessionActor {
         if let Some(forced) = self.config.mcp_enabled {
             cfg.mcp_enabled = forced;
         }
+        if let Some(forced) = self.config.cli_enabled {
+            cfg.cli_enabled = forced;
+        }
         self.profile = cfg;
     }
 
@@ -519,9 +566,14 @@ impl SessionActor {
         }
     }
 
+    /// Start or stop each local listener to match its own setting.
     fn sync_mcp_listener(&mut self) {
-        if self.profile.mcp_enabled {
-            if self.mcp_listener.is_none() {
+        for endpoint in [Endpoint::Mcp, Endpoint::Cli] {
+            let (enabled, slot) = match endpoint {
+                Endpoint::Mcp => (self.profile.mcp_enabled, &self.mcp_listener),
+                Endpoint::Cli => (self.profile.cli_enabled, &self.cli_listener),
+            };
+            if enabled && slot.is_none() {
                 let (call_tx, call_rx) = async_channel::unbounded::<AutomationCall>();
                 let msg_tx = self.msg_tx.clone();
                 let _ = thread::Builder::new()
@@ -533,13 +585,25 @@ impl SessionActor {
                             }
                         }
                     });
-                match start_mcp_listener(self.data_dir.clone(), call_tx) {
-                    Ok(handle) => self.mcp_listener = Some(handle),
-                    Err(err) => self.emit_error(format!("Could not start MCP server: {err}")),
+                match start_listener(endpoint, self.data_dir.clone(), call_tx) {
+                    Ok(handle) => match endpoint {
+                        Endpoint::Mcp => self.mcp_listener = Some(handle),
+                        Endpoint::Cli => self.cli_listener = Some(handle),
+                    },
+                    Err(err) => self.emit_error(match endpoint {
+                        Endpoint::Mcp => format!("Could not start MCP server: {err}"),
+                        Endpoint::Cli => format!("Could not start the command-line tool: {err}"),
+                    }),
+                }
+            } else if !enabled {
+                let handle = match endpoint {
+                    Endpoint::Mcp => self.mcp_listener.take(),
+                    Endpoint::Cli => self.cli_listener.take(),
+                };
+                if let Some(handle) = handle {
+                    handle.stop();
                 }
             }
-        } else if let Some(handle) = self.mcp_listener.take() {
-            handle.stop();
         }
     }
 
@@ -572,7 +636,10 @@ impl SessionActor {
     fn handle_quit(&mut self) {
         self.flush_playback_state();
         self.stop_live_updates();
-        if let Some(handle) = self.mcp_listener.take() {
+        for handle in [self.mcp_listener.take(), self.cli_listener.take()]
+            .into_iter()
+            .flatten()
+        {
             handle.stop();
         }
         self.playback.send(PlaybackCommand::Shutdown);
@@ -596,7 +663,14 @@ impl SessionActor {
         let _ = self.closed.try_send(());
     }
 
+    fn stop_indexing(&mut self) {
+        if let Some(stop) = self.index_stop.take() {
+            stop.store(true, Ordering::Release);
+        }
+    }
+
     fn stop_live_updates(&mut self) {
+        self.stop_indexing();
         if let Some(flag) = self.ws_stop.take() {
             flag.store(true, Ordering::SeqCst);
         }
@@ -629,6 +703,11 @@ impl SessionActor {
         self.sync_in_flight = false;
         self.sync_pending = false;
         self.order = None;
+        self.queue = queue_view::QueueViews::default();
+        self.podcasts = podcasts::PodcastViews::default();
+        self.reset_feed_jobs();
+        self.reset_devices();
+        self.reset_bring_over();
     }
 
     fn open_profile_storage(&mut self, subdir: &str) -> Result<(), String> {
@@ -654,6 +733,7 @@ impl SessionActor {
         self.artwork = Some(artwork);
         self.downloads = Some(downloads);
         self.state = state;
+        self.load_queue_target();
         self.restore_last_playback();
         Ok(())
     }
@@ -674,6 +754,7 @@ impl SessionActor {
     }
 
     fn open_connected(&mut self, address: ServerAddress, sync_now: bool) {
+        let from_standalone = self.profile.mode == ProfileMode::Standalone;
         self.reset_runtime_for_profile();
         let origin = address.origin().to_owned();
         let mut hasher = Sha256::new();
@@ -698,6 +779,7 @@ impl SessionActor {
             self.busy = false;
             self.emit_library();
         }
+        self.bring_over_opened(from_standalone);
         self.emit_player();
     }
 
@@ -706,11 +788,18 @@ impl SessionActor {
         let epoch = self.profile_epoch;
         let msg_tx = self.msg_tx.clone();
         let stop = Arc::new(AtomicBool::new(false));
-        let _ = spawn_live_updates(address, self.access.clone(), stop.clone(), move || {
-            let _ = msg_tx.try_send(InternalMsg::LiveWakeup {
-                profile_epoch: epoch,
-            });
-        });
+        self.live_retry = Arc::new(AtomicBool::new(false));
+        let _ = crate::sync::client::spawn_live_updates_with_retry(
+            address,
+            self.access.clone(),
+            stop.clone(),
+            self.live_retry.clone(),
+            move || {
+                let _ = msg_tx.try_send(InternalMsg::LiveWakeup {
+                    profile_epoch: epoch,
+                });
+            },
+        );
         self.ws_stop = Some(stop);
     }
 
@@ -730,15 +819,7 @@ impl SessionActor {
         let Ok(Some(detail)) = db.episode_detail(&last.episode_id) else {
             return;
         };
-        let chapters: Vec<UiChapter> = detail
-            .episode
-            .chapters
-            .iter()
-            .map(|c| UiChapter {
-                title: c.title.clone(),
-                start: c.start,
-            })
-            .collect();
+        let chapters = ui_chapters(&detail.episode.chapters);
         let duration = detail.episode.duration.unwrap_or(0.0);
         let art = detail
             .episode
@@ -761,7 +842,10 @@ impl SessionActor {
             position: last.position.max(0.0),
             art,
             sleep: false,
+            sleep_mode: String::new(),
+            sleep_left: 0.0,
             error: String::new(),
+            notes: detail.episode.description,
         };
         self.last_reported_position = last.position.max(0.0);
         self.last_playback = Some(last);
@@ -788,6 +872,8 @@ impl SessionActor {
     }
 
     fn reload_state_from_db(&mut self) {
+        self.queue.catalogue = self.queue.catalogue.wrapping_add(1);
+        self.podcasts.catalogue_changed();
         if let Some(db) = self.db.as_ref()
             && let Ok(state) = db.load_state()
         {
@@ -826,9 +912,14 @@ impl SessionActor {
             return;
         };
 
+        self.stop_indexing();
+        let stop = Arc::new(AtomicBool::new(false));
+        self.index_stop = Some(stop.clone());
         self.sync_in_flight = true;
-        self.busy = true;
-        self.emit_library();
+        if !self.busy || self.order.is_none() {
+            self.busy = true;
+            self.emit_library();
+        }
 
         let access = self.access.clone();
         let epoch = self.profile_epoch;
@@ -841,16 +932,45 @@ impl SessionActor {
                 let result = LocalDatabase::open(&db_path)
                     .map_err(|e| e.to_string())
                     .and_then(|mut db| {
+                        db.configure_import().map_err(|e| e.to_string())?;
                         let transport = HttpTransport::new(addr, access);
                         let mut client = SyncClient::new(transport);
                         client
-                            .sync(&mut db, &device_name)
+                            .sync_inner(&mut db, &device_name, true, || {
+                                let _ = msg_tx.try_send(InternalMsg::Task {
+                                    profile_epoch: epoch,
+                                    run: Box::new(|session| {
+                                        session.reload_state_from_db();
+                                        session.emit_library();
+                                    }),
+                                });
+                            })
                             .map_err(|e| e.to_string())
                     });
                 let _ = msg_tx.try_send(InternalMsg::SyncDone {
                     profile_epoch: epoch,
                     result,
                 });
+                // Yield the write lock between batches. Pending records survive
+                // shutdown and are also drained on an unchanged/retried sync.
+                if !stop.load(Ordering::Acquire)
+                    && let Ok(mut db) = LocalDatabase::open(&db_path)
+                {
+                    if let Err(e) = db.configure_import() {
+                        eprintln!("Search indexing paused: {e}");
+                        return;
+                    }
+                    while !stop.load(Ordering::Acquire) {
+                        match db.index_pending_episodes(256) {
+                            Ok(0) => break,
+                            Ok(_) => thread::sleep(std::time::Duration::from_millis(12)),
+                            Err(e) => {
+                                eprintln!("Search indexing paused: {e}");
+                                break;
+                            }
+                        }
+                    }
+                }
             });
     }
 
@@ -892,17 +1012,19 @@ impl SessionActor {
             "back" => self.navigate_back(),
             "forward" => self.navigate_forward(),
             "select" => self.handle_select(&cmd.id, &cmd.value, cmd.number as usize),
+            "titleJump" => self.title_jump(&cmd),
             "range" => self.handle_range(&cmd.id, cmd.number as usize),
             "cancelRange" => {}
             "cover" => self.handle_cover(&cmd.id),
             "play" => self.handle_play(&cmd.id, &cmd.value),
+            "playPlaylist" => self.play_playlist(&cmd.id),
             "toggle" => self.handle_toggle(),
             "stop" => self.handle_stop(),
             "skip" => self.handle_skip(cmd.number),
             "seek" => self.handle_seek(cmd.number),
             "speed" => self.handle_speed(&cmd.id, cmd.number),
             "chapter" => self.handle_chapter(cmd.number),
-            "sleep" => self.handle_sleep(cmd.number),
+            "sleep" => self.handle_sleep(&cmd.value, cmd.number),
             "star" => self.handle_star(&cmd.id, cmd.number != 0.0),
             "played" => self.handle_played(&cmd.id, cmd.number != 0.0),
             "create" => self.handle_create_playlist(&cmd.value),
@@ -912,6 +1034,23 @@ impl SessionActor {
             "remove" => self.handle_remove_entry(&cmd.id, &cmd.value),
             "move" => self.handle_move_entry(&cmd.id, &cmd.value, cmd.number),
             "batch" => self.handle_batch(&cmd.id, &cmd.value),
+            "target" => self.handle_target(&cmd.id),
+            "queueRange" => self.handle_queue_range(&cmd.id, &cmd.value, cmd.number as usize),
+            "queueStep" => self.handle_queue_step(&cmd.id, &cmd.value, cmd.number),
+            "queueMove" => self.handle_queue_move(&cmd.id, &cmd.value),
+            "queue" => self.refresh_queues(true),
+            "timeline" => {
+                let id = if cmd.id.is_empty() {
+                    self.key.clone()
+                } else {
+                    cmd.id
+                };
+                self.emit_timeline(&id, true);
+            }
+            "previewRewind" => self.handle_preview_rewind(&cmd.id, cmd.number as i64),
+            "rewind" => self.handle_rewind(&cmd.id, cmd.number as i64),
+            "inspect" => self.handle_inspect(&cmd.id, &cmd.value),
+            "reveal" => self.handle_reveal(&cmd.id, &cmd.value),
             "undo" => self.handle_undo(false),
             "redo" => self.handle_undo(true),
             "download" => self.handle_download(&cmd.id),
@@ -953,6 +1092,7 @@ impl SessionActor {
                     busy: false,
                     error: String::new(),
                     results: Vec::new(),
+                    preview: None,
                 };
                 self.active_panel = panel.clone();
                 let _ = self.events.try_send(Event::Panel(panel));
@@ -999,12 +1139,25 @@ impl SessionActor {
                 self.refresh_active_panel();
             }
             "setDownloadRule" => self.handle_set_download_rule(&cmd.id, &cmd.value, cmd.number),
-            "mcpToggle" => {
-                self.profile.mcp_enabled = cmd.number != 0.0;
+            "setDownloadRules" => self.handle_set_download_rules(&cmd.id, &cmd.value),
+            "markPodcastPlayed" => self.mark_podcast_played(&cmd.id),
+            "setSubscriptionOverrides" => {
+                self.handle_set_subscription_overrides(&cmd.id, &cmd.value)
+            }
+            "mcpToggle" | "cliToggle" => {
+                let enabled = cmd.number != 0.0;
+                if cmd.action == "mcpToggle" {
+                    self.profile.mcp_enabled = enabled;
+                } else {
+                    self.profile.cli_enabled = enabled;
+                }
                 self.save_profile();
                 self.sync_mcp_listener();
                 self.refresh_active_panel();
             }
+            "devices" => self.handle_devices(&cmd.id, &cmd.value, cmd.number),
+            "bringOver" => self.handle_bring_over(&cmd.id),
+            action if feed_jobs::ACTIONS.contains(&action) => self.handle_feed_command(&cmd),
             other => {
                 self.emit_error(format!("Unknown action '{other}'"));
             }
@@ -1081,7 +1234,13 @@ impl SessionActor {
 
         if self.scope == "playlist" {
             if let Some(pl) = self.state.playlists.iter().find(|p| p.id == self.key) {
-                self.selected_id = pl.cursor.clone().unwrap_or_default();
+                // Show Restored Entries selects its Entry; otherwise the Cursor.
+                self.selected_id = self
+                    .queue
+                    .reveal
+                    .clone()
+                    .or_else(|| pl.cursor.clone())
+                    .unwrap_or_default();
                 self.selected_index = 0;
             }
         } else if self.scope == "view" {
@@ -1129,6 +1288,49 @@ impl SessionActor {
         self.emit_library();
     }
 
+    // Process at most one chunk per command. A later key or a changed scope
+    // supersedes the request before the client asks for the next chunk.
+    fn title_jump(&self, cmd: &Command) {
+        let (Some(order), Some(db)) = (&self.order, &self.db) else {
+            return;
+        };
+        let Ok((generation, request, scanned)) = serde_json::from_str::<(u64, u64, usize)>(&cmd.id)
+        else {
+            return;
+        };
+        if generation != self.generation || scanned >= order.count() {
+            return;
+        }
+        let first = (cmd.number as usize).min(order.count() - 1);
+        let count = (order.count() - scanned).min(1024);
+        let ids: Vec<_> = order.ids[first..]
+            .iter()
+            .chain(&order.ids[..first])
+            .take(count)
+            .collect();
+        let Ok(encoded) = serde_json::to_string(&ids) else {
+            return;
+        };
+        let prefix = crate::domain::mentions::fold(&cmd.value);
+        let result = db.connection().query_row(
+            "SELECT min(j.key) FROM json_each(?1) j CROSS JOIN episode e
+             ON e.id=j.value WHERE instr(e.title_folded, ?2)=1",
+            rusqlite::params![encoded, prefix],
+            |row| row.get::<_, Option<u32>>(0),
+        );
+        match result {
+            Ok(index) => {
+                let _ = self.events.try_send(Event::TitleMatch {
+                    generation,
+                    request,
+                    scanned: scanned + count,
+                    index: index.map(|i| (first + i as usize) % order.count()),
+                });
+            }
+            Err(error) => self.emit_error(format!("Could not find the Episode: {error}")),
+        }
+    }
+
     fn handle_select(&mut self, id: &str, generation_str: &str, index: usize) {
         if let Ok(gen_id) = generation_str.parse::<u64>()
             && gen_id == self.generation
@@ -1140,7 +1342,7 @@ impl SessionActor {
             .db
             .as_ref()
             .and_then(|db| db.episode_detail(id).ok().flatten())
-            .map(|d| plain_show_notes(&d.episode.description))
+            .map(|d| d.episode.description)
             .unwrap_or_default();
         let _ = self.events.try_send(Event::Notes {
             id: id.to_owned(),
@@ -1367,7 +1569,14 @@ impl SessionActor {
     }
 
     fn emit_library(&mut self) {
+        self.emit_library_rows();
+        self.refresh_queues(false);
+        self.refresh_timeline(false);
+    }
+
+    fn emit_library_rows(&mut self) {
         let source = self.source_label();
+        let podcast_counts = self.podcast_counts();
         let Some(db) = self.db.as_ref() else {
             let _ = self.events.try_send(Event::Library(Library {
                 block: BLOCK_SIZE,
@@ -1405,11 +1614,13 @@ impl SessionActor {
         }
         if let Ok(subs) = db.list_subscriptions(false) {
             for sub in subs {
+                // Podcasts count their unplayed Episodes, as on the web.
+                let count = podcast_counts.get(&sub.id).map_or(0, |c| c.unplayed);
                 items.push(Item {
                     scope: "podcast".into(),
                     key: sub.id,
                     name: sub.title,
-                    count: 0,
+                    count,
                     active: false,
                 });
             }
@@ -1456,6 +1667,13 @@ impl SessionActor {
 
         let _ = self.events.try_send(Event::Library(Library {
             revision,
+            playlist_clear_on_played: self
+                .state
+                .playlists
+                .iter()
+                .any(|p| p.id == self.key && p.clear_on_played),
+            undo_title: self.history.undo_step().map(|step| step.title.clone()),
+            redo_title: self.history.redo_step().map(|step| step.title.clone()),
             generation: self.generation,
             block: BLOCK_SIZE,
             selection,
@@ -1470,6 +1688,7 @@ impl SessionActor {
             busy: self.busy,
             offset,
             total,
+            editable: true,
         }));
     }
 
@@ -1503,19 +1722,30 @@ impl SessionActor {
     }
 
     fn record_changes(&mut self, changes: Vec<Change>) {
+        self.try_record_changes(changes);
+    }
+
+    fn try_record_changes(&mut self, changes: Vec<Change>) -> bool {
         if changes.is_empty() {
-            return;
+            return true;
         }
+        self.queue.dirty = true;
         let connected = self.server.is_some();
         let device_id = self.ensure_device_id();
         let Some(db) = self.db.as_mut() else {
-            return;
+            return false;
         };
-        let now = now_millis();
-
-        for change in changes {
-            let _ =
-                SyncClient::<HttpTransport>::record_edit(db, &device_id, change, now, !connected);
+        if SyncClient::<HttpTransport>::record_edits(
+            db,
+            &device_id,
+            changes,
+            now_millis(),
+            !connected,
+        )
+        .is_err()
+        {
+            self.emit_error("Could not save changes to the Library.".into());
+            return false;
         }
         if let Ok(state) = db.load_state() {
             self.state = state;
@@ -1523,6 +1753,7 @@ impl SessionActor {
         if connected {
             self.trigger_sync();
         }
+        true
     }
 
     fn apply_single_undoable(&mut self, title: &str, change: Change) {
@@ -1532,6 +1763,7 @@ impl SessionActor {
         if !inv.is_empty() {
             self.history.record(
                 UndoStep {
+                    unsubscribe: None,
                     title: title.to_owned(),
                     changes: inv,
                 },
@@ -1542,6 +1774,9 @@ impl SessionActor {
     }
 
     fn handle_undo(&mut self, redo: bool) {
+        if self.undo_unsubscribe(redo) {
+            return;
+        }
         let step = if redo {
             self.history.redo_step().cloned()
         } else {
@@ -1555,20 +1790,27 @@ impl SessionActor {
         let mut reverse_changes = Vec::new();
         for ch in &step.changes {
             let inv = inverse_changes(&forward_state, ch, now);
-            forward_state = reducer::apply(&forward_state, ch, now);
+            reducer::apply_in_place(&mut forward_state, ch, now);
             reverse_changes.extend(inv);
         }
         reverse_changes.reverse();
 
-        self.record_changes(step.changes);
+        let entries = self.entry_sets();
+        if !self.try_record_changes(step.changes) {
+            return;
+        }
         self.history.complete_reverse(
             UndoStep {
+                unsubscribe: None,
                 title: step.title,
                 changes: reverse_changes,
             },
             redo,
         );
         self.emit_library();
+        // An open Library, Views or Settings page shows the step undone too.
+        self.refresh_active_panel();
+        self.offer_restored(&entries);
     }
 
     fn handle_star(&mut self, id: &str, starred: bool) {
@@ -1660,7 +1902,7 @@ impl SessionActor {
             return;
         }
         let target = if playlist_id.is_empty() {
-            self.state.active_playlist_id.clone()
+            self.target_playlist_id()
         } else {
             playlist_id.to_owned()
         };
@@ -1718,8 +1960,10 @@ impl SessionActor {
         } else {
             Some(pl.entries[target_idx].episode_id.clone())
         };
-        self.selected_id = episode_id.to_owned();
-        self.selected_index = target_idx;
+        if self.scope == "playlist" && self.key == playlist_id {
+            self.selected_id = episode_id.to_owned();
+            self.selected_index = target_idx;
+        }
         self.apply_single_undoable(
             "Reorder Playlist",
             Change::MoveEntry {
@@ -1794,7 +2038,7 @@ impl SessionActor {
             }
             "add" | "next" => {
                 let target_id = if sel.target.is_empty() {
-                    self.state.active_playlist_id.clone()
+                    self.target_playlist_id()
                 } else {
                     sel.target.clone()
                 };
@@ -1879,6 +2123,7 @@ impl SessionActor {
         if !inv.is_empty() {
             self.history.record(
                 UndoStep {
+                    unsubscribe: None,
                     title: title.to_owned(),
                     changes: inv,
                 },
@@ -1892,7 +2137,27 @@ impl SessionActor {
     // Playback Control & Session Reporting
     // ========================================================================
 
+    /// Play from the Playlist's own Cursor, even if it is outside the list viewport.
+    fn play_playlist(&mut self, id: &str) {
+        let Some(playlist) = self.state.playlists.iter().find(|p| p.id == id) else {
+            return;
+        };
+        if id == self.state.active_playlist_id
+            && id == self.player.key
+            && !self.player.id.is_empty()
+        {
+            self.handle_toggle();
+        } else if let Some(start) = playlist
+            .cursor
+            .clone()
+            .or_else(|| playlist.entries.first().map(|e| e.episode_id.clone()))
+        {
+            self.handle_play(&start, id);
+        }
+    }
+
     fn handle_play(&mut self, episode_id: &str, playlist_id: &str) {
+        self.play_request = self.play_request.wrapping_add(1);
         if episode_id.is_empty() {
             return;
         }
@@ -1904,40 +2169,54 @@ impl SessionActor {
 
         if self.active_track_loaded
             && self.player.id == episode_id
-            && (playlist_id.is_empty() || self.player.key == target_pl)
+            && self.player.key == target_pl
+            && self.state.active_playlist_id == target_pl
         {
             self.handle_toggle();
             return;
         }
 
+        match self.db.as_ref().map(|db| db.episode_detail(episode_id)) {
+            Some(Ok(Some(detail))) => self.play_detail(detail.into(), target_pl),
+            Some(Ok(None))
+                if self.sync_in_flight
+                    && self.server.is_some()
+                    && self.has_entry(&target_pl, episode_id) =>
+            {
+                self.stream_pending_entry(episode_id.to_owned(), target_pl);
+            }
+            _ => self.emit_error("Episode not found in Library.".into()),
+        }
+    }
+
+    fn play_detail(&mut self, detail: PlaybackDetail, target_pl: String) {
         self.flush_playback_state();
-
-        let Some(db) = self.db.as_ref() else {
-            return;
-        };
-        let Ok(Some(detail)) = db.episode_detail(episode_id) else {
-            self.emit_error("Episode not found in Library.".into());
-            return;
-        };
-
+        let episode_id = detail.id.as_str();
         let in_playlist = self
             .state
             .playlists
             .iter()
             .find(|p| p.id == target_pl)
             .is_some_and(|p| p.entries.iter().any(|e| e.episode_id == episode_id));
-        if in_playlist {
-            self.record_changes(vec![Change::SetCursor {
+        let mut changes = Vec::new();
+        if self.state.active_playlist_id != target_pl {
+            changes.push(Change::SetActivePlaylist {
+                playlist_id: target_pl.clone(),
+            });
+        }
+        changes.push(if in_playlist {
+            Change::SetCursor {
                 playlist_id: target_pl.clone(),
                 episode_id: Some(episode_id.to_owned()),
-            }]);
+            }
         } else {
-            self.record_changes(vec![Change::AddEntry {
+            Change::AddEntry {
                 playlist_id: target_pl.clone(),
                 episode_id: episode_id.to_owned(),
                 placement: Placement::Now,
-            }]);
-        }
+            }
+        });
+        self.record_changes(changes);
 
         let speed = detail
             .playback_settings
@@ -1955,7 +2234,7 @@ impl SessionActor {
             .unwrap_or(self.state.playback_settings.volume_boost);
         let audio_settings = resolve_audio_settings(
             self.state.audio_settings.as_ref(),
-            &detail.episode.subscription_id,
+            &detail.subscription_id,
             volume_boost,
         );
 
@@ -1973,39 +2252,28 @@ impl SessionActor {
             skip_intro
         };
 
-        let input = self.resolve_audio_input(episode_id, &detail.episode.audio_url);
-        let chapters: Vec<UiChapter> = detail
-            .episode
-            .chapters
-            .iter()
-            .map(|c| UiChapter {
-                title: c.title.clone(),
-                start: c.start,
-            })
-            .collect();
-        let art = detail
-            .episode
-            .artwork
-            .as_ref()
-            .map(|a| a.url.clone())
-            .or(detail.podcast_artwork.clone())
-            .unwrap_or_default();
+        let input = self.resolve_audio_input(episode_id, &detail.audio_url);
+        let chapters = ui_chapters(&detail.chapters);
+        let art = detail.artwork_url.unwrap_or_default();
 
         self.player = Player {
             chapters: chapters.len(),
             chapter_list: chapters,
             id: episode_id.to_owned(),
             key: target_pl.clone(),
-            title: detail.episode.title.clone(),
+            title: detail.title.clone(),
             podcast: detail.podcast_title.clone(),
             speed,
             playing: false,
             buffering: true,
-            duration: detail.episode.duration.unwrap_or(0.0),
+            duration: detail.duration.unwrap_or(0.0),
             position: start_position,
             art: art.clone(),
             sleep: self.player.sleep,
+            sleep_mode: self.player.sleep_mode.clone(),
+            sleep_left: self.player.sleep_left,
             error: String::new(),
+            notes: detail.description.clone(),
         };
         self.active_track_loaded = true;
         self.last_reported_position = start_position;
@@ -2013,7 +2281,7 @@ impl SessionActor {
         let mut tracker = PlaybackSessionTracker::new(
             start_position,
             speed,
-            detail.episode.duration,
+            detail.duration,
             detail.played_threshold,
         );
         let reports = tracker.play(now_millis());
@@ -2024,15 +2292,19 @@ impl SessionActor {
             .send(PlaybackCommand::Load(Box::new(AudioTrack {
                 episode_id: episode_id.to_owned(),
                 playlist_id: target_pl,
-                title: detail.episode.title,
+                title: detail.title,
                 podcast: detail.podcast_title,
                 artwork_url: art,
                 input,
                 start_position,
-                duration_hint: detail.episode.duration,
+                duration_hint: detail.duration,
                 speed,
+                skip_outro: detail
+                    .playback_settings
+                    .skip_outro
+                    .unwrap_or(self.state.playback_settings.skip_outro),
                 audio_settings,
-                chapters: detail.episode.chapters,
+                chapters: detail.chapters,
                 autoplay: true,
             })));
 
@@ -2071,6 +2343,7 @@ impl SessionActor {
     }
 
     fn handle_toggle(&mut self) {
+        self.play_request = self.play_request.wrapping_add(1);
         if self.active_track_loaded {
             if self.player.playing {
                 self.flush_playback_state();
@@ -2123,6 +2396,10 @@ impl SessionActor {
                     start_position: lp.position,
                     duration_hint: detail.episode.duration,
                     speed: lp.speed,
+                    skip_outro: detail
+                        .playback_settings
+                        .skip_outro
+                        .unwrap_or(self.state.playback_settings.skip_outro),
                     audio_settings,
                     chapters: detail.episode.chapters,
                     autoplay: true,
@@ -2146,6 +2423,7 @@ impl SessionActor {
     }
 
     fn handle_stop(&mut self) {
+        self.play_request = self.play_request.wrapping_add(1);
         self.flush_playback_state();
         self.playback.send(PlaybackCommand::Stop);
         self.active_track_loaded = false;
@@ -2157,6 +2435,7 @@ impl SessionActor {
         };
         self.save_last_playback();
         self.emit_player();
+        self.refresh_queues(false);
     }
 
     fn handle_skip(&mut self, delta: f64) {
@@ -2227,17 +2506,29 @@ impl SessionActor {
         self.handle_seek(target);
     }
 
-    fn handle_sleep(&mut self, minutes: f64) {
-        let mode = if minutes == 0.0 {
+    /// `value` "chapter" sleeps at the end of the playing Chapter. Otherwise
+    /// `minutes` is a timer, a negative number the end of the Episode and
+    /// zero turns the timer off.
+    fn handle_sleep(&mut self, value: &str, minutes: f64) {
+        let mode = if value == "chapter" {
+            Some(SleepMode::ChapterEnd)
+        } else if minutes == 0.0 {
             None
         } else if minutes < 0.0 {
             Some(SleepMode::EpisodeEnd)
         } else {
             Some(SleepMode::AfterSeconds(minutes * 60.0))
         };
-        self.player.sleep = mode.is_some();
+        self.show_sleep(mode);
         self.playback.send(PlaybackCommand::SetSleep(mode));
         self.emit_player();
+    }
+
+    fn show_sleep(&mut self, mode: Option<SleepMode>) {
+        let (name, left) = sleep_fields(mode);
+        self.player.sleep = mode.is_some();
+        self.player.sleep_mode = name.to_owned();
+        self.player.sleep_left = left;
     }
 
     fn handle_playback_event(&mut self, event: PlaybackEvent) {
@@ -2254,6 +2545,7 @@ impl SessionActor {
                 }
                 self.player.position = snap.position;
                 self.player.speed = snap.speed;
+                self.show_sleep(snap.sleep);
                 self.player.sleep = snap.sleep_active;
                 self.player.error = snap.error;
 
@@ -2269,6 +2561,7 @@ impl SessionActor {
                 }
                 self.save_last_playback();
                 self.emit_player();
+                self.refresh_queues_after_tick();
             }
             PlaybackEvent::TrackEnded {
                 episode_id,
@@ -2594,6 +2887,7 @@ impl SessionActor {
             .and_then(|p| p.parent().map(|d| d.join(mcp_binary_name())))
             .map(|p| p.display().to_string())
             .unwrap_or_else(|| mcp_binary_name().to_owned());
+        let cli_command = cli_command_path();
 
         SettingsSnapshot {
             mode,
@@ -2606,6 +2900,8 @@ impl SessionActor {
             trash_days: self.state.trash_days_or_default(),
             mcp_enabled: self.profile.mcp_enabled,
             mcp_command,
+            cli_enabled: self.profile.cli_enabled,
+            cli_command,
         }
     }
 
@@ -2671,7 +2967,7 @@ impl SessionActor {
             all_time_seconds: computed.totals[2].seconds,
             all_time_episodes: computed.totals[2].finished,
             current_streak_days: computed.streak,
-            longest_streak_days: computed.streak,
+            longest_streak_days: listening::longest_streak(log, local_now.date()),
             top_podcasts,
             recent_days,
         }
@@ -2683,7 +2979,7 @@ impl SessionActor {
         let _ = self.events.try_send(Event::Panel(panel));
     }
 
-    fn build_tools_snapshot(&self, tab: &str, focus_key: &str) -> ToolsSnapshot {
+    fn build_tools_snapshot(&mut self, tab: &str, focus_key: &str) -> ToolsSnapshot {
         let normalized_tab = match tab {
             "view" | "views" => "views",
             "playlist" | "playlists" | "history" => "playlists",
@@ -2731,42 +3027,7 @@ impl SessionActor {
             })
             .collect();
 
-        let rule_map: HashMap<&str, &DownloadRule> = self
-            .state
-            .download_rules
-            .iter()
-            .map(|r| (r.subscription_id.as_str(), r))
-            .collect();
-        let podcasts = self
-            .db
-            .as_ref()
-            .and_then(|db| db.list_subscriptions(false).ok())
-            .unwrap_or_default()
-            .into_iter()
-            .map(|s| {
-                let rule = rule_map.get(s.id.as_str()).copied();
-                let (download_mode, download_count) = match rule {
-                    Some(r) => (
-                        match r.mode {
-                            DownloadMode::Never => "never",
-                            DownloadMode::OnEntry => "onEntry",
-                            DownloadMode::AllNew => "allNew",
-                        }
-                        .to_owned(),
-                        r.keep_at_most.unwrap_or(3) as usize,
-                    ),
-                    None => ("never".into(), 3),
-                };
-                ToolPodcastRow {
-                    id: s.id,
-                    title: s.title,
-                    author: s.author.unwrap_or_default(),
-                    feed_url: s.feed_url,
-                    download_mode,
-                    download_count,
-                }
-            })
-            .collect();
+        let podcasts = self.tool_podcast_rows();
 
         let trash = available_trash(&self.state, now)
             .into_iter()
@@ -2785,6 +3046,13 @@ impl SessionActor {
             playlists,
             podcasts,
             trash,
+            playback_defaults: self.state.playback_settings.clone(),
+            audio_defaults: self
+                .state
+                .audio_settings
+                .as_ref()
+                .map(|a| a.defaults.clone())
+                .unwrap_or_default(),
         }
     }
 
@@ -2805,16 +3073,21 @@ impl SessionActor {
                 busy,
                 error,
                 mut results,
+                mut preview,
             } => {
                 let subscribed = self.subscribed_feed_urls();
                 for r in &mut results {
                     r.subscribed = subscribed.contains(&r.feed_url);
+                }
+                if let Some(p) = preview.as_mut() {
+                    p.subscribed = subscribed.contains(&p.feed_url);
                 }
                 let panel = PanelState::Subscribe {
                     query,
                     busy,
                     error,
                     results,
+                    preview,
                 };
                 self.active_panel = panel.clone();
                 let _ = self.events.try_send(Event::Panel(panel));
@@ -2842,28 +3115,18 @@ impl SessionActor {
             busy: true,
             error: String::new(),
             results: Vec::new(),
+            preview: None,
         };
         self.active_panel = panel.clone();
         let _ = self.events.try_send(Event::Panel(panel));
 
         let msg_tx = self.msg_tx.clone();
+        let server = self.server.clone();
+        let access = self.access.clone();
         let _ = thread::Builder::new()
             .name("podlist-dir-search".into())
             .spawn(move || {
-                let result = search_directory(&query)
-                    .map(|items| {
-                        items
-                            .into_iter()
-                            .map(|item| DirectoryEntry {
-                                title: item.title,
-                                author: item.author.unwrap_or_default(),
-                                feed_url: item.feed_url,
-                                artwork_url: item.artwork_url.unwrap_or_default(),
-                                subscribed: false,
-                            })
-                            .collect()
-                    })
-                    .map_err(|e| e.to_string());
+                let result = feed_jobs::directory_results(server, access, &query);
                 let _ = msg_tx.try_send(InternalMsg::DirectoryResults { query, result });
             });
     }
@@ -2888,17 +3151,12 @@ impl SessionActor {
             .spawn(move || {
                 let result = if let Some(addr) = server {
                     let transport = HttpTransport::new(addr, access);
-                    let body = json!({ "feedUrl": trimmed }).to_string();
-                    transport
-                        .request("POST", "/api/subscriptions", Some(&body))
-                        .map_err(|e| e.to_string())
-                        .and_then(|_| {
-                            let mut db =
-                                LocalDatabase::open(&db_path).map_err(|e| e.to_string())?;
-                            let client = SyncClient::new(transport);
-                            client.sync_library(&mut db).map_err(|e| e.to_string())?;
-                            Ok(trimmed.clone())
-                        })
+                    feed_jobs::subscribe_connected(&transport, &trimmed).and_then(|title| {
+                        let mut db = LocalDatabase::open(&db_path).map_err(|e| e.to_string())?;
+                        let client = SyncClient::new(transport);
+                        client.sync_library(&mut db).map_err(|e| e.to_string())?;
+                        Ok(title)
+                    })
                 } else {
                     LocalDatabase::open(&db_path)
                         .map_err(|e| e.to_string())
@@ -2909,93 +3167,6 @@ impl SessionActor {
                         })
                 };
                 let _ = msg_tx.try_send(InternalMsg::SubscribeDone {
-                    profile_epoch: epoch,
-                    result,
-                });
-            });
-    }
-
-    fn handle_unsubscribe(&mut self, subscription_id: &str) {
-        if subscription_id.is_empty() {
-            return;
-        }
-        if let Some(addr) = self.server.clone() {
-            let transport = HttpTransport::new(addr, self.access.clone());
-            if let Err(err) = transport.request(
-                "DELETE",
-                &format!("/api/subscriptions/{subscription_id}"),
-                None,
-            ) {
-                self.emit_error(format!("Could not unsubscribe: {err}"));
-                return;
-            }
-            self.trigger_sync();
-            return;
-        }
-        if let Some(db) = self.db.as_mut()
-            && let Ok(subs) = db.list_subscriptions(true)
-            && let Some(mut sub) = subs.into_iter().find(|s| s.id == subscription_id)
-        {
-            sub.unsubscribed_at = Some(now_millis());
-            let _ = db.upsert_subscriptions(&[sub]);
-            self.emit_library();
-            self.refresh_active_panel();
-        }
-    }
-
-    fn handle_import_opml(&mut self, path: &str) {
-        let Some(db_path) = self.db_path.clone() else {
-            return;
-        };
-        let Ok(bytes) = fs::read(path) else {
-            self.emit_error(format!("Could not read OPML file: {path}"));
-            return;
-        };
-        let podcasts = match import_opml_bytes(&bytes) {
-            Ok(p) => p,
-            Err(err) => {
-                self.emit_error(format!("Invalid OPML file: {err}"));
-                return;
-            }
-        };
-        self.busy = true;
-        self.emit_library();
-
-        let server = self.server.clone();
-        let access = self.access.clone();
-        let epoch = self.profile_epoch;
-        let msg_tx = self.msg_tx.clone();
-
-        let _ = thread::Builder::new()
-            .name("podlist-opml-import".into())
-            .spawn(move || {
-                let result = (|| -> Result<usize, String> {
-                    let mut imported = 0usize;
-                    if let Some(addr) = server {
-                        let transport = HttpTransport::new(addr, access);
-                        for pod in &podcasts {
-                            let body = json!({ "feedUrl": pod.feed_url }).to_string();
-                            if transport
-                                .request("POST", "/api/subscriptions", Some(&body))
-                                .is_ok()
-                            {
-                                imported += 1;
-                            }
-                        }
-                        let mut db = LocalDatabase::open(&db_path).map_err(|e| e.to_string())?;
-                        let client = SyncClient::new(transport);
-                        let _ = client.sync_library(&mut db);
-                    } else {
-                        let mut db = LocalDatabase::open(&db_path).map_err(|e| e.to_string())?;
-                        for pod in &podcasts {
-                            if subscribe_feed(&mut db, &pod.feed_url).is_ok() {
-                                imported += 1;
-                            }
-                        }
-                    }
-                    Ok(imported)
-                })();
-                let _ = msg_tx.try_send(InternalMsg::OpmlImportDone {
                     profile_epoch: epoch,
                     result,
                 });
@@ -3080,25 +3251,57 @@ impl SessionActor {
             subscription_id: sub,
             settings,
         }]);
+        self.apply_current_preferences(false);
+        self.refresh_active_panel();
+    }
+
+    // A changed intro belongs to the next start, never seek a listener backwards
+    // when they edit preferences. The other settings can change during playback.
+    fn apply_current_preferences(&mut self, update_speed: bool) {
+        let Some(detail) = self
+            .db
+            .as_ref()
+            .and_then(|db| db.episode_detail(&self.player.id).ok().flatten())
+        else {
+            return;
+        };
+        let options = detail.playback_settings;
+        let defaults = &self.state.playback_settings;
+        let speed = options.speed.unwrap_or(defaults.speed).clamp(0.5, 3.);
         let resolved = resolve_audio_settings(
             self.state.audio_settings.as_ref(),
-            &self.playing_subscription_id(),
-            self.state.playback_settings.volume_boost,
+            &detail.episode.subscription_id,
+            options.volume_boost.unwrap_or(defaults.volume_boost),
         );
         self.playback
             .send(PlaybackCommand::SetAudioSettings(resolved));
-        self.refresh_active_panel();
+        self.playback.send(PlaybackCommand::SetSkipOutro(
+            options.skip_outro.unwrap_or(defaults.skip_outro),
+        ));
+        if update_speed && self.player.speed != speed {
+            self.player.speed = speed;
+            if let Some(tracker) = self.tracker.as_mut() {
+                let reports = tracker.set_speed(now_millis(), speed);
+                self.apply_session_reports(reports);
+            }
+            self.playback.send(PlaybackCommand::SetSpeed(speed));
+            self.save_last_playback();
+            self.emit_player();
+        }
     }
 
     fn handle_set_playback_settings(&mut self, json_str: &str) {
         let Ok(settings) = serde_json::from_str::<PlaybackSettings>(json_str) else {
             return;
         };
-        self.player.speed = settings.speed.clamp(0.5, 3.0);
-        self.playback
-            .send(PlaybackCommand::SetSpeed(self.player.speed));
+        let update_speed = self.state.playback_settings.speed != settings.speed;
         self.record_changes(vec![Change::SetPlaybackSettings { settings }]);
-        self.emit_player();
+        if self.player.id.is_empty() {
+            self.player.speed = self.state.playback_settings.speed.clamp(0.5, 3.);
+            self.emit_player();
+        } else {
+            self.apply_current_preferences(update_speed);
+        }
         self.refresh_active_panel();
     }
 
@@ -3336,6 +3539,7 @@ impl SessionActor {
                     if !inv.is_empty() {
                         self.history.record(
                             UndoStep {
+                                unsubscribe: None,
                                 title: "Add Episodes".into(),
                                 changes: inv,
                             },
@@ -3408,6 +3612,7 @@ impl SessionActor {
                 if !inv.is_empty() {
                     self.history.record(
                         UndoStep {
+                            unsubscribe: None,
                             title: tool.to_owned(),
                             changes: inv,
                         },
@@ -3420,8 +3625,50 @@ impl SessionActor {
                     "undo": tool
                 }))
             }
+            // CLI-only tools. The caller has checked the listener.
+            "set_speed" => {
+                let speed = args.get("speed").and_then(Value::as_f64).unwrap_or(1.0);
+                self.handle_speed("", speed);
+                Ok(self.cli_now_playing())
+            }
+            "seek" => {
+                if !self.active_track_loaded {
+                    return Err("The Active Playlist has no current Episode.".into());
+                }
+                let position = args.get("position").and_then(Value::as_f64);
+                match (position, args.get("offset").and_then(Value::as_f64)) {
+                    (Some(position), None) => self.handle_seek(position),
+                    (None, Some(offset)) => self.handle_skip(offset),
+                    _ => return Err("Supply exactly one of position or offset.".into()),
+                }
+                Ok(self.cli_now_playing())
+            }
+            "undo" | "redo" => {
+                let redo = tool == "redo";
+                let step = if redo {
+                    self.history.redo_step()
+                } else {
+                    self.history.undo_step()
+                };
+                let Some(title) = step.map(|s| s.title.clone()) else {
+                    return Err(format!("Nothing to {tool}."));
+                };
+                let before = self.history.depth();
+                self.handle_undo(redo);
+                if self.history.depth() == before {
+                    return Err(format!("Could not {tool} {title}. Check PodList."));
+                }
+                Ok(json!({ "reversed": tool, "title": title }))
+            }
             _ => Err("Unknown action.".into()),
         }
+    }
+
+    /// `now_playing` with the speed, for the CLI's playback tools.
+    fn cli_now_playing(&self) -> Value {
+        let mut value = self.mcp_now_playing();
+        value["speed"] = json!(self.player.speed);
+        value
     }
 
     fn mcp_now_playing(&self) -> Value {
@@ -3451,6 +3698,32 @@ impl SessionActor {
 // Helpers
 // ============================================================================
 
+/// The player's Chapters, each with its own artwork URL when it has one.
+fn ui_chapters(chapters: &[crate::domain::types::Chapter]) -> Vec<UiChapter> {
+    chapters
+        .iter()
+        .map(|c| UiChapter {
+            title: c.title.clone(),
+            start: c.start,
+            art: c
+                .artwork
+                .as_ref()
+                .map(|a| a.url.clone())
+                .unwrap_or_default(),
+        })
+        .collect()
+}
+
+/// `Player.sleep_mode` and `Player.sleep_left` for a sleep timer mode.
+fn sleep_fields(mode: Option<SleepMode>) -> (&'static str, f64) {
+    match mode {
+        None => ("", 0.0),
+        Some(SleepMode::AfterSeconds(left)) => ("timer", left.max(0.0)),
+        Some(SleepMode::ChapterEnd) => ("chapter", 0.0),
+        Some(SleepMode::EpisodeEnd) => ("episode", 0.0),
+    }
+}
+
 fn now_millis() -> i64 {
     SystemTime::now()
         .duration_since(UNIX_EPOCH)
@@ -3472,6 +3745,26 @@ fn device_display_name() -> String {
     } else {
         "PodList Desktop (Linux)".into()
     }
+}
+
+/// The `podlist` command beside this app. Installed Windows and Linux builds
+/// name the app `podlist-gpui` and the command `podlist`. Portable folders and
+/// Mac bundles keep the app as `podlist` beside `podlist-cli`.
+fn cli_command_path() -> String {
+    let exe = std::env::current_exe().ok();
+    let name = if exe
+        .as_ref()
+        .and_then(|p| p.file_stem())
+        .is_some_and(|s| s == "podlist-gpui")
+    {
+        "podlist"
+    } else {
+        "podlist-cli"
+    };
+    let name = format!("{name}{}", std::env::consts::EXE_SUFFIX);
+    exe.and_then(|p| p.parent().map(|d| d.join(&name)))
+        .map(|p| p.display().to_string())
+        .unwrap_or(name)
 }
 
 fn mcp_binary_name() -> &'static str {
@@ -3510,4 +3803,45 @@ fn mcp_page(values: Vec<Value>, total: usize, offset: usize, limit: usize, key: 
         json!(offset.saturating_add(limit) < total),
     );
     Value::Object(map)
+}
+
+#[cfg(test)]
+mod player_tests {
+    use super::*;
+    use crate::domain::types::{Artwork, Chapter};
+
+    #[test]
+    fn player_chapters_carry_their_own_artwork() {
+        let chapters = [
+            Chapter {
+                start: 0.0,
+                title: "Intro".into(),
+                artwork: Some(Artwork {
+                    url: "https://example.org/intro.jpg".into(),
+                }),
+                url: None,
+            },
+            Chapter {
+                start: 60.0,
+                title: "Talk".into(),
+                artwork: None,
+                url: None,
+            },
+        ];
+        let ui = ui_chapters(&chapters);
+        assert_eq!(ui[0].art, "https://example.org/intro.jpg");
+        assert_eq!(ui[1].art, "");
+        assert_eq!((ui[1].title.as_str(), ui[1].start), ("Talk", 60.0));
+    }
+
+    #[test]
+    fn sleep_modes_read_as_player_fields() {
+        assert_eq!(sleep_fields(None), ("", 0.0));
+        assert_eq!(
+            sleep_fields(Some(SleepMode::AfterSeconds(90.0))),
+            ("timer", 90.0)
+        );
+        assert_eq!(sleep_fields(Some(SleepMode::ChapterEnd)), ("chapter", 0.0));
+        assert_eq!(sleep_fields(Some(SleepMode::EpisodeEnd)), ("episode", 0.0));
+    }
 }

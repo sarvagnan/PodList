@@ -5,7 +5,7 @@ import shutil
 here = Path(__file__).resolve().parent
 source = here.parents[1] / "apple"
 target = here.parent / "target/full/apple"
-for folder in ["Sources", "Tests", "Benchmarks", ".build/audio"]:
+for folder in ["Sources", "Tests", "Benchmarks", "Resources", ".build/audio", ".build/core"]:
     shutil.copytree(source / folder, target / folder, dirs_exist_ok=True)
 shutil.copy2(source / "Package.swift", target)
 ui = target / "Sources/PodListUI"
@@ -15,6 +15,7 @@ def patch(p, old, new):
     assert old in text, (p, old)
     p.write_text(text.replace(old, new))
 patch(ui / "MacWindow.swift", ".task { await app.start() }", ".task { await DesktopTrial.run(app, window) }")
+patch(ui / "NativeEpisodeCell.swift", 'private var liveEpisodeID = ""', 'private(set) var liveEpisodeID = ""')
 patch(ui / "EpisodeInspector.swift", '.accessibilityIdentifier("inspector.episodeTitle")', '''.accessibilityIdentifier("inspector.episodeTitle")
             .onGeometryChange(for: String.self) { proxy in
                 proxy.size.width > 0 ? row.title : ""

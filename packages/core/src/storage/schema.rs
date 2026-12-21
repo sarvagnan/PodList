@@ -205,6 +205,39 @@ pub const PORTABLE_MIGRATIONS: &[Migration] = &[
             )",
         ],
     },
+    Migration {
+        id: 5,
+        name: "resumable_catalogue_search",
+        statements: &[
+            // Preserve the existing index on upgrades. Pending rows have never
+            // been inserted in FTS, so deleting their tokens would corrupt it.
+            "CREATE TABLE episode_search_pending (episode_rowid INTEGER PRIMARY KEY)",
+            "DROP TRIGGER episode_search_insert",
+            "DROP TRIGGER episode_search_update",
+            "DROP TRIGGER episode_search_delete",
+            "CREATE TRIGGER episode_search_insert AFTER INSERT ON episode BEGIN
+                INSERT INTO episode_search_pending SELECT new.rowid
+                    WHERE EXISTS (SELECT 1 FROM sync_meta WHERE key='deferSearch');
+                INSERT INTO episode_search(rowid,title_folded,description_folded)
+                    SELECT new.rowid,new.title_folded,new.description_folded
+                    WHERE NOT EXISTS (SELECT 1 FROM episode_search_pending WHERE episode_rowid=new.rowid);
+            END",
+            "CREATE TRIGGER episode_search_delete AFTER DELETE ON episode BEGIN
+                INSERT INTO episode_search(episode_search,rowid,title_folded,description_folded)
+                    SELECT 'delete',old.rowid,old.title_folded,old.description_folded
+                    WHERE NOT EXISTS (SELECT 1 FROM episode_search_pending WHERE episode_rowid=old.rowid);
+                DELETE FROM episode_search_pending WHERE episode_rowid=old.rowid;
+            END",
+            "CREATE TRIGGER episode_search_update AFTER UPDATE OF title_folded, description_folded ON episode
+             WHEN (old.title_folded IS NOT new.title_folded OR old.description_folded IS NOT new.description_folded)
+                AND NOT EXISTS (SELECT 1 FROM episode_search_pending WHERE episode_rowid=new.rowid) BEGIN
+                INSERT INTO episode_search(episode_search,rowid,title_folded,description_folded)
+                    VALUES ('delete',old.rowid,old.title_folded,old.description_folded);
+                INSERT INTO episode_search(rowid,title_folded,description_folded)
+                    VALUES (new.rowid,new.title_folded,new.description_folded);
+            END",
+        ],
+    },
 ];
 
 fn ensure_journal(conn: &Connection) -> rusqlite::Result<()> {

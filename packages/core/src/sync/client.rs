@@ -10,7 +10,6 @@ use crate::domain::types::{Change, Device, DeviceKind, Episode, Operation, State
 use crate::storage::{LocalDatabase, StorageError};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
-use std::collections::HashSet;
 use std::fmt;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
@@ -243,12 +242,26 @@ impl<T: SyncTransport> SyncClient<T> {
         at: i64,
         standalone: bool,
     ) -> Result<Option<Operation>, SyncError> {
+        Self::record_edits(db, device_id, vec![change], at, standalone).map(|mut edits| edits.pop())
+    }
+
+    /// Replay in order and save once, even for a many-thousand-Episode edit.
+    pub(crate) fn record_edits(
+        db: &mut LocalDatabase,
+        device_id: &str,
+        changes: Vec<Change>,
+        at: i64,
+        standalone: bool,
+    ) -> Result<Vec<Operation>, SyncError> {
+        if changes.is_empty() {
+            return Ok(Vec::new());
+        }
         let server_version = if standalone {
             PROTOCOL_VERSION
         } else {
             Self::server_protocol_version(db)?
         };
-        let req = required_version(&[change.tag()]);
+        let req = required_version(&changes.iter().map(Change::tag).collect::<Vec<_>>());
         if req > server_version {
             return Err(SyncError::Compatibility(SyncCompatibilityFailure {
                 tag: "UnsupportedOperation".into(),
@@ -261,31 +274,35 @@ impl<T: SyncTransport> SyncClient<T> {
             .get_meta("nextSequence")?
             .and_then(|s| s.parse::<i64>().ok())
             .unwrap_or(0);
-        let op = Operation {
-            id: Uuid::new_v4().to_string(),
-            device_id: device_id.to_string(),
-            sequence: seq,
-            recorded_at: at,
-            change,
-        };
-        let replica = Self::load_replica(db)?;
-        let next = replica.commit(ReplicaEvent::Edit {
-            operation: Box::new(op.clone()),
-            server_version,
-        });
-        db.set_meta("nextSequence", &(seq + 1).to_string())?;
-        if !standalone {
-            db.append_outbox(&op)?;
-        }
-        db.save_state(&next.local)?;
-        if standalone {
-            db.set_meta("confirmedState", &serde_json::to_string(&next.local)?)?;
-        }
-        Ok(Some(op))
+        let ops: Vec<_> = changes
+            .into_iter()
+            .enumerate()
+            .map(|(index, change)| Operation {
+                id: Uuid::new_v4().to_string(),
+                device_id: device_id.to_string(),
+                sequence: seq + index as i64,
+                recorded_at: at,
+                change,
+            })
+            .collect();
+        let before = db.load_state()?;
+        let next = crate::domain::reducer::apply_operations(&before, &ops, None);
+        db.save_state_with_edits(&next.state, &ops, standalone.then_some(&before))?;
+        Ok(ops)
     }
 
     /// Full sync pass: device registration → state push/pull → paginated catalogue changes.
     pub fn sync(&mut self, db: &mut LocalDatabase, device_name: &str) -> Result<(), SyncError> {
+        self.sync_inner(db, device_name, false, || {})
+    }
+
+    pub(crate) fn sync_inner(
+        &mut self,
+        db: &mut LocalDatabase,
+        device_name: &str,
+        defer: bool,
+        progress: impl FnMut(),
+    ) -> Result<(), SyncError> {
         if let Some(compat) = &self.blocked {
             return Err(SyncError::Compatibility(compat.clone()));
         }
@@ -309,7 +326,7 @@ impl<T: SyncTransport> SyncClient<T> {
         if let Err(SyncError::Compatibility(ref c)) = state_res {
             self.blocked = Some(c.clone());
         }
-        let lib_res = self.sync_library(db);
+        let lib_res = self.import_pages(db, defer, progress);
 
         match (state_res, lib_res) {
             (Err(e @ SyncError::Compatibility(_)), _) => Err(e),
@@ -392,6 +409,18 @@ impl<T: SyncTransport> SyncClient<T> {
     }
 
     pub fn sync_library(&self, db: &mut LocalDatabase) -> Result<(), SyncError> {
+        self.import_pages(db, false, || {})
+    }
+
+    fn import_pages(
+        &self,
+        db: &mut LocalDatabase,
+        defer: bool,
+        mut progress: impl FnMut(),
+    ) -> Result<(), SyncError> {
+        let mut known_subs = db.subscription_ids()?;
+        let mut received = 0usize;
+        let mut next_preview = 1usize;
         let mut cursor = db
             .get_meta("libraryCursor")?
             .and_then(|s| s.parse::<i64>().ok())
@@ -415,14 +444,7 @@ impl<T: SyncTransport> SyncClient<T> {
             if let Some(referenced) = page.referenced_subscriptions {
                 subs.extend(referenced);
             }
-            db.upsert_subscriptions(&subs)?;
-
-            let known_subs: HashSet<String> = db
-                .list_subscriptions(true)?
-                .into_iter()
-                .map(|s| s.id)
-                .collect();
-
+            known_subs.extend(subs.iter().map(|s| s.id.clone()));
             let mut combined = std::mem::take(&mut waiting);
             combined.extend(page.episodes);
             let mut ready = Vec::with_capacity(combined.len());
@@ -433,10 +455,17 @@ impl<T: SyncTransport> SyncClient<T> {
                     waiting.push(ep);
                 }
             }
-            db.upsert_episodes(&ready)?;
-
-            if waiting.is_empty() {
-                db.set_meta("libraryCursor", &page.cursor.to_string())?;
+            db.commit_catalogue_page(
+                &subs,
+                &ready,
+                waiting.is_empty().then_some(page.cursor),
+                defer,
+            )?;
+            received += ready.len();
+            if page.more && received >= next_preview {
+                progress();
+                // Bound the cumulative cost of rebuilding the visible order.
+                next_preview = received.saturating_mul(4);
             }
             cursor = page.cursor;
             if !page.more {
@@ -611,6 +640,10 @@ impl<T: SyncTransport> SyncClient<T> {
                 .and_then(|s| s.parse::<i64>().ok())
                 .unwrap_or(0)
         };
+        let mut known_subs = db
+            .lock()
+            .map_err(|_| SyncError::InvalidResponse("Database mutex poisoned".into()))?
+            .subscription_ids()?;
         let mut waiting: Vec<Episode> = Vec::new();
 
         loop {
@@ -634,13 +667,7 @@ impl<T: SyncTransport> SyncClient<T> {
             let mut guard = db
                 .lock()
                 .map_err(|_| SyncError::InvalidResponse("Database mutex poisoned".into()))?;
-            guard.upsert_subscriptions(&subs)?;
-            let known_subs: HashSet<String> = guard
-                .list_subscriptions(true)?
-                .into_iter()
-                .map(|s| s.id)
-                .collect();
-
+            known_subs.extend(subs.iter().map(|s| s.id.clone()));
             let mut combined = std::mem::take(&mut waiting);
             combined.extend(page.episodes);
             let mut ready = Vec::with_capacity(combined.len());
@@ -651,12 +678,13 @@ impl<T: SyncTransport> SyncClient<T> {
                     waiting.push(ep);
                 }
             }
-            guard.upsert_episodes(&ready)?;
-            if waiting.is_empty() {
-                guard.set_meta("libraryCursor", &page.cursor.to_string())?;
-            }
+            guard.commit_catalogue_page(
+                &subs,
+                &ready,
+                waiting.is_empty().then_some(page.cursor),
+                false,
+            )?;
             drop(guard);
-
             cursor = page.cursor;
             if !page.more {
                 break;
@@ -676,12 +704,43 @@ impl<T: SyncTransport> SyncClient<T> {
     }
 }
 
+#[derive(serde::Deserialize)]
+struct Notice {
+    state: i64,
+    library: i64,
+    reset: bool,
+}
+
+fn live_changed(previous: &mut Option<(i64, i64)>, text: &str) -> bool {
+    let Ok(n) = serde_json::from_str::<Notice>(text) else {
+        return true;
+    };
+    let next = (n.state, n.library);
+    previous.replace(next) != Some(next) || n.reset
+}
+
 /// Spawn a background WebSocket listener for `/api/live` that calls `on_change`
 /// whenever the server announces new state/catalogue cursors.
 pub fn spawn_live_updates(
     address: ServerAddress,
     access: ServerAccess,
     stop: Arc<AtomicBool>,
+    on_change: impl Fn() + Send + 'static,
+) -> Option<thread::JoinHandle<()>> {
+    spawn_live_updates_with_retry(
+        address,
+        access,
+        stop,
+        Arc::new(AtomicBool::new(false)),
+        on_change,
+    )
+}
+
+pub(crate) fn spawn_live_updates_with_retry(
+    address: ServerAddress,
+    access: ServerAccess,
+    stop: Arc<AtomicBool>,
+    retry: Arc<AtomicBool>,
     on_change: impl Fn() + Send + 'static,
 ) -> Option<thread::JoinHandle<()>> {
     let ws_url = address.websocket_url("/api/live").ok()?;
@@ -708,9 +767,15 @@ pub fn spawn_live_updates(
                 match tungstenite::client::connect_with_config(req, None, 0) {
                     Ok((mut socket, _)) => {
                         backoff_secs = 1;
+                        let mut previous = None;
                         while !stop.load(Ordering::Acquire) {
                             match socket.read() {
-                                Ok(tungstenite::Message::Text(_)) => on_change(),
+                                Ok(tungstenite::Message::Text(text)) => {
+                                    let changed = live_changed(&mut previous, &text);
+                                    if retry.swap(false, Ordering::AcqRel) || changed {
+                                        on_change();
+                                    }
+                                }
                                 Ok(tungstenite::Message::Ping(payload)) => {
                                     let _ = socket.send(tungstenite::Message::Pong(payload));
                                 }
@@ -733,4 +798,34 @@ pub fn spawn_live_updates(
             }
         })
         .ok()
+}
+
+#[cfg(test)]
+mod live_tests {
+    use super::live_changed;
+
+    #[test]
+    fn wake_on_connect_changes_and_resets_but_not_heartbeats() {
+        let mut last = None;
+        let initial = r#"{"library":3,"state":2,"reset":false}"#;
+        assert!(live_changed(&mut last, initial));
+        assert!(!live_changed(
+            &mut last,
+            r#"{"state":2,"library":3,"reset":false}"#
+        ));
+        assert!(live_changed(
+            &mut last,
+            r#"{"library":3,"state":4,"reset":false}"#
+        ));
+        assert!(live_changed(
+            &mut last,
+            r#"{"library":5,"state":4,"reset":false}"#
+        ));
+        assert!(live_changed(
+            &mut last,
+            r#"{"library":5,"state":4,"reset":true}"#
+        ));
+        assert!(live_changed(&mut last, "unknown"));
+        assert!(live_changed(&mut None, initial));
+    }
 }

@@ -106,6 +106,25 @@ pub fn add(log: &ListeningLog, amounts: &[ListeningAmount]) -> ListeningLog {
     next
 }
 
+/// The log is ordered by local calendar day. Skip zero-only and future days.
+pub fn longest_streak(log: &ListeningLog, today: Date) -> usize {
+    let mut next = None;
+    let mut current = 0;
+    let mut longest = 0;
+    for (key, amounts) in log {
+        let Ok(day) = key.parse::<Date>() else {
+            continue;
+        };
+        if day > today || !amounts.values().any(|&amount| amount > 0.) {
+            continue;
+        }
+        current = if next == Some(day) { current + 1 } else { 1 };
+        longest = longest.max(current);
+        next = day.checked_add(1.day()).ok();
+    }
+    longest
+}
+
 /// Compute week/month/all-time totals, 30-day history, streak, and podcast rankings.
 ///
 /// `local_now` is the local civil wall-clock datetime, and `now_ms` / `week_start_ms` /
@@ -283,4 +302,26 @@ pub fn played_for_stored_episodes<'a>(
             }
         })
         .collect()
+}
+
+#[cfg(test)]
+mod streak_tests {
+    use super::*;
+
+    #[test]
+    fn longest_streak_handles_a_break_and_leap_day() {
+        let log: ListeningLog = [
+            ("2024-02-28", 1.),
+            ("2024-02-29", 1.),
+            ("2024-03-01", 2.),
+            ("2024-03-02", 0.),
+            ("2024-03-03", 1.),
+            ("2024-03-04", 1.),
+        ]
+        .into_iter()
+        .map(|(date, secs)| (date.to_owned(), BTreeMap::from([("show".into(), secs)])))
+        .collect();
+        assert_eq!(longest_streak(&log, jiff::civil::date(2024, 3, 3)), 3);
+        assert_eq!(longest_streak(&log, jiff::civil::date(2024, 2, 29)), 2);
+    }
 }

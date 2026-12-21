@@ -1,10 +1,10 @@
 # PodList GPUI (macOS, Windows, Linux)
 
-The GPUI desktop client opens a native GPUI window for browsing, listening, managing downloads and editing Playlists across **macOS, Windows, and Linux**. It runs entirely on the portable Rust core ([`packages/core`](../../packages/core)) for domain rules, local SQLite storage with FTS5 search, 64-row continuous paging, protocol 12 sync, device pairing, OS keyring storage, Symphonia + `podlist-audio` DSP + WSOLA + `cpal` playback, OS media controls (`souvlaki`), and the stateless MCP `2026-07-28` server. Settings, Getting Started, Add Podcasts, Listening Stats, Library Tools, prompts, menus, and file dialogs are native GPUI views with **zero Swift or AppKit library linkage**.
+The GPUI desktop client opens a native GPUI window for browsing, listening, managing downloads and editing Playlists across **macOS, Windows, and Linux**. It runs entirely on the portable Rust core ([`packages/core`](../../packages/core)) for domain rules, local SQLite storage with FTS5 search, 64-row continuous paging, protocol 12 sync, device pairing, OS keyring storage, Symphonia + `podlist-audio` DSP + WSOLA + `cpal` playback, OS media controls (`souvlaki`), and the stateless MCP `2026-07-28` server. Settings, Getting Started, Add Podcasts, Listening Stats, Library Tools, prompts, menus, and file dialogs are native GPUI views. The Rust client needs no Swift bridge. On macOS it reads display accessibility preferences from AppKit.
 
 ## Build and run
 
-With Rust (edition 2024) installed, run from the repository root:
+Use current stable Rust. The GPUI dependency uses `std::mem::DropGuard`, unavailable on the Boat base image's Rust 1.97.1. Run from the repository root:
 
 ```sh
 # macOS (produces apps/gpui/target/PodList GPUI.app) or Linux (produces apps/gpui/target/PodList-GPUI-linux)
@@ -17,24 +17,34 @@ open "apps/gpui/target/PodList GPUI.app"
 .\apps\gpui\build.ps1
 ```
 
-On macOS, the bundle identifier is `app.podlist.gpui`, using an ad hoc signature with no embedded Swift dylib. Library databases, artwork cache, and downloads live in your platform data directory (`~/Library/Application Support/PodList GPUI/`, `%APPDATA%\PodList GPUI\`, or `~/.local/share/PodList GPUI/`). It requires no Node process or demo server to run.
+### Desktop packages
+
+On Debian or Ubuntu, install `dpkg-dev`, `desktop-file-utils` and `appstream` alongside the GPUI build dependencies. After the native Linux build, run `sh apps/gpui/packaging/debian.sh` to generate a local `.deb` under `apps/gpui/target`. Library dependencies are calculated from the staged binaries. Build on the oldest distribution you intend to support. Set `PODLIST_PACKAGE_VERSION` to a higher Debian revision for an upgrade.
+
+On Windows, install NSIS 3.06 or later and put `makensis` on PATH. Run `.\apps\gpui\build.ps1 -Installer` for a per-user installer under `apps\gpui\target`. It adds a Start menu shortcut, an uninstall entry, Open With for `.opml`, `podlist://` when no other app handles it, and a PowerShell module. Upgrades keep the Library and settings. See [packaging/windows/README.md](packaging/windows/README.md).
+
+In installed packages, `podlist-gpui` launches the app, `podlist` runs [the shared CLI](../cli/README.md) and `podlist-mcp` is the bridge. The portable folder keeps its original `podlist` GUI and calls the CLI `podlist-cli`. These builds are for testing. Windows signing and automatic updates are still pending.
+
+On Linux and Windows, launching the app again sends a link, OPML file or launcher action to the running instance for that profile. Closing the window minimizes it and keeps playback running. Use Ctrl+Q to quit. Window restoration has been verified under X11. Wayland focus and Windows activation still need verification. See [accessibility and input checks](A11Y.md) for coverage and limitations.
+
+On macOS, the bundle identifier is `app.podlist.gpui`, using an ad hoc signature with no embedded Swift dylib. Library databases, artwork cache, and downloads live in `~/Library/Application Support/PodList/` on macOS, `%LOCALAPPDATA%\PodList\` on Windows, or `$XDG_DATA_HOME/PodList/` (usually `~/.local/share/PodList/`) on Linux. The app requires no Node process or demo server to run.
 
 - Choose **Use this Mac** for a local Library. Use **+ Add** for discovery or a feed URL. Settings includes OPML import and export, feed refresh, audio preferences and the server connection.
-- Choose **Connect to server** to open a Library using its HTTPS address. The client registers as another device. Changes sync to that server and its other clients. Each server has its own local database. Use Settings to disconnect or bring over an existing local Library.
+- Choose **Connect to server** to open a Library using its HTTPS address. The client registers as another device. Changes sync to that server and its other clients. Each server has its own local database. Use Settings to disconnect or bring over an existing local Library. See the [migration limits for older Libraries](PARITY.md#moving-a-standalone-library).
 - Browse Views, Playlists, Podcasts and Downloads. Use ⌘F to search the current Playlist, View or Podcast and ⇧⌘F to search every Episode. ⌘[ and ⌘] go back and forward. Scroll continuously or use ↑/↓, Page Up/Down and Home/End across the whole list. Select a row for notes, download controls, the episode website, Star, Played and queue actions. Double-click or press Return to play. Play next and Play last use the active Playlist. Add to Playlist lets you choose a destination.
-- Use ⌘N to create a Playlist, Option and the up or down arrow to move an Entry, and ⌘Z or ⇧⌘Z to undo or redo. The **Manage** buttons open the Mac Library tools for editing filters, subscriptions, Playlist settings and Timeline actions. Trash opens the recovery view.
-- Space plays or pauses. Left and right skip back 15 seconds or forward 30 seconds. Click the progress track to seek. Click the rate to cycle speeds. The sleep timer can stop after a preset interval or at episode end. Queue returns to the active Playlist.
+- Use ⌘N to create a Playlist, Option and the up or down arrow to move an Entry, and ⌘Z or ⇧⌘Z to undo or redo. Use **Edit View** to change filters, the Library page for subscriptions and the Playlist tabs for History and Timeline. Trash opens the recovery view.
+- Space plays or pauses. ⌘← and ⌘→ skip back 15 seconds or forward 30 seconds. In the list, type a title prefix to jump to an Episode or use ← and → to move between its actions. Click the progress track to seek. Click the rate to choose a speed. The sleep timer can stop after a preset interval, at a chapter boundary or at Episode end. The queue control opens Now Playing with Up Next.
 - Shift-click or use Shift with ↑/↓ for ranges. ⌘-click toggles individual rows. ⌘A selects all matching rows, including rows outside the viewport. Right-click or press Shift-F10 for Episode actions. Drag onto a Playlist to add, or onto a row to insert before it in an unfiltered Playlist. Swipe right to toggle a star or left to play or pause.
-- Click the player's artwork to open Now Playing and jump to a chapter. Use View to toggle either side pane. Tab and Shift-Tab move between controls. ⌘+ and ⌘− change text size in the main window and ⌘0 resets it. Drop an OPML file to review subscriptions before importing.
+- Click the player's artwork to open Now Playing and jump to a chapter. Use View to toggle either side pane. Drag the inspector divider to resize it, double-click to reset, or focus it and use the arrow keys. Tab and Shift-Tab move between controls. ⌘+ and ⌘− change text size in the main window and ⌘0 resets it. Drop an OPML file to review subscriptions before importing.
 - Close the main window to keep listening. Reopen from the Dock. ⌘Q saves playback and quits. Connecting this build to a real server can change that server's data. Use the isolated verification below for a disposable run.
 
 ## Automation
 
-In Settings → Automation, enable the local MCP server and copy the client configuration for this build. The packaged `Contents/MacOS/podlist-mcp` bridge shares the 16 Mac tools. It uses the GPUI app's private socket and accesses its current Library. Keep the GPUI app running. Enable only for trusted clients because the tools can edit a connected Library and control playback. Disable in Settings to stop the listener.
+In Settings → Automation, enable the local MCP server and copy the client configuration for this build. The packaged `Contents/MacOS/podlist-mcp` bridge shares the 16 Mac tools. It uses the GPUI app's private socket and accesses its current Library. Keep the GPUI app running. Enable only for trusted clients because the tools can edit a connected Library and control playback. Disable in Settings to stop the listener. The **Command-Line Tool** setting is separate and also off by default. It lets [`podlist`](../cli/README.md) seek, set speed, Undo and Redo as well, through `podlist-mcp --cli` and its own `podlist-cli` socket or Windows port file. Settings shows the command's path and can copy a setup command.
 
 ## Try the three Mac clients together
 
-GPUI started as a scrolling and rendering experiment. Its main window uses a Rust list, inspector, sidebar and player. SwiftUI supplies the shared session and several secondary windows. Electron renders the web UI. The three clients can show the same Library while keeping different layouts.
+GPUI runs the Rust desktop session and renders its own panels. Electron hosts the web UI. The native Mac app continues to use SwiftUI. Each client can connect to the same Library with its own local profile.
 
 On the development Mac with the local `podlist-grading/try-mac` fixture, catalogue and benchmark apps installed, run one of these from the repository root.
 
@@ -54,26 +64,22 @@ With the repository Node dependencies installed, run the following from the repo
 
 ```sh
 apps/gpui/build.sh --test
-node apps/gpui/check.mjs
+node apps/gpui/check.mjs --render
 cd apps/gpui
-cargo clippy --release --locked --features verify --bin podlist -- -D warnings
+cargo test --locked --features verify --bin podlist
+cargo test --release --locked --features verify --bin podlist
+cargo clippy --release --locked --features verify --bin podlist --bin podlist-mcp -- -D warnings
 ```
 
-The test build uses a separate bundle identifier, debug Swift session and a temporary data directory. The script opens hidden windows, runs a local Library, then creates a seeded server behind a disposable loopback TCP forwarder. It checks server readback, closes the forwarder, restarts from SQLite, plays an episode with a stored download and edits a Playlist. It checks the server before and after reconnecting. The fixture audio is silent. The forwarder interrupts the sync server connection only. Metal readbacks are saved under `target/`. The test does not open your Library.
+The test build uses a separate bundle identifier, the Rust session and a temporary data directory. The script opens hidden windows, runs a local Library, then creates a seeded server behind a disposable loopback TCP forwarder. It checks server readback, closes the forwarder, restarts from SQLite, plays an episode with a stored download and edits a Playlist. It checks the server before and after reconnecting. The fixture audio is silent. The forwarder interrupts the sync server connection only. Metal readbacks are saved under `target/`. The test does not open your Library.
 
-The run also checks the packaged MCP catalog and reads a Playlist created in the temporary profile. It exercises keyboard traversal, bulk editing and Undo, scoped search, navigation history, a Playlist link, download playback and reconnection. The test enables MCP only for the isolated local launch.
+The `--render` flag exercises fixture screens at 1440, 900 and 520 pixels. Omit it to skip the visual pass. Debug tests include simulated interactions that rely on GPUI’s debug-only selectors. On macOS the app writes only its own Metal frames to `target/metal/`.
+
+The run also checks the packaged MCP catalog against Electron’s schemas and reads a Playlist created in the temporary profile. It exercises keyboard traversal, bulk editing and Undo, scoped search, navigation history, a Playlist link, download playback and reconnection. The test enables MCP and, with `PODLIST_CLI_ENABLED=1`, the command-line listener only for the isolated local launch. It checks that MCP refuses the CLI-only actions and that the packaged CLI reads the Playlist and sets speed.
 
 ### Scope of this build
 
-This is the Mac development build of the proposed Electron replacement. The native Mac client stays independent. The GPUI shell exchanges commands and snapshots with a Swift dynamic library. Windows and Linux still need a portable session, audio and window backend and replacements for the hosted panels. The earlier standalone Rust benchmark uses fixtures and cannot provide those services.
-
-| Area | Available in this build | Limits |
-|---|---|---|
-| Library | Virtual lists, multi-selection, contextual actions, drag, bulk edits, local and server Libraries | Advanced management, View editing, Trash and statistics open hosted SwiftUI windows. |
-| Navigation | Scoped and global search, history, sidebar and inspector toggles, PodList links and OPML | One main GPUI window. No multi-window restoration or resizable table columns. |
-| Playback | Background playback, chapters, speed, sleep timer, downloads, active Playlist, shared audio settings | Real headset controls, route changes and extended playback need device tests. |
-| Accessibility | AccessKit roles, selected state, list positions, labeled controls, adjustable seek slider, tab navigation and text sizing | End-to-end VoiceOver, high zoom and physical trackpad behavior need hands-on checks. |
-| Integration | Opt-in MCP bridge, native menus and alternate file and link handlers | Native macOS App Intents, Spotlight and the Share extension remain in the SwiftUI app. Finder and browser routing depend on the default handler. |
+This is a candidate to replace Electron. The native Mac app stays independent. The [parity report](PARITY.md) lists current verification and limitations. The desktop app has one main window and supports a resizable inspector, a local or connected Library, and an opt-in MCP bridge. macOS App Intents, Spotlight, and the Share extension belong to the SwiftUI app.
 
 The app is signed locally for development. The original benchmark below predates the Swift-backed client.
 
@@ -223,6 +229,20 @@ The Swift session retains a compact ordered array of row IDs for the current que
 ### Large-library scrolling
 
 Build the full clients as above. Start the local fixture with `node ../apple/Benchmarks/sync-fixture.mjs 10000` from this directory. Pass its printed origin to `node bench/run.mjs scale 10000 http://127.0.0.1:PORT` in a second terminal. Optionally append client names in launch order, for example `native gpui electron`. Stop the fixture after the clients exit. Repeat at 100000 and 1000000. The larger fixtures can take a long time to prepare and sync. Each launch uses a new profile. Results append to `target/full/scale.jsonl` unless overridden by `PODLIST_TRIALS`. Run `node bench/scale-results.mjs` to summarize the default file, or pass a file path.
+
+GPUI records two separate times from process launch. `usableSeconds` ends after the first populated block can scroll eight rows and the hidden window completes a draw. `firstRows` counts the Episodes available then. `readySeconds` waits for the complete catalogue, the sync indicator to clear, and the benchmark View to draw. Search indexing runs separately and can continue after either measurement. Search checks pending rows directly, so it may be slower while indexing catches up. During initial sync browsing and Search cover the imported portion of the Library.
+
+Set `PODLIST_CHECK_IDLE=1` for a 32-second check after the scroll measurements. With an unchanged fixture, the two live heartbeats must leave the Library generation unchanged and sync idle. Run `node bench/run.mjs partial` separately to verify that a queued Episode can stream before its page arrives. The local fixture holds the second catalogue page until the muted player advances, then verifies playback continues through sync.
+
+To measure first use, run `node bench/run.mjs first 10000 http://127.0.0.1:PORT native gpui` with the matching fixture. Repeat with the clients in reverse order and the other fixture sizes. The proxy holds page two until the client exits, substitutes a local silent MP3 and rejects playback uploads. Each client scrolls eight rows, checks the populated viewport and starts the ninth Episode. The driver records elapsed milliseconds from launch until the first catalogue request (`request`), the proxy sending page one (`page`), the populated scroll (`usable`), the first media request (`audio`) and playback advancing past 100 ms (`playing`). Output appends to `target/full/first.jsonl` or `PODLIST_TRIALS`. These hidden-window tests exclude display presentation and audible output.
+
+The [paired first-use runs](bench/first-use-2026-12-22.jsonl) include five fresh launches per client and size. All 30 reached playback with just 498 Episodes. At 10k, 100k and 1M, median launch-to-scroll was 1.64, 1.46 and 1.58 seconds on the native Mac client and 0.48, 0.43 and 0.48 seconds on GPUI. Corresponding launch-to-playback medians were 2.83, 2.58 and 2.69 seconds on Mac and 0.68, 0.65 and 0.73 seconds on GPUI. GPUI uses a virtual audio clock under `GPUI_CHECK`, so these times cannot establish which client produces sound sooner. Native navigates to the benchmark View and GPUI uses its initial list. The test isolates first use from the cost of ingesting later pages.
+
+For a complete import, `node bench/profile-pages.mjs 100000 http://127.0.0.1:PORT native output.jsonl` records each response and the gap from the preceding response to the next request. Use a fresh output file per run. Gaps include client activity, scheduling and transport. To isolate later writes, `node bench/import-tail.mjs 100000 http://127.0.0.1:PORT full` replays 24 synthetic pages into a temporary copy of `target/interactive/seed-100000.sqlite` using the build in `target/full`. This measures time through the next request, excluding final search indexing and shutdown. Additional build directory names run the same replay on separate copies.
+
+The [22 December 2026 GPUI runs](bench/interactive-2026-12-22.jsonl) used a synthetic local server and hidden release builds on a Mac under varying load. The `interactive` build introduced progressive sync. The `stream` build added on-demand Episode lookup for playback. Each row identifies the executable by SHA-256. Fresh launches drew a first scroll with 498 Episodes available in 0.46–1.23 s at 10k, 0.40–1.26 s at 100k and 2.97 s at 1M. The corresponding full catalogue times were 1.70–2.58 s, 42.4–59.6 s and 23 min. The 1M fresh run used only the first build. The smaller sizes ran once per build. All six launches with the optional idle check passed.
+
+The 1M fresh profile had 1,000,000 Episodes and 2,858 Podcasts at exit, with 942,144 Episodes still awaiting search indexing. A copy of that profile opened in the streaming build and drew its first populated scroll in 8.67 s. An older 1M profile took 9.09 s. These times exclude copying the test database. The separate blocked-page playback test verifies streaming and continuity without measuring time to first audio.
 
 The driver verifies the server count and opens the Benchmark Episodes View in the actual desktop clients. After four warm-ups, it scrolls down eight rows at a time for twenty samples, with an 80 ms pause before each request. It checks the first and eighth target titles and visible range. GPUI draws the scene and checks the list offset, viewport and backing titles. AppKit checks populated table cells and waits through placeholders. Chromium checks the virtualized DOM rows and bounds. Each endpoint includes different framework work. These are programmatic scroll-to-layout timings. They exclude physical trackpad input, display presentation and continuous frame pacing.
 

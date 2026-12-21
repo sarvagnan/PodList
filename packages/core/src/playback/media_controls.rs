@@ -6,6 +6,7 @@ use souvlaki::{
     MediaControlEvent, MediaControls as SouvlakiControls, MediaMetadata, MediaPlayback,
     MediaPosition, PlatformConfig, SeekDirection,
 };
+use std::num::NonZeroIsize;
 use std::sync::Mutex;
 use std::time::Duration;
 
@@ -23,33 +24,47 @@ pub enum MediaControlAction {
 
 /// Cross-platform OS media controls wrapper that degrades cleanly to no-op in
 /// headless/CI environments where an OS media session cannot be attached.
+#[derive(Default)]
 pub struct OsMediaControls {
     inner: Mutex<Option<SouvlakiControls>>,
 }
 
+fn platform_config(windows: bool, hwnd: Option<NonZeroIsize>) -> Option<PlatformConfig<'static>> {
+    // Souvlaki expects a window on Windows and panics instead of returning
+    // an error when it is missing. Other platforms do not use an HWND.
+    let hwnd = if windows {
+        Some(hwnd?.get() as *mut std::ffi::c_void)
+    } else {
+        None
+    };
+    Some(PlatformConfig {
+        dbus_name: "app.podlist.gpui",
+        display_name: "PodList",
+        hwnd,
+    })
+}
+
 impl OsMediaControls {
     pub fn try_new(on_action: impl Fn(MediaControlAction) + Send + 'static) -> Self {
+        Self::try_new_with_hwnd(None, on_action)
+    }
+
+    pub(crate) fn try_new_with_hwnd(
+        hwnd: Option<NonZeroIsize>,
+        on_action: impl Fn(MediaControlAction) + Send + 'static,
+    ) -> Self {
         // Avoid registering OS Now Playing hooks during automated/headless tests.
         if std::env::var_os("GPUI_CHECK").is_some()
             || std::env::var_os("PODLIST_HEADLESS").is_some()
         {
-            return Self {
-                inner: Mutex::new(None),
-            };
+            return Self::default();
         }
 
-        let config = PlatformConfig {
-            dbus_name: "app.podlist.gpui",
-            display_name: "PodList",
-            hwnd: None,
+        let Some(config) = platform_config(cfg!(windows), hwnd) else {
+            return Self::default();
         };
-        let mut controls = match SouvlakiControls::new(config) {
-            Ok(c) => c,
-            Err(_) => {
-                return Self {
-                    inner: Mutex::new(None),
-                };
-            }
+        let Ok(mut controls) = SouvlakiControls::new(config) else {
+            return Self::default();
         };
 
         let attached = controls.attach(move |event| {
@@ -83,9 +98,7 @@ impl OsMediaControls {
         });
 
         if attached.is_err() {
-            return Self {
-                inner: Mutex::new(None),
-            };
+            return Self::default();
         }
 
         Self {
@@ -131,5 +144,30 @@ impl MediaControls for OsMediaControls {
         if let Some(controls) = guard.as_mut() {
             let _ = controls.set_playback(MediaPlayback::Stopped);
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn windows_requires_a_real_handle_before_calling_souvlaki() {
+        assert!(platform_config(true, None).is_none());
+        let hwnd = NonZeroIsize::new(0x1248);
+        let config = platform_config(true, hwnd);
+        assert_eq!(
+            config.and_then(|c| c.hwnd).map(|p| p as isize),
+            Some(0x1248)
+        );
+        assert!(platform_config(false, None).is_some_and(|c| c.hwnd.is_none()));
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn windows_without_a_window_disables_only_os_controls() {
+        let controls = OsMediaControls::try_new(|_| {});
+        assert!(controls.inner.lock().is_ok_and(|media| media.is_none()));
+        controls.clear();
     }
 }

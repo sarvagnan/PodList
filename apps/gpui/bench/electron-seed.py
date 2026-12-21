@@ -9,8 +9,9 @@ import shutil
 import sqlite3
 import sys
 import tempfile
+import os
 
-root = Path(__file__).resolve().parents[1] / "target/full"
+root = Path(os.environ.get("PODLIST_BENCH_OUT") or Path(__file__).resolve().parents[1] / "target/full")
 source = Path(sys.argv[1]).resolve(strict=True)
 assert source.name == "podlist.db" and source.parent.name.startswith("podlist-demo-")
 template = root / "electron-template"

@@ -80,6 +80,7 @@ fn rust_session_standalone_panels_and_live_mcp_ipc_roundtrip() {
         data_dir: Some(dir.clone()),
         muted: true,
         mcp_enabled: Some(true),
+        cli_enabled: None,
         use_memory_secrets: true,
     });
 

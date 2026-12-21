@@ -1,10 +1,40 @@
+// Keep stdout available to check.mjs in verification builds.
+#![cfg_attr(
+    all(windows, not(debug_assertions), not(feature = "verify")),
+    windows_subsystem = "windows"
+)]
+
+// One running app per profile on Windows and Linux (pod-apx.47.6).
+#[cfg(any(test, not(target_os = "macos")))]
+#[cfg_attr(target_os = "macos", allow(dead_code))]
+mod activation;
+mod assets;
 #[cfg(feature = "verify")]
 mod desktop;
+mod editors;
+mod feeds;
+mod inspector;
+mod keyboard;
 mod menus;
+mod notes;
 mod panels;
+mod player;
+mod podcast;
+mod prefs;
+mod queue;
 mod ranges;
 mod selection;
+mod text;
+// Text fields, drafts and the View editor (pod-apx.44.8).
+mod drafts;
+mod fields;
+mod filters;
+mod input;
+mod view_editor;
+// Devices and Bring Over (pod-apx.44.9).
+mod devices;
 use panels::PromptState;
+use podlist_core::domain::types::PodcastFilterMode;
 use selection::Selection;
 mod session;
 mod ui;
@@ -14,7 +44,12 @@ mod verify;
 use base64::prelude::*;
 use gpui::{prelude::*, *};
 use session::{Event, Library, PanelState, Player, send};
-use std::{cell::RefCell, collections::HashMap, sync::Arc};
+use std::{
+    cell::RefCell,
+    collections::HashMap,
+    sync::Arc,
+    time::{Duration, Instant},
+};
 use ui::Palette;
 
 struct Client {
@@ -26,8 +61,12 @@ struct Client {
     player: Player,
     selected: Option<usize>,
     notes: String,
+    notes_cache: notes::NotesCache,
+    resizing_panel: bool,
     message: String,
     focus: FocusHandle,
+    keys: keyboard::ListKeys,
+    created_view: Option<String>,
     scroll: UniformListScrollHandle,
     colors: Palette,
     covers: RefCell<HashMap<String, Option<Arc<Image>>>>,
@@ -43,6 +82,43 @@ struct Client {
     panel: PanelState,
     prompt: Option<PromptState>,
     subscribe_input: String,
+    /// Text field values by name and the one receiving keys.
+    fields: HashMap<&'static str, text::TextField>,
+    editing: Option<&'static str>,
+    menu_editing: bool,
+    /// The Tools panel for the open item renders in the inspector column.
+    dock: Option<String>,
+    confirm: Option<editors::Confirm>,
+    toast: Option<editors::Toast>,
+    shortcuts: bool,
+    speed_menu: bool,
+    /// Keyboard focus for the player's Speed and Sleep menus.
+    player_focus: RefCell<player::MenuFocus>,
+    prefs: prefs::Prefs,
+    display: prefs::Display,
+    /// Unsubscribe armed for this Podcast until the time passes.
+    armed: Option<(String, Instant)>,
+    /// Include or exclude chosen in the View editor before any Podcast.
+    pod_mode: Option<PodcastFilterMode>,
+    /// Window width from the last render, for the web breakpoints.
+    viewport: std::cell::Cell<f32>,
+    /// An Episode was opened while browsing, so it replaces the target Playlist.
+    opened: bool,
+    /// The sidebar is open as a sheet over a narrow window.
+    sidebar_sheet: bool,
+    /// A sidebar section page (library, trash, views, playlists) fills the main area.
+    page: Option<&'static str>,
+    /// The Playlist header's Listening Timeline tab is chosen.
+    timeline_tab: bool,
+    queue: queue::QueueState,
+    /// Text field geometry, drag selection, drafts and View editor state.
+    input: input::InputState,
+    /// Feed refresh and OPML import progress.
+    feeds: feeds::FeedState,
+    /// Podcasts ticked on the Library page for a bulk Download Rule change.
+    library_ticks: podcast::Ticks,
+    /// The Devices window and Bring Over.
+    connection: devices::ConnectionState,
 }
 
 impl Client {
@@ -53,6 +129,34 @@ impl Client {
     ) -> Self {
         let focus = cx.focus_handle().tab_index(0).tab_stop(true);
         focus.focus(window, cx);
+        let prefs = prefs::Prefs::load();
+        // Expire toasts and the armed Unsubscribe without a timer per notice.
+        cx.spawn(async move |this, cx| {
+            loop {
+                cx.background_executor()
+                    .timer(Duration::from_millis(500))
+                    .await;
+                if this
+                    .update(cx, |c, cx| {
+                        let display = prefs::Display::system();
+                        if display != c.display {
+                            c.display = display;
+                            cx.notify();
+                        }
+                        if c.toast.as_ref().is_some_and(|t| {
+                            t.at.elapsed() >= Duration::from_secs(editors::TOAST_SECONDS)
+                        }) {
+                            c.toast = None;
+                            cx.notify();
+                        }
+                    })
+                    .is_err()
+                {
+                    break;
+                }
+            }
+        })
+        .detach();
         cx.spawn(async move |this, cx| {
             while let Ok(event) = events.recv().await {
                 if this
@@ -62,8 +166,13 @@ impl Client {
                             client.event_number += 1;
                         }
                         match event {
-                            Event::Sidebar => client.sidebar_hidden = !client.sidebar_hidden,
-                            Event::Inspector => client.inspector_hidden = !client.inspector_hidden,
+                            Event::Sidebar => {
+                                client.sidebar_hidden = !client.sidebar_hidden;
+                                client.save_prefs();
+                            }
+                            Event::Inspector => {
+                                client.toggle_inspector();
+                            }
                             Event::Closed => cx.quit(),
                             Event::SelectAll => client.select_all(),
                             Event::Artwork { url, png } => {
@@ -94,21 +203,49 @@ impl Client {
                                     }
                                 }
                             }
-                            Event::Player(player) => client.player = player,
+                            Event::TitleMatch {
+                                generation,
+                                request,
+                                index,
+                                scanned,
+                            } => {
+                                client.title_match(generation, request, index, scanned, cx);
+                            }
+                            Event::Player(player) => {
+                                if player.speed != client.player.speed
+                                    || player.sleep != client.player.sleep
+                                    || player.sleep_mode != client.player.sleep_mode
+                                    || player.chapter_list.is_empty()
+                                        != client.player.chapter_list.is_empty()
+                                {
+                                    menus::update(
+                                        cx,
+                                        &client.library,
+                                        &player,
+                                        client.has_created_view(&client.library),
+                                        client.feeds.refreshing(),
+                                        client.can_show_restored(&client.library),
+                                        client.editing.is_some(),
+                                    );
+                                }
+                                client.player = player;
+                            }
                             Event::Notes { id, notes } => {
+                                client.queue.accept_notes(&id, &notes);
                                 if client.current().is_some_and(|r| r.id == id) {
                                     client.notes = notes;
                                 }
                             }
-                            Event::Error { message } | Event::Notice { message } => {
-                                client.message = message;
-                            }
+                            Event::Error { message } => client.message = message,
+                            Event::Notice { message } => client.show_toast(message, false),
                             Event::Prompt {
                                 prompt,
                                 title,
                                 value,
                                 target_id,
                             } => {
+                                client.confirm = None;
+                                client.begin_edit("prompt", &value);
                                 client.prompt = Some(PromptState {
                                     kind: prompt,
                                     title,
@@ -116,20 +253,34 @@ impl Client {
                                     target_id,
                                 });
                             }
-                            Event::Panel(panel) => {
-                                if let PanelState::Subscribe { ref query, .. } = panel
-                                    && !query.is_empty()
-                                {
-                                    client.subscribe_input = query.clone();
+                            Event::Panel(panel) => client.accept_panel(panel),
+                            Event::FeedRefresh(status) => {
+                                let running = client.feeds.refreshing();
+                                client.accept_feed_refresh(status, cx);
+                                if running != client.feeds.refreshing() {
+                                    menus::update(
+                                        cx,
+                                        &client.library,
+                                        &client.player,
+                                        client.has_created_view(&client.library),
+                                        !running,
+                                        client.can_show_restored(&client.library),
+                                        client.editing.is_some(),
+                                    );
                                 }
-                                client.panel = panel;
                             }
+                            Event::OpmlImport(status) => client.accept_opml(status),
                             Event::Clipboard { text } => {
                                 cx.write_to_clipboard(ClipboardItem::new_string(text));
                             }
                             Event::OpenUrl { url } => {
                                 cx.open_url(&url);
                             }
+                            event @ (Event::Devices(_) | Event::BringOver(_)) => {
+                                client.connection_event(event, cx)
+                            }
+                            #[allow(unreachable_patterns)]
+                            other => client.queue_event(other, cx),
                         }
                         cx.notify();
                     })
@@ -144,7 +295,10 @@ impl Client {
             #[cfg(feature = "verify")]
             event_number: 0,
             covers: Default::default(),
+            player_focus: Default::default(),
             focus,
+            keys: keyboard::ListKeys::new(cx),
+            created_view: None,
             scroll: UniformListScrollHandle::new(),
             ranges: Default::default(),
             sections: [2, 3, 4],
@@ -155,20 +309,44 @@ impl Client {
             player: Player::default(),
             selected: None,
             notes: String::new(),
+            notes_cache: Default::default(),
+            resizing_panel: false,
             message: String::new(),
-            colors: Palette::new(window),
+            colors: Palette::pick(window, prefs.appearance),
             chooser: false,
             timer: false,
             multi: Selection::default(),
             menu: false,
             expanded: false,
-            sidebar_hidden: false,
-            inspector_hidden: false,
-            zoom: 1.,
+            sidebar_hidden: prefs.sidebar_hidden,
+            inspector_hidden: prefs.inspector_hidden,
+            zoom: prefs.zoom,
             swipe: None,
             panel: PanelState::None,
             prompt: None,
             subscribe_input: String::new(),
+            fields: HashMap::new(),
+            editing: None,
+            menu_editing: false,
+            dock: None,
+            confirm: None,
+            toast: None,
+            shortcuts: false,
+            speed_menu: false,
+            prefs,
+            display: prefs::Display::system(),
+            armed: None,
+            pod_mode: None,
+            viewport: std::cell::Cell::new(1200.),
+            opened: false,
+            sidebar_sheet: false,
+            page: None,
+            timeline_tab: false,
+            queue: Default::default(),
+            input: input::InputState::load(),
+            feeds: Default::default(),
+            library_ticks: Default::default(),
+            connection: Default::default(),
         }
     }
 
@@ -176,8 +354,41 @@ impl Client {
         self.selected.and_then(|i| self.ranges.get(i))
     }
 
+    fn has_created_view(&self, library: &Library) -> bool {
+        self.created_view.as_ref().is_some_and(|key| {
+            library
+                .items
+                .iter()
+                .any(|i| i.scope == "view" && i.key == *key)
+        })
+    }
+
     fn update_library(&mut self, mut next: Library, cx: &mut Context<Self>) {
         let lib = &self.library;
+        let available = self.has_created_view(lib);
+        let previously_restored = self.can_show_restored(lib);
+        if lib.source != next.source {
+            self.created_view = None;
+            self.queue = Default::default();
+        }
+        let restored = self.can_show_restored(&next);
+        let created = self.has_created_view(&next);
+        if lib.undo_title != next.undo_title
+            || lib.redo_title != next.redo_title
+            || available != created
+            || lib.source != next.source
+            || previously_restored != restored
+        {
+            menus::update(
+                cx,
+                &next,
+                &self.player,
+                created,
+                self.feeds.refreshing(),
+                restored,
+                self.editing.is_some(),
+            );
+        }
         let navigated = (&lib.scope, &lib.key, &lib.query, &lib.source)
             != (&next.scope, &next.key, &next.query, &next.source);
         let selected = (next.total > 0).then_some(next.selection);
@@ -189,13 +400,26 @@ impl Client {
             });
         if lib.source != next.source {
             self.covers.get_mut().clear();
+            self.notes_cache = Default::default();
         }
         if navigated || next.revision != lib.revision || next.total != lib.total {
             self.multi = Selection::default();
             self.menu = false;
         }
         if navigated {
+            self.keys.clear();
+            if self.dock.as_deref() != Some(next.key.as_str()) || next.key.is_empty() {
+                self.close_dock();
+            }
+            self.pod_mode = None;
+            self.armed = None;
             self.expanded = false;
+            self.opened = false;
+            self.leave_page();
+            self.sidebar_sheet = false;
+            if next.scope != "playlist" {
+                self.timeline_tab = false;
+            }
             self.scroll = UniformListScrollHandle::new();
             if let Some(i) = selected {
                 self.scroll.scroll_to_item(i, ScrollStrategy::Nearest);
@@ -214,6 +438,7 @@ impl Client {
             self.notes.clear();
             self.load_notes();
         }
+        self.library_shown();
         cx.notify();
     }
 
@@ -253,12 +478,18 @@ impl Client {
     }
 
     fn select(&mut self, index: usize, cx: &mut Context<Self>) {
+        self.keys.clear();
+        self.select_match(index, cx);
+    }
+
+    fn select_match(&mut self, index: usize, cx: &mut Context<Self>) {
         if index >= self.library.total {
             return;
         }
         self.menu = false;
         self.expanded = false;
         self.multi = Selection::default();
+        self.close_inspected();
         self.selected = Some(index);
         self.chooser = false;
         self.notes.clear();
@@ -285,8 +516,150 @@ impl Client {
         }
     }
 
+    /// Getting Started shows on the opening screen until a Subscription
+    /// exists or it is skipped. Loading never counts as an empty Library.
+    fn show_guide(&self) -> bool {
+        !self.prefs.guide_dismissed
+            && !self.library.busy
+            && !self.library.source.is_empty()
+            && !self.library.items.iter().any(|i| i.scope == "podcast")
+    }
+
+    pub(crate) fn save_prefs(&mut self) {
+        self.prefs.zoom = self.zoom;
+        self.prefs.sidebar_hidden = self.sidebar_hidden;
+        self.prefs.inspector_hidden = self.inspector_hidden;
+        self.prefs.save();
+    }
+
+    fn set_zoom(&mut self, zoom: f32, cx: &mut Context<Self>) {
+        self.zoom = (zoom * 10.).round() / 10.;
+        self.zoom = self.zoom.clamp(0.8, 1.5);
+        self.save_prefs();
+        cx.notify();
+    }
+
+    /// Accept a panel snapshot from the session, docking item editors.
+    fn accept_panel(&mut self, panel: PanelState) {
+        match &panel {
+            PanelState::Subscribe { query, .. } => {
+                if !matches!(self.panel, PanelState::Subscribe { .. }) || self.editing.is_none() {
+                    let value = if query.is_empty() {
+                        self.subscribe_input.clone()
+                    } else {
+                        query.clone()
+                    };
+                    self.begin_edit("subscribe", &value);
+                    self.subscribe_input = value;
+                }
+            }
+            PanelState::Tools(t)
+                if !t.focus_key.is_empty()
+                    && self.dock.as_deref() == Some(t.focus_key.as_str()) => {}
+            PanelState::Tools(t) => {
+                self.dock = None;
+                self.page = Some(panels::tab_page(&t.tab));
+                self.opened = false;
+            }
+            _ => {
+                self.dock = None;
+                if self
+                    .editing
+                    .is_some_and(|e| e == "subscribe" || fields::DOCK_FIELDS.contains(&e))
+                {
+                    self.editing = None;
+                }
+            }
+        }
+        self.panel = panel;
+    }
+
+    fn find_here(&mut self) {
+        if matches!(self.library.scope.as_str(), "view" | "playlist" | "podcast") {
+            send("prompt", "filter", &self.library.query, 0.)
+        } else {
+            send("prompt", "search", &self.library.query, 0.)
+        }
+    }
+
+    fn go_active(&mut self) {
+        let active = self
+            .library
+            .items
+            .iter()
+            .find(|i| i.scope == "playlist" && i.active)
+            .map(|i| i.key.clone());
+        if let Some(key) =
+            active.or_else(|| (!self.player.key.is_empty()).then(|| self.player.key.clone()))
+        {
+            send("browse", "playlist", &key, 0.);
+        }
+    }
+
+    fn toggle_now_playing(&mut self, cx: &mut Context<Self>) {
+        if self.player.id.is_empty() {
+            return;
+        }
+        self.expanded = !self.expanded;
+        self.speed_menu = false;
+        self.timer = false;
+        self.menu = false;
+        self.close_dock();
+        cx.notify();
+    }
+
+    fn copy_selected_link(&mut self, cx: &mut Context<Self>) {
+        if let Some(row) = self.current() {
+            let text =
+                podlist_core::domain::links::PodListLink::Episode(row.id.clone()).to_url_string();
+            cx.write_to_clipboard(ClipboardItem::new_string(text));
+            self.show_toast("Copied episode link".into(), false);
+            cx.notify();
+        }
+    }
+
+    fn remove_selected(&mut self, cx: &mut Context<Self>) {
+        if self.playlist().is_empty() || self.library.total == 0 {
+            return;
+        }
+        let batch = self.batch();
+        let n = batch.rows_count();
+        if n == 0 {
+            return;
+        }
+        batch.apply("remove", "", None);
+        self.multi = Selection::default();
+        self.menu = false;
+        self.show_toast(
+            if n == 1 {
+                "Removed 1 Entry".into()
+            } else {
+                format!("Removed {n} Entries")
+            },
+            true,
+        );
+        cx.notify();
+    }
+
+    /// Whether keys should reach the Library bindings rather than a field or dialog.
+    fn key_context(&self) -> &'static str {
+        if self.editing.is_some()
+            || self.confirm.is_some()
+            || self.prompt.is_some()
+            || self.connection_modal()
+        {
+            "Editing"
+        } else {
+            "Library"
+        }
+    }
+
     fn key(&mut self, event: &KeyDownEvent, window: &mut Window, cx: &mut Context<Self>) {
         if self.handle_overlay_key(event, window, cx) {
+            cx.stop_propagation();
+            return;
+        }
+        if self.list_key(event, window, cx) {
             cx.stop_propagation();
             return;
         }
@@ -302,17 +675,8 @@ impl Client {
                     window.focus_next(cx)
                 }
             }
-            "w" if cmd => cx.hide(),
+            "w" if cmd => close_window(window, cx),
             "q" if cmd => send("quit", "", "", 0.),
-            "=" | "+" | "-" | "0" if cmd => {
-                self.zoom = match k.key.as_str() {
-                    "0" => 1.,
-                    "-" => self.zoom - 0.1,
-                    _ => self.zoom + 0.1,
-                }
-                .clamp(0.8, 1.5);
-                cx.notify();
-            }
             "a" if cmd && self.library.total > 0 => {
                 self.select_all();
                 cx.notify();
@@ -321,6 +685,17 @@ impl Client {
                 self.expanded = false;
                 self.inspector_hidden = false;
                 self.menu = true;
+                self.close_dock();
+                cx.notify();
+            }
+            "escape" if self.speed_menu || self.timer || self.chooser => {
+                self.speed_menu = false;
+                self.timer = false;
+                self.chooser = false;
+                cx.notify();
+            }
+            "escape" if self.docked().is_some() => {
+                self.close_dock();
                 cx.notify();
             }
             "escape" if self.menu || self.expanded || self.multi.count() > 0 => {
@@ -330,17 +705,30 @@ impl Client {
                 self.focus.focus(window, cx);
                 cx.notify();
             }
-            "f" if cmd
-                && matches!(self.library.scope.as_str(), "view" | "playlist" | "podcast")
-                && !k.modifiers.shift =>
-            {
-                send("prompt", "filter", &self.library.query, 0.)
+            "escape" if self.page == Some("library") && self.library_ticks.any() => {
+                self.library_ticks.clear();
+                cx.notify();
             }
-            "f" if cmd => send("prompt", "search", &self.library.query, 0.),
-            "n" if cmd => send("prompt", "create", "", 0.),
-            "r" if cmd => send("sync", "", "", 0.),
-            "," if cmd => send("settings", "", "", 0.),
-            "z" if cmd => send(if k.modifiers.shift { "redo" } else { "undo" }, "", "", 0.),
+            "escape" if self.page.is_some() => {
+                self.leave_page();
+                cx.notify();
+            }
+            "escape" if self.sidebar_sheet => {
+                self.sidebar_sheet = false;
+                cx.notify();
+            }
+            "escape" if self.opened && (self.playlist().is_empty() || !self.three_pane()) => {
+                self.opened = false;
+                cx.notify();
+            }
+            "escape" if self.toast.is_some() => {
+                self.toast = None;
+                cx.notify();
+            }
+            "escape" if !self.message.is_empty() => {
+                self.message.clear();
+                cx.notify();
+            }
             "up" | "down"
                 if k.modifiers.alt
                     && !self.playlist().is_empty()
@@ -363,14 +751,14 @@ impl Client {
             "down" => self.choose((index + 1).min(last), false, k.modifiers.shift, cx),
             "home" => self.select(0, cx),
             "end" => self.select(last, cx),
-            "pageup" => self.select(index.saturating_sub(8), cx),
-            "pagedown" => self.select((index + 8).min(last), cx),
-            "escape" if self.chooser || self.timer => {
-                self.chooser = false;
-                self.timer = false;
-                cx.notify();
-            }
+            "pageup" => self.select(index.saturating_sub(10), cx),
+            "pagedown" => self.select((index + 10).min(last), cx),
             "escape" if !self.library.query.is_empty() => send("filter", "", "", 0.),
+            "backspace" | "delete"
+                if !self.playlist().is_empty() && self.focus.is_focused(window) =>
+            {
+                self.remove_selected(cx)
+            }
             "enter" | "space" if !self.focus.is_focused(window) => return,
             "space" if !self.player.id.is_empty() => send("toggle", "", "", 0.),
             "enter" | "space" => {
@@ -378,16 +766,118 @@ impl Client {
                     send("play", &row.id, self.playlist(), 0.);
                 }
             }
-            "left" | "right" => send("skip", "", "", if k.key == "left" { -15. } else { 30. }),
+            "left" | "right" if !cmd => {
+                send("skip", "", "", if k.key == "left" { -15. } else { 30. })
+            }
             _ => return,
         }
         cx.stop_propagation();
     }
+
+    /// Window-local menu commands and key bindings.
+    fn actions(&self, root: Stateful<Div>, cx: &mut Context<Self>) -> Stateful<Div> {
+        root.key_context(self.key_context())
+            .on_action(|_: &menus::Minimize, w, _| w.minimize_window())
+            .on_action(|_: &menus::ZoomWindow, w, _| w.zoom_window())
+            .on_action(|_: &menus::FullScreen, w, _| w.toggle_fullscreen())
+            .on_action(|_: &menus::CloseWindow, w, cx| close_window(w, cx))
+            .on_action(
+                cx.listener(|this, _: &menus::ZoomIn, _, cx| this.set_zoom(this.zoom + 0.1, cx)),
+            )
+            .on_action(
+                cx.listener(|this, _: &menus::ZoomOut, _, cx| this.set_zoom(this.zoom - 0.1, cx)),
+            )
+            .on_action(cx.listener(|this, _: &menus::ResetZoom, _, cx| this.set_zoom(1., cx)))
+            .on_action(cx.listener(|this, _: &menus::FindHere, _, _| this.find_here()))
+            .on_action(cx.listener(|this, _: &menus::UndoText, window, cx| {
+                this.edit_menu("z", false, window, cx)
+            }))
+            .on_action(cx.listener(|this, _: &menus::RedoText, window, cx| {
+                this.edit_menu("z", true, window, cx)
+            }))
+            .on_action(cx.listener(|this, _: &menus::CutText, window, cx| {
+                this.edit_menu("x", false, window, cx)
+            }))
+            .on_action(cx.listener(|this, _: &menus::CopyText, window, cx| {
+                this.edit_menu("c", false, window, cx)
+            }))
+            .on_action(cx.listener(|this, _: &menus::PasteText, window, cx| {
+                this.edit_menu("v", false, window, cx)
+            }))
+            .on_action(cx.listener(|this, _: &menus::SelectText, window, cx| {
+                this.edit_menu("a", false, window, cx)
+            }))
+            .on_action(cx.listener(|this, _: &menus::GoActive, _, _| this.go_active()))
+            .on_action(cx.listener(|this, _: &menus::ShowRestored, window, cx| {
+                this.show_restored(window, cx)
+            }))
+            .on_action(cx.listener(|this, _: &menus::OpenCreatedView, _, _| {
+                if let Some(id) = &this.created_view
+                    && this
+                        .library
+                        .items
+                        .iter()
+                        .any(|i| i.scope == "view" && i.key == *id)
+                {
+                    send("browse", "view", id, 0.);
+                }
+            }))
+            .on_action(cx.listener(|this, _: &menus::NewView, _, cx| {
+                this.new_view();
+                cx.notify();
+            }))
+            .on_action(
+                cx.listener(|this, _: &menus::NowPlaying, _, cx| this.toggle_now_playing(cx)),
+            )
+            .on_action(cx.listener(|this, _: &menus::CopyLink, _, cx| this.copy_selected_link(cx)))
+            .on_action(cx.listener(|this, _: &menus::KeyboardShortcuts, _, cx| {
+                this.shortcuts = !this.shortcuts;
+                cx.notify();
+            }))
+    }
+}
+
+/// Desktop identity: the Wayland app id, X11 WM_CLASS and desktop file name.
+#[cfg(not(target_os = "macos"))]
+const APP_ID: &str = "app.podlist.gpui";
+
+/// Closing keeps PodList playing. macOS hides the app; GPUI cannot hide a
+/// window on Windows or Linux, so it is minimized and a relaunch restores it.
+fn close_window(window: &mut Window, cx: &mut App) {
+    if cfg!(target_os = "macos") {
+        cx.hide()
+    } else {
+        window.minimize_window()
+    }
 }
 
 fn main() {
-    let hidden = cfg!(feature = "verify");
-    let app = gpui_platform::application();
+    // Metal reads our own hidden window. X11 needs a visible test window for captures.
+    let hidden = cfg!(feature = "verify")
+        && (cfg!(target_os = "macos") || std::env::var_os("GPUI_SHOTS").is_none());
+    // Before any window: a second launch for this profile hands its request to
+    // the running PodList and exits.
+    #[cfg(not(target_os = "macos"))]
+    let launch = activation::Request::from_args(std::env::args().skip(1));
+    #[cfg(not(target_os = "macos"))]
+    let instance = match activation::claim(
+        &podlist_core::storage::cache::default_data_dir(),
+        &launch,
+    ) {
+        Ok(activation::Claim::Primary(instance)) => Some(instance),
+        Ok(activation::Claim::Forwarded) => return,
+        Ok(activation::Claim::Unreachable(error)) => {
+            eprintln!("PodList is already running for this profile but did not respond: {error}");
+            std::process::exit(1);
+        }
+        Err(error) => {
+            eprintln!(
+                "PodList could not claim its profile, so later launches open another window: {error}"
+            );
+            None
+        }
+    };
+    let app = gpui_platform::application().with_assets(assets::Assets);
     app.on_reopen(|cx| cx.activate(true));
     app.on_open_urls(|urls| {
         for url in urls {
@@ -395,23 +885,29 @@ fn main() {
         }
     });
     app.run(move |cx| {
+        #[cfg(not(target_os = "macos"))]
+        cx.set_app_identity(APP_ID, "PodList");
         menus::install(cx);
-        let events = session::open(cx);
         let bounds = Bounds::centered(None, size(px(1280.), px(800.)), cx);
         cx.on_window_closed(|cx, _| cx.quit()).detach();
         let window = cx.open_window(
             WindowOptions {
                 window_bounds: Some(WindowBounds::Windowed(bounds)),
-                window_min_size: Some(size(px(1060.), px(590.))),
+                window_min_size: Some(size(px(480.), px(520.))),
                 show: !hidden,
                 focus: !hidden,
+                #[cfg(not(target_os = "macos"))]
+                app_id: Some(APP_ID.into()),
                 ..Default::default()
             },
             move |window, cx| {
                 window.set_window_title("PodList");
+                #[cfg(not(target_os = "macos"))]
+                window.set_app_id(APP_ID);
+                let events = session::open(window, cx);
                 // Closing hides the Library. Quit still flushes playback before teardown.
-                window.on_window_should_close(cx, |_, cx| {
-                    cx.hide();
+                window.on_window_should_close(cx, |window, cx| {
+                    close_window(window, cx);
                     false
                 });
                 if !hidden {
@@ -420,6 +916,36 @@ fn main() {
                 cx.new(|cx| Client::new(events, window, cx))
             },
         );
+        // Act on this launch's own request, then on those later launches forward.
+        #[cfg(not(target_os = "macos"))]
+        let window: Task<Result<WindowHandle<Client>>> = {
+            let opening = window;
+            cx.spawn(async move |cx| {
+                let handle = opening.await?;
+                if launch != activation::Request::Activate {
+                    cx.update(|cx| activation::perform(launch, handle, cx));
+                }
+                if let Some(instance) = instance {
+                    // Keep the lock and endpoint for the life of the app.
+                    let instance = std::rc::Rc::new(instance);
+                    let quitting = instance.clone();
+                    cx.update(|cx| {
+                        cx.on_app_quit(move |_| {
+                            quitting.release();
+                            async {}
+                        })
+                        .detach()
+                    });
+                    cx.spawn(async move |cx| {
+                        while let Ok(request) = instance.requests.recv().await {
+                            cx.update(|cx| activation::perform(request, handle, cx));
+                        }
+                    })
+                    .detach();
+                }
+                Ok(handle)
+            })
+        };
         #[cfg(feature = "verify")]
         verify::run(window, cx);
         #[cfg(not(feature = "verify"))]

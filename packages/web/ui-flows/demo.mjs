@@ -82,7 +82,7 @@ const artwork = (title, color) => {
  * 16 kHz mono, each 36 bytes for 36 ms, with zeroed side info (silence). Positions and
  * seeking then behave as they would with the real audio.
  */
-const silentMp3 = (seconds) => {
+export const silentMp3 = (seconds) => {
   const frame = Buffer.alloc(36)
   frame.set([0xff, 0xf3, 0x18, 0xc0])
   const count = Math.ceil(seconds / 0.036)

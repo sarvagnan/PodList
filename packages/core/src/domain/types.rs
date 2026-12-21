@@ -611,6 +611,30 @@ pub enum Change {
 }
 
 impl Change {
+    /// These changes need ordered replay to retain Playlist history on transfer.
+    #[cfg(feature = "storage")]
+    pub(crate) fn affects_playlist_history(&self) -> bool {
+        matches!(
+            self,
+            Self::AddEntry { .. }
+                | Self::MoveEntry { .. }
+                | Self::RemoveEntry { .. }
+                | Self::SetCursor { .. }
+                | Self::ReportPosition { .. }
+                | Self::MarkPlayed { .. }
+                | Self::MarkUnplayed { .. }
+                | Self::CreatePlaylist { .. }
+                | Self::RenamePlaylist { .. }
+                | Self::SetClearOnPlayed { .. }
+                | Self::DeletePlaylist { .. }
+                | Self::RestorePlaylist { .. }
+                | Self::PurgePlaylist { .. }
+                | Self::SetActivePlaylist { .. }
+                | Self::Rewind { .. }
+                | Self::SetTrashDays { .. }
+        )
+    }
+
     pub fn tag(&self) -> &'static str {
         match self {
             Self::AddEntry { .. } => "AddEntry",

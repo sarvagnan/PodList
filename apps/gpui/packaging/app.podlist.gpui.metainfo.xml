@@ -1,0 +1,37 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!-- Software centre listing (GNOME Software, KDE Discover). Installed by debian.sh. -->
+<component type="desktop-application">
+  <id>app.podlist.gpui</id>
+  <metadata_license>MIT</metadata_license>
+  <project_license>MIT</project_license>
+  <name>PodList</name>
+  <developer id="app.podlist">
+    <name>PodList Contributors</name>
+  </developer>
+  <summary>Browse, manage and play your podcast library</summary>
+  <description>
+    <p>
+      PodList keeps Subscriptions, Playlists and Saved Views in a local library
+      that can also sync with a PodList server.
+    </p>
+    <ul>
+      <li>Import and export OPML, and open PodList links from other apps</li>
+      <li>Media keys and the desktop media controls (MPRIS)</li>
+      <li>Optional local automation for scripts and assistants</li>
+    </ul>
+  </description>
+  <launchable type="desktop-id">app.podlist.gpui.desktop</launchable>
+  <provides>
+    <binary>podlist-gpui</binary>
+    <binary>podlist</binary>
+    <mediatype>text/x-opml+xml</mediatype>
+  </provides>
+  <categories>
+    <category>Audio</category>
+    <category>Player</category>
+  </categories>
+  <content_rating type="oars-1.1"/>
+  <releases>
+    <release version="0.1.0" date="2026-12-21"/>
+  </releases>
+</component>

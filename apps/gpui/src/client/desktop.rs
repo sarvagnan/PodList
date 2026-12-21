@@ -9,8 +9,33 @@ pub async fn run(h: WindowHandle<Client>, cx: &mut AsyncApp, mode: &str) {
     let origin = std::env::var("PODLIST_URL").unwrap();
     assert!(origin.starts_with("http://127.0.0.1:"));
     send("connect", "", &origin, 0.);
-    if mode == "scale" {
+    if mode == "scale" || mode == "first" {
         return scale(h, cx).await;
+    }
+    if mode == "partial" {
+        wait(h, cx, "partial catalogue", |c| {
+            c.library.busy && c.library.total > 0 && c.library.total < 15
+        })
+        .await;
+        send("playPlaylist", "large", "", 0.);
+        wait(h, cx, "stream before second page", |c| {
+            c.library.busy
+                && c.player.title == "Long Episode 001"
+                && c.player.playing
+                && c.player.position > 0.1
+        })
+        .await;
+        println!("STREAMING");
+        wait(h, cx, "playback through sync", |c| {
+            !c.library.busy
+                && c.library.total >= 515
+                && c.player.playing
+                && c.player.title == "Long Episode 001"
+                && c.player.position > 0.5
+        })
+        .await;
+        println!("PARTIAL_OK");
+        return;
     }
     wait(h, cx, "loaded", |c| c.library.total >= 515).await;
     if mode == "return" {
@@ -152,6 +177,52 @@ pub async fn run(h: WindowHandle<Client>, cx: &mut AsyncApp, mode: &str) {
 
 async fn scale(h: WindowHandle<Client>, cx: &mut AsyncApp) {
     let count: usize = std::env::var("PODLIST_SCALE").unwrap().parse().unwrap();
+    let win: AnyWindowHandle = h.into();
+    let draw = |cx: &mut AsyncApp| {
+        win.update(cx, |_, window, cx| window.draw(cx).clear(cx))
+            .unwrap()
+    };
+    // Time a populated draw after a real scroll, without waiting for sync.
+    wait(h, cx, "first rows", |c| {
+        c.library.total >= 16 && (0..16).all(|i| c.ranges.get(i).is_some())
+    })
+    .await;
+    h.update(cx, |c, _, cx| {
+        c.scroll.scroll_to_item_strict(8, ScrollStrategy::Top);
+        cx.notify();
+    })
+    .unwrap();
+    draw(cx);
+    if std::env::var("GPUI_CHECK").as_deref() == Ok("first") {
+        let (episode, title) = h
+            .read_with(cx, |c, _| {
+                assert!(c.library.busy);
+                assert_eq!(c.library.total, count);
+                let state = c.scroll.0.borrow();
+                let size = state.last_item_size.unwrap().contents.height / count as f32;
+                let first = f32::from(-state.base_handle.offset().y) / f32::from(size);
+                let last =
+                    first + f32::from(state.base_handle.bounds().size.height) / f32::from(size);
+                assert!((first - 8.).abs() < 0.1 && last > 15.);
+                let row = c.ranges.get(8).unwrap();
+                assert!(row.title.contains("— Episode "));
+                assert!(c.ranges.get(15).unwrap().title.contains("— Episode "));
+                (row.id.clone(), row.title.clone())
+            })
+            .unwrap();
+        println!("USABLE {count}");
+        send("play", &episode, "", 0.);
+        wait(h, cx, "first playback", |c| {
+            c.library.busy && c.player.title == title && c.player.playing && c.player.position > 0.1
+        })
+        .await;
+        println!("STREAMING");
+        return;
+    }
+    println!(
+        "USABLE {}",
+        h.read_with(cx, |c, _| c.library.total).unwrap()
+    );
     wait(h, cx, "catalogue", |c| {
         c.library.total == count && !c.library.busy
     })
@@ -161,11 +232,6 @@ async fn scale(h: WindowHandle<Client>, cx: &mut AsyncApp) {
         c.library.key == "bench-catalogue" && c.library.total == count
     })
     .await;
-    let win: AnyWindowHandle = h.into();
-    let draw = |cx: &mut AsyncApp| {
-        win.update(cx, |_, window, cx| window.draw(cx).clear(cx))
-            .unwrap()
-    };
     draw(cx);
     println!("READY");
     cx.background_executor()
@@ -177,16 +243,23 @@ async fn scale(h: WindowHandle<Client>, cx: &mut AsyncApp) {
         .await;
     let mut ms = vec![];
     let mut jumps = vec![];
-    for index in (1..=24).map(|i| i * 8).chain([200, count / 2, count - 200]) {
+    // pod-apx.42 trace, one record per request including warm-ups. It only
+    // reads client state, so the timed path matches the untraced driver.
+    let launched = Instant::now();
+    let mut trace = vec![];
+    let measure = async |cx: &mut AsyncApp, index: usize, trace: &mut Vec<serde_json::Value>| {
+        let paused = Instant::now();
         cx.background_executor()
             .timer(Duration::from_millis(80))
             .await;
-        if index >= 200 {
-            println!(
-                "CHECKPOINT {}",
-                serde_json::json!({"ms":ms,"jumps":jumps,"request":index})
-            );
-        }
+        let late = paused.elapsed().as_secs_f64() * 1000. - 80.;
+        let state = |cx: &mut AsyncApp| {
+            h.read_with(cx, |c, _| {
+                (c.event_number, c.library.generation, c.library.revision)
+            })
+            .unwrap()
+        };
+        let before = state(cx);
         let start = Instant::now();
         h.update(cx, |c, _, cx| {
             c.scroll.scroll_to_item_strict(index, ScrollStrategy::Top);
@@ -194,6 +267,16 @@ async fn scale(h: WindowHandle<Client>, cx: &mut AsyncApp) {
         })
         .unwrap();
         draw(cx);
+        let first = start.elapsed().as_secs_f64() * 1000.;
+        let missing = h
+            .read_with(cx, |c, _| {
+                (index..index + 8)
+                    .filter(|&i| c.ranges.get(i).is_none())
+                    .count()
+            })
+            .unwrap();
+        let mut slowest = first;
+        let mut redraws = 0;
         // Missing ranges initially render placeholders. Include the fetch and
         // the subsequent populated layout in the measurement.
         while h
@@ -209,9 +292,36 @@ async fn scale(h: WindowHandle<Client>, cx: &mut AsyncApp) {
             cx.background_executor()
                 .timer(Duration::from_millis(1))
                 .await;
+            let t = Instant::now();
             draw(cx);
+            slowest = slowest.max(t.elapsed().as_secs_f64() * 1000.);
+            redraws += 1;
         }
         let elapsed = start.elapsed().as_secs_f64() * 1000.;
+        let after = state(cx);
+        trace.push(serde_json::json!({
+            "index": index,
+            "at": start.duration_since(launched).as_secs_f64() * 1000.,
+            "late": late,
+            "first": first,
+            "missing": missing,
+            "redraws": redraws,
+            "slowestDraw": slowest,
+            "events": after.0 - before.0,
+            "generation": after.1 != before.1,
+            "revision": after.2 != before.2,
+            "ms": elapsed,
+        }));
+        elapsed
+    };
+    for index in (1..=24).map(|i| i * 8).chain([200, count / 2, count - 200]) {
+        if index >= 200 {
+            println!(
+                "CHECKPOINT {}",
+                serde_json::json!({"ms":ms,"jumps":jumps,"request":index})
+            );
+        }
+        let elapsed = measure(cx, index, &mut trace).await;
         h.read_with(cx, |c, _| {
             let state = c.scroll.0.borrow();
             let size = state.last_item_size.unwrap().contents.height / c.library.total as f32;
@@ -241,6 +351,46 @@ async fn scale(h: WindowHandle<Client>, cx: &mut AsyncApp) {
         }
     }
     println!("IDLE_END");
+    if std::env::var_os("PODLIST_CHECK_IDLE").is_some() {
+        let generation = h.read_with(cx, |c, _| c.library.generation).unwrap();
+        cx.background_executor()
+            .timer(Duration::from_secs(32))
+            .await;
+        h.read_with(cx, |c, _| {
+            assert!(!c.library.busy && c.library.error.is_empty());
+            assert_eq!(
+                generation, c.library.generation,
+                "unchanged heartbeat refreshed the list"
+            );
+        })
+        .unwrap();
+        println!("IDLE_VERIFIED");
+    }
+    // Optional extra eight-row sweeps for pod-apx.42, after the memory sample.
+    // Each pass starts in a different uncached part of the list.
+    let passes: usize = std::env::var("PODLIST_TRACE_PASSES")
+        .ok()
+        .and_then(|v| v.parse().ok())
+        .unwrap_or(0);
+    let mut extra = vec![];
+    for pass in 0..passes {
+        let base = (pass * 7919 * 64 + 4096) % (count - 400) / 64 * 64;
+        for step in 0..24 {
+            let index = base + step * 8;
+            measure(cx, index, &mut extra).await;
+            let ok = h
+                .read_with(cx, |c, _| {
+                    c.ranges
+                        .get(index)
+                        .is_some_and(|r| r.title.ends_with(&format!("— Episode {}", index + 1)))
+                })
+                .unwrap();
+            if !ok {
+                eprintln!("Wrong episode at {index}");
+                std::process::exit(2);
+            }
+        }
+    }
     // Diagnostic only, after the unmodified run and memory samples. At each
     // position alternate which sidebar goes first. Keep the same range, row
     // count, view, selection and database for both draws.
@@ -315,7 +465,7 @@ async fn scale(h: WindowHandle<Client>, cx: &mut AsyncApp) {
     }
     println!(
         "RESULT {}",
-        serde_json::json!({"ms":ms,"jumps":jumps,"sidebar":{"podcasts":podcasts,"full":full,"limited":limited}})
+        serde_json::json!({"ms":ms,"jumps":jumps,"trace":trace,"extra":extra,"sidebar":{"podcasts":podcasts,"full":full,"limited":limited}})
     );
     cx.background_executor()
         .timer(Duration::from_millis(300))

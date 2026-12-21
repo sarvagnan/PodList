@@ -5,9 +5,12 @@ edition = "2024"
 publish = false
 default-run = "podlist-gpui"
 
+[build-dependencies]
+embed-resource = "3"
+
 [dependencies]
 gpui = "0.3.0"
-gpui_platform = { version = "0.3.0", features = ["font-kit"] }
+gpui_platform = { version = "0.3.0", features = ["font-kit", "x11", "wayland"] }
 podlist-core = { path = "../../packages/core" }
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
@@ -15,6 +18,13 @@ rodio = { version = "0.21.1", default-features = false, features = ["playback", 
 async-channel = "2"
 base64 = "0.23.1"
 ureq = { version = "3", default-features = false, features = ["json"] }
+scraper = { version = "0.29.0", default-features = false }
+url = "2"
+linkify = "0.10"
+ego-tree = "0.11"
+# Local calendar days for View date conditions (already locked via podlist-core).
+jiff = "0.2"
+raw-window-handle = "0.6"
 
 [features]
 capture = ["gpui_platform/test-support"]
@@ -42,3 +52,10 @@ panic = "deny"
 todo = "deny"
 unimplemented = "deny"
 dbg_macro = "deny"
+
+[target.'cfg(target_os = "macos")'.dependencies]
+objc2-app-kit = { version = "0.3.2", default-features = false, features = ["NSWorkspace", "NSAccessibility"] }
+
+# Per-run secret for the single-instance endpoint (src/client/activation.rs).
+[target.'cfg(windows)'.dependencies]
+uuid = { version = "1", features = ["v4"] }

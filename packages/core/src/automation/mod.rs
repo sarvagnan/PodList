@@ -11,11 +11,88 @@ use std::thread;
 
 pub const PROTOCOL_VERSION: &str = "2026-07-28";
 
-/// Request forwarded from the local MCP IPC listener into the live `RustSession`.
+/// Request forwarded from a local IPC listener into the live `RustSession`.
 pub struct AutomationCall {
     pub tool: String,
     pub arguments: Value,
+    /// Which listener accepted the call. Only [`Endpoint::Cli`] may run [`CLI_TOOLS`].
+    pub endpoint: Endpoint,
     pub reply: async_channel::Sender<Result<Value, String>>,
+}
+
+/// The two independently opt-in local listeners. MCP serves the fixed 16-tool
+/// catalog to any agent. The CLI listener serves that catalog plus a private
+/// extended set for the `podlist` command and has its own socket and setting.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Endpoint {
+    Mcp,
+    Cli,
+}
+
+/// Tools served only on the CLI listener, never listed or accepted over MCP.
+pub const CLI_TOOLS: [&str; 4] = ["redo", "seek", "set_speed", "undo"];
+
+impl Endpoint {
+    pub fn catalog(self) -> Vec<Value> {
+        match self {
+            Self::Mcp => tool_catalog(),
+            Self::Cli => cli_tool_catalog(),
+        }
+    }
+
+    fn file_stem(self) -> &'static str {
+        match self {
+            Self::Mcp => "podlist-mcp",
+            Self::Cli => "podlist-cli",
+        }
+    }
+}
+
+/// The MCP catalog plus the CLI-only tools, sorted by name.
+pub fn cli_tool_catalog() -> Vec<Value> {
+    let tool = |name: &str, description: &str, properties: Value, required: &[&str]| -> Value {
+        json!({
+            "name": name,
+            "description": description,
+            "inputSchema": {
+                "type": "object",
+                "properties": properties,
+                "required": required,
+                "additionalProperties": false
+            }
+        })
+    };
+    let mut tools = tool_catalog();
+    tools.extend([
+        tool(
+            "set_speed",
+            "Set the playback speed.",
+            json!({ "speed": { "type": "number", "minimum": 0.5, "maximum": 3.0 } }),
+            &["speed"],
+        ),
+        tool(
+            "seek",
+            "Seek to a Position in seconds, or by a signed offset. Supply exactly one.",
+            json!({
+                "position": { "type": "number", "minimum": 0, "maximum": 1_000_000 },
+                "offset": { "type": "number", "minimum": -1_000_000, "maximum": 1_000_000 }
+            }),
+            &[],
+        ),
+        tool("undo", "Undo the most recent edit.", json!({}), &[]),
+        tool(
+            "redo",
+            "Redo the most recently undone edit.",
+            json!({}),
+            &[],
+        ),
+    ]);
+    tools.sort_by(|a, b| {
+        a.get("name")
+            .and_then(Value::as_str)
+            .cmp(&b.get("name").and_then(Value::as_str))
+    });
+    tools
 }
 
 /// Returns the fixed sorted catalog of all 16 PodList MCP tools.
@@ -139,9 +216,13 @@ pub fn tool_catalog() -> Vec<Value> {
     tools
 }
 
-/// Validate tool call arguments against the fixed tool schema.
+/// Validate tool call arguments against the fixed MCP tool schema.
 pub fn validate_tool_arguments(name: &str, arguments: &Value) -> Result<(), String> {
-    let tools = tool_catalog();
+    validate_arguments(&tool_catalog(), name, arguments)
+}
+
+/// Validate tool call arguments against `tools`.
+pub fn validate_arguments(tools: &[Value], name: &str, arguments: &Value) -> Result<(), String> {
     let Some(schema) = tools
         .iter()
         .find(|t| t.get("name").and_then(Value::as_str) == Some(name))
@@ -186,9 +267,9 @@ pub fn validate_tool_arguments(name: &str, arguments: &Value) -> Result<(), Stri
                             .is_some_and(|s| !s.is_empty() && s.len() <= 8192)
                     })
             }),
-            Some("integer") => value.as_f64().is_some_and(|n| {
+            Some(kind @ ("integer" | "number")) => value.as_f64().is_some_and(|n| {
                 n.is_finite()
-                    && n.fract() == 0.0
+                    && (kind == "number" || n.fract() == 0.0)
                     && n >= rule.get("minimum").and_then(Value::as_f64).unwrap_or(0.0)
                     && n <= rule.get("maximum").and_then(Value::as_f64).unwrap_or(200.0)
             }),
@@ -203,7 +284,19 @@ pub fn validate_tool_arguments(name: &str, arguments: &Value) -> Result<(), Stri
 
 /// Handle a single stateless MCP `2026-07-28` JSON-RPC line.
 /// Returns `None` for notifications (requests with no `id`).
-pub fn handle_jsonrpc_line<F>(line: &str, mut call_tool: F) -> Option<String>
+pub fn handle_jsonrpc_line<F>(line: &str, call_tool: F) -> Option<String>
+where
+    F: FnMut(&str, Value) -> Result<Value, String>,
+{
+    handle_jsonrpc_line_for(Endpoint::Mcp, line, call_tool)
+}
+
+/// [`handle_jsonrpc_line`] serving the catalog of `endpoint`.
+pub fn handle_jsonrpc_line_for<F>(
+    endpoint: Endpoint,
+    line: &str,
+    mut call_tool: F,
+) -> Option<String>
 where
     F: FnMut(&str, Value) -> Result<Value, String>,
 {
@@ -327,7 +420,7 @@ where
         ));
     }
 
-    let tools = tool_catalog();
+    let tools = endpoint.catalog();
 
     match method {
         "server/discover" => Some(encode_result(
@@ -386,7 +479,7 @@ where
                     ));
                 }
             };
-            if let Err(msg) = validate_tool_arguments(name, &arguments) {
+            if let Err(msg) = validate_arguments(&tools, name, &arguments) {
                 return Some(encode_result(
                     id,
                     json!({
@@ -472,7 +565,13 @@ fn encode_rpc_error(id: Value, code: i64, message: &str, data: Option<Value>) ->
 // ============================================================================
 
 pub fn mcp_socket_path(data_dir: &Path) -> PathBuf {
-    let direct = data_dir.join("podlist-mcp.sock");
+    socket_path(data_dir, Endpoint::Mcp)
+}
+
+/// Unix domain socket of `endpoint` inside `data_dir`.
+pub fn socket_path(data_dir: &Path, endpoint: Endpoint) -> PathBuf {
+    let stem = endpoint.file_stem();
+    let direct = data_dir.join(format!("{stem}.sock"));
     // macOS/BSD Unix domain socket paths are capped at ~104 bytes (`SUN_LEN`).
     if direct.as_os_str().len() <= 95 {
         return direct;
@@ -481,37 +580,40 @@ pub fn mcp_socket_path(data_dir: &Path) -> PathBuf {
     let mut hasher = Sha256::new();
     hasher.update(data_dir.to_string_lossy().as_bytes());
     let hex = format!("{:x}", hasher.finalize());
-    PathBuf::from(format!("/tmp/podlist-mcp-{}.sock", &hex[..16]))
+    PathBuf::from(format!("/tmp/{stem}-{}.sock", &hex[..16]))
 }
 
 #[cfg_attr(unix, allow(dead_code))]
 pub fn mcp_port_path(data_dir: &Path) -> PathBuf {
-    data_dir.join("podlist-mcp.port")
+    port_path(data_dir, Endpoint::Mcp)
 }
 
 #[cfg_attr(unix, allow(dead_code))]
 pub fn mcp_token_path(data_dir: &Path) -> PathBuf {
-    data_dir.join("podlist-mcp.token")
+    token_path(data_dir, Endpoint::Mcp)
 }
 
-/// Running local IPC MCP listener owned by `RustSession`.
+#[cfg_attr(unix, allow(dead_code))]
+pub fn port_path(data_dir: &Path, endpoint: Endpoint) -> PathBuf {
+    data_dir.join(format!("{}.port", endpoint.file_stem()))
+}
+
+#[cfg_attr(unix, allow(dead_code))]
+pub fn token_path(data_dir: &Path, endpoint: Endpoint) -> PathBuf {
+    data_dir.join(format!("{}.token", endpoint.file_stem()))
+}
+
+/// Running local IPC listener owned by `RustSession`.
 pub struct McpListenerHandle {
     stop: Arc<AtomicBool>,
     data_dir: PathBuf,
+    endpoint: Endpoint,
 }
 
 impl McpListenerHandle {
     pub fn stop(&self) {
         self.stop.store(true, Ordering::SeqCst);
-        #[cfg(unix)]
-        {
-            let _ = fs::remove_file(mcp_socket_path(&self.data_dir));
-        }
-        #[cfg(not(unix))]
-        {
-            let _ = fs::remove_file(mcp_port_path(&self.data_dir));
-            let _ = fs::remove_file(mcp_token_path(&self.data_dir));
-        }
+        remove_endpoint_files(&self.data_dir, self.endpoint);
     }
 }
 
@@ -521,8 +623,29 @@ impl Drop for McpListenerHandle {
     }
 }
 
+fn remove_endpoint_files(data_dir: &Path, endpoint: Endpoint) {
+    #[cfg(unix)]
+    {
+        let _ = fs::remove_file(socket_path(data_dir, endpoint));
+    }
+    #[cfg(not(unix))]
+    {
+        let _ = fs::remove_file(port_path(data_dir, endpoint));
+        let _ = fs::remove_file(token_path(data_dir, endpoint));
+    }
+}
+
 /// Start the local IPC listener for `podlist-mcp` inside `data_dir`.
 pub fn start_mcp_listener(
+    data_dir: PathBuf,
+    calls: async_channel::Sender<AutomationCall>,
+) -> io::Result<McpListenerHandle> {
+    start_listener(Endpoint::Mcp, data_dir, calls)
+}
+
+/// Start the local IPC listener of `endpoint` inside `data_dir`.
+pub fn start_listener(
+    endpoint: Endpoint,
     data_dir: PathBuf,
     calls: async_channel::Sender<AutomationCall>,
 ) -> io::Result<McpListenerHandle> {
@@ -536,14 +659,14 @@ pub fn start_mcp_listener(
         use std::os::unix::fs::PermissionsExt;
         use std::os::unix::net::UnixListener;
 
-        let sock_path = mcp_socket_path(&data_dir);
+        let sock_path = socket_path(&data_dir, endpoint);
         let _ = fs::remove_file(&sock_path);
         let listener = UnixListener::bind(&sock_path)?;
         let _ = fs::set_permissions(&sock_path, fs::Permissions::from_mode(0o600));
         listener.set_nonblocking(true)?;
 
         thread::Builder::new()
-            .name("podlist-mcp-listener".into())
+            .name(format!("{}-listener", endpoint.file_stem()))
             .spawn(move || {
                 while !stop_flag.load(Ordering::SeqCst) {
                     match listener.accept() {
@@ -552,7 +675,7 @@ pub fn start_mcp_listener(
                             let calls = calls.clone();
                             let _ = thread::Builder::new()
                                 .name("podlist-mcp-conn".into())
-                                .spawn(move || handle_stream(stream, calls, None));
+                                .spawn(move || handle_stream(endpoint, stream, calls, None));
                         }
                         Err(e) if e.kind() == io::ErrorKind::WouldBlock => {
                             thread::sleep(std::time::Duration::from_millis(25));
@@ -565,7 +688,7 @@ pub fn start_mcp_listener(
                         }
                     }
                 }
-                let _ = fs::remove_file(mcp_socket_path(&dir_clone));
+                let _ = fs::remove_file(socket_path(&dir_clone, endpoint));
             })?;
     }
 
@@ -580,12 +703,12 @@ pub fn start_mcp_listener(
             uuid::Uuid::new_v4().simple(),
             uuid::Uuid::new_v4().simple()
         );
-        fs::write(mcp_port_path(&data_dir), port.to_string())?;
-        fs::write(mcp_token_path(&data_dir), &token)?;
+        fs::write(port_path(&data_dir, endpoint), port.to_string())?;
+        fs::write(token_path(&data_dir, endpoint), &token)?;
         listener.set_nonblocking(true)?;
 
         thread::Builder::new()
-            .name("podlist-mcp-listener".into())
+            .name(format!("{}-listener", endpoint.file_stem()))
             .spawn(move || {
                 while !stop_flag.load(Ordering::SeqCst) {
                     match listener.accept() {
@@ -595,7 +718,9 @@ pub fn start_mcp_listener(
                             let expected = token.clone();
                             let _ = thread::Builder::new()
                                 .name("podlist-mcp-conn".into())
-                                .spawn(move || handle_stream(stream, calls, Some(expected)));
+                                .spawn(move || {
+                                    handle_stream(endpoint, stream, calls, Some(expected))
+                                });
                         }
                         Err(e) if e.kind() == io::ErrorKind::WouldBlock => {
                             thread::sleep(std::time::Duration::from_millis(25));
@@ -608,15 +733,20 @@ pub fn start_mcp_listener(
                         }
                     }
                 }
-                let _ = fs::remove_file(mcp_port_path(&dir_clone));
-                let _ = fs::remove_file(mcp_token_path(&dir_clone));
+                let _ = fs::remove_file(port_path(&dir_clone, endpoint));
+                let _ = fs::remove_file(token_path(&dir_clone, endpoint));
             })?;
     }
 
-    Ok(McpListenerHandle { stop, data_dir })
+    Ok(McpListenerHandle {
+        stop,
+        data_dir,
+        endpoint,
+    })
 }
 
 fn handle_stream<S>(
+    endpoint: Endpoint,
     mut stream: S,
     calls: async_channel::Sender<AutomationCall>,
     auth: Option<String>,
@@ -646,12 +776,13 @@ fn handle_stream<S>(
                 if trimmed.is_empty() {
                     continue;
                 }
-                if let Some(response) = handle_jsonrpc_line(trimmed, |tool, args| {
+                if let Some(response) = handle_jsonrpc_line_for(endpoint, trimmed, |tool, args| {
                     let (reply_tx, reply_rx) = async_channel::bounded(1);
                     calls
                         .try_send(AutomationCall {
                             tool: tool.to_owned(),
                             arguments: args,
+                            endpoint,
                             reply: reply_tx,
                         })
                         .map_err(|_| "PodList is not running.".to_owned())?;
@@ -677,30 +808,67 @@ fn handle_stream<S>(
     }
 }
 
+/// Failure of [`bridge_endpoint`].
+#[derive(Debug)]
+pub enum BridgeError {
+    /// No listener accepted the connection. Nothing was sent, so a caller may
+    /// start PodList and try again.
+    Unavailable(io::Error),
+    /// The connection failed after it opened. A request may have been applied.
+    Io(io::Error),
+}
+
+impl std::fmt::Display for BridgeError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::Unavailable(e) | Self::Io(e) => e.fmt(f),
+        }
+    }
+}
+
 /// Bridge newline-delimited JSON-RPC from `input` to the running PodList IPC
 /// endpoint under `data_dir`, writing responses to `output`.
 pub fn bridge_stdio<R: io::Read, W: io::Write>(
     data_dir: &Path,
     input: R,
-    mut output: W,
+    output: W,
 ) -> io::Result<()> {
+    bridge_endpoint(data_dir, Endpoint::Mcp, input, output).map_err(|e| match e {
+        BridgeError::Unavailable(e) | BridgeError::Io(e) => e,
+    })
+}
+
+/// [`bridge_stdio`] for the listener of `endpoint`.
+pub fn bridge_endpoint<R: io::Read, W: io::Write>(
+    data_dir: &Path,
+    endpoint: Endpoint,
+    input: R,
+    mut output: W,
+) -> Result<(), BridgeError> {
     #[cfg(unix)]
     {
         use std::os::unix::net::UnixStream;
-        let sock_path = mcp_socket_path(data_dir);
-        let mut conn = UnixStream::connect(&sock_path)?;
-        bridge_connected(&mut conn, None, input, &mut output)
+        let mut conn = UnixStream::connect(socket_path(data_dir, endpoint))
+            .map_err(BridgeError::Unavailable)?;
+        bridge_connected(&mut conn, None, input, &mut output).map_err(BridgeError::Io)
     }
     #[cfg(not(unix))]
     {
         use std::net::TcpStream;
-        let port: u16 = fs::read_to_string(mcp_port_path(data_dir))?
+        let port: u16 = fs::read_to_string(port_path(data_dir, endpoint))
+            .map_err(BridgeError::Unavailable)?
             .trim()
             .parse()
-            .map_err(|_| io::Error::new(io::ErrorKind::InvalidData, "invalid MCP port"))?;
-        let token = fs::read_to_string(mcp_token_path(data_dir))?;
-        let mut conn = TcpStream::connect(("127.0.0.1", port))?;
-        bridge_connected(&mut conn, Some(token.trim()), input, &mut output)
+            .map_err(|_| {
+                BridgeError::Unavailable(io::Error::new(
+                    io::ErrorKind::InvalidData,
+                    "invalid MCP port",
+                ))
+            })?;
+        let token =
+            fs::read_to_string(token_path(data_dir, endpoint)).map_err(BridgeError::Unavailable)?;
+        let mut conn = TcpStream::connect(("127.0.0.1", port)).map_err(BridgeError::Unavailable)?;
+        bridge_connected(&mut conn, Some(token.trim()), input, &mut output).map_err(BridgeError::Io)
     }
 }
 

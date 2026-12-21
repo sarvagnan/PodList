@@ -11,10 +11,82 @@ use std::sync::{Arc, Mutex};
 use std::thread;
 use std::time::{Duration, Instant};
 
+/// What the sleep timer waits for. In [`PlaybackSnapshot::sleep`],
+/// `AfterSeconds` carries the seconds left rather than the seconds asked for.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub enum SleepMode {
     AfterSeconds(f64),
+    /// Pause where the next Chapter starts. Asked for in the last Chapter, or
+    /// in an Episode without Chapters, it becomes `EpisodeEnd`, as on the web.
+    ChapterEnd,
     EpisodeEnd,
+}
+
+/// Where the Chapter playing at `position` ends: the next Chapter's start, or
+/// `None` in the last Chapter. Uses the same half-second lead as the chapter
+/// line, so the Chapter shown is the Chapter that ends.
+pub fn chapter_end(chapters: &[Chapter], position: f64) -> Option<f64> {
+    chapters
+        .iter()
+        .map(|c| c.start)
+        .filter(|&start| start > position + 0.5)
+        .min_by(f64::total_cmp)
+}
+
+/// The worker's sleep timer: a deadline, a Chapter boundary, or the end of
+/// the Episode, never more than one at a time.
+#[derive(Debug, Default)]
+struct SleepTimer {
+    deadline: Option<Instant>,
+    chapter_end: Option<f64>,
+    episode_end: bool,
+}
+
+impl SleepTimer {
+    fn set(&mut self, mode: Option<SleepMode>, chapters: &[Chapter], position: f64) {
+        *self = Self::default();
+        match mode {
+            None => {}
+            Some(SleepMode::AfterSeconds(secs)) => {
+                self.deadline = Some(Instant::now() + Duration::from_secs_f64(secs.max(1.0)));
+            }
+            Some(SleepMode::ChapterEnd) => self.retarget(chapters, position, true),
+            Some(SleepMode::EpisodeEnd) => self.episode_end = true,
+        }
+    }
+
+    /// After a seek or a new Episode, "end of this Chapter" means the
+    /// Chapter now playing.
+    fn retarget(&mut self, chapters: &[Chapter], position: f64, force: bool) {
+        if !force && self.chapter_end.is_none() {
+            return;
+        }
+        self.chapter_end = chapter_end(chapters, position);
+        self.episode_end = self.chapter_end.is_none();
+    }
+
+    fn active(&self) -> bool {
+        self.deadline.is_some() || self.chapter_end.is_some() || self.episode_end
+    }
+
+    fn mode(&self, now: Instant) -> Option<SleepMode> {
+        if let Some(deadline) = self.deadline {
+            Some(SleepMode::AfterSeconds(
+                deadline.saturating_duration_since(now).as_secs_f64(),
+            ))
+        } else if self.chapter_end.is_some() {
+            Some(SleepMode::ChapterEnd)
+        } else if self.episode_end {
+            Some(SleepMode::EpisodeEnd)
+        } else {
+            None
+        }
+    }
+
+    fn show(&self, snapshot: &mut PlaybackSnapshot) {
+        snapshot.sleep_active = self.active();
+        snapshot.sleep = self.mode(Instant::now());
+    }
 }
 
 #[derive(Debug, Clone)]
@@ -28,6 +100,7 @@ pub struct AudioTrack {
     pub start_position: f64,
     pub duration_hint: Option<f64>,
     pub speed: f64,
+    pub skip_outro: f64,
     pub audio_settings: ResolvedAudioSettings,
     pub chapters: Vec<Chapter>,
     pub autoplay: bool,
@@ -42,6 +115,7 @@ pub enum PlaybackCommand {
     Seek(f64),
     Skip(f64),
     SetSpeed(f64),
+    SetSkipOutro(f64),
     SetAudioSettings(ResolvedAudioSettings),
     SetSleep(Option<SleepMode>),
     JumpChapter(usize),
@@ -62,6 +136,8 @@ pub struct PlaybackSnapshot {
     pub duration: f64,
     pub speed: f64,
     pub sleep_active: bool,
+    /// The sleep timer's mode, with the seconds left for a timed sleep.
+    pub sleep: Option<SleepMode>,
     pub chapters: Vec<Chapter>,
     pub error: String,
 }
@@ -80,6 +156,7 @@ impl Default for PlaybackSnapshot {
             duration: 0.0,
             speed: 1.0,
             sleep_active: false,
+            sleep: None,
             chapters: Vec::new(),
             error: String::new(),
         }
@@ -225,8 +302,8 @@ fn run_playback_worker(
     let output = open_output(muted);
     let mut decoder: Option<AudioDecoder> = None;
     let mut snapshot = PlaybackSnapshot::default();
-    let mut sleep_deadline: Option<Instant> = None;
-    let mut sleep_at_end = false;
+    let mut sleep = SleepTimer::default();
+    let mut skip_outro = 0.0;
     let mut last_emit = Instant::now();
     let mut last_virtual_tick = Instant::now();
     let mut decode_scratch: Vec<f32> = Vec::with_capacity(8192);
@@ -272,8 +349,7 @@ fn run_playback_worker(
                 }
                 PlaybackCommand::Stop => {
                     decoder = None;
-                    sleep_deadline = None;
-                    sleep_at_end = false;
+                    sleep = SleepTimer::default();
                     if let Ok(mut b) = output.shared.lock() {
                         b.playing = false;
                         b.samples.clear();
@@ -285,6 +361,7 @@ fn run_playback_worker(
                     emit(&snapshot, &events, &media_controls);
                 }
                 PlaybackCommand::Load(track) => {
+                    skip_outro = track.skip_outro.max(0.);
                     if let Ok(mut b) = output.shared.lock() {
                         b.playing = false;
                         b.samples.clear();
@@ -300,10 +377,13 @@ fn run_playback_worker(
                         position: track.start_position.max(0.0),
                         duration: track.duration_hint.unwrap_or(0.0),
                         speed: track.speed.clamp(0.5, 3.0),
-                        sleep_active: sleep_deadline.is_some() || sleep_at_end,
+                        sleep_active: false,
+                        sleep: None,
                         chapters: track.chapters.clone(),
                         error: String::new(),
                     };
+                    sleep.retarget(&snapshot.chapters, snapshot.position, false);
+                    sleep.show(&mut snapshot);
                     emit(&snapshot, &events, &media_controls);
 
                     match AudioDecoder::open(
@@ -321,6 +401,8 @@ fn run_playback_worker(
                             if track.start_position > 0.5 {
                                 let _ = dec.seek(track.start_position);
                                 snapshot.position = dec.position_seconds();
+                                sleep.retarget(&snapshot.chapters, snapshot.position, false);
+                                sleep.show(&mut snapshot);
                             }
                             snapshot.buffering = false;
                             snapshot.playing = track.autoplay;
@@ -385,6 +467,8 @@ fn run_playback_worker(
                             }
                             Err(err) => snapshot.error = err.to_string(),
                         }
+                        sleep.retarget(&snapshot.chapters, snapshot.position, false);
+                        sleep.show(&mut snapshot);
                         emit(&snapshot, &events, &media_controls);
                     }
                 }
@@ -402,9 +486,12 @@ fn run_playback_worker(
                         if let Ok(pos) = dec.seek(clamped) {
                             snapshot.position = pos;
                         }
+                        sleep.retarget(&snapshot.chapters, snapshot.position, false);
+                        sleep.show(&mut snapshot);
                         emit(&snapshot, &events, &media_controls);
                     }
                 }
+                PlaybackCommand::SetSkipOutro(seconds) => skip_outro = seconds.max(0.),
                 PlaybackCommand::SetSpeed(rate) => {
                     let clamped = rate.clamp(0.5, 3.0);
                     snapshot.speed = clamped;
@@ -419,22 +506,8 @@ fn run_playback_worker(
                     }
                 }
                 PlaybackCommand::SetSleep(mode) => {
-                    match mode {
-                        None => {
-                            sleep_deadline = None;
-                            sleep_at_end = false;
-                        }
-                        Some(SleepMode::AfterSeconds(secs)) => {
-                            sleep_deadline =
-                                Some(Instant::now() + Duration::from_secs_f64(secs.max(1.0)));
-                            sleep_at_end = false;
-                        }
-                        Some(SleepMode::EpisodeEnd) => {
-                            sleep_deadline = None;
-                            sleep_at_end = true;
-                        }
-                    }
-                    snapshot.sleep_active = sleep_deadline.is_some() || sleep_at_end;
+                    sleep.set(mode, &snapshot.chapters, snapshot.position);
+                    sleep.show(&mut snapshot);
                     emit(&snapshot, &events, &media_controls);
                 }
                 PlaybackCommand::JumpChapter(index) => {
@@ -447,6 +520,8 @@ fn run_playback_worker(
                         if let Ok(pos) = dec.seek(ch.start) {
                             snapshot.position = pos;
                         }
+                        sleep.retarget(&snapshot.chapters, snapshot.position, false);
+                        sleep.show(&mut snapshot);
                         emit(&snapshot, &events, &media_controls);
                     }
                 }
@@ -458,11 +533,11 @@ fn run_playback_worker(
         }
 
         // Check timed sleep expiration.
-        if let Some(deadline) = sleep_deadline
+        if let Some(deadline) = sleep.deadline
             && Instant::now() >= deadline
         {
-            sleep_deadline = None;
-            snapshot.sleep_active = false;
+            sleep = SleepTimer::default();
+            sleep.show(&mut snapshot);
             snapshot.playing = false;
             if let Ok(mut b) = output.shared.lock() {
                 b.playing = false;
@@ -488,11 +563,39 @@ fn run_playback_worker(
             }
         }
 
+        // End of Chapter: decode nothing past the boundary, let what is
+        // already buffered play out, then pause there.
+        if let Some(at) = sleep.chapter_end
+            && snapshot.position >= at
+        {
+            if current_buffered == 0 {
+                sleep = SleepTimer::default();
+                sleep.show(&mut snapshot);
+                snapshot.playing = false;
+                if let Ok(mut b) = output.shared.lock() {
+                    b.playing = false;
+                }
+                emit(&snapshot, &events, &media_controls);
+            } else {
+                thread::sleep(Duration::from_millis(5));
+            }
+            continue;
+        }
+
         if current_buffered < target_samples
             && let Some(dec) = decoder.as_mut()
         {
             decode_scratch.clear();
-            match dec.decode_next_into(&mut decode_scratch) {
+            // Use the usual drain/end event so queue advance and Sleep still agree.
+            let reached_outro = skip_outro > 0.
+                && snapshot.duration > 0.
+                && snapshot.position >= snapshot.duration - skip_outro;
+            let decoded = if reached_outro {
+                Ok(false)
+            } else {
+                dec.decode_next_into(&mut decode_scratch)
+            };
+            match decoded {
                 Ok(true) => {
                     snapshot.position = dec.position_seconds();
                     if let Ok(mut b) = output.shared.lock() {
@@ -506,10 +609,11 @@ fn run_playback_worker(
                         if let Ok(mut b) = output.shared.lock() {
                             b.playing = false;
                         }
-                        let ended_sleep = sleep_at_end;
-                        if sleep_at_end {
-                            sleep_at_end = false;
-                            snapshot.sleep_active = false;
+                        // Ending inside the Chapter that was to end counts too.
+                        let ended_sleep = sleep.episode_end || sleep.chapter_end.is_some();
+                        if ended_sleep {
+                            sleep = SleepTimer::default();
+                            sleep.show(&mut snapshot);
                         }
                         emit(&snapshot, &events, &media_controls);
                         let _ = events.try_send(PlaybackEvent::TrackEnded {
@@ -519,6 +623,7 @@ fn run_playback_worker(
                         });
                         continue;
                     }
+                    thread::sleep(Duration::from_millis(5));
                 }
                 Err(err) => {
                     snapshot.playing = false;
@@ -536,7 +641,85 @@ fn run_playback_worker(
 
         if last_emit.elapsed() >= Duration::from_millis(200) {
             last_emit = Instant::now();
+            sleep.show(&mut snapshot);
             emit(&snapshot, &events, &media_controls);
         }
+    }
+}
+
+#[cfg(test)]
+#[allow(clippy::panic)]
+mod tests {
+    use super::*;
+
+    fn chapters(starts: &[f64]) -> Vec<Chapter> {
+        starts
+            .iter()
+            .map(|&start| Chapter {
+                start,
+                title: String::new(),
+                artwork: None,
+                url: None,
+            })
+            .collect()
+    }
+
+    #[test]
+    fn chapter_end_is_the_next_start_with_the_chapter_lines_lead() {
+        let list = chapters(&[0.0, 60.0, 120.0]);
+        assert_eq!(chapter_end(&list, 0.0), Some(60.0));
+        assert_eq!(chapter_end(&list, 59.0), Some(60.0));
+        // Within half a second of 60 the line already shows the second Chapter.
+        assert_eq!(chapter_end(&list, 59.6), Some(120.0));
+        assert_eq!(chapter_end(&list, 130.0), None);
+        assert_eq!(chapter_end(&chapters(&[30.0]), 5.0), Some(30.0));
+        assert_eq!(chapter_end(&[], 5.0), None);
+        assert_eq!(
+            chapter_end(&chapters(&[120.0, 0.0, 60.0]), 10.0),
+            Some(60.0)
+        );
+    }
+
+    #[test]
+    fn sleep_at_chapter_end_follows_seeks_and_falls_back_to_episode_end() {
+        let list = chapters(&[0.0, 60.0, 120.0]);
+        let mut sleep = SleepTimer::default();
+        sleep.set(Some(SleepMode::ChapterEnd), &list, 10.0);
+        assert_eq!(sleep.chapter_end, Some(60.0));
+        assert_eq!(sleep.mode(Instant::now()), Some(SleepMode::ChapterEnd));
+
+        sleep.retarget(&list, 70.0, false);
+        assert_eq!(sleep.chapter_end, Some(120.0));
+
+        sleep.retarget(&list, 130.0, false);
+        assert_eq!(sleep.chapter_end, None);
+        assert!(sleep.episode_end);
+        assert_eq!(sleep.mode(Instant::now()), Some(SleepMode::EpisodeEnd));
+
+        // A seek leaves other modes alone.
+        sleep.set(Some(SleepMode::EpisodeEnd), &list, 10.0);
+        sleep.retarget(&list, 10.0, false);
+        assert_eq!(sleep.chapter_end, None);
+        assert!(sleep.episode_end);
+
+        sleep.set(Some(SleepMode::ChapterEnd), &[], 10.0);
+        assert_eq!(sleep.mode(Instant::now()), Some(SleepMode::EpisodeEnd));
+
+        sleep.set(None, &list, 10.0);
+        assert!(!sleep.active());
+        assert_eq!(sleep.mode(Instant::now()), None);
+    }
+
+    #[test]
+    fn a_timed_sleep_reports_the_seconds_left() {
+        let mut sleep = SleepTimer::default();
+        sleep.set(Some(SleepMode::AfterSeconds(600.0)), &[], 0.0);
+        let Some(SleepMode::AfterSeconds(left)) = sleep.mode(Instant::now()) else {
+            panic!("expected a timed sleep");
+        };
+        assert!(left > 595.0 && left <= 600.0, "{left}");
+        let mut snapshot = PlaybackSnapshot::default();
+        sleep.show(&mut snapshot);
+        assert!(snapshot.sleep_active);
     }
 }

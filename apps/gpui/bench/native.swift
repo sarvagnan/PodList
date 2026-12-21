@@ -82,6 +82,38 @@ import SwiftUI
         UserDefaults.standard.set(true, forKey: "PodList.inspectorVisible")
         await app.start()
         guard app.origin == nil || app.origin == base else { exit(4) }
+        if env["PODLIST_MODE"] == "first" {
+            // The fixture holds page two until this driver exits. Waiting for
+            // connect() here would measure the entire catalogue.
+            app.serverInput = base
+            Task { await app.connect() }
+            await expect("first View") {
+                app.library?.state.views.contains { $0.id == "bench-catalogue" } == true
+            }
+            window.navigate(to: .view("bench-catalogue"))
+            await expect("first page") { table != nil }
+            guard let table, let playback = app.playback else { exit(11) }
+            func populated(_ i: Int) -> NativeEpisodeTitleCell? {
+                guard table.rows(in: table.visibleRect).contains(i),
+                      let cell = table.view(atColumn: 0, row: i, makeIfNecessary: false) as? NativeEpisodeTitleCell,
+                      !cell.liveEpisodeID.isEmpty, cell.label.stringValue.contains("— Episode "),
+                      cell.bounds.width > 0 else { return nil }
+                return cell
+            }
+            await expect("first title") { populated(0) != nil }
+            table.scroll(NSPoint(x: 0, y: table.rect(ofRow: 8).minY))
+            table.layoutSubtreeIfNeeded()
+            await expect("first scroll") { populated(8) != nil && populated(15) != nil }
+            guard let id = populated(8)?.liveEpisodeID, app.syncing else { exit(12) }
+            log("USABLE \(table.numberOfRows)")
+            playback.playNow(id)
+            await expect("first playback") {
+                playback.display?.episodeID == id && playback.display?.playing == true &&
+                    (playback.display?.position ?? 0) > 0.1
+            }
+            log("STREAMING")
+            exit(0)
+        }
         if app.library == nil { app.serverInput = base; await app.connect() }
         if let count = scale {
             await expect("full catalogue") {

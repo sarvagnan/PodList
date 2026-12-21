@@ -5,6 +5,8 @@ use super::*;
 use std::time::Duration;
 thread_local! {
     pub static LOCAL_BUTTON: std::cell::Cell<Option<Point<Pixels>>> = const { std::cell::Cell::new(None) };
+    /// Layout width for the render check where the window cannot be resized.
+    pub static WIDTH: std::cell::Cell<Option<f32>> = const { std::cell::Cell::new(None) };
 }
 
 pub(super) async fn wait(
@@ -13,7 +15,13 @@ pub(super) async fn wait(
     label: &str,
     ok: impl Fn(&Client) -> bool,
 ) {
-    for _ in 0..if label == "catalogue" { 36000 } else { 400 } {
+    // PODLIST_CATALOGUE_WAIT_SECONDS extends the fresh large-library sync (default 30 min).
+    let catalogue = std::env::var("PODLIST_CATALOGUE_WAIT_SECONDS")
+        .ok()
+        .and_then(|v| v.parse::<usize>().ok())
+        .unwrap_or(1800)
+        * 20;
+    for _ in 0..if label == "catalogue" { catalogue } else { 400 } {
         if label == "artwork" {
             let win: AnyWindowHandle = h.into();
             let mut app = cx.clone();
@@ -78,8 +86,17 @@ pub fn run(window: Task<Result<WindowHandle<Client>>>, cx: &mut App) {
             send("quit", "", "", 0.);
             return;
         }
-        if matches!(mode.as_str(), "scale" | "full" | "outbound" | "return") {
+        if matches!(
+            mode.as_str(),
+            "scale" | "full" | "outbound" | "return" | "partial" | "first"
+        ) {
             super::desktop::run(h, cx, &mode).await;
+            send("quit", "", "", 0.);
+            return;
+        }
+        if mode == "render" {
+            render_states(h, cx).await;
+            println!("PASS render");
             send("quit", "", "", 0.);
             return;
         }
@@ -122,7 +139,8 @@ pub fn run(window: Task<Result<WindowHandle<Client>>>, cx: &mut App) {
                 })
                 .unwrap();
             wait(h, cx, "standalone", |c| {
-                c.library.source == "On this Mac" && !c.library.items.is_empty()
+                // "On this Mac", or "On this computer" off macOS.
+                c.library.source.starts_with("On this ") && !c.library.items.is_empty()
             })
             .await;
             send("create", "", "On my Mac", 0.);
@@ -191,6 +209,17 @@ pub fn run(window: Task<Result<WindowHandle<Client>>>, cx: &mut App) {
             assert!(origin.starts_with("http://127.0.0.1:"));
             send("connect", "", &origin, 0.);
             wait(h, cx, "connected library", |c| c.library.total >= 500).await;
+            // The local launch created a Playlist. Connecting now offers to
+            // merge it into the server. Keep the two fixture Libraries separate.
+            wait(h, cx, "Bring Over preview", |c| {
+                c.connection.bring_over.open
+            })
+            .await;
+            send("bringOver", "decline", "", 0.);
+            wait(h, cx, "keep local Library separate", |c| {
+                !c.connection_modal()
+            })
+            .await;
             let playlist = h
                 .read_with(cx, |c, _| {
                     c.library
@@ -232,7 +261,12 @@ pub fn run(window: Task<Result<WindowHandle<Client>>>, cx: &mut App) {
             })
             .await;
             send("undo", "", "", 0.);
-            wait(h, cx, "restore order", |c| c.selected == Some(1)).await;
+            wait(h, cx, "restore order", |c| {
+                c.selected == Some(1)
+                    && c.library.redo_title.is_some()
+                    && c.current().is_some_and(|r| r.id == second)
+            })
+            .await;
             let press = |key: &'static str, cx: &mut AsyncApp| {
                 window
                     .update(cx, |_, w, cx| {
@@ -250,6 +284,33 @@ pub fn run(window: Task<Result<WindowHandle<Client>>>, cx: &mut App) {
                     })
                     .unwrap();
             };
+            press("right", cx);
+            h.update(cx, |c, w, _| {
+                assert!(c.keys.actions.iter().any(|handle| handle.is_focused(w)))
+            })
+            .unwrap();
+            press("left", cx);
+            h.update(cx, |c, w, _| assert!(c.focus.is_focused(w)))
+                .unwrap();
+            for letter in [
+                "l", "o", "n", "g", "space", "e", "p", "i", "s", "o", "d", "e", "space", "4", "6",
+                "9",
+            ] {
+                press(letter, cx);
+            }
+            wait(h, cx, "title jump across pages", |c| {
+                c.selected == Some(468) && c.notes.contains("469")
+            })
+            .await;
+            h.update(cx, |c, _, cx| {
+                c.keys.clear();
+                c.select(1, cx);
+            })
+            .unwrap();
+            wait(h, cx, "return from title jump", |c| {
+                c.selected == Some(1) && c.notes.contains("002")
+            })
+            .await;
             window
                 .update(cx, |_, w, _| assert!(w.is_a11y_enabled()))
                 .unwrap();
@@ -385,14 +446,13 @@ pub fn run(window: Task<Result<WindowHandle<Client>>>, cx: &mut App) {
             wait(h, cx, "undo", |c| c.library.total == 0).await;
             send("redo", "", "", 0.);
             wait(h, cx, "redo", |c| c.library.total == 1).await;
-            send("activate", &queue, "", 0.);
+            send("playPlaylist", &queue, "", 0.);
             wait(h, cx, "active Playlist", |c| {
                 c.library.items.iter().any(|i| i.key == queue && i.active)
             })
             .await;
-            send("play", &id, &queue, 0.);
             wait(h, cx, "play", |c| {
-                c.player.playing && c.player.position > 0.2
+                c.player.id == id && c.player.playing && c.player.position > 0.2
             })
             .await;
             send("speed", "", "", 1.25);
@@ -434,12 +494,452 @@ pub fn run(window: Task<Result<WindowHandle<Client>>>, cx: &mut App) {
         let win: AnyWindowHandle = h.into();
         win.update(cx, |_, window, cx| {
             window.draw(cx).clear(cx);
-            let image = window.render_to_image().unwrap();
-            image.save(std::env::var("GPUI_IMAGE").unwrap()).unwrap();
+            // Readback is Metal-only in GPUI 0.3; other platforms skip it.
+            match window.render_to_image() {
+                Ok(image) => image.save(std::env::var("GPUI_IMAGE").unwrap()).unwrap(),
+                Err(error) if !cfg!(target_os = "macos") => println!("SKIP readback: {error}"),
+                Err(error) => panic!("readback failed: {error}"),
+            }
         })
         .unwrap();
         println!("PASS {mode}");
         send("quit", "", "", 0.);
     })
     .detach();
+}
+
+/// Fixture rows, a playing Episode with chapters and section snapshots,
+/// fed straight into the client: no session, server or audio involved.
+fn fixture_library(scope: &str, key: &str) -> Library {
+    let item = |scope: &str, key: &str, name: &str, count: usize, active: bool| {
+        podlist_core::session::Item {
+            scope: scope.into(),
+            key: key.into(),
+            name: name.into(),
+            count,
+            active,
+        }
+    };
+    let rows: Vec<session::Episode> = (0..if scope == "playlist" { 12 } else { 40 })
+        .map(|i| session::Episode {
+            id: format!("ep-{i}"),
+            title: format!("Fixture Episode {i:02} with a title long enough to truncate in a row"),
+            podcast: format!("Fixture Podcast {}", i % 4),
+            date: "21 Dec 2026".into(),
+            duration: 1800. + i as f64 * 60.,
+            position: if i % 3 == 0 { 300. } else { 0. },
+            played: i % 5 == 0,
+            starred: i % 4 == 0,
+            cursor: i == 1,
+            art: String::new(),
+            download: ["", "stored", "queued", "failed"][i % 4].into(),
+            url: "https://example.invalid/episode".into(),
+        })
+        .collect();
+    Library {
+        revision: 1,
+        editable: true,
+        generation: 1,
+        block: 40,
+        selection: 0,
+        items: vec![
+            item("view", "v1", "Starred", 10, false),
+            item("playlist", "p1", "Fixture queue", 12, true),
+            item("playlist", "p2", "Later", 3, false),
+            item("podcast", "s1", "Fixture Podcast 0", 10, false),
+            item("podcast", "s2", "Fixture Podcast 1", 10, false),
+        ],
+        total: rows.len(),
+        rows,
+        scope: scope.into(),
+        key: key.into(),
+        title: "Fixture".into(),
+        source: "Fixture Library".into(),
+        ..Default::default()
+    }
+}
+
+/// Changes the client, waits for the frame to reach the screen, then, when
+/// `GPUI_SHOTS` names a directory, saves a Metal readback on macOS or the X display elsewhere.
+async fn step(
+    h: WindowHandle<Client>,
+    cx: &AsyncApp,
+    label: &str,
+    change: impl FnOnce(&mut Client, &mut Context<Client>),
+) {
+    let mut app = cx.clone();
+    h.update(&mut app, |c, _, cx| {
+        change(c, cx);
+        cx.notify();
+    })
+    .unwrap();
+    // Hidden check windows get no frame callbacks: lay out and paint here.
+    let window: AnyWindowHandle = h.into();
+    window
+        .update(&mut app, |_, window, cx| window.draw(cx).clear(cx))
+        .unwrap();
+    cx.background_executor()
+        .timer(Duration::from_millis(150))
+        .await;
+    if let Some(dir) = std::env::var_os("GPUI_SHOTS") {
+        let file = std::path::Path::new(&dir).join(format!("{}.png", label.replace(' ', "-")));
+        #[cfg(target_os = "macos")]
+        window
+            .update(&mut app, |_, window, cx| {
+                window.draw(cx).clear(cx);
+                window.render_to_image().unwrap().save(file).unwrap();
+            })
+            .unwrap();
+        #[cfg(not(target_os = "macos"))]
+        let _ = std::process::Command::new("import")
+            .args(["-window", "root"])
+            .arg(file)
+            .status();
+    }
+    println!("OK render {label}");
+}
+
+/// Resizes the window and makes the breakpoints use the requested width.
+async fn resize(h: WindowHandle<Client>, cx: &AsyncApp, width: f32, height: f32) {
+    let mut app = cx.clone();
+    h.update(&mut app, |_, window, _| {
+        window.resize(size(px(width), px(height)))
+    })
+    .unwrap();
+    // Xvfb has no window manager to apply the resize; lay out at the width anyway.
+    WIDTH.with(|w| w.set(Some(width)));
+    cx.background_executor()
+        .timer(Duration::from_millis(500))
+        .await;
+}
+
+async fn render_states(h: WindowHandle<Client>, cx: &AsyncApp) {
+    for (width, height) in [(1440., 900.), (900., 760.), (520., 760.)] {
+        resize(h, cx, width, height).await;
+        let w = width as u32;
+        step(
+            h,
+            cx,
+            &format!("{w} 01 browse with target Playlist"),
+            |c, cx| {
+                c.update_library(fixture_library("all", ""), cx);
+                use podlist_core::session::{QueueEntry, QueueSnapshot, QueuePlaylist};
+                let entry = |i: usize| QueueEntry {
+                    id: format!("ep-{i}"), title: format!("Fixture Episode {i:02} with a long title"),
+                    podcast: format!("Fixture Podcast {}", i%4), duration: 1800., available: true, ..Default::default()
+                };
+                for role in [queue::TARGET, queue::PLAYING] {
+                    c.queue_event(Event::Queue(QueueSnapshot {
+                        role: role.into(), generation: 1, playlist_id:"p1".into(), name:"Fixture queue".into(),
+                        active: true, block: 64, upcoming: 10, current: Some(entry(1)), rows:(2..12).map(entry).collect(),
+                        playlists: vec![QueuePlaylist {id:"p1".into(), name:"Fixture queue".into(), active:true, count:12},
+                        QueuePlaylist {id:"p2".into(),name:"Later".into(),active:false,count:3}],
+                        ..Default::default()
+                    }), cx);
+                }
+                c.player = session::Player {
+                    id: "ep-1".into(),
+                    key: "p1".into(),
+                    title: "Fixture Episode 01".into(),
+                    podcast: "Fixture Podcast 1".into(),
+                    speed: 1.25,
+                    playing: true,
+                    duration: 3600.,
+                    position: 650.,
+                    sleep: true,
+                    sleep_mode: "chapter".into(),
+                    chapters: 3,
+                    chapter_list: [(0., "Intro"), (600., "Interview"), (3000., "")]
+                        .map(|(start, title)| session::Chapter {
+                            title: title.into(),
+                            start,
+                            ..Default::default()
+                        })
+                        .to_vec(),
+                    notes: "<p>Fixture <b>show notes</b> with <a href=\"https://example.org\">a link</a>.</p>".into(),
+                    ..Default::default()
+                };
+            },
+        )
+        .await;
+        let viewport = h.read_with(cx, |c, _| c.viewport.get()).unwrap();
+        assert_eq!(viewport, width, "layout width");
+        step(h, cx, &format!("{w} 02 opened Episode"), |c, cx| {
+            c.select(1, cx);
+            c.notes = "<p>Meet the <strong>guest</strong> and explore the <a href='https://example.org/'>transcript</a>.</p><ul><li>Introduction</li><li>Interview</li></ul>".into();
+            c.opened = true;
+        })
+        .await;
+        if w == 1440 {
+            for (width, expected) in [(180., 260.), (550., 440.), (400., 400.)] {
+                step(h, cx, &format!("{w} inspector {expected}"), |c, cx| {
+                    c.set_panel_width(width, cx);
+                    assert_eq!(c.prefs.panel_width, expected);
+                    assert_eq!(prefs::Prefs::load().panel_width, expected);
+                })
+                .await;
+            }
+        }
+        step(h, cx, &format!("{w} 03 Add to Playlist chooser"), |c, _| {
+            c.chooser = true
+        })
+        .await;
+        step(h, cx, &format!("{w} 04 bulk selection"), |c, _| {
+            c.chooser = false;
+            c.multi = selection::Selection::single(1);
+            c.multi.extend(4, 1);
+        })
+        .await;
+        step(h, cx, &format!("{w} 05 Playlist"), |c, cx| {
+            c.multi = selection::Selection::default();
+            c.update_library(fixture_library("playlist", "p1"), cx);
+        })
+        .await;
+        step(h, cx, &format!("{w} 06 Listening Timeline"), |c, cx| {
+            use podlist_core::session::{TimelineRow, TimelineSnapshot};
+            c.queue_event(
+                Event::Timeline(TimelineSnapshot {
+                    playlist_id: "p1".into(),
+                    name: "Fixture queue".into(),
+                    rows: vec![
+                        TimelineRow {
+                            kind: "day".into(),
+                            label: "Today".into(),
+                            ..Default::default()
+                        },
+                        TimelineRow {
+                            kind: "listened".into(),
+                            episode_id: "ep-1".into(),
+                            title: "Fixture Episode 01".into(),
+                            label: "09:10".into(),
+                            end_label: "09:20".into(),
+                            to: 600.,
+                            at: 1,
+                            end: 600001,
+                            ..Default::default()
+                        },
+                    ],
+                }),
+                cx,
+            );
+            c.timeline_tab = true
+        })
+        .await;
+        step(h, cx, &format!("{w} 07 speed menu"), |c, _| {
+            c.timeline_tab = false;
+            c.speed_menu = true;
+        })
+        .await;
+        step(h, cx, &format!("{w} 08 sleep menu"), |c, _| {
+            c.speed_menu = false;
+            c.timer = true;
+        })
+        .await;
+        step(h, cx, &format!("{w} 09 Now Playing drawer"), |c, _| {
+            c.timer = false;
+            c.expanded = true;
+        })
+        .await;
+        for (n, page) in ["library", "trash", "views", "playlists"]
+            .into_iter()
+            .enumerate()
+        {
+            step(h, cx, &format!("{w} 1{n} {page} page"), |c, _| {
+                c.expanded = false;
+                c.page = Some(page);
+                c.panel = PanelState::Tools(session::ToolsSnapshot {
+                    tab: panels::page_tab(page).into(),
+                    views: vec![session::ToolViewRow {
+                        id: "v1".into(),
+                        name: "Starred".into(),
+                        count: 10,
+                        ..Default::default()
+                    }],
+                    playlists: vec![session::ToolPlaylistRow {
+                        id: "p1".into(),
+                        name: "Fixture queue".into(),
+                        count: 12,
+                        active: true,
+                        ..Default::default()
+                    }],
+                    podcasts: ["The weekly discussion", "Recipes from the field"]
+                        .into_iter()
+                        .enumerate()
+                        .map(|(i, name)| session::ToolPodcastRow {
+                            id: format!("s{i}"),
+                            title: name.into(),
+                            episodes: 20,
+                            unplayed: 9,
+                            download_mode: if i == 0 { "never" } else { "allNew" }.into(),
+                            ..Default::default()
+                        })
+                        .collect(),
+                    trash: vec![podlist_core::session::ToolTrashRow {
+                        id: "p3".into(),
+                        name: "Old favourites".into(),
+                        count: 5,
+                        deleted_at: 1_798_000_000_000,
+                    }],
+                    ..Default::default()
+                });
+            })
+            .await;
+        }
+        step(h, cx, &format!("{w} 14 sidebar sheet"), |c, _| {
+            c.page = None;
+            c.panel = PanelState::None;
+            c.sidebar_sheet = true;
+        })
+        .await;
+        step(h, cx, &format!("{w} 15 settings"), |c, _| {
+            c.sidebar_sheet = false;
+            c.panel = PanelState::Settings(Default::default());
+        })
+        .await;
+        step(h, cx, &format!("{w} 16 stats"), |c, _| {
+            c.panel = PanelState::Stats(Default::default())
+        })
+        .await;
+        step(h, cx, &format!("{w} 17 guide"), |c, _| {
+            c.panel = PanelState::Guide
+        })
+        .await;
+        step(h, cx, &format!("{w} 18 shortcuts and toast"), |c, _| {
+            c.panel = PanelState::None;
+            c.shortcuts = true;
+            c.show_toast("Removed 2 Entries".into(), true);
+        })
+        .await;
+        step(h, cx, &format!("{w} 19 confirm"), |c, _| {
+            c.shortcuts = false;
+            c.ask(editors::Confirm {
+                title: "Delete the View?".into(),
+                detail: "Undo brings it back.".into(),
+                button: "Delete View",
+                action: "deleteView",
+                id: "v1".into(),
+                value: String::new(),
+                number: 0.,
+                done: "Deleted View".into(),
+                undoable: true,
+            });
+        })
+        .await;
+        step(h, cx, &format!("{w} 20 reset"), |c, _| {
+            c.confirm = None;
+            c.toast = None;
+        })
+        .await;
+        use podlist_core::session::{
+            BringOverPreview, BringOverSnapshot, DeviceRow, DevicesSnapshot, FeedRefreshStatus,
+            PodcastPreview, PreviewEpisode,
+        };
+        step(h, cx, &format!("{w} 21 Devices"), |c, _| {
+            let me = DeviceRow {
+                id: "this".into(),
+                name: "Desktop".into(),
+                admin: true,
+                current: true,
+                ..Default::default()
+            };
+            c.connection.devices = DevicesSnapshot {
+                open: true,
+                origin: "https://podlist.example.org".into(),
+                server_name: "Test Library".into(),
+                device: Some(me.clone()),
+                devices: vec![
+                    me,
+                    DeviceRow {
+                        id: "phone".into(),
+                        name: "Phone".into(),
+                        ..Default::default()
+                    },
+                ],
+                ..Default::default()
+            };
+        })
+        .await;
+        step(h, cx, &format!("{w} 22 Bring Over"), |c, _| {
+            c.connection.devices = Default::default();
+            c.connection.bring_over = BringOverSnapshot {
+                open: true,
+                status: "offer".into(),
+                address: "https://podlist.example.org".into(),
+                preview: BringOverPreview {
+                    added_subscriptions: 4,
+                    merged_subscriptions: 2,
+                    added_episodes: 31,
+                    positions: 3,
+                    playlists: 2,
+                    entries: 8,
+                    downloads: 1,
+                    ..Default::default()
+                },
+                ..Default::default()
+            };
+        })
+        .await;
+        step(h, cx, &format!("{w} 23 Podcast preview"), |c, _| {
+            c.connection.bring_over = Default::default();
+            c.panel = PanelState::Subscribe {
+                query: "weekly".into(),
+                busy: false,
+                error: String::new(),
+                results: vec![],
+                preview: Some(PodcastPreview {
+                    phase: "loaded".into(),
+                    title: "The Weekly Discussion".into(),
+                    author: "Fixture Network".into(),
+                    feed_url: "https://example.org/feed.xml".into(),
+                    description: "A round-up of this week’s stories.".into(),
+                    episodes: vec![PreviewEpisode {
+                        title: "The cost of staying connected".into(),
+                        duration: 2240.,
+                        date: "Dec 18, 2026".into(),
+                        ..Default::default()
+                    }],
+                    ..Default::default()
+                }),
+            };
+        })
+        .await;
+        step(h, cx, &format!("{w} 24 View editor"), |c, cx| {
+            c.update_library(fixture_library("view", "v1"), cx);
+            c.open_dock("views", "v1");
+            c.panel = PanelState::Tools(session::ToolsSnapshot {
+                tab: "views".into(),
+                focus_key: "v1".into(),
+                views: vec![session::ToolViewRow {
+                    id: "v1".into(),
+                    name: "Starred".into(),
+                    count: 10,
+                    ..Default::default()
+                }],
+                ..Default::default()
+            });
+        })
+        .await;
+        step(h, cx, &format!("{w} 25 Refresh high contrast"), |c, cx| {
+            c.close_dock();
+            c.update_library(fixture_library("all", ""), cx);
+            c.prefs.high_contrast = true;
+            c.zoom = 1.5;
+            c.accept_feed_refresh(
+                FeedRefreshStatus {
+                    kind: "running".into(),
+                    checked: 4,
+                    total: 12,
+                    ..Default::default()
+                },
+                cx,
+            );
+        })
+        .await;
+        h.update(&mut cx.clone(), |c, _, cx| {
+            c.accept_feed_refresh(Default::default(), cx);
+            c.prefs.high_contrast = false;
+            c.zoom = 1.;
+        })
+        .unwrap();
+    }
 }

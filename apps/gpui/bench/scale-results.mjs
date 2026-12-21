@@ -23,6 +23,9 @@ const rows = readFileSync(
       count,
       name,
       ready,
+      usable,
+      firstRows,
+      idleVerified,
       IDLE,
       IDLE_END,
       ms,
@@ -48,6 +51,12 @@ const rows = readFileSync(
       middle: jumps[1],
       last: jumps[2]
     }
+    if (usable !== undefined) {
+      assert(usable > 0 && usable <= ready && firstRows >= 16 && firstRows <= count)
+      result.usableSeconds = usable / 1000
+      result.firstRows = firstRows
+      result.idleVerified = idleVerified === true
+    }
     if (sidebar && sidebar.podcasts > 29) {
       assert.equal(sidebar.podcasts, Math.ceil(count / 350))
       result.sidebar = {
@@ -63,6 +72,7 @@ const groups = Object.groupBy(rows, (r) => r.count + "-" + r.name + "-" + r.seed
 const report = Object.values(groups).map((group) => {
   const { name, count, seeded } = group[0]
   const timingFields = [
+    ...(group.every((r) => r.usableSeconds) ? ["usableSeconds", "firstRows"] : []),
     "readySeconds",
     "beforeMiB",
     "afterMiB",
@@ -77,6 +87,7 @@ const report = Object.values(groups).map((group) => {
     count,
     seeded,
     launches: group.length,
+    idleChecksPassed: group.filter((r) => r.idleVerified).length,
     ...medians,
     ...timing(group.flatMap((r) => r.ms)),
     range: [Math.min(...runs), Math.max(...runs)],

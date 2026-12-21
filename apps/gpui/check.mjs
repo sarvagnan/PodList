@@ -2,9 +2,10 @@ import assert from "node:assert/strict"
 import { createServer, connect } from "node:net"
 import { once } from "node:events"
 import { spawn, execFileSync } from "node:child_process"
-import { mkdtempSync, rmSync, writeFileSync } from "node:fs"
+import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs"
 import { tmpdir } from "node:os"
 import { join } from "node:path"
+import { tools as desktopTools } from "../../packages/desktop/src/automation/handler.ts"
 import { startDemo } from "../../packages/web/ui-flows/demo.mjs"
 
 const target = join(import.meta.dirname, "target")
@@ -31,15 +32,53 @@ function checkAutomation() {
     JSON.stringify({ jsonrpc: "2.0", id, method, params: { _meta, ...params } }) + "\n"
   const responses = execFileSync(mcpBinary, {
     env: { ...process.env, PODLIST_UI_DATA_DIRECTORY: profile },
-    input: send(1, "tools/list") + send(2, "tools/call", { name: "list_playlists", arguments: {} }),
+    input:
+      send(1, "tools/list") +
+      send(2, "tools/call", { name: "list_playlists", arguments: {} }) +
+      send(3, "tools/call", { name: "undo", arguments: {} }),
     timeout: 5000,
     encoding: "utf8"
   })
     .trim()
     .split("\n")
     .map((line) => JSON.parse(line))
-  assert.equal(responses.find((r) => r.id === 1)?.result?.tools.length, 16)
+  const tools = responses.find((r) => r.id === 1)?.result?.tools
+  assert.deepEqual(
+    tools.map((t) => t.name),
+    desktopTools.map((t) => t.name)
+  )
+  for (const [i, desktop] of desktopTools.entries()) {
+    const schema = structuredClone(tools[i].inputSchema)
+    // As in the native Mac client, play_episode also accepts an optional Playlist.
+    if (desktop.name === "play_episode") {
+      assert.deepEqual(schema.properties.playlist_id, { type: "string", minLength: 1 })
+      delete schema.properties.playlist_id
+    }
+    assert.deepEqual(schema, desktop.inputSchema, desktop.name)
+  }
   assert.match(JSON.stringify(responses.find((r) => r.id === 2)?.result), /On my Mac/)
+  // CLI-only actions never cross the MCP listener.
+  assert.equal(responses.find((r) => r.id === 3)?.error?.code, -32602)
+  const cli =
+    process.platform === "win32" ? mcpBinary.replace(/-mcp\.exe$/, "-cli.exe") : binary + "-cli"
+  const env = { ...process.env, PODLIST_UI_DATA_DIRECTORY: profile }
+  delete env.PODLIST_MCP_BRIDGE
+  const playlists = execFileSync(cli, ["playlists", "--json"], {
+    env,
+    timeout: 5000,
+    encoding: "utf8"
+  })
+  assert.deepEqual(
+    JSON.parse(playlists),
+    responses.find((r) => r.id === 2)?.result.structuredContent
+  )
+  // The CLI listener adds speed, seek, Undo and Redo. Speed works without a current Episode.
+  const speed = JSON.parse(
+    execFileSync(cli, ["speed", "1.25", "--json"], { env, timeout: 5000, encoding: "utf8" })
+  )
+  assert.equal(speed.speed, 1.25)
+  execFileSync(cli, ["speed", "1"], { env, timeout: 5000 })
+  console.log("PASS packaged CLI reads the isolated Playlist and sets speed through its own listener")
   console.log("PASS bundled MCP bridge and isolated Playlist read")
 }
 
@@ -49,9 +88,13 @@ function launch(mode, origin) {
       env: {
         ...process.env,
         PODLIST_UI_DATA_DIRECTORY: profile,
+        // The CLI listener is off by default and independent of MCP.
+        PODLIST_CLI_ENABLED: mode === "local" ? "1" : undefined,
         GPUI_DEMO: origin ?? "",
         GPUI_CHECK: mode,
-        GPUI_IMAGE: join(target, mode + ".png")
+        GPUI_IMAGE: join(target, mode + ".png"),
+        GPUI_SHOTS:
+          mode === "render" && process.platform === "darwin" ? join(target, "metal") : undefined
       },
       timeout: 90000,
       stdio: ["ignore", "pipe", "inherit"]
@@ -92,6 +135,10 @@ async function playlists(base) {
 }
 
 try {
+  if (process.argv.includes("--render")) {
+    if (process.platform === "darwin") mkdirSync(join(target, "metal"), { recursive: true })
+    await launch("render")
+  }
   await launch("local")
   const demo = await startDemo({ large: true })
   const proxy = createServer((socket) => {

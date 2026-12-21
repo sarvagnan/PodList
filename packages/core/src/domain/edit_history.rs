@@ -33,6 +33,11 @@ impl<Step> EditHistory<Step> {
         self.future.last()
     }
 
+    /// Undo and redo stack sizes, so a caller can tell whether a reverse ran.
+    pub fn depth(&self) -> (usize, usize) {
+        (self.past.len(), self.future.len())
+    }
+
     pub fn record(&mut self, step: Step, typing_group: Option<&str>) {
         let same_group = typing_group.is_some()
             && self.group.as_deref() == typing_group

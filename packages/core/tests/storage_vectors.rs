@@ -348,3 +348,49 @@ fn episode_order_paging_and_batch_selection_over_500_rows() {
         "Hello & world\n• Item 1"
     );
 }
+
+#[test]
+fn interrupted_index_keeps_pending_changes_searchable() {
+    #[derive(Deserialize)]
+    struct Catalogue {
+        subscriptions: Vec<Subscription>,
+        episodes: Vec<Episode>,
+    }
+    let mut data: Catalogue = read_json("views.json");
+    let mut db = LocalDatabase::open_in_memory().unwrap();
+    db.upsert_subscriptions(&data.subscriptions).unwrap();
+    db.set_meta("deferSearch", "1").unwrap();
+    db.upsert_episodes(&data.episodes).unwrap();
+    db.delete_meta("deferSearch").unwrap();
+    let (first, rest) = data.episodes.split_first_mut().unwrap();
+    first.description = "sapphire-telescope".into();
+    db.upsert_episodes(std::slice::from_ref(first)).unwrap();
+    let search = EpisodeListQuery::Search {
+        query: "sapphire".into(),
+    };
+    assert_eq!(
+        db.list_episode_ids(&search).unwrap(),
+        std::slice::from_ref(&first.id)
+    );
+    db.connection()
+        .execute("DELETE FROM episode WHERE id = ?", [&rest[0].id])
+        .unwrap();
+    assert_eq!(db.index_pending_episodes(1).unwrap(), 1);
+    assert_eq!(
+        db.list_episode_ids(&search).unwrap(),
+        std::slice::from_ref(&first.id)
+    );
+    first.description = "chrysanthemum".into();
+    db.upsert_episodes(std::slice::from_ref(first)).unwrap();
+    assert!(db.list_episode_ids(&search).unwrap().is_empty());
+    assert_eq!(
+        db.index_pending_episodes(500).unwrap(),
+        data.episodes.len() - 2
+    );
+    assert_eq!(db.index_pending_episodes(500).unwrap(), 0);
+    db.connection()
+        .execute_batch(
+            "INSERT INTO episode_search(episode_search,rank) VALUES ('integrity-check',1)",
+        )
+        .unwrap();
+}

@@ -28,7 +28,9 @@ if [ "$os" = Darwin ] && [ -z "${TOOLCHAINS:-}" ]; then
     fi
 fi
 
-cargo build --release --locked --bin podlist --bin podlist-mcp --features "$features" -j 3
+cargo build --release --locked --bin podlist --bin podlist-mcp --features "$features" -j "${CARGO_BUILD_JOBS:-3}"
+cargo build --release --locked --manifest-path ../cli/Cargo.toml --target-dir ../cli/target
+cli=../cli/target/release/podlist-cli
 
 if [ "$os" = Darwin ]; then
     bundle="target/$name.app"
@@ -37,6 +39,7 @@ if [ "$os" = Darwin ]; then
     mkdir -p "$contents/MacOS" "$contents/Resources"
     cp -f target/release/podlist "$contents/MacOS/"
     cp -f target/release/podlist-mcp "$contents/MacOS/"
+    cp -f "$cli" "$contents/MacOS/"
     cp -f ../apple/Resources/PodList.icns "$contents/Resources/"
     cat > "$contents/Info.plist" <<PLIST
 <?xml version="1.0" encoding="UTF-8"?>
@@ -58,6 +61,7 @@ PLIST
         plutil -insert CFBundleDocumentTypes -json '[{"CFBundleTypeName":"OPML","CFBundleTypeExtensions":["opml"],"CFBundleTypeRole":"Viewer","LSHandlerRank":"Alternate"}]' "$contents/Info.plist"
     fi
     codesign --force --sign - "$contents/MacOS/podlist-mcp"
+    codesign --force --sign - "$contents/MacOS/podlist-cli"
     codesign --force --sign - "$contents/MacOS/podlist"
     codesign --force --sign - "$bundle"
     codesign --verify --deep --strict "$bundle"
@@ -68,13 +72,43 @@ else
     mkdir -p "$out/bin"
     cp -f target/release/podlist "$out/bin/"
     cp -f target/release/podlist-mcp "$out/bin/"
+    cp -f "$cli" "$out/bin/"
+    cp -f assets/icons/LICENSE-lucide ../../LICENSE "$out/"
+    # One running PodList per profile receives later launches, links, OPML
+    # files and these actions (src/client/activation.rs). StartupWMClass and
+    # the installed file name match the app id the window sets.
     cat > "$out/podlist.desktop" <<DESKTOP
 [Desktop Entry]
 Type=Application
 Name=$name
+GenericName=Podcast Player
+Comment=Browse, manage and play your podcast library
+Icon=app.podlist.gpui
 Exec=podlist %u
 Categories=Audio;AudioVideo;Player;
+Keywords=podcast;episode;playlist;OPML;RSS;
 MimeType=x-scheme-handler/podlist;text/x-opml+xml;
+StartupNotify=true
+StartupWMClass=app.podlist.gpui
+SingleMainWindow=true
+Actions=play-pause;skip-back;skip-forward;active-playlist;
+
+[Desktop Action play-pause]
+Name=Play or Pause
+Exec=podlist --action=play-pause
+
+[Desktop Action skip-back]
+Name=Skip Back 15 Seconds
+Exec=podlist --action=skip-back
+
+[Desktop Action skip-forward]
+Name=Skip Forward 30 Seconds
+Exec=podlist --action=skip-forward
+
+[Desktop Action active-playlist]
+Name=Go to Active Playlist
+Exec=podlist --action=active-playlist
 DESKTOP
+    cp -f packaging/app.podlist.gpui.metainfo.xml "$out/"
     echo "$PWD/$out"
 fi

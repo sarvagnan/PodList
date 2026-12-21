@@ -125,6 +125,7 @@ fn rust_session_lifecycle_and_quit_ack() {
         data_dir: Some(dir.clone()),
         muted: true,
         mcp_enabled: Some(false),
+        cli_enabled: None,
         use_memory_secrets: true,
     });
     opened.backend.send(Command::new("start", "", "", 0.0));

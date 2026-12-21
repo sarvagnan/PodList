@@ -1,0 +1,12 @@
+# Times the queries behind one Library emission on a disposable seed copy (pod-apx.42).
+[package]
+name = "podlist-bench-probe"
+version = "0.0.0"
+edition = "2024"
+publish = false
+
+[dependencies]
+podlist-core = { path = "../../../../packages/core", default-features = false, features = ["storage"] }
+rusqlite = "*"
+
+[workspace]

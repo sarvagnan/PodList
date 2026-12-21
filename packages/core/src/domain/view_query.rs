@@ -72,7 +72,12 @@ fn order_by(sort: ViewSort) -> &'static str {
     }
 }
 
-fn build_where(f: &ViewFilter, now: i64, options: &CompileOptions) -> (Vec<String>, Vec<SqlParam>) {
+fn build_where(
+    f: &ViewFilter,
+    now: i64,
+    options: &CompileOptions,
+    local: bool,
+) -> (Vec<String>, Vec<SqlParam>) {
     let mut clauses = Vec::new();
     let mut params = Vec::new();
 
@@ -121,9 +126,15 @@ fn build_where(f: &ViewFilter, now: i64, options: &CompileOptions) -> (Vec<Strin
             let folded = mentions::fold(word);
             if options.use_fts5 && !folded.contains('\0') && folded.chars().count() >= 3 {
                 let phrase = quote_fts5_phrase(&folded);
-                clauses.push(
-                    "e.rowid IN (\n            SELECT rowid FROM episode_search WHERE episode_search MATCH ?\n            UNION\n            SELECT e2.rowid FROM episode e2\n            WHERE e2.subscription_id IN (\n              SELECT s2.id FROM subscription s2\n              WHERE s2.rowid IN (SELECT rowid FROM subscription_search WHERE subscription_search MATCH ?)\n            )\n          )"
-                        .into(),
+                // Pending documents still go through the exact LIKE predicates.
+                let pending = if local {
+                    " UNION SELECT episode_rowid FROM episode_search_pending"
+                } else {
+                    ""
+                };
+                clauses.push(format!(
+                    "e.rowid IN (\n            SELECT rowid FROM episode_search WHERE episode_search MATCH ?{pending}\n            UNION\n            SELECT e2.rowid FROM episode e2\n            WHERE e2.subscription_id IN (\n              SELECT s2.id FROM subscription s2\n              WHERE s2.rowid IN (SELECT rowid FROM subscription_search WHERE subscription_search MATCH ?)\n            )\n          )"
+                        ),
                 );
                 params.push(SqlParam::Text(phrase.clone()));
                 params.push(SqlParam::Text(phrase));
@@ -172,7 +183,7 @@ fn build_where(f: &ViewFilter, now: i64, options: &CompileOptions) -> (Vec<Strin
 }
 
 pub fn compile(view: &ViewQueryInput, now: i64, options: &CompileOptions) -> CompiledQuery {
-    let (where_clauses, mut params) = build_where(&view.filter, now, options);
+    let (where_clauses, mut params) = build_where(&view.filter, now, options, false);
     let where_sql = if where_clauses.is_empty() {
         String::new()
     } else {
@@ -193,8 +204,39 @@ pub fn compile(view: &ViewQueryInput, now: i64, options: &CompileOptions) -> Com
 }
 
 pub fn compile_count(view: &ViewQueryInput, now: i64, options: &CompileOptions) -> CompiledQuery {
+    compile_projection(view, now, options, false, true)
+}
+
+#[cfg(feature = "storage")]
+pub(crate) fn compile_local_count(
+    view: &ViewQueryInput,
+    now: i64,
+    options: &CompileOptions,
+) -> CompiledQuery {
+    compile_projection(view, now, options, true, true)
+}
+
+#[cfg(feature = "storage")]
+pub(crate) fn compile_ids(
+    view: &ViewQueryInput,
+    now: i64,
+    options: &CompileOptions,
+) -> CompiledQuery {
+    compile_projection(view, now, options, true, false)
+}
+
+// ID-only queries can use the covering sort index and skip joins exactly
+// when the count query can. Keep the server's summary projection separate.
+fn compile_projection(
+    view: &ViewQueryInput,
+    now: i64,
+    options: &CompileOptions,
+    local: bool,
+    count: bool,
+) -> CompiledQuery {
     let f = &view.filter;
-    if options.all_subscribed
+    if count
+        && options.all_subscribed
         && view.limit.is_none()
         && f.played == Some(PlayedFilter::Unplayed)
         && f.starred.is_none()
@@ -212,7 +254,7 @@ pub fn compile_count(view: &ViewQueryInput, now: i64, options: &CompileOptions) 
         };
     }
 
-    let (where_clauses, mut params) = build_where(f, now, options);
+    let (where_clauses, mut params) = build_where(f, now, options, local);
     let needs_subscription = !options.all_subscribed || f.text.is_some();
     let needs_episode_state = !options.all_subscribed || f.played.is_some() || f.starred.is_some();
 
@@ -234,6 +276,18 @@ pub fn compile_count(view: &ViewQueryInput, now: i64, options: &CompileOptions) 
     } else {
         format!("\nWHERE {}", where_clauses.join("\n  AND "))
     };
+
+    if !count {
+        let mut sql = format!(
+            "SELECT e.id\n{count_from}{where_sql}\nORDER BY {}",
+            order_by(view.sort)
+        );
+        if let Some(limit) = view.limit {
+            sql.push_str("\nLIMIT ?");
+            params.push(SqlParam::Int(limit));
+        }
+        return CompiledQuery { sql, params };
+    }
 
     if let Some(limit) = view.limit {
         params.push(SqlParam::Int(limit));

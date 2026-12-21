@@ -1,0 +1,6 @@
+bench/package.sh amended after snapshot: Metal TOOLCHAINS selection copied from apps/gpui/build.sh (harness only)
+src/client/verify.rs amended after snapshot: PODLIST_CATALOGUE_WAIT_SECONDS (harness only). GPUI binary rebuilt 2026-12-21 ~22:00 IST; all GPUI samples except the first killed fresh 1M run use it.
+bd1faad63b9fd0951af9988aeeac1850c515e74ad964b7ed51828169ced98e29  target/full/gpui.app/Contents/MacOS/gpui
+6c889b13d2afdcbf2e3b02e26400b90800a16aa88c403bf59aa22d12aefea944  target/full/native.app/Contents/MacOS/native
+2026-12-22 01:07 IST: Info.plist NSAppSleepDisabled=true added to gpui.app and native.app (binaries unchanged, same sha256). Scale series before this ran with App Nap allowed.
+cargo binary sha256 372817e757eb83dc1f5869ef3be4868ab8c7282666b24844ffc584e894384888 (unchanged; bundle executables differ only by ad-hoc signature)

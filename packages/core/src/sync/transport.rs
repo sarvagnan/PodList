@@ -20,6 +20,7 @@ pub struct HttpTransport {
     address: ServerAddress,
     access: ServerAccess,
     user_agent: String,
+    sync_agent: Agent,
 }
 
 impl HttpTransport {
@@ -28,6 +29,7 @@ impl HttpTransport {
             address,
             access,
             user_agent: "PodList Desktop".into(),
+            sync_agent: Self::agent(Duration::from_secs(15)),
         }
     }
 
@@ -87,7 +89,14 @@ impl SyncTransport for HttpTransport {
             .address
             .api_url(path)
             .map_err(|e| SyncError::InvalidResponse(e.to_string()))?;
-        let agent = Self::agent(Self::timeout_for(method, path));
+        // Keep the same connection across catalogue pages. Authorization is
+        // still looked up per request and redirects stay disabled.
+        let timeout = Self::timeout_for(method, path);
+        let agent = if timeout == Duration::from_secs(15) {
+            self.sync_agent.clone()
+        } else {
+            Self::agent(timeout)
+        };
         let auth = self.access.bearer_header(self.address.origin());
         let version_str = PROTOCOL_VERSION.to_string();
 

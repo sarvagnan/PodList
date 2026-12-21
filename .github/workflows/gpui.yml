@@ -96,11 +96,18 @@ jobs:
             libasound2-dev libdbus-1-dev libfontconfig1-dev \
             libvulkan-dev libwayland-dev libxkbcommon-dev libxkbcommon-x11-dev \
             libxcb1-dev libxcb-render0-dev libxcb-shape0-dev libxcb-xfixes0-dev \
-            pkg-config
+            pkg-config dpkg-dev desktop-file-utils appstream xvfb xauth xdotool dbus-x11 mesa-vulkan-drivers \
+            at-spi2-core python3-gi gir1.2-atspi-2.0 x11-xkb-utils ibus ibus-mozc
       - name: Install Rust toolchain
         run: |
           rustup toolchain install stable --profile minimal --component clippy,rustfmt
           rustup default stable
+      - name: Check shared PodList CLI
+        working-directory: apps/cli
+        run: |
+          cargo fmt --check
+          cargo clippy --locked --all-targets -- -D warnings
+          cargo test --locked
       - name: Format & strict Clippy (apps/gpui)
         working-directory: apps/gpui
         run: |
@@ -115,7 +122,67 @@ jobs:
       - name: Package GPUI desktop app (Unix)
         if: runner.os != 'Windows'
         run: sh apps/gpui/build.sh
+      - name: Build Debian package and verify commands
+        if: runner.os == 'Linux'
+        run: |
+          command -v appstreamcli
+          sh apps/gpui/packaging/debian.sh
+          dpkg-deb -x apps/gpui/target/podlist-gpui_*.deb "$RUNNER_TEMP/podlist"
+          "$RUNNER_TEMP/podlist/usr/bin/podlist" --help
+          test -x "$RUNNER_TEMP/podlist/usr/bin/podlist-gpui"
+          test -x "$RUNNER_TEMP/podlist/usr/bin/podlist-mcp"
+          xvfb-run -a dbus-run-session -- sh apps/gpui/packaging/check-linux.sh "$RUNNER_TEMP/podlist/usr/bin"
+      - name: Check packaged Linux accessibility and text input
+        if: runner.os == 'Linux'
+        timeout-minutes: 4
+        env:
+          PODLIST_A11Y_IME: '1'
+          LANG: C.UTF-8
+        run: |
+          # Use the system Python with Ubuntu's GObject introspection bindings.
+          PATH="/usr/bin:$PATH" bash apps/gpui/a11y/linux-atspi.sh \
+            "$RUNNER_TEMP/podlist/usr/bin/podlist-gpui" "$RUNNER_TEMP/atspi-report.json"
+      - name: Save Linux accessibility diagnostics on failure
+        if: failure() && runner.os == 'Linux'
+        uses: actions/upload-artifact@v4
+        with:
+          name: gpui-atspi-report
+          path: ${{ runner.temp }}/atspi-report.json
+          if-no-files-found: ignore
       - name: Package GPUI desktop app (Windows)
         if: runner.os == 'Windows'
         shell: pwsh
-        run: .\apps\gpui\build.ps1
+        run: |
+          if (!(Get-Command makensis -ErrorAction SilentlyContinue)) {
+            if (!(Test-Path "${env:ProgramFiles(x86)}\NSIS\makensis.exe")) {
+              choco install nsis --yes --no-progress
+              if ($LASTEXITCODE -ne 0) { throw "NSIS installation failed." }
+            }
+            "${env:ProgramFiles(x86)}\NSIS" | Out-File -Append -Encoding utf8 $env:GITHUB_PATH
+            $env:PATH += ";${env:ProgramFiles(x86)}\NSIS"
+          }
+          .\apps\gpui\build.ps1 -Installer
+          # A higher version of the same payload, to check upgrades in place.
+          Push-Location apps\gpui\packaging
+          makensis /V2 /DVERSION=99.0.0 /DVERSION_NUMERIC=99.0.0.0 "/DOUTFILE=..\target\PodList-Setup-upgrade.exe" windows.nsi
+          if ($LASTEXITCODE -ne 0) { throw "Upgrade installer build failed." }
+          Pop-Location
+      - name: Check PowerShell module and scripts (Windows)
+        if: runner.os == 'Windows'
+        shell: pwsh
+        working-directory: apps/gpui/packaging
+        run: |
+          ./windows/test-module.ps1
+          Install-Module PSScriptAnalyzer -RequiredVersion 1.23.0 -Scope CurrentUser -Force
+          $issues = @(Invoke-ScriptAnalyzer -Path . -Recurse -Severity Error) + @(Invoke-ScriptAnalyzer -Path ../build.ps1 -Severity Error)
+          $issues | Format-Table -AutoSize | Out-String | Write-Output
+          if ($issues.Count) { throw "PSScriptAnalyzer reported errors." }
+          Import-Module ../target/PodList-GPUI-windows/PowerShell/PodList -Force
+      - name: Windows install, launch, media controls, upgrade and uninstall
+        if: runner.os == 'Windows'
+        shell: pwsh
+        working-directory: apps/gpui
+        run: |
+          $setup = Get-ChildItem target\PodList-Setup-*.exe | Where-Object Name -ne "PodList-Setup-upgrade.exe"
+          if (@($setup).Count -ne 1) { throw "Expected one installer." }
+          .\packaging\check-windows.ps1 -Setup $setup.FullName -UpgradeSetup target\PodList-Setup-upgrade.exe -UpgradeVersion 99.0.0 -Launch

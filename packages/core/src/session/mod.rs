@@ -1,10 +1,20 @@
 //! Command/event session protocol shared between `podlist-core` and desktop UI
 //! shells (GPUI), plus the complete in-process portable [`RustSession`] actor.
 
+mod feeds;
+mod queue;
 mod runtime;
 
+pub use feeds::{
+    FeedCheck, FeedRefreshStatus, OpmlImportRow, OpmlImportStatus, PodcastPreview, PreviewEpisode,
+    RefreshTally, SERVER_NEEDED, checked_ago, feed_refresh_message, looks_like_feed,
+    parse_directory_results, parse_refresh_result, parse_server_preview, podcast_refresh_message,
+};
+pub use queue::{TimelineEvent, TimelineKind, timeline_events};
+
 use crate::domain::types::{
-    AudioSettings, PlaybackSettings, ResolvedAudioSettings, ViewFilter, ViewSort,
+    AudioChoices, AudioSettings, PlaybackSettings, PlaybackSettingsOverride, ResolvedAudioSettings,
+    ViewFilter, ViewSort,
 };
 use serde::{Deserialize, Serialize};
 use std::path::PathBuf;
@@ -92,6 +102,10 @@ pub struct Episode {
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct Library {
+    /// The current Playlist's rule, including on a History or filtered page.
+    pub playlist_clear_on_played: bool,
+    pub undo_title: Option<String>,
+    pub redo_title: Option<String>,
     pub revision: i64,
     pub generation: u64,
     pub block: usize,
@@ -107,6 +121,11 @@ pub struct Library {
     pub busy: bool,
     pub offset: usize,
     pub total: usize,
+    /// Edits are accepted: a Library is open. Edits are recorded locally and synced
+    /// later, so, like the web's `useCanEdit` for local clients (Electron), this stays
+    /// true offline and while sync is blocked. Shells disable Up next reordering,
+    /// removal and Rewind while it is false.
+    pub editable: bool,
 }
 
 /// Single playback chapter marker.
@@ -115,6 +134,8 @@ pub struct Library {
 pub struct Chapter {
     pub title: String,
     pub start: f64,
+    /// The Chapter's own artwork URL, or empty to show the Episode's.
+    pub art: String,
 }
 
 /// Snapshot of current playback transport state.
@@ -133,8 +154,14 @@ pub struct Player {
     pub position: f64,
     pub art: String,
     pub sleep: bool,
+    /// What the sleep timer waits for: `timer`, `chapter`, `episode`, or empty.
+    pub sleep_mode: String,
+    /// Seconds left on a `timer` sleep.
+    pub sleep_left: f64,
     pub chapters: usize,
     pub error: String,
+    /// The playing Episode's show notes as the feed gave them (HTML).
+    pub notes: String,
 }
 
 /// Snapshot for the native GPUI Settings panel.
@@ -151,6 +178,8 @@ pub struct SettingsSnapshot {
     pub trash_days: i64,
     pub mcp_enabled: bool,
     pub mcp_command: String,
+    pub cli_enabled: bool,
+    pub cli_command: String,
 }
 
 /// Directory search result row for the Add Podcasts panel.
@@ -220,15 +249,26 @@ pub struct ToolPlaylistRow {
 }
 
 /// Subscription summary inside Library Tools.
-#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct ToolPodcastRow {
     pub id: String,
     pub title: String,
     pub author: String,
     pub feed_url: String,
+    /// This Device's Download Rule: `never`, `onEntry` or `allNew`.
     pub download_mode: String,
+    /// Keep at most this many new Episodes under `allNew`; 0 keeps all of them.
     pub download_count: usize,
+    pub artwork_url: String,
+    pub episodes: usize,
+    pub unplayed: usize,
+    /// Seconds before the end that count as finished; `None` uses the default.
+    pub played_threshold: Option<f64>,
+    /// Playback Settings this Podcast overrides; unset fields follow the defaults.
+    pub playback: PlaybackSettingsOverride,
+    /// Audio choices this Podcast overrides; unset fields follow the defaults.
+    pub audio: AudioChoices,
 }
 
 /// Trashed playlist summary inside Library Tools.
@@ -251,6 +291,225 @@ pub struct ToolsSnapshot {
     pub playlists: Vec<ToolPlaylistRow>,
     pub podcasts: Vec<ToolPodcastRow>,
     pub trash: Vec<ToolTrashRow>,
+    /// The Playback Settings a Podcast without overrides uses.
+    pub playback_defaults: PlaybackSettings,
+    /// The audio choices a Podcast without overrides uses.
+    pub audio_defaults: AudioChoices,
+}
+
+/// One Entry in a Playlist's Up next.
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct QueueEntry {
+    pub id: String,
+    pub title: String,
+    pub podcast: String,
+    pub art: String,
+    pub duration: f64,
+    /// Saved Position of the Entry. For the playing Entry, read `Player.position` instead:
+    /// snapshots are not resent for every playback tick.
+    pub position: f64,
+    pub played: bool,
+    /// False while the Episode is missing from this Library's catalogue.
+    pub available: bool,
+}
+
+/// A Playlist the Up next picker can switch to.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct QueuePlaylist {
+    pub id: String,
+    pub name: String,
+    pub count: usize,
+    pub active: bool,
+}
+
+/// Up next for one Playlist: the Entry at its Cursor and the upcoming Entries after it,
+/// sent in `block`-sized pages like [`Library`] rows.
+///
+/// `role` is `"target"` for the Playlist that Play Next and Play Last add to (shown beside
+/// a browsed list) or `"playing"` for the Playlist that is playing (shown in Now Playing).
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct QueueSnapshot {
+    pub role: String,
+    pub generation: u64,
+    pub playlist_id: String,
+    pub name: String,
+    /// The Playlist is the Active Playlist.
+    pub active: bool,
+    /// The target was chosen with `target`, rather than following the Active Playlist.
+    pub chosen: bool,
+    pub playlists: Vec<QueuePlaylist>,
+    pub current: Option<QueueEntry>,
+    /// Number of upcoming Entries after `current`.
+    pub upcoming: usize,
+    pub block: usize,
+    pub offset: usize,
+    pub rows: Vec<QueueEntry>,
+}
+
+/// One row of a Playlist's Listening Timeline, newest first, with a day heading row
+/// (`kind == "day"`) before each day's events.
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct TimelineRow {
+    /// `day`, `listened`, `finished`, `added`, `moved`, `removed` or `markedPlayed`.
+    pub kind: String,
+    pub episode_id: String,
+    pub title: String,
+    /// The moment a Rewind to this row returns to, in epoch milliseconds.
+    pub at: i64,
+    /// For `listened`: when the stretch ended, and the Positions at each end.
+    pub end: i64,
+    pub from: f64,
+    pub to: f64,
+    /// Local time of day of `at` ("14:05"), or the day heading ("Today").
+    pub label: String,
+    /// Local time of day of `end` for `listened`.
+    pub end_label: String,
+}
+
+/// A Playlist's Listening Timeline.
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct TimelineSnapshot {
+    pub playlist_id: String,
+    pub name: String,
+    pub rows: Vec<TimelineRow>,
+}
+
+/// What a Rewind to `to` would do, without doing it.
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct RewindPreview {
+    pub playlist_id: String,
+    pub name: String,
+    pub to: i64,
+    /// Local time of day of `to`.
+    pub label: String,
+    /// False when the Rewind would change nothing.
+    pub changes: bool,
+    pub cursor_title: String,
+    pub position: f64,
+    /// Titles of Episodes that become Unplayed again.
+    pub unplayed: Vec<String>,
+    /// Titles of Episodes whose Entries come back.
+    pub restored: Vec<String>,
+}
+
+/// Entries that an Undo, Redo or Rewind brought back into one Playlist, so a shell can
+/// offer **Show Restored Entries** (web `restoredEntriesAtom`).
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct RestoredEntries {
+    pub playlist_id: String,
+    pub name: String,
+    /// In Playlist order. `reveal` shows the first one still in the Playlist.
+    pub episode_ids: Vec<String>,
+}
+
+/// One Device paired with the connected server.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct DeviceRow {
+    pub id: String,
+    pub name: String,
+    pub admin: bool,
+    /// Last seen, in epoch milliseconds.
+    pub seen: i64,
+    /// The Device is this computer.
+    pub current: bool,
+}
+
+/// An unused pairing link on the connected server.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct DeviceInvitation {
+    pub id: String,
+    pub admin: bool,
+    /// Expiry in epoch milliseconds.
+    pub expires: i64,
+}
+
+/// A pairing link created in this window. It is shown once and never saved.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct DeviceInvite {
+    pub id: String,
+    pub code: String,
+    pub link: String,
+    pub admin: bool,
+    pub expires: i64,
+    /// QR code for `link` as base64 PNG, or empty.
+    pub qr_png: String,
+}
+
+/// The Devices window for the connected server (web `/devices`, Electron **Devices…**).
+/// Requests use this computer's stored credential; no ticket or token reaches the shell.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct DevicesSnapshot {
+    pub open: bool,
+    pub origin: String,
+    pub server_name: String,
+    pub server_id: String,
+    /// This computer as the server knows it; `None` when it is no longer paired.
+    pub device: Option<DeviceRow>,
+    /// Every paired Device, most recently seen first. Filled for administrators only.
+    pub devices: Vec<DeviceRow>,
+    pub invitations: Vec<DeviceInvitation>,
+    pub invite: Option<DeviceInvite>,
+    /// A recovery code generated in this window, shown once.
+    pub recovery_code: String,
+    /// Tailscale sharing state as the server reports it ("Off", "Tailnet only", ...).
+    pub sharing: String,
+    pub sharing_can_change: bool,
+    pub busy: bool,
+    pub error: String,
+}
+
+/// Counts shown before bringing a local Library over (web `previewBringOver`).
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct BringOverPreview {
+    pub added_subscriptions: usize,
+    pub merged_subscriptions: usize,
+    pub added_episodes: usize,
+    pub merged_episodes: usize,
+    pub playlists: usize,
+    pub entries: usize,
+    pub positions: usize,
+    pub played: usize,
+    pub starred: usize,
+    pub listening_seconds: f64,
+    pub views: usize,
+    pub downloads: usize,
+}
+
+/// Bringing this computer's Standalone Library into the connected server.
+///
+/// `status` is `unavailable` (nothing to bring), `offer` (preview ready), `pending`
+/// (transferring; progress is saved and resumes after an interruption), `complete`
+/// or `error` (with `error` and a Retry).
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct BringOverSnapshot {
+    pub status: String,
+    /// The preview dialog is open: on its own after connecting from the Standalone
+    /// Library, or from Settings.
+    pub open: bool,
+    /// The connected server's address.
+    pub address: String,
+    pub preview: BringOverPreview,
+    /// Podcasts whose catalogue reached the server, of `feed_total`.
+    pub feeds: usize,
+    pub feed_total: usize,
+    /// Downloads copied, of `download_total`.
+    pub downloads: usize,
+    pub download_total: usize,
+    pub busy: bool,
+    pub error: String,
 }
 
 /// Native GPUI secondary screen state driven by `podlist-core`.
@@ -266,6 +525,9 @@ pub enum PanelState {
         busy: bool,
         error: String,
         results: Vec<DirectoryEntry>,
+        /// A Podcast opened from the results (or a feed address), read before subscribing.
+        #[serde(default)]
+        preview: Option<PodcastPreview>,
     },
     Stats(StatsSnapshot),
     Tools(ToolsSnapshot),
@@ -284,6 +546,12 @@ pub enum Event {
         png: String,
     },
     Library(Library),
+    TitleMatch {
+        generation: u64,
+        request: u64,
+        index: Option<usize>,
+        scanned: usize,
+    },
     Rows {
         generation: u64,
         offset: usize,
@@ -310,12 +578,35 @@ pub enum Event {
         target_id: String,
     },
     Panel(PanelState),
+    /// Refresh Now or a Podcast's Refresh: progress, then what it found.
+    FeedRefresh(FeedRefreshStatus),
+    /// The OPML import under review or running, with a result per podcast.
+    OpmlImport(OpmlImportStatus),
     Clipboard {
         text: String,
     },
     OpenUrl {
         url: String,
     },
+    Queue(QueueSnapshot),
+    QueueRows {
+        role: String,
+        generation: u64,
+        offset: usize,
+        rows: Vec<QueueEntry>,
+    },
+    Timeline(TimelineSnapshot),
+    RewindPreview(RewindPreview),
+    /// The Devices window (`devices` commands).
+    Devices(DevicesSnapshot),
+    /// Bring Over of the Standalone Library (`bringOver` commands).
+    BringOver(BringOverSnapshot),
+    /// Entries an Undo, Redo or Rewind brought back.
+    Restored {
+        entries: Vec<RestoredEntries>,
+    },
+    /// The Episode opened with `inspect`, resent while it changes.
+    Inspected(Episode),
 }
 
 /// Abstraction implemented by both the legacy Swift bridge (`swift-session`)
@@ -333,6 +624,8 @@ pub struct SessionConfig {
     pub muted: bool,
     /// Force-enable the local MCP IPC server on startup.
     pub mcp_enabled: Option<bool>,
+    /// Force the `podlist` command's own listener on or off on startup.
+    pub cli_enabled: Option<bool>,
     /// Use an in-memory secrets store instead of the OS keyring.
     pub use_memory_secrets: bool,
 }
@@ -352,21 +645,38 @@ pub struct OpenedRustSession {
 impl RustSession {
     /// Open with default environment-aware configuration.
     pub fn open() -> OpenedRustSession {
+        Self::open_with_media_window(None)
+    }
+
+    /// Open on the window thread so Windows can register media keys against
+    /// the live HWND. Without a window, audio still plays without Windows SMTC.
+    pub fn open_with_media_window(hwnd: Option<std::num::NonZeroIsize>) -> OpenedRustSession {
         let muted = std::env::var_os("GPUI_CHECK").is_some()
             || std::env::var_os("PODLIST_MUTE_AUDIO").is_some();
         let use_memory_secrets = std::env::var_os("PODLIST_UI_DATA_DIRECTORY").is_some();
-        let mcp_enabled = detect_mcp_flag();
-        Self::open_with_config(SessionConfig {
-            data_dir: None,
-            muted,
-            mcp_enabled,
-            use_memory_secrets,
-        })
+        let mcp_enabled = detect_flag(
+            "PODLIST_MCP_ENABLED",
+            &["-PodList.mcpEnabled", "--mcp-enabled"],
+        );
+        let cli_enabled = detect_flag(
+            "PODLIST_CLI_ENABLED",
+            &["-PodList.cliEnabled", "--cli-enabled"],
+        );
+        runtime::spawn_session(
+            SessionConfig {
+                data_dir: None,
+                muted,
+                mcp_enabled,
+                cli_enabled,
+                use_memory_secrets,
+            },
+            hwnd,
+        )
     }
 
     /// Open with explicit configuration (used by tests and custom harnesses).
     pub fn open_with_config(config: SessionConfig) -> OpenedRustSession {
-        runtime::spawn_session(config)
+        runtime::spawn_session(config, None)
     }
 }
 
@@ -376,27 +686,22 @@ impl SessionBackend for RustSession {
     }
 }
 
-fn detect_mcp_flag() -> Option<bool> {
-    if let Ok(v) = std::env::var("PODLIST_MCP_ENABLED") {
-        let lower = v.to_ascii_lowercase();
-        if matches!(lower.as_str(), "1" | "true" | "yes") {
-            return Some(true);
-        }
-        if matches!(lower.as_str(), "0" | "false" | "no") {
-            return Some(false);
-        }
+fn parse_flag(value: &str) -> Option<bool> {
+    match value.to_ascii_lowercase().as_str() {
+        "1" | "true" | "yes" => Some(true),
+        "0" | "false" | "no" => Some(false),
+        _ => None,
+    }
+}
+
+/// A launch override from `variable`, or else from an argument pair such as
+/// `-PodList.mcpEnabled YES`.
+fn detect_flag(variable: &str, names: &[&str]) -> Option<bool> {
+    if let Some(forced) = std::env::var(variable).ok().as_deref().and_then(parse_flag) {
+        return Some(forced);
     }
     let args: Vec<String> = std::env::args().collect();
-    for pair in args.windows(2) {
-        if pair[0] == "-PodList.mcpEnabled" || pair[0] == "--mcp-enabled" {
-            let lower = pair[1].to_ascii_lowercase();
-            if matches!(lower.as_str(), "1" | "true" | "yes") {
-                return Some(true);
-            }
-            if matches!(lower.as_str(), "0" | "false" | "no") {
-                return Some(false);
-            }
-        }
-    }
-    None
+    args.windows(2)
+        .filter(|pair| names.contains(&pair[0].as_str()))
+        .find_map(|pair| parse_flag(&pair[1]))
 }

@@ -308,4 +308,9 @@ app.once("browser-window-created", (_, win) => {
       })
   })
 })
-await import("../../packages/desktop/src/main.ts")
+// bench/electron-stage.mjs bundles the shell the way the packaged app does.
+await import(
+  process.env.PODLIST_ELECTRON_SHELL
+    ? new URL("src/main.js", "file://" + process.env.PODLIST_ELECTRON_SHELL + "/").href
+    : "../../packages/desktop/src/main.ts"
+)

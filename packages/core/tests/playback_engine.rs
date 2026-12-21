@@ -130,6 +130,7 @@ fn playback_engine_headless_play_seek_chapter_speed_sleep_pause() {
         start_position: 0.0,
         duration_hint: None,
         speed: 1.0,
+        skip_outro: 0.,
         audio_settings: default_audio(),
         chapters: vec![
             Chapter {
@@ -180,4 +181,157 @@ fn playback_engine_headless_play_seek_chapter_speed_sleep_pause() {
     wait_until(&|ev| matches!(ev, PlaybackEvent::Snapshot(s) if !s.playing));
 
     engine.send(PlaybackCommand::Shutdown);
+}
+
+#[test]
+fn playback_engine_sleeps_at_the_end_of_the_playing_chapter() {
+    let wav = synth_wav(44_100, 4.0);
+    let (engine, events) = PlaybackEngine::spawn_headless(true);
+    let chapter = |start: f64, title: &str| Chapter {
+        start,
+        title: title.into(),
+        artwork: None,
+        url: None,
+    };
+    engine.send(PlaybackCommand::Load(Box::new(AudioTrack {
+        episode_id: "ep-1".into(),
+        playlist_id: "default".into(),
+        title: "Test Episode".into(),
+        podcast: "Test Podcast".into(),
+        artwork_url: String::new(),
+        input: AudioInput::Memory {
+            bytes: wav,
+            hint: Some("wav".into()),
+        },
+        start_position: 0.0,
+        duration_hint: None,
+        speed: 1.0,
+        skip_outro: 0.,
+        audio_settings: default_audio(),
+        chapters: vec![
+            chapter(0.0, "Intro"),
+            chapter(1.5, "Middle"),
+            chapter(3.0, "End"),
+        ],
+        autoplay: true,
+    })));
+    let wait_until = |pred: &dyn Fn(&PlaybackEvent) -> bool| -> PlaybackEvent {
+        let deadline = Instant::now() + Duration::from_secs(8);
+        while Instant::now() < deadline {
+            if let Ok(ev) = events.recv_blocking()
+                && pred(&ev)
+            {
+                return ev;
+            }
+        }
+        panic!("timed out waiting for playback event");
+    };
+    wait_until(&|ev| matches!(ev, PlaybackEvent::Snapshot(s) if s.playing));
+
+    engine.send(PlaybackCommand::SetSleep(Some(SleepMode::ChapterEnd)));
+    wait_until(&|ev| {
+        matches!(ev, PlaybackEvent::Snapshot(s)
+            if s.sleep_active && s.sleep == Some(SleepMode::ChapterEnd))
+    });
+
+    // Playback really stops at the start of "Middle", not at the end of the file.
+    let PlaybackEvent::Snapshot(stopped) =
+        wait_until(&|ev| matches!(ev, PlaybackEvent::Snapshot(s) if !s.playing))
+    else {
+        unreachable!()
+    };
+    assert!(
+        (1.5..1.7).contains(&stopped.position),
+        "stopped at {}",
+        stopped.position
+    );
+    assert!(!stopped.sleep_active);
+    assert_eq!(stopped.sleep, None);
+
+    // Resuming plays on into the next Chapter without sleeping again.
+    engine.send(PlaybackCommand::Play);
+    wait_until(&|ev| matches!(ev, PlaybackEvent::Snapshot(s) if s.playing && s.position > 1.9));
+
+    // In the last Chapter, End of Chapter means the end of the Episode.
+    engine.send(PlaybackCommand::Seek(3.2));
+    engine.send(PlaybackCommand::SetSleep(Some(SleepMode::ChapterEnd)));
+    wait_until(
+        &|ev| matches!(ev, PlaybackEvent::Snapshot(s) if s.sleep == Some(SleepMode::EpisodeEnd)),
+    );
+    let ended = wait_until(&|ev| matches!(ev, PlaybackEvent::TrackEnded { .. }));
+    assert!(matches!(
+        ended,
+        PlaybackEvent::TrackEnded {
+            sleep_at_end: true,
+            ..
+        }
+    ));
+
+    engine.send(PlaybackCommand::Shutdown);
+}
+
+#[test]
+fn a_timed_sleep_snapshot_counts_down() {
+    let (engine, events) = PlaybackEngine::spawn_headless(true);
+    engine.send(PlaybackCommand::SetSleep(Some(SleepMode::AfterSeconds(
+        120.0,
+    ))));
+    let deadline = Instant::now() + Duration::from_secs(5);
+    loop {
+        assert!(Instant::now() < deadline, "no sleep snapshot");
+        if let Ok(PlaybackEvent::Snapshot(s)) = events.recv_blocking()
+            && let Some(SleepMode::AfterSeconds(left)) = s.sleep
+        {
+            assert!(left > 115.0 && left <= 120.0, "{left}");
+            assert!(s.sleep_active);
+            break;
+        }
+    }
+    engine.send(PlaybackCommand::Shutdown);
+}
+
+#[test]
+fn changing_outro_during_playback_uses_the_track_end_path() {
+    let (engine, events) = PlaybackEngine::spawn_headless(true);
+    engine.send(PlaybackCommand::Load(Box::new(AudioTrack {
+        episode_id: "outro".into(),
+        playlist_id: "default".into(),
+        title: "Test".into(),
+        podcast: "Test".into(),
+        artwork_url: String::new(),
+        input: AudioInput::Memory {
+            bytes: synth_wav(44_100, 8.0),
+            hint: Some("wav".into()),
+        },
+        start_position: 0.,
+        duration_hint: Some(8.),
+        speed: 1.,
+        skip_outro: 0.,
+        audio_settings: default_audio(),
+        chapters: Vec::new(),
+        autoplay: true,
+    })));
+    let deadline = Instant::now() + Duration::from_secs(4);
+    let mut changed = false;
+    while Instant::now() < deadline {
+        match events.try_recv() {
+            Ok(PlaybackEvent::Snapshot(s)) if s.playing && !changed => {
+                engine.send(PlaybackCommand::SetSkipOutro(7.));
+                changed = true;
+            }
+            Ok(PlaybackEvent::TrackEnded {
+                episode_id,
+                sleep_at_end,
+                ..
+            }) => {
+                assert!(changed && !sleep_at_end);
+                assert_eq!(episode_id, "outro");
+                engine.send(PlaybackCommand::Shutdown);
+                return;
+            }
+            _ => std::thread::sleep(Duration::from_millis(5)),
+        }
+    }
+    engine.send(PlaybackCommand::Shutdown);
+    panic!("updated outro did not advance playback");
 }
