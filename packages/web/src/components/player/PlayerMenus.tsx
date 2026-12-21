@@ -35,6 +35,12 @@ export const sleepLabel = (sleep: NowPlaying["sleep"], at = Date.now()) => {
   }
 }
 
+const shortSleepLabel = (sleep: NowPlaying["sleep"]) => {
+  if (!sleep) return "Off"
+  if (sleep._tag === "At") return `${Math.max(1, Math.ceil((sleep.until - Date.now()) / 60_000))}m`
+  return sleep._tag === "EndOfChapter" ? "Chapter" : "Episode"
+}
+
 const focusMenuItem = (popupId: string, which: "first" | "last" | "checked") => {
   const pick = () => {
     const popupEl = document.getElementById(popupId)
@@ -65,7 +71,13 @@ const focusMenuItem = (popupId: string, which: "first" | "last" | "checked") => 
 
 /** Speed and sleep timer, for the Now Playing drawer and the desktop player bar.
  * Mounts Base UI Menu popups lazily on open to keep player/drawer mount fast. */
-export function PlayerMenus({ current }: { readonly current: NowPlaying }) {
+export function PlayerMenus({
+  current,
+  compact = false
+}: {
+  readonly current: NowPlaying
+  readonly compact?: boolean
+}) {
   const control = useAtomSet(playbackAtom)
   const trackSpeedMenu = useMenuOpenTracker()
   const trackSleepMenu = useMenuOpenTracker()
@@ -99,8 +111,10 @@ export function PlayerMenus({ current }: { readonly current: NowPlaying }) {
     if (focus !== undefined) focusMenuItem(sleepMenuId, focus)
   }
 
-  return (
-    <div className="flex items-center justify-center gap-2">
+  const pill =
+    "inline-flex h-8 items-center justify-center gap-1 rounded-full bg-player-track text-small font-semibold tabular-nums hover:bg-player-foreground/25 data-[popup-open]:bg-player-foreground/25"
+  const speedControl = (
+    <>
       <button
         ref={speedTrigger}
         type="button"
@@ -108,7 +122,7 @@ export function PlayerMenus({ current }: { readonly current: NowPlaying }) {
         aria-expanded={speedOpen}
         aria-controls={speedOpen ? speedMenuId : undefined}
         data-popup-open={speedOpen ? "" : undefined}
-        className={trigger}
+        className={compact ? `${pill} w-14` : trigger}
         aria-label={`Speed: ${speedLabel(current.speed)}`}
         onPointerDown={() => {
           if (speedOpen) speedClosing.current = true
@@ -131,7 +145,7 @@ export function PlayerMenus({ current }: { readonly current: NowPlaying }) {
           openSpeed("checked")
         }}
       >
-        <Gauge aria-hidden="true" className="size-4" />
+        {!compact && <Gauge aria-hidden="true" className="size-4" />}
         <span className="tabular-nums">{speedLabel(current.speed)}</span>
       </button>
       {speedMounted && (
@@ -178,6 +192,10 @@ export function PlayerMenus({ current }: { readonly current: NowPlaying }) {
           </Menu.Portal>
         </Menu.Root>
       )}
+    </>
+  )
+  const sleepControl = (
+    <>
       <button
         ref={sleepTrigger}
         type="button"
@@ -185,7 +203,7 @@ export function PlayerMenus({ current }: { readonly current: NowPlaying }) {
         aria-expanded={sleepOpen}
         aria-controls={sleepOpen ? sleepMenuId : undefined}
         data-popup-open={sleepOpen ? "" : undefined}
-        className={trigger}
+        className={compact ? `${pill} w-20` : trigger}
         aria-label={current.sleep ? `Sleep timer: ${sleepLabel(current.sleep)}` : "Sleep timer"}
         onPointerDown={() => {
           if (sleepOpen) sleepClosing.current = true
@@ -208,8 +226,10 @@ export function PlayerMenus({ current }: { readonly current: NowPlaying }) {
           openSleep()
         }}
       >
-        <Moon aria-hidden="true" className={`size-4 ${current.sleep ? "fill-current" : ""}`} />
-        {sleepLabel(current.sleep)}
+        {(!compact || !current.sleep || current.sleep._tag === "At") && (
+          <Moon aria-hidden="true" className={`size-4 ${current.sleep ? "fill-current" : ""}`} />
+        )}
+        {compact ? shortSleepLabel(current.sleep) : sleepLabel(current.sleep)}
       </button>
       {sleepMounted && (
         <Menu.Root
@@ -252,6 +272,12 @@ export function PlayerMenus({ current }: { readonly current: NowPlaying }) {
           </Menu.Portal>
         </Menu.Root>
       )}
+    </>
+  )
+  return (
+    <div className="flex items-center justify-center gap-2">
+      {compact ? sleepControl : speedControl}
+      {compact ? speedControl : sleepControl}
     </div>
   )
 }

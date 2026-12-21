@@ -359,7 +359,7 @@ function NowPlaying({ variant }: { readonly variant: "phone" | "desktop" }) {
     if (bar === null) return
     let written: number | null = null
     const apply = (height: number) => {
-      const rounded = Math.ceil(height)
+      const rounded = Math.ceil(height) + 12 // Include the floating bar’s bottom gap.
       // All CSS consumers clamp to at least 96 px; skip :root writes at default text sizes.
       const next = rounded > 96 ? rounded : null
       if (next === written) return
@@ -564,9 +564,9 @@ function NowPlaying({ variant }: { readonly variant: "phone" | "desktop" }) {
         aria-label={label}
         disabled={target === null}
         onClick={() => target !== null && control({ _tag: "seek", seconds: target })}
-        className={`${button} disabled:opacity-40 disabled:hover:bg-transparent`}
+        className="grid size-6 shrink-0 place-items-center rounded-md hover:bg-player-track disabled:opacity-40 disabled:hover:bg-transparent"
       >
-        <Icon aria-hidden="true" className="size-5 fill-current" />
+        <Icon aria-hidden="true" className="size-3.5 fill-current" />
       </button>
     </Tip>
   )
@@ -574,91 +574,102 @@ function NowPlaying({ variant }: { readonly variant: "phone" | "desktop" }) {
     <section
       aria-label="Now playing"
       ref={desktopBar}
-      className={`surface-dark fixed inset-x-0 bottom-0 z-10 grid-cols-[minmax(160px,1fr)_minmax(260px,608px)_minmax(0,1fr)] items-center gap-6 bg-player px-5 py-2.5 text-player-foreground short:py-1.5 forced-colors:border-t forced-colors:border-[CanvasText] ${desktopBuild ? "grid" : "hidden md:grid"}`}
+      className={`surface-dark @container fixed inset-x-3.5 bottom-3 z-10 rounded-2xl border border-player-track bg-player px-3.5 py-2 text-player-foreground shadow-lg forced-colors:border-[CanvasText] ${desktopBuild ? "block" : "hidden md:block"}`}
     >
-      <div className="flex min-w-0 flex-col">
-        <button
-          type="button"
-          aria-label={`Open Now Playing: ${current.title}`}
-          onPointerEnter={() => {
-            preloadNowPlayingDrawer()
-          }}
-          onFocus={() => {
-            preloadNowPlayingDrawer()
-          }}
-          onClick={() => openDrawer([])}
-          className="flex min-w-0 items-center gap-3 rounded-xl text-left"
-        >
-          {/* Chapter artwork, then the Episode's, then the podcast's. */}
-          <Artwork
-            url={playingArtwork(current.chapters, current.position, current.artworkUrl)}
-            name={current.podcast}
-            size={48}
-          />
-          {/* Fills the column, so the title has its width (not the subtitle's). */}
-          <span className="min-w-0 flex-1">
-            <TrackTitle title={current.title} className="text-row" />
-            {!current.error && (
-              <span className="block truncate text-small text-player-muted">
-                {/* Nothing until the title arrives: no half-filled line (APPEAR-11). */}
-                {current.note ?? (chapter && current.title ? `${chapter.title} · ${label}` : label)}
-              </span>
-            )}
-          </span>
-        </button>
-        {error}
-      </div>
-      <div className="flex flex-col items-stretch">
-        <div className="flex items-center justify-center gap-1.5">
-          {current.chapters.length > 0 &&
-            chapterButton(
-              "Previous Chapter",
-              previousChapterStart(current.chapters, current.position),
-              SkipBack
-            )}
+      <div className="grid grid-cols-[auto_minmax(0,1fr)] items-center gap-x-3 gap-y-1 @min-[44rem]:grid-cols-[14.75rem_minmax(0,1fr)_14.75rem]">
+        <div className="flex items-center gap-1">
+          <button
+            type="button"
+            aria-label={`Open Now Playing: ${current.title}`}
+            onPointerEnter={() => {
+              preloadNowPlayingDrawer()
+            }}
+            onFocus={() => {
+              preloadNowPlayingDrawer()
+            }}
+            onClick={() => openDrawer([])}
+            className="flex min-w-0 items-center gap-3 rounded-xl text-left"
+          >
+            <Artwork
+              url={playingArtwork(current.chapters, current.position, current.artworkUrl)}
+              name={current.podcast}
+              size={56}
+            />
+          </button>
           {back}
           {toggle}
           {forward}
-          {current.chapters.length > 0 &&
-            chapterButton(
-              "Next Chapter",
-              nextChapterStart(current.chapters, current.position),
-              SkipForward
-            )}
         </div>
-        <Scrubber
-          position={current.position}
-          duration={current.duration}
-          chapters={current.chapters}
-          onSeek={(seconds) => control({ _tag: "seek", seconds })}
-        />
-      </div>
-      <div className="@container flex min-w-0 items-center justify-end gap-1">
-        {/* Speed and sleep beside Up next on wide windows (docs/design/ui-layout.md). */}
-        <span className="hidden @min-[18rem]:flex">
-          <PlayerMenus current={current} />
-        </span>
-        {playlistName !== null && (
-          <Tip label={`Up next in ${playlistName}`}>
+        <div className="flex min-w-0 flex-col items-stretch">
+          {/* Reserve the chapter line even when absent. Only the text block recentres. */}
+          <div className="flex h-[3.5rem] min-w-0 flex-col justify-center text-center">
+            {current.chapters.length > 0 && (
+              <div className="flex h-5 items-center justify-center gap-1 text-small font-medium text-progress">
+                {chapterButton(
+                  "Previous Chapter",
+                  previousChapterStart(current.chapters, current.position),
+                  SkipBack
+                )}
+                <button
+                  type="button"
+                  className="truncate hover:underline"
+                  aria-label="Open Chapters"
+                  onClick={() => openDrawer(["chapters"])}
+                >
+                  {chapter?.title || "Chapters"}
+                </button>
+                {chapterButton(
+                  "Next Chapter",
+                  nextChapterStart(current.chapters, current.position),
+                  SkipForward
+                )}
+              </div>
+            )}
             <button
               type="button"
-              onPointerEnter={() => {
-                preloadNowPlayingDrawer()
-              }}
-              onFocus={() => {
-                preloadNowPlayingDrawer()
-              }}
-              onClick={() => openDrawer(["queue"])}
-              className="inline-flex min-h-10 items-center gap-2 rounded-full px-3 text-row whitespace-nowrap text-player-foreground hover:bg-player-track active:bg-player-track/70"
+              className="min-w-0 rounded-md text-center"
+              onClick={() => openDrawer([])}
             >
-              <ListMusic aria-hidden="true" className="size-5" />
-              <span>
-                {queued} <span className="text-player-muted max-lg:sr-only">up next</span>
+              <TrackTitle title={current.title} className="text-row leading-tight" />
+              <span className="block truncate text-small leading-tight text-player-muted">
+                {current.note ?? current.podcast}
               </span>
             </button>
-          </Tip>
-        )}
+          </div>
+          <Scrubber
+            position={current.position}
+            duration={current.duration}
+            chapters={current.chapters}
+            onSeek={(seconds) => control({ _tag: "seek", seconds })}
+          />
+        </div>
+        <div className="col-span-2 flex min-w-0 items-center justify-end gap-2 @min-[44rem]:col-span-1">
+          <PlayerMenus current={current} compact />
+          {playlistName !== null && (
+            <Tip label={`Up next in ${playlistName}`}>
+              <button
+                type="button"
+                onPointerEnter={() => {
+                  preloadNowPlayingDrawer()
+                }}
+                onFocus={() => {
+                  preloadNowPlayingDrawer()
+                }}
+                onClick={() => openDrawer(["queue"])}
+                aria-label={`Up next: ${queued} in ${playlistName}`}
+                className="flex min-h-11 min-w-0 items-center gap-1.5 rounded-lg text-left hover:bg-player-track"
+              >
+                <ListMusic aria-hidden="true" className="size-4 shrink-0" />
+                <span className="min-w-0">
+                  <span className="block truncate text-row font-semibold">{playlistName}</span>
+                  <span className="block truncate text-small text-player-muted">{queued} next</span>
+                </span>
+              </button>
+            </Tip>
+          )}
+        </div>
       </div>
+      {error}
     </section>
   )
 }
@@ -707,7 +718,7 @@ const Sidebar = memo(function Sidebar() {
   return (
     <nav
       aria-label="Library and lists"
-      className={`sticky top-0 h-dvh shrink-0 scroll-pb-[max(112px,var(--desktop-player,0px))] flex-col gap-0.5 overflow-y-auto border-r px-3 pt-5 pb-[max(96px,var(--desktop-player,0px))] [&>*]:shrink-0 ${desktopBuild ? "flex w-full" : "hidden w-56 md:flex"}`}
+      className={`sticky top-0 h-[calc(100dvh-max(96px,var(--desktop-player,0px)))] shrink-0 scroll-pb-2 flex-col gap-0.5 overflow-y-auto border-r px-3 pt-5 pb-2 [@media(max-height:48rem)]:gap-0 [@media(max-height:48rem)]:pt-3 [&>*]:shrink-0 ${desktopBuild ? "flex w-full" : "hidden w-56 md:flex"}`}
     >
       <p className="px-2.5 pb-2 font-heading text-lg font-semibold">PodList</p>
       <Link

@@ -162,3 +162,67 @@ for (const lateTitles of [false, true]) {
     }
   })
 }
+
+test("Up next leaves room for the View controls at the three-column breakpoint", async ({
+  page
+}) => {
+  await page.goto(`${demo.base}/views/short`)
+  const edit = page.getByRole("button", { name: "Edit View" })
+  for (const width of [1024, 1080, 1280]) {
+    await page.setViewportSize({ width, height: 760 })
+    await expect(edit).toBeInViewport({ ratio: 1 })
+  }
+})
+
+test("the two-row player leaves the sidebar shortcuts reachable in short windows", async ({
+  page
+}) => {
+  await page.setViewportSize({ width: 704, height: 740 })
+  await page.goto(`${demo.base}/views/short`)
+  const sidebar = page.getByRole("navigation", { name: "Library and lists" })
+  const shortcuts = sidebar.getByRole("button", { name: /Keyboard shortcuts/ })
+  const bar = page.getByRole("region", { name: "Now playing" })
+  await expect(bar.getByRole("slider", { name: "Position" })).toBeVisible()
+  for (const height of [740, 560]) {
+    await page.setViewportSize({ width: 704, height })
+    if (height === 560) await shortcuts.scrollIntoViewIfNeeded()
+    await expect
+      .poll(async () => {
+        const button = (await shortcuts.boundingBox())!
+        return (await bar.boundingBox())!.y - (button.y + button.height)
+      })
+      .toBeGreaterThanOrEqual(4)
+  }
+})
+
+test("desktop player floats with transport left, a centred flexible seek area and queue right", async ({
+  page
+}) => {
+  await page.goto(`${demo.base}/playlists/default`)
+  const bar = page.getByRole("region", { name: "Now playing" })
+  await expect(bar.getByRole("button", { name: /^Open Now Playing/ })).toBeVisible()
+  for (const width of [704, 834, 1280, 1800]) {
+    await page.setViewportSize({ width, height: 800 })
+    const seek = bar.getByRole("slider", { name: "Position" })
+    const back = bar.getByRole("button", { name: /^Back 15/ })
+    const sleep = bar.getByRole("button", { name: /^Sleep timer/ })
+    const queue = bar.getByRole("button", { name: /^Up next/ })
+    await expect(queue).toBeVisible()
+    const frame = (await bar.boundingBox())!
+    const track = (await seek.boundingBox())!
+    expect(frame.x).toBeGreaterThan(0)
+    expect(frame.y + frame.height).toBeCloseTo(788, 0)
+    expect((await back.boundingBox())!.x).toBeLessThan(track.x)
+    expect((await sleep.boundingBox())!.x).toBeLessThan((await queue.boundingBox())!.x)
+    expect(await bar.evaluate((el) => el.scrollWidth <= el.clientWidth)).toBe(true)
+    if (width >= 834) {
+      expect(Math.abs(track.x + track.width / 2 - width / 2)).toBeLessThan(8)
+      expect(track.width).toBeGreaterThan(width - 730)
+    }
+  }
+  await bar.getByRole("button", { name: /^Speed:/ }).click()
+  await expect(page.getByRole("menu")).toBeVisible()
+  await page.keyboard.press("Escape")
+  await bar.getByRole("button", { name: /^Up next/ }).click()
+  await expect(page.getByRole("dialog")).toBeVisible()
+})

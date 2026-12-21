@@ -48,7 +48,7 @@ export function PodcastLink({
         event.preventDefault()
         onOpen(subscriptionId)
       }}
-      className={`${inRow ? "relative z-10 " : ""}${touchTarget ? "max-md:inline-flex max-md:min-h-11 max-md:min-w-11 max-md:max-w-full max-md:items-center max-md:align-middle " : ""}underline underline-offset-2`}
+      className={`${inRow ? "relative z-10 " : ""}${touchTarget ? "max-md:inline-flex max-md:min-h-11 max-md:min-w-11 max-md:max-w-full max-md:items-center max-md:align-middle " : ""}${inRow ? "hover:underline focus-visible:underline" : "underline"} underline-offset-2`}
     >
       {touchTarget ? <span className="max-md:truncate">{podcast}</span> : podcast}
     </Link>

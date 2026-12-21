@@ -24,7 +24,11 @@ Prototype (throwaway, not production code): `prototype/ui-mockups/index.html` on
 
 ## Player bar (both)
 
-Artwork · back 15 s · **Play/Pause** · forward 30 s · queue badge (number of Entries after the current one) + list icon · thin progress line along the bottom. Desktop adds previous/next Chapter, a **seekable** progress bar with Chapter ticks, elapsed/remaining, speed and sleep timer.
+On phones the compact bar keeps artwork, episode details, skip, Play/Pause, queue count and a thin progress line. The drawer provides full controls.
+
+On desktop the floating bar follows the Mac layout. Artwork and transport sit on the left. The centre column uses the remaining width for the optional Chapter controls, Episode title, podcast name and seek track with elapsed and remaining time. The seek track stays put when the Chapter line disappears. Sleep, speed and Up next sit together on the right and wrap below on a narrow desktop. Sleep and speed retain their web menus.
+
+Podcast names in Episode rows use the normal metadata style until hover or keyboard focus. Selecting the name still opens the podcast.
 
 ## Now Playing drawer (both)
 

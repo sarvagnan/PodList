@@ -112,6 +112,7 @@ for (const width of [1600, 390]) {
     await page.goto(`${demo.base}/views/short`)
     const row = page.locator('[data-row="0"]')
     const podcast = row.locator('a[href^="/library/"]')
+    await expect(podcast).toHaveCSS("text-decoration-line", "none")
     const name = (await podcast.textContent()) ?? ""
     if (width === 390) {
       const box = (await podcast.boundingBox())!

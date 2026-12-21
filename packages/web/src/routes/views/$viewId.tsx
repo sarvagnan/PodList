@@ -254,18 +254,21 @@ function ViewDetail() {
             checked.size > 0 ? (
               <BulkBar selected={[...checked]} onClear={() => setChecked(() => new Set())} />
             ) : (
-              <div className="flex w-max shrink-0 items-center gap-3">
+              <div className="flex w-max shrink-0 items-center gap-2 md:@container md:w-full md:min-w-[21rem]">
                 <NextLastTarget />
                 {!editing && (
                   <button
                     type="button"
                     data-edit-view=""
                     onClick={startEditing}
-                    className="inline-flex min-h-10 shrink-0 items-center gap-2 rounded-full bg-secondary px-4 text-row font-medium hover:bg-input active:bg-input/70"
+                    className="inline-flex min-h-10 shrink-0 items-center gap-2 rounded-full bg-secondary px-4 text-row font-medium hover:bg-input active:bg-input/70 md:@max-[23rem]:px-2"
                   >
-                    <SlidersHorizontal aria-hidden="true" className="size-4" />
+                    <SlidersHorizontal
+                      aria-hidden="true"
+                      className="size-4 md:@max-[23rem]:hidden"
+                    />
                     <span>
-                      Edit<span className="max-md:sr-only"> View</span>
+                      Edit<span className="max-md:sr-only md:@max-[26rem]:sr-only"> View</span>
                     </span>
                   </button>
                 )}
