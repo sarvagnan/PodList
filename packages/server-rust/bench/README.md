@@ -1,0 +1,65 @@
+# Paired protocol 12 measurements
+
+The production entry points used their normal access middleware. The harness created disposable device sessions through the Node access store and sent bearer credentials to both implementations. It only accepts temporary databases with the synthetic benchmark marker. The original executable in the [experiment](../../../spikes/rust-server/README.md) retains its separate fixture guard.
+
+Run from the repository root after installing the server workspace dependencies. Each full measurement needs room for a seed and two private copies. The million-episode seed is about 8 GiB. Use a private, disposable machine and keep other workloads idle.
+
+```sh
+make -C packages/server-rust build
+for size in 10000 100000 1000000
+do
+  seed=$(node spikes/rust-server/seed.mjs "$size")
+  node spikes/rust-server/compare.mjs "$seed" --paired --full > "paired-$size.json"
+done
+
+# Separate diagnostic on the original prototype, with its guard intact.
+cargo build --manifest-path spikes/rust-server/Cargo.toml --release --locked -j 2
+node spikes/rust-server/compare.mjs "$seed" --positions > positions.json
+```
+
+The runner cleans its copies and leaves each synthetic seed in a temporary directory. Use `--paired --smoke` for a short check. The machine for these samples was a fresh small Boat Linux x86-64 VM with two build jobs, 4 GiB RAM, Node 26.15.1, pnpm 12.18.0 and Rust 1.97.1. It had no inherited environment or snapshots. The benchmark used private loopback HTTP with identity encoding.
+
+Each size first compares decoded responses, query ordering, paging, retry acknowledgements, entry indexes, persisted state and Node readback after Rust writes. The full catalogue walk checks the episode count and ordered ID digest. Numeric spelling, opaque validators and continuation bytes can differ. The differential integration suite separately checks operation tags and errors.
+
+Measurements run in Node, Rust, Rust, Node order on fresh copies. Endpoint values pool two runs with four warmups and twenty measured requests per run. Mixed throughput is the median of two runs with four workers reading cursors, episode details, 100 recent operations and 500 catalogue changes. Each process performs one workload at a time. The first run of each server also downloads, decodes and hashes the entire catalogue. The walk is a single observation per server and includes disk I/O and harness overhead. The large database exceeds VM memory. Treat these as comparisons of these builds and fixtures only.
+
+## Results
+
+All times below are milliseconds except the full walk in seconds. Throughput is requests per second. Each link includes every sample, p95, machine details, walk digest and sampled process memory.
+
+| Episodes | Server | Startup | All episodes | Search | Snapshot | Position | Mixed req/s | Full walk (s) |
+|---:|---|---:|---:|---:|---:|---:|---:|---:|
+| [10,000](bench10.json) | Node | 651.3 | 4.96 | 2.90 | 5.38 | 2.54 | 322.7 | 0.22 |
+| [10,000](bench10.json) | Rust | 86.9 | 1.07 | 1.46 | 0.75 | 0.97 | 661.9 | 0.13 |
+| [100,000](bench100.json) | Node | 601.4 | 19.42 | 3.30 | 24.90 | 2.22 | 343.2 | 7.62 |
+| [100,000](bench100.json) | Rust | 80.7 | 0.95 | 2.18 | 3.56 | 1.02 | 798.1 | 6.20 |
+| [1,000,000](bench1000.json) | Node | 747.3 | 171.17 | 15.98 | 33.84 | 2.48 | 332.5 | 99.47 |
+| [1,000,000](bench1000.json) | Rust | 126.5 | 1.31 | 14.36 | 4.73 | 1.26 | 598.6 | 128.93 |
+
+The million-episode walk took 129 seconds on Rust and 99 seconds on Node. Both returned the same ordered IDs across 2,006 pages. Sampled memory during those walks reached about 462 MiB for Rust and 648 MiB for Node. These single walks ran right after an 8 GiB copy without flushing it, and the table above predates the prefetch below. The controlled cold walks in the next section supersede them.
+
+## Cold full catalogue walk
+
+[walk.mjs](walk.mjs) isolates the walk. Each trial copies the seed, pairs a disposable bearer device, flushes the copy with `sync`, drops the kernel page cache, starts one production entry point and pages `/api/library/changes?limit=500` to the end. It records the ordered ID digest, server CPU time and bytes read from `/proc/PID`, device reads from `/proc/diskstats` and peak RSS. Every trial below returned the same 1,000,000 episodes in the same order (digest `7c4d7fb7…`) across 2,006 pages. Machine as above, a fresh small Boat VM on 21 December 2026, seed 8.3 GB.
+
+```sh
+seed=$(node spikes/rust-server/seed.mjs 1000000)
+node packages/server-rust/bench/walk.mjs "$seed" --drop-caches --order rust,node,node,rust,rust,node > walk.json
+python3 -I packages/server-rust/bench/walk-sql.py "$seed" id rowid par2 par4 par8
+```
+
+| Build | Order | Rust walk (s) | Node walk (s) | Rust / Node server CPU (s) | Read per walk | Rust / Node peak RSS (MiB) |
+|---|---|---|---|---|---|---|
+| [Before](walk-before.json) | N R R N | 98.2, 99.3¹ | 106.5, 106.2 | 10.0 / 16.0 | 4.97 GiB both | 455 / 582 |
+| [Eager prefetch](walk-eager.json), superseded | R N N R R N | 28.4, 39.6, 33.8 | 104.1, 123.8, 129.8 | 16.8 / 22.2 | 4.97 GiB both | 440 / 588 |
+| [Hedged prefetch](walk-hedged.json), current | N R R N | 29.1, 31.9 | 113.1, 119.6 | 14.8 / 18.4 | 4.97 GiB both | 451 / 583 |
+
+¹ A diagnostic `sqlite3` read overlapped this trial. CPU is the median over the listed trials. Node's walk times rose between sets with more CPU time for the same work. That points to noisy neighbours on the shared host, so compare servers within a set and read the ranges, not single values.
+
+**Profile.** Both servers read the same 4.97 GiB, and CPU covered only 10–16 % of the walk. On this disk a cold sequential read ran at 1.9 GB/s, but single random 4 KiB reads managed about 8,800 per second (34 MiB/s). The seed inserts episodes, FTS rows, indexes and catalogue entries in one transaction, so episode pages are scattered. Each 500-episode page therefore needs about 650 mostly dependent 4 KiB reads. The [SQL-only diagnostic](walk-sql.jsonl) on the same seed matched this: the servers' query took 94.5 s without HTTP, so the Rust server added about 4 s. Reading the rows in rowid order took 95.4 s, so access order is not the limit. Touching the page's rows first from 2, 4 or 8 concurrent read-only connections took 57.0, 35.9 and 23.7 s, with the same digest. The original 129 s Rust walk was not reproduced under these controls. The likeliest cause is unflushed writeback from the copy made just before it.
+
+**CPU.** One profiled walk with `--perf` (499 Hz, [top symbols](walk-perf.txt)) took 49 s under sampling. Unresolved kernel addresses, mostly I/O and page faults, took 38 % of samples. Most user time went to JSON string escaping (11 %), the ETag SHA-256 (6 %) and malloc (4 %). SQLite's own functions took a few percent. Serialization work is the next CPU cost, but CPU is not the limit for a cold walk.
+
+**Change.** The Rust server hedges a large page's read. Once a page has at least 64 episodes, it runs the unchanged query in the request's own read transaction. If that query is still running after 2 ms, the page is treated as cold, and eight lazily opened read-only connections (`query_only`, 2 MiB page cache, no mmap) read the same rows in the IN list's sorted order, each taking every eighth ID. They discard the rows and stop as soon as the request's query finishes. The readers only warm the OS page cache, so contents, order, cursor, snapshot, conditional responses and access checks are unchanged. Reader errors are ignored. A unit test compares every page with and without prefetch. The median Rust cold walk fell from 98.8 to 30.5 s, about 3.2 times faster, and peak RSS did not increase. Node is unchanged.
+
+The first, eager version always prefetched before the query. In a warm [paired run](../../../spikes/rust-server/compare.mjs) at 100,000 episodes it doubled SQLite work, and Rust `catalogue500` went from 2.7 and 4.7 ms to 5.7 and 5.9 ms over two runs each. The hedge removed that cost within noise. Over three alternating runs each in [warm-ab100.json](warm-ab100.json), the Rust `catalogue500` median was 2.84–3.65 ms hedged and 2.55–3.04 ms without prefetch. Mixed throughput was 770–934 and 837–986 requests per second. Node measured 6.5–8.8 ms and 417–486 requests per second in the same runs. A small cost under concurrent warm load cannot be ruled out at this noise level. The cost is up to nine short-lived threads on a slow page and eight more file descriptors.

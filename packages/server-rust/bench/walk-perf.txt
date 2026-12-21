@@ -1,0 +1,30 @@
+    11.04%  [.] serde_json::ser::format_escaped_str::<&mut bytes::buf::writer::Writer<bytes::bytes_mut::BytesMut>, serde_json::ser::CompactFormatter>
+     6.97%  [k] 0xffffffff94c00238
+     6.20%  [.] sha2::sha256::x86::digest_blocks
+     4.42%  [.] malloc
+     3.26%  [.] sqlite3VdbeExec
+     2.47%  [k] 0xffffffff95836914
+     1.47%  [.] 0x00000000000ab3ed
+     1.32%  [.] pcache1FetchStage2
+     1.32%  [.] 0x0000000000098659
+     1.21%  [k] 0xffffffff95839103
+     1.15%  [k] 0xffffffff962b1520
+     1.06%  [k] 0xffffffff952d74e6
+     1.04%  [.] pcache1Fetch
+     1.01%  [.] core::str::converts::from_utf8
+     1.00%  [k] 0xffffffff94c00ef0
+     0.87%  [k] 0xffffffff9538086e
+     0.84%  [.] sqlite3BtreeIndexMoveto
+     0.82%  [.] 0x00000000000ab8e0
+     0.81%  [.] 0x00000000000ab8b5
+     0.70%  [k] 0xffffffff962b1a15
+     0.63%  [.] <f64 as zmij::private::Sealed>::write_to_zmij_buffer
+     0.56%  [.] <rusqlite::statement::Statement>::value_ref
+     0.50%  [.] 0x00000000000ab51e
+     0.49%  [.] pthread_mutex_lock
+     0.46%  [.] vdbeRecordCompareString
+    43.58%  podlist-server
+    37.61%  [unknown]
+    18.70%  libc.so.6
+     0.08%  libm.so.6
+     0.03%  [vdso]

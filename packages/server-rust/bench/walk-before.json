@@ -1,0 +1,135 @@
+{
+  "machine": {
+    "kernel": "7.0.0-44-generic",
+    "cpus": 2,
+    "cpu": "AMD EPYC",
+    "memoryMiB": 3912,
+    "node": "v26.15.1",
+    "rust": "rustc 1.97.1 (8bab26f4f 2026-07-14)",
+    "dropCaches": true,
+    "profiled": false,
+    "limit": 500,
+    "size": 1000000,
+    "subscriptions": 2858
+  },
+  "summary": {
+    "node": {
+      "walkSeconds": 106.30708711950001,
+      "serverCpuSeconds": 15.99,
+      "serverReadMiB": 4976.45703125,
+      "diskReadMiB": 5282.57421875,
+      "peakRssMiB": 581.671875,
+      "harnessParseSeconds": 1.564175743499065
+    },
+    "rust": {
+      "walkSeconds": 98.777531001,
+      "serverCpuSeconds": 9.954999999999998,
+      "serverReadMiB": 4977.275390625,
+      "diskReadMiB": 6246.212890625,
+      "peakRssMiB": 455.234375,
+      "harnessParseSeconds": 1.616750934999931
+    }
+  },
+  "trials": [
+    {
+      "kind": "node",
+      "index": 0,
+      "startupMs": 844.4563850000013,
+      "walkSeconds": 106.454916141,
+      "pages": 2006,
+      "episodes": 1000000,
+      "bytes": 1870776197,
+      "cursor": 1002858,
+      "idDigest": "7c4d7fb74a10f1c63391e5379dc116f3cacbc8501de78316bd7b80038073168b",
+      "requestSeconds": 104.88489135999954,
+      "harnessParseSeconds": 1.5296693550000056,
+      "pageMs": {
+        "median": 52.53329800000938,
+        "p95": 62.94233700000041,
+        "max": 128.08437699999922
+      },
+      "serverCpuSeconds": 16.25,
+      "serverReadMiB": 4973.51953125,
+      "serverReadSyscalls": 980816,
+      "serverMajorFaults": 2472,
+      "diskReadMiB": 5360.69140625,
+      "sampledRssMiB": 580.2421875,
+      "peakRssMiB": 580.19921875
+    },
+    {
+      "kind": "rust",
+      "index": 1,
+      "startupMs": 123.58081200000015,
+      "walkSeconds": 98.21976511199999,
+      "pages": 2006,
+      "episodes": 1000000,
+      "bytes": 1872776197,
+      "cursor": 1002858,
+      "idDigest": "7c4d7fb74a10f1c63391e5379dc116f3cacbc8501de78316bd7b80038073168b",
+      "requestSeconds": 96.59969760500081,
+      "harnessParseSeconds": 1.5862896179996315,
+      "pageMs": {
+        "median": 49.04247700000997,
+        "p95": 57.43403699999908,
+        "max": 88.36063399998238
+      },
+      "serverCpuSeconds": 9.86,
+      "serverReadMiB": 4972.5,
+      "serverReadSyscalls": 977630,
+      "serverMajorFaults": 2468,
+      "diskReadMiB": 5143.4921875,
+      "sampledRssMiB": 455.21484375,
+      "peakRssMiB": 455.21484375
+    },
+    {
+      "kind": "rust",
+      "index": 2,
+      "startupMs": 129.3698260000092,
+      "walkSeconds": 99.33529689,
+      "pages": 2006,
+      "episodes": 1000000,
+      "bytes": 1872776197,
+      "cursor": 1002858,
+      "idDigest": "7c4d7fb74a10f1c63391e5379dc116f3cacbc8501de78316bd7b80038073168b",
+      "requestSeconds": 97.66221925899951,
+      "harnessParseSeconds": 1.6472122520002304,
+      "pageMs": {
+        "median": 49.01571199996397,
+        "p95": 58.53312699997332,
+        "max": 127.9619160000002
+      },
+      "serverCpuSeconds": 10.049999999999999,
+      "serverReadMiB": 4982.05078125,
+      "serverReadSyscalls": 977641,
+      "serverMajorFaults": 2468,
+      "diskReadMiB": 7348.93359375,
+      "sampledRssMiB": 455.25390625,
+      "peakRssMiB": 455.25390625
+    },
+    {
+      "kind": "node",
+      "index": 3,
+      "startupMs": 785.8093080000253,
+      "walkSeconds": 106.15925809800002,
+      "pages": 2006,
+      "episodes": 1000000,
+      "bytes": 1870776197,
+      "cursor": 1002858,
+      "idDigest": "7c4d7fb74a10f1c63391e5379dc116f3cacbc8501de78316bd7b80038073168b",
+      "requestSeconds": 104.51540841199999,
+      "harnessParseSeconds": 1.5986821319981246,
+      "pageMs": {
+        "median": 52.34078899997985,
+        "p95": 62.50314399995841,
+        "max": 146.35784500004956
+      },
+      "serverCpuSeconds": 15.73,
+      "serverReadMiB": 4979.39453125,
+      "serverReadSyscalls": 987521,
+      "serverMajorFaults": 2466,
+      "diskReadMiB": 5204.45703125,
+      "sampledRssMiB": 583.21484375,
+      "peakRssMiB": 583.14453125
+    }
+  ]
+}

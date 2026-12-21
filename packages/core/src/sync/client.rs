@@ -694,12 +694,18 @@ pub fn spawn_live_updates(
                     Ok(r) => r,
                     Err(_) => break,
                 };
+                // Both servers require the validated HTTP(S) origin on live upgrades.
+                let Ok(origin) = address.origin().parse() else {
+                    break;
+                };
+                req.headers_mut().insert("Origin", origin);
                 if let Some(bearer) = access.bearer_header(address.origin())
                     && let Ok(val) = bearer.parse()
                 {
                     req.headers_mut().insert("Authorization", val);
                 }
-                match tungstenite::connect(req) {
+                // Never forward a paired server's credentials to a redirect.
+                match tungstenite::client::connect_with_config(req, None, 0) {
                     Ok((mut socket, _)) => {
                         backoff_secs = 1;
                         while !stop.load(Ordering::Acquire) {

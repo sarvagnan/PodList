@@ -52,6 +52,32 @@ pub fn run(window: Task<Result<WindowHandle<Client>>>, cx: &mut App) {
         let h = window.await.unwrap();
         let mode = std::env::var("GPUI_CHECK").unwrap();
         wait(h, cx, "startup", |c| !c.library.busy).await;
+        if mode == "qualify" {
+            let dir =
+                std::path::PathBuf::from(std::env::var_os("PODLIST_UI_DATA_DIRECTORY").unwrap());
+            let invitation = std::fs::read_to_string(dir.join("invite")).unwrap();
+            send("connect", "", invitation.trim(), 0.);
+            wait(h, cx, "paired catalogue", |c| {
+                c.library
+                    .items
+                    .iter()
+                    .any(|i| i.name == "Qualification seed")
+            })
+            .await;
+            send("create", "", "GPUI qualification", 0.);
+            wait(h, cx, "local edit", |c| {
+                c.library.title == "GPUI qualification"
+            })
+            .await;
+            send("sync", "", "", 0.);
+            wait(h, cx, "peer edit", |c| {
+                c.library.items.iter().any(|i| i.name == "GPUI peer")
+            })
+            .await;
+            println!("PASS paired GPUI sync and live update");
+            send("quit", "", "", 0.);
+            return;
+        }
         if matches!(mode.as_str(), "scale" | "full" | "outbound" | "return") {
             super::desktop::run(h, cx, &mode).await;
             send("quit", "", "", 0.);

@@ -1,0 +1,28 @@
+compat 0
+PASS setup-code pairing in the browser, HttpOnly session cookie
+PASS web app shell loaded its WASM core from the server (/assets/core-DLTb2-nQ.wasm)
+PASS directory search and subscribe from the browser origin
+PASS web app UI shows the synced episode and pushes a star edit
+PASS conditional GET 304 and audio Range 206 through the browser
+PASS invitation link pairs a second browser
+PASS browser WebSocket over ws: receives a peer edit announcement
+PASS revocation closes the live socket, rejects HTTP and WebSocket, invitation replay fails
+PASS switch to node: same browser session, library and revocation; edits round-trip
+PASS switch to rust: same browser session, library and revocation; edits round-trip
+{"origin":"http://127.0.0.1:36861","server":"rust","passed":10}
+PASS setup-code pairing in the browser, HttpOnly session cookie
+PASS web app shell loaded its WASM core from the server (/assets/core-DLTb2-nQ.wasm)
+PASS directory search and subscribe from the browser origin
+PASS web app UI shows the synced episode and pushes a star edit
+PASS conditional GET 304 and audio Range 206 through the browser
+PASS invitation link pairs a second browser
+PASS browser WebSocket over wss: receives a peer edit announcement
+PASS revocation closes the live socket, rejects HTTP and WebSocket, invitation replay fails
+PASS switch to node: same browser session, library and revocation; edits round-trip
+PASS switch to rust: same browser session, library and revocation; edits round-trip
+{"origin":"https://podlist.qual.test","server":"rust","passed":10}
+EXIT 0
+
+qualify/directory.sh (real Apple directory and publisher feed through Rust):
+PASS Apple directory: 28 results, first History That Doesn't Suck
+PASS publisher feed read: 241 episodes from https://rss.amperwave.net

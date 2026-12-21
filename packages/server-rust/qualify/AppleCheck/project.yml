@@ -1,0 +1,51 @@
+name: Check
+options:
+  bundleIdPrefix: app.podlist.qual
+  deploymentTarget:
+    iOS: "26.0"
+    macOS: "26.0"
+packages:
+  PodList:
+    path: ../../../../apps/apple
+settings:
+  base:
+    SWIFT_VERSION: "6.0"
+    GENERATE_INFOPLIST_FILE: YES
+    CODE_SIGN_IDENTITY: "-"
+    "EXCLUDED_ARCHS[sdk=iphonesimulator*]": x86_64
+    "OTHER_LDFLAGS[sdk=iphonesimulator*]": "$(inherited) -L$(PROJECT_DIR)/../../../../apps/apple/.build/core/iphonesimulator -lpodlist_core_ffi"
+targets:
+  TestHost:
+    type: application
+    platform: iOS
+    sources: [Host]
+    settings:
+      TARGETED_DEVICE_FAMILY: "1,2"
+  SyncChecks:
+    type: bundle.unit-test
+    platform: iOS
+    sources: [Tests]
+    dependencies:
+      - target: TestHost
+      - package: PodList
+        product: PodListData
+  MacChecks:
+    type: bundle.unit-test
+    platform: macOS
+    sources: [Tests]
+    dependencies:
+      - package: PodList
+        product: PodListData
+schemes:
+  Mobile:
+    build:
+      targets:
+        TestHost: all
+    test:
+      targets: [SyncChecks]
+  Mac:
+    build:
+      targets:
+        MacChecks: all
+    test:
+      targets: [MacChecks]

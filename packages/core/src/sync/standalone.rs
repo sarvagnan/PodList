@@ -84,6 +84,7 @@ fn now_millis() -> i64 {
 
 fn feed_agent() -> Agent {
     Agent::config_builder()
+        .tls_config(crate::http::tls_config())
         .timeout_global(Some(Duration::from_secs(20)))
         .http_status_as_error(false)
         .build()

@@ -1,0 +1,186 @@
+{
+  "machine": {
+    "kernel": "7.0.0-44-generic",
+    "cpus": 2,
+    "cpu": "AMD EPYC",
+    "memoryMiB": 3912,
+    "node": "v26.15.1",
+    "rust": "rustc 1.97.1 (8bab26f4f 2026-07-14)",
+    "dropCaches": true,
+    "sync": true,
+    "profiled": false,
+    "limit": 500,
+    "size": 1000000,
+    "subscriptions": 2858
+  },
+  "summary": {
+    "node": {
+      "walkSeconds": 123.80980418100002,
+      "serverCpuSeconds": 22.169999999999998,
+      "serverReadMiB": 4972.2421875,
+      "diskReadMiB": 5200.3671875,
+      "peakRssMiB": 587.93359375,
+      "harnessParseSeconds": 2.064807760000869
+    },
+    "rust": {
+      "walkSeconds": 33.83447752300004,
+      "serverCpuSeconds": 16.840000000000003,
+      "serverReadMiB": 4972.0625,
+      "diskReadMiB": 5166.1015625,
+      "peakRssMiB": 439.98828125,
+      "harnessParseSeconds": 2.2129455850020165
+    }
+  },
+  "trials": [
+    {
+      "kind": "rust",
+      "index": 0,
+      "startupMs": 123.99052999999913,
+      "walkSeconds": 28.373420733,
+      "pages": 2006,
+      "episodes": 1000000,
+      "bytes": 1872776197,
+      "cursor": 1002858,
+      "idDigest": "7c4d7fb74a10f1c63391e5379dc116f3cacbc8501de78316bd7b80038073168b",
+      "requestSeconds": 26.639946894000058,
+      "harnessParseSeconds": 1.7019859760000544,
+      "pageMs": {
+        "median": 12.621257000006153,
+        "p95": 18.193153000000166,
+        "max": 59.12936600000103
+      },
+      "serverCpuSeconds": 13.85,
+      "serverReadMiB": 4969.375,
+      "serverReadSyscalls": 2085126,
+      "serverMajorFaults": 225,
+      "diskReadMiB": 5012.5859375,
+      "sampledRssMiB": 440.44140625,
+      "peakRssMiB": 441.24609375
+    },
+    {
+      "kind": "node",
+      "index": 1,
+      "startupMs": 797.1034050000017,
+      "walkSeconds": 104.10827007299999,
+      "pages": 2006,
+      "episodes": 1000000,
+      "bytes": 1870776197,
+      "cursor": 1002858,
+      "idDigest": "7c4d7fb74a10f1c63391e5379dc116f3cacbc8501de78316bd7b80038073168b",
+      "requestSeconds": 102.62079506199991,
+      "harnessParseSeconds": 1.4616445450006286,
+      "pageMs": {
+        "median": 51.45482300000731,
+        "p95": 61.48412299998745,
+        "max": 139.7436000000016
+      },
+      "serverCpuSeconds": 14.93,
+      "serverReadMiB": 4964.67578125,
+      "serverReadSyscalls": 984739,
+      "serverMajorFaults": 2467,
+      "diskReadMiB": 5200.3671875,
+      "sampledRssMiB": 583.6875,
+      "peakRssMiB": 583.4609375
+    },
+    {
+      "kind": "node",
+      "index": 2,
+      "startupMs": 850.0197950000002,
+      "walkSeconds": 123.80980418100002,
+      "pages": 2006,
+      "episodes": 1000000,
+      "bytes": 1870776197,
+      "cursor": 1002858,
+      "idDigest": "7c4d7fb74a10f1c63391e5379dc116f3cacbc8501de78316bd7b80038073168b",
+      "requestSeconds": 121.68675542500135,
+      "harnessParseSeconds": 2.064807760000869,
+      "pageMs": {
+        "median": 58.82738700002665,
+        "p95": 87.29107500001555,
+        "max": 171.85588899999857
+      },
+      "serverCpuSeconds": 22.169999999999998,
+      "serverReadMiB": 4980.13671875,
+      "serverReadSyscalls": 981461,
+      "serverMajorFaults": 2467,
+      "diskReadMiB": 5197.2421875,
+      "sampledRssMiB": 586.34765625,
+      "peakRssMiB": 587.93359375
+    },
+    {
+      "kind": "rust",
+      "index": 3,
+      "startupMs": 145.8354330000002,
+      "walkSeconds": 39.60269011600001,
+      "pages": 2006,
+      "episodes": 1000000,
+      "bytes": 1872776197,
+      "cursor": 1002858,
+      "idDigest": "7c4d7fb74a10f1c63391e5379dc116f3cacbc8501de78316bd7b80038073168b",
+      "requestSeconds": 37.11342962200043,
+      "harnessParseSeconds": 2.4405567430001684,
+      "pageMs": {
+        "median": 16.485770000028424,
+        "p95": 29.761576000018977,
+        "max": 68.61600999999791
+      },
+      "serverCpuSeconds": 20.48,
+      "serverReadMiB": 4976.65234375,
+      "serverReadSyscalls": 2085151,
+      "serverMajorFaults": 223,
+      "diskReadMiB": 5166.1015625,
+      "sampledRssMiB": 440.19921875,
+      "peakRssMiB": 439.98828125
+    },
+    {
+      "kind": "rust",
+      "index": 4,
+      "startupMs": 164.40240500000073,
+      "walkSeconds": 33.83447752300004,
+      "pages": 2006,
+      "episodes": 1000000,
+      "bytes": 1872776197,
+      "cursor": 1002858,
+      "idDigest": "7c4d7fb74a10f1c63391e5379dc116f3cacbc8501de78316bd7b80038073168b",
+      "requestSeconds": 31.57694974999962,
+      "harnessParseSeconds": 2.2129455850020165,
+      "pageMs": {
+        "median": 14.43977299996186,
+        "p95": 24.448959000001196,
+        "max": 82.41710999998031
+      },
+      "serverCpuSeconds": 16.840000000000003,
+      "serverReadMiB": 4972.0625,
+      "serverReadSyscalls": 2085148,
+      "serverMajorFaults": 216,
+      "diskReadMiB": 5265.3828125,
+      "sampledRssMiB": 439.46875,
+      "peakRssMiB": 439.23828125
+    },
+    {
+      "kind": "node",
+      "index": 5,
+      "startupMs": 1108.8946930000093,
+      "walkSeconds": 129.7905266740001,
+      "pages": 2006,
+      "episodes": 1000000,
+      "bytes": 1870776197,
+      "cursor": 1002858,
+      "idDigest": "7c4d7fb74a10f1c63391e5379dc116f3cacbc8501de78316bd7b80038073168b",
+      "requestSeconds": 127.58146389000007,
+      "harnessParseSeconds": 2.159990533997887,
+      "pageMs": {
+        "median": 59.94161700003315,
+        "p95": 99.68305800005328,
+        "max": 242.84997700003441
+      },
+      "serverCpuSeconds": 22.66,
+      "serverReadMiB": 4972.2421875,
+      "serverReadSyscalls": 980095,
+      "serverMajorFaults": 2468,
+      "diskReadMiB": 5220.49609375,
+      "sampledRssMiB": 588.15234375,
+      "peakRssMiB": 588.15234375
+    }
+  ]
+}

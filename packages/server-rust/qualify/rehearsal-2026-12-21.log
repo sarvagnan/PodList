@@ -1,0 +1,67 @@
+
+== Stage two releases: Node r-node and Node+Rust r-rust
+    Finished `release` profile [optimized] target(s) in 0.59s
+
+== Synthetic feed upstream with Range support
+
+== Node service: pair, invite, subscribe, edit
+{"status":"ok","protocolVersion":12,"release":"r-node"}
+subscribed
+acknowledged rehearsal-a-1
+{"release":"r-node","state":1,"ok":true}
+{"release":"r-node","state":1,"ok":true}
+revoked a288cb36-a625-430d-be75-09d01a8885d5
+denied 401
+denied 401
+PASS Node service pairs native devices, edits, Range, live socket, revocation
+PASS Node startup backup written
+
+== Cutover to Rust: stop, switch symlink, install drop-in, start
+{"protocolVersion":12,"release":"r-rust","status":"ok"}
+{"release":"r-rust","state":1,"ok":true}
+{"release":"r-rust","state":1,"ok":true}
+denied 401
+denied 401
+acknowledged rehearsal-a-2
+{"release":"r-rust","state":2,"ok":true}
+acknowledged rehearsal-a-3
+revoked 858c9379-c1dd-4963-aebd-5a49472e0caa
+denied 401
+denied 401
+PASS Rust keeps Node's credentials and library; edits, Range, live socket; revocation on Rust
+PASS Rust startup backup written and verified (2 backups)
+PASS a second Rust process on the same library is refused: Error: Fault(500, "InternalError")
+
+== Crash recovery: SIGKILL right after an acknowledged write
+acknowledged rehearsal-a-4
+{"protocolVersion":12,"release":"r-rust","status":"ok"}
+{"release":"r-rust","state":4,"ok":true}
+{"release":"r-rust","state":4,"ok":true}
+{"release":"r-rust","state":4,"ok":true}
+PASS systemd restarted Rust after SIGKILL; acknowledged edits and revocations survived
+
+== Rollback to Node: stop, remove drop-in, switch symlink, start
+{"status":"ok","protocolVersion":12,"release":"r-node"}
+{"release":"r-node","state":4,"ok":true}
+{"release":"r-node","state":4,"ok":true}
+{"release":"r-node","state":4,"ok":true}
+denied 401
+denied 401
+denied 401
+denied 401
+acknowledged rehearsal-a-5
+{"release":"r-node","state":5,"ok":true}
+PASS Node reads Rust's edits and revocations after rollback and keeps writing
+
+== Restore rehearsal into a separate path
+{"release":null,"state":4,"ok":true}
+PASS restore refuses to overwrite, verifies, needs fresh pairing and holds the backed-up library
+
+== Emergency --revoke-all, then clean up
+Locked. Private setup file: /srv/podlist/podlist.db.access.setup
+{"status":"ok","protocolVersion":12,"release":"r-node"}
+denied 401
+denied 401
+PASS --revoke-all invalidates every device on the shared access store; Node issues a fresh setup
+Rehearsal complete
+EXIT 0

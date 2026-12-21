@@ -193,6 +193,10 @@ public struct HttpTransport: SyncTransport {
     static func timeout(method: String, path: String) -> TimeInterval {
         let route = path.prefix { $0 != "?" }
         switch route {
+        case "/api/access":
+            // A cold Serve connection can outlast the quick health-check budget.
+            // Never automatically retry a single-use pairing invitation.
+            return 15
         case "/api/subscriptions/import", "/api/subscriptions/bring-over":
             // Bulk transfers can resolve or copy several subscriptions in one request.
             return 120

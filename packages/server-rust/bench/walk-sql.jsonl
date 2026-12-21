@@ -1,0 +1,5 @@
+{"variant": "id", "seconds": 94.53, "rows": 1000000, "digest": "7c4d7fb74a10f1c63391e5379dc116f3cacbc8501de78316bd7b80038073168b", "sqlite": "3.45.1"}
+{"variant": "rowid", "seconds": 95.4, "rows": 1000000, "digest": "7c4d7fb74a10f1c63391e5379dc116f3cacbc8501de78316bd7b80038073168b", "sqlite": "3.45.1"}
+{"variant": "par4", "seconds": 35.85, "rows": 1000000, "digest": "7c4d7fb74a10f1c63391e5379dc116f3cacbc8501de78316bd7b80038073168b", "sqlite": "3.45.1"}
+{"variant": "par8", "seconds": 23.67, "rows": 1000000, "digest": "7c4d7fb74a10f1c63391e5379dc116f3cacbc8501de78316bd7b80038073168b", "sqlite": "3.45.1"}
+{"variant": "par2", "seconds": 56.96, "rows": 1000000, "digest": "7c4d7fb74a10f1c63391e5379dc116f3cacbc8501de78316bd7b80038073168b", "sqlite": "3.45.1"}

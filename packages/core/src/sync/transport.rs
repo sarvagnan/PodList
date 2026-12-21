@@ -55,9 +55,11 @@ impl HttpTransport {
             | "/api/subscriptions"
             | "/api/podcasts/read"
             | "/api/podcasts/episodes" => Duration::from_secs(30),
-            "/api/sync/pull" | "/api/sync/push" | "/api/library/changes" | "/api/devices" => {
-                Duration::from_secs(15)
-            }
+            "/api/access"
+            | "/api/sync/pull"
+            | "/api/sync/push"
+            | "/api/library/changes"
+            | "/api/devices" => Duration::from_secs(15),
             _ if method.eq_ignore_ascii_case("POST")
                 && route.starts_with("/api/subscriptions/")
                 && route.ends_with("/refresh") =>
@@ -70,6 +72,7 @@ impl HttpTransport {
 
     fn agent(timeout: Duration) -> Agent {
         Agent::config_builder()
+            .tls_config(crate::http::tls_config())
             .max_redirects(0)
             .timeout_global(Some(timeout))
             .http_status_as_error(false)
@@ -183,6 +186,7 @@ pub fn fetch_artwork_png(
     }
 
     let agent: Agent = Agent::config_builder()
+        .tls_config(crate::http::tls_config())
         .timeout_global(Some(Duration::from_secs(15)))
         .build()
         .into();
@@ -271,6 +275,7 @@ pub fn fetch_episode_audio(
         ));
     }
     let agent: Agent = Agent::config_builder()
+        .tls_config(crate::http::tls_config())
         .timeout_global(Some(Duration::from_secs(120)))
         .build()
         .into();

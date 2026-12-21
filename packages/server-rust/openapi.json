@@ -1,0 +1,5194 @@
+{
+  "openapi": "3.1.0",
+  "info": {
+    "title": "PodList HTTP API",
+    "version": "12",
+    "description": "Single-user API. Pair at /devices. Library routes require a device bearer token or a same-origin session cookie (ADR 0016). Keep the server private to the tailnet. Protocol version is also returned by GET /api/health. Paths include /api; use the server origin as the base URL. JSON endpoints return an empty 400 response for malformed input (HttpApiSchemaError); infrastructure failures may return 5xx. The media streams and WebSocket endpoint use raw HttpRouter handlers. Online read pages default to 100 rows, maximum 200. Continuations are opaque, bound to query, page size and State/Library cursors, and freeze relative dates. A 409 ReadChanged requires restarting from the first page; malformed or expired tokens return 400 InvalidContinuation. Server restart invalidates tokens. View limits apply across the entire result, including counts. Search q and filter.text are limited to 1024 characters and 32 whitespace-separated words (400 for excess input). Podcast filters allow 200 ids of up to 256 characters. Read POST JSON bodies are limited to 65536 bytes before parsing (413). Saved Views and direct query compilation enforce the same limits and fail with 400 InvalidReadQuery, including counts. Library deletions, including failed Subscribe cleanup, advance the Library cursor and invalidate pages and live reads. Listening metadata includes removed Subscriptions and stored Episodes; combine it with State using Listening.stats on the viewing Device."
+  },
+  "paths": {
+    "/api/health": {
+      "get": {
+        "tags": ["system"],
+        "operationId": "system.health",
+        "parameters": [],
+        "security": [],
+        "responses": {
+          "200": {
+            "description": "@podlist/api/Health",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/_podlist_api_HealthEncoded"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/devices": {
+      "post": {
+        "tags": ["sync"],
+        "operationId": "sync.registerDevice",
+        "parameters": [],
+        "security": [
+          {
+            "device": []
+          },
+          {
+            "browser": []
+          },
+          {
+            "localBrowser": []
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "@podlist/domain/Device",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/_podlist_domain_DeviceEncoded"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "Malformed request (HttpApiSchemaError); empty response body."
+          },
+          "401": {
+            "description": "Pair this device at /devices."
+          }
+        },
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/_podlist_domain_DeviceEncoded"
+              }
+            }
+          },
+          "required": true
+        }
+      }
+    },
+    "/api/sync/push": {
+      "post": {
+        "tags": ["sync"],
+        "operationId": "sync.push",
+        "parameters": [
+          {
+            "name": "x-podlist-protocol-version",
+            "in": "header",
+            "schema": {
+              "type": "string"
+            },
+            "required": false
+          }
+        ],
+        "security": [
+          {
+            "device": []
+          },
+          {
+            "browser": []
+          },
+          {
+            "localBrowser": []
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "@podlist/api/PushResponse",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/_podlist_api_PushResponseEncoded"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "Declared error as JSON, or Malformed request (HttpApiSchemaError); empty response body.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/InvalidOperationEncoded"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Pair this device at /devices."
+          },
+          "422": {
+            "description": "UnsupportedOperation",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/UnsupportedOperationEncoded"
+                }
+              }
+            }
+          }
+        },
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/_podlist_api_PushRequestEncoded"
+              }
+            }
+          },
+          "required": true
+        }
+      }
+    },
+    "/api/sync/pull": {
+      "get": {
+        "tags": ["sync"],
+        "operationId": "sync.pull",
+        "parameters": [
+          {
+            "name": "x-podlist-protocol-version",
+            "in": "header",
+            "schema": {
+              "type": "string"
+            },
+            "required": false
+          },
+          {
+            "name": "since",
+            "in": "query",
+            "schema": {
+              "type": "string"
+            },
+            "required": true
+          }
+        ],
+        "security": [
+          {
+            "device": []
+          },
+          {
+            "browser": []
+          },
+          {
+            "localBrowser": []
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "@podlist/api/PullResponse",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/_podlist_api_PullResponseEncoded"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "Malformed request (HttpApiSchemaError); empty response body."
+          },
+          "401": {
+            "description": "Pair this device at /devices."
+          },
+          "426": {
+            "description": "UpdateRequired",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/UpdateRequiredEncoded"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/episodes/{id}/chapters": {
+      "get": {
+        "tags": ["library"],
+        "operationId": "library.chapters",
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "schema": {
+              "type": "string"
+            },
+            "required": true
+          }
+        ],
+        "security": [
+          {
+            "device": []
+          },
+          {
+            "browser": []
+          },
+          {
+            "localBrowser": []
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Success",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "array",
+                  "items": {
+                    "$ref": "#/components/schemas/_podlist_domain_ChapterEncoded"
+                  }
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "Malformed request (HttpApiSchemaError); empty response body."
+          },
+          "401": {
+            "description": "Pair this device at /devices."
+          },
+          "404": {
+            "description": "EpisodeNotFound",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/EpisodeNotFoundEncoded"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/library/changes": {
+      "get": {
+        "tags": ["library"],
+        "operationId": "library.changes",
+        "parameters": [
+          {
+            "name": "x-podlist-protocol-version",
+            "in": "header",
+            "schema": {
+              "type": "string"
+            },
+            "required": false
+          },
+          {
+            "name": "since",
+            "in": "query",
+            "schema": {
+              "type": "string"
+            },
+            "required": true
+          },
+          {
+            "name": "limit",
+            "in": "query",
+            "schema": {
+              "type": "string"
+            },
+            "required": false
+          }
+        ],
+        "security": [
+          {
+            "device": []
+          },
+          {
+            "browser": []
+          },
+          {
+            "localBrowser": []
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "@podlist/api/CatalogueChanges",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/_podlist_api_CatalogueChangesEncoded"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "Malformed request (HttpApiSchemaError); empty response body."
+          },
+          "401": {
+            "description": "Pair this device at /devices."
+          }
+        }
+      }
+    },
+    "/api/library/refresh": {
+      "post": {
+        "tags": ["library"],
+        "operationId": "library.refreshAll",
+        "parameters": [
+          {
+            "name": "x-podlist-protocol-version",
+            "in": "header",
+            "schema": {
+              "type": "string"
+            },
+            "required": false
+          }
+        ],
+        "security": [
+          {
+            "device": []
+          },
+          {
+            "browser": []
+          },
+          {
+            "localBrowser": []
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "@podlist/api/RefreshSummary",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/_podlist_api_RefreshSummaryEncoded"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "Malformed request (HttpApiSchemaError); empty response body."
+          },
+          "401": {
+            "description": "Pair this device at /devices."
+          }
+        }
+      }
+    },
+    "/api/subscriptions/{id}/refresh": {
+      "post": {
+        "tags": ["library"],
+        "operationId": "library.refreshSubscription",
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "schema": {
+              "type": "string"
+            },
+            "required": true
+          },
+          {
+            "name": "x-podlist-protocol-version",
+            "in": "header",
+            "schema": {
+              "type": "string"
+            },
+            "required": false
+          },
+          {
+            "name": "force",
+            "in": "query",
+            "schema": {
+              "type": "string",
+              "enum": ["true"],
+              "description": "Protocol v10 or later. Check this active feed now, even during the interval or failure backoff."
+            },
+            "required": false
+          }
+        ],
+        "security": [
+          {
+            "device": []
+          },
+          {
+            "browser": []
+          },
+          {
+            "localBrowser": []
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Success",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "anyOf": [
+                    {
+                      "type": "object",
+                      "properties": {
+                        "_tag": {
+                          "type": "string",
+                          "enum": ["NotModified"]
+                        }
+                      },
+                      "required": ["_tag"],
+                      "additionalProperties": false
+                    },
+                    {
+                      "type": "object",
+                      "properties": {
+                        "_tag": {
+                          "type": "string",
+                          "enum": ["Updated"]
+                        },
+                        "added": {
+                          "type": "integer",
+                          "minimum": -9007199254740991,
+                          "maximum": 9007199254740991
+                        },
+                        "changed": {
+                          "type": "integer",
+                          "minimum": -9007199254740991,
+                          "maximum": 9007199254740991
+                        }
+                      },
+                      "required": ["_tag", "added", "changed"],
+                      "additionalProperties": false
+                    },
+                    {
+                      "type": "object",
+                      "properties": {
+                        "_tag": {
+                          "type": "string",
+                          "enum": ["NotDue"]
+                        },
+                        "checkedAt": {
+                          "type": "integer",
+                          "minimum": -9007199254740991,
+                          "maximum": 9007199254740991
+                        }
+                      },
+                      "required": ["_tag", "checkedAt"],
+                      "additionalProperties": false,
+                      "description": "Protocol v8 or later: the feed wasn't checked because the Library's interval (or backoff) hasn't passed. checkedAt is when it was last checked, epoch milliseconds. Older readers receive NotModified instead."
+                    }
+                  ]
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "Malformed request (HttpApiSchemaError); empty response body."
+          },
+          "401": {
+            "description": "Pair this device at /devices."
+          },
+          "404": {
+            "description": "SubscriptionNotFound",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/SubscriptionNotFoundEncoded"
+                }
+              }
+            }
+          },
+          "502": {
+            "description": "FeedFailed",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/FeedFailedEncoded"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/podcasts/read": {
+      "post": {
+        "tags": ["subscriptions"],
+        "operationId": "subscriptions.readPodcast",
+        "parameters": [
+          {
+            "name": "x-podlist-protocol-version",
+            "in": "header",
+            "schema": {
+              "type": "string"
+            },
+            "required": false
+          }
+        ],
+        "security": [
+          {
+            "device": []
+          },
+          {
+            "browser": []
+          },
+          {
+            "localBrowser": []
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "@podlist/api/PodcastFeed",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/_podlist_api_PodcastFeedEncoded"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "Malformed request (HttpApiSchemaError); empty response body."
+          },
+          "401": {
+            "description": "Pair this device at /devices."
+          },
+          "502": {
+            "description": "FeedFailed",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/FeedFailedEncoded"
+                }
+              }
+            }
+          }
+        },
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/_podlist_api_SubscribeRequestEncoded"
+              }
+            }
+          },
+          "required": true
+        }
+      }
+    },
+    "/api/podcasts/episodes": {
+      "post": {
+        "tags": ["subscriptions"],
+        "operationId": "subscriptions.bringEpisode",
+        "parameters": [],
+        "security": [
+          {
+            "device": []
+          },
+          {
+            "browser": []
+          },
+          {
+            "localBrowser": []
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "@podlist/api/BroughtEpisode",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/_podlist_api_BroughtEpisodeEncoded"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "Malformed request (HttpApiSchemaError); empty response body."
+          },
+          "401": {
+            "description": "Pair this device at /devices."
+          },
+          "502": {
+            "description": "FeedFailed",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/FeedFailedEncoded"
+                }
+              }
+            }
+          }
+        },
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/_podlist_api_BringEpisodeRequestEncoded"
+              }
+            }
+          },
+          "required": true
+        }
+      }
+    },
+    "/api/subscriptions": {
+      "get": {
+        "tags": ["subscriptions"],
+        "operationId": "subscriptions.list",
+        "parameters": [
+          {
+            "name": "x-podlist-protocol-version",
+            "in": "header",
+            "schema": {
+              "type": "string"
+            },
+            "required": false
+          }
+        ],
+        "security": [
+          {
+            "device": []
+          },
+          {
+            "browser": []
+          },
+          {
+            "localBrowser": []
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Success",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "array",
+                  "items": {
+                    "$ref": "#/components/schemas/_podlist_domain_SubscriptionEncoded"
+                  }
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "Malformed request (HttpApiSchemaError); empty response body."
+          },
+          "401": {
+            "description": "Pair this device at /devices."
+          }
+        }
+      },
+      "post": {
+        "tags": ["subscriptions"],
+        "operationId": "subscriptions.subscribe",
+        "parameters": [
+          {
+            "name": "x-podlist-protocol-version",
+            "in": "header",
+            "schema": {
+              "type": "string"
+            },
+            "required": false
+          }
+        ],
+        "security": [
+          {
+            "device": []
+          },
+          {
+            "browser": []
+          },
+          {
+            "localBrowser": []
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "@podlist/domain/Subscription",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/_podlist_domain_SubscriptionEncoded"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "Malformed request (HttpApiSchemaError); empty response body."
+          },
+          "401": {
+            "description": "Pair this device at /devices."
+          },
+          "502": {
+            "description": "FeedFailed",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/FeedFailedEncoded"
+                }
+              }
+            }
+          }
+        },
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/_podlist_api_SubscribeRequestEncoded"
+              }
+            }
+          },
+          "required": true
+        }
+      }
+    },
+    "/api/subscriptions/{id}": {
+      "delete": {
+        "tags": ["subscriptions"],
+        "operationId": "subscriptions.unsubscribe",
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "schema": {
+              "type": "string"
+            },
+            "required": true
+          },
+          {
+            "name": "x-podlist-protocol-version",
+            "in": "header",
+            "schema": {
+              "type": "string"
+            },
+            "required": false
+          }
+        ],
+        "security": [
+          {
+            "device": []
+          },
+          {
+            "browser": []
+          },
+          {
+            "localBrowser": []
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "@podlist/domain/Subscription",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/_podlist_domain_SubscriptionEncoded"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "Malformed request (HttpApiSchemaError); empty response body."
+          },
+          "401": {
+            "description": "Pair this device at /devices."
+          },
+          "404": {
+            "description": "SubscriptionNotFound",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/SubscriptionNotFoundEncoded"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/subscriptions/bring-over": {
+      "post": {
+        "tags": ["subscriptions"],
+        "operationId": "subscriptions.bringOver",
+        "parameters": [],
+        "security": [
+          {
+            "device": []
+          },
+          {
+            "browser": []
+          },
+          {
+            "localBrowser": []
+          }
+        ],
+        "responses": {
+          "204": {
+            "description": "<No Content>"
+          },
+          "400": {
+            "description": "Declared error as JSON, or Malformed request (HttpApiSchemaError); empty response body.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/MissingSubscriptionEncoded"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Pair this device at /devices."
+          }
+        },
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/_podlist_api_BringOverRequestEncoded"
+              }
+            }
+          },
+          "required": true
+        }
+      }
+    },
+    "/api/subscriptions/import": {
+      "post": {
+        "tags": ["subscriptions"],
+        "operationId": "subscriptions.importOpml",
+        "parameters": [],
+        "security": [
+          {
+            "device": []
+          },
+          {
+            "browser": []
+          },
+          {
+            "localBrowser": []
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "@podlist/api/ImportSummary",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/_podlist_api_ImportSummaryEncoded"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "Declared error as JSON, or Malformed request (HttpApiSchemaError); empty response body.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/InvalidOpmlEncoded"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Pair this device at /devices."
+          }
+        },
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/_podlist_api_ImportRequestEncoded"
+              }
+            }
+          },
+          "required": true
+        }
+      }
+    },
+    "/api/subscriptions/export": {
+      "get": {
+        "tags": ["subscriptions"],
+        "operationId": "subscriptions.exportOpml",
+        "parameters": [],
+        "security": [
+          {
+            "device": []
+          },
+          {
+            "browser": []
+          },
+          {
+            "localBrowser": []
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Success",
+            "content": {
+              "text/x-opml": {
+                "schema": {
+                  "type": "string"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Pair this device at /devices."
+          }
+        }
+      }
+    },
+    "/api/directory/search": {
+      "get": {
+        "tags": ["directory"],
+        "operationId": "directory.search",
+        "parameters": [
+          {
+            "name": "q",
+            "in": "query",
+            "schema": {
+              "type": "string",
+              "minLength": 1
+            },
+            "required": true
+          }
+        ],
+        "security": [
+          {
+            "device": []
+          },
+          {
+            "browser": []
+          },
+          {
+            "localBrowser": []
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Success",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "array",
+                  "items": {
+                    "$ref": "#/components/schemas/_podlist_api_DirectoryResultEncoded"
+                  }
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "Malformed request (HttpApiSchemaError); empty response body."
+          },
+          "401": {
+            "description": "Pair this device at /devices."
+          }
+        }
+      }
+    },
+    "/api/reads/views/{id}": {
+      "get": {
+        "tags": ["reads"],
+        "operationId": "reads.view",
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "schema": {
+              "type": "string"
+            },
+            "required": true
+          },
+          {
+            "name": "x-podlist-protocol-version",
+            "in": "header",
+            "schema": {
+              "type": "string"
+            },
+            "required": false
+          },
+          {
+            "name": "pageSize",
+            "in": "query",
+            "schema": {
+              "type": "string"
+            },
+            "required": false
+          },
+          {
+            "name": "continuation",
+            "in": "query",
+            "schema": {
+              "type": "string",
+              "minLength": 1
+            },
+            "required": false
+          }
+        ],
+        "security": [
+          {
+            "device": []
+          },
+          {
+            "browser": []
+          },
+          {
+            "localBrowser": []
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "@podlist/api/EpisodePage",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/_podlist_api_EpisodePageEncoded"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "Declared error as JSON, or Malformed request (HttpApiSchemaError); empty response body.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "anyOf": [
+                    {
+                      "$ref": "#/components/schemas/InvalidContinuationEncoded"
+                    },
+                    {
+                      "$ref": "#/components/schemas/InvalidReadQueryEncoded"
+                    }
+                  ]
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Pair this device at /devices."
+          },
+          "404": {
+            "description": "ReadNotFound",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ReadNotFoundEncoded"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "ReadChanged",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ReadChangedEncoded"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/reads/filter": {
+      "post": {
+        "tags": ["reads"],
+        "operationId": "reads.filter",
+        "parameters": [
+          {
+            "name": "x-podlist-protocol-version",
+            "in": "header",
+            "schema": {
+              "type": "string"
+            },
+            "required": false
+          }
+        ],
+        "security": [
+          {
+            "device": []
+          },
+          {
+            "browser": []
+          },
+          {
+            "localBrowser": []
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "@podlist/api/EpisodePage",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/_podlist_api_EpisodePageEncoded"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "Declared error as JSON, or Malformed request (HttpApiSchemaError); empty response body.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "anyOf": [
+                    {
+                      "$ref": "#/components/schemas/InvalidContinuationEncoded"
+                    },
+                    {
+                      "$ref": "#/components/schemas/InvalidReadQueryEncoded"
+                    }
+                  ]
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Pair this device at /devices."
+          },
+          "404": {
+            "description": "ReadNotFound",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ReadNotFoundEncoded"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "ReadChanged",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ReadChangedEncoded"
+                }
+              }
+            }
+          },
+          "413": {
+            "description": "Read JSON request body exceeds 65536 bytes (64 KiB), before parsing; empty response body."
+          }
+        },
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/_podlist_api_FilterRequestEncoded"
+              }
+            }
+          },
+          "required": true
+        }
+      }
+    },
+    "/api/reads/search": {
+      "post": {
+        "tags": ["reads"],
+        "operationId": "reads.search",
+        "parameters": [
+          {
+            "name": "x-podlist-protocol-version",
+            "in": "header",
+            "schema": {
+              "type": "string"
+            },
+            "required": false
+          }
+        ],
+        "security": [
+          {
+            "device": []
+          },
+          {
+            "browser": []
+          },
+          {
+            "localBrowser": []
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "@podlist/api/EpisodePage",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/_podlist_api_EpisodePageEncoded"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "Declared error as JSON, or Malformed request (HttpApiSchemaError); empty response body.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "anyOf": [
+                    {
+                      "$ref": "#/components/schemas/InvalidContinuationEncoded"
+                    },
+                    {
+                      "$ref": "#/components/schemas/InvalidReadQueryEncoded"
+                    }
+                  ]
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Pair this device at /devices."
+          },
+          "404": {
+            "description": "ReadNotFound",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ReadNotFoundEncoded"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "ReadChanged",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ReadChangedEncoded"
+                }
+              }
+            }
+          },
+          "413": {
+            "description": "Read JSON request body exceeds 65536 bytes (64 KiB), before parsing; empty response body."
+          }
+        },
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/_podlist_api_SearchRequestEncoded"
+              }
+            }
+          },
+          "required": true
+        }
+      }
+    },
+    "/api/reads/views/counts": {
+      "get": {
+        "tags": ["reads"],
+        "operationId": "reads.counts",
+        "parameters": [],
+        "security": [
+          {
+            "device": []
+          },
+          {
+            "browser": []
+          },
+          {
+            "localBrowser": []
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "@podlist/api/ViewCounts",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/_podlist_api_ViewCountsEncoded"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "InvalidReadQuery",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/InvalidReadQueryEncoded"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Pair this device at /devices."
+          }
+        }
+      }
+    },
+    "/api/reads/episodes": {
+      "post": {
+        "tags": ["reads"],
+        "operationId": "reads.summaries",
+        "parameters": [
+          {
+            "name": "x-podlist-protocol-version",
+            "in": "header",
+            "schema": {
+              "type": "string"
+            },
+            "required": false
+          }
+        ],
+        "security": [
+          {
+            "device": []
+          },
+          {
+            "browser": []
+          },
+          {
+            "localBrowser": []
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Success",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "array",
+                  "items": {
+                    "$ref": "#/components/schemas/_podlist_api_EpisodeSummaryEncoded"
+                  }
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "Malformed request (HttpApiSchemaError); empty response body."
+          },
+          "401": {
+            "description": "Pair this device at /devices."
+          },
+          "413": {
+            "description": "Read JSON request body exceeds 65536 bytes (64 KiB), before parsing; empty response body."
+          }
+        },
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/_podlist_api_SummaryRequestEncoded"
+              }
+            }
+          },
+          "required": true
+        }
+      }
+    },
+    "/api/reads/episodes/{id}": {
+      "get": {
+        "tags": ["reads"],
+        "operationId": "reads.episode",
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "schema": {
+              "type": "string"
+            },
+            "required": true
+          }
+        ],
+        "security": [
+          {
+            "device": []
+          },
+          {
+            "browser": []
+          },
+          {
+            "localBrowser": []
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "@podlist/api/EpisodeDetail",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/_podlist_api_EpisodeDetailEncoded"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "Malformed request (HttpApiSchemaError); empty response body."
+          },
+          "401": {
+            "description": "Pair this device at /devices."
+          },
+          "404": {
+            "description": "ReadNotFound",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ReadNotFoundEncoded"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/reads/subscriptions": {
+      "get": {
+        "tags": ["reads"],
+        "operationId": "reads.subscriptions",
+        "parameters": [
+          {
+            "name": "pageSize",
+            "in": "query",
+            "schema": {
+              "type": "string"
+            },
+            "required": false
+          },
+          {
+            "name": "continuation",
+            "in": "query",
+            "schema": {
+              "type": "string",
+              "minLength": 1
+            },
+            "required": false
+          }
+        ],
+        "security": [
+          {
+            "device": []
+          },
+          {
+            "browser": []
+          },
+          {
+            "localBrowser": []
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "@podlist/api/SubscriptionPage",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/_podlist_api_SubscriptionPageEncoded"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "Declared error as JSON, or Malformed request (HttpApiSchemaError); empty response body.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "anyOf": [
+                    {
+                      "$ref": "#/components/schemas/InvalidContinuationEncoded"
+                    },
+                    {
+                      "$ref": "#/components/schemas/InvalidReadQueryEncoded"
+                    }
+                  ]
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Pair this device at /devices."
+          },
+          "404": {
+            "description": "ReadNotFound",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ReadNotFoundEncoded"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "ReadChanged",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ReadChangedEncoded"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/reads/subscriptions/{id}": {
+      "get": {
+        "tags": ["reads"],
+        "operationId": "reads.subscription",
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "schema": {
+              "type": "string"
+            },
+            "required": true
+          }
+        ],
+        "security": [
+          {
+            "device": []
+          },
+          {
+            "browser": []
+          },
+          {
+            "localBrowser": []
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "@podlist/api/SubscriptionDetail",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/_podlist_api_SubscriptionDetailEncoded"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "Malformed request (HttpApiSchemaError); empty response body."
+          },
+          "401": {
+            "description": "Pair this device at /devices."
+          },
+          "404": {
+            "description": "ReadNotFound",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ReadNotFoundEncoded"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/reads/stats/{kind}": {
+      "get": {
+        "tags": ["reads"],
+        "operationId": "reads.stats",
+        "parameters": [
+          {
+            "name": "kind",
+            "in": "path",
+            "schema": {
+              "type": "string",
+              "enum": ["podcasts", "episodes"]
+            },
+            "required": true
+          },
+          {
+            "name": "pageSize",
+            "in": "query",
+            "schema": {
+              "type": "string"
+            },
+            "required": false
+          },
+          {
+            "name": "continuation",
+            "in": "query",
+            "schema": {
+              "type": "string",
+              "minLength": 1
+            },
+            "required": false
+          }
+        ],
+        "security": [
+          {
+            "device": []
+          },
+          {
+            "browser": []
+          },
+          {
+            "localBrowser": []
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "@podlist/api/StatsPage",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/_podlist_api_StatsPageEncoded"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "Declared error as JSON, or Malformed request (HttpApiSchemaError); empty response body.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "anyOf": [
+                    {
+                      "$ref": "#/components/schemas/InvalidContinuationEncoded"
+                    },
+                    {
+                      "$ref": "#/components/schemas/InvalidReadQueryEncoded"
+                    }
+                  ]
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Pair this device at /devices."
+          },
+          "404": {
+            "description": "ReadNotFound",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ReadNotFoundEncoded"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "ReadChanged",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ReadChangedEncoded"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/live/cursors": {
+      "get": {
+        "tags": ["reads"],
+        "operationId": "reads.cursors",
+        "parameters": [],
+        "security": [
+          {
+            "device": []
+          },
+          {
+            "browser": []
+          },
+          {
+            "localBrowser": []
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "@podlist/api/Cursors",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/_podlist_api_CursorsEncoded"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Pair this device at /devices."
+          }
+        }
+      }
+    },
+    "/api/episodes/{id}/audio": {
+      "get": {
+        "tags": ["media"],
+        "operationId": "media.audio",
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "schema": {
+              "type": "string"
+            },
+            "required": true
+          },
+          {
+            "name": "range",
+            "in": "header",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "if-range",
+            "in": "header",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "if-none-match",
+            "in": "header",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "if-modified-since",
+            "in": "header",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "security": [
+          {
+            "device": []
+          },
+          {
+            "browser": []
+          },
+          {
+            "localBrowser": []
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Success",
+            "content": {
+              "*/*": {
+                "schema": {
+                  "type": "string",
+                  "format": "binary"
+                }
+              }
+            },
+            "headers": {
+              "content-length": {
+                "schema": {
+                  "type": "string"
+                }
+              },
+              "content-range": {
+                "schema": {
+                  "type": "string"
+                }
+              },
+              "accept-ranges": {
+                "schema": {
+                  "type": "string"
+                }
+              },
+              "etag": {
+                "schema": {
+                  "type": "string"
+                }
+              },
+              "last-modified": {
+                "schema": {
+                  "type": "string"
+                }
+              },
+              "cache-control": {
+                "schema": {
+                  "type": "string"
+                }
+              }
+            }
+          },
+          "206": {
+            "description": "Success",
+            "content": {
+              "*/*": {
+                "schema": {
+                  "type": "string",
+                  "format": "binary"
+                }
+              }
+            },
+            "headers": {
+              "content-length": {
+                "schema": {
+                  "type": "string"
+                }
+              },
+              "content-range": {
+                "schema": {
+                  "type": "string"
+                }
+              },
+              "accept-ranges": {
+                "schema": {
+                  "type": "string"
+                }
+              },
+              "etag": {
+                "schema": {
+                  "type": "string"
+                }
+              },
+              "last-modified": {
+                "schema": {
+                  "type": "string"
+                }
+              },
+              "cache-control": {
+                "schema": {
+                  "type": "string"
+                }
+              }
+            }
+          },
+          "304": {
+            "description": "<No Content>",
+            "headers": {
+              "content-length": {
+                "schema": {
+                  "type": "string"
+                }
+              },
+              "content-range": {
+                "schema": {
+                  "type": "string"
+                }
+              },
+              "accept-ranges": {
+                "schema": {
+                  "type": "string"
+                }
+              },
+              "etag": {
+                "schema": {
+                  "type": "string"
+                }
+              },
+              "last-modified": {
+                "schema": {
+                  "type": "string"
+                }
+              },
+              "cache-control": {
+                "schema": {
+                  "type": "string"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Pair this device at /devices."
+          },
+          "404": {
+            "description": "Error",
+            "content": {
+              "text/plain": {
+                "schema": {
+                  "type": "string"
+                }
+              }
+            },
+            "headers": {
+              "content-length": {
+                "schema": {
+                  "type": "string"
+                }
+              },
+              "content-range": {
+                "schema": {
+                  "type": "string"
+                }
+              },
+              "accept-ranges": {
+                "schema": {
+                  "type": "string"
+                }
+              },
+              "etag": {
+                "schema": {
+                  "type": "string"
+                }
+              },
+              "last-modified": {
+                "schema": {
+                  "type": "string"
+                }
+              },
+              "cache-control": {
+                "schema": {
+                  "type": "string"
+                }
+              }
+            }
+          },
+          "416": {
+            "description": "Error",
+            "content": {
+              "text/plain": {
+                "schema": {
+                  "type": "string"
+                }
+              }
+            },
+            "headers": {
+              "content-length": {
+                "schema": {
+                  "type": "string"
+                }
+              },
+              "content-range": {
+                "schema": {
+                  "type": "string"
+                }
+              },
+              "accept-ranges": {
+                "schema": {
+                  "type": "string"
+                }
+              },
+              "etag": {
+                "schema": {
+                  "type": "string"
+                }
+              },
+              "last-modified": {
+                "schema": {
+                  "type": "string"
+                }
+              },
+              "cache-control": {
+                "schema": {
+                  "type": "string"
+                }
+              }
+            }
+          },
+          "502": {
+            "description": "Error",
+            "content": {
+              "text/plain": {
+                "schema": {
+                  "type": "string"
+                }
+              }
+            },
+            "headers": {
+              "content-length": {
+                "schema": {
+                  "type": "string"
+                }
+              },
+              "content-range": {
+                "schema": {
+                  "type": "string"
+                }
+              },
+              "accept-ranges": {
+                "schema": {
+                  "type": "string"
+                }
+              },
+              "etag": {
+                "schema": {
+                  "type": "string"
+                }
+              },
+              "last-modified": {
+                "schema": {
+                  "type": "string"
+                }
+              },
+              "cache-control": {
+                "schema": {
+                  "type": "string"
+                }
+              }
+            }
+          },
+          "default": {
+            "description": "Other upstream status; body and Content-Type pass through unchanged.",
+            "content": {
+              "*/*": {
+                "schema": {
+                  "type": "string",
+                  "format": "binary"
+                }
+              }
+            }
+          }
+        },
+        "description": "Streams only the Episode audio URL in the Library. Follows upstream redirects; upstream status/body pass through, including errors beyond those listed. No transcoding. Range, If-Range, If-None-Match and If-Modified-Since are forwarded. Response Content-Type, Content-Length, Content-Range, Accept-Ranges, ETag, Last-Modified and Cache-Control pass through."
+      }
+    },
+    "/api/artwork": {
+      "get": {
+        "tags": ["media"],
+        "operationId": "media.artwork",
+        "parameters": [
+          {
+            "name": "url",
+            "in": "query",
+            "schema": {
+              "type": "string"
+            },
+            "required": true
+          },
+          {
+            "name": "size",
+            "in": "query",
+            "schema": {
+              "type": "string"
+            },
+            "required": false
+          }
+        ],
+        "security": [
+          {
+            "device": []
+          },
+          {
+            "browser": []
+          },
+          {
+            "localBrowser": []
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Success",
+            "content": {
+              "image/webp": {
+                "schema": {
+                  "type": "string",
+                  "format": "binary"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "Error",
+            "content": {
+              "text/plain": {
+                "schema": {
+                  "type": "string"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Pair this device at /devices."
+          },
+          "404": {
+            "description": "Error",
+            "content": {
+              "text/plain": {
+                "schema": {
+                  "type": "string"
+                }
+              }
+            }
+          },
+          "502": {
+            "description": "Error",
+            "content": {
+              "text/plain": {
+                "schema": {
+                  "type": "string"
+                }
+              }
+            }
+          }
+        },
+        "description": "HTTP(S) Artwork named in the Library only (or already cached). Size defaults to 512 and rounds up to 64, 128, 256 or 512; values above 512 use 512. Returns square WebP, Cache-Control: public, max-age=604800."
+      }
+    },
+    "/api/live": {
+      "get": {
+        "tags": ["live"],
+        "operationId": "live.notifications",
+        "parameters": [
+          {
+            "name": "state",
+            "in": "query",
+            "schema": {
+              "type": "string"
+            },
+            "required": false
+          },
+          {
+            "name": "library",
+            "in": "query",
+            "schema": {
+              "type": "string"
+            },
+            "required": false
+          },
+          {
+            "name": "deviceId",
+            "in": "query",
+            "schema": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 128
+            },
+            "required": false
+          },
+          {
+            "name": "Origin",
+            "in": "header",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "security": [
+          {
+            "device": []
+          },
+          {
+            "browser": []
+          },
+          {
+            "localBrowser": []
+          }
+        ],
+        "responses": {
+          "101": {
+            "description": "<No Content>"
+          },
+          "400": {
+            "description": "<No Content>"
+          },
+          "401": {
+            "description": "Pair this device at /devices."
+          },
+          "403": {
+            "description": "<No Content>"
+          },
+          "426": {
+            "description": "<No Content>"
+          },
+          "429": {
+            "description": "<No Content>"
+          }
+        },
+        "description": "Same-origin WebSocket. Origin is required and must equal the request origin (the HTTPS proxy preserves Host and sets X-Forwarded-Proto). State and Library query cursors are nonnegative safe integers, default 0. On connect, sends current cursors immediately, coalescing all changes since the client's last cursors. Sends changed cursors within 500ms and a heartbeat every 15s. Notifications invalidate reads; pull State and refetch reads, rather than replaying messages. reset=true means a cursor moved backwards: pull since=0. Always refresh on reconnect and tab return. If the socket cannot connect, poll GET /api/live/cursors and compare both cursors. Limits: 64 concurrent sockets total, 8 per profile (optional deviceId, 1-128 characters; absent ids share a peer bucket), 32 per direct peer IP regardless of deviceId. Device ids are self-reported; forwarded IP headers are ignored. Admission exhaustion returns 429 before upgrade. Transport inbound messages, including fragmented messages, are limited to 1024 bytes (close 1009); any application message closes with 1008 and a 1s forced-close grace. Outbound queued bytes plus each frame are bounded to 16384 bytes; overflow or a write outstanding for 5s terminates the socket. Notifications coalesce at each cursor check without an application queue. Transport ping every 15s requires pong by the next tick (at most 30s). Browsers answer control frames automatically. Always recover through durable cursor catch-up or polling after a disconnect. Requires a paired device (ADR 0016).",
+        "x-websocket-message": {
+          "type": "object",
+          "properties": {
+            "state": {
+              "type": "integer",
+              "minimum": 0,
+              "maximum": 9007199254740991
+            },
+            "library": {
+              "type": "integer",
+              "minimum": 0,
+              "maximum": 9007199254740991
+            },
+            "reset": {
+              "type": "boolean"
+            }
+          },
+          "required": ["state", "library", "reset"],
+          "additionalProperties": true
+        }
+      }
+    }
+  },
+  "components": {
+    "schemas": {
+      "_podlist_api_CursorsEncoded": {
+        "type": "object",
+        "properties": {
+          "state": {
+            "type": "integer",
+            "minimum": 0,
+            "maximum": 9007199254740991
+          },
+          "library": {
+            "type": "integer",
+            "minimum": 0,
+            "maximum": 9007199254740991
+          }
+        },
+        "required": ["state", "library"],
+        "additionalProperties": false
+      },
+      "ReadNotFoundEncoded": {
+        "type": "object",
+        "properties": {
+          "_tag": {
+            "type": "string",
+            "enum": ["ReadNotFound"]
+          }
+        },
+        "required": ["_tag"],
+        "additionalProperties": false
+      },
+      "ReadChangedEncoded": {
+        "type": "object",
+        "properties": {
+          "_tag": {
+            "type": "string",
+            "enum": ["ReadChanged"]
+          }
+        },
+        "required": ["_tag"],
+        "additionalProperties": false
+      },
+      "InvalidReadQueryEncoded": {
+        "type": "object",
+        "properties": {
+          "_tag": {
+            "type": "string",
+            "enum": ["InvalidReadQuery"]
+          }
+        },
+        "required": ["_tag"],
+        "additionalProperties": false
+      },
+      "InvalidContinuationEncoded": {
+        "type": "object",
+        "properties": {
+          "_tag": {
+            "type": "string",
+            "enum": ["InvalidContinuation"]
+          }
+        },
+        "required": ["_tag"],
+        "additionalProperties": false
+      },
+      "_podlist_api_StatsPageEncoded": {
+        "type": "object",
+        "properties": {
+          "items": {
+            "type": "array",
+            "items": {
+              "type": "object",
+              "properties": {
+                "id": {
+                  "type": "string"
+                },
+                "title": {
+                  "anyOf": [
+                    {
+                      "type": "string"
+                    },
+                    {
+                      "type": "null"
+                    }
+                  ]
+                }
+              },
+              "required": ["id", "title"],
+              "additionalProperties": false
+            }
+          },
+          "total": {
+            "type": "integer",
+            "minimum": 0,
+            "maximum": 9007199254740991
+          },
+          "continuation": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "cursors": {
+            "$ref": "#/components/schemas/_podlist_api_CursorsEncoded"
+          }
+        },
+        "required": ["items", "total", "continuation", "cursors"],
+        "additionalProperties": false
+      },
+      "_podlist_api_SubscriptionDetailEncoded": {
+        "type": "object",
+        "properties": {
+          "id": {
+            "type": "string"
+          },
+          "feedUrl": {
+            "type": "string"
+          },
+          "title": {
+            "type": "string"
+          },
+          "author": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "description": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "artworkUrl": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "subscribed": {
+            "type": "boolean"
+          },
+          "playedThreshold": {
+            "anyOf": [
+              {
+                "type": "number"
+              },
+              {
+                "type": "string",
+                "enum": ["Infinity", "-Infinity", "NaN"]
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "playbackSettings": {
+            "type": "object",
+            "properties": {
+              "speed": {
+                "type": "number",
+                "minimum": 0.5,
+                "maximum": 3
+              },
+              "skipIntro": {
+                "type": "number",
+                "minimum": 0
+              },
+              "skipOutro": {
+                "type": "number",
+                "minimum": 0
+              },
+              "volumeBoost": {
+                "type": "boolean"
+              }
+            },
+            "additionalProperties": false
+          },
+          "episodes": {
+            "type": "integer",
+            "minimum": 0,
+            "maximum": 9007199254740991
+          },
+          "unplayed": {
+            "type": "integer",
+            "minimum": 0,
+            "maximum": 9007199254740991
+          },
+          "speed": {
+            "anyOf": [
+              {
+                "type": "number"
+              },
+              {
+                "type": "string",
+                "enum": ["Infinity", "-Infinity", "NaN"]
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "customSettings": {
+            "type": "integer",
+            "minimum": 0,
+            "maximum": 9007199254740991
+          }
+        },
+        "required": [
+          "id",
+          "feedUrl",
+          "title",
+          "author",
+          "description",
+          "artworkUrl",
+          "subscribed",
+          "playedThreshold",
+          "playbackSettings",
+          "episodes",
+          "unplayed",
+          "speed",
+          "customSettings"
+        ],
+        "additionalProperties": false
+      },
+      "_podlist_api_SubscriptionPageEncoded": {
+        "type": "object",
+        "properties": {
+          "items": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/_podlist_api_SubscriptionDetailEncoded"
+            }
+          },
+          "total": {
+            "type": "integer",
+            "minimum": 0,
+            "maximum": 9007199254740991
+          },
+          "continuation": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "cursors": {
+            "$ref": "#/components/schemas/_podlist_api_CursorsEncoded"
+          }
+        },
+        "required": ["items", "total", "continuation", "cursors"],
+        "additionalProperties": false
+      },
+      "_podlist_api_EpisodeDetailEncoded": {
+        "type": "object",
+        "properties": {
+          "id": {
+            "type": "string"
+          },
+          "title": {
+            "type": "string"
+          },
+          "podcast": {
+            "type": "string"
+          },
+          "duration": {
+            "anyOf": [
+              {
+                "type": "number"
+              },
+              {
+                "type": "string",
+                "enum": ["Infinity", "-Infinity", "NaN"]
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "artworkUrl": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "subscriptionId": {
+            "type": "string"
+          },
+          "published": {
+            "anyOf": [
+              {
+                "type": "number"
+              },
+              {
+                "type": "string",
+                "enum": ["Infinity", "-Infinity", "NaN"]
+              }
+            ]
+          },
+          "description": {
+            "type": "string"
+          },
+          "audioUrl": {
+            "type": "string"
+          },
+          "threshold": {
+            "anyOf": [
+              {
+                "type": "number"
+              },
+              {
+                "type": "string",
+                "enum": ["Infinity", "-Infinity", "NaN"]
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "override": {
+            "type": "object",
+            "properties": {
+              "speed": {
+                "type": "number",
+                "minimum": 0.5,
+                "maximum": 3
+              },
+              "skipIntro": {
+                "type": "number",
+                "minimum": 0
+              },
+              "skipOutro": {
+                "type": "number",
+                "minimum": 0
+              },
+              "volumeBoost": {
+                "type": "boolean"
+              }
+            },
+            "additionalProperties": false
+          },
+          "chapters": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/_podlist_domain_ChapterEncoded"
+            }
+          }
+        },
+        "required": [
+          "id",
+          "title",
+          "podcast",
+          "duration",
+          "artworkUrl",
+          "subscriptionId",
+          "published",
+          "description",
+          "audioUrl",
+          "threshold",
+          "override",
+          "chapters"
+        ],
+        "additionalProperties": false
+      },
+      "_podlist_domain_ChapterEncoded": {
+        "type": "object",
+        "properties": {
+          "start": {
+            "type": "number",
+            "minimum": 0
+          },
+          "title": {
+            "type": "string"
+          },
+          "artwork": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/_podlist_domain_ArtworkEncoded"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "url": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          }
+        },
+        "required": ["start", "title", "artwork", "url"],
+        "additionalProperties": false
+      },
+      "_podlist_domain_ArtworkEncoded": {
+        "type": "object",
+        "properties": {
+          "url": {
+            "type": "string"
+          }
+        },
+        "required": ["url"],
+        "additionalProperties": false
+      },
+      "_podlist_api_EpisodeSummaryEncoded": {
+        "type": "object",
+        "properties": {
+          "id": {
+            "type": "string"
+          },
+          "title": {
+            "type": "string"
+          },
+          "podcast": {
+            "type": "string"
+          },
+          "duration": {
+            "anyOf": [
+              {
+                "type": "number"
+              },
+              {
+                "type": "string",
+                "enum": ["Infinity", "-Infinity", "NaN"]
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "artworkUrl": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "subscriptionId": {
+            "type": "string",
+            "description": "Sent in Episode summaries to readers declaring protocol version 11 or later."
+          }
+        },
+        "required": ["id", "title", "podcast", "duration", "artworkUrl"],
+        "additionalProperties": false
+      },
+      "_podlist_api_SummaryRequestEncoded": {
+        "type": "object",
+        "properties": {
+          "ids": {
+            "type": "array",
+            "items": {
+              "type": "string",
+              "minLength": 1
+            },
+            "maxItems": 200
+          }
+        },
+        "required": ["ids"],
+        "additionalProperties": false
+      },
+      "_podlist_api_ViewCountsEncoded": {
+        "type": "object",
+        "properties": {
+          "counts": {
+            "type": "array",
+            "items": {
+              "type": "object",
+              "properties": {
+                "id": {
+                  "type": "string"
+                },
+                "count": {
+                  "type": "integer",
+                  "minimum": 0,
+                  "maximum": 9007199254740991
+                }
+              },
+              "required": ["id", "count"],
+              "additionalProperties": false
+            }
+          },
+          "cursors": {
+            "$ref": "#/components/schemas/_podlist_api_CursorsEncoded"
+          }
+        },
+        "required": ["counts", "cursors"],
+        "additionalProperties": false
+      },
+      "_podlist_api_EpisodePageEncoded": {
+        "type": "object",
+        "properties": {
+          "items": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/_podlist_api_ViewEpisodeEncoded"
+            }
+          },
+          "total": {
+            "type": "integer",
+            "minimum": 0,
+            "maximum": 9007199254740991
+          },
+          "continuation": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "cursors": {
+            "$ref": "#/components/schemas/_podlist_api_CursorsEncoded"
+          }
+        },
+        "required": ["items", "total", "continuation", "cursors"],
+        "additionalProperties": false
+      },
+      "_podlist_api_ViewEpisodeEncoded": {
+        "type": "object",
+        "properties": {
+          "id": {
+            "type": "string"
+          },
+          "title": {
+            "type": "string"
+          },
+          "podcast": {
+            "type": "string"
+          },
+          "duration": {
+            "anyOf": [
+              {
+                "type": "number"
+              },
+              {
+                "type": "string",
+                "enum": ["Infinity", "-Infinity", "NaN"]
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "artworkUrl": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "subscriptionId": {
+            "type": "string",
+            "description": "Sent to readers declaring protocol version 9 or later."
+          },
+          "published": {
+            "anyOf": [
+              {
+                "type": "number"
+              },
+              {
+                "type": "string",
+                "enum": ["Infinity", "-Infinity", "NaN"]
+              }
+            ]
+          },
+          "played": {
+            "type": "boolean"
+          },
+          "starred": {
+            "type": "boolean"
+          }
+        },
+        "required": [
+          "id",
+          "title",
+          "podcast",
+          "duration",
+          "artworkUrl",
+          "published",
+          "played",
+          "starred"
+        ],
+        "additionalProperties": false
+      },
+      "_podlist_api_SearchRequestEncoded": {
+        "type": "object",
+        "properties": {
+          "q": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 1024
+          },
+          "pageSize": {
+            "type": "integer",
+            "minimum": 1,
+            "maximum": 200
+          },
+          "continuation": {
+            "type": "string",
+            "minLength": 1
+          }
+        },
+        "required": ["q"],
+        "additionalProperties": false
+      },
+      "_podlist_api_FilterRequestEncoded": {
+        "type": "object",
+        "properties": {
+          "filter": {
+            "type": "object",
+            "properties": {
+              "published": {
+                "anyOf": [
+                  {
+                    "type": "object",
+                    "properties": {
+                      "_tag": {
+                        "type": "string",
+                        "enum": ["LastDays"]
+                      },
+                      "days": {
+                        "type": "integer",
+                        "minimum": 1,
+                        "maximum": 9007199254740991
+                      }
+                    },
+                    "required": ["_tag", "days"],
+                    "additionalProperties": false
+                  },
+                  {
+                    "type": "object",
+                    "properties": {
+                      "_tag": {
+                        "type": "string",
+                        "enum": ["Between"]
+                      },
+                      "from": {
+                        "anyOf": [
+                          {
+                            "type": "integer",
+                            "minimum": 0,
+                            "maximum": 9007199254740991
+                          },
+                          {
+                            "type": "null"
+                          }
+                        ]
+                      },
+                      "to": {
+                        "anyOf": [
+                          {
+                            "type": "integer",
+                            "minimum": 0,
+                            "maximum": 9007199254740991
+                          },
+                          {
+                            "type": "null"
+                          }
+                        ]
+                      }
+                    },
+                    "required": ["_tag", "from", "to"],
+                    "additionalProperties": false
+                  }
+                ]
+              },
+              "podcasts": {
+                "type": "object",
+                "properties": {
+                  "mode": {
+                    "type": "string",
+                    "enum": ["include", "exclude"]
+                  },
+                  "subscriptionIds": {
+                    "type": "array",
+                    "prefixItems": [
+                      {
+                        "type": "string",
+                        "minLength": 1,
+                        "maxLength": 256
+                      }
+                    ],
+                    "minItems": 1,
+                    "items": {
+                      "type": "string",
+                      "minLength": 1,
+                      "maxLength": 256
+                    },
+                    "maxItems": 200
+                  }
+                },
+                "required": ["mode", "subscriptionIds"],
+                "additionalProperties": false
+              },
+              "text": {
+                "type": "string",
+                "minLength": 1,
+                "maxLength": 1024
+              },
+              "played": {
+                "type": "string",
+                "enum": ["unplayed", "inProgress", "played"]
+              },
+              "starred": {
+                "type": "boolean"
+              },
+              "notInAnyPlaylist": {
+                "type": "boolean",
+                "enum": [true]
+              },
+              "minDuration": {
+                "type": "number",
+                "minimum": 0
+              },
+              "maxDuration": {
+                "type": "number",
+                "minimum": 0
+              }
+            },
+            "additionalProperties": false
+          },
+          "sort": {
+            "type": "string",
+            "enum": ["publishedDesc", "publishedAsc", "durationAsc", "durationDesc"]
+          },
+          "limit": {
+            "anyOf": [
+              {
+                "type": "integer",
+                "minimum": 1,
+                "maximum": 9007199254740991
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "pageSize": {
+            "type": "integer",
+            "minimum": 1,
+            "maximum": 200
+          },
+          "continuation": {
+            "type": "string",
+            "minLength": 1
+          }
+        },
+        "required": ["filter", "sort", "limit"],
+        "additionalProperties": false
+      },
+      "_podlist_api_DirectoryResultEncoded": {
+        "type": "object",
+        "properties": {
+          "title": {
+            "type": "string"
+          },
+          "author": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "feedUrl": {
+            "type": "string"
+          },
+          "artworkUrl": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "source": {
+            "type": "string",
+            "enum": ["podcastindex", "itunes", "feed"]
+          }
+        },
+        "required": ["title", "author", "feedUrl", "artworkUrl", "source"],
+        "additionalProperties": false
+      },
+      "InvalidOpmlEncoded": {
+        "type": "object",
+        "properties": {
+          "_tag": {
+            "type": "string",
+            "enum": ["InvalidOpml"]
+          },
+          "message": {
+            "type": "string"
+          }
+        },
+        "required": ["_tag", "message"],
+        "additionalProperties": false
+      },
+      "_podlist_api_ImportSummaryEncoded": {
+        "type": "object",
+        "properties": {
+          "added": {
+            "type": "integer",
+            "minimum": -9007199254740991,
+            "maximum": 9007199254740991
+          },
+          "alreadySubscribed": {
+            "type": "integer",
+            "minimum": -9007199254740991,
+            "maximum": 9007199254740991
+          },
+          "failed": {
+            "type": "array",
+            "items": {
+              "type": "object",
+              "properties": {
+                "feedUrl": {
+                  "type": "string"
+                },
+                "message": {
+                  "type": "string"
+                }
+              },
+              "required": ["feedUrl", "message"],
+              "additionalProperties": false
+            }
+          }
+        },
+        "required": ["added", "alreadySubscribed", "failed"],
+        "additionalProperties": false
+      },
+      "_podlist_api_ImportRequestEncoded": {
+        "type": "object",
+        "properties": {
+          "opml": {
+            "type": "string"
+          }
+        },
+        "required": ["opml"],
+        "additionalProperties": false
+      },
+      "MissingSubscriptionEncoded": {
+        "type": "object",
+        "properties": {
+          "_tag": {
+            "type": "string",
+            "enum": ["MissingSubscription"]
+          },
+          "feedUrl": {
+            "type": "string"
+          }
+        },
+        "required": ["_tag", "feedUrl"],
+        "additionalProperties": false
+      },
+      "_podlist_api_BringOverRequestEncoded": {
+        "type": "object",
+        "properties": {
+          "subscriptions": {
+            "type": "array",
+            "items": {
+              "type": "object",
+              "properties": {
+                "feedUrl": {
+                  "type": "string",
+                  "minLength": 1
+                },
+                "title": {
+                  "type": "string"
+                },
+                "author": {
+                  "anyOf": [
+                    {
+                      "type": "string"
+                    },
+                    {
+                      "type": "null"
+                    }
+                  ]
+                },
+                "description": {
+                  "anyOf": [
+                    {
+                      "type": "string"
+                    },
+                    {
+                      "type": "null"
+                    }
+                  ]
+                },
+                "artwork": {
+                  "anyOf": [
+                    {
+                      "$ref": "#/components/schemas/_podlist_domain_ArtworkEncoded"
+                    },
+                    {
+                      "type": "null"
+                    }
+                  ]
+                },
+                "subscribedAt": {
+                  "type": "integer",
+                  "minimum": 0,
+                  "maximum": 9007199254740991
+                },
+                "unsubscribedAt": {
+                  "anyOf": [
+                    {
+                      "type": "integer",
+                      "minimum": 0,
+                      "maximum": 9007199254740991
+                    },
+                    {
+                      "type": "null"
+                    }
+                  ]
+                },
+                "playedThreshold": {
+                  "anyOf": [
+                    {
+                      "type": "number",
+                      "minimum": 0
+                    },
+                    {
+                      "type": "null"
+                    }
+                  ]
+                },
+                "playbackSettings": {
+                  "type": "object",
+                  "properties": {
+                    "speed": {
+                      "type": "number",
+                      "minimum": 0.5,
+                      "maximum": 3
+                    },
+                    "skipIntro": {
+                      "type": "number",
+                      "minimum": 0
+                    },
+                    "skipOutro": {
+                      "type": "number",
+                      "minimum": 0
+                    },
+                    "volumeBoost": {
+                      "type": "boolean"
+                    }
+                  },
+                  "additionalProperties": false
+                }
+              },
+              "required": [
+                "feedUrl",
+                "title",
+                "author",
+                "description",
+                "artwork",
+                "subscribedAt",
+                "unsubscribedAt",
+                "playedThreshold",
+                "playbackSettings"
+              ],
+              "additionalProperties": false
+            }
+          },
+          "episodes": {
+            "type": "array",
+            "items": {
+              "type": "object",
+              "properties": {
+                "feedUrl": {
+                  "type": "string",
+                  "minLength": 1
+                },
+                "guid": {
+                  "type": "string"
+                },
+                "title": {
+                  "type": "string"
+                },
+                "description": {
+                  "type": "string"
+                },
+                "published": {
+                  "type": "integer",
+                  "minimum": 0,
+                  "maximum": 9007199254740991
+                },
+                "duration": {
+                  "anyOf": [
+                    {
+                      "type": "number",
+                      "minimum": 0
+                    },
+                    {
+                      "type": "null"
+                    }
+                  ]
+                },
+                "audioUrl": {
+                  "type": "string"
+                },
+                "artwork": {
+                  "anyOf": [
+                    {
+                      "$ref": "#/components/schemas/_podlist_domain_ArtworkEncoded"
+                    },
+                    {
+                      "type": "null"
+                    }
+                  ]
+                },
+                "chapters": {
+                  "type": "array",
+                  "items": {
+                    "$ref": "#/components/schemas/_podlist_domain_ChapterEncoded"
+                  }
+                },
+                "audioUpdatedAt": {
+                  "anyOf": [
+                    {
+                      "type": "integer",
+                      "minimum": 0,
+                      "maximum": 9007199254740991
+                    },
+                    {
+                      "type": "null"
+                    }
+                  ]
+                }
+              },
+              "required": [
+                "feedUrl",
+                "guid",
+                "title",
+                "description",
+                "published",
+                "duration",
+                "audioUrl",
+                "artwork",
+                "chapters",
+                "audioUpdatedAt"
+              ],
+              "additionalProperties": false
+            }
+          }
+        },
+        "required": ["subscriptions", "episodes"],
+        "additionalProperties": false
+      },
+      "SubscriptionNotFoundEncoded": {
+        "type": "object",
+        "properties": {
+          "_tag": {
+            "type": "string",
+            "enum": ["SubscriptionNotFound"]
+          }
+        },
+        "required": ["_tag"],
+        "additionalProperties": false
+      },
+      "_podlist_domain_SubscriptionEncoded": {
+        "type": "object",
+        "properties": {
+          "id": {
+            "type": "string",
+            "minLength": 1
+          },
+          "feedUrl": {
+            "type": "string"
+          },
+          "websiteUrl": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "title": {
+            "type": "string"
+          },
+          "author": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "description": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "artwork": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/_podlist_domain_ArtworkEncoded"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "subscribedAt": {
+            "type": "integer",
+            "minimum": 0,
+            "maximum": 9007199254740991
+          },
+          "unsubscribedAt": {
+            "anyOf": [
+              {
+                "type": "integer",
+                "minimum": 0,
+                "maximum": 9007199254740991
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "playedThreshold": {
+            "anyOf": [
+              {
+                "type": "number",
+                "minimum": 0
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "playbackSettings": {
+            "type": "object",
+            "properties": {
+              "speed": {
+                "type": "number",
+                "minimum": 0.5,
+                "maximum": 3
+              },
+              "skipIntro": {
+                "type": "number",
+                "minimum": 0
+              },
+              "skipOutro": {
+                "type": "number",
+                "minimum": 0
+              },
+              "volumeBoost": {
+                "type": "boolean"
+              }
+            },
+            "additionalProperties": false
+          }
+        },
+        "required": [
+          "id",
+          "feedUrl",
+          "title",
+          "author",
+          "description",
+          "artwork",
+          "subscribedAt",
+          "unsubscribedAt",
+          "playedThreshold",
+          "playbackSettings"
+        ],
+        "additionalProperties": false
+      },
+      "FeedFailedEncoded": {
+        "type": "object",
+        "properties": {
+          "_tag": {
+            "type": "string",
+            "enum": ["FeedFailed"]
+          },
+          "message": {
+            "type": "string"
+          }
+        },
+        "required": ["_tag", "message"],
+        "additionalProperties": false
+      },
+      "_podlist_api_SubscribeRequestEncoded": {
+        "type": "object",
+        "properties": {
+          "feedUrl": {
+            "type": "string",
+            "minLength": 1
+          }
+        },
+        "required": ["feedUrl"],
+        "additionalProperties": false
+      },
+      "_podlist_api_BroughtEpisodeEncoded": {
+        "type": "object",
+        "properties": {
+          "subscriptionId": {
+            "type": "string"
+          },
+          "episodeId": {
+            "type": "string"
+          }
+        },
+        "required": ["subscriptionId", "episodeId"],
+        "additionalProperties": false
+      },
+      "_podlist_api_BringEpisodeRequestEncoded": {
+        "type": "object",
+        "properties": {
+          "feedUrl": {
+            "type": "string",
+            "minLength": 1
+          },
+          "guid": {
+            "type": "string"
+          }
+        },
+        "required": ["feedUrl", "guid"],
+        "additionalProperties": false
+      },
+      "_podlist_api_PodcastFeedEncoded": {
+        "type": "object",
+        "properties": {
+          "title": {
+            "type": "string"
+          },
+          "author": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "description": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "artworkUrl": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "link": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "episodes": {
+            "type": "array",
+            "items": {
+              "type": "object",
+              "properties": {
+                "guid": {
+                  "type": "string"
+                },
+                "title": {
+                  "type": "string"
+                },
+                "description": {
+                  "type": "string"
+                },
+                "published": {
+                  "anyOf": [
+                    {
+                      "type": "number"
+                    },
+                    {
+                      "type": "string",
+                      "enum": ["Infinity", "-Infinity", "NaN"]
+                    }
+                  ]
+                },
+                "duration": {
+                  "anyOf": [
+                    {
+                      "type": "number"
+                    },
+                    {
+                      "type": "string",
+                      "enum": ["Infinity", "-Infinity", "NaN"]
+                    },
+                    {
+                      "type": "null"
+                    }
+                  ]
+                },
+                "audioUrl": {
+                  "type": "string"
+                },
+                "artworkUrl": {
+                  "anyOf": [
+                    {
+                      "type": "string"
+                    },
+                    {
+                      "type": "null"
+                    }
+                  ]
+                },
+                "chaptersUrl": {
+                  "anyOf": [
+                    {
+                      "type": "string"
+                    },
+                    {
+                      "type": "null"
+                    }
+                  ]
+                },
+                "link": {
+                  "anyOf": [
+                    {
+                      "type": "string"
+                    },
+                    {
+                      "type": "null"
+                    }
+                  ]
+                }
+              },
+              "required": [
+                "guid",
+                "title",
+                "description",
+                "published",
+                "duration",
+                "audioUrl",
+                "artworkUrl",
+                "chaptersUrl"
+              ],
+              "additionalProperties": false
+            }
+          }
+        },
+        "required": ["title", "author", "description", "artworkUrl", "episodes"],
+        "additionalProperties": false
+      },
+      "_podlist_api_RefreshSummaryEncoded": {
+        "type": "object",
+        "properties": {
+          "checked": {
+            "type": "integer",
+            "minimum": -9007199254740991,
+            "maximum": 9007199254740991
+          },
+          "updated": {
+            "type": "integer",
+            "minimum": -9007199254740991,
+            "maximum": 9007199254740991
+          },
+          "notModified": {
+            "type": "integer",
+            "minimum": -9007199254740991,
+            "maximum": 9007199254740991
+          },
+          "failed": {
+            "type": "integer",
+            "minimum": -9007199254740991,
+            "maximum": 9007199254740991
+          },
+          "skipped": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/_podlist_api_SkippedFeedEncoded"
+            },
+            "description": "Present for protocol v8 or later. The active Subscriptions not checked because they weren't due, with when each was last checked. They don't count toward checked."
+          }
+        },
+        "required": ["checked", "updated", "notModified", "failed"],
+        "additionalProperties": false
+      },
+      "_podlist_api_SkippedFeedEncoded": {
+        "type": "object",
+        "properties": {
+          "subscriptionId": {
+            "type": "string"
+          },
+          "checkedAt": {
+            "type": "integer",
+            "minimum": -9007199254740991,
+            "maximum": 9007199254740991
+          }
+        },
+        "required": ["subscriptionId", "checkedAt"],
+        "additionalProperties": false
+      },
+      "_podlist_api_CatalogueChangesEncoded": {
+        "type": "object",
+        "properties": {
+          "cursor": {
+            "type": "integer",
+            "minimum": -9007199254740991,
+            "maximum": 9007199254740991
+          },
+          "subscriptions": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/_podlist_domain_SubscriptionEncoded"
+            }
+          },
+          "episodes": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/_podlist_domain_EpisodeEncoded"
+            }
+          },
+          "referencedSubscriptions": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/_podlist_domain_SubscriptionEncoded"
+            },
+            "description": "Present for protocol v7 or later. Contains the Subscriptions referenced by Episodes on this page that are absent from subscriptions. These rows do not count toward the page limit or cursor."
+          },
+          "more": {
+            "type": "boolean"
+          }
+        },
+        "required": ["cursor", "subscriptions", "episodes", "more"],
+        "additionalProperties": false
+      },
+      "_podlist_domain_EpisodeEncoded": {
+        "type": "object",
+        "properties": {
+          "id": {
+            "type": "string",
+            "minLength": 1
+          },
+          "subscriptionId": {
+            "type": "string",
+            "minLength": 1
+          },
+          "guid": {
+            "type": "string"
+          },
+          "title": {
+            "type": "string"
+          },
+          "description": {
+            "type": "string"
+          },
+          "published": {
+            "type": "integer",
+            "minimum": 0,
+            "maximum": 9007199254740991
+          },
+          "duration": {
+            "anyOf": [
+              {
+                "type": "number",
+                "minimum": 0
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "audioUrl": {
+            "type": "string"
+          },
+          "websiteUrl": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "artwork": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/_podlist_domain_ArtworkEncoded"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "chapters": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/_podlist_domain_ChapterEncoded"
+            }
+          },
+          "audioUpdatedAt": {
+            "anyOf": [
+              {
+                "type": "integer",
+                "minimum": 0,
+                "maximum": 9007199254740991
+              },
+              {
+                "type": "null"
+              }
+            ]
+          }
+        },
+        "required": [
+          "id",
+          "subscriptionId",
+          "guid",
+          "title",
+          "description",
+          "published",
+          "duration",
+          "audioUrl",
+          "artwork",
+          "chapters",
+          "audioUpdatedAt"
+        ],
+        "additionalProperties": false
+      },
+      "EpisodeNotFoundEncoded": {
+        "type": "object",
+        "properties": {
+          "_tag": {
+            "type": "string",
+            "enum": ["EpisodeNotFound"]
+          }
+        },
+        "required": ["_tag"],
+        "additionalProperties": false
+      },
+      "UpdateRequiredEncoded": {
+        "type": "object",
+        "properties": {
+          "_tag": {
+            "type": "string",
+            "enum": ["UpdateRequired"]
+          },
+          "minimumProtocolVersion": {
+            "type": "integer",
+            "minimum": -9007199254740991,
+            "maximum": 9007199254740991
+          },
+          "unsupportedOperations": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            }
+          }
+        },
+        "required": ["_tag", "minimumProtocolVersion", "unsupportedOperations"],
+        "additionalProperties": false
+      },
+      "_podlist_api_PullResponseEncoded": {
+        "type": "object",
+        "properties": {
+          "cursor": {
+            "type": "integer",
+            "minimum": -9007199254740991,
+            "maximum": 9007199254740991
+          },
+          "snapshot": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/_podlist_domain_StateEncoded"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "operations": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/_podlist_domain_OperationEncoded"
+            }
+          }
+        },
+        "required": ["cursor", "snapshot", "operations"],
+        "additionalProperties": false
+      },
+      "_podlist_domain_OperationEncoded": {
+        "type": "object",
+        "properties": {
+          "id": {
+            "type": "string",
+            "minLength": 1
+          },
+          "deviceId": {
+            "type": "string",
+            "minLength": 1
+          },
+          "sequence": {
+            "type": "integer",
+            "minimum": 0,
+            "maximum": 9007199254740991
+          },
+          "recordedAt": {
+            "type": "integer",
+            "minimum": 0,
+            "maximum": 9007199254740991
+          },
+          "change": {
+            "anyOf": [
+              {
+                "type": "object",
+                "properties": {
+                  "_tag": {
+                    "type": "string",
+                    "enum": ["AddEntry"]
+                  },
+                  "playlistId": {
+                    "type": "string",
+                    "minLength": 1
+                  },
+                  "episodeId": {
+                    "type": "string",
+                    "minLength": 1
+                  },
+                  "placement": {
+                    "type": "string",
+                    "enum": ["now", "next", "last"]
+                  }
+                },
+                "required": ["_tag", "playlistId", "episodeId", "placement"],
+                "additionalProperties": false
+              },
+              {
+                "type": "object",
+                "properties": {
+                  "_tag": {
+                    "type": "string",
+                    "enum": ["MoveEntry"]
+                  },
+                  "playlistId": {
+                    "type": "string",
+                    "minLength": 1
+                  },
+                  "episodeId": {
+                    "type": "string",
+                    "minLength": 1
+                  },
+                  "after": {
+                    "anyOf": [
+                      {
+                        "type": "string",
+                        "minLength": 1
+                      },
+                      {
+                        "type": "null"
+                      }
+                    ]
+                  }
+                },
+                "required": ["_tag", "playlistId", "episodeId", "after"],
+                "additionalProperties": false
+              },
+              {
+                "type": "object",
+                "properties": {
+                  "_tag": {
+                    "type": "string",
+                    "enum": ["RemoveEntry"]
+                  },
+                  "playlistId": {
+                    "type": "string",
+                    "minLength": 1
+                  },
+                  "episodeId": {
+                    "type": "string",
+                    "minLength": 1
+                  }
+                },
+                "required": ["_tag", "playlistId", "episodeId"],
+                "additionalProperties": false
+              },
+              {
+                "type": "object",
+                "properties": {
+                  "_tag": {
+                    "type": "string",
+                    "enum": ["SetCursor"]
+                  },
+                  "playlistId": {
+                    "type": "string",
+                    "minLength": 1
+                  },
+                  "episodeId": {
+                    "anyOf": [
+                      {
+                        "type": "string",
+                        "minLength": 1
+                      },
+                      {
+                        "type": "null"
+                      }
+                    ]
+                  }
+                },
+                "required": ["_tag", "playlistId", "episodeId"],
+                "additionalProperties": false
+              },
+              {
+                "type": "object",
+                "properties": {
+                  "_tag": {
+                    "type": "string",
+                    "enum": ["ReportPosition"]
+                  },
+                  "playlistId": {
+                    "type": "string",
+                    "minLength": 1
+                  },
+                  "episodeId": {
+                    "type": "string",
+                    "minLength": 1
+                  },
+                  "position": {
+                    "type": "number",
+                    "minimum": 0
+                  },
+                  "listenedAt": {
+                    "type": "integer",
+                    "minimum": 0,
+                    "maximum": 9007199254740991
+                  },
+                  "listening": {
+                    "type": "array",
+                    "items": {
+                      "type": "object",
+                      "properties": {
+                        "day": {
+                          "type": "string"
+                        },
+                        "subscriptionId": {
+                          "type": "string",
+                          "minLength": 1
+                        },
+                        "seconds": {
+                          "type": "number",
+                          "minimum": 0
+                        }
+                      },
+                      "required": ["day", "subscriptionId", "seconds"],
+                      "additionalProperties": false
+                    }
+                  }
+                },
+                "required": ["_tag", "playlistId", "episodeId", "position", "listenedAt"],
+                "additionalProperties": false
+              },
+              {
+                "type": "object",
+                "properties": {
+                  "_tag": {
+                    "type": "string",
+                    "enum": ["RecordListening"]
+                  },
+                  "amounts": {
+                    "type": "array",
+                    "items": {
+                      "type": "object",
+                      "properties": {
+                        "day": {
+                          "type": "string"
+                        },
+                        "subscriptionId": {
+                          "type": "string",
+                          "minLength": 1
+                        },
+                        "seconds": {
+                          "type": "number",
+                          "minimum": 0
+                        }
+                      },
+                      "required": ["day", "subscriptionId", "seconds"],
+                      "additionalProperties": false
+                    }
+                  }
+                },
+                "required": ["_tag", "amounts"],
+                "additionalProperties": false
+              },
+              {
+                "type": "object",
+                "properties": {
+                  "_tag": {
+                    "type": "string",
+                    "enum": ["MarkPlayed"]
+                  },
+                  "episodeId": {
+                    "type": "string",
+                    "minLength": 1
+                  },
+                  "source": {
+                    "anyOf": [
+                      {
+                        "type": "object",
+                        "properties": {
+                          "_tag": {
+                            "type": "string",
+                            "enum": ["Playback"]
+                          },
+                          "playlistId": {
+                            "type": "string",
+                            "minLength": 1
+                          }
+                        },
+                        "required": ["_tag", "playlistId"],
+                        "additionalProperties": false
+                      },
+                      {
+                        "type": "object",
+                        "properties": {
+                          "_tag": {
+                            "type": "string",
+                            "enum": ["User"]
+                          }
+                        },
+                        "required": ["_tag"],
+                        "additionalProperties": false
+                      }
+                    ]
+                  }
+                },
+                "required": ["_tag", "episodeId", "source"],
+                "additionalProperties": false
+              },
+              {
+                "type": "object",
+                "properties": {
+                  "_tag": {
+                    "type": "string",
+                    "enum": ["MarkUnplayed"]
+                  },
+                  "episodeId": {
+                    "type": "string",
+                    "minLength": 1
+                  }
+                },
+                "required": ["_tag", "episodeId"],
+                "additionalProperties": false
+              },
+              {
+                "type": "object",
+                "properties": {
+                  "_tag": {
+                    "type": "string",
+                    "enum": ["MarkSubscriptionPlayed"]
+                  },
+                  "subscriptionId": {
+                    "type": "string",
+                    "minLength": 1
+                  }
+                },
+                "required": ["_tag", "subscriptionId"],
+                "additionalProperties": false
+              },
+              {
+                "type": "object",
+                "properties": {
+                  "_tag": {
+                    "type": "string",
+                    "enum": ["SetStar"]
+                  },
+                  "episodeId": {
+                    "type": "string",
+                    "minLength": 1
+                  },
+                  "starred": {
+                    "type": "boolean"
+                  }
+                },
+                "required": ["_tag", "episodeId", "starred"],
+                "additionalProperties": false
+              },
+              {
+                "type": "object",
+                "properties": {
+                  "_tag": {
+                    "type": "string",
+                    "enum": ["CreatePlaylist"]
+                  },
+                  "playlistId": {
+                    "type": "string",
+                    "minLength": 1
+                  },
+                  "name": {
+                    "type": "string",
+                    "minLength": 1
+                  },
+                  "clearOnPlayed": {
+                    "type": "boolean"
+                  }
+                },
+                "required": ["_tag", "playlistId", "name", "clearOnPlayed"],
+                "additionalProperties": false
+              },
+              {
+                "type": "object",
+                "properties": {
+                  "_tag": {
+                    "type": "string",
+                    "enum": ["RenamePlaylist"]
+                  },
+                  "playlistId": {
+                    "type": "string",
+                    "minLength": 1
+                  },
+                  "name": {
+                    "type": "string",
+                    "minLength": 1
+                  }
+                },
+                "required": ["_tag", "playlistId", "name"],
+                "additionalProperties": false
+              },
+              {
+                "type": "object",
+                "properties": {
+                  "_tag": {
+                    "type": "string",
+                    "enum": ["SetClearOnPlayed"]
+                  },
+                  "playlistId": {
+                    "type": "string",
+                    "minLength": 1
+                  },
+                  "clearOnPlayed": {
+                    "type": "boolean"
+                  }
+                },
+                "required": ["_tag", "playlistId", "clearOnPlayed"],
+                "additionalProperties": false
+              },
+              {
+                "type": "object",
+                "properties": {
+                  "_tag": {
+                    "type": "string",
+                    "enum": ["DeletePlaylist"]
+                  },
+                  "playlistId": {
+                    "type": "string",
+                    "minLength": 1
+                  }
+                },
+                "required": ["_tag", "playlistId"],
+                "additionalProperties": false
+              },
+              {
+                "type": "object",
+                "properties": {
+                  "_tag": {
+                    "type": "string",
+                    "enum": ["RestorePlaylist"]
+                  },
+                  "playlistId": {
+                    "type": "string",
+                    "minLength": 1
+                  }
+                },
+                "required": ["_tag", "playlistId"],
+                "additionalProperties": false
+              },
+              {
+                "type": "object",
+                "properties": {
+                  "_tag": {
+                    "type": "string",
+                    "enum": ["PurgePlaylist"]
+                  },
+                  "playlistId": {
+                    "type": "string",
+                    "minLength": 1
+                  }
+                },
+                "required": ["_tag", "playlistId"],
+                "additionalProperties": false
+              },
+              {
+                "type": "object",
+                "properties": {
+                  "_tag": {
+                    "type": "string",
+                    "enum": ["SetTrashDays"]
+                  },
+                  "days": {
+                    "type": "integer",
+                    "minimum": 1,
+                    "maximum": 9007199254740991
+                  }
+                },
+                "required": ["_tag", "days"],
+                "additionalProperties": false
+              },
+              {
+                "type": "object",
+                "properties": {
+                  "_tag": {
+                    "type": "string",
+                    "enum": ["SetActivePlaylist"]
+                  },
+                  "playlistId": {
+                    "type": "string",
+                    "minLength": 1
+                  }
+                },
+                "required": ["_tag", "playlistId"],
+                "additionalProperties": false
+              },
+              {
+                "type": "object",
+                "properties": {
+                  "_tag": {
+                    "type": "string",
+                    "enum": ["Rewind"]
+                  },
+                  "playlistId": {
+                    "type": "string",
+                    "minLength": 1
+                  },
+                  "to": {
+                    "type": "integer",
+                    "minimum": 0,
+                    "maximum": 9007199254740991
+                  }
+                },
+                "required": ["_tag", "playlistId", "to"],
+                "additionalProperties": false
+              },
+              {
+                "type": "object",
+                "properties": {
+                  "_tag": {
+                    "type": "string",
+                    "enum": ["SaveView"]
+                  },
+                  "view": {
+                    "$ref": "#/components/schemas/_podlist_domain_ViewEncoded"
+                  }
+                },
+                "required": ["_tag", "view"],
+                "additionalProperties": false
+              },
+              {
+                "type": "object",
+                "properties": {
+                  "_tag": {
+                    "type": "string",
+                    "enum": ["DeleteView"]
+                  },
+                  "viewId": {
+                    "type": "string",
+                    "minLength": 1
+                  }
+                },
+                "required": ["_tag", "viewId"],
+                "additionalProperties": false
+              },
+              {
+                "type": "object",
+                "properties": {
+                  "_tag": {
+                    "type": "string",
+                    "enum": ["SetDownloadRule"]
+                  },
+                  "rule": {
+                    "$ref": "#/components/schemas/_podlist_domain_DownloadRuleEncoded"
+                  }
+                },
+                "required": ["_tag", "rule"],
+                "additionalProperties": false
+              },
+              {
+                "type": "object",
+                "properties": {
+                  "_tag": {
+                    "type": "string",
+                    "enum": ["SetPlaybackSettings"]
+                  },
+                  "settings": {
+                    "$ref": "#/components/schemas/_podlist_domain_PlaybackSettingsEncoded"
+                  }
+                },
+                "required": ["_tag", "settings"],
+                "additionalProperties": false
+              },
+              {
+                "type": "object",
+                "properties": {
+                  "_tag": {
+                    "type": "string",
+                    "enum": ["SetSubscriptionOverrides"]
+                  },
+                  "subscriptionId": {
+                    "type": "string",
+                    "minLength": 1
+                  },
+                  "playbackSettings": {
+                    "type": "object",
+                    "properties": {
+                      "speed": {
+                        "type": "number",
+                        "minimum": 0.5,
+                        "maximum": 3
+                      },
+                      "skipIntro": {
+                        "type": "number",
+                        "minimum": 0
+                      },
+                      "skipOutro": {
+                        "type": "number",
+                        "minimum": 0
+                      },
+                      "volumeBoost": {
+                        "type": "boolean"
+                      }
+                    },
+                    "additionalProperties": false
+                  },
+                  "playedThreshold": {
+                    "anyOf": [
+                      {
+                        "type": "number",
+                        "minimum": 0
+                      },
+                      {
+                        "type": "null"
+                      }
+                    ]
+                  }
+                },
+                "required": ["_tag", "subscriptionId", "playbackSettings", "playedThreshold"],
+                "additionalProperties": false
+              },
+              {
+                "type": "object",
+                "properties": {
+                  "_tag": {
+                    "type": "string",
+                    "enum": ["SetFeedRefreshInterval"]
+                  },
+                  "minutes": {
+                    "type": "number",
+                    "enum": [30, 60, 120, 360, 720, 1440]
+                  }
+                },
+                "required": ["_tag", "minutes"],
+                "additionalProperties": false
+              },
+              {
+                "type": "object",
+                "properties": {
+                  "_tag": {
+                    "type": "string",
+                    "enum": ["SetAudioSettings"]
+                  },
+                  "subscriptionId": {
+                    "anyOf": [
+                      {
+                        "type": "string",
+                        "minLength": 1
+                      },
+                      {
+                        "type": "null"
+                      }
+                    ]
+                  },
+                  "settings": {
+                    "type": "object",
+                    "properties": {
+                      "trimSilence": {
+                        "type": "string",
+                        "enum": ["off", "gentle", "balanced", "aggressive"]
+                      },
+                      "normalizeVolume": {
+                        "type": "boolean"
+                      },
+                      "enhanceSpeech": {
+                        "type": "string",
+                        "enum": ["off", "light", "strong"]
+                      },
+                      "monoAudio": {
+                        "type": "boolean"
+                      }
+                    },
+                    "additionalProperties": false
+                  }
+                },
+                "required": ["_tag", "subscriptionId", "settings"],
+                "additionalProperties": false
+              }
+            ]
+          }
+        },
+        "required": ["id", "deviceId", "sequence", "recordedAt", "change"],
+        "additionalProperties": false
+      },
+      "_podlist_domain_PlaybackSettingsEncoded": {
+        "type": "object",
+        "properties": {
+          "speed": {
+            "type": "number",
+            "minimum": 0.5,
+            "maximum": 3
+          },
+          "skipIntro": {
+            "type": "number",
+            "minimum": 0
+          },
+          "skipOutro": {
+            "type": "number",
+            "minimum": 0
+          },
+          "volumeBoost": {
+            "type": "boolean"
+          }
+        },
+        "required": ["speed", "skipIntro", "skipOutro", "volumeBoost"],
+        "additionalProperties": false
+      },
+      "_podlist_domain_DownloadRuleEncoded": {
+        "type": "object",
+        "properties": {
+          "subscriptionId": {
+            "type": "string",
+            "minLength": 1
+          },
+          "deviceId": {
+            "type": "string",
+            "minLength": 1
+          },
+          "mode": {
+            "type": "string",
+            "enum": ["never", "onEntry", "allNew"]
+          },
+          "keepAtMost": {
+            "anyOf": [
+              {
+                "type": "integer",
+                "minimum": 1,
+                "maximum": 9007199254740991
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "since": {
+            "anyOf": [
+              {
+                "type": "integer",
+                "minimum": 0,
+                "maximum": 9007199254740991
+              },
+              {
+                "type": "null"
+              }
+            ]
+          }
+        },
+        "required": ["subscriptionId", "deviceId", "mode", "keepAtMost"],
+        "additionalProperties": false
+      },
+      "_podlist_domain_ViewEncoded": {
+        "type": "object",
+        "properties": {
+          "id": {
+            "type": "string",
+            "minLength": 1
+          },
+          "name": {
+            "type": "string",
+            "minLength": 1
+          },
+          "filter": {
+            "type": "object",
+            "properties": {
+              "published": {
+                "anyOf": [
+                  {
+                    "type": "object",
+                    "properties": {
+                      "_tag": {
+                        "type": "string",
+                        "enum": ["LastDays"]
+                      },
+                      "days": {
+                        "type": "integer",
+                        "minimum": 1,
+                        "maximum": 9007199254740991
+                      }
+                    },
+                    "required": ["_tag", "days"],
+                    "additionalProperties": false
+                  },
+                  {
+                    "type": "object",
+                    "properties": {
+                      "_tag": {
+                        "type": "string",
+                        "enum": ["Between"]
+                      },
+                      "from": {
+                        "anyOf": [
+                          {
+                            "type": "integer",
+                            "minimum": 0,
+                            "maximum": 9007199254740991
+                          },
+                          {
+                            "type": "null"
+                          }
+                        ]
+                      },
+                      "to": {
+                        "anyOf": [
+                          {
+                            "type": "integer",
+                            "minimum": 0,
+                            "maximum": 9007199254740991
+                          },
+                          {
+                            "type": "null"
+                          }
+                        ]
+                      }
+                    },
+                    "required": ["_tag", "from", "to"],
+                    "additionalProperties": false
+                  }
+                ]
+              },
+              "podcasts": {
+                "type": "object",
+                "properties": {
+                  "mode": {
+                    "type": "string",
+                    "enum": ["include", "exclude"]
+                  },
+                  "subscriptionIds": {
+                    "type": "array",
+                    "prefixItems": [
+                      {
+                        "type": "string",
+                        "minLength": 1
+                      }
+                    ],
+                    "minItems": 1,
+                    "items": {
+                      "type": "string",
+                      "minLength": 1
+                    }
+                  }
+                },
+                "required": ["mode", "subscriptionIds"],
+                "additionalProperties": false
+              },
+              "text": {
+                "type": "string",
+                "minLength": 1
+              },
+              "played": {
+                "type": "string",
+                "enum": ["unplayed", "inProgress", "played"]
+              },
+              "starred": {
+                "type": "boolean"
+              },
+              "notInAnyPlaylist": {
+                "type": "boolean",
+                "enum": [true]
+              },
+              "minDuration": {
+                "type": "number",
+                "minimum": 0
+              },
+              "maxDuration": {
+                "type": "number",
+                "minimum": 0
+              }
+            },
+            "additionalProperties": false
+          },
+          "sort": {
+            "type": "string",
+            "enum": ["publishedDesc", "publishedAsc", "durationAsc", "durationDesc"]
+          },
+          "limit": {
+            "anyOf": [
+              {
+                "type": "integer",
+                "minimum": 1,
+                "maximum": 9007199254740991
+              },
+              {
+                "type": "null"
+              }
+            ]
+          }
+        },
+        "required": ["id", "name", "filter", "sort", "limit"],
+        "additionalProperties": false
+      },
+      "_podlist_domain_StateEncoded": {
+        "type": "object",
+        "properties": {
+          "playlists": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/_podlist_domain_PlaylistEncoded"
+            }
+          },
+          "activePlaylistId": {
+            "type": "string"
+          },
+          "episodeStates": {
+            "type": "object",
+            "additionalProperties": {
+              "$ref": "#/components/schemas/_podlist_domain_EpisodeStateEncoded"
+            }
+          },
+          "views": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/_podlist_domain_ViewEncoded"
+            }
+          },
+          "downloadRules": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/_podlist_domain_DownloadRuleEncoded"
+            }
+          },
+          "playbackSettings": {
+            "$ref": "#/components/schemas/_podlist_domain_PlaybackSettingsEncoded"
+          },
+          "audioSettings": {
+            "type": "object",
+            "properties": {
+              "defaults": {
+                "type": "object",
+                "properties": {
+                  "trimSilence": {
+                    "type": "string",
+                    "enum": ["off", "gentle", "balanced", "aggressive"]
+                  },
+                  "normalizeVolume": {
+                    "type": "boolean"
+                  },
+                  "enhanceSpeech": {
+                    "type": "string",
+                    "enum": ["off", "light", "strong"]
+                  },
+                  "monoAudio": {
+                    "type": "boolean"
+                  }
+                },
+                "additionalProperties": false
+              },
+              "subscriptions": {
+                "type": "object",
+                "additionalProperties": {
+                  "type": "object",
+                  "properties": {
+                    "trimSilence": {
+                      "type": "string",
+                      "enum": ["off", "gentle", "balanced", "aggressive"]
+                    },
+                    "normalizeVolume": {
+                      "type": "boolean"
+                    },
+                    "enhanceSpeech": {
+                      "type": "string",
+                      "enum": ["off", "light", "strong"]
+                    },
+                    "monoAudio": {
+                      "type": "boolean"
+                    }
+                  },
+                  "additionalProperties": false
+                }
+              }
+            },
+            "required": ["defaults", "subscriptions"],
+            "additionalProperties": false
+          },
+          "trash": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/_podlist_domain_TrashedPlaylistEncoded"
+            }
+          },
+          "trashDays": {
+            "type": "integer",
+            "minimum": 1,
+            "maximum": 9007199254740991
+          },
+          "listeningLog": {
+            "type": "object",
+            "propertyNames": {
+              "type": "string"
+            },
+            "additionalProperties": {
+              "type": "object",
+              "additionalProperties": {
+                "type": "number",
+                "minimum": 0
+              }
+            }
+          },
+          "feedRefreshMinutes": {
+            "type": "number",
+            "enum": [30, 60, 120, 360, 720, 1440]
+          }
+        },
+        "required": [
+          "playlists",
+          "activePlaylistId",
+          "episodeStates",
+          "views",
+          "downloadRules",
+          "playbackSettings"
+        ],
+        "additionalProperties": false
+      },
+      "_podlist_domain_TrashedPlaylistEncoded": {
+        "type": "object",
+        "properties": {
+          "playlist": {
+            "$ref": "#/components/schemas/_podlist_domain_PlaylistEncoded"
+          },
+          "deletedAt": {
+            "type": "integer",
+            "minimum": 0,
+            "maximum": 9007199254740991
+          }
+        },
+        "required": ["playlist", "deletedAt"],
+        "additionalProperties": false
+      },
+      "_podlist_domain_PlaylistEncoded": {
+        "type": "object",
+        "properties": {
+          "id": {
+            "type": "string",
+            "minLength": 1
+          },
+          "name": {
+            "type": "string",
+            "minLength": 1
+          },
+          "isDefault": {
+            "type": "boolean"
+          },
+          "clearOnPlayed": {
+            "type": "boolean"
+          },
+          "entries": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/_podlist_domain_EntryEncoded"
+            }
+          },
+          "cursor": {
+            "anyOf": [
+              {
+                "type": "string",
+                "minLength": 1
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "history": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/_podlist_domain_HistoryItemEncoded"
+            }
+          },
+          "timeline": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/_podlist_domain_TimelinePointEncoded"
+            }
+          },
+          "edits": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/_podlist_domain_PlaylistEditEncoded"
+            }
+          }
+        },
+        "required": [
+          "id",
+          "name",
+          "isDefault",
+          "clearOnPlayed",
+          "entries",
+          "cursor",
+          "history",
+          "timeline"
+        ],
+        "additionalProperties": false
+      },
+      "_podlist_domain_PlaylistEditEncoded": {
+        "type": "object",
+        "properties": {
+          "at": {
+            "type": "integer",
+            "minimum": 0,
+            "maximum": 9007199254740991
+          },
+          "kind": {
+            "type": "string",
+            "enum": ["added", "moved", "removed", "markedPlayed"]
+          },
+          "episodeId": {
+            "type": "string",
+            "minLength": 1
+          }
+        },
+        "required": ["at", "kind", "episodeId"],
+        "additionalProperties": false
+      },
+      "_podlist_domain_TimelinePointEncoded": {
+        "type": "object",
+        "properties": {
+          "at": {
+            "type": "integer",
+            "minimum": 0,
+            "maximum": 9007199254740991
+          },
+          "episodeId": {
+            "type": "string",
+            "minLength": 1
+          },
+          "position": {
+            "type": "number",
+            "minimum": 0
+          }
+        },
+        "required": ["at", "episodeId", "position"],
+        "additionalProperties": false
+      },
+      "_podlist_domain_HistoryItemEncoded": {
+        "type": "object",
+        "properties": {
+          "episodeId": {
+            "type": "string",
+            "minLength": 1
+          },
+          "finishedAt": {
+            "type": "integer",
+            "minimum": 0,
+            "maximum": 9007199254740991
+          },
+          "followedBy": {
+            "anyOf": [
+              {
+                "type": "string",
+                "minLength": 1
+              },
+              {
+                "type": "null"
+              }
+            ]
+          }
+        },
+        "required": ["episodeId", "finishedAt"],
+        "additionalProperties": false
+      },
+      "_podlist_domain_EntryEncoded": {
+        "type": "object",
+        "properties": {
+          "episodeId": {
+            "type": "string",
+            "minLength": 1
+          },
+          "position": {
+            "type": "number",
+            "minimum": 0
+          },
+          "positionAt": {
+            "type": "integer",
+            "minimum": 0,
+            "maximum": 9007199254740991
+          }
+        },
+        "required": ["episodeId", "position", "positionAt"],
+        "additionalProperties": false
+      },
+      "_podlist_domain_EpisodeStateEncoded": {
+        "type": "object",
+        "properties": {
+          "episodeId": {
+            "type": "string",
+            "minLength": 1
+          },
+          "played": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/_podlist_domain_PlayedEncoded"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "starred": {
+            "type": "boolean"
+          }
+        },
+        "required": ["episodeId", "played", "starred"],
+        "additionalProperties": false
+      },
+      "_podlist_domain_PlayedEncoded": {
+        "type": "object",
+        "properties": {
+          "at": {
+            "type": "integer",
+            "minimum": 0,
+            "maximum": 9007199254740991
+          },
+          "source": {
+            "anyOf": [
+              {
+                "type": "object",
+                "properties": {
+                  "_tag": {
+                    "type": "string",
+                    "enum": ["Playback"]
+                  },
+                  "playlistId": {
+                    "type": "string",
+                    "minLength": 1
+                  }
+                },
+                "required": ["_tag", "playlistId"],
+                "additionalProperties": false
+              },
+              {
+                "type": "object",
+                "properties": {
+                  "_tag": {
+                    "type": "string",
+                    "enum": ["User"]
+                  }
+                },
+                "required": ["_tag"],
+                "additionalProperties": false
+              }
+            ]
+          }
+        },
+        "required": ["at", "source"],
+        "additionalProperties": false
+      },
+      "InvalidOperationEncoded": {
+        "type": "object",
+        "properties": {
+          "_tag": {
+            "type": "string",
+            "enum": ["InvalidOperation"]
+          }
+        },
+        "required": ["_tag"],
+        "additionalProperties": false
+      },
+      "UnsupportedOperationEncoded": {
+        "type": "object",
+        "properties": {
+          "_tag": {
+            "type": "string",
+            "enum": ["UnsupportedOperation"]
+          },
+          "serverProtocolVersion": {
+            "type": "integer",
+            "minimum": -9007199254740991,
+            "maximum": 9007199254740991
+          },
+          "unsupportedOperations": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            }
+          }
+        },
+        "required": ["_tag", "serverProtocolVersion", "unsupportedOperations"],
+        "additionalProperties": false
+      },
+      "_podlist_api_PushResponseEncoded": {
+        "type": "object",
+        "properties": {
+          "cursor": {
+            "type": "integer",
+            "minimum": -9007199254740991,
+            "maximum": 9007199254740991
+          },
+          "accepted": {
+            "type": "integer",
+            "minimum": -9007199254740991,
+            "maximum": 9007199254740991
+          },
+          "acknowledged": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            }
+          }
+        },
+        "required": ["cursor", "accepted"],
+        "additionalProperties": false
+      },
+      "_podlist_api_PushRequestEncoded": {
+        "type": "object",
+        "properties": {
+          "operations": {
+            "type": "array",
+            "items": {
+              "anyOf": [
+                {
+                  "$ref": "#/components/schemas/_podlist_domain_OperationEncoded"
+                },
+                {}
+              ]
+            }
+          }
+        },
+        "required": ["operations"],
+        "additionalProperties": false
+      },
+      "_podlist_domain_DeviceEncoded": {
+        "type": "object",
+        "properties": {
+          "id": {
+            "type": "string",
+            "minLength": 1
+          },
+          "name": {
+            "type": "string",
+            "minLength": 1
+          },
+          "kind": {
+            "type": "string",
+            "enum": ["pwa", "desktop", "android", "web"]
+          },
+          "registeredAt": {
+            "type": "integer",
+            "minimum": 0,
+            "maximum": 9007199254740991
+          }
+        },
+        "required": ["id", "name", "kind", "registeredAt"],
+        "additionalProperties": false
+      },
+      "_podlist_api_HealthEncoded": {
+        "type": "object",
+        "properties": {
+          "status": {
+            "type": "string",
+            "enum": ["ok"]
+          },
+          "protocolVersion": {
+            "type": "integer",
+            "minimum": -9007199254740991,
+            "maximum": 9007199254740991
+          },
+          "release": {
+            "type": "string"
+          }
+        },
+        "required": ["status", "protocolVersion"],
+        "additionalProperties": false
+      }
+    },
+    "securitySchemes": {
+      "device": {
+        "type": "http",
+        "scheme": "bearer"
+      },
+      "browser": {
+        "type": "apiKey",
+        "in": "cookie",
+        "name": "__Host-podlist"
+      },
+      "localBrowser": {
+        "type": "apiKey",
+        "in": "cookie",
+        "name": "podlist-local"
+      }
+    }
+  },
+  "security": [
+    {
+      "device": []
+    },
+    {
+      "browser": []
+    },
+    {
+      "localBrowser": []
+    }
+  ],
+  "tags": [
+    {
+      "name": "system"
+    },
+    {
+      "name": "sync"
+    },
+    {
+      "name": "library"
+    },
+    {
+      "name": "subscriptions"
+    },
+    {
+      "name": "directory"
+    },
+    {
+      "name": "reads"
+    },
+    {
+      "name": "media"
+    },
+    {
+      "name": "live"
+    }
+  ]
+}

@@ -1,0 +1,159 @@
+{
+  "effect_sql_migrations": [
+    {
+      "id": 1,
+      "name": "library_and_state",
+      "statements": [
+        "CREATE TABLE subscription (\n        id TEXT PRIMARY KEY,\n        feed_url TEXT NOT NULL UNIQUE,\n        title TEXT NOT NULL,\n        author TEXT,\n        description TEXT,\n        artwork_url TEXT,\n        subscribed_at INTEGER NOT NULL,\n        unsubscribed_at INTEGER,\n        played_threshold REAL,\n        playback_settings TEXT NOT NULL DEFAULT '{}'\n      )",
+        "CREATE TABLE episode (\n        id TEXT PRIMARY KEY,\n        subscription_id TEXT NOT NULL REFERENCES subscription (id),\n        guid TEXT NOT NULL,\n        title TEXT NOT NULL,\n        description TEXT NOT NULL,\n        published INTEGER NOT NULL,\n        duration REAL,\n        audio_url TEXT NOT NULL,\n        artwork_url TEXT,\n        chapters TEXT NOT NULL DEFAULT '[]',\n        audio_updated_at INTEGER,\n        UNIQUE (subscription_id, guid)\n      )",
+        "CREATE INDEX episode_published ON episode (published DESC)",
+        "CREATE INDEX episode_subscription_published ON episode (subscription_id, published DESC)",
+        "CREATE TABLE episode_state (\n        episode_id TEXT PRIMARY KEY,\n        played_at INTEGER,\n        played_source TEXT,\n        starred INTEGER NOT NULL DEFAULT 0\n      )",
+        "CREATE TABLE entry_index (\n        playlist_id TEXT NOT NULL,\n        episode_id TEXT NOT NULL,\n        ordinal INTEGER NOT NULL,\n        position REAL NOT NULL,\n        PRIMARY KEY (playlist_id, episode_id)\n      )",
+        "CREATE INDEX entry_index_episode ON entry_index (episode_id)",
+        "CREATE TABLE playlist (id TEXT PRIMARY KEY, doc TEXT NOT NULL)",
+        "CREATE TABLE view (id TEXT PRIMARY KEY, doc TEXT NOT NULL)",
+        "CREATE TABLE download_rule (\n        subscription_id TEXT NOT NULL,\n        device_id TEXT NOT NULL,\n        mode TEXT NOT NULL,\n        keep_at_most INTEGER,\n        PRIMARY KEY (subscription_id, device_id)\n      )",
+        "CREATE TABLE setting (key TEXT PRIMARY KEY, value TEXT NOT NULL)"
+      ]
+    },
+    {
+      "id": 2,
+      "name": "episode_chapters_source",
+      "statements": [
+        "ALTER TABLE episode ADD COLUMN chapters_url TEXT",
+        "ALTER TABLE episode ADD COLUMN chapters_fetched_at INTEGER"
+      ]
+    },
+    {
+      "id": 3,
+      "name": "list_order",
+      "statements": [
+        "ALTER TABLE playlist ADD COLUMN ordinal INTEGER NOT NULL DEFAULT 0",
+        "ALTER TABLE view ADD COLUMN ordinal INTEGER NOT NULL DEFAULT 0",
+        "UPDATE playlist SET ordinal = CASE WHEN id = 'default' THEN 0\n         ELSE 1 + (SELECT count(*) FROM playlist p WHERE p.id <> 'default' AND p.rowid < playlist.rowid) END",
+        "UPDATE view SET ordinal = (SELECT count(*) FROM view v WHERE v.rowid < view.rowid)"
+      ]
+    },
+    {
+      "id": 4,
+      "name": "mentions_and_rule_since",
+      "statements": [
+        "ALTER TABLE subscription ADD COLUMN title_folded TEXT NOT NULL DEFAULT ''",
+        "ALTER TABLE episode ADD COLUMN title_folded TEXT NOT NULL DEFAULT ''",
+        "ALTER TABLE episode ADD COLUMN description_folded TEXT NOT NULL DEFAULT ''",
+        "ALTER TABLE download_rule ADD COLUMN since INTEGER"
+      ]
+    }
+  ],
+  "server_migrations": [
+    {
+      "id": 1,
+      "name": "sync_log",
+      "statements": [
+        "CREATE TABLE device (\n      id TEXT PRIMARY KEY,\n      name TEXT NOT NULL,\n      kind TEXT NOT NULL,\n      registered_at INTEGER NOT NULL\n    )",
+        "CREATE TABLE operation_log (\n      seq INTEGER PRIMARY KEY AUTOINCREMENT,\n      id TEXT NOT NULL UNIQUE,\n      device_id TEXT NOT NULL,\n      received_at INTEGER NOT NULL,\n      operation TEXT NOT NULL\n    )"
+      ]
+    },
+    {
+      "id": 2,
+      "name": "feed_state",
+      "statements": [
+        "CREATE TABLE feed_state (\n      subscription_id TEXT PRIMARY KEY,\n      etag TEXT,\n      last_modified TEXT,\n      checked_at INTEGER,\n      failures INTEGER NOT NULL DEFAULT 0,\n      last_error TEXT\n    )"
+      ]
+    },
+    {
+      "id": 3,
+      "name": "catalogue_changes",
+      "statements": [
+        "CREATE TABLE catalogue_change (\n      seq INTEGER PRIMARY KEY AUTOINCREMENT,\n      kind TEXT NOT NULL,\n      row_id TEXT NOT NULL\n    )",
+        "CREATE UNIQUE INDEX catalogue_change_row ON catalogue_change (kind, row_id)",
+        "CREATE TRIGGER subscription_insert_change\n          AFTER INSERT ON subscription\n          BEGIN\n            DELETE FROM catalogue_change WHERE kind = 'subscription' AND row_id = NEW.id;\n            INSERT INTO catalogue_change (kind, row_id) VALUES ('subscription', NEW.id);\n          END",
+        "CREATE TRIGGER subscription_update_change\n          AFTER UPDATE ON subscription\n          BEGIN\n            DELETE FROM catalogue_change WHERE kind = 'subscription' AND row_id = NEW.id;\n            INSERT INTO catalogue_change (kind, row_id) VALUES ('subscription', NEW.id);\n          END",
+        "CREATE TRIGGER episode_insert_change\n          AFTER INSERT ON episode\n          BEGIN\n            DELETE FROM catalogue_change WHERE kind = 'episode' AND row_id = NEW.id;\n            INSERT INTO catalogue_change (kind, row_id) VALUES ('episode', NEW.id);\n          END",
+        "CREATE TRIGGER episode_update_change\n          AFTER UPDATE ON episode\n          BEGIN\n            DELETE FROM catalogue_change WHERE kind = 'episode' AND row_id = NEW.id;\n            INSERT INTO catalogue_change (kind, row_id) VALUES ('episode', NEW.id);\n          END"
+      ]
+    },
+    {
+      "id": 4,
+      "name": "catalogue_deletes",
+      "statements": [
+        "CREATE TRIGGER subscription_delete_change\n        AFTER DELETE ON subscription\n        BEGIN\n          DELETE FROM catalogue_change WHERE kind = 'subscription' AND row_id = OLD.id;\n          INSERT INTO catalogue_change (kind, row_id) VALUES ('subscription', OLD.id);\n        END",
+        "CREATE TRIGGER episode_delete_change\n        AFTER DELETE ON episode\n        BEGIN\n          DELETE FROM catalogue_change WHERE kind = 'episode' AND row_id = OLD.id;\n          INSERT INTO catalogue_change (kind, row_id) VALUES ('episode', OLD.id);\n        END"
+      ]
+    },
+    {
+      "id": 5,
+      "name": "website_urls",
+      "statements": [
+        "ALTER TABLE subscription ADD COLUMN website_url TEXT",
+        "ALTER TABLE episode ADD COLUMN website_url TEXT",
+        "UPDATE feed_state SET etag = NULL, last_modified = NULL"
+      ]
+    },
+    {
+      "id": 6,
+      "name": "chapters_cache_is_not_a_change",
+      "statements": [
+        "DROP TRIGGER episode_update_change",
+        "CREATE TRIGGER episode_update_change\n      AFTER UPDATE OF id, subscription_id, guid, title, title_folded, description, description_folded, published, duration, audio_url, artwork_url, audio_updated_at, chapters_url, website_url ON episode\n      BEGIN\n        DELETE FROM catalogue_change WHERE kind = 'episode' AND row_id = NEW.id;\n        INSERT INTO catalogue_change (kind, row_id) VALUES ('episode', NEW.id);\n      END"
+      ]
+    },
+    {
+      "id": 7,
+      "name": "feed_state_resolved_url",
+      "statements": ["ALTER TABLE feed_state ADD COLUMN resolved_url TEXT"]
+    },
+    {
+      "id": 8,
+      "name": "fts5_trigram_search",
+      "statements": [
+        "CREATE VIRTUAL TABLE episode_search USING fts5(\n        title_folded,\n        description_folded,\n        content='episode',\n        content_rowid='rowid',\n        tokenize='trigram'\n      )",
+        "CREATE TRIGGER episode_search_ai AFTER INSERT ON episode BEGIN\n        INSERT INTO episode_search(rowid, title_folded, description_folded)\n        VALUES (NEW.rowid, NEW.title_folded, NEW.description_folded);\n      END",
+        "CREATE TRIGGER episode_search_ad AFTER DELETE ON episode BEGIN\n        INSERT INTO episode_search(episode_search, rowid, title_folded, description_folded)\n        VALUES ('delete', OLD.rowid, OLD.title_folded, OLD.description_folded);\n      END",
+        "CREATE TRIGGER episode_search_au AFTER UPDATE OF title_folded, description_folded ON episode BEGIN\n        INSERT INTO episode_search(episode_search, rowid, title_folded, description_folded)\n        VALUES ('delete', OLD.rowid, OLD.title_folded, OLD.description_folded);\n        INSERT INTO episode_search(rowid, title_folded, description_folded)\n        VALUES (NEW.rowid, NEW.title_folded, NEW.description_folded);\n      END",
+        "INSERT INTO episode_search(episode_search) VALUES ('rebuild')",
+        "CREATE VIRTUAL TABLE subscription_search USING fts5(\n        title_folded,\n        content='subscription',\n        content_rowid='rowid',\n        tokenize='trigram'\n      )",
+        "CREATE TRIGGER subscription_search_ai AFTER INSERT ON subscription BEGIN\n        INSERT INTO subscription_search(rowid, title_folded)\n        VALUES (NEW.rowid, NEW.title_folded);\n      END",
+        "CREATE TRIGGER subscription_search_ad AFTER DELETE ON subscription BEGIN\n        INSERT INTO subscription_search(subscription_search, rowid, title_folded)\n        VALUES ('delete', OLD.rowid, OLD.title_folded);\n      END",
+        "CREATE TRIGGER subscription_search_au AFTER UPDATE OF title_folded ON subscription BEGIN\n        INSERT INTO subscription_search(subscription_search, rowid, title_folded)\n        VALUES ('delete', OLD.rowid, OLD.title_folded);\n        INSERT INTO subscription_search(rowid, title_folded)\n        VALUES (NEW.rowid, NEW.title_folded);\n      END",
+        "INSERT INTO subscription_search(subscription_search) VALUES ('rebuild')"
+      ]
+    },
+    {
+      "id": 9,
+      "name": "operation_log_change_tag",
+      "statements": [
+        "ALTER TABLE operation_log ADD COLUMN change_tag TEXT",
+        "UPDATE operation_log SET change_tag = json_extract(operation, '$.change._tag') WHERE change_tag IS NULL",
+        "CREATE INDEX operation_log_change_tag ON operation_log (change_tag)"
+      ]
+    },
+    {
+      "id": 10,
+      "name": "catalogue_insert_trigger",
+      "statements": [
+        "DROP TRIGGER subscription_insert_change",
+        "CREATE TRIGGER subscription_insert_change\n        AFTER INSERT ON subscription\n        BEGIN\n          DELETE FROM catalogue_change WHERE kind = 'subscription' AND row_id = NEW.id;\n          INSERT INTO catalogue_change (kind, row_id) VALUES ('subscription', NEW.id);\n        END",
+        "DROP TRIGGER episode_insert_change",
+        "CREATE TRIGGER episode_insert_change\n        AFTER INSERT ON episode\n        BEGIN\n          DELETE FROM catalogue_change WHERE kind = 'episode' AND row_id = NEW.id;\n          INSERT INTO catalogue_change (kind, row_id) VALUES ('episode', NEW.id);\n        END"
+      ]
+    },
+    {
+      "id": 11,
+      "name": "performance_indexes",
+      "statements": [
+        "CREATE INDEX IF NOT EXISTS episode_sub_pub_covering ON episode (subscription_id, published DESC, id, duration)",
+        "CREATE INDEX IF NOT EXISTS episode_pub_covering ON episode (published DESC, id, subscription_id, duration)",
+        "CREATE INDEX IF NOT EXISTS episode_duration_id ON episode (duration, id)",
+        "CREATE INDEX IF NOT EXISTS episode_state_covering ON episode_state (episode_id, played_at, starred)",
+        "CREATE INDEX IF NOT EXISTS episode_state_starred ON episode_state (episode_id) WHERE starred = 1",
+        "CREATE INDEX IF NOT EXISTS episode_state_played ON episode_state (episode_id) WHERE played_at IS NOT NULL",
+        "CREATE INDEX IF NOT EXISTS entry_index_in_progress ON entry_index (episode_id) WHERE position > 0",
+        "CREATE INDEX IF NOT EXISTS episode_artwork_url ON episode (artwork_url) WHERE artwork_url IS NOT NULL",
+        "CREATE INDEX IF NOT EXISTS subscription_artwork_url ON subscription (artwork_url) WHERE artwork_url IS NOT NULL",
+        "CREATE INDEX IF NOT EXISTS episode_has_chapters ON episode (id) WHERE chapters <> '[]'"
+      ]
+    }
+  ]
+}
