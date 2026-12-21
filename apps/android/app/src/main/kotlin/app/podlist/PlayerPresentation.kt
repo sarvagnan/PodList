@@ -172,6 +172,7 @@ internal fun PlayerContainer(model: AppModel, session: Session, openPlaylist: (S
                 scaffoldState = sheet,
                 // The default 640dp sheet can straddle a book hinge even on a wide display.
                 sheetMaxWidth = maxWidth,
+                sheetShape = androidx.compose.ui.graphics.RectangleShape,
                 sheetPeekHeight = peek,
                 sheetContainerColor = sheetColor,
                 sheetShadowElevation = 0.dp,
