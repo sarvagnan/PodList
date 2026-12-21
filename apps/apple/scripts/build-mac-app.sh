@@ -1,16 +1,32 @@
 #!/bin/bash
-# Build a local development bundle. Never installs or registers it.
+# Package the native Mac app. Never installs or registers it.
 set -euo pipefail
-cd "$(dirname "$0")/.."
-../../scripts/audio/build-apple.sh
-../../scripts/core/build-apple.sh
-export CLANG_MODULE_CACHE_PATH="$PWD/.build/module-cache"
-export SWIFTPM_MODULECACHE_OVERRIDE="$PWD/.build/module-cache"
+scripts="$(cd "$(dirname "$0")" && pwd)"
+cd "$scripts/.."
 configuration="${PODLIST_BUILD_CONFIGURATION:-debug}"
 case "$configuration" in
     debug|release) ;;
     *) echo "PODLIST_BUILD_CONFIGURATION must be debug or release" >&2; exit 2 ;;
 esac
+# Tour bundles get a temporary identifier and are re-signed inside the VM.
+# Never silently revert installed releases to a build-specific ad hoc identity.
+sign_args=(--sign -)
+if [ "$configuration" = release ] && [ "${PODLIST_UI_TOUR_BUILD:-0}" != 1 ]; then
+    identity="$(security find-identity -v -p codesigning |
+        awk -v wanted="${PODLIST_DEVELOPER_ID_SHA1:-}" '
+            /"Developer ID Application: / &&
+            (wanted == "" || toupper($2) == toupper(wanted)) { print $2 }
+        ')"
+    if ! [[ "$identity" =~ ^[[:xdigit:]]{40}$ ]]; then
+        echo "Expected one valid Developer ID Application identity. Select one with PODLIST_DEVELOPER_ID_SHA1 from security find-identity -v -p codesigning." >&2
+        exit 2
+    fi
+    sign_args=(--sign "$identity" --timestamp --options runtime)
+fi
+../../scripts/audio/build-apple.sh
+../../scripts/core/build-apple.sh
+export CLANG_MODULE_CACHE_PATH="$PWD/.build/module-cache"
+export SWIFTPM_MODULECACHE_OVERRIDE="$PWD/.build/module-cache"
 build_args=(--scratch-path .build --disable-sandbox --configuration "$configuration")
 # Tour builds compile the UI-tour hooks into Release too; shipped builds never set this.
 if [ "${PODLIST_UI_TOUR_BUILD:-}" = 1 ]; then build_args+=(-Xswiftc -DPODLIST_UI_TOUR); fi
@@ -71,8 +87,8 @@ PLIST
 # too when rebuilding a previously opted-in bundle.
 rm -rf "$app/Contents/PlugIns/PodListShare.appex"
 if [ "${PODLIST_SYSTEM_INTEGRATION:-0}" = 1 ]; then
-    /usr/libexec/PlistBuddy -c "Merge $(dirname "$0")/system-integration-keys.plist" "$app/Contents/Info.plist"
-    /bin/bash "$(dirname "$0")/embed-mac-share-extension.sh" "$app" "$bin_dir/PodListShare"
+    /usr/libexec/PlistBuddy -c "Merge '$scripts/system-integration-keys.plist'" "$app/Contents/Info.plist"
+    /bin/bash "$scripts/embed-mac-share-extension.sh" "$app" "$bin_dir/PodListShare" "${sign_args[@]}"
 fi
 # SwiftPM builds executables and module resources, not the main app's asset
 # catalogue. Compile the global accent into the main bundle before signing.
@@ -141,5 +157,7 @@ PYMETA
 for bundle in "$bin_dir"/*.bundle; do
     [ -d "$app/Contents/Resources/$(basename "$bundle")" ] || { echo "Missing $(basename "$bundle") in the app" >&2; exit 1; }
 done
-codesign --force --sign - "$app"
+codesign --force "${sign_args[@]}" --identifier app.podlist.mac.mcp "$app/Contents/MacOS/podlist-mcp"
+codesign --force "${sign_args[@]}" "$app"
+codesign --verify --deep --strict "$app"
 printf 'Built %s\n' "$app"

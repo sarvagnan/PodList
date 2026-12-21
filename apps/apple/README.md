@@ -240,7 +240,7 @@ retried after process restart rather than attaching stale callbacks to new reque
 
 The agent sandbox can compile and run unit tests but cannot launch the app or play audio.
 Live audio, media-key routing, Artwork display, VoiceOver and native window behavior require
-manual validation on the Mac. A local development bundle is available below; distribution signing remains later work.
+manual validation on the Mac. See the development and Developer ID release commands below.
 
 ## Modules
 
@@ -518,11 +518,26 @@ Build a development bundle:
 open .build/PodList.app
 ```
 
-The script builds only under `.build/`. It packages the PodList Mac icon in both
-development and tour bundles. The icon uses the launcher and favicon mark on the Mac icon
+For an installed dogfood build, use a Developer ID Application release.
+
+```sh
+PODLIST_BUILD_CONFIGURATION=release ./scripts/build-mac-app.sh
+codesign --verify --deep --strict .build/PodList.app
+```
+
+The release script selects the sole valid Developer ID Application identity from the
+Keychain. If there are several, set `PODLIST_DEVELOPER_ID_SHA1` to the fingerprint
+listed by `security find-identity -v -p codesigning`. Missing or ambiguous identities
+stop the release. Signing uses the hardened runtime and Apple's timestamp service for
+the MCP helper, the optional Share extension (`PODLIST_SYSTEM_INTEGRATION=1`) and
+the enclosing app. Keep the same signing team and bundle identifier across updates.
+The first switch from an ad hoc build may require fresh Keychain approval.
+Debug and disposable UI tour builds keep ad hoc signing, even for optimized tours.
+
+The script packages the app under `.build/`. The icon uses the launcher and favicon mark on the Mac icon
 grid. Its source is `Resources/PodListIcon.svg`. The script writes an Info.plist, runs Xcode's
 `appintentsmetadataprocessor`, verifies `Metadata.appintents/extract.actionsdata`, and
-ad-hoc signs `.build/PodList.app`. It never installs into `/Applications` or registers
+signs and verifies `.build/PodList.app`. It never installs into `/Applications` or registers
 the app itself. It needs the selected Xcode toolchain and its SwiftPM compiler constant
 outputs (tested with Xcode 27.2 / Swift 6.4). A toolchain without these outputs stops
 with a diagnostic; an Xcode app target with Extract App Intents Metadata is the alternative.
@@ -532,7 +547,7 @@ Apple describes bundle metadata in
 After opening the bundle, look for PodList in Shortcuts > Add Action > Apps. Launch
 Services and Shortcuts may need time or a Shortcuts restart to refresh their caches.
 Bundle metadata extraction is checked by the script. The VM system checks below can
-validate Shortcuts discovery. Siri and Spotlight visibility still need a manual run. Distribution signing and notarization are not included.
+validate Shortcuts discovery. Siri and Spotlight visibility still need a manual run.
 
 `AutomationTests` covers Active Playlist defaults, shared Undo names and reversal, Search,
 paging, Now Playing, id/argument validation, MCP lifecycle/schema/success/error handling,
@@ -543,7 +558,7 @@ The socket test needs permission to bind a local Unix socket in the enclosing sa
 
 ## Next
 
-Distribution signing and installation remain later work. Conditional Standalone polling and
+Notarization and automated installation remain later work. Conditional Standalone polling and
 resumable Library bring-over are implemented (`pod-apx.5.7`, `pod-apx.5.6`; issues remain open
 for handoff). Live platform validation, including bring-over presentation, sleep/wake polling,
 Shortcuts discovery and an MCP client session, is pending the owner's Mac run.

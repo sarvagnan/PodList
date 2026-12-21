@@ -5,6 +5,9 @@ set -euo pipefail
 scripts="$(cd "$(dirname "$0")" && pwd)"
 app="$1"
 binary="$2"
+shift 2
+# The disposable VM embeds its own copy without supplying signing options.
+if [ "$#" -eq 0 ]; then set -- --sign -; fi
 plist_buddy=/usr/libexec/PlistBuddy
 extension="$app/Contents/PlugIns/PodListShare.appex"
 info="$extension/Contents/Info.plist"
@@ -17,4 +20,4 @@ host_id="$("$plist_buddy" -c 'Print :CFBundleIdentifier' "$host_info")"
 for key in CFBundleVersion CFBundleShortVersionString; do
     "$plist_buddy" -c "Add :$key string $("$plist_buddy" -c "Print :$key" "$host_info")" "$info"
 done
-codesign --force --sign - --entitlements "$scripts/share-extension.entitlements" "$extension"
+codesign --force "$@" --entitlements "$scripts/share-extension.entitlements" "$extension"
