@@ -39,6 +39,15 @@ struct PlaybackSleepValue: Equatable {
     var title = "Sleep Off"
     var description = "Off"
     var active = false
+
+    var compactTitle: String {
+        switch title {
+        case "Sleep Off": "Off"
+        case "End of Chapter": "Chapter"
+        case "End of Episode": "Episode"
+        default: title
+        }
+    }
 }
 
 /// One serialized event stream covers audio, State refreshes, commands and lifecycle flushes.

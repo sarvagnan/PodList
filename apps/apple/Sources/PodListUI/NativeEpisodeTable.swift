@@ -148,6 +148,7 @@ struct NativeEpisodeTable: NSViewRepresentable {
     @Environment(\.libraryPlaybackBarInset) private var playbackInset
     @Environment(\.accessibilityShowButtonShapes) private var showButtonShapes
     @Environment(\.episodeSwipeSettings) private var episodeSwipes
+    @Environment(\.episodeNavigationActions) private var episodeNavigationActions
 
     func makeCoordinator() -> Coordinator { Coordinator() }
 
@@ -395,10 +396,17 @@ struct NativeEpisodeTable: NSViewRepresentable {
             applyingColumns = true
             defer { applyingColumns = false }
             let visible: [NativeEpisodeColumn] = timeline ? [.episode, .published] : NativeEpisodeColumn.visible(in: layout)
+            let lastVisible = visible.last
             for (kind, column) in zip(NativeEpisodeColumn.allCases, table.tableColumns) {
                 // Setting a column's visibility can resize its neighbours in AppKit.
                 let hidden = !visible.contains(kind)
                 if column.isHidden != hidden { column.isHidden = hidden }
+                // Only dividers between visible columns are user-resizable; the trailing edge of
+                // the rightmost column has no neighbor in a non-horizontally-scrolling table.
+                let desiredMask: NSTableColumn.ResizingOptions = (hidden || kind == lastVisible)
+                    ? .autoresizingMask
+                    : [.userResizingMask, .autoresizingMask]
+                if column.resizingMask != desiredMask { column.resizingMask = desiredMask }
                 let limits = if timeline {
                     switch kind {
                     case .episode: EpisodeTableLayout.ColumnWidth(
@@ -424,24 +432,56 @@ struct NativeEpisodeTable: NSViewRepresentable {
                 if column.minWidth != limits.minimum { column.minWidth = limits.minimum }
                 if column.maxWidth != limits.maximum { column.maxWidth = limits.maximum }
             }
-            fitPodcastColumns(in: table)
+            fitColumns(in: table, preserving: nil)
         }
 
-        private func fitPodcastColumns(in table: NSTableView) {
-            guard let configuration, configuration.podcast, let title = table.tableColumns.first else { return }
-            let metadata = table.tableColumns.dropFirst().filter { !$0.isHidden }
-            let chrome = configuration.layout.tableChrome
-            var spare = max(0, configuration.layout.width - chrome - title.minWidth - metadata.reduce(0) { $0 + $1.minWidth })
-            for column in metadata {
-                let extra = min(spare, column.width - column.minWidth)
-                let width = column.minWidth + extra
-                if column.width != width { column.width = width }
-                spare -= extra
+        /// Keeps all visible columns fitted cleanly within the viewport width without clipping off-screen.
+        /// When a user drags a column divider, preserves the dragged column's width and smoothly absorbs
+        /// the delta in neighboring columns (prioritizing the flexible Episode column when a metadata column is dragged).
+        private func fitColumns(in table: NSTableView, preserving resized: NativeEpisodeColumn?) {
+            guard let configuration, let title = table.tableColumns.first else { return }
+            let visibleColumns = table.tableColumns.filter { !$0.isHidden }
+            guard !visibleColumns.isEmpty else { return }
+            let availableTotal = max(0, configuration.layout.width - configuration.layout.tableChrome)
+            let currentTotal = visibleColumns.reduce(CGFloat(0)) { $0 + $1.width }
+            var delta = availableTotal - currentTotal
+            guard abs(delta) > 0.5 else { return }
+
+            let absorbers: [NSTableColumn]
+            if let resized,
+               let resizedIndex = visibleColumns.firstIndex(where: { $0.identifier == resized.identifier }) {
+                if resized == .episode {
+                    // Resizing Episode trades space primarily with columns to its right.
+                    absorbers = Array(visibleColumns.dropFirst(resizedIndex + 1))
+                } else {
+                    // Resizing a metadata column trades space with the column immediately to its right
+                    // first, then falls back to Episode so dragging feels direct and predictable.
+                    let trailing = Array(visibleColumns.dropFirst(resizedIndex + 1))
+                    let leading = Array(visibleColumns.prefix(resizedIndex).reversed())
+                    absorbers = trailing + leading
+                }
+            } else {
+                // Viewport resize: let Episode absorb space first, then trim metadata columns if cramped.
+                absorbers = [title] + Array(visibleColumns.dropFirst().reversed())
             }
-            let available = configuration.layout.width - metadata.reduce(chrome) { $0 + $1.width }
-            let desired = userWidths[.episode] ?? available
-            let width = max(title.minWidth, min(desired, available))
-            if title.width != width { title.width = width }
+
+            for column in absorbers where abs(delta) > 0.5 {
+                let target = min(max(column.width + delta, column.minWidth), column.maxWidth)
+                let applied = target - column.width
+                if abs(applied) > 0.5 {
+                    column.width = target
+                    delta -= applied
+                }
+            }
+            // If every other column hit its min/max bound, clamp the resized column back inside viewport.
+            if abs(delta) > 0.5, let resized,
+               let resizedColumn = visibleColumns.first(where: { $0.identifier == resized.identifier }) {
+                let target = min(max(resizedColumn.width + delta, resizedColumn.minWidth), resizedColumn.maxWidth)
+                if abs(target - resizedColumn.width) > 0.5 {
+                    resizedColumn.width = target
+                    userWidths[resized] = target
+                }
+            }
         }
 
         func tableViewColumnDidResize(_ notification: Notification) {
@@ -450,7 +490,7 @@ struct NativeEpisodeTable: NSViewRepresentable {
                   let kind = NativeEpisodeColumn(rawValue: column.identifier.rawValue) else { return }
             userWidths[kind] = column.width
             applyingColumns = true
-            fitPodcastColumns(in: table)
+            fitColumns(in: table, preserving: kind)
             applyingColumns = false
         }
 
@@ -514,6 +554,19 @@ struct NativeEpisodeTable: NSViewRepresentable {
                         latest.rowAction(row, action)
                     }
                 }
+                if !configuration.podcast, !configuration.timeline, configuration.episodeNavigationActions?.openPodcast != nil {
+                    if title.openPodcast == nil {
+                        title.openPodcast = { [weak self, weak cell, weak tableView] in
+                            guard let self, let cell, let tableView, let latest = self.configuration else { return }
+                            let row = tableView.row(for: cell)
+                            guard (0..<latest.rows.count).contains(row),
+                                  let subID = self.subscriptionID(at: row, in: latest) else { return }
+                            latest.episodeNavigationActions?.openPodcast?(subID)
+                        }
+                    }
+                } else {
+                    title.openPodcast = nil
+                }
             } else {
                 switch kind {
                 case .published:
@@ -559,6 +612,9 @@ struct NativeEpisodeTable: NSViewRepresentable {
             guard !applyingSelection, let table = notification.object as? NSTableView, let configuration else { return }
             let interval = PerformanceSignposts.begin("NativeEpisodeSelectionChange")
             defer { PerformanceSignposts.end("NativeEpisodeSelectionChange", interval) }
+            if !table.selectedRowIndexes.isEmpty {
+                configuration.episodeNavigationActions?.openInspector?()
+            }
             if let rows = configuration.rows as? StoreEpisodeRows {
                 rows.select(table.selectedRowIndexes)
                 return
@@ -712,6 +768,14 @@ struct NativeEpisodeTable: NSViewRepresentable {
         }
 
         func interacted() { configuration?.interacted?() }
+        func rowClicked() { configuration?.episodeNavigationActions?.openInspector?() }
+
+        private func subscriptionID(at row: Int, in configuration: NativeEpisodeTable) -> String? {
+            if let storeRows = configuration.rows as? StoreEpisodeRows {
+                return storeRows.subscriptionID(at: row)
+            }
+            return (configuration.rows.episode(at: row) as? EpisodeRow)?.subscriptionID
+        }
         func selectAllStoredRows() -> Bool {
             guard let rows = configuration?.rows as? StoreEpisodeRows else { return false }
             rows.selectAll()
@@ -812,7 +876,12 @@ final class NativeEpisodeNSTableView: NSTableView {
 
     override func mouseDown(with event: NSEvent) {
         coordinator?.interacted()
+        let point = convert(event.locationInWindow, from: nil)
+        let clicked = row(at: point)
         super.mouseDown(with: event)
+        if clicked >= 0, selectedRowIndexes.contains(clicked) {
+            coordinator?.rowClicked()
+        }
     }
 
     override func keyDown(with event: NSEvent) {

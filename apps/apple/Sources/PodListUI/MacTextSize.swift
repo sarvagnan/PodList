@@ -89,7 +89,9 @@ struct MacEpisodeRowTitle: SwiftUI.View {
     let podcast: String
     let isSelected: Bool
     var isCurrentEntry = false
+    var openPodcast: (() -> Void)? = nil
     @Environment(\.macTextScale) private var textScale
+    @State private var podcastHovered = false
 
     var body: some SwiftUI.View {
         VStack(alignment: .leading, spacing: 2) {
@@ -97,8 +99,29 @@ struct MacEpisodeRowTitle: SwiftUI.View {
                 .fixedSize(horizontal: false, vertical: true)
                 .help(title)
             HStack(spacing: 6) {
-                Text(podcast).lineLimit(textScale > 1 ? nil : 1)
-                    .foregroundStyle(MacReadableSecondaryStyle(isSelected: isSelected))
+                if let openPodcast {
+                    Button(action: openPodcast) {
+                        Text(podcast)
+                            .lineLimit(textScale > 1 ? nil : 1)
+                            .underline(podcastHovered)
+                            .foregroundStyle(MacReadableSecondaryStyle(isSelected: isSelected))
+                    }
+                    .buttonStyle(.plain)
+                    .onHover { isHovering in
+                        podcastHovered = isHovering
+                        if isHovering { NSCursor.pointingHand.push() } else { NSCursor.pop() }
+                    }
+                    .onDisappear {
+                        if podcastHovered {
+                            podcastHovered = false
+                            NSCursor.pop()
+                        }
+                    }
+                    .help("Open \(podcast) in Subscriptions")
+                } else {
+                    Text(podcast).lineLimit(textScale > 1 ? nil : 1)
+                        .foregroundStyle(MacReadableSecondaryStyle(isSelected: isSelected))
+                }
                 if isCurrentEntry {
                     Label("Current Entry", systemImage: "play.circle.fill")
                         .fixedSize().foregroundStyle(MacRowAccentStyle())

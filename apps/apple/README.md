@@ -207,7 +207,7 @@ flush; network upload remains best effort. The app stays in the Dock with no win
 
 Select an Episode for **Download**, **Cancel**, **Retry download** or **Remove download** in the
 Inspector; a down-arrow marks stored Episodes in lists. Open a Subscription to change its
-Download Rule on this Device: **Stream**, **When Episodes become an Entry**, or **As Episodes
+Download Rule on this Device: **Stream**, **When added to a Playlist**, or **As Episodes
 are published**, with an optional newest-Episodes cap. Entry downloads are outside the cap;
 Manual Downloads and Starred stored Episodes survive automatic cleanup. Rules run after State,
 Library and download changes, debounced one second, with at most two transfers. Failed requests
@@ -234,7 +234,7 @@ retried after process restart rather than attaching stale callbacks to new reque
    until its actual end. Set Sleep to end of Episode to stop before the next Entry plays.
 4. Download the selected Episode in the Inspector and wait for its downloaded indicator. Quit
    and reopen with the demo server stopped; its local Entry and downloaded audio remain usable.
-5. Open a Subscription and choose **When Episodes become an Entry** to download its Unplayed
+5. Open a Subscription and choose **When added to a Playlist** to download its Unplayed
    Entries. Switch to Stream to exercise automatic cleanup; a Manual Download remains.
 6. Close the window while playing and try media keys/Control Centre, then reopen from the Dock.
 

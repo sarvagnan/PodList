@@ -6,11 +6,13 @@ import PodListDomain
 struct PlaybackQueueSummary: Equatable, Sendable {
     let name: String
     let countText: String
+    let compactCountText: String
     let accessibilityValue: String
 
     init(name: String, count: Int) {
         self.name = name
         countText = "\(count) after current"
+        compactCountText = "\(count) next"
         accessibilityValue = "\(name), \(countText)"
     }
 

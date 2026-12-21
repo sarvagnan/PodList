@@ -112,6 +112,100 @@ func nativeTableFixture(_ rows: any NativeEpisodeRows, width: CGFloat = 660, pod
     #expect(columns[1].minWidth == EpisodeTableLayout.position.minimum)
 }
 
+@MainActor
+@Test func episodeTableColumnResizingOnlyExposesInteractiveDividersAndRespondsToDrags() async throws {
+    let library = try await fixtureModel()
+    let scroll = NativeEpisodeScrollView(podcast: false)
+    let coordinator = NativeEpisodeTable.Coordinator()
+    coordinator.attach(to: scroll)
+    defer { coordinator.detach() }
+    let width: CGFloat = 860
+    let tableConfig = nativeTableFixture(EpisodeListProjection([library.row("a")]), width: width)
+    coordinator.apply(tableConfig, to: scroll)
+
+    let columns = scroll.table.tableColumns
+    // First three columns have right-edge dividers and must be user-resizable; trailing edge of State must not.
+    #expect(columns[0].resizingMask.contains(.userResizingMask))
+    #expect(columns[1].resizingMask.contains(.userResizingMask))
+    #expect(columns[2].resizingMask.contains(.userResizingMask))
+    #expect(!columns[3].resizingMask.contains(.userResizingMask))
+
+    // Episode column can be widened past its initial width (previously maximum == ideal prevented widening).
+    let initialEpisodeWidth = columns[0].width
+    let targetEpisodeWidth = initialEpisodeWidth + 30
+    columns[0].width = targetEpisodeWidth
+    coordinator.tableViewColumnDidResize(
+        Notification(name: NSTableView.columnDidResizeNotification, object: scroll.table, userInfo: ["NSTableColumn": columns[0]])
+    )
+    #expect(columns[0].width > initialEpisodeWidth)
+
+    // Published column can be widened and stays where dragged while remaining within viewport.
+    let targetPublishedWidth: CGFloat = 155
+    columns[1].width = targetPublishedWidth
+    coordinator.tableViewColumnDidResize(
+        Notification(name: NSTableView.columnDidResizeNotification, object: scroll.table, userInfo: ["NSTableColumn": columns[1]])
+    )
+    #expect(abs(columns[1].width - targetPublishedWidth) <= 1)
+    let totalWidth = columns.reduce(CGFloat(0)) { $0 + $1.width }
+    #expect(totalWidth <= width - tableConfig.layout.tableChrome + 1)
+}
+
+@MainActor
+@Test func inspectorShowNotesUseRegularBodyFont() {
+    #expect(InspectorLayout.notesFont == Font.body)
+}
+
+@MainActor
+@Test func nowPlayingScrollGestureOpensOnSwipeUpAndClosesOnSwipeDown() {
+    var policy = NowPlayingScrollGesturePolicy()
+    // Natural scrolling ON: fingers swiping UP sends negative deltaY -> opens when collapsed.
+    #expect(policy.handle(deltaX: 0, deltaY: -18, isDirectionInvertedFromDevice: true,
+                          hasPreciseDeltas: true, isMomentum: false, isGestureStart: true,
+                          isGestureEnd: false, isOpen: false, canCloseFromLocation: false) == nil)
+    #expect(policy.handle(deltaX: 0, deltaY: -20, isDirectionInvertedFromDevice: true,
+                          hasPreciseDeltas: true, isMomentum: false, isGestureStart: false,
+                          isGestureEnd: false, isOpen: false, canCloseFromLocation: false) == .open)
+    // Doesn't re-trigger within the same gesture until gesture ends.
+    #expect(policy.handle(deltaX: 0, deltaY: -40, isDirectionInvertedFromDevice: true,
+                          hasPreciseDeltas: true, isMomentum: false, isGestureStart: false,
+                          isGestureEnd: false, isOpen: false, canCloseFromLocation: false) == nil)
+    #expect(policy.handle(deltaX: 0, deltaY: 0, isDirectionInvertedFromDevice: true,
+                          hasPreciseDeltas: true, isMomentum: false, isGestureStart: false,
+                          isGestureEnd: true, isOpen: false, canCloseFromLocation: false) == nil)
+
+    // Natural scrolling ON: fingers swiping DOWN sends positive deltaY -> closes when expanded & at top/header.
+    #expect(policy.handle(deltaX: 0, deltaY: 40, isDirectionInvertedFromDevice: true,
+                          hasPreciseDeltas: true, isMomentum: false, isGestureStart: true,
+                          isGestureEnd: false, isOpen: true, canCloseFromLocation: false) == nil)
+    #expect(policy.handle(deltaX: 0, deltaY: 40, isDirectionInvertedFromDevice: true,
+                          hasPreciseDeltas: true, isMomentum: false, isGestureStart: true,
+                          isGestureEnd: false, isOpen: true, canCloseFromLocation: true) == .close)
+
+    // Classic scrolling (non-inverted): fingers swiping UP sends positive deltaY -> opens.
+    policy.reset()
+    #expect(policy.handle(deltaX: 0, deltaY: 36, isDirectionInvertedFromDevice: false,
+                          hasPreciseDeltas: true, isMomentum: false, isGestureStart: true,
+                          isGestureEnd: false, isOpen: false, canCloseFromLocation: false) == .open)
+
+    // Momentum events and primarily horizontal swipes are ignored.
+    policy.reset()
+    #expect(policy.handle(deltaX: 0, deltaY: -60, isDirectionInvertedFromDevice: true,
+                          hasPreciseDeltas: true, isMomentum: true, isGestureStart: true,
+                          isGestureEnd: false, isOpen: false, canCloseFromLocation: false) == nil)
+    #expect(policy.handle(deltaX: 50, deltaY: -36, isDirectionInvertedFromDevice: true,
+                          hasPreciseDeltas: true, isMomentum: false, isGestureStart: true,
+                          isGestureEnd: false, isOpen: false, canCloseFromLocation: false) == nil)
+}
+
+@MainActor
+@Test func sleepValueCompactTitleUsesShortLabelsForFixedWidthPill() {
+    #expect(PlaybackSleepValue(title: "Sleep Off", description: "Off", active: false).compactTitle == "Off")
+    #expect(PlaybackSleepValue(title: "End of Chapter", description: "End of Chapter", active: true).compactTitle == "Chapter")
+    #expect(PlaybackSleepValue(title: "End of Episode", description: "End of Episode", active: true).compactTitle == "Episode")
+    #expect(PlaybackSleepValue(title: "15:00", description: "15:00 remaining", active: true).compactTitle == "15:00")
+    #expect(PlaybackSleepValue(title: "1:00:00", description: "1:00:00 remaining", active: true).compactTitle == "1:00:00")
+}
+
 @available(macOS 27, *)
 @MainActor
 @Test func nativePullRefreshFollowsEpisodeListScope() async throws {

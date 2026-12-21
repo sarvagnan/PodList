@@ -3,6 +3,6 @@
  * (COPY-01). */
 export const ruleNames = {
   never: "Stream",
-  onEntry: "Download Entries",
+  onEntry: "When added to a Playlist",
   allNew: "Download every new Episode"
 } as const

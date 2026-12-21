@@ -287,6 +287,7 @@ private struct ReadingEpisodeCell: SwiftUI.View {
     let isDownloaded: ((String) -> Bool)?
     let drag: () -> NSItemProvider
     let dropSlotView: ((EpisodeDropSlot) -> AnyView)?
+    @Environment(\.episodeNavigationActions) private var episodeNavigationActions
 
     var body: some SwiftUI.View {
         let page = pages.page(index)
@@ -301,7 +302,15 @@ private struct ReadingEpisodeCell: SwiftUI.View {
                         if !podcast {
                             ArtworkView(url: ShareLinks.web(item.summary.artworkURL), title: item.podcast, size: 32)
                         }
-                        MacEpisodeRowTitle(title: item.title, podcast: item.podcast, isSelected: selected, isCurrentEntry: item.cursor)
+                        MacEpisodeRowTitle(
+                            title: item.title,
+                            podcast: item.podcast,
+                            isSelected: selected,
+                            isCurrentEntry: item.cursor,
+                            openPodcast: !podcast ? item.summary.subscriptionID.flatMap { subID in
+                                episodeNavigationActions?.openPodcast.map { open in { open(subID) } }
+                            } : nil
+                        )
                         Spacer()
                         if isDownloaded?(item.id) == true {
                             ReadingDownloadedMark().frame(width: 14, height: 14)

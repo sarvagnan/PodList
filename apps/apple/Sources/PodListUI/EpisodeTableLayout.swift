@@ -15,11 +15,11 @@ struct EpisodeTableLayout {
     }
 
     static let minimumTitleWidth: CGFloat = 200
-    static let published = ColumnWidth(minimum: 95, ideal: 110, maximum: 150)
-    static let position = ColumnWidth(minimum: 70, ideal: 90, maximum: 110)
-    static let length = ColumnWidth(minimum: 60, ideal: 70, maximum: 100)
-    static let state = ColumnWidth(minimum: 140, ideal: 150, maximum: 200)
-    static let podcastState = ColumnWidth(minimum: 120, ideal: 150, maximum: 200)
+    static let published = ColumnWidth(minimum: 85, ideal: 110, maximum: 200)
+    static let position = ColumnWidth(minimum: 70, ideal: 90, maximum: 150)
+    static let length = ColumnWidth(minimum: 60, ideal: 75, maximum: 130)
+    static let state = ColumnWidth(minimum: 110, ideal: 150, maximum: 260)
+    static let podcastState = ColumnWidth(minimum: 110, ideal: 150, maximum: 260)
 
     let width: CGFloat
 
@@ -37,15 +37,12 @@ struct EpisodeTableLayout {
     var showsLength: Bool { width >= 480 }
     var showsState: Bool { width >= 640 }
 
-    /// A native Table can carry resized columns across pane changes. Cap
-    /// their combined widths to the current viewport, including its insets.
-    var libraryPublished: ColumnWidth { Self.published.allowingExtraWidth(libraryMetadataResizeRoom) }
-    var libraryLength: ColumnWidth { Self.length.allowingExtraWidth(libraryMetadataResizeRoom) }
-    var libraryState: ColumnWidth { Self.state.allowingExtraWidth(libraryMetadataResizeRoom) }
-    var libraryTitle: ColumnWidth {
-        let fitted = titleWidth(dateOrPosition: libraryPublished.maximum, length: libraryLength.maximum, state: libraryState.maximum)
-        return ColumnWidth(minimum: Self.minimumTitleWidth, ideal: fitted, maximum: fitted)
-    }
+    /// Every visible metadata column has a consistent, useful resize range, while the
+    /// primary Episode column flexes smoothly to absorb viewport and neighbor changes.
+    var libraryPublished: ColumnWidth { Self.published }
+    var libraryLength: ColumnWidth { Self.length }
+    var libraryState: ColumnWidth { Self.state }
+    var libraryTitle: ColumnWidth { flexibleTitle(dateOrPosition: Self.published) }
 
     var playlistTitle: ColumnWidth { flexibleTitle(dateOrPosition: Self.position) }
     var podcastTitle: ColumnWidth { flexibleTitle(dateOrPosition: Self.published) }
@@ -55,8 +52,6 @@ struct EpisodeTableLayout {
         return ColumnWidth(minimum: Self.minimumTitleWidth, ideal: ideal, maximum: max(ideal, width))
     }
 
-    // Keep most additional room in the Episode title as the viewport grows.
-    private var libraryMetadataResizeRoom: CGFloat { (podcastTitle.ideal - Self.minimumTitleWidth) / 8 }
     var tableChrome: CGFloat {
         let count: CGFloat = 1 + (showsDateOrPosition ? 1 : 0) + (showsLength ? 1 : 0) + (showsState ? 1 : 0)
         return 17 * count + 36

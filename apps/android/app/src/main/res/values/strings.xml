@@ -57,7 +57,7 @@
     <string name="no_entries">This Playlist has no Entries yet.</string>
     <string name="no_cursor">No current Entry</string>
     <string name="stream">Stream</string>
-    <string name="on_entry">When Episodes become an Entry</string>
+    <string name="on_entry">When added to a Playlist</string>
     <string name="all_new">As Episodes are published</string>
     <string name="active">Active Playlist</string>
     <string name="clear_on_played">Clear on Played</string>

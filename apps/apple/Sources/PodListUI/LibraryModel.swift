@@ -37,6 +37,7 @@ enum EpisodePlaybackMark: String, Sendable {
 
 public struct EpisodeRow: Identifiable, Sendable {
     public let id: String
+    public let subscriptionID: String?
     public let episode: Episode?
     let shareURL: URL?
     public let title: String
@@ -177,7 +178,7 @@ public struct SubscriptionGroup: Identifiable, Sendable {
     public var name: String {
         switch mode {
         case .never: "Stream"
-        case .onEntry: "When Episodes become an Entry"
+        case .onEntry: "When added to a Playlist"
         case .allNew: "As Episodes are published"
         }
     }
@@ -1482,7 +1483,8 @@ public final class LibraryModel: Sendable {
         let shareURL = episode == nil ? summary?.shareURL.flatMap(URL.init(string:))
             : ShareLinks.episode(page: detail?.websiteURL, enclosure: episode?.audioUrl)
         let artwork = episode == nil ? summary?.artworkURL : (episode?.artwork ?? subscription?.artwork)?.url
-        return EpisodeRow(id: id, episode: episode, shareURL: shareURL,
+        let subscriptionID = episode?.subscriptionId ?? summary?.subscriptionID
+        return EpisodeRow(id: id, subscriptionID: subscriptionID, episode: episode, shareURL: shareURL,
             title: episode?.title ?? summary?.title ?? "Episode details pending sync",
             podcast: subscription?.title ?? summary?.podcast ?? "Podcast details pending sync",
             artworkURL: artwork.flatMap(URL.init(string:)),

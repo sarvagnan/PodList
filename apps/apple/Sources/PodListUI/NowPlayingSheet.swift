@@ -154,6 +154,161 @@ struct NowPlayingEscapeHost: NSViewRepresentable {
     }
 }
 
+/// Recognizes deliberate two-finger vertical trackpad swipes on the playback bar / Now Playing surface.
+struct NowPlayingScrollGesturePolicy {
+    enum Action: Equatable { case open, close }
+
+    static let triggerThreshold: CGFloat = 32
+    private var accumulatedX: CGFloat = 0
+    private var accumulatedFingerUp: CGFloat = 0
+    private var triggered = false
+
+    mutating func reset() {
+        accumulatedX = 0
+        accumulatedFingerUp = 0
+        triggered = false
+    }
+
+    mutating func handle(
+        deltaX: CGFloat,
+        deltaY: CGFloat,
+        isDirectionInvertedFromDevice: Bool,
+        hasPreciseDeltas: Bool,
+        isMomentum: Bool,
+        isGestureStart: Bool,
+        isGestureEnd: Bool,
+        isOpen: Bool,
+        canCloseFromLocation: Bool
+    ) -> Action? {
+        if isGestureEnd {
+            reset()
+            return nil
+        }
+        guard hasPreciseDeltas, !isMomentum else { return nil }
+        if isGestureStart { reset() }
+        guard !triggered else { return nil }
+
+        // Convert macOS scroll delta into physical finger movement (+ = fingers moving up).
+        let fingerUp = isDirectionInvertedFromDevice ? -deltaY : deltaY
+        accumulatedX += deltaX
+        accumulatedFingerUp += fingerUp
+
+        guard abs(accumulatedFingerUp) >= Self.triggerThreshold,
+              abs(accumulatedFingerUp) > abs(accumulatedX) * 1.3 else { return nil }
+
+        if !isOpen && accumulatedFingerUp >= Self.triggerThreshold {
+            triggered = true
+            return .open
+        }
+        if isOpen && canCloseFromLocation && accumulatedFingerUp <= -Self.triggerThreshold {
+            triggered = true
+            return .close
+        }
+        return nil
+    }
+}
+
+/// Monitors trackpad two-finger scroll up on the collapsed playback bar (open) and down on Now Playing (close).
+struct NowPlayingScrollGestureHost: NSViewRepresentable {
+    let presentation: NowPlayingPresentation
+    let barHeight: CGFloat
+
+    func makeNSView(context: Context) -> Host { Host(presentation: presentation, barHeight: barHeight) }
+    func updateNSView(_ view: Host, context: Context) {
+        view.presentation = presentation
+        view.barHeight = barHeight
+    }
+
+    final class Host: NSView {
+        var presentation: NowPlayingPresentation
+        var barHeight: CGFloat
+        private var monitor: Any?
+        private var policy = NowPlayingScrollGesturePolicy()
+
+        init(presentation: NowPlayingPresentation, barHeight: CGFloat) {
+            self.presentation = presentation
+            self.barHeight = barHeight
+            super.init(frame: .zero)
+        }
+
+        required init?(coder: NSCoder) { fatalError("init(coder:) has not been implemented") }
+
+        override func hitTest(_ point: NSPoint) -> NSView? { nil }
+
+        override func viewDidMoveToWindow() {
+            super.viewDidMoveToWindow()
+            if let monitor { NSEvent.removeMonitor(monitor); self.monitor = nil }
+            guard window != nil else { return }
+            monitor = NSEvent.addLocalMonitorForEvents(matching: .scrollWheel) { [weak self] event in
+                guard let self, let window = self.window, event.window === window,
+                      window.attachedSheet == nil else { return event }
+                let localPoint = self.convert(event.locationInWindow, from: nil)
+                guard self.bounds.contains(localPoint) else {
+                    if event.phase == .ended || event.phase == .cancelled { self.policy.reset() }
+                    return event
+                }
+                let isOpen = self.presentation.isOpen
+                let canClose = isOpen && self.canClose(at: localPoint, windowPoint: event.locationInWindow, in: window)
+                let action = self.policy.handle(
+                    deltaX: event.scrollingDeltaX,
+                    deltaY: event.scrollingDeltaY,
+                    isDirectionInvertedFromDevice: event.isDirectionInvertedFromDevice,
+                    hasPreciseDeltas: event.hasPreciseScrollingDeltas,
+                    isMomentum: !event.momentumPhase.isEmpty,
+                    isGestureStart: event.phase == .began || event.phase == .mayBegin,
+                    isGestureEnd: event.phase == .ended || event.phase == .cancelled,
+                    isOpen: isOpen,
+                    canCloseFromLocation: canClose
+                )
+                switch action {
+                case .open:
+                    self.presentation.open()
+                    return nil
+                case .close:
+                    self.presentation.close()
+                    return nil
+                case nil:
+                    // While collapsed, prevent trackpad scroll over the floating bar from scrolling content behind it.
+                    return !isOpen && event.hasPreciseScrollingDeltas ? nil : event
+                }
+            }
+        }
+
+        private func canClose(at localPoint: NSPoint, windowPoint: NSPoint, in window: NSWindow) -> Bool {
+            // In non-flipped NSView coordinates, the header sits along the top edge (maxY - barHeight ... maxY).
+            if localPoint.y >= bounds.maxY - max(barHeight, PlayerBar.barHeight) {
+                return true
+            }
+            guard let contentView = window.contentView,
+                  let hit = contentView.hitTest(windowPoint) else { return true }
+            var cursor: NSView? = hit
+            while let view = cursor {
+                if let scrollView = view as? NSScrollView {
+                    let clipBounds = scrollView.contentView.bounds
+                    let minY = scrollView.documentView?.bounds.minY ?? 0
+                    let topOffset = scrollView.contentView.isFlipped ? clipBounds.minY - minY : (scrollView.documentView?.bounds.maxY ?? 0) - clipBounds.maxY
+                    return topOffset <= 1
+                }
+                cursor = view.superview
+            }
+            return true
+        }
+
+        isolated deinit { if let monitor { NSEvent.removeMonitor(monitor) } }
+    }
+}
+
+private extension NSColor {
+    /// 100% opaque playback bar surface (light #f6f6f8, dark #2a2a2f).
+    static let podListPlaybackBarSurface = NSColor(name: "PodListPlaybackBarSurface") { appearance in
+        let isDark = appearance.bestMatch(from: [.darkAqua, .accessibilityHighContrastDarkAqua, .aqua, .accessibilityHighContrastAqua])
+            .map { $0 == .darkAqua || $0 == .accessibilityHighContrastDarkAqua } ?? false
+        return isDark
+            ? NSColor(srgbRed: 42 / 255, green: 42 / 255, blue: 47 / 255, alpha: 1)
+            : NSColor(srgbRed: 246 / 255, green: 246 / 255, blue: 248 / 255, alpha: 1)
+    }
+}
+
 struct NowPlayingSurface: SwiftUI.View {
     let presentation: NowPlayingPresentation
     let controller: PlaybackController
@@ -164,7 +319,7 @@ struct NowPlayingSurface: SwiftUI.View {
     let barHeightChanged: (CGFloat) -> Void
 
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
-    @State private var barHeight: CGFloat = 96
+    @State private var barHeight: CGFloat = PlayerBar.barHeight
     @State private var retainingContents = false
     @State private var queueSummary: PlaybackQueueSummary?
     @FocusState private var keyboardFocus: NowPlayingFocusTarget?
@@ -177,15 +332,18 @@ struct NowPlayingSurface: SwiftUI.View {
         return .init(keyboard: $keyboardFocus, voiceOver: $voiceOverFocus, request: request)
     }
 
-    private let margin: CGFloat = 8
+    private let horizontalMargin: CGFloat = 14
+    private let collapsedBottomMargin: CGFloat = 12
+    private let topMargin: CGFloat = 8
     private let motionDuration = 0.38
 
     var body: some SwiftUI.View {
         let isOpen = presentation.isOpen
         let queueInput = NowPlayingQueueInput(identity: library.snapshotIdentity, loaded: controller.queueTarget)
         GeometryReader { geometry in
-            surface(height: max(barHeight, geometry.size.height - margin), isOpen: isOpen)
-                .padding(.horizontal, margin)
+            surface(height: max(barHeight, geometry.size.height - topMargin), isOpen: isOpen)
+                .padding(.horizontal, horizontalMargin)
+                .padding(.bottom, isOpen ? 0 : collapsedBottomMargin)
                 .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .bottom)
         }
         .background(NowPlayingEscapeHost(presentation: presentation))
@@ -206,14 +364,30 @@ struct NowPlayingSurface: SwiftUI.View {
     }
 
     private func surface(height: CGFloat, isOpen: Bool) -> some SwiftUI.View {
-        let shape = UnevenRoundedRectangle(topLeadingRadius: 14, topTrailingRadius: 14)
+        let bottomRadius: CGFloat = isOpen ? 0 : 16
+        let shape = UnevenRoundedRectangle(
+            topLeadingRadius: 16,
+            bottomLeadingRadius: bottomRadius,
+            bottomTrailingRadius: bottomRadius,
+            topTrailingRadius: 16,
+            style: .continuous
+        )
         let animation: Animation? = reduceMotion ? nil : .spring(duration: motionDuration, bounce: 0.08)
         return surfaceContent(height: height, isOpen: isOpen)
             .frame(height: isOpen ? height : barHeight, alignment: .top)
-            .background { shape.fill(Material.regular) }
+            .background {
+                ZStack {
+                    shape.fill(Color(nsColor: .podListPlaybackBarSurface))
+                    NowPlayingScrollGestureHost(presentation: presentation, barHeight: barHeight)
+                }
+            }
+            .overlay {
+                shape.strokeBorder(Color.primary.opacity(0.12), lineWidth: 1)
+                    .allowsHitTesting(false)
+            }
             .clipShape(shape)
             .contentShape(shape)
-            .shadow(color: .black.opacity(0.20), radius: 10, y: 2)
+            .shadow(color: .black.opacity(0.14), radius: 14, y: 4)
             .animation(animation, value: isOpen)
     }
 
@@ -242,7 +416,7 @@ struct NowPlayingSurface: SwiftUI.View {
                 EpisodeTableLayout.viewportDimension($0.size.height)
             } action: { height in
                 barHeight = height
-                barHeightChanged(height)
+                barHeightChanged(height + collapsedBottomMargin)
             }
     }
 }

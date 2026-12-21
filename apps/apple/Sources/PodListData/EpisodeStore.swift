@@ -121,6 +121,7 @@ package struct EpisodeQueryResult<Value: Sendable>: Sendable {
 package struct EpisodeSummary: Equatable, Sendable {
     package let rowID: Int64
     package let id: String
+    package let subscriptionID: String?
     package let title: String
     package let podcast: String
     package let published: Int64?
@@ -148,7 +149,8 @@ package struct EpisodeSummary: Equatable, Sendable {
         EXISTS (SELECT 1 FROM episode_state st WHERE st.episode_id = \(episodeID) AND st.played_at IS NOT NULL),
         EXISTS (SELECT 1 FROM episode_state st WHERE st.episode_id = \(episodeID) AND st.starred = 1),
         EXISTS (SELECT 1 FROM entry_index x WHERE x.episode_id = e.id AND x.position > 0),
-        e.chapters <> '[]'
+        e.chapters <> '[]',
+        e.subscription_id
         """ }
 
     init(_ row: SQLiteColumns, entry: Bool = false, history: Bool = false) {
@@ -164,12 +166,13 @@ package struct EpisodeSummary: Equatable, Sendable {
         played = row.int(10) == 1
         starred = row.int(11) == 1
         hasStoredChapters = row.int(13) == 1
+        subscriptionID = row.text(14)
         // Entry and History columns follow the base columns.
-        inProgress = (entry ? (row.double(15) ?? 0) > 0 : row.int(12) == 1)
-        entryOrdinal = entry ? row.int(14).map(Int.init) : nil
-        entryPosition = entry ? row.double(15) : nil
-        isCursor = entry && row.int(16) == 1
-        finishedAt = history ? row.int(14) : nil
+        inProgress = (entry ? (row.double(16) ?? 0) > 0 : row.int(12) == 1)
+        entryOrdinal = entry ? row.int(15).map(Int.init) : nil
+        entryPosition = entry ? row.double(16) : nil
+        isCursor = entry && row.int(17) == 1
+        finishedAt = history ? row.int(15) : nil
     }
 }
 

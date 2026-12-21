@@ -41,7 +41,9 @@ struct NowPlayingDetails: SwiftUI.View {
     private struct Details: Sendable {
         let id: String
         let title: String
-        let subtitle: String
+        let podcast: String
+        let subscriptionID: String?
+        let metaSuffix: String
         let notes: PlaybackShowNotes.Document
     }
 
@@ -50,6 +52,7 @@ struct NowPlayingDetails: SwiftUI.View {
     let app: ApplicationModel
     let playlistPresentation: PlaylistPresentation
     let metadata: NowPlayingEpisodeMetadata?
+    @Environment(\.episodeNavigationActions) private var episodeNavigationActions
     @State private var details: Details?
     @State private var resource: URL?
     @State private var anchors = ShowNotesAnchors()
@@ -84,7 +87,21 @@ struct NowPlayingDetails: SwiftUI.View {
                 VStack(alignment: .leading, spacing: 12) {
                     Text(details.title).macContentFont(.title3.weight(.semibold))
                         .accessibilityIdentifier("nowPlaying.episodeTitle")
-                    Text(details.subtitle).macContentFont(.subheadline).foregroundStyle(MacReadableSecondaryStyle())
+                    HStack(spacing: 4) {
+                        if let subID = details.subscriptionID, let openPodcast = episodeNavigationActions?.openPodcast,
+                           library.activeSubscription(subID) != nil {
+                            PodcastNameLinkButton(title: details.podcast, font: .subheadline) {
+                                openPodcast(subID)
+                            }
+                        } else {
+                            Text(details.podcast).macContentFont(.subheadline)
+                                .foregroundStyle(MacReadableSecondaryStyle())
+                        }
+                        if !details.metaSuffix.isEmpty {
+                            Text(details.metaSuffix).macContentFont(.subheadline)
+                                .foregroundStyle(MacReadableSecondaryStyle())
+                        }
+                    }
                     NowPlayingDetailActions(episodeID: details.id, controller: controller, presentation: playlistPresentation,
                                             canAdd: app.editing?.busy == false)
                     Divider()
@@ -116,14 +133,13 @@ struct NowPlayingDetails: SwiftUI.View {
 
     @concurrent private static func prepare(_ metadata: NowPlayingEpisodeMetadata, library: LibraryModel) async -> Details {
         let row = library.row(metadata.id, detail: metadata.detail)
-        let subtitle = if row.episode != nil {
-            "\(row.podcast) · \(Presentation.shortDate(row.published)) · \(row.durationText)"
-        } else {
-            row.podcast
-        }
+        let metaSuffix = row.episode != nil
+            ? "· \(Presentation.shortDate(row.published)) · \(row.durationText)"
+            : ""
         let base = metadata.shareURL
         let notes = PlaybackShowNotes.document(row.episode?.description ?? "", duration: row.episode?.duration, base: base)
-        return Details(id: metadata.id, title: row.title, subtitle: subtitle, notes: notes)
+        return Details(id: metadata.id, title: row.title, podcast: row.podcast,
+                       subscriptionID: row.subscriptionID, metaSuffix: metaSuffix, notes: notes)
     }
 }
 

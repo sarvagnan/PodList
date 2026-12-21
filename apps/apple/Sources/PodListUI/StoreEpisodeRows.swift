@@ -289,6 +289,9 @@ final class StoreEpisodeRows: NativeEpisodeRows {
     func podcastName(at index: Int) -> String {
         id(at: index).flatMap { summaries[$0]?.podcast } ?? ""
     }
+    func subscriptionID(at index: Int) -> String? {
+        id(at: index).flatMap { summaries[$0]?.subscriptionID }
+    }
     func episode(at index: Int) -> any NativeEpisodeRow {
         guard order.indices.contains(index) else { return StoreEpisodeRow(summary: nil, edits: nil) }
         let id = id(at: index)

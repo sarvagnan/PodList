@@ -188,6 +188,103 @@ class NativeEpisodeCell: NSTableCellView {
     }
 }
 
+/// Clickable podcast subtitle button sized strictly to its rendered text so clicks on empty
+/// trailing space continue to select the episode row normally.
+private final class NativePodcastLinkButton: NSButton {
+    private var hoverArea: NSTrackingArea?
+    private var hovered = false { didSet { if oldValue != hovered { refreshTitle() } } }
+    private var linkText = ""
+    private var linkColor: NSColor = .secondaryLabelColor
+    private var hoverColor: NSColor = .controlAccentColor
+    private var linkFont: NSFont = .systemFont(ofSize: NSFont.smallSystemFontSize)
+
+    override init(frame frameRect: NSRect) {
+        super.init(frame: frameRect)
+        isBordered = false
+        bezelStyle = .inline
+        alignment = .natural
+        lineBreakMode = .byTruncatingTail
+        setButtonType(.momentaryChange)
+        if let buttonCell = cell as? NSButtonCell {
+            buttonCell.highlightsBy = []
+        }
+    }
+
+    required init?(coder: NSCoder) { nil }
+
+    func configure(text: String, font: NSFont, color: NSColor, hoverColor: NSColor) {
+        let changed = linkText != text || linkColor != color || self.hoverColor != hoverColor || linkFont != font
+        linkText = text
+        linkFont = font
+        linkColor = color
+        self.hoverColor = hoverColor
+        if changed {
+            toolTip = text.isEmpty ? nil : "Open \(text) in Subscriptions"
+            setAccessibilityLabel(text.isEmpty ? nil : "Open \(text) in Subscriptions")
+            setAccessibilityIdentifier(text)
+            refreshTitle()
+        }
+    }
+
+    func fittedWidth(maxWidth: CGFloat, height: CGFloat) -> CGFloat {
+        guard !linkText.isEmpty, maxWidth > 0 else { return 0 }
+        let measured = ceil((linkText as NSString).size(withAttributes: [.font: linkFont]).width)
+        return min(maxWidth, measured + 2)
+    }
+
+    private func refreshTitle() {
+        let style = NSMutableParagraphStyle()
+        style.lineBreakMode = .byTruncatingTail
+        var attrs: [NSAttributedString.Key: Any] = [
+            .font: linkFont,
+            .foregroundColor: hovered ? hoverColor : linkColor,
+            .paragraphStyle: style
+        ]
+        if hovered {
+            attrs[.underlineStyle] = NSUnderlineStyle.single.rawValue
+        }
+        attributedTitle = NSAttributedString(string: linkText, attributes: attrs)
+    }
+
+    override func updateTrackingAreas() {
+        super.updateTrackingAreas()
+        if let hoverArea { removeTrackingArea(hoverArea) }
+        let area = NSTrackingArea(rect: bounds, options: [.mouseEnteredAndExited, .activeInKeyWindow, .inVisibleRect],
+                                  owner: self, userInfo: nil)
+        addTrackingArea(area)
+        hoverArea = area
+    }
+
+    override func resetCursorRects() {
+        super.resetCursorRects()
+        if !isHidden, !bounds.isEmpty {
+            addCursorRect(bounds, cursor: .pointingHand)
+        }
+    }
+
+    override func mouseEntered(with event: NSEvent) {
+        hovered = true
+    }
+
+    override func mouseExited(with event: NSEvent) {
+        hovered = false
+    }
+
+    override func viewDidMoveToWindow() {
+        super.viewDidMoveToWindow()
+        if window == nil { hovered = false }
+    }
+
+    override func menu(for event: NSEvent) -> NSMenu? {
+        episodeTable?.menu(for: event)
+    }
+
+    override func rightMouseDown(with event: NSEvent) {
+        if let episodeTable { episodeTable.rightMouseDown(with: event) }
+        else { super.rightMouseDown(with: event) }
+    }
+}
+
 /// Flat manual-layout container replacing 3 nested NSStackViews (title, subtitle, currentEntry)
 /// inside each episode title cell. Eliminates nested AutoLayout constraint solving during scroll.
 private final class NativeTitleTextContainer: NSView {
@@ -211,9 +308,18 @@ private final class NativeTitleTextContainer: NSView {
 
     let titleLabel: NSTextField
     let podcastLabel: NSTextField
+    let podcastButton = NativePodcastLinkButton(frame: .zero)
     private var currentEntryIcon: NSImageView?
     private var currentEntryLabel: NSTextField?
     private var currentAccent: NSColor = .labelColor
+    var usesPodcastButton = false {
+        didSet {
+            guard oldValue != usesPodcastButton else { return }
+            podcastLabel.isHidden = usesPodcastButton
+            podcastButton.isHidden = !usesPodcastButton
+            needsLayout = true
+        }
+    }
     var showsCurrentEntry = false {
         didSet {
             guard oldValue != showsCurrentEntry else { return }
@@ -233,8 +339,10 @@ private final class NativeTitleTextContainer: NSView {
         self.titleLabel = titleLabel
         self.podcastLabel = podcastLabel
         super.init(frame: .zero)
+        podcastButton.isHidden = true
         addSubview(titleLabel)
         addSubview(podcastLabel)
+        addSubview(podcastButton)
     }
 
     required init?(coder: NSCoder) { nil }
@@ -273,18 +381,20 @@ private final class NativeTitleTextContainer: NSView {
         let width = max(0, bounds.width)
         titleLabel.frame = NSRect(x: 0, y: 0, width: width, height: Self.titleHeight)
         let subY = Self.titleHeight + Self.spacing
+        let isRTL = userInterfaceLayoutDirection == .rightToLeft
         if showsCurrentEntry, let icon = currentEntryIcon, let entry = currentEntryLabel {
             let iconSize = Self.subtitleHeight
-            let isRTL = userInterfaceLayoutDirection == .rightToLeft
             let gapToBadge: CGFloat = 6
             let desiredIconSize = min(iconSize, width)
             let desiredEntryWidth = min(Self.currentEntryWidth, max(0, width - desiredIconSize - 4))
             let desiredIconTextGap: CGFloat = desiredEntryWidth > 0 ? 4 : 0
             let badgeTotal = desiredIconSize + desiredIconTextGap + desiredEntryWidth
             let maxPodcastWidth = max(0, width - badgeTotal - gapToBadge)
-            let podcastFit = maxPodcastWidth > 0
-                ? ceil(podcastLabel.cell?.cellSize(forBounds: NSRect(x: 0, y: 0, width: maxPodcastWidth, height: Self.subtitleHeight)).width ?? maxPodcastWidth)
-                : 0
+            let podcastFit = usesPodcastButton
+                ? podcastButton.fittedWidth(maxWidth: maxPodcastWidth, height: Self.subtitleHeight)
+                : (maxPodcastWidth > 0
+                    ? ceil(podcastLabel.cell?.cellSize(forBounds: NSRect(x: 0, y: 0, width: maxPodcastWidth, height: Self.subtitleHeight)).width ?? maxPodcastWidth)
+                    : 0)
             let podcastWidth = min(maxPodcastWidth, podcastFit)
             let effectiveGap = podcastWidth > 0 ? gapToBadge : 0
             let remainingForBadge = max(0, width - podcastWidth - effectiveGap)
@@ -296,17 +406,28 @@ private final class NativeTitleTextContainer: NSView {
                 let podcastX = width - podcastWidth
                 let iconX = podcastX - effectiveGap - clampedIconWidth
                 let entryX = iconX - clampedIconTextGap - clampedEntryWidth
-                podcastLabel.frame = NSRect(x: podcastX, y: subY, width: podcastWidth, height: Self.subtitleHeight)
+                let podcastFrame = NSRect(x: podcastX, y: subY, width: podcastWidth, height: Self.subtitleHeight)
+                podcastLabel.frame = podcastFrame
+                podcastButton.frame = podcastFrame
                 icon.frame = NSRect(x: iconX, y: subY, width: clampedIconWidth, height: Self.subtitleHeight)
                 entry.frame = NSRect(x: entryX, y: subY, width: clampedEntryWidth, height: Self.subtitleHeight)
             } else {
-                podcastLabel.frame = NSRect(x: 0, y: subY, width: podcastWidth, height: Self.subtitleHeight)
+                let podcastFrame = NSRect(x: 0, y: subY, width: podcastWidth, height: Self.subtitleHeight)
+                podcastLabel.frame = podcastFrame
+                podcastButton.frame = podcastFrame
                 let iconX = podcastWidth + effectiveGap
                 icon.frame = NSRect(x: iconX, y: subY, width: clampedIconWidth, height: Self.subtitleHeight)
                 entry.frame = NSRect(x: iconX + clampedIconWidth + clampedIconTextGap, y: subY, width: clampedEntryWidth, height: Self.subtitleHeight)
             }
         } else {
             podcastLabel.frame = NSRect(x: 0, y: subY, width: width, height: Self.subtitleHeight)
+            if usesPodcastButton {
+                let btnWidth = podcastButton.fittedWidth(maxWidth: width, height: Self.subtitleHeight)
+                let btnX = isRTL ? width - btnWidth : 0
+                podcastButton.frame = NSRect(x: btnX, y: subY, width: btnWidth, height: Self.subtitleHeight)
+            } else {
+                podcastButton.frame = .zero
+            }
         }
     }
 }
@@ -353,6 +474,12 @@ final class NativeEpisodeTitleCell: NativeEpisodeCell {
     private var isRewindAction = false
     private var lastDisplayedMark: EpisodePlaybackMark?
     var perform: ((NativeEpisodeTable.RowAction) -> Void)?
+    var openPodcast: (() -> Void)? {
+        didSet {
+            updatePodcastButtonMode()
+        }
+    }
+    private var podcastClickable = false
     var showsPlaybackMark = false {
         didSet {
             if oldValue != showsPlaybackMark {
@@ -393,6 +520,8 @@ final class NativeEpisodeTitleCell: NativeEpisodeCell {
 
         configure(add, image: Symbols.add, help: "Add to a playlist", action: #selector(addEpisode))
         configure(play, image: Symbols.play, help: "Play now", action: #selector(playEpisode))
+        container.podcastButton.target = self
+        container.podcastButton.action = #selector(openPodcastAction)
         for view in [ordinal, artwork, container, playback, downloaded, add, play] { addSubview(view) }
     }
 
@@ -459,7 +588,10 @@ final class NativeEpisodeTitleCell: NativeEpisodeCell {
             lastPodcast = name
             podcast.stringValue = name
             podcast.setAccessibilityIdentifier(name)
+            textContainer.needsLayout = true
         }
+        podcastClickable = !podcastPage && !timeline && !name.isEmpty
+        updatePodcastButtonMode()
         let number = row.ordinal
         if lastOrdinal != number {
             needsLayout = true
@@ -576,6 +708,24 @@ final class NativeEpisodeTitleCell: NativeEpisodeCell {
 
     override var backgroundStyle: NSView.BackgroundStyle { didSet { if oldValue != backgroundStyle { updateInk() } } }
 
+    private func updatePodcastButtonMode() {
+        let enabled = podcastClickable && openPodcast != nil
+        textContainer.usesPodcastButton = enabled
+        if enabled {
+            let emphasized = lastInk?.emphasized == true
+            let selected = lastInk?.selected == true
+            let primary: NSColor = emphasized ? .alternateSelectedControlTextColor : .labelColor
+            let secondary = selected || emphasized ? primary : Self.secondaryInk
+            let accent = emphasized ? primary : Self.rowAccent
+            textContainer.podcastButton.configure(
+                text: lastPodcast,
+                font: podcast.font ?? NSFont.systemFont(ofSize: NSFont.smallSystemFontSize),
+                color: secondary,
+                hoverColor: accent
+            )
+        }
+    }
+
     private func updateInk() {
         let next = InkState(emphasized: backgroundStyle == .emphasized, selected: rowSelected, hovered: rowHovered)
         guard next != lastInk else { return }
@@ -587,6 +737,14 @@ final class NativeEpisodeTitleCell: NativeEpisodeCell {
         label.textColor = primary
         ordinal.textColor = secondary
         podcast.textColor = secondary
+        if textContainer.usesPodcastButton {
+            textContainer.podcastButton.configure(
+                text: lastPodcast,
+                font: podcast.font ?? NSFont.systemFont(ofSize: NSFont.smallSystemFontSize),
+                color: secondary,
+                hoverColor: accent
+            )
+        }
         playback.contentTintColor = secondary
         downloaded.contentTintColor = primary
         textContainer.setAccentColor(accent)
@@ -637,6 +795,7 @@ final class NativeEpisodeTitleCell: NativeEpisodeCell {
 
     @objc private func addEpisode() { perform?(.add) }
     @objc private func playEpisode() { perform?(.play) }
+    @objc private func openPodcastAction() { openPodcast?() }
 }
 
 final class NativeEpisodeArtworkView: NSView {

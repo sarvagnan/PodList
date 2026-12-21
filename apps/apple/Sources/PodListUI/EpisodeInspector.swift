@@ -72,9 +72,48 @@ struct ArtworkView: SwiftUI.View {
     }
 }
 
+@MainActor final class EpisodeNavigationActions {
+    var openPodcast: ((String) -> Void)?
+    var openInspector: (() -> Void)?
+}
+
+extension EnvironmentValues {
+    @Entry var episodeNavigationActions: EpisodeNavigationActions? = nil
+}
+
+struct PodcastNameLinkButton: SwiftUI.View {
+    let title: String
+    let font: Font
+    let action: () -> Void
+    @State private var hovered = false
+
+    var body: some SwiftUI.View {
+        Button(action: action) {
+            Text(title)
+                .macContentFont(font)
+                .underline(hovered)
+                .foregroundStyle(hovered ? AnyShapeStyle(MacRowAccentStyle()) : AnyShapeStyle(MacReadableSecondaryStyle()))
+                .lineLimit(1)
+        }
+        .buttonStyle(.plain)
+        .onHover { isHovering in
+            hovered = isHovering
+            if isHovering { NSCursor.pointingHand.push() } else { NSCursor.pop() }
+        }
+        .onDisappear {
+            if hovered {
+                hovered = false
+                NSCursor.pop()
+            }
+        }
+        .help("Open \(title) in Subscriptions")
+        .accessibilityLabel("Open \(title) in Subscriptions")
+    }
+}
+
 enum InspectorLayout {
     static let horizontalInset: CGFloat = 8
-    static let notesFont = Font.body.width(.condensed)
+    static let notesFont = Font.body
 }
 
 struct InspectorScrollView<Content: SwiftUI.View>: SwiftUI.View {
@@ -227,6 +266,7 @@ struct EpisodeInspector: SwiftUI.View {
 
 private struct InspectorEpisodeDetail: SwiftUI.View {
     @Environment(\.libraryEditOrigin) private var origin
+    @Environment(\.episodeNavigationActions) private var episodeNavigationActions
     let row: EpisodeRow
     let library: LibraryModel
     let app: ApplicationModel
@@ -283,7 +323,13 @@ private struct InspectorEpisodeDetail: SwiftUI.View {
             #if PODLIST_UI_TOUR
             .tourInspectorResponse(key: timingKey)
             #endif
-        Text(row.podcast).macContentFont(.headline).foregroundStyle(MacReadableSecondaryStyle())
+        if let subID = row.subscriptionID, let openPodcast = episodeNavigationActions?.openPodcast, library.activeSubscription(subID) != nil {
+            PodcastNameLinkButton(title: row.podcast, font: .headline) {
+                openPodcast(subID)
+            }
+        } else {
+            Text(row.podcast).macContentFont(.headline).foregroundStyle(MacReadableSecondaryStyle())
+        }
         if ready { details }
     }
 

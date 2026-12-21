@@ -47,6 +47,11 @@ struct LibraryEmptyStateScroll<Content: SwiftUI.View>: SwiftUI.View {
 }
 
 struct PlayerBar: SwiftUI.View {
+    static let barHeight: CGFloat = 86
+    static let railWidth: CGFloat = 236
+    static let sleepPillWidth: CGFloat = 80
+    static let speedPillWidth: CGFloat = 54
+
     let controller: PlaybackController
     let queue: PlaybackQueueSummary?
     let toggleNowPlaying: () -> Void
@@ -59,20 +64,28 @@ struct PlayerBar: SwiftUI.View {
 
     var body: some SwiftUI.View {
         if let value = controller.metadata {
+            let scaledRailWidth = Self.railWidth * textScale
             VStack(spacing: 0) {
                 ViewThatFits(in: .horizontal) {
-                    HStack(spacing: 16) {
+                    HStack(spacing: 18) {
                         transport(value)
-                        middle.frame(minWidth: 200 * textScale, maxWidth: .infinity)
+                            .frame(width: scaledRailWidth, alignment: .leading)
+                        middle
+                            .frame(minWidth: 200 * textScale, maxWidth: .infinity)
                         extras
+                            .frame(width: scaledRailWidth, alignment: .trailing)
                     }
+                    .padding(.leading, 14)
+                    .padding(.trailing, close == nil ? 16 : 30)
+                    .frame(height: Self.barHeight * textScale)
                     VStack(spacing: 8) {
                         HStack(spacing: 12) { transport(value); middle }
                         extras.frame(maxWidth: .infinity, alignment: .trailing)
                     }
+                    .padding(.leading, 14)
+                    .padding(.trailing, close == nil ? 16 : 30)
+                    .padding(.vertical, 10)
                 }
-                .padding(.leading, 18).padding(.trailing, 32).padding(.vertical, 10)
-                .frame(minHeight: 96)
                 if let error = controller.error {
                     FailureFeedback(message: error, retryTitle: "Retry Playback") { controller.play() }
                         .macContentFont(.caption).padding([.horizontal, .bottom], 8)
@@ -102,44 +115,51 @@ struct PlayerBar: SwiftUI.View {
     }
 
     private func transport(_ value: PlaybackDisplay.Metadata) -> some SwiftUI.View {
-        HStack(spacing: 10) {
-            Button(action: openNowPlaying) { ArtworkView(url: value.artwork, title: value.podcast, size: 48, initials: controller.artworkInitials) }
-                .buttonStyle(.plain).modifier(MacButtonShape(cornerRadius: 8))
-                .help("Open Now Playing").accessibilityLabel("Open Now Playing")
-                .modifier(NowPlayingFocusModifier(bindings: focus, target: .artwork))
+        HStack(spacing: 14) {
+            Button(action: openNowPlaying) {
+                ArtworkView(url: value.artwork, title: value.podcast, size: 56, initials: controller.artworkInitials)
+            }
+            .buttonStyle(.plain).modifier(MacButtonShape(cornerRadius: 10))
+            .help("Open Now Playing").accessibilityLabel("Open Now Playing")
+            .modifier(NowPlayingFocusModifier(bindings: focus, target: .artwork))
             TransportControls(controller: controller)
         }
     }
 
+    /// Fixed-height metadata slot above a pinned seek bar so toggling chapters
+    /// only re-centers the text block without shifting the seek bar or bar height.
     private var middle: some SwiftUI.View {
-        VStack(spacing: 3) {
-            ZStack {
-                Color.clear
+        VStack(spacing: 0) {
+            VStack(spacing: 1.5) {
                 PlayerChapterControls(controller: controller, openChapters: openChapters, focus: focus)
+                Text(controller.metadata?.title ?? "")
+                    .macContentFont(.headline).lineLimit(1)
+                    .help(controller.metadata?.title ?? "")
+                    .frame(maxWidth: .infinity)
+                Text(controller.metadata?.podcast ?? "")
+                    .macContentFont(.caption)
+                    .foregroundStyle(MacReadableSecondaryStyle()).lineLimit(1)
             }
-            .frame(height: 18 * textScale)
-            Text(controller.metadata?.title ?? "").macContentFont(.headline).lineLimit(1)
-                .help(controller.metadata?.title ?? "")
-                .frame(maxWidth: .infinity)
-            Text(controller.metadata?.podcast ?? "").macContentFont(.caption)
-                .foregroundStyle(MacReadableSecondaryStyle()).lineLimit(1)
+            .frame(height: 48 * textScale, alignment: .center)
             PlayerSeek(controller: controller)
+                .frame(height: 18 * textScale)
         }
+        .frame(height: 68 * textScale)
         .multilineTextAlignment(.center)
     }
 
     private var extras: some SwiftUI.View {
-        HStack(spacing: 12) {
-            PlayerSleepControl(controller: controller).frame(width: 108 * textScale)
-            PlayerSpeedControl(controller: controller).frame(width: 46 * textScale)
+        HStack(spacing: 8) {
+            PlayerSleepControl(controller: controller)
+            PlayerSpeedControl(controller: controller)
             Button(action: openQueue) {
-                VStack(alignment: .leading, spacing: 3) {
+                VStack(alignment: .trailing, spacing: 2) {
                     Label(queue?.name ?? "Active Playlist", systemImage: "music.note.list")
                         .fontWeight(.semibold).lineLimit(1)
-                    Text(queue?.countText ?? "0 after current").macContentFont(.caption)
+                    Text(queue?.compactCountText ?? "0 next").macContentFont(.caption)
                         .foregroundStyle(MacReadableSecondaryStyle())
                 }
-                .frame(maxWidth: 124 * textScale, alignment: .leading)
+                .frame(maxWidth: 84 * textScale, alignment: .trailing)
             }
             .buttonStyle(.plain).modifier(MacButtonShape(cornerRadius: 6, outset: 5))
             .accessibilityLabel("Up Next").accessibilityValue(queue?.accessibilityValue ?? "")
@@ -157,7 +177,7 @@ private struct PlayerChapterControls: SwiftUI.View {
     var body: some SwiftUI.View {
         if !controller.chapterRows.isEmpty {
             let chapter = controller.chapterNavigation
-            HStack(spacing: 8) {
+            HStack(spacing: 6) {
                 Button { controller.chapter(-1) } label: {
                     MacIconLabel(title: "Previous Chapter", systemImage: "backward.end.fill")
                 }
@@ -173,7 +193,8 @@ private struct PlayerChapterControls: SwiftUI.View {
                 }
                 .disabled(!chapter.canGoForward).help("Next Chapter")
             }
-            .macContentFont(.caption).buttonStyle(.borderless)
+            .macContentFont(.caption2).buttonStyle(.borderless)
+            .foregroundStyle(MacRowAccentStyle())
         }
     }
 }
@@ -183,6 +204,9 @@ private struct PlayerStepper: SwiftUI.View {
     let value: String
     let description: String
     var symbol: String?
+    var pillWidth: CGFloat
+    var active = false
+    var muted = false
     let increaseTitle: String
     let decreaseTitle: String
     let canIncrease: Bool
@@ -191,15 +215,33 @@ private struct PlayerStepper: SwiftUI.View {
     let increase: () -> Void
     let decrease: () -> Void
 
+    @Environment(\.macTextScale) private var textScale
+    @State private var hovered = false
+
     var body: some SwiftUI.View {
         VStack(spacing: 2) {
             step(increaseTitle, symbol: "plus", enabled: canIncrease, action: increase)
             Button(action: cycle) {
                 HStack(spacing: 4) {
-                    if let symbol { Image(systemName: symbol).accessibilityHidden(true) }
+                    if let symbol {
+                        Image(systemName: symbol)
+                            .font(.system(size: 10.5 * textScale, weight: .semibold))
+                            .accessibilityHidden(true)
+                    }
                     Text(value).monospacedDigit().lineLimit(1).fontWeight(.semibold)
                 }
+                .foregroundStyle(pillForeground)
+                .frame(width: pillWidth * textScale, height: 27 * textScale)
+                .background {
+                    Capsule()
+                        .fill(Color.primary.opacity(hovered ? 0.11 : 0.07))
+                }
+                .overlay {
+                    Capsule()
+                        .strokeBorder(Color.primary.opacity(hovered ? 0.16 : 0.08), lineWidth: 1)
+                }
             }
+            .buttonStyle(.plain)
             .accessibilityLabel(title)
             .accessibilityValue(description)
             .accessibilityHint("Activate to cycle")
@@ -213,14 +255,34 @@ private struct PlayerStepper: SwiftUI.View {
             .help("Cycle \(title) (\(description))")
             step(decreaseTitle, symbol: "minus", enabled: canDecrease, action: decrease)
         }
+        .frame(height: 66 * textScale)
         .macContentFont(.caption)
-        .buttonStyle(.borderless)
+        .contentShape(Rectangle())
+        .onHover { isHovering in
+            withAnimation(.easeOut(duration: 0.14)) { hovered = isHovering }
+        }
         .accessibilityElement(children: .contain)
     }
 
+    private var pillForeground: AnyShapeStyle {
+        if active { return AnyShapeStyle(MacRowAccentStyle()) }
+        if muted { return AnyShapeStyle(MacReadableSecondaryStyle()) }
+        return AnyShapeStyle(.primary)
+    }
+
     private func step(_ title: String, symbol: String, enabled: Bool, action: @escaping () -> Void) -> some SwiftUI.View {
-        Button(action: action) { MacIconLabel(title: title, systemImage: symbol) }
-            .disabled(!enabled).help(title)
+        Button(action: action) {
+            MacIconLabel(title: title, systemImage: symbol)
+                .font(.system(size: 10 * textScale, weight: .bold))
+                .frame(width: 32 * textScale, height: 17 * textScale)
+                .contentShape(RoundedRectangle(cornerRadius: 6))
+        }
+        .buttonStyle(.plain)
+        .foregroundStyle(MacReadableSecondaryStyle())
+        .disabled(!enabled)
+        .help(title)
+        .opacity(hovered ? (enabled ? 1 : 0.3) : 0)
+        .allowsHitTesting(hovered)
     }
 }
 
@@ -231,6 +293,7 @@ private struct PlayerSpeedControl: SwiftUI.View {
         let trimmed = controller.trimmedSeconds
         let detail = trimmed > 0 ? "\(controller.speedTitle), \(trimmed) s of silence trimmed" : controller.speedTitle
         PlayerStepper(title: "Playback Speed", value: controller.speedTitle, description: detail,
+            pillWidth: PlayerBar.speedPillWidth,
             increaseTitle: "Increase speed by 0.25×", decreaseTitle: "Decrease speed by 0.25×",
             canIncrease: controller.displaySpeed < 3, canDecrease: controller.displaySpeed > 0.5,
             cycle: controller.cycleSpeed, increase: { controller.stepSpeed(up: true) }, decrease: { controller.stepSpeed(up: false) })
@@ -242,8 +305,10 @@ private struct PlayerSleepControl: SwiftUI.View {
 
     var body: some SwiftUI.View {
         let sleep = controller.sleepValue
-        PlayerStepper(title: "Sleep Timer", value: sleep.title, description: sleep.description,
+        PlayerStepper(title: "Sleep Timer", value: sleep.compactTitle, description: sleep.description,
             symbol: sleep.active ? "moon.fill" : "moon",
+            pillWidth: PlayerBar.sleepPillWidth,
+            active: sleep.active, muted: !sleep.active,
             increaseTitle: "Add 5 minutes", decreaseTitle: "Remove 5 minutes",
             canIncrease: true, canDecrease: sleep.active, cycle: controller.cycleSleep,
             increase: { controller.stepSleep(up: true) }, decrease: { controller.stepSleep(up: false) })
@@ -252,18 +317,43 @@ private struct PlayerSleepControl: SwiftUI.View {
 
 struct TransportControls: SwiftUI.View {
     @Bindable var controller: PlaybackController
+    @State private var hoveredBack = false
+    @State private var hoveredForward = false
+
     var body: some SwiftUI.View {
-        HStack(spacing: 14) {
+        HStack(spacing: 8) {
             Button { controller.skip(-15) } label: {
                 MacIconLabel(title: "Back 15 Seconds", systemImage: "gobackward.15")
-            }.help("Go back 15 seconds")
+                    .font(.system(size: 20, weight: .regular))
+                    .frame(width: 38, height: 38)
+                    .background(Circle().fill(Color.primary.opacity(hoveredBack ? 0.08 : 0)))
+            }
+            .buttonStyle(.plain)
+            .onHover { hoveredBack = $0 }
+            .help("Go back 15 seconds")
+
             Button { controller.toggle() } label: {
-                MacIconLabel(title: controller.wantsPlayback ? "Pause" : "Play", systemImage: controller.wantsPlayback ? "pause.fill" : "play.fill")
-            }.help(controller.wantsPlayback ? "Pause (Space in Library)" : "Play (Space in Library)")
+                MacIconLabel(title: controller.wantsPlayback ? "Pause" : "Play",
+                             systemImage: controller.wantsPlayback ? "pause.fill" : "play.fill")
+                    .font(.system(size: 18, weight: .bold))
+                    .foregroundStyle(Color(nsColor: .windowBackgroundColor))
+                    .frame(width: 46, height: 46)
+                    .background(Circle().fill(Color.primary))
+            }
+            .buttonStyle(.plain)
+            .help(controller.wantsPlayback ? "Pause (Space in Library)" : "Play (Space in Library)")
+
             Button { controller.skip(30) } label: {
                 MacIconLabel(title: "Forward 30 Seconds", systemImage: "goforward.30")
-            }.help("Go forward 30 seconds")
-        }.labelStyle(.iconOnly).buttonStyle(.borderless).font(.title3)
+                    .font(.system(size: 20, weight: .regular))
+                    .frame(width: 38, height: 38)
+                    .background(Circle().fill(Color.primary.opacity(hoveredForward ? 0.08 : 0)))
+            }
+            .buttonStyle(.plain)
+            .onHover { hoveredForward = $0 }
+            .help("Go forward 30 seconds")
+        }
+        .labelStyle(.iconOnly)
     }
 }
 struct PlayerSeek: SwiftUI.View {

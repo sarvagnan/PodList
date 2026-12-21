@@ -18,6 +18,9 @@ const sharedArt = "https://art.example.test/shared.png"
 const offlineArt = "https://art.example.test/offline.png"
 const garbledArt = "https://art.example.test/garbled.png"
 const hugeChunkedArt = "https://art.example.test/huge-chunked.png"
+const blockedRssArt = "http://podfeet.com/ccatp/ChitChatPond_V7_1400px.png"
+const appleCdnArt = "https://is1-ssl.mzstatic.com/image/thumb/Podcasts221/v4/ccatp/600x600bb.jpg"
+const blockedNoFallbackArt = "https://blocked.example.test/no-fallback.png"
 
 const unreachable = new Set([offlineArt])
 const fetched: Array<string> = []
@@ -29,6 +32,31 @@ const upstream = async (request: Request) => {
   upstreamAccepts.set(request.url, request.headers.get("accept"))
   if (unreachable.has(request.url)) throw new TypeError("fetch failed")
   if (request.url === garbledArt) return new Response("not an image")
+  if (request.url === blockedRssArt || request.url === blockedNoFallbackArt) {
+    return new Response("<html>Just a moment...</html>", {
+      status: 403,
+      headers: { "content-type": "text/html" }
+    })
+  }
+  if (request.url.startsWith("https://itunes.apple.com/search")) {
+    const term = new URL(request.url).searchParams.get("term") ?? ""
+    if (term === "Chit Chat Across the Pond") {
+      return Response.json({
+        results: [
+          {
+            collectionName: "Chit Chat Across the Pond",
+            artistName: "Allison Sheridan",
+            feedUrl: "https://podfeet.com/ccatp/ccatp-rss.xml",
+            artworkUrl600: appleCdnArt
+          }
+        ]
+      })
+    }
+    return Response.json({ results: [] })
+  }
+  if (request.url === appleCdnArt) {
+    return new Response(svg, { headers: { "content-type": "image/svg+xml" } })
+  }
   if (request.url === hugeChunkedArt) {
     // Chunked stream without Content-Length that would emit 100 MiB if not aborted.
     const chunk = new Uint8Array(1024 * 1024)
@@ -61,6 +89,20 @@ const seeded = Layer.effectDiscard(
       title: "t",
       subscribed_at: 0,
       artwork_url: podcastArt
+    })}`
+    yield* sql`INSERT INTO subscription ${sql.insert({
+      id: "s-blocked",
+      feed_url: "https://podfeet.com/ccatp/ccatp-rss.xml",
+      title: "Chit Chat Across the Pond",
+      subscribed_at: 0,
+      artwork_url: blockedRssArt
+    })}`
+    yield* sql`INSERT INTO subscription ${sql.insert({
+      id: "s-blocked-none",
+      feed_url: "https://blocked.example.test/feed.xml",
+      title: "Unlisted Blocked Show",
+      subscribed_at: 0,
+      artwork_url: blockedNoFallbackArt
     })}`
     yield* sql`INSERT INTO episode ${sql.insert({
       id: "ep1",
@@ -263,5 +305,26 @@ describe("artwork", () => {
     unreachable.delete(offlineArt)
     expect((await get(offlineArt, 64)).status).toBe(200)
     expect(fetched.filter((u) => u === offlineArt)).toHaveLength(2)
+  })
+
+  it("falls back to Apple's directory CDN when a subscription's RSS artwork host returns 403", async () => {
+    const first = await get(blockedRssArt, 128)
+    expect(first.status).toBe(200)
+    expect(first.headers.get("content-type")).toBe("image/webp")
+    const meta = await sharp(Buffer.from(await first.arrayBuffer())).metadata()
+    expect([meta.format, meta.width, meta.height]).toEqual(["webp", 128, 128])
+    expect(fetched).toContain(appleCdnArt)
+
+    // Subsequent sizes are served from the cached fallback original without hitting RSS or Apple again.
+    const second = await get(blockedRssArt, 256)
+    expect(second.status).toBe(200)
+    expect(fetched.filter((u) => u === blockedRssArt)).toHaveLength(1)
+    expect(fetched.filter((u) => u === appleCdnArt)).toHaveLength(1)
+  })
+
+  it("records a failure when both the RSS artwork host and Apple directory fallback fail", async () => {
+    expect((await get(blockedNoFallbackArt, 64)).status).toBe(502)
+    expect((await get(blockedNoFallbackArt, 128)).status).toBe(502)
+    expect(fetched.filter((u) => u === blockedNoFallbackArt)).toHaveLength(1)
   })
 })

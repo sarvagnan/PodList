@@ -2,7 +2,8 @@ import { createHash } from "node:crypto"
 import { mkdir, readFile, rename, stat, writeFile } from "node:fs/promises"
 import { join } from "node:path"
 import { Media as MediaContract } from "@podlist/api"
-import { Effect } from "effect"
+import { normalizeAppleDirectoryResults } from "@podlist/feeds/directory"
+import { Config, Effect } from "effect"
 import { HttpRouter, HttpServerRequest, HttpServerResponse } from "effect/http"
 import { SqlClient } from "effect/sql"
 import sharp from "sharp"
@@ -97,6 +98,31 @@ class ImageTooLargeError extends Error {
   }
 }
 
+const canonicalFeedUrl = (raw: string): string => {
+  try {
+    const parsed = new URL(raw.trim())
+    const path = parsed.pathname.replace(/\/+$/, "")
+    return `${parsed.hostname.toLowerCase()}${parsed.port ? `:${parsed.port}` : ""}${path}${parsed.search}`
+  } catch {
+    return raw.trim().toLowerCase().replace(/\/+$/, "")
+  }
+}
+
+const isAppleArtworkCdn = (raw: string): boolean => {
+  try {
+    const parsed = new URL(raw)
+    const host = parsed.hostname.toLowerCase()
+    return (
+      (parsed.protocol === "https:" || parsed.protocol === "http:") &&
+      (host === "mzstatic.com" || host.endsWith(".mzstatic.com"))
+    )
+  } catch {
+    return false
+  }
+}
+
+const failedMarkerSuffix = "failed-v2"
+
 const readBounded = async (
   response: Response,
   limit: number,
@@ -129,6 +155,9 @@ export const ArtworkRoute = (cacheDir: string) =>
     Effect.gen(function* () {
       const sql = yield* SqlClient.SqlClient
       const upstream = yield* Upstream
+      const itunesSearchUrl = yield* Config.String("ITUNES_SEARCH_URL").pipe(
+        Config.withDefault("https://itunes.apple.com/search")
+      )
       yield* Effect.promise(() => mkdir(cacheDir, { recursive: true }))
 
       const etagCache = new Map<string, CachedEtag>()
@@ -150,6 +179,13 @@ export const ArtworkRoute = (cacheDir: string) =>
           Effect.orDie
         )
 
+      const subscriptionForArtwork = (url: string) =>
+        sql<{ title: string; feed_url: string }>`
+          SELECT title, feed_url FROM subscription WHERE artwork_url = ${url} LIMIT 1`.pipe(
+          Effect.map((rows) => rows[0] ?? null),
+          Effect.orDie
+        )
+
       const fileFor = (url: string, suffix: string) =>
         join(cacheDir, `${createHash("sha256").update(url).digest("hex").slice(0, 32)}-${suffix}`)
 
@@ -161,13 +197,104 @@ export const ArtworkRoute = (cacheDir: string) =>
         await rename(partial, file)
       }
 
+      const fetchImageBytes = async (
+        targetUrl: string
+      ): Promise<{ readonly bytes: Buffer; readonly answered: true }> => {
+        const controller = new AbortController()
+        const response = await upstream(
+          new Request(targetUrl, {
+            headers: {
+              "user-agent": userAgent,
+              accept: upstreamAccept
+            },
+            redirect: "follow",
+            signal: controller.signal
+          })
+        )
+        const declaredLength = Number(response.headers.get("content-length") ?? 0)
+        if (!response.ok || (Number.isFinite(declaredLength) && declaredLength > largestDownload)) {
+          controller.abort()
+          const error = new Error(response.ok ? "image too large" : `upstream ${response.status}`)
+          ;(error as { answered?: boolean }).answered = true
+          throw error
+        }
+        const body = await readBounded(response, largestDownload, controller)
+        try {
+          // Validate decodability before caching so corrupt/HTML responses fail cleanly.
+          await sharp(body).metadata()
+        } catch (decodeError) {
+          const error =
+            decodeError instanceof Error ? decodeError : new Error("invalid image payload")
+          ;(error as { answered?: boolean }).answered = true
+          throw error
+        }
+        return { bytes: body, answered: true }
+      }
+
+      const lookupAppleFallbackArtwork = async (sub: {
+        readonly title: string
+        readonly feed_url: string
+      }): Promise<string | null> => {
+        const trimmedTitle = sub.title.trim()
+        if (!trimmedTitle) return null
+        try {
+          const searchUrl = new URL(itunesSearchUrl)
+          searchUrl.searchParams.set("media", "podcast")
+          searchUrl.searchParams.set("entity", "podcast")
+          searchUrl.searchParams.set("limit", "10")
+          searchUrl.searchParams.set("term", trimmedTitle)
+          const response = await upstream(
+            new Request(searchUrl.toString(), {
+              headers: {
+                "user-agent": userAgent,
+                accept: "application/json"
+              },
+              redirect: "follow",
+              signal: AbortSignal.timeout(10_000)
+            })
+          )
+          if (!response.ok) return null
+          const parsed: unknown = await response.json()
+          if (
+            typeof parsed !== "object" ||
+            parsed === null ||
+            !("results" in parsed) ||
+            !Array.isArray(parsed.results)
+          ) {
+            return null
+          }
+          const normalized = normalizeAppleDirectoryResults(parsed.results, "server")
+          const targetFeed = canonicalFeedUrl(sub.feed_url)
+          const byFeed = normalized.find(
+            (item) =>
+              item.artworkUrl !== null &&
+              isAppleArtworkCdn(item.artworkUrl) &&
+              canonicalFeedUrl(item.feedUrl) === targetFeed
+          )
+          if (byFeed?.artworkUrl) return byFeed.artworkUrl
+          const targetTitle = trimmedTitle.toLowerCase()
+          const byTitle = normalized.find(
+            (item) =>
+              item.artworkUrl !== null &&
+              isAppleArtworkCdn(item.artworkUrl) &&
+              item.title.trim().toLowerCase() === targetTitle
+          )
+          return byTitle?.artworkUrl ?? null
+        } catch {
+          return null
+        }
+      }
+
       // One publisher fetch per image caches the original bytes on disk, then each requested
       // (size, format) variant is encoded lazily on first demand and cached on disk. Concurrent
       // first requests share both the upstream download and any identical variant encode.
       const inFlightOriginal = new Map<string, Promise<Buffer>>()
       const inFlightVariant = new Map<string, Promise<Buffer>>()
 
-      const fetchOriginal = (url: string): Promise<Buffer> => {
+      const fetchOriginal = (
+        url: string,
+        fallbackSubscription: { readonly title: string; readonly feed_url: string } | null
+      ): Promise<Buffer> => {
         const running = inFlightOriginal.get(url)
         if (running) return running
         const work = (async () => {
@@ -179,36 +306,31 @@ export const ArtworkRoute = (cacheDir: string) =>
           }
           // Only a publisher's answer is remembered: a network failure stays retryable.
           let answered = false
-          const controller = new AbortController()
           try {
-            const response = await upstream(
-              new Request(url, {
-                headers: {
-                  "user-agent": userAgent,
-                  accept: upstreamAccept
-                },
-                redirect: "follow",
-                signal: controller.signal
-              })
-            )
-            const declaredLength = Number(response.headers.get("content-length") ?? 0)
-            if (
-              !response.ok ||
-              (Number.isFinite(declaredLength) && declaredLength > largestDownload)
-            ) {
-              controller.abort()
-              answered = true
-              throw new Error(response.ok ? "image too large" : `upstream ${response.status}`)
-            }
-            const body = await readBounded(response, largestDownload, controller)
-            answered = true
-            // Validate decodability before caching so corrupt responses are remembered as failed.
-            await sharp(body).metadata()
-            await save(origFile, body).catch(() => undefined)
-            return body
+            const { bytes } = await fetchImageBytes(url)
+            await save(origFile, bytes).catch(() => undefined)
+            return bytes
           } catch (error) {
-            if (answered || error instanceof ImageTooLargeError) {
-              await save(fileFor(url, "failed"), new Uint8Array()).catch(() => undefined)
+            answered =
+              error instanceof ImageTooLargeError ||
+              (typeof error === "object" &&
+                error !== null &&
+                "answered" in error &&
+                (error as { answered?: unknown }).answered === true)
+            if (answered && !(error instanceof ImageTooLargeError) && fallbackSubscription) {
+              const fallbackUrl = await lookupAppleFallbackArtwork(fallbackSubscription)
+              if (fallbackUrl && fallbackUrl !== url) {
+                try {
+                  const { bytes } = await fetchImageBytes(fallbackUrl)
+                  await save(origFile, bytes).catch(() => undefined)
+                  return bytes
+                } catch {
+                  // Fall through and record the publisher failure below.
+                }
+              }
+            }
+            if (answered) {
+              await save(fileFor(url, failedMarkerSuffix), new Uint8Array()).catch(() => undefined)
             }
             throw error
           } finally {
@@ -219,13 +341,18 @@ export const ArtworkRoute = (cacheDir: string) =>
         return work
       }
 
-      const encodeVariant = (url: string, size: number, format: ArtworkFormat): Promise<Buffer> => {
+      const encodeVariant = (
+        url: string,
+        size: number,
+        format: ArtworkFormat,
+        fallbackSubscription: { readonly title: string; readonly feed_url: string } | null
+      ): Promise<Buffer> => {
         const key = `${url}#${size}.${format}`
         const running = inFlightVariant.get(key)
         if (running) return running
         const work = (async () => {
           try {
-            const body = await fetchOriginal(url)
+            const body = await fetchOriginal(url, fallbackSubscription)
             const resized = sharp(body).resize(size, size, {
               fit: "cover",
               withoutEnlargement: true
@@ -251,7 +378,7 @@ export const ArtworkRoute = (cacheDir: string) =>
       }
 
       const recentlyFailed = (url: string) =>
-        Effect.tryPromise(() => stat(fileFor(url, "failed"))).pipe(
+        Effect.tryPromise(() => stat(fileFor(url, failedMarkerSuffix))).pipe(
           Effect.map((failed) => Date.now() - failed.mtimeMs < failureRetryMillis),
           Effect.orElseSucceed(() => false)
         )
@@ -308,7 +435,10 @@ export const ArtworkRoute = (cacheDir: string) =>
           if (!(yield* inCatalogue(url))) {
             return HttpServerResponse.text("Not a catalogue image", { status: 404 })
           }
-          return yield* Effect.tryPromise(() => encodeVariant(url, size, format)).pipe(
+          const fallbackSubscription = yield* subscriptionForArtwork(url)
+          return yield* Effect.tryPromise(() =>
+            encodeVariant(url, size, format, fallbackSubscription)
+          ).pipe(
             Effect.map((bytes) => {
               const data = new Uint8Array(bytes)
               return imageResponse(data, format, etagFor(data, format), ifNoneMatch)

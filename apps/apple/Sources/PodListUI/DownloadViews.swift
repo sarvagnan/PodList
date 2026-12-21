@@ -148,7 +148,7 @@ struct DownloadRuleFields: SwiftUI.View {
             field(compact ? "Download Rule" : "Downloads on This Mac") {
                 Picker(compact ? "Downloads on This Mac" : "", selection: $mode) {
                     Text("Stream").tag(DownloadMode.never)
-                    Text("When Episodes become an Entry").tag(DownloadMode.onEntry)
+                    Text("When added to a Playlist").tag(DownloadMode.onEntry)
                     Text("As Episodes are published").tag(DownloadMode.allNew)
                 }.labelsHidden().frame(maxWidth: .infinity, alignment: .leading)
                     .accessibilityIdentifier("downloadRule.mode")

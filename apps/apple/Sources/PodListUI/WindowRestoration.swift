@@ -176,6 +176,7 @@ struct LibraryPanes: Equatable {
         case layoutChanged
         case sidebar(Bool)
         case inspector(Bool)
+        case episodeSelected
     }
 
     // Allow 450 pt for the list (above the 400 pt date/position breakpoint),
@@ -185,7 +186,7 @@ struct LibraryPanes: Equatable {
     static let threePaneWidth = PaneWidths.sidebarIdeal + listWidth + PaneWidths.inspectorMinimum + 10 + dividers
 
     var sidebar: Bool
-    /// An explicit open request. Selection never changes this state.
+    /// Whether the Inspector is open when the window is narrower than `threePaneWidth`.
     var inspector: Bool
 
     func presentsInspector(width: Double, hasSelection: Bool, enabled: Bool) -> Bool {
@@ -200,6 +201,7 @@ struct LibraryPanes: Equatable {
         case .layoutChanged: break
         case let .sidebar(visible): panes.sidebar = visible
         case let .inspector(visible): panes.inspector = visible
+        case .episodeSelected: panes.inspector = true
         }
         if width < Self.threePaneWidth, panes.sidebar, panes.inspector {
             if case .sidebar(true) = action { panes.inspector = false }

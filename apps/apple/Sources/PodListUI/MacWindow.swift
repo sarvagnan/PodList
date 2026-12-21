@@ -10,6 +10,7 @@ public struct PodListWindow: SwiftUI.View {
     @State private var sidebarCounts = SidebarCounts()
     @State private var linkError: String?
     @State private var playlistPresentation = PlaylistPresentation()
+    @State private var episodeNavigationActions = EpisodeNavigationActions()
     @FocusState private var viewsFocused: Bool
     @State private var editingView: ViewEditorDraft?
     @State private var focusViewName = false
@@ -127,6 +128,21 @@ public struct PodListWindow: SwiftUI.View {
             updatePanes(.inspector(visible))
         }
         if preferenceChanged { defaultInspectorVisible = visible }
+    }
+
+    private func openInspectorForSelection() {
+        guard window.supportsEpisodeInspector else { return }
+        if !inspectorEnabled {
+            sceneInspectorEnabled = true
+            defaultInspectorVisible = true
+        }
+        updatePanes(.episodeSelected)
+    }
+
+    private func openPodcastInSubscriptions(_ subscriptionID: String) {
+        guard app.library?.activeSubscription(subscriptionID) != nil else { return }
+        window.nowPlaying.close()
+        window.navigate(to: .subscription(subscriptionID))
     }
 
     private var paneState: LibraryPanes {
@@ -284,12 +300,22 @@ public struct PodListWindow: SwiftUI.View {
             reconcileSelection(library)
         }
         .onChange(of: window.listID) { _, _ in reconcileSelection(library) }
+        .onChange(of: window.selection) { _, selected in
+            if !selected.isEmpty, window.supportsEpisodeInspector {
+                openInspectorForSelection()
+            }
+        }
         .onChange(of: showsEpisodeInspector) { _, _ in updatePanes(.layoutChanged) }
         .onChange(of: deletedPlaylist?.id) { _, _ in reconcileSelection(library) }
         .modifier(LibraryContextPersistence(context: { currentContext }) { context, data in
             if contextLoaded, context.libraryID == contextLibraryID { savedContext = data }
         })
         .environment(\.libraryEditOrigin, origin)
+        .environment(\.episodeNavigationActions, episodeNavigationActions)
+        .onAppear {
+            episodeNavigationActions.openPodcast = openPodcastInSubscriptions
+            episodeNavigationActions.openInspector = openInspectorForSelection
+        }
     }
 
     private func librarySidebar(_ library: LibraryModel, playbackInset: CGFloat) -> some SwiftUI.View {
@@ -406,14 +432,17 @@ public struct PodListWindow: SwiftUI.View {
                                app: app, origin: origin, playlist: playlist,
                                editView: toolbarView(library).map { view in { editView(view) } })
             }
-            ToolbarSpacer(.fixed, placement: .primaryAction)
-            ToolbarItem(placement: .primaryAction) {
-                if showsEpisodeInspector {
-                    EpisodeInspectorToggle(selection: episodeSelection, inspector: inspectorState)
+            if let scope = toolbarSearchScope {
+                ToolbarSpacer(.fixed, placement: .primaryAction)
+                ToolbarItem(placement: .primaryAction) {
+                    LibraryToolbarSearch(text: $window.search, scope: scope)
                 }
             }
-            ToolbarItem(placement: .primaryAction) {
-                if let scope = toolbarSearchScope { LibraryToolbarSearch(text: $window.search, scope: scope) }
+            if showsEpisodeInspector {
+                ToolbarSpacer(.fixed, placement: .primaryAction)
+                ToolbarItem(placement: .primaryAction) {
+                    EpisodeInspectorToggle(selection: episodeSelection, inspector: inspectorState)
+                }
             }
         }
         .modifier(EpisodeInspectorHost(selection: episodeSelection, inspector: inspectorState,
@@ -1337,43 +1366,47 @@ private struct SidebarCommandButton: SwiftUI.View {
     }
 }
 
-/// A SwiftUI toolbar field with an accessible scope independent of its prompt.
+/// A native-feeling macOS toolbar search field that clearly names its scope in the prompt
+/// and smoothly expands while active so typing has generous room.
 struct LibraryToolbarSearch: SwiftUI.View {
     enum Scope: String {
         case episodes = "Episodes", library = "Library", list = "this list"
         var title: String { "Search \(rawValue)" }
         var caption: String { self == .list ? "This list" : rawValue }
+        var prompt: String {
+            switch self {
+            case .episodes: "Search Episodes"
+            case .library: "Search Library"
+            case .list: "Search This List"
+            }
+        }
     }
+
+    static let restingWidth: CGFloat = 200
+    static let expandedWidth: CGFloat = 260
+    static let darkScopeGray = 196.0 / 255
 
     @Binding var text: String
     let scope: Scope
-    @Environment(\.colorScheme) private var colorScheme
     @FocusState private var focused: Bool
 
-    static let darkScopeGray = 196.0 / 255
-
-    private var scopeInk: AnyShapeStyle {
-        let gray = Self.darkScopeGray
-        return colorScheme == .dark
-            ? AnyShapeStyle(Color(red: gray, green: gray, blue: gray))
-            : AnyShapeStyle(MacReadableSecondaryStyle())
-    }
+    private var isExpanded: Bool { focused || !text.isEmpty }
 
     var body: some SwiftUI.View {
         HStack(spacing: 6) {
-            Image(systemName: "magnifyingglass").foregroundStyle(.secondary).accessibilityHidden(true)
-            Text(scope.caption)
-                .font(.caption).foregroundStyle(scopeInk).fixedSize()
-                .padding(.trailing, 5)
-                .overlay(alignment: .trailing) { Divider().frame(height: 12) }
+            Image(systemName: "magnifyingglass")
+                .foregroundStyle(.secondary)
                 .accessibilityHidden(true)
-            TextField("", text: $text, prompt: Text("Search"))
+            TextField("", text: $text, prompt: Text(scope.prompt))
                 .textFieldStyle(.plain)
                 .focused($focused)
                 .accessibilityLabel(scope.title)
                 .accessibilityAddTraits(.isSearchField)
                 .accessibilityIdentifier("library.search")
-                .onExitCommand { text = "" }
+                .onExitCommand {
+                    text = ""
+                    focused = false
+                }
             if !text.isEmpty {
                 Button {
                     text = ""
@@ -1388,8 +1421,9 @@ struct LibraryToolbarSearch: SwiftUI.View {
                 .accessibilityIdentifier("library.clearSearch")
             }
         }
-        .frame(width: 168)
-        .padding(.horizontal, 8)
+        .frame(width: isExpanded ? Self.expandedWidth : Self.restingWidth)
+        .padding(.horizontal, 10)
+        .animation(.easeInOut(duration: 0.18), value: isExpanded)
     }
 }
 

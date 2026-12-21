@@ -100,7 +100,7 @@ func fixtureModel() async throws -> LibraryModel {
     #expect(model.sidebar[1].items[0].count == 3)
     #expect(model.sidebar[1].items[1].count == 1)
     #expect(model.sidebar[2].items[0].count == 3)
-    #expect(model.subscriptionGroups().map(\.name) == ["Stream", "When Episodes become an Entry", "As Episodes are published"])
+    #expect(model.subscriptionGroups().map(\.name) == ["Stream", "When added to a Playlist", "As Episodes are published"])
     #expect(model.subscriptionGroups().first?.subscriptions.map(\.id) == ["s"])
     #expect(model.subscriptionGroups(search: "uNivérse").map(\.mode) == [.allNew])
 }

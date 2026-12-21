@@ -74,6 +74,22 @@ private func restorationLibrary(ready: Bool = true) -> LibraryModel {
     #expect(explicit.applying(.inspector(false), width: width) == .init(sidebar: false, inspector: false))
 }
 
+@Test func selectingAnEpisodeOpensInspectorEvenOnNarrowWindow() {
+    let narrow = LibraryPanes.threePaneWidth - 1
+    let wide = LibraryPanes.threePaneWidth
+    let sidebarOnly = LibraryPanes(sidebar: true, inspector: false)
+
+    let openedNarrow = sidebarOnly.applying(.episodeSelected, width: narrow)
+    #expect(openedNarrow.inspector)
+    #expect(!openedNarrow.sidebar)
+    #expect(openedNarrow.presentsInspector(width: narrow, hasSelection: true, enabled: true))
+
+    let openedWide = sidebarOnly.applying(.episodeSelected, width: wide)
+    #expect(openedWide.inspector)
+    #expect(openedWide.sidebar)
+    #expect(openedWide.presentsInspector(width: wide, hasSelection: true, enabled: true))
+}
+
 @Test func windowContextRejectsInvalidOrFutureArchives() {
     #expect(WindowContext.decode(nil) == nil)
     #expect(WindowContext.decode(Data("broken".utf8)) == nil)
