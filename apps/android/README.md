@@ -188,10 +188,12 @@ The daemon discovers `PODLIST_JAVA_HOME` via `org.gradle.java.installations.from
 Set Android Studio's Gradle JDK to the same runtime. `local.properties` may instead
 supply `sdk.dir` locally; it is ignored. No signing credentials are needed for debug.
 
-The application id is `app.podlist`, minSdk 34, targetSdk/compileSdk 37. The compile SDK selects minor API level 2 explicitly to use the installed
+Debug and VM tests use `app.podlist`. Play releases use `com.podlist.app`. All variants use minSdk 34 and targetSdk/compileSdk 37. The compile SDK selects minor API level 2 explicitly to use the installed
 `android-37.2` platform, while the target API remains 37.
 
 ## Physical dogfooding
+
+For ongoing updates use [Google Play internal testing](#google-play-internal-testing). The separate APK below is useful for local test builds.
 
 From the repository root run `scripts/android-dogfood/package.sh` (append
 `--offline` with cached dependencies). This produces
@@ -974,3 +976,31 @@ Run it with `SheetFeedbackTest` for the instrumented component checks:
 ./gradlew --offline :app:connectedDebugAndroidTest \
   -Pandroid.testInstrumentationRunnerArguments.class=app.podlist.UiStabilityTest,app.podlist.SheetFeedbackTest
 ```
+
+## Google Play internal testing
+
+The Play app uses the release package `com.podlist.app`. The local PodList Test APK
+uses `app.podlist.dogfood` and a development key. They can coexist. Sync the old
+install first, pair the Play install separately, and check that edits arrived
+before removing the old app. Local downloads and unsubmitted drafts stay in the
+old install.
+
+From the repository root on the Mac with the Android build toolchain, run
+`scripts/android-play/bundle.sh`. This builds the Rust libraries and release
+bundle, checks four ABIs and verifies the upload signature. The resulting
+`dist/android/play/PodList-<versionCode>.aab` is for Play Console. The script
+never publishes. The default code counts seconds since 2025-01-01 UTC. Pass a
+larger integer as the first argument if needed.
+
+For a brand new listing only, run `scripts/android-play/bundle.sh --init-key`
+once. Back up the private `~/.config/podlist-play` directory in encrypted
+storage. It holds both the upload key and its password. Restore it on another
+build machine. Only `upload-cert.pem` is public. Use Play App Signing for the
+key that signs installs.
+
+In Play Console, choose **Test and release → Testing → Internal testing**.
+Add the tester's Play account and create an internal release with the signed
+bundle. Once available, open the tester opt-in link on the phone using that
+account, install from Play, and enable automatic updates for PodList. For the
+next build upload a higher version code to the same track. A production
+release is unnecessary.

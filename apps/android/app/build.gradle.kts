@@ -20,7 +20,9 @@ android {
         applicationId = "app.podlist"
         minSdk = 34
         targetSdk = 37
-        versionCode = 1
+        versionCode = providers.gradleProperty("podlistVersionCode").map {
+            it.toInt().also { code -> require(code in 1..2_100_000_000) }
+        }.getOrElse(1)
         versionName = "0.1.0"
         // The regular runner clears storage at every launch. Cross-client phases
         // share one disposable install, which run.sh clears once before Connect.
@@ -48,6 +50,12 @@ android {
     compileOptions {
         sourceCompatibility = JavaVersion.VERSION_17
         targetCompatibility = JavaVersion.VERSION_17
+    }
+}
+// Keep local debug and dogfood package IDs stable for upgrades and VM scripts.
+androidComponents {
+    onVariants(selector().withBuildType("release")) { variant ->
+        variant.applicationId.set("com.podlist.app")
     }
 }
 kotlin {
