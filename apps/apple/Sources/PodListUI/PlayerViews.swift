@@ -48,9 +48,9 @@ struct LibraryEmptyStateScroll<Content: SwiftUI.View>: SwiftUI.View {
 
 struct PlayerBar: SwiftUI.View {
     static let barHeight: CGFloat = 86
-    static let railWidth: CGFloat = 236
-    static let sleepPillWidth: CGFloat = 80
-    static let speedPillWidth: CGFloat = 54
+    static let pillWidth: CGFloat = 80
+    static let pillSpacing: CGFloat = 8
+    static let railWidth = 3 * pillWidth + 2 * pillSpacing
 
     let controller: PlaybackController
     let queue: PlaybackQueueSummary?
@@ -132,13 +132,22 @@ struct PlayerBar: SwiftUI.View {
         VStack(spacing: 0) {
             VStack(spacing: 1.5) {
                 PlayerChapterControls(controller: controller, openChapters: openChapters, focus: focus)
-                Text(controller.metadata?.title ?? "")
-                    .macContentFont(.headline).lineLimit(1)
-                    .help(controller.metadata?.title ?? "")
-                    .frame(maxWidth: .infinity)
-                Text(controller.metadata?.podcast ?? "")
-                    .macContentFont(.caption)
-                    .foregroundStyle(MacReadableSecondaryStyle()).lineLimit(1)
+                Button(action: toggleNowPlaying) {
+                    VStack(spacing: 1.5) {
+                        Text(controller.metadata?.title ?? "")
+                            .macContentFont(.headline).lineLimit(1)
+                        Text(controller.metadata?.podcast ?? "")
+                            .macContentFont(.caption)
+                            .foregroundStyle(MacReadableSecondaryStyle()).lineLimit(1)
+                    }
+                    .frame(maxWidth: .infinity, maxHeight: .infinity)
+                    .contentShape(Rectangle())
+                    .modifier(NowPlayingLayoutBounds(region: .titles))
+                }
+                .buttonStyle(.plain)
+                .accessibilityIdentifier("player.title")
+                .accessibilityHint(close == nil ? "Open Now Playing" : "Close Now Playing")
+                .help(controller.metadata?.title ?? "")
             }
             .frame(height: 48 * textScale, alignment: .center)
             PlayerSeek(controller: controller)
@@ -149,25 +158,10 @@ struct PlayerBar: SwiftUI.View {
     }
 
     private var extras: some SwiftUI.View {
-        HStack(spacing: 8) {
+        HStack(spacing: Self.pillSpacing * textScale) {
             PlayerSleepControl(controller: controller)
             PlayerSpeedControl(controller: controller)
-            Button(action: openQueue) {
-                HStack(spacing: 5) {
-                    Image(systemName: "music.note.list")
-                    VStack(alignment: .leading, spacing: 2) {
-                        Text(queue?.name ?? "Active Playlist")
-                            .fontWeight(.semibold).lineLimit(1)
-                        Text(queue?.compactCountText ?? "0 next").macContentFont(.caption)
-                            .foregroundStyle(MacReadableSecondaryStyle()).lineLimit(1)
-                    }
-                }
-                .frame(maxWidth: 84 * textScale, alignment: .leading)
-            }
-            .buttonStyle(.plain).modifier(MacButtonShape(cornerRadius: 6, outset: 5))
-            .accessibilityLabel("Up Next").accessibilityValue(queue?.accessibilityValue ?? "")
-            .help("Show Up Next")
-            .modifier(NowPlayingFocusModifier(bindings: focus, target: .queue))
+            PlayerQueueControl(queue: queue, open: openQueue, focus: focus)
         }
     }
 }
@@ -202,12 +196,53 @@ private struct PlayerChapterControls: SwiftUI.View {
     }
 }
 
+private struct PlayerPill: SwiftUI.View {
+    let symbol: String?
+    let value: String
+    let hovered: Bool
+    @Environment(\.macTextScale) private var textScale
+
+    var body: some SwiftUI.View {
+        HStack(spacing: 4) {
+            if let symbol {
+                Image(systemName: symbol)
+                    .font(.system(size: 10.5 * textScale, weight: .semibold))
+                    .accessibilityHidden(true)
+            }
+            Text(value).monospacedDigit().lineLimit(1).fontWeight(.semibold)
+        }
+        .macContentFont(.caption)
+        .padding(.horizontal, 5)
+        .frame(width: PlayerBar.pillWidth * textScale, height: 27 * textScale)
+        .background(Capsule().fill(Color.primary.opacity(hovered ? 0.11 : 0.07)))
+        .overlay(Capsule().strokeBorder(Color.primary.opacity(hovered ? 0.16 : 0.08), lineWidth: 1))
+        .contentShape(Capsule())
+    }
+}
+
+private struct PlayerQueueControl: SwiftUI.View {
+    let queue: PlaybackQueueSummary?
+    let open: () -> Void
+    let focus: NowPlayingFocusBindings?
+    @State private var hovered = false
+
+    var body: some SwiftUI.View {
+        Button(action: open) {
+            PlayerPill(symbol: "music.note.list", value: queue?.compactCountText ?? "0 next", hovered: hovered)
+        }
+        .buttonStyle(.plain)
+        .onHover { hovered = $0 }
+        .accessibilityLabel("Up Next").accessibilityValue(queue?.accessibilityValue ?? "")
+        .help("Show Up Next — \(queue?.name ?? "Active Playlist")")
+        .modifier(NowPlayingFocusModifier(bindings: focus, target: .queue))
+    }
+}
+
 private struct PlayerStepper: SwiftUI.View {
     let title: String
     let value: String
     let description: String
     var symbol: String?
-    var pillWidth: CGFloat
     var active = false
     var muted = false
     let increaseTitle: String
@@ -225,24 +260,8 @@ private struct PlayerStepper: SwiftUI.View {
         VStack(spacing: 2) {
             step(increaseTitle, symbol: "plus", enabled: canIncrease, action: increase)
             Button(action: cycle) {
-                HStack(spacing: 4) {
-                    if let symbol {
-                        Image(systemName: symbol)
-                            .font(.system(size: 10.5 * textScale, weight: .semibold))
-                            .accessibilityHidden(true)
-                    }
-                    Text(value).monospacedDigit().lineLimit(1).fontWeight(.semibold)
-                }
-                .foregroundStyle(pillForeground)
-                .frame(width: pillWidth * textScale, height: 27 * textScale)
-                .background {
-                    Capsule()
-                        .fill(Color.primary.opacity(hovered ? 0.11 : 0.07))
-                }
-                .overlay {
-                    Capsule()
-                        .strokeBorder(Color.primary.opacity(hovered ? 0.16 : 0.08), lineWidth: 1)
-                }
+                PlayerPill(symbol: symbol, value: value, hovered: hovered)
+                    .foregroundStyle(pillForeground)
             }
             .buttonStyle(.plain)
             .accessibilityLabel(title)
@@ -296,7 +315,6 @@ private struct PlayerSpeedControl: SwiftUI.View {
         let trimmed = controller.trimmedSeconds
         let detail = trimmed > 0 ? "\(controller.speedTitle), \(trimmed) s of silence trimmed" : controller.speedTitle
         PlayerStepper(title: "Playback Speed", value: controller.speedTitle, description: detail,
-            pillWidth: PlayerBar.speedPillWidth,
             increaseTitle: "Increase speed by 0.25×", decreaseTitle: "Decrease speed by 0.25×",
             canIncrease: controller.displaySpeed < 3, canDecrease: controller.displaySpeed > 0.5,
             cycle: controller.cycleSpeed, increase: { controller.stepSpeed(up: true) }, decrease: { controller.stepSpeed(up: false) })
@@ -310,7 +328,6 @@ private struct PlayerSleepControl: SwiftUI.View {
         let sleep = controller.sleepValue
         PlayerStepper(title: "Sleep Timer", value: sleep.compactTitle, description: sleep.description,
             symbol: sleep.active ? "moon.fill" : "moon",
-            pillWidth: PlayerBar.sleepPillWidth,
             active: sleep.active, muted: !sleep.active,
             increaseTitle: "Add 5 minutes", decreaseTitle: "Remove 5 minutes",
             canIncrease: true, canDecrease: sleep.active, cycle: controller.cycleSleep,

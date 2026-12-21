@@ -211,8 +211,9 @@ public struct PodListWindow: SwiftUI.View {
             libraryDetail(library, stored: stored, deletedPlaylist: deletedPlaylist, origin: origin,
                           episodeSelection: episodeSelection, inspectorState: inspectorState, followUp: followUp)
         }
-        // Hiding each column's SwiftUI content leaves the native split group in the AX tree.
-        .modifier(NowPlayingBrowsingContent(presentation: window.nowPlaying))
+        // Disable interaction on the individual panes only. Disabling hit testing
+        // on the native split view removes its toolbar inset while the player is open.
+        .accessibilityHidden(window.nowPlaying.isOpen)
         .modifier(PlaybackSeekHost(app: app))
         .overlay(alignment: .bottom) {
             if let playback = app.playback, playback.hasDisplay {

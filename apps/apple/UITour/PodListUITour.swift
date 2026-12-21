@@ -140,6 +140,10 @@ final class PodListUITour: XCTestCase {
         try ready(text("The long life of a shipping container", in: playerBar))
         XCTAssertFalse(playerBar.buttons["player.chapter"].exists)
         try capture("player-bar-no-chapters")
+        try click(playerBar.buttons["player.title"])
+        try waitForNowPlayingToExpand()
+        try click(playerBar.buttons["player.title"])
+        try waitForNowPlayingToClose()
         try checkOPMLOpenShortcut()
 
         try openNewThisWeek()
@@ -701,6 +705,8 @@ final class PodListUITour: XCTestCase {
         try click(playerBar.buttons["Decrease speed by 0.25×"])
         assertValue("1×", of: speed)
         let sleep = playerBar.buttons["Sleep Timer"]
+        XCTAssertEqual(speed.frame.width, sleep.frame.width, accuracy: 1)
+        XCTAssertEqual(speed.frame.height, sleep.frame.height, accuracy: 1)
         try click(sleep)
         XCTAssertTrue(playerBar.buttons["Remove 5 minutes"].wait(for: \.isEnabled, toEqual: true, timeout: 5))
         try click(playerBar.buttons["Add 5 minutes"])
@@ -718,8 +724,9 @@ final class PodListUITour: XCTestCase {
         try ready(detailsTitle)
         let currentTitle = try XCTUnwrap(detailsTitle.value as? String, "Details must expose the episode title as its AX value")
         XCTAssertFalse(currentTitle.isEmpty)
-        let barTitle = playerBar.staticTexts.matching(NSPredicate(format: "value == %@", currentTitle)).firstMatch
+        let barTitle = playerBar.buttons["player.title"]
         try ready(barTitle)
+        try ready(text(currentTitle, in: playerBar))
         try click(addFromDetails)
         try sheet("to a Playlist")
         let addPicker = library.sheets.firstMatch.popUpButtons.firstMatch
@@ -730,6 +737,7 @@ final class PodListUITour: XCTestCase {
         try ready(addFromDetails)
         XCTAssertEqual(detailsTitle.value as? String, currentTitle, "Finishing Add must keep the same Episode and Details")
         try ready(barTitle)
+        try ready(text(currentTitle, in: playerBar))
 
         let position = playerBar.sliders["Position"]
         try click(playerBar.buttons["Play"])

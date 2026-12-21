@@ -436,6 +436,7 @@ struct NowPlayingSurface: SwiftUI.View {
 struct NowPlayingLayoutBounds: ViewModifier {
     enum Region: String {
         case bar = "nowPlaying.layout.bar"
+        case titles = "nowPlaying.layout.titles"
         case sections = "nowPlaying.layout.sections"
         case lastNote = "nowPlaying.layout.lastNote"
     }

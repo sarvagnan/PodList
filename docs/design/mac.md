@@ -55,7 +55,7 @@ Always present at the bottom of the window whenever the Active Playlist has a cu
 
 Chosen by the owner on 4 Dec 2026 from the mocked variants: bar **A**, sleep **B**, Now Playing **E3**. The mockups are at `generatedpages…/podlist-mac-playback-mockups/`, with the source kept on the `prototype/mac-playback-mockups` branch. This replaces the 11 Nov sheet and the 15 Nov separate Now Playing window; the owner chose neither.
 
-Left to right: **Artwork · back 15 · Play/Pause · forward 30**, then the middle of the bar, then **Sleep**, **Speed** and the Active Playlist's queue (its name and the Entries after the current one).
+From left to right the bar shows **Artwork · back 15 · Play/Pause · forward 30**, then the title and seek area, then **Sleep**, **Speed** and **Up Next**. All three trailing controls use matching fixed-size pills. Up Next shows the queue icon and remaining count. The active Playlist name appears on hover, in the accessibility value and in the expanded queue.
 
 The middle is a set of centred lines (owner, 11 Nov and 4 Dec 2026):
 - **Chapter row**, shown only when the Episode has Chapters: **Previous Chapter · current Chapter name · Next Chapter**. It is smaller than the title but readable.
@@ -75,7 +75,7 @@ The middle is a set of centred lines (owner, 11 Nov and 4 Dec 2026):
 - While a timer runs, it shows the time left.
 - Other durations (90 and 120 minutes) are in Controls › Sleep Timer.
 
-Clicking the bar outside its controls, or its Artwork, opens Now Playing. Media keys and the system Now Playing widget control playback.
+Clicking either title or the background of the bar toggles Now Playing and preserves the selected tab. Clicking Artwork opens Now Playing. Media keys and the system Now Playing widget control playback.
 
 **Now Playing is the playback bar pulled up into a sheet.** The owner decided on 6 Nov 2026: "clicking the playback bar to act as a drawer that goes up that we could dismiss … all operations [remain] in the drawer until we dismiss". On 4 Dec 2026 they chose layout E3: "connected as if we're pulling on the playback bar and all of this comes out".
 - **Opening:** the bar itself, unchanged, slides up to just below the window toolbar and becomes the top edge of one continuous sheet. The rest of the sheet extends beneath it as it rises. The sheet:
@@ -85,7 +85,7 @@ Clicking the bar outside its controls, or its Artwork, opens Now Playing. Media 
   - has no gap or separate card between the bar and the sections below it.
 - **Closing:** the sheet retracts into the bar at the bottom. Close it with the chevron on the bar, by pressing Escape, or by clicking the bar outside its controls. Closing does not pause. Controls › Now Playing also opens it. Each Library window opens and closes its own sheet and starts with it collapsed.
 - **Motion.** The reveal eases out over 180 ms and is immediate with Reduce Motion. The Library reserves the collapsed bar’s height throughout. A trackpad swipe that opens or closes the player consumes its remaining scrolling and momentum.
-- **Toolbar:** the window toolbar stays in place, and every bar control stays usable while the sheet is open.
+- **Toolbar:** the window toolbar stays in place. The sidebar and list retain their toolbar insets and scroll positions even while covered. Every bar control stays usable while the sheet is open.
 - **Left section:** a **Chapters | Details** switch. Chapters lists the Chapters with the current one highlighted; clicking one seeks. Details shows Episode details and show notes, whose links and timestamps work in place.
 - **Right section:** **Up Next** for the Active Playlist, with Play from Here, reorder and Switch Playlist. The bar's queue button opens this section.
 
