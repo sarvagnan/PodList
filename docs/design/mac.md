@@ -62,7 +62,7 @@ The middle is a set of centred lines (owner, 11 Nov and 4 Dec 2026):
   - Previous Chapter restarts the current Chapter, or goes to the one before if pressed within the first 3 seconds of a Chapter.
   - Each button is disabled at its end of the list.
   - Clicking the Chapter name opens Now Playing on Chapters.
-  - Without Chapters, the row is hidden and the bar keeps its height and title position.
+  - Without Chapters, the two titles recenter vertically. The bar and seek track stay fixed.
 - **Episode name**, the most prominent text on the bar. It is truncated with an ellipsis only if it doesn't fit the full middle width.
 - **Podcast name** in secondary text.
 - **Seek bar** with elapsed and remaining time.
@@ -80,10 +80,11 @@ Clicking the bar outside its controls, or its Artwork, opens Now Playing. Media 
 **Now Playing is the playback bar pulled up into a sheet.** The owner decided on 6 Nov 2026: "clicking the playback bar to act as a drawer that goes up that we could dismiss … all operations [remain] in the drawer until we dismiss". On 4 Dec 2026 they chose layout E3: "connected as if we're pulling on the playback bar and all of this comes out".
 - **Opening:** the bar itself, unchanged, slides up to just below the window toolbar and becomes the top edge of one continuous sheet. The rest of the sheet extends beneath it as it rises. The sheet:
   - is one surface with the same material and width throughout;
-  - has one shadow and rounded top corners only;
+  - keeps one shadow, four rounded corners and the same 12-point gap above the bottom of the window in both states;
   - has, at most, a hairline between the bar and its sections;
   - has no gap or separate card between the bar and the sections below it.
 - **Closing:** the sheet retracts into the bar at the bottom. Close it with the chevron on the bar, by pressing Escape, or by clicking the bar outside its controls. Closing does not pause. Controls › Now Playing also opens it. Each Library window opens and closes its own sheet and starts with it collapsed.
+- **Motion.** The reveal eases out over 180 ms and is immediate with Reduce Motion. The Library reserves the collapsed bar’s height throughout. A trackpad swipe that opens or closes the player consumes its remaining scrolling and momentum.
 - **Toolbar:** the window toolbar stays in place, and every bar control stays usable while the sheet is open.
 - **Left section:** a **Chapters | Details** switch. Chapters lists the Chapters with the current one highlighted; clicking one seeks. Details shows Episode details and show notes, whose links and timestamps work in place.
 - **Right section:** **Up Next** for the Active Playlist, with Play from Here, reorder and Switch Playlist. The bar's queue button opens this section.

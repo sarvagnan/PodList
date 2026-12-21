@@ -76,14 +76,14 @@ struct PlayerBar: SwiftUI.View {
                             .frame(width: scaledRailWidth, alignment: .trailing)
                     }
                     .padding(.leading, 14)
-                    .padding(.trailing, close == nil ? 16 : 30)
+                    .padding(.trailing, 30)
                     .frame(height: Self.barHeight * textScale)
                     VStack(spacing: 8) {
                         HStack(spacing: 12) { transport(value); middle }
                         extras.frame(maxWidth: .infinity, alignment: .trailing)
                     }
                     .padding(.leading, 14)
-                    .padding(.trailing, close == nil ? 16 : 30)
+                    .padding(.trailing, 30)
                     .padding(.vertical, 10)
                 }
                 if let error = controller.error {
@@ -153,13 +153,16 @@ struct PlayerBar: SwiftUI.View {
             PlayerSleepControl(controller: controller)
             PlayerSpeedControl(controller: controller)
             Button(action: openQueue) {
-                VStack(alignment: .trailing, spacing: 2) {
-                    Label(queue?.name ?? "Active Playlist", systemImage: "music.note.list")
-                        .fontWeight(.semibold).lineLimit(1)
-                    Text(queue?.compactCountText ?? "0 next").macContentFont(.caption)
-                        .foregroundStyle(MacReadableSecondaryStyle())
+                HStack(spacing: 5) {
+                    Image(systemName: "music.note.list")
+                    VStack(alignment: .leading, spacing: 2) {
+                        Text(queue?.name ?? "Active Playlist")
+                            .fontWeight(.semibold).lineLimit(1)
+                        Text(queue?.compactCountText ?? "0 next").macContentFont(.caption)
+                            .foregroundStyle(MacReadableSecondaryStyle()).lineLimit(1)
+                    }
                 }
-                .frame(maxWidth: 84 * textScale, alignment: .trailing)
+                .frame(maxWidth: 84 * textScale, alignment: .leading)
             }
             .buttonStyle(.plain).modifier(MacButtonShape(cornerRadius: 6, outset: 5))
             .accessibilityLabel("Up Next").accessibilityValue(queue?.accessibilityValue ?? "")

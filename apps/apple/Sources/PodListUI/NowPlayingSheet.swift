@@ -169,6 +169,18 @@ struct NowPlayingScrollGesturePolicy {
         triggered = false
     }
 
+    // A close swipe can leave the shrinking surface before the fingers lift.
+    // Consume its remaining deltas and inertia even over the exposed Library.
+    mutating func consumesTail(phase: NSEvent.Phase, momentum: NSEvent.Phase, precise: Bool) -> Bool {
+        guard triggered else { return false }
+        if !precise || phase == .began || phase == .mayBegin || (phase.isEmpty && momentum.isEmpty) {
+            reset()
+            return false
+        }
+        if phase == .cancelled || momentum == .ended || momentum == .cancelled { reset() }
+        return true
+    }
+
     mutating func handle(
         deltaX: CGFloat,
         deltaY: CGFloat,
@@ -242,6 +254,8 @@ struct NowPlayingScrollGestureHost: NSViewRepresentable {
             monitor = NSEvent.addLocalMonitorForEvents(matching: .scrollWheel) { [weak self] event in
                 guard let self, let window = self.window, event.window === window,
                       window.attachedSheet == nil else { return event }
+                if self.policy.consumesTail(phase: event.phase, momentum: event.momentumPhase,
+                                            precise: event.hasPreciseScrollingDeltas) { return nil }
                 let localPoint = self.convert(event.locationInWindow, from: nil)
                 guard self.bounds.contains(localPoint) else {
                     if event.phase == .ended || event.phase == .cancelled { self.policy.reset() }
@@ -320,6 +334,7 @@ struct NowPlayingSurface: SwiftUI.View {
 
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @State private var barHeight: CGFloat = PlayerBar.barHeight
+    @State private var expanded = false
     @State private var retainingContents = false
     @State private var queueSummary: PlaybackQueueSummary?
     @FocusState private var keyboardFocus: NowPlayingFocusTarget?
@@ -333,17 +348,17 @@ struct NowPlayingSurface: SwiftUI.View {
     }
 
     private let horizontalMargin: CGFloat = 14
-    private let collapsedBottomMargin: CGFloat = 12
+    private let bottomMargin: CGFloat = 12
     private let topMargin: CGFloat = 8
-    private let motionDuration = 0.38
+    private let motionDuration = 0.18
 
     var body: some SwiftUI.View {
         let isOpen = presentation.isOpen
         let queueInput = NowPlayingQueueInput(identity: library.snapshotIdentity, loaded: controller.queueTarget)
         GeometryReader { geometry in
-            surface(height: max(barHeight, geometry.size.height - topMargin), isOpen: isOpen)
+            surface(height: max(barHeight, geometry.size.height - topMargin - bottomMargin), isOpen: isOpen)
                 .padding(.horizontal, horizontalMargin)
-                .padding(.bottom, isOpen ? 0 : collapsedBottomMargin)
+                .padding(.bottom, bottomMargin)
                 .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .bottom)
         }
         .background(NowPlayingEscapeHost(presentation: presentation))
@@ -353,28 +368,26 @@ struct NowPlayingSurface: SwiftUI.View {
             let summary = await PlaybackQueueSummary.prepare(library, loaded: queueInput.loaded)
             if !Task.isCancelled { queueSummary = summary }
         }
-        .task(id: isOpen) {
-            if isOpen {
-                retainingContents = true
-            } else {
-                if !reduceMotion { try? await Task.sleep(for: .seconds(motionDuration)) }
-                if !Task.isCancelled { retainingContents = false }
+        .onChange(of: isOpen, initial: true) { _, open in
+            if open { retainingContents = true }
+            withAnimation(reduceMotion ? nil : .easeOut(duration: motionDuration), completionCriteria: .removed) {
+                expanded = open
+            } completion: {
+                if !open && !presentation.isOpen { retainingContents = false }
             }
         }
     }
 
     private func surface(height: CGFloat, isOpen: Bool) -> some SwiftUI.View {
-        let bottomRadius: CGFloat = isOpen ? 0 : 16
-        let shape = UnevenRoundedRectangle(
-            topLeadingRadius: 16,
-            bottomLeadingRadius: bottomRadius,
-            bottomTrailingRadius: bottomRadius,
-            topTrailingRadius: 16,
-            style: .continuous
-        )
-        let animation: Animation? = reduceMotion ? nil : .spring(duration: motionDuration, bounce: 0.08)
+        let shape = RoundedRectangle(cornerRadius: 16, style: .continuous)
         return surfaceContent(height: height, isOpen: isOpen)
-            .frame(height: isOpen ? height : barHeight, alignment: .top)
+            // Lay out the two panes at their destination size. Only the visible
+            // frame changes during the reveal, never the Library's safe area.
+            .frame(height: height, alignment: .top)
+            // Rows that arrive during the reveal must move with their header,
+            // including the AppKit-backed list inside Up Next.
+            .geometryGroup()
+            .frame(height: expanded ? height : barHeight, alignment: .top)
             .background {
                 ZStack {
                     shape.fill(Color(nsColor: .podListPlaybackBarSurface))
@@ -388,7 +401,6 @@ struct NowPlayingSurface: SwiftUI.View {
             .clipShape(shape)
             .contentShape(shape)
             .shadow(color: .black.opacity(0.14), radius: 14, y: 4)
-            .animation(animation, value: isOpen)
     }
 
     private func surfaceContent(height: CGFloat, isOpen: Bool) -> some SwiftUI.View {
@@ -416,7 +428,7 @@ struct NowPlayingSurface: SwiftUI.View {
                 EpisodeTableLayout.viewportDimension($0.size.height)
             } action: { height in
                 barHeight = height
-                barHeightChanged(height + collapsedBottomMargin)
+                barHeightChanged(height + bottomMargin)
             }
     }
 }
@@ -525,7 +537,7 @@ private struct NowPlayingSheet: SwiftUI.View {
     @State private var episode: NowPlayingEpisodeMetadata?
 
     var body: some SwiftUI.View {
-        let episodeID = presentation.isOpen ? controller.displayedEpisodeID : nil
+        let episodeID = controller.displayedEpisodeID
         let currentEpisode = episode?.id == episodeID ? episode : nil
         VStack(spacing: 0) {
             Divider()

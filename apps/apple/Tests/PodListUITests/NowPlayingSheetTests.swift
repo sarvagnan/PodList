@@ -1,9 +1,95 @@
 #if os(macOS)
+import AppKit
 import Foundation
+import class SwiftUI.NSHostingController
 import Testing
 import PodListData
 import PodListDomain
 @testable import PodListUI
+
+@Test func nowPlayingSwipeKeepsMomentumOutOfTheLibrary() {
+    var policy = NowPlayingScrollGesturePolicy()
+    #expect(policy.handle(deltaX: 0, deltaY: 40, isDirectionInvertedFromDevice: true,
+                          hasPreciseDeltas: true, isMomentum: false, isGestureStart: true,
+                          isGestureEnd: false, isOpen: true, canCloseFromLocation: true) == .close)
+    #expect(policy.consumesTail(phase: .changed, momentum: [], precise: true) == true)
+    #expect(policy.consumesTail(phase: .ended, momentum: [], precise: true) == true)
+    #expect(policy.consumesTail(phase: [], momentum: .began, precise: true) == true)
+    #expect(policy.consumesTail(phase: [], momentum: .ended, precise: true) == true)
+    #expect(policy.consumesTail(phase: .began, momentum: [], precise: true) == false)
+    #expect(policy.consumesTail(phase: .changed, momentum: [], precise: true) == false)
+}
+
+#if DEBUG
+@MainActor @Test func nowPlayingFloatingFrameSurvivesReversalAndNarrowWindows() async throws {
+    let db = try LocalDatabase(path: ":memory:")
+    var state = State.initial()
+    state.playlists[0].entries = [Entry(episodeId: "a", position: 0, positionAt: 0)]
+    state.playlists[0].cursor = "a"
+    try await db.saveState(state)
+    try await db.upsertLibrary(subscriptions: [subscription()], episodes: [episode(duration: 100)])
+    let player = PlaybackController(database: db, origin: URL(string: "https://example.com")!,
+                                    audio: FakeAudio(), clock: FakePlayerClock().clock, systemIntegration: false)
+    player.refresh()
+    await player.settle()
+    let library = LibraryModel(fixture: try await db.readCatalogueFixture(), deviceID: "this")
+    let presentation = WindowModel().nowPlaying
+    let app = ApplicationModel(store: MemoryConnectionStore(), automaticSync: false)
+    var insets: [CGFloat] = []
+    let surface = NowPlayingSurface(presentation: presentation, controller: player, library: library,
+                                    app: app, playlistPresentation: PlaylistPresentation(), openPlaylist: {},
+                                    barHeightChanged: { insets.append($0) })
+        .environment(\.nowPlayingLayoutProbes, true)
+    let host = NSHostingController(rootView: surface)
+    let window = NSWindow(contentViewController: host)
+    window.isReleasedWhenClosed = false
+    HiddenTestWindows.orderIn(window)
+    defer { HiddenTestWindows.close(window) }
+    func marker(_ id: String, in view: NSView) -> NSView? {
+        if view is NowPlayingLayoutProbe.Marker, view.accessibilityIdentifier() == id { return view }
+        for child in view.subviews {
+            if let match = marker(id, in: child) { return match }
+        }
+        return nil
+    }
+    func frame(_ name: String) -> NSRect? {
+        host.view.layoutSubtreeIfNeeded()
+        guard let view = marker("nowPlaying.layout." + name, in: host.view) else { return nil }
+        return view.convert(view.bounds, to: nil)
+    }
+    // Under the whole suite the main actor can be busy well past a nominal
+    // animation duration. Observe the actual NSView geometry, not a fixed delay.
+    func settled(_ predicate: () -> Bool) async throws {
+        let reached = try await waitForMainActor(budget: .seconds(3), poll: .milliseconds(20), predicate)
+        try #require(reached)
+    }
+    for width in [640, 772, 1200] {
+        window.setContentSize(NSSize(width: width, height: 640))
+        try await settled { frame("bar")?.width == CGFloat(width - 28) && frame("bar")?.minY == 12 }
+        let closed = try #require(frame("bar"))
+        #expect(abs(closed.minY - 12) < 1)
+        insets.removeAll()
+        presentation.open()
+        try await settled { frame("sections")?.minY == closed.minY && frame("bar")?.maxY == 632 }
+        let opened = try #require(frame("bar"))
+        let sections = try #require(frame("sections"))
+        #expect(opened.size == closed.size)
+        #expect(abs(sections.minY - closed.minY) < 1)
+        #expect(abs(sections.maxY - opened.minY) < 1)
+        presentation.close()
+        try await Task.sleep(for: .milliseconds(50))
+        presentation.open()
+        try await settled { frame("bar") == opened && frame("sections") == sections }
+        #expect(frame("bar") == opened)
+        #expect(frame("sections") == sections)
+        presentation.close()
+        try await settled { frame("bar") == closed && frame("sections") == nil }
+        #expect(frame("bar") == closed)
+        #expect(frame("sections") == nil)
+        #expect(insets.isEmpty)
+    }
+}
+#endif
 
 @MainActor @Test func nowPlayingPresentationBelongsToItsLibraryWindow() {
     let first = WindowModel(), second = WindowModel()
