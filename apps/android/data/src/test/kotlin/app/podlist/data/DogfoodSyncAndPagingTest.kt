@@ -90,13 +90,49 @@ class DogfoodSyncAndPagingTest {
                     else -> error("Unexpected request: $method $path")
                 }
             }
-            SyncClient(db, transport).sync()
+            val progress = mutableListOf<Int>()
+            SyncClient(db, transport).sync(initialPage = { progress.add(it) })
+            assertEquals(listOf(1, 2), progress)
             assertTrue(libraryIncompleteDuringPage1, "hasCompletedLibrarySync should remain false while page.more is true")
             assertTrue(searchDeferredDuringPage1, "Multi-page initial sync should defer live FTS5 triggers")
             assertTrue(db.hasCompletedLibrarySync(), "hasCompletedLibrarySync should flip true after the final page")
             assertEquals("20", db.getMeta("catalogueCursor"))
             // Only the pull commit + final library completion notify; no per-page storm.
             assertTrue(notifications <= 2, "Expected <=2 notifications, got $notifications")
+        } finally {
+            db.close()
+        }
+    }
+
+    @Test fun interruptedInitialSyncResumesFromCommittedPage() {
+        val db = LocalDatabase(":memory:")
+        try {
+            db.setMeta("registered", "true")
+            var firstPageRequests = 0
+            var interrupt = true
+            val transport = SyncTransport { _, path, _ ->
+                when {
+                    path.startsWith("/api/sync/pull") ->
+                        ProtocolJson.encodeToString(PullPage(1, State.initial(), emptyList()))
+                    path == "/api/library/changes?since=0" -> {
+                        firstPageRequests++
+                        ProtocolJson.encodeToString(LibraryPage(10, listOf(sub("s")), listOf(ep("a", "s", 1)), true))
+                    }
+                    path == "/api/library/changes?since=10" -> {
+                        if (interrupt) throw java.net.SocketTimeoutException()
+                        ProtocolJson.encodeToString(LibraryPage(20, emptyList(), listOf(ep("b", "s", 2)), false))
+                    }
+                    else -> error(path)
+                }
+            }
+            assertFailsWith<java.net.SocketTimeoutException> { SyncClient(db, transport).sync() }
+            assertFalse(db.hasCompletedLibrarySync())
+            assertEquals("10", db.getMeta("catalogueCursor"))
+            interrupt = false
+            SyncClient(db, transport).sync()
+            assertTrue(db.hasCompletedLibrarySync())
+            assertEquals(1, firstPageRequests)
+            assertEquals(listOf("a", "b"), db.query("SELECT id FROM episode ORDER BY id").map { it["id"] })
         } finally {
             db.close()
         }

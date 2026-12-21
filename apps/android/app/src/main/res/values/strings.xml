@@ -41,6 +41,9 @@
     <string name="server_error">Couldn’t complete the request. Check the server and try again.</string>
     <string name="response_error">Couldn’t read the server’s response. Check that the address is a PodList server.</string>
     <string name="loading">Loading local Library…</string>
+    <string name="initial_sync">Syncing Library with the server…</string>
+    <string name="initial_sync_progress">Syncing Library… %1$,d Episodes received</string>
+    <string name="initial_sync_waiting">Still waiting for the next update. Check your connection to the server. Saved progress is safe.</string>
     <string name="retry_sync">Retry sync</string>
     <string name="offline">Server unreachable. Showing local data.</string>
     <string name="sync_server_error">The server couldn’t sync. Showing local data.</string>

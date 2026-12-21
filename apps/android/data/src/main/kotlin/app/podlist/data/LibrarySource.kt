@@ -38,14 +38,14 @@ interface LibrarySource {
     fun exportOpml(): String
     fun audioFallback(episodeId: String): String?
 }
-class ServerLibrary(private val db: LocalDatabase, override val server: ServerAddress, private val http: SyncTransport = HttpTransport(server), onFailure: (Exception) -> Unit = {}) : LibrarySource {
+class ServerLibrary(private val db: LocalDatabase, override val server: ServerAddress, private val http: SyncTransport = HttpTransport(server), private val initialPage: (Int) -> Unit = {}, onFailure: (Exception) -> Unit = {}) : LibrarySource {
     private val sync = SyncClient(db, http, onFailure)
     @Volatile private var needsHealthRefresh = true
     override val key = server.origin
     override fun refresh() {
         val checkHealth = needsHealthRefresh || db.getMeta("serverProtocolVersion") == null
         try {
-            sync.sync(refreshHealth = checkHealth)
+            sync.sync(refreshHealth = checkHealth, initialPage = initialPage)
             if (!checkHealth || sync.lastHealthRefreshed) needsHealthRefresh = false
         } catch (error: Exception) {
             needsHealthRefresh = true

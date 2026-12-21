@@ -39,7 +39,7 @@ class SyncClient(private val db: LocalDatabase, private val transport: SyncTrans
     }
     fun retry() = synchronized(db.syncLock) { blocked = null }
 
-    fun sync(refreshHealth: Boolean = false): Unit = synchronized(db.syncLock) {
+    fun sync(refreshHealth: Boolean = false, initialPage: (Int) -> Unit = {}): Unit = synchronized(db.syncLock) {
         blocked?.let { throw it }
         var checkedVersion: Int? = null
         if (refreshHealth) {
@@ -54,7 +54,7 @@ class SyncClient(private val db: LocalDatabase, private val transport: SyncTrans
         }
         var stateFailure: Exception? = null
         try { syncState(checkedVersion) } catch (error: Exception) { if (error is SyncCompatibilityFailure) blocked = error; stateFailure = error; onFailure(error) }
-        try { syncLibrary() } catch (error: Exception) {
+        try { syncLibrary(initialPage) } catch (error: Exception) {
             if (stateFailure is SyncCompatibilityFailure) throw stateFailure
             stateFailure?.let { error.addSuppressed(it) }
             throw error
@@ -93,7 +93,8 @@ class SyncClient(private val db: LocalDatabase, private val transport: SyncTrans
         db.commitPull(pull, sent)
     }
 
-    private fun syncLibrary() {
+    private fun syncLibrary(initialPage: (Int) -> Unit) {
+        var received = 0
         // Rows already mirrored as an older reader may now carry publisher links.
         val hadCursor = db.getMeta("catalogueCursor") != null
         val resumingInitial = db.getMeta("catalogueInitialSyncPending") == "true"
@@ -129,6 +130,11 @@ class SyncClient(private val db: LocalDatabase, private val transport: SyncTrans
                 else -> null
             }
             db.upsertLibrary(subscriptions, ready, page.cursor.takeIf { waiting.isEmpty() }, initialSyncPending = pendingFlag)
+            if (initialSync) {
+                // Progress only. Do not invalidate all UI readers for each page.
+                received += ready.size
+                initialPage(received)
+            }
             dirty = true
             cursor = page.cursor
             if (!page.more) break

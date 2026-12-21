@@ -495,6 +495,7 @@ class AppModel(application: Application) : AndroidViewModel(application) {
     private val _session = MutableStateFlow<Session?>(null)
     val session = _session.asStateFlow()
     val starting = MutableStateFlow(true)
+    internal val initialEpisodes = MutableStateFlow(0)
     val status = MutableStateFlow(SyncStatus.Loading)
     internal val syncFailureResource = MutableStateFlow(R.string.sync_server_error)
     @Volatile private var compatibilityFailure: SyncCompatibilityFailure? = null
@@ -699,7 +700,8 @@ class AppModel(application: Application) : AndroidViewModel(application) {
                 it.setMeta("registeredAt", registeredAt.toString())
             }
         }
-        val source = if (address == null) DeviceLibrary(db) else ServerLibrary(db, address, http = flowRunTransport(address)) { error ->
+        val source = if (address == null) DeviceLibrary(db) else ServerLibrary(db, address, http = flowRunTransport(address),
+            initialPage = { count -> if (_session.value?.db === db) initialEpisodes.value = count }) { error ->
             if (_session.value?.db === db) syncFailed(error)
         }
         Session(source, db, withContext(Dispatchers.IO) { db.installation().id }).also { sessions[key] = it }
@@ -756,6 +758,7 @@ class AppModel(application: Application) : AndroidViewModel(application) {
         val db = next.db
         playbackHost?.close()
         worker?.cancelAndJoin()
+        initialEpisodes.value = 0
         previous?.db?.onChanged = null
         previous?.db?.onEdit = null
         if (previous?.source?.server == null && address != null) downloads["standalone"]?.rulesSuspended = true
@@ -804,9 +807,14 @@ class AppModel(application: Application) : AndroidViewModel(application) {
             // Startup is immediate. Thereafter timeout starts after each completed pass.
             while (isActive) {
                 var retryDelay: Long? = null
-                if (address != null && revision.value == 0L && status.value != SyncStatus.UpdateRequired) status.value = SyncStatus.Loading
                 try {
                     compatibilityFailure?.let { throw it }
+                    initialEpisodes.value = 0
+                    // A successful state pull can advance revision before the catalogue
+                    // fails. An automatic retry is still the first Library sync.
+                    if (address != null && (revision.value == 0L || withContext(Dispatchers.IO) {
+                            !next.db.hasCompletedLibrarySync() || next.db.getMeta("userCursor") == null
+                        })) status.value = SyncStatus.Loading
                     deferredPlaybackSync = false
                     val pendingBringOver = address != null && withContext(Dispatchers.IO) { next.db.bringOverPending() }
                     if (pendingBringOver) {

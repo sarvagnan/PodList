@@ -107,6 +107,27 @@ import org.robolectric.annotation.GraphicsMode
 @RunWith(RobolectricTestRunner::class)
 @Config(qualifiers = "w1600dp-h1400dp-mdpi")
 class AdaptiveLayoutTest {
+    @Test fun firstSyncShowsProgressAndReplacesTheSpinnerWithAnActionableFailure() {
+        assertTrue(!directoryReady(Destination.Views, hasState = true, hasLibrary = false))
+        assertTrue(directoryReady(Destination.Playlists, hasState = true, hasLibrary = false))
+        assertTrue(directoryReady(Destination.Views, hasState = true, hasLibrary = true))
+        var status by mutableStateOf(SyncStatus.Loading)
+        var retried = false
+        compose.setContent {
+            Window(DpSize(360.dp, 480.dp)) {
+                InitialSyncPanel(status, 23, R.string.sync_server_error) { retried = true }
+            }
+        }
+        compose.onNodeWithText("23 Episodes received", substring = true).assertIsDisplayed()
+        compose.mainClock.advanceTimeBy(9_000)
+        compose.onNodeWithText("Still waiting", substring = true).assertIsDisplayed()
+        compose.runOnIdle { status = SyncStatus.Offline }
+        compose.onNodeWithText("23 Episodes received", substring = true).assertDoesNotExist()
+        compose.onNodeWithText("Server unreachable", substring = true).assertIsDisplayed()
+        compose.onNodeWithText("Retry sync").performClick()
+        compose.runOnIdle { assertTrue(retried) }
+    }
+
     @Test fun disabledEffectExplainsServerRequirementToAccessibilityWithoutRepeatingItOnScreen() {
         var supported by mutableStateOf(false)
         var opened = false

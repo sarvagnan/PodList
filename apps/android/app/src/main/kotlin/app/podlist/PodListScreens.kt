@@ -189,30 +189,35 @@ private fun DestinationStack(destination: Destination, model: AppModel, session:
     // A detail query may still be running. Keep the directory mounted and scrollable.
     var directory by remember(session) { mutableStateOf(cache["root"]) }
     BackHandler(route == null && destination != Destination.Views, onBack = rootBack)
-    LaunchedEffect(session, revision, route, episodeLimit, resumeTick) {
-        // Include the Add route's child Podcast pages until Back closes the flow.
-        val adding = stack.contains("add-podcasts") || route == "add-podcasts" || route?.startsWith("podcast:") == true
-        val loaded = withContext(Dispatchers.IO) {
-            // Compare here, before the route cache and directory both publish on Main.
-            ScreenData.read(session.db, route, addFlowOpen = adding, episodeLimit = episodeLimit).reuseIfUnchanged(data)
-        }
-        val id = route?.substringAfter(':')
-        val available = when (route?.substringBefore(':')) {
-            "view", "view-edit" -> id != null && id in loaded.viewsById
-            "playlist", "playlist-settings" -> id != null && id in loaded.playlistsById
-            "subscription" -> id != null && id in loaded.subscriptionsById
-            "subscription-settings" -> id != null && loaded.subscriptionsById[id]?.get("unsubscribed_at") == null && id in loaded.subscriptionsById
-            "episode" -> loaded.episodes.isNotEmpty()
-            else -> true
-        }
-        if (!available) scope.closeMissingDetail(navigator, route)
-        else {
-            val activeKey = route ?: "root"
-            // Bound cached screen snapshots so visiting many large Views doesn't pin RAM.
-            val staleKeys = cache.keys.filter { it != "root" && it != activeKey }
-            if (staleKeys.size > 2) staleKeys.dropLast(2).forEach { cache.remove(it) }
-            cache[activeKey] = loaded
-            directory = loaded
+    // A busy sync or playback tick must not continually cancel the first local
+    // read. Finish it, then catch up to the latest revision for this route.
+    LaunchedEffect(session, route, episodeLimit, resumeTick) {
+        snapshotFlow { revision }.collect {
+            val data = cache[route ?: "root"]
+            // Include the Add route's child Podcast pages until Back closes the flow.
+            val adding = stack.contains("add-podcasts") || route == "add-podcasts" || route?.startsWith("podcast:") == true
+            val loaded = withContext(Dispatchers.IO) {
+                // Compare here, before the route cache and directory both publish on Main.
+                ScreenData.read(session.db, route, addFlowOpen = adding, episodeLimit = episodeLimit).reuseIfUnchanged(data)
+            }
+            val id = route?.substringAfter(':')
+            val available = when (route?.substringBefore(':')) {
+                "view", "view-edit" -> id != null && id in loaded.viewsById
+                "playlist", "playlist-settings" -> id != null && id in loaded.playlistsById
+                "subscription" -> id != null && id in loaded.subscriptionsById
+                "subscription-settings" -> id != null && loaded.subscriptionsById[id]?.get("unsubscribed_at") == null && id in loaded.subscriptionsById
+                "episode" -> loaded.episodes.isNotEmpty()
+                else -> true
+            }
+            if (!available) scope.closeMissingDetail(navigator, route)
+            else {
+                val activeKey = route ?: "root"
+                // Bound cached screen snapshots so visiting many large Views doesn't pin RAM.
+                val staleKeys = cache.keys.filter { it != "root" && it != activeKey }
+                if (staleKeys.size > 2) staleKeys.dropLast(2).forEach { cache.remove(it) }
+                cache[activeKey] = loaded
+                directory = loaded
+            }
         }
     }
     val pages = rememberSaveableStateHolder()
@@ -267,8 +272,10 @@ private fun DestinationStack(destination: Destination, model: AppModel, session:
                             Destination.Playlists -> open("new-playlist")
                             Destination.Views -> open("new-view")
                         } }), feedRefreshSession = session.takeIf { destination == Destination.Library && loaded?.activeSubscriptions?.isNotEmpty() == true }) {
-                            if (loaded == null || (destination == Destination.Views && !loaded.hasLibrary) || (status == SyncStatus.Loading && if (destination == Destination.Library) !loaded.hasLibrary else !loaded.hasState)) Loading()
-                            else if (if (destination == Destination.Library) !loaded.hasLibrary else !loaded.hasState) EmptyState(R.string.no_synced_data)
+                            if (loaded == null) Loading()
+                            else if (!directoryReady(destination, loaded.hasState, loaded.hasLibrary)) {
+                                InitialSyncStatus(model, status)
+                            }
                             else pages.SaveableStateProvider("root") {
                                 CompositionLocalProvider(LocalBrowsingRoute provides "${destination.name}/root") { Directory(destination, loaded, session, parent, open, inlineGuide = !twoPanes) }
                             }
@@ -446,6 +453,44 @@ internal fun directorySelection(stack: List<String>): String? {
         "playlist-settings" -> "playlist:" + page.substringAfter(':')
         "subscription-settings" -> "subscription:" + page.substringAfter(':')
         else -> page
+    }
+}
+
+internal fun directoryReady(destination: Destination, hasState: Boolean, hasLibrary: Boolean): Boolean =
+    when (destination) {
+        Destination.Views -> hasState && hasLibrary
+        Destination.Library -> hasLibrary
+        Destination.Playlists -> hasState
+    }
+
+@Composable
+private fun InitialSyncStatus(model: AppModel, status: SyncStatus) {
+    val count by model.initialEpisodes.collectAsStateWithLifecycle()
+    val failure by model.syncFailureResource.collectAsStateWithLifecycle()
+    InitialSyncPanel(status, count, failure, model::retrySync)
+}
+
+@Composable
+internal fun InitialSyncPanel(status: SyncStatus, count: Int, failure: Int, retry: () -> Unit) {
+    Column(Modifier.fillMaxSize().padding(24.dp), verticalArrangement = Arrangement.spacedBy(16.dp)) {
+        when (status) {
+            SyncStatus.Loading -> {
+                var slow by remember(count) { mutableStateOf(false) }
+                LaunchedEffect(count) {
+                    kotlinx.coroutines.delay(8_000)
+                    slow = true
+                }
+                LinearProgressIndicator(Modifier.fillMaxWidth())
+                Text(if (count == 0) stringResource(R.string.initial_sync)
+                     else stringResource(R.string.initial_sync_progress, count))
+                if (slow) Text(stringResource(R.string.initial_sync_waiting))
+            }
+            SyncStatus.Ready -> Text(stringResource(R.string.no_synced_data))
+            else -> {
+                Text(stringResource(syncNoticeResource(status, failure) ?: failure))
+                ContentTextButton(onClick = retry) { Text(stringResource(R.string.retry_sync)) }
+            }
+        }
     }
 }
 
