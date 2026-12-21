@@ -2,6 +2,9 @@ import Foundation
 import Synchronization
 import Testing
 import MediaPlayer
+#if os(macOS)
+import SwiftUI
+#endif
 import PodListDomain
 import PodListData
 @testable import PodListUI
@@ -38,7 +41,7 @@ final class FakePlayerClock: Sendable {
     func stop() { isPlaying = false }
     func tick(_ position: Double) { self.position = position; event?(.tick) }
 }
-@MainActor private func playbackFixture(clear: Bool = true, intro: Double = 0, outro: Double = 0, chapters: [Chapter] = []) async throws -> (LocalDatabase, PlaybackController, FakeAudio, FakePlayerClock) {
+@MainActor private func playbackFixture(clear: Bool = true, intro: Double = 0, outro: Double = 0, chapters: [Chapter] = [], title: String = "Alpha") async throws -> (LocalDatabase, PlaybackController, FakeAudio, FakePlayerClock) {
     let db = try LocalDatabase(path: ":memory:")
     var state = State.initial()
     state.playlists[0].clearOnPlayed = clear
@@ -47,7 +50,7 @@ final class FakePlayerClock: Sendable {
     state.playbackSettings = .init(speed: 1, skipIntro: intro, skipOutro: outro, volumeBoost: true)
     var sub = subscription(); sub.playedThreshold = nil; sub.playbackSettings = .init()
     try await db.saveState(state)
-    var first = episode(duration: 100)
+    var first = episode(title: title, duration: 100)
     first.chapters = chapters
     try await db.upsertLibrary(subscriptions: [sub], episodes: [first, episode("b", duration: 100)])
     let audio = FakeAudio(), clock = FakePlayerClock()
@@ -56,6 +59,23 @@ final class FakePlayerClock: Sendable {
     return (db, player, audio, clock)
 }
 #if os(macOS)
+@MainActor @Test func playerBarFitsByAvailableWidthRegardlessOfTitleLength() async throws {
+    for title in ["Short", String(repeating: "This episode has a very long title. ", count: 8)] {
+        let (_, player, _, _) = try await playbackFixture(title: title)
+        #expect(player.metadata?.title == title)
+        let bar = PlayerBar(controller: player, queue: nil, toggleNowPlaying: {}, openNowPlaying: {},
+                            openChapters: {}, openQueue: {})
+        func height(_ width: CGFloat, scale: CGFloat = 1) -> CGFloat {
+            NSHostingView(rootView: bar.environment(\.macTextScale, scale).frame(width: width)).fittingSize.height
+        }
+        #expect(height(1320) == PlayerBar.barHeight)
+        #expect(height(900) == PlayerBar.barHeight)
+        #expect(height(680) > PlayerBar.barHeight)
+        #expect(height(900, scale: 1.4) > PlayerBar.barHeight * 1.4)
+        await player.shutdown()
+    }
+}
+
 @MainActor @Test func playbackMenuToggleKeepsTheCurrentEpisodeAndPlaylistOrder() async throws {
     let (db, player, audio, clock) = try await playbackFixture()
     let library = LibraryModel(fixture: try await db.readCatalogueFixture(), deviceID: "this")

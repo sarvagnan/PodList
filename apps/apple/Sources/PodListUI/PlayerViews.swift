@@ -70,8 +70,10 @@ struct PlayerBar: SwiftUI.View {
                     HStack(spacing: 18) {
                         transport(value)
                             .frame(width: scaledRailWidth, alignment: .leading)
+                        // ViewThatFits asks for the ideal width. Measure the space
+                        // needed to seek, even when the title could fill the window.
                         middle
-                            .frame(minWidth: 200 * textScale, maxWidth: .infinity)
+                            .frame(minWidth: 200 * textScale, idealWidth: 200 * textScale, maxWidth: .infinity)
                         extras
                             .frame(width: scaledRailWidth, alignment: .trailing)
                     }
