@@ -2,6 +2,7 @@
 mod access;
 mod catalogue;
 mod db;
+mod duration;
 mod library;
 mod live;
 mod maintenance;
@@ -283,6 +284,9 @@ async fn main() -> std::result::Result<(), Box<dyn Error>> {
             return Err("BACKUP_KEEP must be positive".into());
         }
         tokio::spawn(web::backups(path, folder, keep));
+    }
+    if env("PODLIST_DURATION_PROBES").as_deref() != Some("0") {
+        tokio::spawn(duration::background(server.clone()));
     }
     tokio::spawn(library::background(server));
     eprintln!("PodList listening on {}", listener.local_addr()?);

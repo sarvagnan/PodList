@@ -229,6 +229,12 @@ fn apply_batch(s: &mut Server, batch: Vec<Operation>) -> Result<Response> {
         s.state = state;
         if ops
             .iter()
+            .any(|o| matches!(o.change, Change::AddEntry { .. }))
+        {
+            duration::WAKE.notify_one();
+        }
+        if ops
+            .iter()
             .any(|o| matches!(o.change, Change::SetSubscriptionOverrides { .. }))
         {
             s.announcements.publish(&s.db)?;

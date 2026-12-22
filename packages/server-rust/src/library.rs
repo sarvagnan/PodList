@@ -174,6 +174,7 @@ pub async fn bring(State(app): State<Shared>, Json(body): Json<Value>) -> Result
             ])?;
         }
         tx.commit()?;
+        duration::WAKE.notify_one();
         s.announcements.publish(&s.db)?;
         Ok(StatusCode::NO_CONTENT.into_response())
     })
@@ -334,7 +335,7 @@ fn insert(db: &Connection, id: &str, sid: &str, e: &ParsedEpisode) -> Result<()>
         e.title,
         e.description,
         e.published,
-        e.duration,
+        e.duration.filter(|d| *d > 0.),
         e.audio_url,
         e.artwork_url,
         e.link,
@@ -405,12 +406,14 @@ fn store(db: &Connection, id: &str, result: Fetch) -> Result<Value> {
             changed += db
                 .prepare_cached(
                     "UPDATE episode SET guid=?3, title=?4, title_folded=fold(?4), description=?5,
-            description_folded=fold(?5), published=?6, duration=?7, audio_url=?8, artwork_url=?9,
+            description_folded=fold(?5), published=?6,
+            duration=coalesce(?7, CASE WHEN audio_url=?8 THEN duration END), audio_url=?8, artwork_url=?9,
             website_url=?10, chapters_url=?11, audio_updated_at=CASE WHEN abs(duration-?7)>30 THEN
             ?12 ELSE audio_updated_at END, chapters_fetched_at=CASE WHEN abs(duration-?7)>30 OR
             chapters_url IS NOT ?11 THEN NULL ELSE chapters_fetched_at END WHERE subscription_id=?1
             AND guid=?2 AND (guid, title, description, published, duration, audio_url, artwork_url,
-            website_url, chapters_url) IS NOT (?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11)",
+            website_url, chapters_url) IS NOT (?3, ?4, ?5, ?6,
+            coalesce(?7, CASE WHEN audio_url=?8 THEN duration END), ?8, ?9, ?10, ?11)",
                 )?
                 .execute(params![
                     id,
@@ -419,7 +422,7 @@ fn store(db: &Connection, id: &str, result: Fetch) -> Result<Value> {
                     e.title,
                     e.description,
                     e.published,
-                    e.duration,
+                    e.duration.filter(|d| *d > 0.),
                     e.audio_url,
                     e.artwork_url,
                     e.link,
@@ -427,6 +430,9 @@ fn store(db: &Connection, id: &str, result: Fetch) -> Result<Value> {
                     now_ms()
                 ])?;
         }
+    }
+    if added > 0 || changed > 0 {
+        duration::WAKE.notify_one();
     }
     Ok(json!({"_tag":"Updated","added":added,"changed":changed}))
 }
@@ -813,4 +819,60 @@ pub async fn directory(Query(q): Query<HashMap<String, String>>) -> Result<Respo
     let data = Arc::new(data);
     DIRECTORY.put(&key, data.clone());
     Ok(Json(data.as_ref()).into_response())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn refresh_preserves_duration_only_for_the_same_audio() {
+        let db = db::open(":memory:").unwrap();
+        let url = "https://example.org/podcast.xml";
+        let mut feed = feeds::parse_feed(
+            r#"<rss><channel><title>Night Service</title><item><guid>1</guid><title>Train</title>
+            <enclosure url="https://example.org/train.mp3" type="audio/mpeg" length="30055985"/>
+            </item></channel></rss>"#,
+        )
+        .unwrap();
+        let id = add_sub(&db, url, &feed, true).unwrap();
+        let refresh = |f: &ParsedFeed| {
+            store(
+                &db,
+                &id,
+                Fetch {
+                    feed: Some(Arc::new(f.clone())),
+                    etag: None,
+                    modified: None,
+                    resolved: None,
+                },
+            )
+            .unwrap()
+        };
+        let length = || {
+            db.query_row("SELECT duration FROM episode", [], |r| {
+                r.get::<_, Option<f64>>(0)
+            })
+            .unwrap()
+        };
+        refresh(&feed);
+        assert_eq!(length(), None);
+        db.execute("UPDATE episode SET duration=3706.704", [])
+            .unwrap();
+        let cursor = cursors(&db).unwrap().library;
+        assert_eq!(refresh(&feed)["changed"], 0);
+        assert_eq!(length(), Some(3706.704));
+        assert_eq!(cursors(&db).unwrap().library, cursor);
+        feed.episodes[0].duration = Some(0.);
+        feed.episodes[0].title = "Updated title".into();
+        refresh(&feed);
+        assert_eq!(length(), Some(3706.704));
+        feed.episodes[0].duration = Some(3707.);
+        refresh(&feed);
+        assert_eq!(length(), Some(3707.));
+        feed.episodes[0].audio_url = "https://example.org/replacement.mp3".into();
+        feed.episodes[0].duration = None;
+        refresh(&feed);
+        assert_eq!(length(), None);
+    }
 }
