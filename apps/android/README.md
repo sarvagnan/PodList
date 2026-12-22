@@ -38,22 +38,38 @@ On a flat display they sit side by side when the player has at least 760dp.
 
 The 72dp mini player shows Artwork, back 15, Play/Pause, forward 30 and Active
 Playlist. Its 48dp controls form a centred group up to 560dp wide. The progress
-line clears the system navigation area. Names are accessible descriptions
-and system metadata; they are absent from the mini player and main Now Playing
-presentation. The persistent player sheet lives inside the navigation content
+line clears the system navigation area. The expanded player and wide mini
+player show the Episode and podcast names. The compact mini player keeps
+them in its accessible description. The persistent player sheet lives inside the navigation content
 bounds, keeping the bottom destinations reachable. It has Chapter navigation,
 Chapter ticks, 80dp skip and 112dp wide Play controls, global and per-podcast speed, sleep,
-and nested Episode, Chapters and Entries pages. These pages use the same 592dp
+and nested Episode, Chapters and Entries pages. Show notes opens Episode details
+and displays the date and duration under the action label. These pages use the same 592dp
 maximum column width as other detail pages. The loaded Episode uses the player’s
 media duration when available. Each Playlist keeps its own Position. Back closes Add, then a player
 page, then the player, then the destination stack, without controlling audio.
+
+When neither the feed nor the player knows the duration, Now Playing shows
+elapsed time and “Duration unknown”. The seek slider appears once a length is available.
+While scrubbing, elapsed and remaining time preview the requested position.
+Release sends one seek for the Episode where the gesture began. Media3 uses
+the MP3's native seek information when available and builds a frame index
+as it reads otherwise unseekable MP3 streams. Seeking past that index can
+require reading the intervening audio. If the prepared stream still cannot
+seek, the player keeps its place and suggests downloading the Episode.
 
 A secondary click on an Episode opens its action menu. Long press starts
 selection and Ctrl+A selects all rows in that list. The Add sheet identifies
 the Episode or batch and offers New Playlist, Play Next and Play Last with the
 Active Playlist preselected. New Playlist + Add commits atomically to the
 outbox. Entries support Play from here, drag/discrete moves and Switch Playlist;
-Add and move offer Undo. Playlists include Entries, History and Listening Timeline.
+Add and move offer Undo. While dragging, neighbouring Entries move aside to preview
+the order. Dropping saves one move and cancelling restores the previous order.
+Swipe an Entry partway left to reveal Add and Remove. Swipe fully left and
+release to remove it from this Playlist with Undo. Drag back before release to
+cancel removal. The same gestures are available in Now Playing. Other
+Episode lists use the swipe actions chosen in Settings.
+Playlists include Entries, History and Listening Timeline.
 Episode detail includes Artwork, metadata, show notes, Chapters, Played/Star,
 Manual Download, In your Playlists and each Entry's Resume action. Library's + opens
 Add podcasts for directory search or a pasted feed address. Results keep the input
@@ -82,8 +98,9 @@ kept edits in the agreed summary sheet. Rewind and Undo serialize behind the pla
 final sample and reload the target paused; they leave the permanent Listening log
 alone. Existing shared Rewind vectors still exercise the reducer.
 
-The gear opens Settings above the tabs. The mini player stays available while
-the navigation bar or rail is hidden. Back from Server or Listening stats returns
+The gear opens Settings with the mini player and navigation bar or rail still available.
+No tab is highlighted. Choosing a tab leaves Settings and restores that tab's page.
+Back from Server or Listening stats returns
 to Settings, then Back restores the page that opened Settings.
 
 Settings contains Playback, Your listening, Your podcasts, Playlists, This Device and
@@ -169,6 +186,8 @@ clears it. If a host returns different bytes for one address, that address is st
 Within three listening minutes of the end, with this Entry safely buffered, the service fetches the
 start of the next one. It does this only on unmetered networks, yields to playback, and skips
 stored files and Sleep timers that end first. Prefetching never writes a Position or listening report.
+When playback opens a cached prefix, it passes the full byte count from the original
+range response to Media3 so constant-bitrate MP3s can be timed and sought immediately.
 
 `PlaybackQueueTest` runs these cases through the real service with generated audio from a loopback
 host. The test runner clears the debug app's data, so use a disposable emulator.
@@ -936,6 +955,11 @@ From `apps/android`, with the test device connected, run:
   -Pandroid.testInstrumentationRunnerArguments.class=app.podlist.FlowRunSmokeTest \
   -Pandroid.testInstrumentationRunnerArguments.server=http://10.0.2.2:PORT
 ```
+
+For a disposable server that requires pairing, also pass
+`-Pandroid.testInstrumentationRunnerArguments.pairingCode="$TEST_INVITE"`.
+Issue a fresh invitation for the exact address the emulator uses on each run.
+Only use disposable invitations because instrumentation arguments can appear in logs.
 
 ## Historical UI flow evidence
 

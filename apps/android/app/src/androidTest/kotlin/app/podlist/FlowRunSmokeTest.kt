@@ -42,6 +42,11 @@ class FlowRunSmokeTest {
         val address = flowField("Server address")
         awaitPresent(address)
         compose.onNode(address).performTextReplacement(checkNotNull(server))
+        // A paired test server needs a fresh, single-use invitation on each clean install.
+        InstrumentationRegistry.getArguments().getString("pairingCode")?.let { code ->
+            val pairing = flowField(compose.activity.getString(R.string.pairing_code))
+            compose.onNode(pairing).performScrollTo().performTextReplacement(code)
+        }
         click(flowControl("Check and connect"))
         click(flowNavigation("Playlists"))
         val expanded = compose.activity.resources.configuration.screenWidthDp >= 840
@@ -85,7 +90,7 @@ class FlowRunSmokeTest {
         click(collapse)
         compose.waitUntil(10_000) { compose.onAllNodes(collapse).fetchSemanticsNodes().isEmpty() }
         compose.onNode(miniPlayer).assertIsDisplayed()
-        compose.onAllNodes(flowControl("Entry actions")).onFirst().assertIsDisplayed()
+        compose.onAllNodes(hasContentDescription("Drag to reorder Entry")).onFirst().assertIsDisplayed()
         click(pause)
         awaitPresent(flowControl("Play"))
     }

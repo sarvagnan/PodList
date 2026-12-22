@@ -9,12 +9,9 @@ import androidx.compose.animation.animateColorAsState
 import androidx.compose.animation.core.Animatable
 import androidx.compose.animation.core.spring
 import androidx.compose.animation.core.tween
-import androidx.compose.ui.draw.drawWithContent
-import androidx.compose.ui.geometry.Offset
-import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.draw.drawBehind
 import androidx.compose.foundation.background
-import androidx.compose.foundation.gestures.detectDragGestures
+import androidx.compose.foundation.gestures.detectVerticalDragGestures
 import androidx.compose.foundation.gestures.scrollBy
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.*
@@ -30,7 +27,6 @@ import androidx.compose.ui.layout.positionInWindow
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.unit.dp
-import app.podlist.data.EpisodeSwipeSettings
 import app.podlist.domain.Playlist
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Job
@@ -62,9 +58,12 @@ internal class EntryDragState(val list: LazyListState, private val scope: Corout
     var viewportTop by mutableFloatStateOf(0f)
     var source by mutableStateOf<String?>(null)
     var pointer by mutableFloatStateOf(0f)
-    var boundary by mutableIntStateOf(-1)
+    var target by mutableIntStateOf(-1)
+        private set
+    private var rowHeight = 0
     var grabOffset by mutableFloatStateOf(0f)
     var sourceTop by mutableFloatStateOf(0f)
+    var openActions by mutableStateOf<String?>(null)
     var retained by mutableStateOf<String?>(null)
     /** False while a released row settles into its place. */
     var held by mutableStateOf(false)
@@ -78,16 +77,20 @@ internal class EntryDragState(val list: LazyListState, private val scope: Corout
     fun start(episode: String, at: Float) {
         settling?.cancel()
         settling = scope?.launch { lift.snapTo(1f) }
+        openActions = null
         held = true
         source = episode
         pointer = at
-        sourceTop = list.layoutInfo.visibleItemsInfo.find { it.key == episode }?.offset?.toFloat() ?: at
+        val row = list.layoutInfo.visibleItemsInfo.find { it.key == episode }
+        rowHeight = row?.size ?: 0
+        sourceTop = row?.offset?.toFloat() ?: at
+        target = entryIndexById[episode] ?: -1
         grabOffset = at - sourceTop
     }
     /** Let go. The row slides from the pointer to its place in whatever order is now shown. */
     fun release() {
         held = false
-        boundary = -1
+        target = -1
         settling?.cancel()
         settling = scope?.launch {
             lift.animateTo(0f, spring(stiffness = androidx.compose.animation.core.Spring.StiffnessMediumLow))
@@ -100,23 +103,52 @@ internal class EntryDragState(val list: LazyListState, private val scope: Corout
         list.requestScrollToItem(list.firstVisibleItemIndex, list.firstVisibleItemScrollOffset)
         return PendingOrder.drop(committed, pending, episode, destination).also { pending = it }
     }
-    fun abandon() { settling?.cancel(); held = false; boundary = -1; source = null }
+    fun abandon() { settling?.cancel(); held = false; target = -1; source = null }
     fun shows(episode: String): Boolean = list.layoutInfo.let { layout ->
         layout.visibleItemsInfo.any { it.key == episode && it.offset >= layout.viewportStartOffset && it.offset + it.size <= layout.viewportEndOffset }
     }
     var entryIndexById: Map<String, Int> = emptyMap()
-    fun locate(playlist: Playlist) {
-        val indexMap = entryIndexById
-        val rows = list.layoutInfo.visibleItemsInfo.filter { info -> (info.key as? String)?.let { it in indexMap } == true }
-        val nearest = rows.minByOrNull { kotlin.math.abs(pointer - (it.offset + it.size / 2f)) } ?: return
-        val index = indexMap[nearest.key as? String] ?: playlist.entries.indexOfFirst { it.episodeId == nearest.key }
-        boundary = index + if (pointer > nearest.offset + nearest.size / 2f) 1 else 0
+    fun locate() {
+        val from = entryIndexById[source] ?: return
+        if (rowHeight == 0) return
+        val rows = list.layoutInfo.visibleItemsInfo
+        val moving = rows.find { it.key == source }
+        // Compare the lifted row's top to the other rows' midpoints with the gap
+        // removed. This gives the same threshold before and after each swap, even
+        // while the list is animating or the pointer crosses multiple rows at once.
+        val top = pointer - grabOffset
+        var next = target
+        for (row in rows) {
+            if (row.key == source) continue
+            val original = entryIndexById[row.key as? String] ?: continue
+            val packed = if (original > from) original - 1 else original
+            val below = if (moving != null) row.index > moving.index else packed >= target
+            val midpoint = row.offset + row.size / 2f - if (below) rowHeight else 0
+            if (top < midpoint) {
+                next = packed
+                break
+            }
+            next = packed + 1
+        }
+        if (next != target) {
+            // Prevent LazyColumn following the old first key when it moves.
+            list.requestScrollToItem(list.firstVisibleItemIndex, list.firstVisibleItemScrollOffset)
+            target = next
+        }
     }
+
+    fun cancel() {
+        if (held && target != entryIndexById[source]) {
+            list.requestScrollToItem(list.firstVisibleItemIndex, list.firstVisibleItemScrollOffset)
+        }
+        release()
+    }
+
 }
 internal val LocalEntryDrag = staticCompositionLocalOf<EntryDragState?> { null }
 
 @Composable
-internal fun EntryList(committed: Playlist, data: ScreenData, session: Session, openEpisode: (String) -> Unit, header: (@Composable () -> Unit)? = null, reveal: Reveal? = null, swipeSettings: EpisodeSwipeSettings? = null, revealConsumed: () -> Unit = {}) {
+internal fun EntryList(committed: Playlist, data: ScreenData, session: Session, openEpisode: (String) -> Unit, header: (@Composable () -> Unit)? = null, reveal: Reveal? = null, revealConsumed: () -> Unit = {}) {
     val model = LocalAppModel.current
     val playback = model.playback.collectAsStateWithLifecycle()
     // Waiting audio is still this Entry playing, so its row keeps offering Pause.
@@ -128,6 +160,9 @@ internal fun EntryList(committed: Playlist, data: ScreenData, session: Session, 
     val list = rememberBrowsingListState("entries:${committed.id}", if (header == null) committedIds else null)
     val scope = rememberCoroutineScope()
     val drag = remember(list) { EntryDragState(list, scope) }
+    LaunchedEffect(list) {
+        snapshotFlow { list.isScrollInProgress }.collect { if (it) drag.openActions = null }
+    }
     drag.committed = committedIds
     val pending = drag.pending
     val playlist = remember(committed, pending) {
@@ -169,7 +204,7 @@ internal fun EntryList(committed: Playlist, data: ScreenData, session: Session, 
     LaunchedEffect(drag.retained) {
         if (drag.retained != null) { delay(1800); drag.retained = null }
     }
-    // A menu move can send the row out of view. Follow it here instead of leaving this list.
+    // An accessibility move can send the row out of view. Follow it here instead of leaving this list.
     LaunchedEffect(drag.retained, entryIds) {
         val moved = drag.retained ?: return@LaunchedEffect
         val index = entryIndexById[moved] ?: return@LaunchedEffect
@@ -177,7 +212,6 @@ internal fun EntryList(committed: Playlist, data: ScreenData, session: Session, 
         if (drag.source == null && !drag.shows(moved)) list.animateScrollToItem(index + if (header == null) 0 else 1)
     }
     val dragged = drag.source.takeIf { drag.held }
-    val currentPlaylist by rememberUpdatedState(playlist)
     LaunchedEffect(dragged, edge) {
         if (dragged == null) return@LaunchedEffect
         var previous = withFrameNanos { it }
@@ -194,7 +228,7 @@ internal fun EntryList(committed: Playlist, data: ScreenData, session: Session, 
             previous = frame
             if (distance != 0f) {
                 drag.sourceTop -= list.scrollBy(distance)
-                drag.locate(currentPlaylist)
+                drag.locate()
             }
         }
     }
@@ -211,18 +245,26 @@ internal fun EntryList(committed: Playlist, data: ScreenData, session: Session, 
         buffering -> R.string.buffering
         else -> R.string.cursor_now
     })
+    // Only remap the visible slots. The Playlist (including the cursor and
+    // playback order) stays intact until the gesture commits a single move.
+    val from = entryIndexById[dragged] ?: -1
+    val to = drag.target
+    fun entryAt(slot: Int) = playlist.entries[when {
+        from < 0 || to !in playlist.entries.indices -> slot
+        slot == to -> from
+        slot >= from && slot < to -> slot + 1
+        slot > to && slot <= from -> slot - 1
+        else -> slot
+    }]
     CompositionLocalProvider(LocalEntryDrag provides drag) {
         LazyColumn(state = list, modifier = Modifier.fillMaxSize().listSelectionKeys(selection).onGloballyPositioned { drag.viewportTop = it.positionInWindow().y }) {
             if (header != null) item(key = "player-header", contentType = "section") { header() }
             if (playlist.entries.isEmpty()) item(key = "empty", contentType = "empty") { EmptyState(R.string.no_entries, R.string.find_episodes) { model.requestReveal(Reveal("search")) } }
-            itemsIndexed(playlist.entries, key = { _, entry -> entry.episodeId }, contentType = { _, _ -> "entry" }) { index, entry ->
+            items(playlist.entries.size, key = { entryAt(it).episodeId }, contentType = { "entry" }) { index ->
+                val entry = entryAt(index)
                 val focus = remember { FocusRequester() }
                 val moving by remember(drag, entry.episodeId) { derivedStateOf { drag.source == entry.episodeId } }
                 val marked by remember(drag, entry.episodeId) { derivedStateOf { drag.retained == entry.episodeId } }
-                val showTopDrop by remember(drag, index) { derivedStateOf { drag.held && drag.boundary == index } }
-                val showBottomDrop by remember(drag, index, playlist.entries.size) {
-                    derivedStateOf { drag.held && index == playlist.entries.lastIndex && drag.boundary == playlist.entries.size }
-                }
                 val current = playlist.cursor == entry.episodeId
                 val selected by remember(selection, entry.episodeId) { derivedStateOf { selection != null && entry.episodeId in selection.ids } }
                 val highlight by animateColorAsState(if (marked || moving) MaterialTheme.colorScheme.secondaryContainer else androidx.compose.ui.graphics.Color.Transparent,
@@ -243,19 +285,12 @@ internal fun EntryList(committed: Playlist, data: ScreenData, session: Session, 
                 }.background(if (selected) MaterialTheme.colorScheme.secondaryContainer else if (current) MaterialTheme.colorScheme.surfaceTint.copy(alpha = .05f) else androidx.compose.ui.graphics.Color.Transparent)
                     .background(if (selected) androidx.compose.ui.graphics.Color.Transparent else highlight)
                     .drawBehind { if (current) drawRect(indicator, size = androidx.compose.ui.geometry.Size(3.dp.toPx(), size.height)) }
-                    // Drawn over the rows. A divider in the layout moves everything below it as the target changes.
-                    .drawWithContent {
-                        drawContent()
-                        val line = 3.dp.toPx()
-                        if (showTopDrop) drawRect(indicator, size = Size(size.width, line))
-                        if (showBottomDrop) drawRect(indicator, Offset(0f, size.height - line), Size(size.width, line))
-                    }
                     .semantics { if (current) stateDescription = cursorLabelText; if (marked) { stateDescription = movedLabel; liveRegion = LiveRegionMode.Polite } }) {
                     if (row == null) Hint(stringResource(R.string.metadata_pending))
                     else EpisodeRow(row, data, session, position = entry.position, entryPlaylist = playlist.id, entryLabel = cursorLabelText.takeIf { current },
                         pauseEntry = if (playingEpisode == entry.episodeId) ({ model.pauseEntry(playlist.id, entry.episodeId) }) else null,
                         modifier = Modifier.focusRequester(focus), entryIndex = index, entryPlaylistObj = playlist,
-                        swipeSettings = swipeSettings, onClick = openRow)
+                        onClick = openRow)
                 }
             }
         }
@@ -275,18 +310,17 @@ internal fun EntryDragHandle(playlist: Playlist, episode: String, entryIndex: In
     var handleTop by remember { mutableFloatStateOf(0f) }
     DisposableEffect(Unit) { onDispose { pin?.release() } }
     val modifier = Modifier.onGloballyPositioned { handleTop = it.positionInWindow().y }.pointerInput(episode, drag) {
-        detectDragGestures(onDragStart = { offset ->
+        detectVerticalDragGestures(onDragStart = { offset ->
             haptic.performHapticFeedback(androidx.compose.ui.hapticfeedback.HapticFeedbackType.TextHandleMove)
             pin = container?.pin()
             drag.start(episode, handleTop - drag.viewportTop + offset.y)
-            drag.locate(currentPlaylist)
-        }, onDrag = { change, amount -> change.consume(); drag.pointer += amount.y; drag.locate(currentPlaylist) }, onDragEnd = {
+            drag.locate()
+        }, onVerticalDrag = { change, amount -> change.consume(); drag.pointer += amount; drag.locate() }, onDragEnd = {
             val sourceIndex = drag.entryIndexById[episode] ?: currentPlaylist.entries.indexOfFirst { it.episodeId == episode }
-            val boundary = drag.boundary
-            if (sourceIndex < 0 || boundary !in 0..currentPlaylist.entries.size) {
+            val destination = drag.target
+            if (sourceIndex < 0 || destination !in currentPlaylist.entries.indices) {
                 model.messages.trySend(AppMessage(R.string.entry_move_stale, feedbackSheet = model.feedbackSheet))
             } else {
-                val destination = if (sourceIndex < boundary) boundary - 1 else boundary
                 if (sourceIndex != destination) {
                     val dropped = drag.reorder(episode, destination)
                     model.moveEntry(playlist.id, episode, destination, failed = { if (drag.pending === dropped) drag.pending = null }) {
@@ -298,7 +332,7 @@ internal fun EntryDragHandle(playlist: Playlist, episode: String, entryIndex: In
                 }
             }
             drag.release(); pin?.release(); pin = null
-        }, onDragCancel = { drag.release(); pin?.release(); pin = null })
+        }, onDragCancel = { drag.cancel(); pin?.release(); pin = null })
     }
     val dragLabel = stringResource(R.string.drag_entry)
     val up = stringResource(R.string.move_up)

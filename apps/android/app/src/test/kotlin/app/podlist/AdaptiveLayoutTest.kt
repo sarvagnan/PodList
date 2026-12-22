@@ -727,30 +727,6 @@ class AdaptiveLayoutTest {
         compose.onNodeWithTag("field").performScrollTo().assertIsDisplayed()
     }
 
-    @Test fun enlargedEntryActionsSaveWidthWithoutShrinkingTargets() {
-        var scale by mutableStateOf(1f)
-        compose.setContent {
-            CompositionLocalProvider(LocalDensity provides Density(1f, scale)) {
-                EntryActions {
-                    ActionIcon(R.drawable.ic_play, "Play from here") {}
-                    ActionIcon(R.drawable.ic_entry_actions, "Entry actions") {}
-                }
-            }
-        }
-        val play = compose.onNodeWithContentDescription("Play from here")
-        val menu = compose.onNodeWithContentDescription("Entry actions")
-        assertEquals(play.getUnclippedBoundsInRoot().right, menu.getUnclippedBoundsInRoot().left)
-        compose.runOnIdle { scale = 2f }
-        val first = play.getUnclippedBoundsInRoot()
-        val second = menu.getUnclippedBoundsInRoot()
-        assertEquals(first.left, second.left)
-        assertEquals(first.bottom, second.top)
-        for (target in listOf(first, second)) {
-            assertEquals(48.dp, target.right - target.left)
-            assertEquals(48.dp, target.bottom - target.top)
-        }
-    }
-
     @Test fun openingEntriesOnWideTabletKeepsArtworkVisibleAndTransportInPlace() {
         var expanded by mutableStateOf(false)
         compose.setContent {
@@ -1802,14 +1778,14 @@ class AdaptiveLayoutTest {
     @GraphicsMode(GraphicsMode.Mode.NATIVE)
     @Test fun landscapePlayerKeepsTheWholeEpisodeLabelInsideItsButton() {
         // The 914 dp phone window leaves 376 dp before grid padding in landscape.
-        val episode = "Episode · Nov\u00a05 · 37:20"
+        val episode = "Show notes · Nov\u00a05 · 37:20"
         var scale by mutableStateOf(1f)
         compose.setContent {
             Window(DpSize(376.dp, 280.dp)) {
                 CompositionLocalProvider(LocalDensity provides Density(1f, scale)) {
                     PlayerActionGrid(compact = true) { inline ->
-                        for (label in listOf("1.0×", "Sleep", episode, "Entries · 3 next")) {
-                            if (label == episode) EpisodePlayerAction("Nov\u00a05", "37:20", inline, compact = true) {}
+                        for (label in listOf("1.0×", "Sleep", episode, "Entries\n3 next")) {
+                            if (label == episode) EpisodePlayerAction("Nov\u00a05", "37:20", inline) {}
                             else LabelledAction(R.drawable.ic_episode, label, inline = inline) {}
                         }
                     }
@@ -1820,7 +1796,7 @@ class AdaptiveLayoutTest {
             compose.runOnIdle { scale = fontScale }
             val button = compose.onNodeWithContentDescription(episode).assertIsDisplayed()
             val result = mutableListOf<androidx.compose.ui.text.TextLayoutResult>()
-            val visible = "Episode\nNov\u00a05 · 37:20"
+            val visible = "Show notes\nNov\u00a05 · 37:20"
             compose.onNodeWithText(visible, useUnmergedTree = true)
                 .performSemanticsAction(SemanticsActions.GetTextLayoutResult) { it(result) }
             val text = result.single()
@@ -1840,13 +1816,13 @@ class AdaptiveLayoutTest {
             Window(DpSize(520.dp, 140.dp)) {
                 PlayerActionGrid(compact = true) { inline ->
                     repeat(3) { LabelledAction(R.drawable.ic_speed, "Speed", inline = inline) {} }
-                    EpisodePlayerAction("Nov 5", "37:20", inline, compact = true) {}
+                    EpisodePlayerAction("Nov 5", "37:20", inline) {}
                 }
             }
         }
-        compose.onNodeWithContentDescription("Episode · Nov 5 · 37:20").assertIsDisplayed()
+        compose.onNodeWithContentDescription("Show notes · Nov 5 · 37:20").assertIsDisplayed()
         val results = mutableListOf<androidx.compose.ui.text.TextLayoutResult>()
-        compose.onNodeWithText("Episode\nNov 5 · 37:20", useUnmergedTree = true)
+        compose.onNodeWithText("Show notes\nNov 5 · 37:20", useUnmergedTree = true)
             .performSemanticsAction(SemanticsActions.GetTextLayoutResult) { it(results) }
         assertEquals(2, results.single().lineCount)
         assertFalse(results.single().hasVisualOverflow)

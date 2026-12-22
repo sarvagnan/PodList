@@ -17,6 +17,8 @@ import androidx.media3.datasource.DefaultHttpDataSource
 import androidx.media3.exoplayer.DefaultLoadControl
 import androidx.media3.exoplayer.ExoPlayer
 import androidx.media3.exoplayer.source.DefaultMediaSourceFactory
+import androidx.media3.extractor.DefaultExtractorsFactory
+import androidx.media3.extractor.mp3.Mp3Extractor
 import androidx.media3.session.*
 import app.podlist.data.*
 import app.podlist.domain.*
@@ -28,6 +30,12 @@ import kotlinx.coroutines.*
 import kotlinx.coroutines.flow.collectLatest
 import kotlinx.coroutines.flow.first
 import java.util.TimeZone
+
+// A feed duration lets us draw the slider even when an MP3 response has
+// neither a byte length nor a seek table. In that case Media3 would send
+// every seek to zero. It can instead index frames as it reads them.
+internal fun podcastExtractors() = DefaultExtractorsFactory()
+    .setMp3ExtractorFlags(Mp3Extractor.FLAG_ENABLE_INDEX_SEEKING)
 
 @Immutable
 internal data class PlaybackProgress(
@@ -123,7 +131,7 @@ class PlaybackService : MediaLibraryService(), PlaybackHost {
         streams = StreamCache(this, http)
         scope.launch(Dispatchers.IO) { runCatching { streams.deleteEarlier() } }
         audio = ExoPlayer.Builder(this, PodcastRenderers(this, processor))
-            .setMediaSourceFactory(DefaultMediaSourceFactory(DefaultDataSource.Factory(this, streams)))
+            .setMediaSourceFactory(DefaultMediaSourceFactory(DefaultDataSource.Factory(this, streams), podcastExtractors()))
             // Back 15 stays in memory. Longer seeks reuse the stream cache.
             .setLoadControl(DefaultLoadControl.Builder().setBackBuffer(60_000, true).build())
             .setAudioAttributes(AudioAttributes.Builder().setUsage(C.USAGE_MEDIA).setContentType(C.AUDIO_CONTENT_TYPE_SPEECH).build(), true)
@@ -589,11 +597,20 @@ class PlaybackService : MediaLibraryService(), PlaybackHost {
         // A tap near the end can arrive after the queue advanced. Its Position belongs to the
         // finished Episode and would drop the next one into the middle.
         if (info == null || (episode != null && episode != info?.episodeId)) return@enqueue
+        val target = seconds.coerceIn(0.0, knownDuration() ?: Double.MAX_VALUE)
+        // A paused, unprepared item has no seek map yet. It can still accept
+        // a start position. Only reject a confirmed non-seekable source.
+        if (target > 0 && audio.playbackState == Player.STATE_READY && !audio.isCurrentMediaItemSeekable) {
+            model.messages.trySend(AppMessage(R.string.seek_unavailable, feedbackSheet = model.feedbackSheet))
+            return@enqueue
+        }
         contextResume.clear()
         if (audio.isPlaying) recordEvent(ListeningSession.Event.Position(position(), knownDuration()))
-        val target = seconds.coerceIn(0.0, knownDuration() ?: Double.MAX_VALUE)
         recordEvent(ListeningSession.Event.Seek(target))
-        internalChange = true; audio.seekTo((target * 1000).toLong()); internalChange = false
+        internalChange = true
+        try { audio.seekTo((target * 1000).toLong()) } finally { internalChange = false }
+        // The synchronous buffering callback is suppressed by internalChange.
+        if (waiting()) loadingAt = SystemClock.elapsedRealtime()
         recordEvent(ListeningSession.Event.Discontinuity)
         publish()
     }

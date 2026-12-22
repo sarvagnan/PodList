@@ -140,7 +140,13 @@ internal class StreamCache(
                 else cached(write = freeSpace() >= ReservedBytes).createDataSource()
             listeners.forEach(source::addTransferListener)
             active = source
-            return source.open(dataSpec)
+            val length = source.open(dataSpec)
+            // Opening a prefetched prefix can read entirely from cache. Media3
+            // then reports LENGTH_UNSET even though the range response gave us
+            // the full file size. MP3 seeking needs that size on the first open.
+            if (length != C.LENGTH_UNSET.toLong() || key == null || key in unstable) return length
+            val total = identities[key]?.second ?: return length
+            return if (total > dataSpec.position) total - dataSpec.position else length
         }
         override fun read(buffer: ByteArray, offset: Int, length: Int) = checkNotNull(active).read(buffer, offset, length)
         override fun getUri(): Uri? = active?.uri

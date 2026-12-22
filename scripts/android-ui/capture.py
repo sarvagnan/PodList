@@ -90,7 +90,12 @@ class Tour:
         self.save("10-playlists", "^Default$")
         self.tap("^Default$")
         self.save("11-queue", "^Play from here$")
-        self.tap("^Entry actions$")
+        # Swipe within the first Entry, clear of the handle and the system edges.
+        _, top, handle, bottom = self.find("^Drag to reorder Entry$")[0]
+        play = self.find("^Play from here$")[0][0]
+        y = (top + bottom) // 2
+        distance = 130 * PROFILES[self.target][3] // 160  # Partial swipe in dp, never a full removal.
+        self.act("input", "swipe", play - 8, y, max(handle + 8, play - 8 - distance), y, 300)
         self.save("12-actions", "Remove from this Playlist")
         self.act("back")
         self.save("13-return", "^Play from here$")

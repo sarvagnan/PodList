@@ -149,6 +149,19 @@ class StreamCacheTest {
         assertEquals(before, host.requests.size)
     }
 
+    @Test fun playbackOpeningAPrefetchedMp3GetsTheWholeLengthForSeeking() {
+        cache.prefetch(host.url, key, 0.0, null)
+        val before = host.requests.size
+        for (start in listOf(0L, 100_000L)) {
+            val source = cache.createDataSource()
+            try {
+                val spec = DataSpec.Builder().setUri(host.url).setPosition(start).setKey(key).build()
+                assertEquals(audio.size - start, source.open(spec))
+            } finally { source.close() }
+        }
+        assertEquals(before, host.requests.size)
+    }
+
     @Test fun prefetchingAResumedEntryFetchesItsHeaderAndPosition() {
         cache.prefetch(host.url, key, 30.0, 60.0)
         assertEquals(listOf(0L, 3L * MB - MB / 8), host.requests.toList())

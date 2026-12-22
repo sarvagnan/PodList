@@ -65,9 +65,9 @@ class SettingsNavigationTest {
         compose.onNodeWithText("Settings").assertIsDisplayed()
     }
 
-    private fun assertNoTabs() {
+    private fun assertTabsWithoutSelection() {
         for (label in listOf("Views", "Playlists", "Library")) {
-            compose.onNode(hasText(label) and hasClickAction()).assertDoesNotExist()
+            compose.onNode(hasText(label) and hasClickAction()).assertIsDisplayed().assertIsEnabled().assertIsNotSelected()
         }
     }
 
@@ -77,8 +77,7 @@ class SettingsNavigationTest {
     @Test fun backFromPlaylistsDoesNotReopenViewsSettings() {
         launch()
         settings()
-        assertNoTabs()
-        back()
+        assertTabsWithoutSelection()
         tab("Playlists")
         compose.onNodeWithContentDescription("New Playlist").assertIsDisplayed()
         back()
@@ -89,10 +88,20 @@ class SettingsNavigationTest {
     @Test fun switchingFromSettingsRestoresTheOtherTabsDetail() {
         launch(BrowsingContext(stacks = mapOf("Playlists" to listOf("playlist:$DefaultPlaylistId"))))
         settings()
-        assertNoTabs()
-        back()
+        assertTabsWithoutSelection()
         tab("Playlists")
         compose.onNodeWithContentDescription("Playlist settings").assertIsDisplayed()
+    }
+
+    @Test fun originalTabFromNestedSettingsRestoresDetailAndReselectStillOpensRoot() {
+        launch(BrowsingContext("Playlists", mapOf("Playlists" to listOf("playlist:$DefaultPlaylistId")),
+            settingsPage = SettingsPage.ListeningStats))
+        assertTabsWithoutSelection()
+        tab("Playlists")
+        compose.onNodeWithContentDescription("Playlist settings").assertIsDisplayed()
+        tab("Playlists")
+        compose.onNodeWithContentDescription("New Playlist").assertIsDisplayed()
+        compose.onNodeWithContentDescription("Playlist settings").assertDoesNotExist()
     }
 
     @Test fun settingsBackReturnsToItsOriginBeforeRootBack() {
@@ -130,7 +139,7 @@ class SettingsNavigationTest {
 
     @Test fun legacyServerHistoryReturnsThroughSettingsToOriginalPlaylist() {
         launch(BrowsingContext("Playlists", mapOf("Playlists" to listOf("playlist:$DefaultPlaylistId", "settings", "server"))))
-        assertNoTabs()
+        assertTabsWithoutSelection()
         back()
         compose.onNodeWithText("Settings").assertIsDisplayed()
         back()
@@ -139,11 +148,11 @@ class SettingsNavigationTest {
 
     @Test
     @Config(qualifiers = "w1280dp-h800dp-mdpi")
-    fun settingsReplacesRailAndBothPanesAndRestoresOriginalDetail() {
+    fun settingsKeepsRailAndReplacesBothPanesAndRestoresOriginalDetail() {
         launch(BrowsingContext("Playlists", mapOf("Playlists" to listOf("playlist:$DefaultPlaylistId"))))
         compose.onNodeWithContentDescription("Playlist settings").assertIsDisplayed()
         settings()
-        assertNoTabs()
+        assertTabsWithoutSelection()
         compose.onNodeWithContentDescription("New Playlist").assertDoesNotExist()
         compose.onNodeWithContentDescription("Playlist settings").assertDoesNotExist()
         compose.onNodeWithContentDescription("Back").performClick()
@@ -157,7 +166,7 @@ class SettingsNavigationTest {
         compose.onNodeWithTag(SettingsListTag).performScrollToNode(hasText("Listening stats"))
         compose.onNodeWithText("Listening stats").performClick()
         compose.onNodeWithTag(SettingsListTag).assertDoesNotExist()
-        assertNoTabs()
+        assertTabsWithoutSelection()
         back()
         compose.onNodeWithText("Listening stats").assertIsDisplayed()
         back()
@@ -168,7 +177,7 @@ class SettingsNavigationTest {
     @Config(qualifiers = "w1280dp-h800dp-mdpi")
     fun tabletSettingsHasItsOwnListAndDetailWithOneBackAction() {
         launch(BrowsingContext(destination = "Library", settingsPage = SettingsPage.ListeningStats))
-        assertNoTabs()
+        assertTabsWithoutSelection()
         compose.onNodeWithTag(SettingsListTag).assertIsDisplayed()
         compose.onNodeWithContentDescription("Back").performClick()
         compose.onNodeWithText("Settings").assertIsDisplayed()
@@ -180,7 +189,7 @@ class SettingsNavigationTest {
         launch(BrowsingContext(destination = "Playlists"))
         compose.runOnIdle { model.requestReveal(Reveal("server")) }
         compose.onNodeWithText("Server").assertIsDisplayed()
-        assertNoTabs()
+        assertTabsWithoutSelection()
         back()
         compose.onNodeWithText("Settings").assertIsDisplayed()
         back()

@@ -294,7 +294,7 @@ class UiStabilityTest {
             val tiles = listOf(
                 resources.getString(R.string.speed_accessibility, speedValue),
                 resources.getString(R.string.sleep_off_accessibility),
-                resources.getString(R.string.episode_with_duration, resources.getString(R.string.episode), duration(1800.0)),
+                resources.getString(R.string.episode_with_duration, resources.getString(R.string.show_notes), duration(1800.0)),
                 resources.getString(R.string.entries_accessibility,
                     resources.getQuantityString(R.plurals.entries_up_next, now.nextCount, now.nextCount))
             )
@@ -414,7 +414,7 @@ class UiStabilityTest {
             }
         }
         val resources = ApplicationProvider.getApplicationContext<PodListApplication>().resources
-        val labels = listOf(R.string.add_to_playlist, R.string.play_now, R.string.play_from_here, R.string.entry_actions,
+        val labels = listOf(R.string.add_to_playlist, R.string.play_now, R.string.play_from_here,
             R.string.back_15, R.string.play, R.string.forward_30).map(resources::getString) +
             resources.getQuantityString(R.plurals.active_playlist_next, 0, playlist.name, 0)
         for (unmerged in listOf(false, true)) {

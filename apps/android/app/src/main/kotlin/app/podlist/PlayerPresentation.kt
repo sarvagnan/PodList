@@ -220,8 +220,7 @@ internal fun PlayerContainer(model: AppModel, session: Session, openPlaylist: (S
                                             page == "entries" && !splitEntries -> DetailColumn {
                                                 Column {
                                                     Box(Modifier.weight(1f)) { entries() }
-                                                    HorizontalDivider()
-                                                    CompactTransport(current, model, Modifier.fillMaxWidth().padding(vertical = 4.dp))
+                                                    EntriesTransport(current, model)
                                                 }
                                             }
                                             else -> NowPlaying(current, session, model, if (splitEntries) entries else null) { target ->
@@ -302,6 +301,33 @@ internal fun MiniPlayer(now: PlaybackUi, session: Session, model: AppModel, expa
 }
 
 @Composable
+internal fun EntriesTransport(now: PlaybackUi, model: AppModel) {
+    val compact = compactHeight() || androidx.compose.material3.adaptive.currentWindowAdaptiveInfoV2().windowPosture.isTabletop
+    Surface(color = MaterialTheme.colorScheme.surfaceContainer) {
+        PlayerTransport(now, model, compact)
+    }
+}
+
+@Composable
+private fun PlayerTransport(now: PlaybackUi, model: AppModel, compact: Boolean) {
+    Row(Modifier.fillMaxWidth().padding(vertical = if (compact) 0.dp else 12.dp),
+        horizontalArrangement = Arrangement.spacedBy(16.dp, Alignment.CenterHorizontally),
+        verticalAlignment = Alignment.CenterVertically) {
+        SkipButton(false, true) { model.seek(model.currentPlaybackPosition(now.position) - 15) }
+        val playLabel = stringResource(transportLabel(now))
+        ActionTooltip(playLabel) {
+            FilledIconButton(
+                onClick = model::togglePlayback,
+                modifier = Modifier.width(112.dp).height(if (compact) 64.dp else 88.dp)
+                    .iconControlSemantics(playLabel, action = model::togglePlayback),
+                shape = MaterialTheme.shapes.extraLarge,
+            ) { TransportGlyph(now, if (now.buffering) 32.dp else 40.dp, 56.dp) }
+        }
+        SkipButton(true, true) { model.seek(model.currentPlaybackPosition(now.position) + 30) }
+    }
+}
+
+@Composable
 private fun CompactTransport(now: PlaybackUi, model: AppModel, modifier: Modifier) {
     val seekBack = remember(model, now.position) { { model.seek(model.currentPlaybackPosition(now.position) - 15) } }
     val seekForward = remember(model, now.position) { { model.seek(model.currentPlaybackPosition(now.position) + 30) } }
@@ -310,7 +336,14 @@ private fun CompactTransport(now: PlaybackUi, model: AppModel, modifier: Modifie
         SkipButton(false, false, seekBack)
         val actionLabel = stringResource(transportLabel(now))
         ActionTooltip(actionLabel) {
-            FilledIconButton(onClick = model::togglePlayback, modifier = Modifier.size(48.dp).iconControlSemantics(actionLabel, action = model::togglePlayback), colors = if (now.error) IconButtonDefaults.filledIconButtonColors(containerColor = MaterialTheme.colorScheme.errorContainer, contentColor = MaterialTheme.colorScheme.onErrorContainer) else IconButtonDefaults.filledIconButtonColors()) {
+            FilledIconButton(
+                onClick = model::togglePlayback,
+                modifier = Modifier.size(48.dp).iconControlSemantics(actionLabel, action = model::togglePlayback),
+                colors = if (now.error) IconButtonDefaults.filledIconButtonColors(
+                    containerColor = MaterialTheme.colorScheme.errorContainer,
+                    contentColor = MaterialTheme.colorScheme.onErrorContainer
+                ) else IconButtonDefaults.filledIconButtonColors(),
+            ) {
                 TransportGlyph(now, 24.dp, 40.dp)
             }
         }
@@ -380,7 +413,7 @@ internal fun PlayerContent(peek: Dp, expanded: Boolean = false, content: @Compos
     }
 }
 
-/** A fine baseline, with only the elapsed part drawn at full weight. */
+/** One continuous track, including at the join between elapsed and remaining time. */
 @Composable
 internal fun PlaybackProgressLine(position: Double, total: Double, modifier: Modifier, selected: Boolean = false) {
     val fraction = (position / total).toFloat().coerceIn(0f, 1f)
@@ -400,10 +433,14 @@ internal fun PlaybackProgressLine(position: Double, total: Double, modifier: Mod
     }) {
         if (tabletop && !fullyVisible.value) return@Canvas
         val end = size.width * fraction
-        val start = if (end > 0f) end + 3.dp.toPx() else 0f
-        fun point(x: Float) = Offset(if (layoutDirection == androidx.compose.ui.unit.LayoutDirection.Rtl) size.width - x else x, center.y)
-        if (start < size.width) drawLine(track, point(start), point(size.width), 1.dp.toPx())
-        if (end > 0f) drawLine(colors.primary, point(0f), point(end), size.height)
+        val radius = androidx.compose.ui.geometry.CornerRadius(size.height / 2f)
+        drawRoundRect(track.copy(alpha = .45f), cornerRadius = radius)
+        if (end > 0f) drawRoundRect(
+            colors.primary,
+            topLeft = if (layoutDirection == androidx.compose.ui.unit.LayoutDirection.Rtl) Offset(size.width - end, 0f) else Offset.Zero,
+            size = androidx.compose.ui.geometry.Size(end, size.height),
+            cornerRadius = radius,
+        )
     }
 }
 
@@ -468,27 +505,19 @@ private fun NowPlaying(now: PlaybackUi, session: Session, model: AppModel, entri
             }
         }
         ChapterSeek(now, model)
-        Box {
-            Row(Modifier.fillMaxWidth().padding(vertical = if (compact) 0.dp else 12.dp), horizontalArrangement = Arrangement.spacedBy(16.dp, Alignment.CenterHorizontally), verticalAlignment = Alignment.CenterVertically) {
-                SkipButton(false, true) { model.seek(model.currentPlaybackPosition(now.position) - 15) }
-                val playLabel = stringResource(transportLabel(now))
-                ActionTooltip(playLabel) { FilledIconButton(onClick = model::togglePlayback, modifier = Modifier.width(112.dp).height(if (compact) 64.dp else 88.dp).iconControlSemantics(playLabel, action = model::togglePlayback), shape = MaterialTheme.shapes.extraLarge) { TransportGlyph(now, if (now.buffering) 32.dp else 40.dp, 56.dp) } }
-                SkipButton(true, true) { model.seek(model.currentPlaybackPosition(now.position) + 30) }
-            }
-        }
+        PlayerTransport(now, model, compact)
         PlayerActionGrid(compact) { inline ->
             val speedLabel = stringResource(R.string.speed_accessibility, speedSetting(now.speed.toDouble()))
             LabelledAction(R.drawable.ic_speed, speedSetting(now.speed.toDouble()), accessibilityLabel = speedLabel, inline = inline) { speed = true }
             SleepAction(now, model, inline) { sleep = true }
-            val enlarged = androidx.compose.ui.platform.LocalDensity.current.fontScale >= 1.5f
             EpisodePlayerAction(now.metadata.published?.takeIf { it > 0 }?.let { shortDate(it) },
-                now.duration?.takeIf { it.isFinite() && it > 0 }?.let { duration(it) }, inline, compact) { open("episode") }
+                now.duration?.takeIf { it.isFinite() && it > 0 }?.let { duration(it) }, inline) { open("episode") }
             if (now.metadata.chapters.isNotEmpty()) LabelledAction(R.drawable.ic_chapters, stringResource(R.string.chapters), inline = inline) { open("chapters") }
             if (entries != null) LabelledAction(R.drawable.ic_close, stringResource(R.string.hide_entries), inline = inline) { open("entries") }
             else {
                 val count = pluralStringResource(R.plurals.entries_up_next, now.nextCount, now.nextCount)
                 LabelledAction(R.drawable.ic_entries,
-                    stringResource(if (enlarged) R.string.entries_next_stacked else R.string.entries_next, count),
+                    stringResource(R.string.entries_next_stacked, count),
                     accessibilityLabel = stringResource(R.string.entries_accessibility, count), inline = inline) { open("entries") }
             }
             if (now.metadata.chapters.isNotEmpty()) Spacer(Modifier.weight(1f))
@@ -723,15 +752,12 @@ internal fun PlaybackSpeedSheet(now: PlaybackUi, session: Session, model: AppMod
 }
 
 @Composable
-internal fun RowScope.EpisodePlayerAction(date: String?, length: String?, inline: Boolean, compact: Boolean, open: () -> Unit) {
-    val name = stringResource(R.string.episode)
-    val dated = date?.let { stringResource(R.string.episode_published, it) } ?: name
-    val spoken = length?.let { stringResource(R.string.episode_with_duration, dated, it) } ?: dated
-    val label = if (compact || androidx.compose.ui.platform.LocalDensity.current.fontScale >= 1.5f) {
-        val metadata = if (date != null && length != null) stringResource(R.string.episode_with_duration, date, length)
-            else date ?: length
-        listOfNotNull(name, metadata).joinToString("\n")
-    } else spoken
+internal fun RowScope.EpisodePlayerAction(date: String?, length: String?, inline: Boolean, open: () -> Unit) {
+    val name = stringResource(R.string.show_notes)
+    val metadata = if (date != null && length != null) stringResource(R.string.episode_with_duration, date, length)
+        else date ?: length
+    val label = listOfNotNull(name, metadata).joinToString("\n")
+    val spoken = metadata?.let { stringResource(R.string.episode_with_duration, name, it) } ?: name
     LabelledAction(R.drawable.ic_episode, label, accessibilityLabel = spoken, inline = inline, action = open)
 }
 
@@ -748,7 +774,9 @@ internal fun PlayerActionGrid(compact: Boolean, actions: @Composable FlowRowScop
             else -> 1
         }
         val inline = compact && columns == 2 && fontScale <= 1.15f
-        FlowRow(Modifier.fillMaxWidth(), maxItemsInEachRow = columns,
+        // Let the scrollable player measure every row. FlowRow can otherwise
+        // discard a whole row based on the intrinsic height of a wrapped label.
+        FlowRow(Modifier.fillMaxWidth().wrapContentHeight(Alignment.Top, unbounded = true), maxItemsInEachRow = columns,
             verticalArrangement = Arrangement.spacedBy(if (inline) 4.dp else 8.dp)) { actions(inline) }
     }
 }
@@ -864,32 +892,42 @@ internal fun playsPastLength(position: Double, duration: Double?): Boolean = dur
 
 @Composable internal fun ChapterSeek(now: PlaybackUi, model: AppModel) {
     val progress by model.playbackProgress.collectAsStateWithLifecycle()
+    ChapterSeek(now, progress, model::seek)
+}
+
+@Composable internal fun ChapterSeek(now: PlaybackUi, progress: PlaybackProgress, seek: (Double, String) -> Unit) {
     val position = if (progress.episodeId == now.metadata.episodeId) progress.position else now.position
-    val rawDuration = if (progress.episodeId == now.metadata.episodeId) (progress.duration ?: now.duration) else now.duration
+    val rawDuration = (if (progress.episodeId == now.metadata.episodeId) (progress.duration ?: now.duration) else now.duration)
+        ?.takeIf { it.isFinite() && it > 0 }
     var dragging by remember { mutableStateOf<Float?>(null) }
     // The next Entry can start under a finger that is still on the slider.
     var draggedEpisode by remember { mutableStateOf<String?>(null) }
     val seekLabel = stringResource(R.string.seek)
-    val duration = (rawDuration ?: 1.0).coerceAtLeast(1.0).toFloat()
-    val timeLabel = stringResource(R.string.seek_time, duration((dragging ?: position.toFloat()).toDouble()), duration(duration.toDouble()))
+    val preview = dragging?.takeIf { rawDuration != null && draggedEpisode == now.metadata.episodeId }?.toDouble() ?: position
     Column(Modifier.fillMaxWidth().padding(horizontal = 24.dp)) {
-        Box {
+        if (rawDuration == null) {
+            // Retain the transport layout without implying a percentage or a seekable range.
+            Box(Modifier.fillMaxWidth().height(48.dp), contentAlignment = Alignment.Center) {
+                HorizontalDivider(thickness = 2.dp, color = MaterialTheme.colorScheme.outlineVariant)
+            }
+        } else Box {
+            val duration = rawDuration.toFloat()
+            val timeLabel = stringResource(R.string.seek_time, duration(preview), duration(rawDuration))
             val colors = SliderDefaults.colors(inactiveTrackColor = MaterialTheme.colorScheme.outline)
             val slider = remember(duration) { SliderState(trackRange = 0f..duration) }
-            slider.value = (dragging ?: position.toFloat()).coerceIn(0f, duration)
+            slider.value = preview.toFloat().coerceIn(0f, duration)
             Slider(
                 state = slider,
                 colors = colors,
                 onValueChange = { if (draggedEpisode == null) draggedEpisode = now.metadata.episodeId; dragging = it },
                 onValueChangeFinished = {
-                    dragging?.takeIf { draggedEpisode == now.metadata.episodeId }?.let { model.seek(it.toDouble()) }
+                    dragging?.takeIf { draggedEpisode == now.metadata.episodeId }?.let { seek(it.toDouble(), now.metadata.episodeId) }
                     dragging = null
                     draggedEpisode = null
                 },
-                enabled = rawDuration != null,
                 track = { state ->
                     SliderDefaults.Track(
-                        sliderState = state, colors = colors, enabled = rawDuration != null,
+                        sliderState = state, colors = colors,
                         modifier = Modifier.height(6.dp)
                     )
                 },
@@ -902,14 +940,17 @@ internal fun playsPastLength(position: Double, duration: Double?): Boolean = dur
         }
         // The status shares this line so that waiting never moves the controls below it.
         Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-            Text(duration(position), style = MaterialTheme.typography.bodySmall)
+            Text(duration(preview), style = MaterialTheme.typography.bodySmall)
             Text(if (now.buffering) stringResource(R.string.buffering) else "",
                 Modifier.weight(1f).semantics { liveRegion = LiveRegionMode.Polite },
                 style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant,
                 maxLines = 1, overflow = androidx.compose.ui.text.style.TextOverflow.Ellipsis,
                 textAlign = androidx.compose.ui.text.style.TextAlign.Center)
-            Text(if (playsPastLength(position, rawDuration)) stringResource(R.string.past_length)
-                else stringResource(R.string.remaining, duration(((rawDuration ?: position) - position).coerceAtLeast(0.0))), style = MaterialTheme.typography.bodySmall)
+            Text(when {
+                rawDuration == null -> stringResource(R.string.duration_unknown)
+                playsPastLength(preview, rawDuration) -> stringResource(R.string.past_length)
+                else -> stringResource(R.string.remaining, duration((rawDuration - preview).coerceAtLeast(0.0)))
+            }, style = MaterialTheme.typography.bodySmall)
         }
     }
 }

@@ -66,7 +66,7 @@ REFERENCES = [
         "playlist",
         "dark/12-actions",
         "dark/12-f1-03-actions",
-        ["Move down", "Remove from this Playlist"],
+        ["Add to a Playlist", "Remove from this Playlist"],
     ),
     (
         "player",

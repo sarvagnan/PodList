@@ -153,7 +153,10 @@ private fun ConnectedNavigation(model: AppModel, session: Session, browsing: Bro
     }
     val selectDestination = remember(destination) {
         { target: Destination ->
-            if (target == destination) requestedRoot = target else destination = target
+            // While Settings is open even the originating tab is a return, not a reselect.
+            if (settingsPage == null && target == destination) requestedRoot = target
+            settingsPage = null
+            destination = target
             collapseNavigation++
             Unit
         }
@@ -797,7 +800,6 @@ internal fun EpisodeRow(
     val actions: @Composable () -> Unit = {
         if (entryPlaylist == null) ActionIcon(R.drawable.ic_playlist_add, stringResource(R.string.add_to_playlist), enabled = actionsEnabled, action = ::addEpisode)
         ActionIcon(if (pauseEntry != null) R.drawable.ic_pause else R.drawable.ic_play, transportLabel, enabled = actionsEnabled, action = transport)
-        if (resolvedPlaylist != null) EntryMenu(resolvedPlaylist, id, entryIndex = entryIndex)
     }
     val downloads = model.downloads(session)
     val downloadsState = downloads.status.collectAsStateWithLifecycle()
@@ -945,25 +947,19 @@ internal fun EpisodeRow(
                     if (reserveBusySlot) LoadingLine(actionBusy, R.string.podcast_bringing_episode)
                 }
                 if (showActions && !selecting && !stacked) {
-                    if (entryPlaylist != null) EntryActions(actions) else Row { actions() }
+                    Row { actions() }
                 }
             }
             if (showActions && !selecting && stacked) Row(Modifier.fillMaxWidth().padding(horizontal = 8.dp), horizontalArrangement = Arrangement.End) { actions() }
         }
-        if (swipeSettings == null) content(Modifier)
+        if (resolvedPlaylist != null && swipesEnabled && !selecting) {
+            EntrySwipeSurface(id, ::addEpisode, { model.removeEntry(resolvedPlaylist.id, id) }, content)
+        } else if (swipeSettings == null) content(Modifier)
         else EpisodeSwipeSurface(id, display(swipeSettings.right), display(swipeSettings.left), ::runSwipe, content)
 
         actionError()
         if (!detail) ContentDivider()
     }
-}
-
-// Keep both controls beside their Entry. At large type they share a 48 dp column
-// so that the title and metadata have an extra 48 dp to wrap into.
-@Composable
-internal fun EntryActions(actions: @Composable () -> Unit) {
-    if (LocalDensity.current.fontScale >= 1.5f) Column { actions() }
-    else Row { actions() }
 }
 
 @Composable
@@ -1141,6 +1137,10 @@ internal fun date(millis: Long): String {
     return formatter.format(Instant.ofEpochMilli(millis)).also { dateCache.put(cacheKey, it) }
 }
 @Composable internal fun lengthLabel(seconds: Double): String {
+    if (seconds > 0 && seconds < 60) {
+        val wholeSeconds = seconds.toInt().coerceAtLeast(1)
+        return pluralStringResource(R.plurals.m4_seconds, wholeSeconds, wholeSeconds)
+    }
     val minutes = ((seconds + 30) / 60).toLong()
     return if (minutes >= 60) stringResource(R.string.length_hours, minutes / 60, minutes % 60) else stringResource(R.string.length_minutes, minutes)
 }

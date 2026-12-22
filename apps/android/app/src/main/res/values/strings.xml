@@ -80,7 +80,6 @@
     <string name="missing_subscription">This Subscription is no longer available. Return to Library.</string>
     <string name="episode">Episode</string>
     <string name="episode_with_duration">%1$s · %2$s</string>
-    <string name="episode_published">Episode · %1$s</string>
     <string name="played">Played</string>
     <string name="unplayed">Unplayed</string>
     <string name="episode_in_progress">In progress · %1$s</string>
@@ -127,7 +126,6 @@
         <item quantity="other">%1$d next</item>
     </plurals>
     <string name="entries_next_stacked">Entries\n%1$s</string>
-    <string name="entries_next">Entries · %1$s</string>
     <string name="hide_entries">Hide Entries</string>
     <string name="entries_accessibility">Entries, %1$s</string>
     <string name="no_chapters">No Chapters available</string>
@@ -135,6 +133,7 @@
     <string name="previous_chapter">Previous Chapter</string>
     <string name="next_chapter">Next Chapter</string>
     <string name="seek">Position</string>
+    <string name="seek_unavailable">This stream doesn’t support seeking. Try downloading the Episode.</string>
     <string name="remaining">−%1$s</string>
     <string name="speed">Speed</string>
     <string name="speed_value">%1$s×</string>
@@ -152,6 +151,7 @@
     <string name="buffering">Loading audio…</string>
     <string name="pause_buffering">Pause, loading audio</string>
     <string name="past_length">Longer than listed</string>
+    <string name="duration_unknown">Duration unknown</string>
     <string name="add_to_playlist">Add to a Playlist</string>
     <string name="new_playlist">New Playlist</string>
     <string name="play_next">Play next</string>
@@ -175,7 +175,7 @@
     <string name="finished_at">Finished %1$s</string>
     <string name="move_up">Move up</string>
     <string name="move_down">Move down</string>
-    <string name="entry_actions">Entry actions</string>
+    <string name="remove_entry_short">Remove</string>
     <string name="entry_move_stale">This Playlist changed. Check the order before moving the Entry again.</string>
     <string name="entry_move_failed">Couldn’t save the new Entry order. Try again.</string>
     <string name="entry_moved">Moved “%1$s” in “%2$s”</string>

@@ -21,7 +21,6 @@ import androidx.compose.ui.semantics.clearAndSetSemantics
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.input.pointer.pointerInput
-import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.res.pluralStringResource
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.input.KeyboardType
@@ -79,10 +78,9 @@ internal fun PlaylistPage(playlist: Playlist, data: ScreenData, session: Session
         PlaylistTabs(tab, focusOnArrival = playlist.entries.isEmpty() && playlist.history.isEmpty()) { tab = it }
         if (tab == 2) TimelineScreen(playlist, data, session, open) { tab = 0 }
         else if (tab == 0) {
-            val swipeSettings by model.episodeSwipes.collectAsStateWithLifecycle()
             EntryList(playlist, data, session, { id -> open("episode:$id") },
                 reveal = revealEpisode?.let { Reveal("playlist:${playlist.id}", it, revealToken) },
-                swipeSettings = swipeSettings, revealConsumed = { revealEpisode = null })
+                revealConsumed = { revealEpisode = null })
         }
         else {
             val episodesById = data.episodesById
@@ -97,27 +95,6 @@ internal fun PlaylistPage(playlist: Playlist, data: ScreenData, session: Session
                     )
                 }
             }
-        }
-    }
-}
-
-@Composable
-internal fun EntryMenu(playlist: Playlist, episode: String, modifier: Modifier = Modifier, entryIndex: Int = -1) {
-    val model = LocalAppModel.current
-    val index = if (entryIndex >= 0) entryIndex else playlist.entries.indexOfFirst { it.episodeId == episode }
-    var menu by remember { mutableStateOf(false) }
-    val drag = LocalEntryDrag.current
-    val moved: (() -> Unit)? = drag?.let { { it.retained = episode } }
-    Row {
-        Box {
-        ActionIcon(R.drawable.ic_entry_actions, stringResource(R.string.entry_actions), modifier = modifier) { menu = true }
-        PodListDropdownMenu(expanded = menu, onDismissRequest = { menu = false }) {
-            val add = LocalAddEpisode.current
-            DropdownMenuItem(text = { Text(stringResource(R.string.add_to_playlist)) }, onClick = { add(episode); menu = false })
-            DropdownMenuItem(text = { Text(stringResource(R.string.remove_from_playlist)) }, onClick = { model.removeEntry(playlist.id, episode); menu = false })
-            DropdownMenuItem(text = { Text(stringResource(R.string.move_up)) }, enabled = index > 0, onClick = { model.moveEntry(playlist.id, episode, index - 1, onMoved = moved); menu = false })
-            DropdownMenuItem(text = { Text(stringResource(R.string.move_down)) }, enabled = index in 0 until playlist.entries.lastIndex, onClick = { model.moveEntry(playlist.id, episode, index + 1, onMoved = moved); menu = false })
-        }
         }
     }
 }

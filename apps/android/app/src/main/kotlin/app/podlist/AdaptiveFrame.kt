@@ -100,7 +100,7 @@ internal fun PodListNavigationSuite(selected: Destination?, select: (Destination
     val enlarged = LocalDensity.current.fontScale >= 1.5f
     val chrome = LocalContextualChrome.current
     val contextual = chrome?.hidden == true
-    val hidden = selected == null || compactKeyboardVisible() || (contextual && !rail)
+    val hidden = compactKeyboardVisible() || (contextual && !rail)
     // Resolve navigation with the window. Carrying a hidden bottom bar's
     // animation onto the new rail moves the editor another 80 dp after opening.
     val layout = when {
