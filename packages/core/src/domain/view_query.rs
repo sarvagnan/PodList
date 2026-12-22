@@ -263,20 +263,23 @@ pub fn compile_page_ids(
     now: i64,
     options: &CompileOptions,
 ) -> CompiledQuery {
-    compile_projection(view, now, options, false, Projection::Ids)
+    compile_projection(view, now, options, false, Projection::Ids(None))
 }
 
 #[cfg(feature = "storage")]
 /// Local ID projection shared by the order reader and its query-plan probe.
 pub fn compile_ids(view: &ViewQueryInput, now: i64, options: &CompileOptions) -> CompiledQuery {
-    compile_projection(view, now, options, true, Projection::Ids)
+    compile_projection(view, now, options, true, Projection::Ids(None))
 }
+
+pub(crate) const SEARCH_WINDOW: usize = 2048;
 
 #[cfg(feature = "storage")]
 pub(crate) fn compile_recent_search(
     view: &ViewQueryInput,
     now: i64,
     all_subscribed: bool,
+    offset: usize,
 ) -> Option<CompiledQuery> {
     // Only a prefix in the final sort order can be shown before the rest.
     if view.filter.text.is_none() || view.sort != ViewSort::PublishedDesc {
@@ -291,15 +294,15 @@ pub(crate) fn compile_recent_search(
         now,
         &options,
         true,
-        Projection::Recent,
+        Projection::Ids(Some(offset)),
     ))
 }
 
 #[derive(PartialEq)]
 enum Projection {
     Count,
-    Ids,
-    Recent,
+    /// Optional starting offset of a bounded publication window.
+    Ids(Option<usize>),
 }
 
 // ID-only queries can use the covering sort index and skip joins exactly
@@ -333,20 +336,23 @@ fn compile_projection(
     }
 
     let (mut where_clauses, mut params) = build_where(f, now, options, local);
-    if projection == Projection::Recent {
+    if let Projection::Ids(Some(offset)) = projection {
         // Bound the work even for no hits. The publication index covers this
         // subquery, including the ID tie-breaker at the boundary.
         where_clauses.push(format!(
-            "e.rowid IN (SELECT e.rowid FROM episode AS e ORDER BY {} LIMIT 2048)",
+            "e.rowid IN (SELECT e.rowid FROM episode AS e ORDER BY {} LIMIT ? OFFSET ?)",
             order_by(view.sort)
         ));
+        params.push(SqlParam::Int(SEARCH_WINDOW as i64));
+        params.push(SqlParam::Int(offset as i64));
     }
     let needs_subscription = !options.all_subscribed || f.text.is_some();
     let needs_episode_state = !options.all_subscribed || f.played.is_some() || f.starred.is_some();
 
     // A full local text scan needs the notes on every row. Walking the
     // publication index instead causes random reads across the whole database.
-    let scan = local && projection == Projection::Ids && !options.use_fts5 && f.text.is_some();
+    let scan =
+        local && projection == Projection::Ids(None) && !options.use_fts5 && f.text.is_some();
     let mut joins = vec![if scan {
         "FROM episode e NOT INDEXED"
     } else {

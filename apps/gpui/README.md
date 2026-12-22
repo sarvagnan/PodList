@@ -284,13 +284,21 @@ At 1M the compact client showed the first server page and full count 0.51–1.40
 
 #### First matches and complete counts
 
-Once the catalogue is local, search no longer waits for a server count while indexing continues. For newest-first searches at the top of a Library with more than 20,000 Episodes, the client checks the newest 2,048 Episodes with the same filters and shows up to 192 matching rows. It labels this first page while checking older Episodes. Select All becomes available when the count is final. An empty first page never establishes that there are no matches. Older-only matches and other sort orders still need the full query.
+Once the catalogue is local, newest-first searches at the top of a Library with more than 20,000 Episodes check the latest 2,048 Episodes first. If there are no matches and indexing is still underway, the client checks up to three more windows of 2,048 in the same database snapshot. It shows up to 192 matches from the first nonempty window, with a provisional count.
+
+If those windows miss during indexing, a global search can also send its query to the paired PodList server. The local scan continues independently. The client ignores server previews with different catalogue or state cursors, or when local edits are waiting to sync. Offline, an older match beyond those windows can still wait for the full query. Other sort orders need the full query too. Only the local result finalizes the count.
+
+Select All during a preview selects every match, including those still being found. Bulk edits wait for the local ordering. If the preview disagrees with that ordering, the client cancels the edit and asks for a new selection. Selecting a range manually keeps it limited to those rows.
 
 The full Library search scans the Episode table in storage order while more than half of the rows are waiting for indexing. It avoids assembling a candidate list of nearly every row and fetching each by ID. Once more notes are indexed the regular FTS query takes over. The index and search run independently.
 
 For a fresh profile run `bench/cold.mjs` with `--index --second`. The first `search` step during import can still be a partial server fallback. After import, `local-search` measures the first populated draw for `railways`. Add `local-search-remaining` for time to the complete count. The corresponding `local-broad` steps use `episode 77`. The harness checks the first matching Episode before and after the count completes.
 
 The [22 December search measurements](bench/search-2026-12-22.jsonl) used two fresh million-Episode profiles and two immediate relaunches on the same Mac. During indexing, `railways` showed 192 matches in 57 and 35 ms and finished counting 166,666 in 13.56 and 12.28 s. Previously it showed nothing for 18.71 and 18.38 s. `episode 77` showed 38 matches in 24 and 41 ms and finished counting 64,503 in 4.68 and 4.92 s. Machine load varied. These measure a hidden GPUI window drawing against a synthetic server on loopback, excluding human input, display presentation and remote network latency.
+
+The [older search runs](bench/older-search-2026-12-22.jsonl) used the same harness with 100,000 Episodes on loopback. On two fresh imports with indexing in progress, query `3100` showed the first of 20 matches in 18 and 35 ms. Query `100000` matched only the oldest Episode and showed it in 35 and 33 ms using the paired server. On two indexed relaunches the oldest match took 12 and 20 ms locally. The harness also selects all during both common searches and checks that the selection reaches the final count, then clears on a new search.
+
+A separate database-only measurement on a copy of the million-Episode seed with 942,144 rows awaiting indexing found the first `3100` match in 90 ms and all 300 in 14.06 s. This used the release Rust core without a running indexer, server or UI. It measures a single run, with no guarantee of a cold disk.
 
 #### Earlier first-use measurements
 

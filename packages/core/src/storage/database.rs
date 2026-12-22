@@ -1179,12 +1179,37 @@ impl LocalDatabase {
     ) -> Result<Vec<String>, StorageError> {
         let mut prefix = input.clone();
         prefix.limit = Some(prefix.limit.unwrap_or(i64::MAX).min(limit as i64));
-        let Some(compiled) =
-            view_query::compile_recent_search(&prefix, now, self.all_subscribed()?)
-        else {
-            return Ok(Vec::new());
-        };
-        self.read_view_ids(compiled)
+        // Keep a single snapshot so inserts cannot move a boundary between windows.
+        let _snapshot = self
+            .conn
+            .is_autocommit()
+            .then(|| self.conn.unchecked_transaction())
+            .transpose()?;
+        let subscribed = self.all_subscribed()?;
+        // A finished index is fast for sparse hits. While it is catching up, look
+        // a little further before falling back to the full sequential scan. Do
+        // not walk the entire publication index on a miss (random notes reads).
+        for window in 0..4 {
+            let offset = window * view_query::SEARCH_WINDOW;
+            let Some(compiled) =
+                view_query::compile_recent_search(&prefix, now, subscribed, offset)
+            else {
+                break;
+            };
+            let ids = self.read_view_ids(compiled)?;
+            if !ids.is_empty() || (window == 0 && !self.search_pending()?) {
+                return Ok(ids);
+            }
+        }
+        Ok(Vec::new())
+    }
+
+    pub(crate) fn search_pending(&self) -> Result<bool, StorageError> {
+        Ok(self.conn.query_row(
+            "SELECT EXISTS (SELECT 1 FROM episode_search_pending)",
+            [],
+            |row| row.get(0),
+        )?)
     }
 
     fn read_view_ids(

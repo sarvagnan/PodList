@@ -45,6 +45,20 @@ const HEDGE: Duration = Duration::from_millis(1_500);
 /// How long a large list may look for the selected Episode before showing its top.
 const SEEK: Duration = Duration::from_millis(400);
 
+impl Cursors {
+    fn matches_replica(self, db: &LocalDatabase) -> bool {
+        let cursor = |key| {
+            db.get_meta(key)
+                .ok()
+                .flatten()
+                .and_then(|v| v.parse::<i64>().ok())
+        };
+        cursor("libraryCursor") == Some(self.library)
+            && cursor("userCursor") == Some(self.state)
+            && !db.has_outbox().unwrap_or(true)
+    }
+}
+
 enum Source {
     Server {
         input: Box<ViewQueryInput>,
@@ -323,8 +337,7 @@ impl SessionActor {
             };
         };
         let searching = input.filter.text.is_some();
-        // A complete replica can search pending rows directly. Racing a full
-        // server count against the same local scan just delays the first page.
+        // A complete replica always tries the local search first.
         if usable && !self.catalogue_complete() {
             return ListSource::Server(Box::new(input));
         }
@@ -760,8 +773,55 @@ impl SessionActor {
         });
     }
 
+    /// A deep search miss during local indexing can use the paired server's index.
+    /// Only global searches with no local edits qualify. The local read continues
+    /// and remains authoritative for the order, total and any deferred edits.
+    fn ask_for_search_prefix(&mut self, request: u64, input: Box<ViewQueryInput>) {
+        if self.waiting_on(request)
+            && self.server.is_some()
+            && self.library_error.is_empty()
+            && !self.browse.server_lost
+            && self.browse.replica_for.as_ref() != Some(&self.nav())
+            && self.catalogue_complete()
+            && self
+                .db
+                .as_ref()
+                .is_some_and(|db| db.has_outbox().is_ok_and(|pending| !pending))
+        {
+            self.ask(Job::List {
+                request,
+                input,
+                offset: 0,
+            });
+        }
+    }
+
+    fn search_prefix_loaded(&mut self, request: u64, page: ListPage) {
+        let Some(db) = self.db.as_ref() else { return };
+        if page.offset != 0
+            || page.rows.is_empty()
+            || page.rows.len() > PAGE
+            || page.rows.len() > page.total
+            || !page.cursors.matches_replica(db)
+        {
+            return;
+        }
+        let Some(input) = self.current_input() else {
+            return;
+        };
+        let mut window = Window::new(request, Source::Replica { input, now: 0 }, page.rows.len());
+        window.insert(0, page.rows, 0);
+        self.top_loaded(window);
+    }
+
     pub(super) fn server_list_loaded(&mut self, request: u64, result: Result<ListPage, SyncError>) {
         if !self.waiting_on(request) {
+            return;
+        }
+        if self.browse.pending.as_ref().is_some_and(|p| !p.server) {
+            if let Ok(page) = result {
+                self.search_prefix_loaded(request, page);
+            }
             return;
         }
         let Some(pending) = self.browse.pending.take() else {
@@ -1296,17 +1356,31 @@ impl SessionActor {
             "podlist-list-order",
             move || {
                 let db = cancel.open(&path)?;
-                if let Some((request, input, now, offset)) = top
-                    && let Some((total, ids)) = first_page(&db, &input, now, offset)
-                    && let Ok(rows) = db.summaries_by_ids(&ids, None)
-                {
-                    let mut window = Window::new(request, Source::Replica { input, now }, total);
-                    window.near = offset;
-                    window.insert(offset, rows, offset);
-                    let _ = msg_tx.try_send(super::InternalMsg::Task {
-                        profile_epoch: epoch,
-                        run: Box::new(move |actor| actor.top_loaded(window)),
-                    });
+                if let Some((request, input, now, offset)) = top {
+                    if let Some((total, ids)) = first_page(&db, &input, now, offset)
+                        && let Ok(rows) = db.summaries_by_ids(&ids, None)
+                    {
+                        let mut window =
+                            Window::new(request, Source::Replica { input, now }, total);
+                        window.near = offset;
+                        window.insert(offset, rows, offset);
+                        let _ = msg_tx.try_send(super::InternalMsg::Task {
+                            profile_epoch: epoch,
+                            run: Box::new(move |actor| actor.top_loaded(window)),
+                        });
+                    } else if offset == 0
+                        && matches!(query, EpisodeListQuery::Search { .. })
+                        && input.filter.text.is_some()
+                        && db.search_pending().unwrap_or(false)
+                    {
+                        let _ = msg_tx.try_send(super::InternalMsg::Task {
+                            profile_epoch: epoch,
+                            run: Box::new(move |actor| actor.ask_for_search_prefix(request, input)),
+                        });
+                    }
+                }
+                if cancel.stopped.load(Ordering::Acquire) {
+                    return None;
                 }
                 let ids = db.list_episode_ids(&query).ok()?;
                 Some((query, ids))
@@ -1437,6 +1511,8 @@ impl SessionActor {
             return;
         };
         if selection.generation != self.generation
+            || (selection.all_matches
+                && (!window.search_preview() || selection.ranges != [[0, window.total]]))
             || selection
                 .ranges
                 .iter()
@@ -1595,6 +1671,35 @@ mod tests {
             website_url: None,
             audio_url: String::new(),
         }
+    }
+
+    #[test]
+    fn search_assist_requires_matching_snapshots()
+    -> Result<(), crate::storage::database::StorageError> {
+        let db = LocalDatabase::open_in_memory()?;
+        let cursors = Cursors {
+            library: 7,
+            state: 4,
+        };
+        assert!(!cursors.matches_replica(&db));
+        db.set_meta("libraryCursor", "7")?;
+        db.set_meta("userCursor", "4")?;
+        assert!(cursors.matches_replica(&db));
+        assert!(
+            !Cursors {
+                library: 8,
+                ..cursors
+            }
+            .matches_replica(&db)
+        );
+        assert!(
+            !Cursors {
+                state: 5,
+                ..cursors
+            }
+            .matches_replica(&db)
+        );
+        Ok(())
     }
 
     #[test]

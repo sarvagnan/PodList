@@ -451,6 +451,7 @@ fn episode_order_paging_and_batch_selection_over_500_rows() {
     assert_eq!(last_block.last().unwrap().id, "ep-499");
 
     let batch = BatchSelection {
+        all_matches: false,
         generation: 7,
         ranges: vec![[0, 2], [498, 500]],
         target: String::new(),
@@ -461,12 +462,30 @@ fn episode_order_paging_and_batch_selection_over_500_rows() {
 
     // Stale generation is safely rejected.
     let stale = BatchSelection {
+        all_matches: false,
         generation: 6,
         ranges: vec![[0, 1]],
         target: String::new(),
         boundary: None,
     };
     assert!(order.resolve_batch(&stale).is_none());
+
+    // The view can finish before an action on its preview reaches the session.
+    // A manual range covering every visible match must remain a range.
+    let mut search = order.clone();
+    search.query = EpisodeListQuery::Search {
+        query: "episode".into(),
+    };
+    let mut preview = BatchSelection {
+        ranges: vec![[0, 2]],
+        ..batch.clone()
+    };
+    assert_eq!(search.resolve_batch(&preview).unwrap(), search.ids[..2]);
+    preview.all_matches = true;
+    assert_eq!(search.resolve_batch(&preview).unwrap(), search.ids);
+    assert!(order.resolve_batch(&preview).is_none());
+    preview.generation = 6;
+    assert!(search.resolve_batch(&preview).is_none());
 
     // Download record + file store + artwork cache + plain show notes.
     db.record_download(&DownloadRecord {

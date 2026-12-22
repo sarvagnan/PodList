@@ -42,7 +42,7 @@ impl Client {
         if let Some(t) = self.docked().cloned() {
             return body.child(self.docked_editor(&t, cx));
         }
-        if self.multi.count() > 1 || self.menu {
+        if self.multi.is_batch() || self.menu {
             return body.child(self.batch_panel(cx));
         }
         let Some(r) = self.shown() else {
@@ -388,7 +388,11 @@ impl Client {
                         div()
                             .text_size(px(20. * p.zoom))
                             .font_weight(FontWeight::SEMIBOLD)
-                            .child(format!("{count} selected")),
+                            .child(if batch.rows.all_matches {
+                                "All matches selected".to_string()
+                            } else {
+                                format!("{count} selected")
+                            }),
                     )
                     .child(
                         p.button("Done")
@@ -400,7 +404,9 @@ impl Client {
                             })),
                     ),
             );
-        if count == 1
+        if batch.rows.all_matches {
+            panel = panel.child(p.sub("Actions apply to all matches when search finishes."));
+        } else if count == 1
             && let Some(row) = self.current()
         {
             let (id, list) = (row.id.clone(), self.playlist().to_owned());

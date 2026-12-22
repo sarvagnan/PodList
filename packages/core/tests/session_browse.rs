@@ -781,12 +781,41 @@ fn a_large_search_shows_matches_before_the_complete_count() {
     assert_eq!(s.library.generation, generation);
     assert_eq!(s.row(118_799).id, id(119_999));
     assert_eq!(count(&server, "/api/reads/filter"), 0);
+    // First match is outside the initial 2,048. Do not wait for the count.
+    s.send("search", "", "3100", 0.0);
+    s.list("older prefix", |l| l.query == "3100" && l.total > 0);
+    assert_eq!(s.library.rows[0].id, id(3100));
+    assert!(
+        s.library.search_preview,
+        "waited for the complete older result"
+    );
+    let older = s.library.generation;
+    s.list("older count", |l| l.query == "3100" && !l.search_preview);
+    assert_eq!(s.library.generation, older);
+    assert_eq!(
+        s.library.total,
+        (0..120_000)
+            .filter(|n| n.to_string().contains("3100"))
+            .count()
+    );
+    assert_eq!(count(&server, "/api/reads/filter"), 0);
     s.send("search", "", "119999", 0.0);
     s.list("old hit outside recent results", |l| {
         l.query == "119999" && l.total > 0
     });
     assert_eq!(s.library.rows[0].id, id(119_999));
+    if s.library.search_preview {
+        s.list("oldest count", |l| l.query == "119999" && !l.search_preview);
+    }
+    assert_eq!(s.library.total, 1);
+    assert_eq!(count(&server, "/api/reads/filter"), 1);
+    // A failed assist must leave the local query running.
+    server.lock().unwrap().lists_fail = true;
+    s.send("search", "", "119998", 0.0);
+    s.list("local fallback", |l| l.query == "119998" && l.total > 0);
+    assert_eq!(s.library.rows[0].id, id(119_998));
     assert!(!s.library.search_preview);
+    assert!(s.errors.is_empty());
     s.quit();
 }
 
@@ -821,8 +850,14 @@ fn a_large_replica_opens_at_once_and_keeps_its_place_as_the_order_arrives() {
     s.send("search", "", "rare", 0.0);
     s.list("recent hits", |l| l.query == "rare" && l.search_preview);
     assert_eq!(s.library.rows[0].id, id(7));
+    let all = json!({"generation": s.library.generation, "ranges": [[0, s.library.total]], "allMatches": true});
+    s.send("batch", "star", &all.to_string(), 0.);
     s.list("search", |l| l.query == "rare" && l.total == 300);
     assert!(!s.library.search_preview);
+    s.list("star all", |l| {
+        l.query == "rare" && l.rows.first().is_some_and(|r| r.starred)
+    });
+    assert!(s.row(299).starred, "only the preview was starred");
     s.quit();
 }
 

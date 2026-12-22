@@ -402,7 +402,16 @@ impl Client {
             self.covers.get_mut().clear();
             self.notes_cache = Default::default();
         }
-        if navigated || next.revision != lib.revision || next.total != lib.total {
+        if lib.search_preview && !navigated && next.generation == lib.generation {
+            // A verified prefix keeps its generation. Explicit ranges stay put.
+            if self.multi.all_matches {
+                self.multi = Selection::all(next.total, next.search_preview);
+            }
+        } else if navigated
+            || next.revision != lib.revision
+            || next.total != lib.total
+            || self.multi.all_matches
+        {
             self.multi = Selection::default();
             self.menu = false;
         }
@@ -500,15 +509,10 @@ impl Client {
     }
 
     fn select_all(&mut self) {
-        if self.library.search_preview {
-            self.message = "Wait for search to finish before selecting all Episodes.".into();
-            return;
-        }
         if self.library.total > 0 {
             self.expanded = false;
             self.inspector_hidden = false;
-            self.multi = Selection::single(0);
-            self.multi.extend(self.library.total - 1, 0);
+            self.multi = Selection::all(self.library.total, self.library.search_preview);
         }
     }
 

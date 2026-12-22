@@ -283,6 +283,14 @@ async fn cold(h: WindowHandle<Client>, cx: &mut AsyncApp) {
                 let correct_top =
                     |c: &Client| c.ranges.get(0).is_some_and(|r| r.title.ends_with(&suffix));
                 assert!(h.read_with(cx, |c, _| correct_top(c)).unwrap());
+                if !prefix.is_empty() {
+                    h.update(cx, |c, _, cx| {
+                        c.select_all();
+                        assert_eq!(c.multi.count(), c.library.total);
+                        cx.notify();
+                    })
+                    .unwrap();
+                }
                 until(cx, &format!("{prefix}{step}-remaining"), &|c| {
                     c.library.query == query
                         && !c.library.search_preview
@@ -290,6 +298,31 @@ async fn cold(h: WindowHandle<Client>, cx: &mut AsyncApp) {
                         && correct_top(c)
                 })
                 .await;
+                if !prefix.is_empty() {
+                    h.read_with(cx, |c, _| {
+                        assert_eq!(c.multi.count(), c.library.total);
+                        assert!(!c.multi.all_matches);
+                    })
+                    .unwrap();
+                }
+            }
+        }
+        if !prefix.is_empty() && count >= 10_000 {
+            for (step, number) in [("older", 3100), ("oldest", count)] {
+                let query = number.to_string();
+                let suffix = format!("— Episode {number}");
+                send("search", "", &query, 0.);
+                until(cx, step, &|c| {
+                    c.library.query == query
+                        && c.ranges.get(0).is_some_and(|r| r.title.ends_with(&suffix))
+                })
+                .await;
+                until(cx, &format!("{step}-remaining"), &|c| {
+                    c.library.query == query && !c.library.search_preview && c.library.total > 0
+                })
+                .await;
+                h.read_with(cx, |c, _| assert_eq!(c.multi.count(), 0))
+                    .unwrap();
             }
         }
         send("search", "", "", 0.);

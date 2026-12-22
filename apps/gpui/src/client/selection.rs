@@ -3,8 +3,23 @@
 pub struct Selection {
     pub spans: Vec<[usize; 2]>,
     anchor: Option<usize>,
+    /// Select All during a search includes matches that have not arrived yet.
+    pub all_matches: bool,
 }
 impl Selection {
+    pub fn all(total: usize, preview: bool) -> Self {
+        if total == 0 {
+            return Self::default();
+        }
+        Self {
+            spans: vec![[0, total]],
+            anchor: Some(0),
+            all_matches: preview,
+        }
+    }
+    pub fn is_batch(&self) -> bool {
+        self.all_matches || self.count() > 1
+    }
     pub fn count(&self) -> usize {
         self.spans.iter().map(|[a, b]| b - a).sum()
     }
@@ -15,13 +30,16 @@ impl Selection {
         Self {
             spans: vec![[i, i + 1]],
             anchor: Some(i),
+            all_matches: false,
         }
     }
     pub fn extend(&mut self, i: usize, fallback: usize) {
+        self.all_matches = false;
         let a = *self.anchor.get_or_insert(fallback);
         self.spans = vec![[a.min(i), a.max(i) + 1]];
     }
     pub fn toggle(&mut self, i: usize) {
+        self.all_matches = false;
         self.anchor = Some(i);
         let n = self.spans.partition_point(|&[_, b]| b <= i);
         if let Some(&[a, b]) = self.spans.get(n)
@@ -63,4 +81,19 @@ fn range_selection() {
     assert_eq!(s.spans, [[0, 1_000_000]]);
     s.extend(12, 0);
     assert_eq!(s.spans, [[12, 16]]);
+}
+
+#[test]
+fn only_explicit_select_all_follows_a_growing_preview() {
+    let mut one = Selection::all(1, true);
+    assert!(one.is_batch());
+    one.toggle(0);
+    assert!(!one.all_matches);
+    assert_eq!(one.count(), 0);
+
+    let mut selection = Selection::all(192, true);
+    selection.extend(191, 0);
+    assert!(!selection.all_matches);
+    assert_eq!(selection.spans, [[0, 192]]);
+    assert!(!Selection::all(1_000_000, false).all_matches);
 }

@@ -417,7 +417,7 @@ impl Client {
         self.queue
             .inspect
             .as_ref()
-            .filter(|_| self.opened && browsing && !self.menu && self.multi.count() <= 1)
+            .filter(|_| self.opened && browsing && !self.menu && !self.multi.is_batch())
     }
 
     /// What the Episode panel shows: the opened Entry, else the list's selection.

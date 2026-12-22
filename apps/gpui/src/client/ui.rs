@@ -731,7 +731,7 @@ impl Client {
                 || self.opened
                 || self.docked().is_some()
                 || self.menu
-                || self.multi.count() > 1)
+                || self.multi.is_batch())
     }
 
     pub(super) fn toggle_inspector(&mut self) {
@@ -1654,7 +1654,7 @@ impl Client {
         }
         let lib = &self.library;
         let browsing = matches!(lib.scope.as_str(), "all" | "downloads" | "view" | "podcast");
-        let editing = self.docked().is_some() || self.menu || self.multi.count() > 1;
+        let editing = self.docked().is_some() || self.menu || self.multi.is_batch();
         let p = self.colors;
         let content = if browsing && !self.opened && !editing {
             self.target_panel(cx)
@@ -1977,7 +1977,7 @@ impl Batch {
         if self.rows.spans.is_empty() {
             return;
         }
-        let payload = serde_json::json!({"generation": self.generation,"ranges":self.rows.spans,"target":target,"boundary":boundary});
+        let payload = serde_json::json!({"generation": self.generation,"ranges":self.rows.spans,"allMatches":self.rows.all_matches,"target":target,"boundary":boundary});
         send("batch", action, &payload.to_string(), 0.);
     }
 }
@@ -1991,7 +1991,11 @@ impl Render for Batch {
             .text_color(rgb(p.on_accent))
             .px_3()
             .py_2()
-            .child(format!("{n} Episode{}", if n == 1 { "" } else { "s" }))
+            .child(if self.rows.all_matches {
+                "All matches".to_string()
+            } else {
+                format!("{n} Episode{}", if n == 1 { "" } else { "s" })
+            })
     }
 }
 impl Client {

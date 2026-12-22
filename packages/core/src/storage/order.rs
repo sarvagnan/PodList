@@ -93,6 +93,9 @@ impl EpisodeListQuery {
 pub struct BatchSelection {
     pub generation: u64,
     pub ranges: Vec<[usize; 2]>,
+    /// Explicit Select All on a provisional search, never inferred from its length.
+    #[serde(default, rename = "allMatches")]
+    pub all_matches: bool,
     #[serde(default)]
     pub target: String,
     #[serde(default)]
@@ -173,6 +176,22 @@ impl EpisodeOrder {
     pub fn resolve_batch(&self, selection: &BatchSelection) -> Option<Vec<String>> {
         if selection.generation != self.generation {
             return None;
+        }
+        if selection.all_matches {
+            // Commands may arrive either side of the preview handoff.
+            let [[0, end]] = selection.ranges.as_slice() else {
+                return None;
+            };
+            if *end == 0
+                || *end > self.count()
+                || !self
+                    .query
+                    .view_input()
+                    .is_some_and(|(input, _)| input.filter.text.is_some())
+            {
+                return None;
+            }
+            return Some(self.ids.clone());
         }
         let mut resolved = Vec::new();
         let mut end = 0usize;
