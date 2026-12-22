@@ -61,14 +61,6 @@ struct PhoneLibrary: View {
     @State private var sharedEpisode: BrowseEpisode?
     @State private var sections: [BrowseSection] = []
     @State private var playlists: [BrowseItem] = []
-    @State private var libraryEmpty = false
-    /// Selection is keyed by destination and Episode ID; the held values are the rebuilt ones.
-    @State private var destination: Destination?
-    @State private var item: BrowseItem?
-    @State private var episodeID: String?
-    @State private var episode: BrowseEpisode?
-    @State private var list = BrowseEpisodeList()
-    @State private var nowPlaying = false
     @State private var addingPodcast = false
     @State private var showingSettings = false
     @State private var episodeToAdd: BrowseEpisode?
@@ -84,7 +76,10 @@ struct PhoneLibrary: View {
                     perform(action.id, for: episode, downloadLabel: action.label)
                 }
             } else {
-                tablet
+                PadLibrary(app: app, sections: sections, linkedDestination: $linkedDestination, settings: { showingSettings = true },
+                           subscribe: { feedAddress = ""; addingPodcast = true }) { action, episode in
+                    perform(action.id, for: episode, downloadLabel: action.label)
+                }
             }
         }
         .task(id: alertView) {
@@ -98,9 +93,7 @@ struct PhoneLibrary: View {
             guard !Task.isCancelled, request == incoming, app.database === db else { return }
             incoming = nil
             switch result {
-            case .destination(let value):
-                if UIDevice.current.userInterfaceIdiom == .phone { linkedDestination = value }
-                else { destination = value }
+            case .destination(let value): linkedDestination = value
             case .preview(let row): sharedEpisode = row
             case .podcast(let feed): feedAddress = feed; addingPodcast = true
             case .failure(let message): episodeActionFailure = message
@@ -113,11 +106,6 @@ struct PhoneLibrary: View {
         .sheet(item: $episodeToAdd) { episode in
             if let editing = app.editing {
                 PhoneAddToPlaylist(episode: episode, playlists: playlists, library: app.library, editing: editing)
-            }
-        }
-        .sheet(isPresented: $nowPlaying) {
-            if let playback = app.playback {
-                CompactNowPlaying(playback: playback).presentationDetents([.large]).presentationDragIndicator(.visible)
             }
         }
         .sheet(isPresented: $addingPodcast) {
@@ -139,72 +127,13 @@ struct PhoneLibrary: View {
             }
             sections = app.browseSections([.views, .playlists, .subscriptions])
             playlists = sections.first { $0.kind == .playlists }?.items ?? []
-            libraryEmpty = sections.allSatisfy { $0.items.isEmpty }
         }
     }
 
     private var pendingLink: PhoneIncoming? {
         guard app.library?.snapshot.isReady == true, !sections.isEmpty, !showingSettings,
-              !addingPodcast, !nowPlaying, sharedEpisode == nil, episodeToAdd == nil else { return nil }
+              !addingPodcast, sharedEpisode == nil, episodeToAdd == nil else { return nil }
         return incoming
-    }
-
-    private var tablet: some View {
-        NavigationSplitView {
-            PhoneSidebar(sections: sections, isEmpty: libraryEmpty, selection: $destination)
-                .navigationTitle("PodList")
-                // Standalone pull to refresh is a manual feed refresh: it checks the feeds that are due
-                // and says when the others were checked. With a server it syncs.
-                .refreshable {
-                    if app.isStandalone { await app.refreshFeeds(.all) } else { await app.sync() }
-                }
-                .safeAreaInset(edge: .bottom, spacing: 0) {
-                    if let status = app.feedRefreshIssue?.message ?? app.feedRefreshStatus {
-                        Text(status).font(.footnote).foregroundStyle(.secondary)
-                            .frame(maxWidth: .infinity, alignment: .leading).padding(.horizontal).padding(.vertical, 6)
-                    }
-                }
-                .toolbar {
-                    Button("Settings", systemImage: "gearshape") { showingSettings = true }
-                    if app.isStandalone {
-                        Button("Add Podcast", systemImage: "plus") { feedAddress = ""; addingPodcast = true }
-                    }
-                }
-        } content: {
-            PhoneEpisodeList(app: app, list: list, item: item, selection: $episodeID,
-                             swipes: app.episodeSwipePreferences.settings) { item, episode in
-                perform(item.id, for: episode, downloadLabel: item.label)
-            }
-        } detail: {
-            if let episode {
-                PhoneEpisodeDetails(app: app, episode: episode) { perform(.play, for: episode) }
-            } else {
-                ContentUnavailableView("No Episode Selected", systemImage: "waveform")
-            }
-        }
-        .safeAreaInset(edge: .bottom, spacing: 0) {
-            VStack(spacing: 0) {
-                if let editing = app.editing { PhoneEpisodeEditStatus(app: app, editing: editing) }
-                if let playback = app.playback { CompactMiniPlayer(playback: playback) { nowPlaying = true } }
-            }
-        }
-        .onChange(of: sections, initial: true) {
-            item = LibraryBrowse.item(destination, in: sections)
-            if item == nil { destination = nil }
-        }
-        .onChange(of: destination) {
-            item = LibraryBrowse.item(destination, in: sections)
-            episodeID = nil
-        }
-        .onChange(of: episodeID) { selectEpisode() }
-        .onChange(of: list.episodes) { if episodeID != nil { selectEpisode() } }
-    }
-
-    /// Keeps the held Episode when a reload drops it, so its details stay open.
-    private func selectEpisode() {
-        guard let episodeID else { episode = nil; return }
-        if let current = list.episodes.first(where: { $0.id == episodeID }) { episode = current }
-        else if episode?.id != episodeID { episode = nil }
     }
 
     private func perform(_ action: EpisodeSwipeAction, for episode: BrowseEpisode, downloadLabel: EpisodeSwipeLabel? = nil) {
@@ -305,72 +234,12 @@ private struct PhoneFeedCheckInterval: View {
     private func save(_ minutes: Int64) { draft.saveFeedCheck(minutes, using: editing) }
 }
 
-struct PhoneSidebar: View {
-    let sections: [BrowseSection]
-    let isEmpty: Bool
-    @Binding var selection: Destination?
-
-    var body: some View {
-        List(selection: $selection) {
-            ForEach(sections) { section in
-                Section(section.title) {
-                    ForEach(section.items) { item in
-                        NavigationLink(value: item.destination) {
-                            Label(item.title, systemImage: Self.symbol(section.kind, active: item.active))
-                        }
-                    }
-                }
-            }
-        }
-        .overlay {
-            if isEmpty {
-                ContentUnavailableView("Your Library Is Empty", systemImage: "books.vertical",
-                                       description: Text("Subscriptions, Views and Playlists appear here after they sync."))
-            }
-        }
-    }
-
+enum PhoneSidebar {
     static func symbol(_ kind: BrowseSection.Kind, active: Bool) -> String {
         switch kind {
         case .views: "line.3.horizontal.decrease.circle"
         case .playlists: active ? "play.circle.fill" : "list.bullet"
         case .subscriptions: "dot.radiowaves.left.and.right"
-        }
-    }
-}
-
-struct PhoneEpisodeList: View {
-    let app: ApplicationModel
-    let list: BrowseEpisodeList
-    let item: BrowseItem?
-    @Binding var selection: String?
-    let swipes: EpisodeSwipeSettings
-    let perform: (BrowseEpisodeActions.Item, BrowseEpisode) -> Void
-
-    var body: some View {
-        Group {
-            if item == nil {
-                ContentUnavailableView("Choose a View or Playlist", systemImage: "sidebar.left")
-            } else if list.destination != item?.destination {
-                ProgressView()
-            } else if list.episodes.isEmpty {
-                if list.loading { ProgressView() }
-                else if list.failed { CompactPageFooter(app: app, list: list) }
-                else { ContentUnavailableView("No Episodes", systemImage: "waveform") }
-            } else {
-                List(selection: $selection) {
-                    ForEach(list.episodes) { episode in
-                        PhoneEpisodeLink(app: app, episode: episode, swipes: swipes) { perform($0, episode) }
-                    }
-                    CompactPageFooter(app: app, list: list)
-                }
-            }
-        }
-        .navigationTitle(item?.title ?? "")
-        .navigationBarTitleDisplayMode(.inline)
-        .task(id: CompactListKey(destination: item?.destination, library: app.library?.snapshotIdentity)) {
-            guard let destination = item?.destination else { return }
-            await list.follow(destination, app: app)
         }
     }
 }

@@ -4,6 +4,9 @@ import Observation
 import PodListAutomation
 import PodListData
 import PodListDomain
+#if canImport(UIKit)
+import UIKit
+#endif
 
 @MainActor
 public protocol ConnectionStore: AnyObject {
@@ -28,16 +31,40 @@ public final class UserDefaultsConnectionStore: ConnectionStore {
     }
 }
 
+/// What this Device is called in feedback text, e.g. "Downloaded on this iPhone".
+enum ThisDevice {
+    @MainActor static var kind: String {
+        #if os(iOS)
+        UIDevice.current.userInterfaceIdiom == .pad ? "iPad" : "iPhone"
+        #elseif os(tvOS)
+        "Apple TV"
+        #else
+        "Mac"
+        #endif
+    }
+}
+
 public enum ConnectionValidation {
     public static func address(_ input: String) throws -> ServerAddress {
         // Local HTTP is for the repository's demo server. Other servers require HTTPS.
         try ServerAddress(input, allowInsecureLocalhost: true)
     }
+    /// The name a pairing gives this Device in the server's Devices list.
+    @MainActor static var deviceName: String {
+        Bundle.main.bundleIdentifier == "app.podlist.gpui" ? "PodList GPUI" : "PodList on " + ThisDevice.kind
+    }
+    private static var unpairedMessage: String {
+        #if os(macOS)
+        "Pair this Mac under Settings → Server Connection using a new device link."
+        #else
+        "Pair this device: paste a new pairing link or code from Settings → Devices on your server."
+        #endif
+    }
     public static func message(for error: any Error) -> String {
         LibraryMessages.log(error, operation: "Open or sync Library")
         if let failure = error as? SyncCompatibilityFailure { return failure.message }
         if let error = error as? ServerAccess.Failure { return error.localizedDescription }
-        if let failure = error as? HttpFailure, failure.status == 401 { return "Pair this Mac under Settings → Server Connection using a new device link." }
+        if let failure = error as? HttpFailure, failure.status == 401 { return unpairedMessage }
         if let failure = error as? HttpFailure, failure.status == 403 { return "Check administrator access or create a fresh pairing code." }
         if let failure = error as? HttpFailure { return "The server returned HTTP \(failure.status). Try again." }
         if error is SyncResponseFailure { return "The server response could not be read. Check the server address and try again. If it keeps failing, check for updates." }
@@ -99,7 +126,7 @@ public final class ApplicationModel {
         let code = pairingInput.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !code.isEmpty else { return }
         pairingInput = ""
-        try await ServerAccess.pair(address, input: code, name: Bundle.main.bundleIdentifier == "app.podlist.gpui" ? "PodList GPUI" : "PodList on Mac")
+        try await ServerAccess.pair(address, input: code, name: ConnectionValidation.deviceName)
     }
     public func pairCurrentServer() async {
         guard !connecting, let origin else { return }
@@ -1125,10 +1152,17 @@ public final class ApplicationModel {
         for (id, stored) in completed {
             let title = titles[id] ?? "Episode"
             if stored {
-                editing?.showNotice("Downloaded \(title) on this Mac.")
+                editing?.showNotice("Downloaded \(title) on this \(ThisDevice.kind).")
             } else {
+                #if os(iOS)
+                // The phone has no download sidebar: show the failure in the bar with Retry.
+                downloadRetry = .request(id)
+                downloadError = nil
+                downloadError = "Could not download \(title). Check your connection and retry."
+                #else
                 announcements.error(nil)
                 announcements.error("Could not download \(title). Check your connection and retry.")
+                #endif
             }
         }
     }

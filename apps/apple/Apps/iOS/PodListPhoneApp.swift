@@ -62,10 +62,16 @@ struct PodListPhoneApp: App {
         WindowGroup {
             PhoneWindow()
         }
+        .commands { PadCommands() }
         .onChange(of: scenePhase) { _, phase in
             // Keep the listening tail when the app leaves the screen.
             if phase == .active { Task { await LibraryFocus.refresh() } }
             if phase == .background { PodListSession.app.playback?.flush() }
+        }
+        // iPad windows opened on a View, Playlist or podcast. Each keeps its
+        // own place; the Library and the one player stay app-wide.
+        WindowGroup(id: PadWindow.library, for: URL.self) { $link in
+            PhoneWindow().environment(\.padWindowLink, link)
         }
     }
 }

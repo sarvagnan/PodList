@@ -154,7 +154,12 @@ The iPhone uses [four tabs](../../docs/design/iphone.md). The iPad, Apple TV and
 interfaces still have separate parity and verification work. The Xcode project packages the
 apps, the phone simulator test host, the Share extension and the widget bundle.
 Regenerate `Apps/PodListApps.xcodeproj` with
-`xcodegen generate` in `Apps/` after changing it. With the module-cache environment above:
+`xcodegen generate` in `Apps/` after changing it. The iOS apps link the Rust core's iOS
+static library, which `swift build` doesn't make: build it first with
+`sh ../../scripts/core/build-ios.sh` (simulator and device, into `.build/core/<SDK>`; two jobs by
+default). Simulator builds are arm64 only. `scripts/iphone-tour.sh` runs it itself, and runs the
+iPad tour with `PODLIST_TOUR=pad`. The Apple TV app doesn't link yet: there is no tvOS build of
+the Rust core. With the module-cache environment above:
 
 ```sh
 xcodebuild build -project Apps/PodListApps.xcodeproj -scheme PodListPhone \
@@ -165,7 +170,9 @@ xcodebuild build -project Apps/PodListApps.xcodeproj -scheme PodListTV \
 
 - **PodListPhone** (`app.podlist.ios`) opens a Standalone or server Library. The iPhone
   has Views, Playlists, Library and Search tabs with separate navigation history, a mini
-  player and a Now Playing drawer. The iPad uses a split view. The [isolated phone
+  player and a Now Playing drawer. The [iPad](../../docs/design/ipad.md) uses one split view
+  (sidebar, list, details) that collapses in narrow windows, with a menu bar, multiple
+  windows and Episode drag and drop. The [isolated phone
   tour](../../docs/ui-grade/iphone-tour.md) explains the fixtures and evidence.
 - **Signing** requires a team, the app and extension identifiers (`.share` and `.widgets`)
   and a shared App Group named `group.app.podlist.ios`. Set `PODLIST_PHONE_ID` for

@@ -1,6 +1,8 @@
 import Foundation
 #if os(macOS)
 import AppKit
+#elseif canImport(UIKit)
+import UIKit
 #endif
 
 /// The model owns announcements, so multiple windows and feedback rows never
@@ -12,6 +14,12 @@ final class FeedbackAnnouncements {
         NSAccessibility.post(element: NSApplication.shared, notification: .announcementRequested,
                              userInfo: [.announcement: message,
                                         .priority: (isError ? NSAccessibilityPriorityLevel.high : .medium).rawValue])
+        #elseif canImport(UIKit)
+        // VoiceOver hears row edits, downloads and failures; errors interrupt other speech.
+        let speech = NSAttributedString(string: message, attributes: [
+            .accessibilitySpeechAnnouncementPriority: isError ? UIAccessibilityPriority.high : .default
+        ])
+        UIAccessibility.post(notification: .announcement, argument: speech)
         #endif
     }
     private var lastMessage: String?

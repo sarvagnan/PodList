@@ -52,20 +52,29 @@ struct CompactConnectForm: View {
     var body: some View {
         Form {
             Section {
-                TextField("Server Address", text: $app.serverInput, prompt: Text("https://podlist.example.ts.net"))
+                // A pasted pairing link fills the address and the code.
+                TextField("Server Address", text: Binding(get: { app.serverInput }, set: { app.acceptAddress($0) }),
+                          prompt: Text("https://podlist.example.ts.net"))
                     .autocorrectionDisabled()
                     .textInputAutocapitalization(.never)
                     #if os(iOS)
                     .keyboardType(.URL)
                     .textContentType(.URL)
                     #endif
+                    .accessibilityIdentifier("connect.address")
                     .onSubmit { Task { await app.connect() } }
+                #if os(iOS)
+                PhonePairingFields(app: app) { Task { await app.connect() } }
+                #else
+                SecureField("Pairing Code or Link", text: $app.pairingInput)
+                #endif
                 Button("Connect") { Task { await app.connect() } }
                     .disabled(app.connecting || app.serverInput.isEmpty)
+                if app.connecting { ProgressView() }
             } header: {
                 Text("Connect to a Server")
             } footer: {
-                Text("Enter your PodList server address. For the local demo, use http://127.0.0.1:PORT.")
+                Text("On an administrator device, open Settings → Devices on your server and create a pairing link. Scan its QR code, paste the link, or enter the address and code.")
             }
             if offersStandalone {
                 Section {
@@ -104,6 +113,8 @@ struct CompactPageFooter: View {
 
 struct CompactEpisodeRow: View {
     let episode: BrowseEpisode
+    /// This Device's download state, so a Download swipe or command shows in the row.
+    var download: DownloadPhase? = nil
     @Environment(\.dynamicTypeSize) private var typeSize
 
     var body: some View {
@@ -116,6 +127,17 @@ struct CompactEpisodeRow: View {
             }
             Spacer(minLength: 0)
             #if os(iOS)
+            switch download {
+            case .stored:
+                Image(systemName: "arrow.down.circle.fill").foregroundStyle(.secondary).accessibilityLabel("Downloaded")
+            case .queued, .transferring:
+                Image(systemName: "arrow.down.circle.dotted").foregroundStyle(.secondary).accessibilityLabel("Downloading")
+                    .symbolEffect(.pulse, options: .repeating, isActive: download == .transferring)
+            case .failed:
+                Image(systemName: "exclamationmark.circle").foregroundStyle(.red).accessibilityLabel("Download failed")
+            case nil:
+                EmptyView()
+            }
             if episode.starred {
                 Image(systemName: "star.fill").foregroundStyle(.secondary).accessibilityLabel("Starred")
             }

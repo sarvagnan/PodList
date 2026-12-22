@@ -34,7 +34,7 @@ struct PhoneEpisodeLink: View {
                 HStack(spacing: 4) {
                     Button(action: open) {
                         VStack(alignment: .leading) {
-                            CompactEpisodeRow(episode: episode)
+                            CompactEpisodeRow(episode: episode, download: app.downloadStatus(for: episode.id)?.phase)
                             if let id = episode.playlistID, let library = app.library,
                                let entry = library.memberships(episode.id).first(where: { $0.id == id }) {
                                 HStack {
@@ -58,7 +58,9 @@ struct PhoneEpisodeLink: View {
                     .disabled(app.editing?.busy != false)
                 }
             } else {
-                NavigationLink(value: episode.id) { CompactEpisodeRow(episode: episode) }
+                NavigationLink(value: episode.id) {
+                    CompactEpisodeRow(episode: episode, download: app.downloadStatus(for: episode.id)?.phase)
+                }
             }
         }
             .swipeActions(edge: .leading) { swipeButton(actions?.leading) }

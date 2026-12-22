@@ -26,21 +26,26 @@ struct PhoneConnection: View {
     @Bindable var app: ApplicationModel
     @State private var disconnect = false
     @State private var working = false
+    @Environment(\.openURL) private var openURL
 
     var body: some View {
         Section("Library") {
             if app.isStandalone {
                 Text("Standalone on this Device")
-                TextField("Server Address", text: $app.serverInput)
+                TextField("Server Address", text: Binding(get: { app.serverInput }, set: { app.acceptAddress($0) }))
                     .keyboardType(.URL).textInputAutocapitalization(.never).autocorrectionDisabled()
+                PhonePairingFields(app: app) {}
                 Button("Connect to Server") { run { await app.connect() } }
                     .disabled(app.serverInput.isEmpty || app.connecting || working)
                 Text("After connecting, review what to bring over before copying anything. You can keep your two Libraries separate.")
                     .font(.footnote).foregroundStyle(.secondary)
             } else {
-                Text(app.origin ?? "Server")
+                Text(app.origin ?? "Server").textSelection(.enabled)
                 if let last = app.lastSync { Text("Last synced \(last, style: .relative) ago").foregroundStyle(.secondary) }
                 Button(app.syncError == nil ? "Sync Now" : "Retry Sync") { run { await app.sync() } }.disabled(working || app.syncing)
+                Button("Manage Devices") {
+                    run { if let url = await app.deviceManagementURL() { openURL(url) } }
+                }.disabled(working || app.connecting)
                 if app.bringOverAvailable && app.bringOverPreview == nil {
                     Button("Review Standalone Library") { run { await app.offerBringOver() } }
                 }
@@ -49,6 +54,13 @@ struct PhoneConnection: View {
                     Text(job.complete ? "Library transfer complete." : "Transfer in progress. Sync to resume.")
                     ForEach(job.issues.indices, id: \.self) { Text(job.issues[$0]).foregroundStyle(.red) }
                 }
+            }
+            if !app.isStandalone {
+                // Re-pair after this Device was revoked or the server was recovered.
+                PhonePairingFields(app: app) { run { await app.pairCurrentServer() } }
+                Button(UIDevice.current.userInterfaceIdiom == .pad ? "Pair This iPad" : "Pair This iPhone") {
+                    run { await app.pairCurrentServer() }
+                }.disabled(app.pairingInput.isEmpty || working || app.connecting)
             }
             if working || app.connecting || app.syncing { ProgressView() }
             if let issue = app.connectionError ?? app.syncError ?? app.bringOverError {
