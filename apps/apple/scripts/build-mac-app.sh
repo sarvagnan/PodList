@@ -25,6 +25,7 @@ if [ "$configuration" = release ] && [ "${PODLIST_UI_TOUR_BUILD:-0}" != 1 ]; the
 fi
 ../../scripts/audio/build-apple.sh
 ../../scripts/core/build-apple.sh
+cargo +stable build --locked --release --manifest-path ../cli/Cargo.toml --target-dir ../cli/target
 export CLANG_MODULE_CACHE_PATH="$PWD/.build/module-cache"
 export SWIFTPM_MODULECACHE_OVERRIDE="$PWD/.build/module-cache"
 build_args=(--scratch-path .build --disable-sandbox --configuration "$configuration")
@@ -38,6 +39,7 @@ app="$PWD/.build/PodList.app"
 mkdir -p "$app/Contents/MacOS" "$app/Contents/Resources" .build/app-intents
 cp -f "$bin_dir/PodListMac" "$app/Contents/MacOS/PodListMac"
 cp -f "$bin_dir/podlist-mcp" "$app/Contents/MacOS/podlist-mcp"
+cp -f ../cli/target/release/podlist-cli "$app/Contents/MacOS/"
 cp -f Resources/PodList.icns "$app/Contents/Resources/PodList.icns"
 # SwiftPM resource bundles (Bundle.module looks in Contents/Resources). Without them the
 # first edit traps when protocol validation loads its schema.
@@ -158,6 +160,7 @@ for bundle in "$bin_dir"/*.bundle; do
     [ -d "$app/Contents/Resources/$(basename "$bundle")" ] || { echo "Missing $(basename "$bundle") in the app" >&2; exit 1; }
 done
 codesign --force "${sign_args[@]}" --identifier app.podlist.mac.mcp "$app/Contents/MacOS/podlist-mcp"
+codesign --force "${sign_args[@]}" --identifier app.podlist.mac.cli "$app/Contents/MacOS/podlist-cli"
 codesign --force "${sign_args[@]}" "$app"
 codesign --verify --deep --strict "$app"
 printf 'Built %s\n' "$app"

@@ -500,6 +500,19 @@ Add defaults to the Active Playlist and Play Last; choose `placement: "next"` fo
 `list_episodes` accepts exactly one `view_id` or `playlist_id`. Lists accept `offset` and
 `limit` (default 100, maximum 200), and return `total` and `has_more`.
 
+### Use the podlist command
+
+The bundle's `Contents/MacOS/podlist-cli` is [the shared CLI](../cli/README.md). Turn on
+**Enable Command-Line Tool** in **Settings > Automation**, then choose **Link podlist Command**
+to link `~/.local/bin/podlist` to it. Linking never replaces an existing file. The command has
+its own preference (`PodList.cliEnabled`), socket (`Automation/cli.sock`) and lock, so it works
+with MCP off and turning it off leaves MCP running. Both are off by default. It reaches the app
+through `podlist-mcp --cli`, which serves the 16 MCP tools plus `set_speed`, `seek`, `undo` and
+`redo`. MCP never lists or accepts those four, and the action layer refuses them unless the
+command's listener asks. Undo and Redo use the same Library history as the Edit menu.
+`podlist --launch` opens the app with `open -g` when nothing is listening, waits for a read-only
+probe and sends the command once. Shell completions come from `podlist completions`.
+
 ### Make App Intents visible
 
 The executable declares App Intents, Episode and Playlist App Entities with queries,

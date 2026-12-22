@@ -5,6 +5,15 @@ public enum LocalSocket {
     public static func defaultURL() throws -> URL {
         try ApplicationStorage.directory().appendingPathComponent("Automation/mcp.sock")
     }
+    /// The podlist command's own listener. It is independent of MCP and has its own setting.
+    public static func cliURL() throws -> URL {
+        try ApplicationStorage.directory().appendingPathComponent("Automation/cli.sock")
+    }
+    /// The MCP socket keeps the lock name older apps take. Each other socket has its own.
+    static func lockPath(for url: URL) -> String {
+        let name = url.lastPathComponent == "mcp.sock" ? "server.lock" : url.lastPathComponent + ".lock"
+        return url.deletingLastPathComponent().appendingPathComponent(name).path
+    }
     /// Disabled launches also clean up sockets left by a crash or the earlier always-on server.
     /// Take the same ownership lock as the listener so another running app is never unlinked.
     public static func removeStaleSocket(at url: URL) throws {
@@ -14,7 +23,7 @@ public enum LocalSocket {
         guard lstat(directory.path, &info) == 0, info.st_mode & S_IFMT == S_IFDIR, info.st_uid == geteuid() else {
             throw AutomationFailure("The MCP directory must be owned by this user.")
         }
-        let lock = open(directory.appendingPathComponent("server.lock").path, O_CREAT | O_RDWR | O_NOFOLLOW | O_CLOEXEC, 0o600)
+        let lock = open(LocalSocket.lockPath(for: url), O_CREAT | O_RDWR | O_NOFOLLOW | O_CLOEXEC, 0o600)
         guard lock >= 0 else { throw AutomationFailure("Could not lock the MCP directory.") }
         defer { close(lock) }
         guard flock(lock, LOCK_EX | LOCK_NB) == 0 else { return }
@@ -42,7 +51,12 @@ public enum LocalSocket {
         var yes: Int32 = 1
         _ = setsockopt(fd, SOL_SOCKET, SO_NOSIGPIPE, &yes, socklen_t(MemoryLayout<Int32>.size))
     }
-    public static func connect(to url: URL) throws -> Int32 {
+    /// Nothing was sent: no listener accepted the connection.
+    public struct Unavailable: Error, LocalizedError {
+        public let message: String
+        public var errorDescription: String? { message }
+    }
+    public static func connect(to url: URL, unavailable: String? = nil) throws -> Int32 {
         var address = try address(url)
         let fd = socket(AF_UNIX, SOCK_STREAM, 0)
         guard fd >= 0 else { throw AutomationFailure("Could not create the MCP socket.") }
@@ -50,6 +64,7 @@ public enum LocalSocket {
         _ = fcntl(fd, F_SETFD, FD_CLOEXEC)
         guard withAddress(&address, { Darwin.connect(fd, $0, $1) }) == 0 else {
             close(fd)
+            if let unavailable { throw Unavailable(message: unavailable + " Socket: \(url.path)") }
             throw AutomationFailure("Could not connect to PodList: the app is not running or MCP is turned off in PodList Settings. Open PodList and enable the MCP server in Settings > Automation, then retry. Socket: \(url.path)")
         }
         var uid: uid_t = 0, gid: gid_t = 0
@@ -92,7 +107,7 @@ public final class LocalMCPServer: @unchecked Sendable {
             var info = stat()
             guard lstat(directory.path, &info) == 0, info.st_mode & S_IFMT == S_IFDIR, info.st_uid == geteuid(),
                   chmod(directory.path, 0o700) == 0 else { throw AutomationFailure("The MCP directory must be owned by this user.") }
-            let lock = open(directory.appendingPathComponent("server.lock").path, O_CREAT | O_RDWR | O_NOFOLLOW | O_CLOEXEC, 0o600)
+            let lock = open(LocalSocket.lockPath(for: url), O_CREAT | O_RDWR | O_NOFOLLOW | O_CLOEXEC, 0o600)
             guard lock >= 0 else { throw AutomationFailure("Could not lock the MCP directory.") }
             guard flock(lock, LOCK_EX | LOCK_NB) == 0 else { close(lock); throw AutomationFailure("Another PodList app is already serving MCP.") }
             let fd = socket(AF_UNIX, SOCK_STREAM, 0)

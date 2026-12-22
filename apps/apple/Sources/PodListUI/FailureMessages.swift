@@ -4,7 +4,7 @@ import PodListData
 
 /// Only authored recovery copy crosses the UI boundary. Diagnostics stay in the log.
 enum FailureOperation: CaseIterable {
-    case action, playlistEdit, undo, redo, playback, download, removeDownload, downloadRules, bringOver, automationStart, automationStop
+    case action, playlistEdit, undo, redo, playback, download, removeDownload, downloadRules, bringOver, automationStart, automationStop, cliStart, cliStop
 
     var message: String {
         switch self {
@@ -19,6 +19,8 @@ enum FailureOperation: CaseIterable {
         case .bringOver: "Could not finish bringing over the Library. Check your connection and retry in Settings. Your progress is saved."
         case .automationStart: "Could not start the MCP server on this Mac. Retry. If it keeps failing, reopen PodList."
         case .automationStop: "Could not finish stopping the MCP server on this Mac. Retry. If it keeps failing, reopen PodList."
+        case .cliStart: "Could not start the command-line tool on this Mac. Retry. If it keeps failing, reopen PodList."
+        case .cliStop: "Could not finish stopping the command-line tool on this Mac. Retry. If it keeps failing, reopen PodList."
         }
     }
 }

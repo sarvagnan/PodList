@@ -23,9 +23,7 @@ struct AutomationSettingsScreen: SwiftUI.View {
                          : "This setting applies only to PodList GPUI on this Mac. Use the GPUI bridge path below to access this Library.")
                         .macContentFont(.caption).foregroundStyle(MacReadableSecondaryStyle())
                     if let error = settings.error {
-                        FailureFeedback(message: error, indexedElsewhere: true) {
-                            if settings.isEnabled { settings.start() } else { settings.stop() }
-                        }
+                        FailureFeedback(message: error, indexedElsewhere: true) { settings.retry() }
                     }
                     if settings.isEnabled {
                         LabeledContent("Bridge Path") { Text(settings.bridgePath).textSelection(.enabled) }
@@ -34,12 +32,30 @@ struct AutomationSettingsScreen: SwiftUI.View {
                         Button("Copy Configuration", action: copyConfiguration)
                     }
                 }
+                Section("Command-Line Tool") {
+                    Toggle("Enable Command-Line Tool", isOn: Binding(get: { settings.isCLIEnabled }, set: { settings.setCLIEnabled($0) }))
+                        .accessibilityLabel("Enable Command-Line Tool")
+                    Text("The podlist command can then play, seek, change speed, edit and undo in this Library. It works without MCP. Any app running as this user on this Mac can run it.")
+                        .macContentFont(.caption).foregroundStyle(MacReadableSecondaryStyle())
+                    if let error = settings.cliError {
+                        FailureFeedback(message: error, indexedElsewhere: true) { settings.retry() }
+                    }
+                    if settings.isCLIEnabled {
+                        LabeledContent("Command") { Text(settings.cliPath).textSelection(.enabled) }
+                        Button("Link podlist Command") { settings.linkCommand() }
+                        if let status = settings.linkStatus {
+                            Text(status).macContentFont(.caption).textSelection(.enabled)
+                        }
+                        Text("Links ~/.local/bin/podlist to this app. Run podlist --help. Pass --launch to open PodList first. For completions run podlist completions with zsh, bash, fish or powershell.")
+                            .macContentFont(.caption).foregroundStyle(MacReadableSecondaryStyle())
+                    }
+                }
             }.formStyle(.grouped)
                 .contentSizedSettingsForm(pane: "automation")
         }
         .focusedSceneValue(\.podListSettingsActions, MenuActionContext(actions: [
             .copyConfiguration: settings.isEnabled ? { copyConfiguration() } : nil,
-            .retryAutomation: settings.error != nil ? { if settings.isEnabled { settings.start() } else { settings.stop() } } : nil
+            .retryAutomation: settings.error != nil || settings.cliError != nil ? { settings.retry() } : nil
         ].compactMapValues { $0 }))
     }
     private func copyConfiguration() {

@@ -386,3 +386,101 @@ private func expectSameUserEdits(_ actual: State, _ expected: State) {
     let recovery = try await modernRPC(authored, "tools/call", params: ["name": "test"])
     #expect(recovery["result"]?["content"]?.array?.first?["text"] == "Open a Library in PodList first.")
 }
+
+@MainActor @Test func cliToolsExtendMCPWithoutChangingItAndMCPRejectsThem() async throws {
+    let (db, app) = try await automationFixture()
+    defer { app.disconnect() }
+    let mcp = AutomationActions.tools.compactMap { $0["name"]?.string }
+    let cli = AutomationActions.cliTools.compactMap { $0["name"]?.string }
+    #expect(mcp.count == 16)
+    #expect(cli == (mcp + ["redo", "seek", "set_speed", "undo"]).sorted())
+    for tool in AutomationActions.tools { #expect(AutomationActions.cliTools.contains(tool)) }
+    let before = try await db.loadState()
+    let handler = MCPHandler(tools: AutomationActions.tools) { name, args in try await app.actions.perform(name, arguments: args) }
+    for name in ["undo", "redo", "seek", "set_speed"] {
+        let reply = try await modernRPC(handler, "tools/call", params: ["name": .string(name), "arguments": [:]])
+        #expect(reply["error"]?["code"] == -32602, "\(name)")
+        // The action layer refuses them too unless the CLI listener asks.
+        await #expect(throws: AutomationFailure.self) { try await app.actions.perform(name, arguments: ["speed": .number(1.5)]) }
+    }
+    for (name, args): (String, JSONValue) in [
+        ("set_speed", ["speed": .number(0.25)]), ("set_speed", ["speed": "2"]), ("seek", ["position": -1]),
+        ("seek", ["offset": 2_000_000]), ("undo", ["steps": 1])
+    ] {
+        await #expect(throws: AutomationFailure.self) { try await app.actions.perform(name, arguments: args, cli: true) }
+    }
+    #expect(try await db.loadState() == before)
+}
+
+@MainActor @Test func cliUndoAndRedoShareLibraryHistoryOffline() async throws {
+    let (db, app) = try await automationFixture()
+    defer { app.disconnect() }
+    await #expect(throws: AutomationFailure.self) { try await app.actions.perform("redo", cli: true) }
+    _ = try await app.actions.perform("set_starred", arguments: ["episode_ids": ["a"], "starred": true], cli: true)
+    #expect(try await db.loadState().episodeStates["a"]?.starred == true)
+    let undo = try await app.actions.perform("undo", cli: true)
+    #expect(undo == ["reversed": "undo", "title": "Star"])
+    #expect(try await db.loadState().episodeStates["a"]?.starred != true)
+    let redo = try await app.actions.perform("redo", cli: true)
+    #expect(redo == ["reversed": "redo", "title": "Star"])
+    #expect(try await db.loadState().episodeStates["a"]?.starred == true)
+    #expect(app.editing?.undoTitle == "Undo Star")
+}
+
+@MainActor @Test func cliSetsSpeedAndSeeksTheCurrentEpisode() async throws {
+    let (_, app) = try await automationFixture()
+    defer { app.disconnect() }
+    let speed = try await app.actions.perform("set_speed", arguments: ["speed": .number(1.5)], cli: true)
+    #expect(speed["speed"] == .number(1.5) && speed["episode_id"] == "a")
+    let seek = try await app.actions.perform("seek", arguments: ["position": 30], cli: true)
+    #expect(seek["position"] == 30)
+    let back = try await app.actions.perform("seek", arguments: ["offset": -10], cli: true)
+    #expect(back["position"] == 20)
+    await #expect(throws: AutomationFailure.self) {
+        try await app.actions.perform("seek", arguments: ["position": 1, "offset": 1], cli: true)
+    }
+}
+
+@MainActor @Test func cliListenerIsOffByDefaultAndIndependentOfMCP() throws {
+    let suite = "PodList.AutomationTests." + UUID().uuidString
+    let defaults = try #require(UserDefaults(suiteName: suite))
+    let directory = URL(fileURLWithPath: "/tmp/podlist-" + UUID().uuidString)
+    let mcp = directory.appendingPathComponent("mcp.sock"), cli = directory.appendingPathComponent("cli.sock")
+    let settings = AutomationSettings(defaults: defaults, socketURL: mcp, cli: { _, _ in ["cli": true] }) { _, _ in [:] }
+    defer { settings.stop(); defaults.removePersistentDomain(forName: suite); try? FileManager.default.removeItem(at: directory) }
+    settings.start()
+    #expect(!settings.isCLIEnabled && !FileManager.default.fileExists(atPath: cli.path))
+    settings.setCLIEnabled(true)
+    #expect(settings.cliError == nil && FileManager.default.fileExists(atPath: cli.path))
+    #expect(!FileManager.default.fileExists(atPath: mcp.path))
+    // Both listeners can run together, each with its own lock.
+    settings.setEnabled(true)
+    #expect(settings.error == nil && FileManager.default.fileExists(atPath: mcp.path))
+    let fd = try LocalSocket.connect(to: cli)
+    close(fd)
+    settings.setEnabled(false)
+    #expect(FileManager.default.fileExists(atPath: cli.path))
+    settings.setCLIEnabled(false)
+    #expect(!FileManager.default.fileExists(atPath: cli.path))
+    #expect(throws: LocalSocket.Unavailable.self) { _ = try LocalSocket.connect(to: cli, unavailable: "off") }
+    settings.setCLIEnabled(true)
+    settings.stop() // Quit keeps the preference.
+    let relaunched = AutomationSettings(defaults: defaults, socketURL: mcp) { _, _ in [:] }
+    #expect(relaunched.isCLIEnabled && !relaunched.isEnabled)
+}
+
+@Test func linkingTheCommandNeverReplacesAnotherFile() throws {
+    let directory = URL(fileURLWithPath: "/tmp/podlist-link-" + UUID().uuidString)
+    defer { try? FileManager.default.removeItem(at: directory) }
+    let bin = directory.appendingPathComponent("bin")
+    #expect(AutomationSettings.link(command: "/nonexistent/podlist-cli", in: bin).contains("lacks"))
+    let command = "/bin/echo"
+    #expect(AutomationSettings.link(command: command, in: bin).hasPrefix("Linked"))
+    #expect(try FileManager.default.destinationOfSymbolicLink(atPath: bin.appendingPathComponent("podlist").path) == command)
+    #expect(AutomationSettings.link(command: command, in: bin).contains("already runs"))
+    #expect(AutomationSettings.link(command: "/bin/cat", in: bin).contains("another command"))
+    try FileManager.default.removeItem(at: bin.appendingPathComponent("podlist"))
+    try Data("mine".utf8).write(to: bin.appendingPathComponent("podlist"))
+    #expect(AutomationSettings.link(command: command, in: bin).contains("already exists"))
+    #expect(try String(contentsOf: bin.appendingPathComponent("podlist"), encoding: .utf8) == "mine")
+}

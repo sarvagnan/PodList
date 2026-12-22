@@ -223,8 +223,8 @@ struct MenuActionItems: SwiftUI.View {
                 NSPasteboard.general.setString(automation.clientConfiguration, forType: .string)
             }
         }
-        if automation.error != nil {
-            actions[.retryAutomation] = { if automation.isEnabled { automation.start() } else { automation.stop() } }
+        if automation.error != nil || automation.cliError != nil {
+            actions[.retryAutomation] = { automation.retry() }
         }
         return MenuActionContext(actions: actions)
     }

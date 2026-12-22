@@ -114,7 +114,7 @@ final class PodListUITour: XCTestCase {
         }
         if delayOperations { app.launchEnvironment["PODLIST_UI_DELAY_OPERATIONS"] = "1" }
         app.launchArguments = ["-PodList.serverOrigin", origin, "-PodList.appearance", style,
-                               "-PodList.mcpEnabled", "NO",
+                               "-PodList.mcpEnabled", "NO", "-PodList.cliEnabled", "NO",
                                "-AppleKeyboardUIMode", "3",
                                "-ApplePersistenceIgnoreState", "YES"]
         app.launch()
@@ -773,8 +773,15 @@ final class PodListUITour: XCTestCase {
         let mcp = try openAutomationSettings(in: settings)
         let automationScope = settings.staticTexts["This setting applies only to this Mac. App Intents and Shortcuts are always available."].firstMatch
         try ready(automationScope)
+        let cli = settings.descendants(matching: .any).matching(NSPredicate(
+            format: "label == %@ OR title == %@", "Enable Command-Line Tool", "Enable Command-Line Tool")).firstMatch
+        try ready(cli)
+        XCTAssertEqual(String(describing: cli.value ?? ""), "0")
+        let cliScope = settings.staticTexts.matching(NSPredicate(
+            format: "label BEGINSWITH %@ OR value BEGINSWITH %@", "The podlist command", "The podlist command")).firstMatch
+        try ready(cliScope)
         let compactAutomation = NSPredicate { _, _ in
-            settings.frame.contains(automationScope.frame) && settings.frame.maxY - automationScope.frame.maxY < 100
+            settings.frame.contains(cliScope.frame) && settings.frame.maxY - cliScope.frame.maxY < 100
         }
         XCTAssertEqual(XCTWaiter.wait(for: [XCTNSPredicateExpectation(predicate: compactAutomation, object: nil)], timeout: 10), .completed,
                        "MCP-off Automation must size to its content without a large empty band below it")
@@ -784,6 +791,7 @@ final class PodListUITour: XCTestCase {
         try click(mcp)
         let copyConfiguration = settings.buttons["Copy Configuration"]
         try ready(copyConfiguration)
+        XCTAssertEqual(String(describing: cli.value ?? ""), "0", "MCP must not enable the command-line tool")
         assertSettingsControlsNamed(in: settings)
         let expandedAutomation = NSPredicate { _, _ in settings.frame.height > automationOffHeight + 80 }
         XCTAssertEqual(XCTWaiter.wait(for: [XCTNSPredicateExpectation(predicate: expandedAutomation, object: nil)], timeout: 10), .completed,
@@ -793,6 +801,14 @@ final class PodListUITour: XCTestCase {
         try click(mcp)
         XCTAssertEqual(XCTWaiter.wait(for: [XCTNSPredicateExpectation(predicate: compactAutomation, object: nil)], timeout: 10), .completed,
                        "Automation must shrink again when MCP configuration disappears")
+        try click(cli)
+        let linkCommand = settings.buttons["Link podlist Command"]
+        try ready(linkCommand)
+        XCTAssertEqual(String(describing: mcp.value ?? ""), "0", "The command-line tool must not enable MCP")
+        XCTAssertFalse(copyConfiguration.exists)
+        assertSettingsControlsNamed(in: settings)
+        try click(cli)
+        XCTAssertTrue(linkCommand.waitForNonExistence(timeout: 5))
         settings.typeKey("w", modifierFlags: .command)
         XCTAssertTrue(settings.waitForNonExistence(timeout: 10))
         try ready(library)

@@ -79,7 +79,10 @@ public final class ApplicationModel {
     @ObservationIgnored let libraryNavigation = LibraryNavigation()
     #endif
     @ObservationIgnored public lazy var actions = AutomationActions(app: self)
-    @ObservationIgnored public lazy var automation = AutomationSettings { [weak self] name, arguments in
+    @ObservationIgnored public lazy var automation = AutomationSettings(cli: { [weak self] name, arguments in
+        guard let self else { throw AutomationFailure("PodList is not running.") }
+        return try await self.actions.perform(name, arguments: arguments, cli: true)
+    }) { [weak self] name, arguments in
         guard let self else { throw AutomationFailure("PodList is not running.") }
         return try await self.actions.perform(name, arguments: arguments)
     }

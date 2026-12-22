@@ -11,10 +11,21 @@ final class InputState: @unchecked Sendable {
 }
 
 // stdout is exclusively the MCP stream. Diagnostics go to stderr.
+// `--cli` connects to the podlist command's own listener and exits 3 when nothing
+// accepted the connection, so the command knows nothing was sent.
 let input = InputState()
 do {
-    guard CommandLine.arguments.count == 1 else { throw AutomationFailure("Usage: podlist-mcp (open the PodList Mac app first)") }
-    let fd = try LocalSocket.connect(to: LocalSocket.defaultURL())
+    let arguments = CommandLine.arguments.dropFirst()
+    guard arguments.isEmpty || arguments == ["--cli"] else { throw AutomationFailure("Usage: podlist-mcp [--cli] (open the PodList Mac app first)") }
+    let cli = arguments == ["--cli"]
+    let fd: Int32
+    do {
+        fd = cli ? try LocalSocket.connect(to: LocalSocket.cliURL(), unavailable: "Could not connect to PodList: the app is not running or the command-line tool is turned off in Settings > Automation.")
+                 : try LocalSocket.connect(to: LocalSocket.defaultURL())
+    } catch let error as LocalSocket.Unavailable {
+        FileHandle.standardError.write(Data((error.message + "\n").utf8))
+        exit(3)
+    }
     defer { close(fd) }
     DispatchQueue.global(qos: .utility).async {
         defer { input.end(); _ = shutdown(fd, SHUT_WR) }

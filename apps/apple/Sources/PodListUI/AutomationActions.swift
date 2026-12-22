@@ -39,6 +39,23 @@ public final class AutomationActions {
         ]
     }()
 
+    /// The MCP tools plus actions served only to the podlist command on its own listener.
+    nonisolated public static let cliTools: [JSONValue] = {
+        func tool(_ name: String, _ description: String, _ properties: [String: JSONValue] = [:], _ required: [String] = []) -> JSONValue {
+            ["name": .string(name), "description": .string(description),
+             "inputSchema": ["type": "object", "properties": .object(properties),
+                             "required": .array(required.map(JSONValue.string)), "additionalProperties": false]]
+        }
+        return (tools + [
+            tool("set_speed", "Set the playback speed.", ["speed": ["type": "number", "minimum": .number(0.5), "maximum": 3]], ["speed"]),
+            tool("seek", "Seek to a Position in seconds, or by a signed offset. Supply exactly one.",
+                 ["position": ["type": "number", "minimum": 0, "maximum": 1000000],
+                  "offset": ["type": "number", "minimum": -1000000, "maximum": 1000000]]),
+            tool("undo", "Undo the most recent edit."),
+            tool("redo", "Redo the most recently undone edit.")
+        ]).sorted { ($0["name"]?.string ?? "") < ($1["name"]?.string ?? "") }
+    }()
+
     public func resolveEpisodes(_ identifiers: [String]) async throws -> [AutomationEpisode] {
         guard let app else { throw AutomationFailure("PodList is not running.") }
         await app.prepareForIntent()
@@ -50,8 +67,9 @@ public final class AutomationActions {
         try await perform(name, arguments: arguments, undoManager: undoManager)
     }
 
-    public func perform(_ name: String, arguments: JSONValue = [:], undoManager: UndoManager? = nil) async throws -> JSONValue {
-        try Self.validate(name, arguments)
+    /// `cli` admits the podlist command's private actions. Only its own listener passes it.
+    public func perform(_ name: String, arguments: JSONValue = [:], undoManager: UndoManager? = nil, cli: Bool = false) async throws -> JSONValue {
+        try Self.validate(name, arguments, tools: cli ? Self.cliTools : Self.tools)
         guard let app else { throw AutomationFailure("PodList is not running.") }
         await app.prepareForIntent()
         guard let database = app.database else {
@@ -153,6 +171,36 @@ public final class AutomationActions {
             let succeeded = name == "set_starred" ? await editor.setStar(ids, starred: arguments["starred"]!.bool!, undoManager: undoManager) : await editor.markPlayed(ids, played: arguments["played"]!.bool!, undoManager: undoManager)
             guard succeeded else { throw AutomationFailure(editor.error ?? "Could not edit Episodes. Retry.") }
             return ["episode_ids": .array(ids.map(JSONValue.string)), "undo": .string(editor.undoTitle)]
+        case "set_speed", "seek":
+            guard let player else { throw AutomationFailure("The player is unavailable.") }
+            await player.settle()
+            if name == "seek" {
+                guard player.display != nil else { throw AutomationFailure("The Active Playlist has no current Episode.") }
+                switch (arguments["position"]?.number, arguments["offset"]?.number) {
+                case let (position?, nil): player.seek(position)
+                case let (nil, offset?): player.skip(offset)
+                default: throw AutomationFailure("Supply exactly one of position or offset.")
+                }
+            } else { player.setSpeed(arguments["speed"]!.number!) }
+            await player.settle()
+            if let error = player.error { throw AutomationFailure(error) }
+            var value = try await Self.nowPlaying(player, database: database)
+            if case var .object(fields) = value {
+                fields["speed"] = .number(player.display?.speed ?? arguments["speed"]?.number ?? 1)
+                value = .object(fields)
+            }
+            return value
+        case "undo", "redo":
+            let redo = name == "redo"
+            guard let editing, let library = app.libraryEditing else { throw AutomationFailure("Open PodList and choose a Library first.") }
+            guard let step = redo ? editing.history.redo : editing.history.undo else { throw AutomationFailure("Nothing to \(name).") }
+            guard editing.canReverse(redo: redo) else { throw AutomationFailure("An edit is in progress. Retry when it finishes.") }
+            await library.reverse(redo: redo, restored: nil)
+            if let error = library.error { throw AutomationFailure(error) }
+            guard (redo ? editing.history.undo : editing.history.redo)?.id == step.id else {
+                throw AutomationFailure("Could not \(name) \(step.name). Check PodList.")
+            }
+            return ["reversed": .string(name), "title": .string(step.name)]
         default: throw AutomationFailure("Unknown action.")
         }
     }
@@ -176,7 +224,7 @@ public final class AutomationActions {
                  "offset": .number(Double(offset)), "has_more": .bool(offset + limit < total)])
     }
 
-    nonisolated private static func validate(_ name: String, _ arguments: JSONValue) throws {
+    nonisolated private static func validate(_ name: String, _ arguments: JSONValue, tools: [JSONValue]) throws {
         guard let schema = tools.first(where: { $0["name"]?.string == name })?["inputSchema"],
               let properties = schema["properties"]?.object else { throw AutomationFailure("Unknown action: \(name).") }
         guard let args = arguments.object else { throw AutomationFailure("Arguments must be an object.") }
@@ -188,7 +236,9 @@ public final class AutomationActions {
             case "string": valid = value.string.map { !$0.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty && $0.utf8.count <= 8192 && (rule["enum"]?.array?.contains(value) ?? true) } ?? false
             case "boolean": valid = value.bool != nil
             case "array": valid = value.array.map { !$0.isEmpty && $0.count <= 200 && $0.allSatisfy { $0.string.map { !$0.isEmpty && $0.utf8.count <= 8192 } ?? false } } ?? false
-            case "integer": valid = value.number.map { $0.isFinite && $0.rounded() == $0 && $0 >= (rule["minimum"]?.number ?? 0) && $0 <= (rule["maximum"]?.number ?? 200) } ?? false
+            case "integer", "number":
+                let whole = rule["type"]?.string == "integer"
+                valid = value.number.map { $0.isFinite && (!whole || $0.rounded() == $0) && $0 >= (rule["minimum"]?.number ?? 0) && $0 <= (rule["maximum"]?.number ?? 200) } ?? false
             default: valid = false
             }
             if !valid { throw AutomationFailure("Invalid argument: \(key).") }
