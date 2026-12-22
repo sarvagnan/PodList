@@ -928,7 +928,13 @@ impl SessionActor {
         self.sync_in_flight = true;
         if !self.busy || !self.browse.published() {
             self.busy = true;
-            self.emit_library();
+            // A retry changes the status, not the provisional rows. Changing
+            // their generation here would discard Select All and queued edits.
+            if self.browse.search_preview() {
+                self.republish();
+            } else {
+                self.emit_library();
+            }
         }
 
         let access = self.access.clone();
@@ -1720,6 +1726,8 @@ impl SessionActor {
             error: self.library_error.clone(),
             busy: self.busy || loading,
             search_preview: self.browse.search_preview(),
+            title_preview: self.browse.title_preview(),
+            title_positions: self.browse.title_positions(self.generation).to_vec(),
             offset,
             total,
             editable: true,
@@ -2010,13 +2018,20 @@ impl SessionActor {
     }
 
     fn handle_batch(&mut self, op: &str, payload: &str) {
-        let Ok(sel) = serde_json::from_str::<BatchSelection>(payload) else {
+        let Ok(mut sel) = serde_json::from_str::<BatchSelection>(payload) else {
             return;
         };
         let Some(order) = self.order.as_ref() else {
             self.window_batch(op, payload, &sel);
             return;
         };
+        if sel.generation.wrapping_add(1) == order.generation {
+            let positions = self.browse.title_positions(order.generation);
+            if !positions.is_empty() && !sel.remap_titles(positions, order.generation) {
+                self.stale_batch();
+                return;
+            }
+        }
         if let Some(ids) = order.resolve_batch(&sel) {
             self.apply_batch(op, &sel, ids);
         } else {

@@ -293,6 +293,55 @@ pub const PORTABLE_MIGRATIONS: &[Migration] = &[
     },
 ];
 
+/// Opt-in for new imports. External content requires every title from the
+/// beginning. Never backfill a populated Library while opening a profile.
+#[cfg(feature = "title-preview")]
+pub fn enable_title_preview(conn: &Connection) -> rusqlite::Result<()> {
+    let tx = conn.unchecked_transaction()?;
+    if !table_exists(&tx, "episode_title_search")?
+        && !tx.query_row("SELECT EXISTS(SELECT 1 FROM episode)", [], |r| {
+            r.get::<_, bool>(0)
+        })?
+    {
+        tx.execute_batch(
+            "CREATE VIRTUAL TABLE episode_title_search USING fts5(
+                title_folded, content='episode', content_rowid='rowid',
+                tokenize='trigram', detail=none, columnsize=0
+            );
+            CREATE TABLE episode_title_pending (episode_rowid INTEGER PRIMARY KEY);
+            CREATE TRIGGER episode_title_insert AFTER INSERT ON episode
+            WHEN NOT EXISTS (SELECT 1 FROM sync_meta WHERE key='deferSearch') BEGIN
+                INSERT INTO episode_title_search(rowid,title_folded) VALUES(new.rowid,new.title_folded);
+            END;
+            CREATE TRIGGER episode_title_stage AFTER INSERT ON episode
+            WHEN EXISTS (SELECT 1 FROM sync_meta WHERE key='deferSearch') BEGIN
+                INSERT INTO episode_title_pending VALUES(new.rowid);
+            END;
+            CREATE TRIGGER episode_title_publish AFTER DELETE ON sync_meta
+            WHEN old.key='deferSearch' BEGIN
+                INSERT INTO episode_title_search(rowid,title_folded)
+                    SELECT e.rowid,e.title_folded FROM episode_title_pending p
+                    JOIN episode e ON e.rowid=p.episode_rowid ORDER BY p.episode_rowid;
+                DELETE FROM episode_title_pending;
+            END;
+            CREATE TRIGGER episode_title_delete AFTER DELETE ON episode BEGIN
+                INSERT INTO episode_title_search(episode_title_search,rowid,title_folded)
+                    SELECT 'delete',old.rowid,old.title_folded
+                    WHERE NOT EXISTS (SELECT 1 FROM episode_title_pending WHERE episode_rowid=old.rowid);
+                DELETE FROM episode_title_pending WHERE episode_rowid=old.rowid;
+            END;
+            CREATE TRIGGER episode_title_update AFTER UPDATE OF title_folded ON episode
+            WHEN old.title_folded IS NOT new.title_folded
+                AND NOT EXISTS (SELECT 1 FROM episode_title_pending WHERE episode_rowid=new.rowid) BEGIN
+                INSERT INTO episode_title_search(episode_title_search,rowid,title_folded)
+                    VALUES('delete',old.rowid,old.title_folded);
+                INSERT INTO episode_title_search(rowid,title_folded) VALUES(new.rowid,new.title_folded);
+            END;"
+        )?;
+    }
+    tx.commit()
+}
+
 fn ensure_journal(conn: &Connection) -> rusqlite::Result<()> {
     conn.execute_batch(
         "CREATE TABLE IF NOT EXISTS _podlist_migrations (

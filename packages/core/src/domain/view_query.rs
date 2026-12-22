@@ -59,14 +59,14 @@ fn escape_like(text: &str) -> String {
     out
 }
 
-fn quote_fts5_phrase(text: &str) -> String {
+pub(crate) fn quote_fts5_phrase(text: &str) -> String {
     format!("\"{}\"", text.replace('"', "\"\""))
 }
 
 /// A positionless trigram index can answer individual terms but not phrases.
 /// Use a bounded set of necessary fragments. The LIKE checks below still verify
 /// the entire word, including order, punctuation and field boundaries.
-fn episode_candidates(word: &str) -> String {
+pub(crate) fn episode_candidates(word: &str) -> String {
     let chars: Vec<_> = word.chars().collect();
     // Keep all overlapping trigrams for ordinary words. Bound the MATCH
     // expression for pasted URLs and other unusually long search terms.
@@ -97,6 +97,52 @@ fn adjacent_fragments_filter_out_unrelated_words_before_like() -> rusqlite::Resu
     )?;
     assert_eq!(hits, 1);
     Ok(())
+}
+
+/// Cap estimates before sorting so a common Podcast name can't dominate
+/// a more selective Episode term in a multi-word query.
+#[cfg(feature = "storage")]
+pub(crate) const TITLE_CANDIDATES: &str = "
+    SELECT rowid FROM episode_title_search WHERE episode_title_search MATCH ?
+    UNION ALL SELECT e2.rowid FROM episode e2 WHERE e2.subscription_id IN (
+        SELECT s2.id FROM subscription s2 WHERE s2.rowid IN (
+            SELECT rowid FROM subscription_search WHERE subscription_search MATCH ?
+        )
+    )";
+
+/// Probe one necessary word, then verify all words in either name.
+#[cfg(feature = "storage")]
+pub(crate) fn compile_titles(
+    words: &[String],
+    key: &str,
+    all_subscribed: bool,
+    limit: usize,
+) -> CompiledQuery {
+    let mut sql =
+        String::from("SELECT e.id FROM episode e JOIN subscription s ON s.id=e.subscription_id");
+    if !all_subscribed {
+        sql.push_str(" LEFT JOIN episode_state st ON st.episode_id=e.id");
+    }
+    sql.push_str(&format!(" WHERE e.rowid IN ({TITLE_CANDIDATES})"));
+    if !all_subscribed {
+        sql.push_str(&format!(
+            " AND (s.unsubscribed_at IS NULL OR st.starred = 1 OR {IN_ENTRY})"
+        ));
+    }
+    let mut params = vec![
+        SqlParam::Text(episode_candidates(key)),
+        SqlParam::Text(quote_fts5_phrase(key)),
+    ];
+    for word in words {
+        sql.push_str(
+            " AND (e.title_folded LIKE ? ESCAPE '\\' OR s.title_folded LIKE ? ESCAPE '\\')",
+        );
+        let pattern = SqlParam::Text(format!("%{}%", escape_like(word)));
+        params.extend([pattern.clone(), pattern]);
+    }
+    sql.push_str(" ORDER BY e.published DESC, e.id LIMIT ?");
+    params.push(SqlParam::Int(limit as i64));
+    CompiledQuery { sql, params }
 }
 
 fn order_by(sort: ViewSort) -> &'static str {

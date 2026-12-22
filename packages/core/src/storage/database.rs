@@ -915,6 +915,8 @@ impl LocalDatabase {
     /// 2 MiB cache. WAL durability settings are unchanged.
     #[cfg(feature = "desktop")]
     pub(crate) fn configure_import(&self) -> Result<(), StorageError> {
+        #[cfg(feature = "title-preview")]
+        schema::enable_title_preview(&self.conn)?;
         self.conn.execute_batch(
             "PRAGMA temp_store=MEMORY;
              PRAGMA cache_size=-49152;
@@ -1202,6 +1204,73 @@ impl LocalDatabase {
             }
         }
         Ok(Vec::new())
+    }
+
+    /// Hits in Episode and Podcast names can be shown while notes catch up.
+    /// A later notes match can sort ahead of any of these.
+    pub fn title_search_ids(
+        &mut self,
+        text: &str,
+        limit: usize,
+    ) -> Result<Vec<String>, StorageError> {
+        if !self.conn.query_row(
+            "SELECT EXISTS(SELECT 1 FROM sqlite_master WHERE name='episode_title_search')",
+            [],
+            |r| r.get::<_, bool>(0),
+        )? {
+            return Ok(Vec::new());
+        }
+        let words: Vec<_> = text.split_whitespace().map(mentions::fold).collect();
+        let keys: Vec<_> = words
+            .iter()
+            .filter(|w| !w.contains('\0') && w.chars().count() >= 3)
+            .take(8)
+            .collect();
+        if keys.is_empty() {
+            return Ok(Vec::new());
+        }
+        // A common candidate word in a multi-word query can cover the
+        // whole Library. Bound the extra work on this job's private reader
+        // and always remove the hook before the authoritative query.
+        let start = std::time::Instant::now();
+        self.conn.progress_handler(
+            10_000,
+            Some(move || start.elapsed() > std::time::Duration::from_millis(100)),
+        )?;
+        let result = (|| {
+            let mut best = keys[0];
+            if keys.len() > 1 {
+                let mut probe = self.conn.prepare(&format!(
+                    "SELECT COUNT(*) FROM ({} LIMIT 2048)",
+                    view_query::TITLE_CANDIDATES
+                ))?;
+                let mut least = i64::MAX;
+                for key in keys {
+                    let count: i64 = probe.query_row(
+                        [
+                            view_query::episode_candidates(key),
+                            view_query::quote_fts5_phrase(key),
+                        ],
+                        |r| r.get(0),
+                    )?;
+                    if count == 0 {
+                        return Ok(Vec::new());
+                    }
+                    if count < least {
+                        best = key;
+                        least = count;
+                    }
+                }
+            }
+            self.read_view_ids(view_query::compile_titles(
+                &words,
+                best,
+                self.all_subscribed()?,
+                limit,
+            ))
+        })();
+        self.conn.progress_handler(0, None::<fn() -> bool>)?;
+        result
     }
 
     pub(crate) fn search_pending(&self) -> Result<bool, StorageError> {

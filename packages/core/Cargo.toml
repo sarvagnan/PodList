@@ -5,6 +5,7 @@ edition = "2024"
 publish = false
 
 [features]
+title-preview = ["storage"]
 default = ["desktop"]
 storage = ["dep:dirs", "dep:rusqlite", "dep:sha2"]
 sync = ["storage", "dep:base64", "dep:image", "dep:tungstenite", "dep:ureq", "dep:uuid"]

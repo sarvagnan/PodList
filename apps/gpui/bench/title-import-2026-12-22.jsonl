@@ -1,0 +1,16 @@
+{"run":0,"mode":"plain","cpuMs":98,"bytes":0}
+{"run":0,"mode":"trigger","cpuMs":4344,"bytes":2731591}
+{"run":0,"mode":"batch","cpuMs":449,"bytes":2766735}
+{"run":0,"mode":"staged","cpuMs":642,"bytes":2766735}
+{"run":1,"mode":"trigger","cpuMs":3330,"bytes":2731591}
+{"run":1,"mode":"batch","cpuMs":401,"bytes":2766735}
+{"run":1,"mode":"staged","cpuMs":622,"bytes":2766735}
+{"run":1,"mode":"plain","cpuMs":75,"bytes":0}
+{"run":2,"mode":"batch","cpuMs":388,"bytes":2766735}
+{"run":2,"mode":"staged","cpuMs":644,"bytes":2766735}
+{"run":2,"mode":"plain","cpuMs":63,"bytes":0}
+{"run":2,"mode":"trigger","cpuMs":3266,"bytes":2731591}
+{"run":3,"mode":"staged","cpuMs":624,"bytes":2766735}
+{"run":3,"mode":"plain","cpuMs":66,"bytes":0}
+{"run":3,"mode":"trigger","cpuMs":3244,"bytes":2731591}
+{"run":3,"mode":"batch","cpuMs":378,"bytes":2766735}

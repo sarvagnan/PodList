@@ -122,6 +122,10 @@ pub struct Library {
     pub offset: usize,
     /// Only the latest matching Episodes are visible while older ones are checked.
     pub search_preview: bool,
+    /// Title hits can have earlier matches in notes. When that happens, the
+    /// completed Library maps each preview row to its new position by ID.
+    pub title_preview: bool,
+    pub title_positions: Vec<usize>,
     pub total: usize,
     /// Edits are accepted: a Library is open. Edits are recorded locally and synced
     /// later, so, like the web's `useCanEdit` for local clients (Electron), this stays

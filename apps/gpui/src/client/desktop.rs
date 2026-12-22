@@ -226,9 +226,14 @@ async fn cold(h: WindowHandle<Client>, cx: &mut AsyncApp) {
                 }))
                 .await;
         }
-        let (busy, total, preview) = h
+        let (busy, total, preview, titles) = h
             .read_with(cx, |c, _| {
-                (c.library.busy, c.library.total, c.library.search_preview)
+                (
+                    c.library.busy,
+                    c.library.total,
+                    c.library.search_preview,
+                    c.library.title_preview,
+                )
             })
             .unwrap();
         println!(
@@ -240,6 +245,7 @@ async fn cold(h: WindowHandle<Client>, cx: &mut AsyncApp) {
                 "draw": slowest,
                 "syncing": busy,
                 "preview": preview,
+                "titles": titles,
                 "total": total,
             })
         );

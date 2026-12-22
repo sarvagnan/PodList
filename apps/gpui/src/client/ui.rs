@@ -1481,6 +1481,8 @@ impl Client {
                                 "Keeps Entries"
                             };
                             format!("{} {unit} · {rule}", list.count)
+                        } else if lib.title_preview {
+                            format!("{count} found in titles · Searching notes…")
                         } else if lib.search_preview {
                             format!("{count} found · Searching older Episodes…")
                         } else if count == 1 {

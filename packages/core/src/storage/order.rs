@@ -102,6 +102,32 @@ pub struct BatchSelection {
     pub boundary: Option<usize>,
 }
 
+impl BatchSelection {
+    /// Translate an action issued on a title preview, even if it reached the
+    /// actor just after the order changed. A manual range never grows.
+    #[cfg(feature = "desktop")]
+    pub(crate) fn remap_titles(&mut self, positions: &[usize], generation: u64) -> bool {
+        if self.all_matches {
+            if self.ranges != [[0, positions.len()]] {
+                return false;
+            }
+        } else {
+            let mut mapped = Vec::new();
+            let mut end = 0;
+            for &[a, b] in &self.ranges {
+                if a < end || a >= b || b > positions.len() {
+                    return false;
+                }
+                mapped.extend(positions[a..b].iter().map(|&i| [i, i + 1]));
+                end = b;
+            }
+            self.ranges = mapped;
+        }
+        self.generation = generation;
+        true
+    }
+}
+
 /// Compact snapshot of a list's full row ordering so GPUI can scroll across
 /// 1,000,000+ rows while only fetching visible 64-row blocks.
 #[derive(Debug, Clone)]

@@ -721,6 +721,15 @@ fn profile_dir(dir: &Path, origin: &str) -> PathBuf {
 }
 
 fn populated_replica(total: usize, pending: bool) -> (Session, Shared) {
+    seeded_replica(total, pending, |_| {}, |_| {})
+}
+
+fn seeded_replica(
+    total: usize,
+    pending: bool,
+    before: impl FnOnce(&LocalDatabase),
+    after: impl FnOnce(&mut LocalDatabase),
+) -> (Session, Shared) {
     let (origin, server) = serve(total);
     let dir = std::env::temp_dir().join(format!("podlist-browse-{}", uuid::Uuid::new_v4()));
     let base = profile_dir(&dir, &origin);
@@ -730,6 +739,7 @@ fn populated_replica(total: usize, pending: bool) -> (Session, Shared) {
     if pending {
         db.set_meta("deferSearch", "1").unwrap();
     }
+    before(&db);
     // The same rows `episode` makes, without thousands of separate upserts.
     db.connection()
         .execute(
@@ -745,6 +755,7 @@ fn populated_replica(total: usize, pending: bool) -> (Session, Shared) {
         )
         .unwrap();
     db.delete_meta("deferSearch").unwrap();
+    after(&mut db);
     db.save_state(&state(&[])).unwrap();
     db.set_meta("libraryCursor", &total.to_string()).unwrap();
     db.set_meta("userCursor", "1").unwrap();
@@ -920,5 +931,123 @@ fn a_slow_search_never_holds_up_the_next_list() {
     s.list("whole list", |l| l.query.is_empty() && l.total == 3_000);
     assert_eq!(s.row(2_900).id, id(2_900));
     assert!(left.elapsed() < Duration::from_secs(4));
+    s.quit();
+}
+
+#[cfg(feature = "title-preview")]
+#[test]
+fn offline_title_matches_follow_ids_when_notes_insert_newer_hits() {
+    let (mut s, server) = seeded_replica(
+        120_000,
+        true,
+        |db| {
+            podlist_core::storage::schema::enable_title_preview(db.connection()).unwrap();
+        },
+        |db| {
+            db.connection()
+                .execute_batch(
+                    "UPDATE episode SET title='Needle', title_folded='needle'
+                    WHERE id IN ('ep-020000','ep-040000');
+                 UPDATE episode SET description='Needle', description_folded='needle'
+                    WHERE id IN ('ep-010000','ep-030000');
+                 UPDATE episode SET description='Footnote', description_folded='footnote'
+                    WHERE id='ep-060000';
+                 BEGIN;
+                 DELETE FROM episode WHERE id='ep-020000';
+                 ROLLBACK;",
+                )
+                .unwrap();
+            assert_eq!(
+                db.title_search_ids("Needle podcast", 5).unwrap(),
+                [id(20_000), id(40_000)]
+            );
+
+            assert!(db.title_search_ids("20000", 5).unwrap().is_empty());
+        },
+    );
+    server.lock().unwrap().lists_fail = true;
+    s.send("search", "", "needle", 0.);
+    s.list("titles", |l| l.query == "needle" && l.title_preview);
+    assert_eq!(s.library.total, 2);
+    assert_eq!(s.row(0).id, id(20_000));
+    assert_eq!(s.row(1).id, id(40_000));
+    let generation = s.library.generation;
+    s.send("select", &id(40_000), &generation.to_string(), 1.);
+    let selection = json!({"generation": generation, "ranges": [[0,1]]});
+    s.send("batch", "star", &selection.to_string(), 0.);
+    s.list("complete", |l| l.query == "needle" && !l.search_preview);
+    assert_eq!(s.library.total, 4);
+    assert_eq!(s.library.selection, 3);
+    assert_eq!(s.library.title_positions, [1, 3]);
+    s.list("star", |l| l.rows.iter().any(|r| r.starred));
+    assert!(!s.row(0).starred);
+    assert!(s.row(1).starred);
+    assert!(!s.row(2).starred);
+    assert!(!s.row(3).starred);
+    assert_eq!(count(&server, "/api/reads/filter"), 0);
+    s.send("search", "", "footnote", 0.);
+    s.list("notes only", |l| l.query == "footnote" && l.total == 1);
+    assert_eq!(s.row(0).id, id(60_000));
+    assert!(!s.library.search_preview);
+
+    s.send("search", "", "needle", 0.);
+    s.list("titles again", |l| l.query == "needle" && l.title_preview);
+    let all = json!({"generation": s.library.generation, "ranges": [[0,2]], "allMatches": true});
+    s.list("full results again", |l| {
+        l.query == "needle" && l.total == 4
+    });
+    // Simulate an action queued by the shell just before the final result was published.
+    s.send("batch", "star", &all.to_string(), 0.);
+    s.list("all four starred", |l| {
+        l.rows.len() == 4 && l.rows.iter().all(|r| r.starred)
+    });
+    assert!(s.errors.is_empty());
+    s.quit();
+}
+
+#[cfg(feature = "title-preview")]
+#[test]
+fn title_preview_uses_podcast_names_and_skips_populated_libraries() {
+    for fresh in [true, false] {
+        let mut db = LocalDatabase::open_in_memory().unwrap();
+        db.upsert_subscriptions(&[podcast()]).unwrap();
+        if fresh {
+            podlist_core::storage::schema::enable_title_preview(db.connection()).unwrap();
+        }
+        db.upsert_episodes(&[episode(0), episode(1)]).unwrap();
+        podlist_core::storage::schema::enable_title_preview(db.connection()).unwrap();
+        let hits = db.title_search_ids("Podcast", 2).unwrap();
+        if fresh {
+            assert_eq!(hits, [id(0), id(1)]);
+            db.connection()
+                .execute("DELETE FROM episode WHERE id=?1", [id(0)])
+                .unwrap();
+            assert_eq!(db.title_search_ids("Episode", 2).unwrap(), [id(1)]);
+        } else {
+            assert!(hits.is_empty());
+        }
+    }
+}
+
+#[test]
+fn a_sync_retry_preserves_a_provisional_search_generation() {
+    let (mut s, _server) = populated_replica(120_000, true);
+    if s.library.busy {
+        s.list("initial sync", |l| !l.busy);
+    }
+    s.send("search", "", "episode", 0.);
+    s.list("preview", |l| l.query == "episode" && l.search_preview);
+    let generation = s.library.generation;
+    // A retry can land after Select All and before the full order arrives.
+    s.send("sync", "", "", 0.);
+    s.list("sync status", |l| l.busy);
+    assert_eq!(s.library.generation, generation);
+    if s.library.search_preview {
+        s.list("final matches", |l| {
+            l.query == "episode" && !l.search_preview
+        });
+    }
+    assert_eq!(s.library.total, 118_800);
+    assert_eq!(s.library.generation, generation);
     s.quit();
 }

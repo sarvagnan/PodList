@@ -300,6 +300,50 @@ The [older search runs](bench/older-search-2026-12-22.jsonl) used the same harne
 
 A separate database-only measurement on a copy of the million-Episode seed with 942,144 rows awaiting indexing found the first `3100` match in 90 ms and all 300 in 14.06 s. This used the release Rust core without a running indexer, server or UI. It measures a single run, with no guarantee of a cold disk.
 
+#### Offline title preview prototype
+
+Build the GPUI client with `--features verify,title-preview` to try this on a fresh import. The opt-in build creates a separate, positionless SQLite trigram index on Episode titles before the first catalogue insert. Triggers maintain it on inserts, title changes and deletions. Podcast names use the existing subscription index. Populated Libraries skip the new index, so opening an existing profile won't start a rebuild. The extra index and triggers persist in a test profile even after switching builds. Use a disposable profile for comparisons.
+
+During indexing, if a global search misses the newest 8,192 Episodes, the client tries up to 192 matches in Episode and Podcast names. It checks up to eight candidate words with at least three characters, estimates selectivity up to 2,048 hits per word, then verifies every word against the names. A SQLite progress hook limits the extra lookup to roughly 100 ms, checked every 10,000 instructions. A miss or timeout leaves the existing server fallback and full local query available. A hit shows a provisional count while the app searches show notes.
+
+Notes can introduce earlier matches. The client verifies that the displayed IDs appear in the same relative order in the full results, maps explicit selections to those IDs, and expands an explicit Select All to the entire result. A stale preview that can't be mapped safely cancels pending edits. Notes-only hits beyond the recent windows and queries containing only short words still depend on the server or the full local search.
+
+Run `bench/cold.mjs` as above with `--offline-search --index --second`. The harness cuts off HTTP requests to the paired server at `replica` on both launches. It leaves the synthetic media fixture available. `oldest` measures the first draw of the exact oldest Episode in response to a search for its number. Add `oldest-remaining` for the time to the final result. `pending` counts the rows awaiting full indexing at each checkpoint. `titleIndexBytes` measures FTS block payload only. `databaseBytes` counts logical SQLite pages, including free space.
+
+Each catalogue transaction stages the new row IDs and writes their titles to FTS in one statement when `deferSearch` clears. This makes titles searchable at the same commit as their Episode rows and sync cursor. Updates and deletions outside the batch are maintained individually.
+
+To isolate the cost, run `node bench/title-import.mjs <100k-fixture>`. The [in-memory measurements](bench/title-import-2026-12-22.jsonl) rotate four modes over four runs and verify FTS integrity. Median process CPU time to insert 100,000 titles was 71 ms for plain inserts, 3,298 ms with one FTS update per insert, 395 ms for a direct bulk insert assuming contiguous row IDs and 633 ms with the prototype's staging table. Staging supports mixed pages of inserts and updates. This test uses Node SQLite and just the title column. It excludes notes, disk I/O, network and client rendering.
+
+The [offline runs](bench/title-search-2026-12-22.jsonl) compare matching release builds with `verify` alone (`basefix`, `basecheck`) and with `verify,title-preview` (`batched`, `repeat`). Both keep selection when a sync retry republishes an unchanged preview. Earlier trials at 2ffb35c5 failed the Select All assertion mid-search at 100k and 1M and are excluded. All 24 completed launches agreed on final counts for all four queries.
+
+Each pair below shows control / prototype medians. There were two fresh profiles per build at 10k, three at 100k and one at 1M, each followed by a fully indexed relaunch. The search times measure the oldest title. Launch times include the other benchmark steps.
+
+| Episodes | Offline first draw | Final result | Indexed relaunch search | Launch to local catalogue | Launch to indexed |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| 10k | 53 / 59 ms | 54 / 60 ms | 6.5 / 5.9 ms | 1.81 / 2.11 s | 3.04 / 3.38 s |
+| 100k | 528 / 60 ms | 529 / 663 ms | 13 / 18.6 ms | 14.97 / 39.25 s | 24.94 / 59.79 s |
+| 1M | 12,319 / 69 ms | 12.32 / 3.52 s | 18.1 / 18.0 ms | 153.08 / 134.20 s | 273.99 / 213.34 s |
+
+The 10k Library builds the extra index but uses the ordinary small-list search. Every 100k and 1M prototype first draw for the oldest title came from the title preview. At 1M, 672,320 rows still awaited full indexing. SQLite grew by 27.4 MiB, including 26.9 MiB of title FTS payload. A common query (`railways`) still needed 16.8 s for the full count on the prototype, with 192 rows visible at 68 ms.
+
+Other workloads varied during the runs. The control alone took 14.72, 14.97 and 34.54 s to import 100k, compared with 41.26, 32.03 and 39.25 s for the prototype. The 1M control ran under heavier load than the prototype. These runs show that the offline preview works. They do not isolate the effect on total sync time. Keep it opt-in pending controlled import measurements.
+
+#### Small Boat VM rerun
+
+The [Boat comparison](bench/title-search-boat-2026-12-22.jsonl) used one isolated Linux x86-64 VM with two vCPUs, 3.8 GiB RAM, Xvfb and software Vulkan. The release client and server ran together on loopback after compilation and seeding finished. The harness disconnected the API at local handover. Both builds returned the expected four final counts in all 24 launches. The [title insertion benchmark](bench/title-import-boat-2026-12-22.jsonl) measured median CPU times of 93 ms plain, 3,028 ms per-row FTS, 362 ms direct batch and 552 ms staged per 100k titles.
+
+Each cell shows standard / title-preview times. Fresh profiles alternated order for two pairs at 10k and three at 100k. The one 1M pair ran preview first. Each fresh launch had an immediate indexed relaunch. Search columns measure the oldest Episode offline. The first result can be provisional while show notes are searched.
+
+| Episodes | First result | Final result | Indexed relaunch search | Launch to local catalogue | Launch to indexed |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| 10k | 97 / 72 ms | 100 / 74 ms | 16.6 / 22.4 ms | 6.59 / 4.55 s | 7.82 / 5.95 s |
+| 100k | 403 / 130 ms | 404 / 367 ms | 42.8 / 34.2 ms | 44.22 / 56.37 s | 131.06 / 133.50 s |
+| 1M | 4,824 / 1,397 ms | 4.83 / 5.72 s | 72.7 / 92.5 ms | 12m 46s / 21m 53s | 16m 04s / 25m 59s |
+
+At 1M, the first server rows appeared after 3.06 / 3.64 s. The first scroll took 7.66 / 1.52 s including data fetch and 11.6 / 6.8 ms for the slowest draw. The title index added 27.4 MiB to SQLite. The prototype showed the rare title earlier on all four eligible runs, while catalogue import took longer in each pair. Keep it opt-in. At 10k the client bypassed the title preview.
+
+The first 1M attempt imported in 16m 42s but the 600-second audio fixture ended before the playback continuity assertion. It is excluded. Both completed 1M runs used 3,100 seconds of generated audio with the same binaries and assertions. The difference between prototype attempts shows the timing variability even on this VM. These results do not isolate the index's exact cost or predict physical rendering latency.
+
 #### Earlier first-use measurements
 
 The [22 December cold runs](bench/cold-2026-12-22.jsonl) compare this build with commit 68c68d26. Values are medians. Time to the first page with the full count starts at the client's first window, and `synced` includes the bench's own steps. The 10k rows have six runs each, 100k four, and 1M one.

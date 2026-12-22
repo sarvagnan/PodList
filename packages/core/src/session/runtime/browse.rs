@@ -77,6 +77,7 @@ struct Window {
     request: u64,
     source: Source,
     total: usize,
+    title_preview: bool,
     blocks: BTreeMap<usize, Vec<EpisodeSummary>>,
     /// Blocks the shell asked for that haven't arrived.
     wanted: HashSet<usize>,
@@ -89,6 +90,7 @@ impl Window {
             request,
             source,
             total,
+            title_preview: false,
             blocks: BTreeMap::new(),
             wanted: HashSet::new(),
             near: 0,
@@ -123,6 +125,22 @@ impl Window {
 
     fn search_preview(&self) -> bool {
         matches!(&self.source, Source::Replica { input, .. } if input.filter.text.is_some())
+    }
+
+    /// The complete, bounded title page must be a subsequence of the full
+    /// search in the same order. Never reuse its row numbers after notes arrive.
+    fn title_positions(&self, ids: &[String]) -> Option<Vec<usize>> {
+        if !self.title_preview || self.total > PAGE {
+            return None;
+        }
+        let mut full = ids.iter().enumerate();
+        (0..self.total)
+            .map(|i| {
+                let id = &self.at(i)?.id;
+                full.find(|(_, candidate)| *candidate == id)
+                    .map(|(position, _)| position)
+            })
+            .collect()
     }
 
     /// Every row in hand sits at the same place in the replica's order.
@@ -207,6 +225,8 @@ pub(super) struct Browse {
     titles_asked: HashSet<String>,
     /// Commands that need the full order, replayed when it arrives unchanged.
     deferred: Vec<Command>,
+    /// Only valid for the single generation change from titles to full text.
+    title_map: Option<(u64, Vec<usize>)>,
     /// The next Library event may keep the shell's rows: nothing in them changed.
     pub(super) keep_rows: bool,
     /// The server announced a change while a sync is running.
@@ -222,6 +242,17 @@ impl Drop for Browse {
 impl Browse {
     pub(super) fn search_preview(&self) -> bool {
         self.window.as_ref().is_some_and(Window::search_preview)
+    }
+
+    pub(super) fn title_preview(&self) -> bool {
+        self.window.as_ref().is_some_and(|w| w.title_preview)
+    }
+
+    pub(super) fn title_positions(&self, generation: u64) -> &[usize] {
+        self.title_map
+            .as_ref()
+            .filter(|(from, _)| from.wrapping_add(1) == generation)
+            .map_or(&[], |(_, positions)| positions.as_slice())
     }
 
     pub(super) fn published(&self) -> bool {
@@ -261,22 +292,31 @@ pub(super) enum ListSource {
 }
 
 fn first_page(
-    db: &LocalDatabase,
+    db: &mut LocalDatabase,
     input: &ViewQueryInput,
     now: i64,
     offset: usize,
-) -> Option<(usize, Vec<String>)> {
+    global: bool,
+) -> Option<(usize, Vec<String>, bool)> {
     if input.filter.text.is_some() {
         if offset != 0 {
             return None;
         }
         let ids = db.recent_search_ids(input, now, PAGE).ok()?;
         // An empty prefix proves nothing about older episodes.
-        return (!ids.is_empty()).then_some((ids.len(), ids));
+        if !ids.is_empty() {
+            return Some((ids.len(), ids, false));
+        }
+        if cfg!(feature = "title-preview") && global && db.search_pending().ok()? {
+            let text = input.filter.text.as_deref()?;
+            let titles = db.title_search_ids(text, PAGE).ok()?;
+            return (!titles.is_empty()).then_some((titles.len(), titles, true));
+        }
+        return None;
     }
     let total = db.query_view_count(input, now, true).ok()?;
     let ids = db.page_view_ids(input, now, BLOCK_SIZE, offset).ok()?;
-    Some((total.max(0) as usize, ids))
+    Some((total.max(0) as usize, ids, false))
 }
 
 fn block_of(index: usize) -> usize {
@@ -1355,13 +1395,16 @@ impl SessionActor {
         self.spawn_task(
             "podlist-list-order",
             move || {
-                let db = cancel.open(&path)?;
+                let mut db = cancel.open(&path)?;
                 if let Some((request, input, now, offset)) = top {
-                    if let Some((total, ids)) = first_page(&db, &input, now, offset)
+                    let global = matches!(query, EpisodeListQuery::Search { .. });
+                    if let Some((total, ids, titles)) =
+                        first_page(&mut db, &input, now, offset, global)
                         && let Ok(rows) = db.summaries_by_ids(&ids, None)
                     {
                         let mut window =
                             Window::new(request, Source::Replica { input, now }, total);
+                        window.title_preview = titles;
                         window.near = offset;
                         window.insert(offset, rows, offset);
                         let _ = msg_tx.try_send(super::InternalMsg::Task {
@@ -1369,7 +1412,7 @@ impl SessionActor {
                             run: Box::new(move |actor| actor.top_loaded(window)),
                         });
                     } else if offset == 0
-                        && matches!(query, EpisodeListQuery::Search { .. })
+                        && global
                         && input.filter.text.is_some()
                         && db.search_pending().unwrap_or(false)
                     {
@@ -1483,8 +1526,22 @@ impl SessionActor {
             }
             return;
         }
+        let mut deferred = Vec::new();
+        if same
+            && let Some(positions) = self
+                .browse
+                .window
+                .as_ref()
+                .and_then(|w| w.title_positions(&order.ids))
+        {
+            self.browse.title_map = Some((self.generation, positions));
+            deferred = std::mem::take(&mut self.browse.deferred);
+        }
         self.adopt_order(order);
         self.browse.order_stamp = Some(stamp);
+        for command in deferred {
+            self.handle_command(command);
+        }
         self.refresh_queues(false);
     }
 

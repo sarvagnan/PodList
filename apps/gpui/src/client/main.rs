@@ -402,7 +402,17 @@ impl Client {
             self.covers.get_mut().clear();
             self.notes_cache = Default::default();
         }
-        if lib.search_preview && !navigated && next.generation == lib.generation {
+        if lib.title_preview
+            && !navigated
+            && next.generation == lib.generation.wrapping_add(1)
+            && next.title_positions.len() == lib.total
+            && lib.total > 0
+        {
+            self.multi.follow_titles(&next.title_positions, next.total);
+            if let Some(i) = selected {
+                self.scroll.scroll_to_item(i, ScrollStrategy::Nearest);
+            }
+        } else if lib.search_preview && !navigated && next.generation == lib.generation {
             // A verified prefix keeps its generation. Explicit ranges stay put.
             if self.multi.all_matches {
                 self.multi = Selection::all(next.total, next.search_preview);

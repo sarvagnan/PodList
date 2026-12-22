@@ -7,6 +7,7 @@
 //   --page-delay MS  hold each catalogue page this long, to separate use from import
 //   --saved MS       first quit a launch this long into its import, then measure the next
 //   --second         also measure a launch with the finished profile
+//   --offline-search refuse server requests after the local replica is ready
 //   --index          wait for full-text indexing to finish too
 //   --keep FILE      keep the last run's finished profile here, and its server's
 //                    database at FILE.server, which the profile has synced past the fixture
@@ -35,6 +36,7 @@ const { positionals, values: options } = parseArgs({
     profile: { type: "string" },
     keep: { type: "string" },
     index: { type: "boolean", default: false },
+    "offline-search": { type: "boolean", default: false },
     label: { type: "string", default: "working-tree" },
     out: { type: "string" },
     audio: { type: "string", default: "18999" }
@@ -52,7 +54,10 @@ const read = (path, sql) => {
 }
 const count = read(fixture, "SELECT count(*) FROM episode")
 
-const mp3 = silentMp3(600)
+// Playback must still be active at handover, even on a slow catalogue import.
+// Allow time for the scroll and search steps before the replica wait starts.
+const catalogueWait = Number.parseInt(process.env.PODLIST_CATALOGUE_WAIT_SECONDS, 10)
+const mp3 = silentMp3((catalogueWait > 0 ? catalogueWait : 1800) + 600)
 const audio = createServer((req, res) => {
   const range = /^bytes=(\d+)-(\d*)/.exec(req.headers.range ?? "")
   const start = range ? Number(range[1]) : 0
@@ -131,8 +136,16 @@ async function serve(dir, port) {
 async function proxy(target, pageDelay) {
   const agent = new Agent({ keepAlive: true })
   const seen = {}
+  let offline = false
   const http = createServer(async (req, res) => {
     const route = req.url.split("?")[0].replace(/(episodes)\/.*/, "$1/:id")
+    if (offline) {
+      const key = `offline ${req.method} ${route}`
+      seen[key] = { n: (seen[key]?.n ?? 0) + 1 }
+      req.resume()
+      res.destroy()
+      return
+    }
     const arrived = performance.now()
     if (route === "/api/library/changes" && pageDelay) await delay(pageDelay)
     const upstream = request(
@@ -155,7 +168,7 @@ async function proxy(target, pageDelay) {
   })
   http.on("upgrade", (_, socket) => socket.destroy())
   await new Promise((done) => http.listen(0, "127.0.0.1", done))
-  return { http, seen, port: http.address().port }
+  return { http, seen, port: http.address().port, setOffline(value) { offline = value } }
 }
 
 const storeOf = (profile, link) =>
@@ -165,7 +178,10 @@ const storeOf = (profile, link) =>
     "library.sqlite"
   )
 
-async function launch(profile, link, limit) {
+async function launch(profile, link, front, limit) {
+  front.setOffline(false)
+  const store = storeOf(profile, link)
+  const waiting = () => read(store, "SELECT count(*) FROM episode_search_pending")
   const env = {
     ...process.env,
     PODLIST_UI_DATA_DIRECTORY: profile,
@@ -187,7 +203,11 @@ async function launch(profile, link, limit) {
       if (line.startsWith("STEP ")) {
         const { step, ...rest } = JSON.parse(line.slice(5))
         for (const key of ["ms", "at", "draw"]) rest[key] = Math.round(rest[key] * 10) / 10
+        if (step === "replica" && options["offline-search"]) front.setOffline(true)
         steps[step] = { ...rest, launch: Math.round(performance.now() - spawned) }
+        if (options["offline-search"] && ["replica", "oldest"].includes(step)) {
+          steps[step].pending = waiting()
+        }
         console.error(step.padEnd(14), JSON.stringify(steps[step]))
       }
       if (line === "COLD_OK") done(true)
@@ -201,8 +221,6 @@ async function launch(profile, link, limit) {
   }
   assert(await ok, "client failed: " + errors)
   const finished = performance.now()
-  const store = storeOf(profile, link)
-  const waiting = () => read(store, "SELECT count(*) FROM episode_search_pending")
   const result = { steps, unindexed: waiting(), episodes: read(store, "SELECT count(*) FROM episode") }
   if (options.index) {
     while (waiting() > 0) {
@@ -211,6 +229,13 @@ async function launch(profile, link, limit) {
     }
     result.indexed = Math.round(performance.now() - spawned)
     result.indexing = Math.round(performance.now() - finished)
+  }
+  if (options["offline-search"]) {
+    result.offlineSearch = true
+    result.titleIndexBytes = read(store, "SELECT count(*) FROM sqlite_master WHERE name='episode_title_search_data'")
+      ? read(store, "SELECT sum(length(block)) FROM episode_title_search_data")
+      : 0
+    result.databaseBytes = read(store, "PRAGMA page_count") * read(store, "PRAGMA page_size")
   }
   await stop(child)
   assert.equal(result.episodes, count)
@@ -257,17 +282,17 @@ for (let run = 0; run < Number(options.runs); run++) {
       clone(resolve(options.profile), store)
     }
     if (options.saved) {
-      await launch(profile, link(), Number(options.saved))
+      await launch(profile, link(), front, Number(options.saved))
       await again()
     }
     await record(options.saved ? "interrupted" : options.profile ? "finished" : "fresh", async () => ({
-      ...(await launch(profile, link())),
+      ...(await launch(profile, link(), front)),
       requests: { ...front.seen }
     }))
     if (options.second) {
       await again()
       await record("finished", async () => ({
-        ...(await launch(profile, link())),
+        ...(await launch(profile, link(), front)),
         requests: { ...front.seen }
       }))
     }

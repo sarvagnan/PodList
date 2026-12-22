@@ -17,6 +17,20 @@ impl Selection {
             all_matches: preview,
         }
     }
+    pub fn follow_titles(&mut self, positions: &[usize], total: usize) {
+        if self.all_matches {
+            *self = Self::all(total, false);
+            return;
+        }
+        let mut remapped = Self::default();
+        for (i, &new) in positions.iter().enumerate() {
+            if self.has(i) {
+                remapped.toggle(new);
+            }
+        }
+        remapped.anchor = self.anchor.and_then(|i| positions.get(i).copied());
+        *self = remapped;
+    }
     pub fn is_batch(&self) -> bool {
         self.all_matches || self.count() > 1
     }
@@ -96,4 +110,17 @@ fn only_explicit_select_all_follows_a_growing_preview() {
     assert!(!selection.all_matches);
     assert_eq!(selection.spans, [[0, 192]]);
     assert!(!Selection::all(1_000_000, false).all_matches);
+}
+
+#[test]
+fn title_selection_follows_ids_across_interleaved_notes() {
+    let mut manual = Selection::single(0);
+    manual.extend(2, 0);
+    manual.follow_titles(&[1, 3, 4], 7);
+    assert_eq!(manual.spans, [[1, 2], [3, 5]]);
+    manual.extend(5, 0);
+    assert_eq!(manual.spans, [[1, 6]]);
+    let mut all = Selection::all(3, true);
+    all.follow_titles(&[1, 3, 4], 7);
+    assert_eq!(all, Selection::all(7, false));
 }

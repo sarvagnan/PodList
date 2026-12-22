@@ -27,6 +27,7 @@ jiff = "0.2"
 raw-window-handle = "0.6"
 
 [features]
+title-preview = ["podlist-core/title-preview"]
 capture = ["gpui_platform/test-support"]
 client = []
 native = ["client"]
